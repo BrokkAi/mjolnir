@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -1620,6 +1621,32 @@ func IsFinalRefusal(err error) bool {
 	var failure *HttpApiError
 	var refused DaemonRefusal
 	return (errors.As(err, &failure) && failure.Final) || (errors.As(err, &refused) && refused.Final)
+}
+
+// IsConfirmedRefusal is whether err is a refusal (RefusalText): HTTP clients
+// retain the typed response status, in-process refusals retain core.Refusal.
+// Neither is an unconfirmed save.
+func IsConfirmedRefusal(err error) bool {
+	_, refused := RefusalText(err)
+	return refused
+}
+
+// RefusalText is the sentence of the refusal err carries, written for the
+// person who asked: the daemon's answer without its HTTP status, already in
+// the client's language, or an in-process refusal in this process's language.
+// refused is false for any other failure, which the caller reports as its own.
+func RefusalText(err error) (text string, refused bool) {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.MessageIn(l10n.Current()), true
+	}
+	var response *HttpApiError
+	if errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != DeliveryUnconfirmedCode) {
+		if strings.TrimSpace(response.Message) == "" {
+			return response.Error(), true
+		}
+		return response.Message, true
+	}
+	return "", false
 }
 
 // FailureCodeOf is the code a daemon answer carries for err: the fact the

@@ -7,9 +7,7 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -561,9 +559,8 @@ func (d *DashboardState) decisionFailure(id, message string) {
 }
 
 func decisionFailureText(err error) string {
-	var api *client.HttpApiError
-	if errors.As(err, &api) && api.Status == http.StatusConflict {
-		return l10n.F("Not sent — %s", api.Message)
+	if refusal, refused := client.RefusalText(err); refused {
+		return l10n.F("Not sent — %s", refusal)
 	}
 	return l10n.F("Not sent: %s", err.Error())
 }

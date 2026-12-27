@@ -110,6 +110,23 @@ func nextRawSubmit(t *testing.T, manager *testRemoteManager) sessionruntime.Remo
 	return submit
 }
 
+// nextPromptSubmit is nextRawSubmit for the queue's next prompt. A refused
+// prompt's notice can reach the worker before it; each such notice is
+// accepted and returned.
+func nextPromptSubmit(t *testing.T, manager *testRemoteManager) (sessionruntime.RemoteSessionRequestSubmit, []string) {
+	t.Helper()
+	var notices []string
+	for {
+		submit := nextRawSubmit(t, manager)
+		notice, isNotice := submit.Command.(core.RelayCommandRecordNotice)
+		if !isNotice {
+			return submit, notices
+		}
+		notices = append(notices, notice.Text)
+		answerStartupSubmit(t, submit.Reply, replyAccepted(1))
+	}
+}
+
 // publishStartupView is `manager.publisher.publish("session-1", view).await`.
 func publishStartupView(t *testing.T, manager *testRemoteManager, view client.ManagedSessionView) {
 	t.Helper()
@@ -639,11 +656,23 @@ func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
 		t.Fatalf("first submission = %q, want %q", text, "refused prompt")
 	}
 	answerStartupSubmit(t, reply, replyFailed(refused("the harness refused the prompt")))
-	text, reply = nextSubmit(t, manager)
-	if text != "prompt behind it" {
+	// The queue continues past the refusal while the conversation records the
+	// refusal's notice, in either order.
+	submit, recorded := nextPromptSubmit(t, manager)
+	if text := submittedPromptText(t, submit.Command); text != "prompt behind it" {
 		t.Fatalf("the queue continues past a refusal: submission = %q, want %q", text, "prompt behind it")
 	}
-	answerStartupSubmit(t, reply, replyAccepted(9))
+	answerStartupSubmit(t, submit.Reply, replyAccepted(9))
+	if len(recorded) == 0 {
+		notice := nextRawSubmit(t, manager)
+		if text, isNotice := notice.Command.(core.RelayCommandRecordNotice); isNotice {
+			recorded = append(recorded, text.Text)
+		}
+		answerStartupSubmit(t, notice.Reply, replyAccepted(10))
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0], "returned to your draft") {
+		t.Fatalf("recorded notices %q, want the refusal's", recorded)
+	}
 
 	startupPollUntil(t, 10*time.Second, 10*time.Millisecond, "settled steps outside an API group leave the table", func() bool {
 		return len(loadedStartupDeliveries(t)) == 0

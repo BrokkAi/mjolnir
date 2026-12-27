@@ -225,12 +225,15 @@ func TestCapacityPollerMeasuresTheBuildCacheASessionRecorded(t *testing.T) {
 		{"ssh podman, none configured",
 			core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "box.test"}},
 			core.TargetLocatorSshPodman{Host: "box.test"}, core.SessionBuildCache{Host: "ssh:box.test", Directory: "/srv/mbx-old"}},
+		{"aws ec2", ec2Template, core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &ec2Address},
+			core.SessionBuildCache{Host: ec2Address, Directory: "/srv/mbx-old"}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			config := capacityConfig(map[string]core.TargetTemplate{"pod": test.template})
 			records := core.NewStateState()
-			session := liveSessionOn("live", "pod", test.locator, "")
+			// An EC2 probe needs a session ID it can name on the instance.
+			session := liveSessionOn("live-session", "pod", test.locator, "")
 			session.BuildCache = &test.cache
 			records.Sessions.Insert(session.ID, session)
 			records.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -333,6 +336,44 @@ func TestCapacityPollerMeasuresAnEC2SessionWhoseTargetIsNoLongerItsFleet(t *test
 	}
 }
 
+// A sub-agent on EC2 keeps its parent's locator, so both run on one instance.
+// The instance gets one probe that measures what each of them writes to: two
+// probes would count its cores, memory and disk twice in the fleet's totals,
+// and each would replace the other's reading of the instance on the board.
+func TestSessionsOnOneEC2InstanceShareOneProbe(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{"fleet": ec2Template})
+	records := core.NewStateState()
+	locator := core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &ec2Address}
+	for _, id := range []string{"parent-session", "child-session"} {
+		session := liveSessionOn(id, "fleet", locator, "")
+		records.Sessions.Insert(session.ID, session)
+		records.EnvironmentOwners.Insert(session.ID, "parent-session")
+	}
+
+	fleet := hostNamed(t, targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths), "aws:fleet")
+	if fleet.ProbeError != nil {
+		t.Fatalf("probe error: %s", *fleet.ProbeError)
+	}
+	if len(fleet.Probes) != 1 {
+		t.Fatalf("the shared instance has %d probes, want 1", len(fleet.Probes))
+	}
+	// The child sorts first, but its locator names a workspace it never made;
+	// the probe reads the instance's disk at the owner's.
+	words := fleet.Probes[0].Args
+	if remote := words[len(words)-1]; !strings.Contains(remote, "'sh' '"+core.AWSWorkspace("parent-session")+"'") {
+		t.Errorf("the probe does not read the disk at the owner's workspace: %s", remote)
+	}
+	for _, id := range []string{"parent-session", "child-session"} {
+		for _, path := range []string{core.AWSWorkspace(id), core.RemoteWorkersDirectory + "/" + id, core.RemoteProfilesDirectory + "/" + id} {
+			if !measures(fleet, path) {
+				t.Errorf("the instance's probe does not measure %s's %s", id, path)
+			}
+		}
+	}
+}
+
+var ec2Address = "10.0.0.5"
+
 var ec2Template = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
 
 // A host no configured target reaches is probed through the first session
@@ -367,21 +408,27 @@ func TestAHostNoTargetReachesIsProbedThroughAnySessionThatRecordedItsConnection(
 }
 
 // Each distinct connection the sessions on a host no configured target reaches
-// recorded probes it, so one login that stops working does not leave the host
-// unmeasured.
+// recorded probes it, so one route that stops working does not leave the host
+// unmeasured: alice's second route, which reaches the host with another key,
+// is probed as well as the first, and the same route twice once.
 func TestAHostNoTargetReachesIsProbedThroughEveryConnectionItsSessionsRecorded(t *testing.T) {
 	config := capacityConfig(map[string]core.TargetTemplate{
 		"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},
 	})
 	records := core.NewStateState()
-	for _, user := range []string{"alice", "bob", "carol"} {
-		login := user
-		if user == "carol" {
-			// The same login as alice's: one probe for both.
-			login = "alice"
-		}
-		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test", User: &login}})
-		session := liveSessionOn(user, "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/" + user}, "")
+	for _, route := range []struct {
+		session, user string
+		args          []string
+	}{
+		{"alice", "alice", nil},
+		{"bob", "bob", nil},
+		// The same connection as alice's: one probe for both.
+		{"carol", "alice", nil},
+		// The same login as alice's through another key: a probe of its own.
+		{"dave", "alice", []string{"-i", "/keys/dave"}},
+	} {
+		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test", User: &route.user, ExtraArgs: route.args}})
+		session := liveSessionOn(route.session, "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/" + route.session}, "")
 		session.TargetRuntime = &runtime
 		records.Sessions.Insert(session.ID, session)
 		records.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -394,8 +441,23 @@ func TestAHostNoTargetReachesIsProbedThroughEveryConnectionItsSessionsRecorded(t
 			destinations = append(destinations, *probe.SSHDestination)
 		}
 	}
-	if host.ProbeError != nil || !slices.Equal(destinations, []string{"alice@gone.test", "bob@gone.test"}) {
-		t.Fatalf("probes of the removed target's host go to %v, want alice@gone.test then bob@gone.test: %s", destinations, summary([]core.DeploymentCapacityTarget{host}))
+	if host.ProbeError != nil || !slices.Equal(destinations, []string{"alice@gone.test", "bob@gone.test", "alice@gone.test"}) {
+		t.Fatalf("probes of the removed target's host go to %v, want alice@gone.test, bob@gone.test, then alice@gone.test through her other key: %s", destinations, summary([]core.DeploymentCapacityTarget{host}))
+	}
+	ids := []string{}
+	for index := range host.StorageProbes {
+		ids = append(ids, host.StorageProbes[index].StorageConnection())
+	}
+	if !slices.Equal(host.StableIdentity.StorageConnections, ids) || len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
+		t.Errorf("the schedule names connections %v, the probes run through distinct %v", host.StableIdentity.StorageConnections, ids)
+	}
+	// Each probe measures the sessions that run through its connection.
+	for session, route := range map[string]int{"alice": 0, "carol": 0, "bob": 1, "dave": 2} {
+		for index := range host.StorageProbes {
+			if got := measures(core.DeploymentCapacityTarget{StorageProbes: host.StorageProbes[index : index+1]}, "/srv/ws/"+session); got != (index == route) {
+				t.Errorf("the probe through connection %d measures /srv/ws/%s: %t", index, session, got)
+			}
+		}
 	}
 }
 

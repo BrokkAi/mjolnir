@@ -1404,7 +1404,8 @@ func startCreateSessionPreflight(c *dashboardContext, launch tui.DashboardAction
 // running.
 func failCreateSessionPreflight(c *dashboardContext, failure string) {
 	generation := c.dashboard.SessionPreflightGeneration()
-	c.dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New(failure))
+	worded := tui.PrerequisiteFailure(errors.New(failure))
+	c.dashboard.ApplyRemoteSessionPreflight(generation, nil, &worded)
 	c.dashboard.SetFailureNotice(failure)
 }
 

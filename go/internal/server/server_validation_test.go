@@ -7,7 +7,9 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -505,6 +507,70 @@ func TestTurnedOffAndLaunchRefusedTargetsAreIncompatibleResumeTargets(t *testing
 	}
 }
 
+// A Move or Resume onto a configured runtime that is turned off, or whose
+// kind takes no new sessions, is refused with the session's reason for it, in
+// the caller's language (#3284). Such a runtime is left out of the
+// snapshot's targets, which once made the refusal a bare "unknown target";
+// that answer stays for an id nothing configures.
+func TestMoveAndResumeRefuseATargetThatTakesNoWorkWithItsReason(t *testing.T) {
+	const (
+		offEnglish    = `this session cannot resume on target "off": runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`
+		offFrench     = `cette session ne peut pas reprendre sur la cible « off » : l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`
+		legacyEnglish = `this session cannot resume on target "legacy-ec2": ` + core.LegacyEC2TargetNotice
+	)
+	for _, sessionState := range []core.SessionState{
+		core.SessionStateStopped, core.SessionStateError, core.SessionStateParked,
+		core.SessionStateRunning, core.SessionStateDisconnected,
+	} {
+		for _, failedLaunchRetry := range []bool{false, true} {
+			config, state := sampleConfigState()
+			config.Targets["off"] = config.Targets["podman"]
+			config.DisabledTargets = map[string]struct{}{"off": {}}
+			config.Targets["legacy-ec2"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+			record, _ := state.Sessions.Get("session-1")
+			record.State = sessionState
+			state.Sessions.Insert("session-1", record)
+			snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+			snapshot.Workspaces = append(snapshot.Workspaces, ViewerWorkspace{ID: "workspace-1", Name: "One"})
+			session := snapshot.Sessions.Rows.GetMut("session-1")
+			session.Capabilities.MoveSession = true
+			// A retry keeps the session's stored launch request, so it can
+			// only name the session's own target.
+			session.FailedLaunchRetry = failedLaunchRetry
+			for _, tc := range []struct{ target, english, french string }{
+				{"off", offEnglish, offFrench},
+				{"legacy-ec2", legacyEnglish, ""},
+				{"nowhere", "unknown target", "cible inconnue"},
+			} {
+				name := fmt.Sprintf("%s/retry=%v/%s", sessionState, failedLaunchRetry, tc.target)
+				target := tc.target
+				resume := ControllerActionResume{
+					SessionID: "session-1", WorkspaceID: "workspace-1", ProfileID: "codex-1",
+					TargetID: target, Queue: core.ResumeQueueDispositionStart,
+				}
+				if failedLaunchRetry {
+					session.TargetID, session.WorkspaceID, session.ProfileID = target, "workspace-1", "codex-1"
+				}
+				answers := map[string]error{
+					"resume": validateAction(resume, &snapshot),
+					"move":   validateMoveSelection(&core.MoveSelection{SessionID: "session-1", TargetTemplateID: &target}, &snapshot),
+				}
+				for operation, err := range answers {
+					refusal := validationRefusal(t, err)
+					if refusal.status != http.StatusBadRequest || refusal.message != tc.english {
+						t.Errorf("%s %s answered %d %q, want 400 %q", name, operation, refusal.status, refusal.message, tc.english)
+					}
+					if tc.french != "" {
+						if got := refusal.words.In(l10n.For("fr")); got != tc.french {
+							t.Errorf("%s %s in French = %q, want %q", name, operation, got, tc.french)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestMoveConfirmationDefersQueueAndInterruptionToTheController(t *testing.T) {
 	snapshot := sampleSnapshot()
 	snapshot.Sessions.Rows.GetMut("session-1").Capabilities.MoveSession = true
@@ -667,3 +733,93 @@ func TestPromptActionValidatesDismissPriorityItemAgainstItsSession(t *testing.T)
 }
 
 func validationStringPointer(value string) *string { return &value }
+
+// A new session or archive restore on a configured runtime that is turned
+// off, or whose kind takes no new sessions, is refused with
+// Config.EnsureTargetEnabled's reason, in the caller's language, with the
+// status and finality the controller gives it: a runtime that is only turned
+// off is a 409 that can be retried once it is turned on, a removed kind a
+// final 400 (#3293). The snapshot's targets leave such a runtime out, which
+// once made the refusal a bare "unknown target"; that answer stays for an id
+// nothing configures, whether the request or the saved default named it.
+func TestNewSessionAndRestoreRefuseATargetThatTakesNoWorkWithItsReason(t *testing.T) {
+	const (
+		offEnglish = `runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`
+		offFrench  = `l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`
+	)
+	withUnavailableTargets := func(snapshot *ViewerSnapshot) {
+		config, state := sampleConfigState()
+		config.Targets["off"] = config.Targets["podman"]
+		config.DisabledTargets = map[string]struct{}{"off": {}}
+		config.Targets["legacy-ec2"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+		rebuilt := ViewerSnapshotFromConfigState(&config, &state, 1)
+		rebuilt.Sessions = snapshot.Sessions
+		*snapshot = rebuilt
+	}
+	type answer struct {
+		status  int
+		english string
+		french  string
+		final   bool
+	}
+	for _, tc := range []struct {
+		target string
+		want   answer
+		// saved is the answer when the saved default names the target.
+		saved answer
+	}{
+		{"off", answer{http.StatusConflict, offEnglish, offFrench, false}, answer{http.StatusConflict, offEnglish, offFrench, false}},
+		{"legacy-ec2", answer{http.StatusBadRequest, core.LegacyEC2TargetNotice, "Les cibles EC2 par session ont été supprimées.", true}, answer{http.StatusBadRequest, core.LegacyEC2TargetNotice, "Les cibles EC2 par session ont été supprimées.", true}},
+		{"nowhere", answer{http.StatusBadRequest, "unknown target", "cible inconnue", false}, answer{http.StatusBadRequest, `the saved default names an unknown target "nowhere"; name a ` + "`target_id`", "", false}},
+	} {
+		snapshot := sampleSnapshot()
+		withUnavailableTargets(&snapshot)
+		for operation, err := range map[string]error{
+			"new action": validateAction(newAction(tc.target, "hel", nil, nil), &snapshot),
+			"preflight":  newActionHTTPError(ValidateNewPreflight(&client.NewSessionPreflightRequest{ProfileID: "codex-1", BundleID: "hel", TargetID: tc.target}, &snapshot)),
+		} {
+			refusal := validationRefusal(t, err)
+			if refusal.status != tc.want.status || refusal.message != tc.want.english || refusal.final != tc.want.final {
+				t.Errorf("%s %s answered %d %q final=%t, want %d %q final=%t", tc.target, operation, refusal.status, refusal.message, refusal.final, tc.want.status, tc.want.english, tc.want.final)
+			}
+			if got := refusal.words.In(l10n.For("fr")); !strings.Contains(got, tc.want.french) {
+				t.Errorf("%s %s in French = %q, want %q", tc.target, operation, got, tc.want.french)
+			}
+		}
+
+		preferencesPath := filepath.Join(t.TempDir(), "go.json")
+		saveGlobalDefault(t, preferencesPath, "codex-1", tc.target)
+		backend := &FakeBackend{}
+		app, server := apiAppWithPreferences(t, backend, withUnavailableTargets, preferencesPath)
+		for _, call := range []struct {
+			operation, path, body string
+			want                  answer
+		}{
+			{"create", "/api/v1/sessions", `{"profile_id":"codex-1","target_id":"` + tc.target + `","bundle_id":"hel"}`, tc.want},
+			{"create from the saved default", "/api/v1/sessions", `{"bundle_id":"hel"}`, tc.saved},
+			{"restore", "/api/v1/wiki/sessions/archive%2Fsession/restore", `{"profile_id":"codex-1","target_id":"` + tc.target + `"}`, tc.want},
+		} {
+			for language, want := range map[string]string{"": call.want.english, "fr": call.want.french} {
+				if want == "" {
+					continue
+				}
+				headers := map[string]string{"Content-Type": "application/json", "Accept-Language": language}
+				for name, value := range apiBearer {
+					headers[name] = value
+				}
+				response := request(app, http.MethodPost, call.path, headers, call.body)
+				body, _ := jsonValue(t, response.Body.String()).(map[string]any)
+				final, _ := body["final"].(bool)
+				if response.Code != call.want.status || !strings.Contains(fmt.Sprint(body["error"]), want) || final != call.want.final {
+					t.Errorf("%s %s in %q answered %d %s, want %d %q final=%t", tc.target, call.operation, language, response.Code, response.Body.String(), call.want.status, want, call.want.final)
+				}
+			}
+		}
+		if !noAction(server.actions) {
+			t.Errorf("%s: a refused create reached the controller", tc.target)
+		}
+		if got := len(backend.wikiRestoreRequests.All()); got != 0 {
+			t.Errorf("%s: %d restores reached the daemon, want none", tc.target, got)
+		}
+	}
+}

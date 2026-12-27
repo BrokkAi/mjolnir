@@ -424,7 +424,7 @@ func TestWindowsRecoveryFullDiskMissingControl(t *testing.T) {
 			host := fmt.Sprintf("full-missing-%t", available)
 			target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
 			paths := core.SessionStoragePathsOf(target, "", "", nil)
-			targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+			targets.ObserveNoSpaceOn(host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
 			fixture := &fullMissingControlExecutor{available: available}
@@ -464,7 +464,7 @@ func (e *storageFlapRecoveryExecutor) Execute(command *core.CommandSpec) (core.C
 	output, err := e.observedRecoveryExecutor.Execute(command)
 	if command.Purpose == "" && strings.Contains(strings.Join(command.Args, " "), "windows-probe") && !e.marked {
 		e.marked = true
-		targets.ObserveNoSpaceOn(e.host, e.paths, "No space left on device", uint64(time.Now().Unix()))
+		targets.ObserveNoSpaceOn(e.host, "", e.paths, "No space left on device", uint64(time.Now().Unix()))
 	}
 	return output, err
 }
@@ -539,7 +539,7 @@ func TestWindowsRecoveryFullHintClearsBeforeAdmittedDecision(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 	paths := core.SessionStoragePathsOf(target, id, "", nil)
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
-	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	targets.ObserveNoSpaceOn(host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	gate := core.NewRecoveryGate()
 	fixture := &storageFlapRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: []string{"dead", "dead", "dead"}}, host: host, paths: paths.All(), marked: true, clearAt: 1}
 	owned := configureOwnedRecoveryFixture(t, plan)

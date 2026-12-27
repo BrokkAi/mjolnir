@@ -504,7 +504,8 @@ case "$*" in
    decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D)
    status=0
    case "$decoded" in
-     *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *--show-toplevel*) printf 'C:\\checkout\n';;
+     *--git-common-dir*) printf 'C:\\checkout\\.git\n';;
      *--show-current*) printf 'main\n';;
      *get-url*) printf 'https://example.test/project.git\n';;
      *'"remote"'*) printf 'origin\n';;
@@ -834,7 +835,8 @@ case "$*" in
    decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D)
    status=0
    case "$decoded" in
-     *--show-toplevel*) printf 'C:\\checkout\nC:\\checkout\\.git\n';;
+     *--show-toplevel*) printf 'C:\\checkout\n';;
+     *--git-common-dir*) printf 'C:\\checkout\\.git\n';;
      *--show-current*) printf 'main\n';;
      *get-url*) printf 'https://example.test/project.git\n';;
      *'"remote"'*) printf 'origin\n';;
@@ -846,7 +848,8 @@ case "$*" in
  *tar.exe*) cat >/dev/null; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-new"; exit 0;;
  *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || exit 1; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
- *--show-toplevel*) printf '/checkout\n/checkout/.git\n'; exit 0;;
+ *--show-toplevel*) printf '/checkout\n'; exit 0;;
+ *--git-common-dir*) printf '/checkout/.git\n'; exit 0;;
  *get-url*) printf 'https://example.test/project.git\n'; exit 0;;
  *"'remote'"*) printf 'origin\n'; exit 0;;
  *"'config'"*) exit 1;;
