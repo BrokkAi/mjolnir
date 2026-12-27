@@ -1208,6 +1208,7 @@
     "A prompt can contain at most %d files": "Un prompt peut contenir au plus %d fichiers",
     "A prompt can contain at most %d images": "Un prompt peut contenir au plus %d images",
     "A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": "Un prompt en file d'attente n'a pas pu être ajouté à votre brouillon. Il a été enregistré comme brouillon détaché. Pour le récupérer, ouvrez Espaces de travail dans le tableau de bord du terminal, sélectionnez cet espace de travail, puis choisissez Brouillons.",
+    "A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": "Un prompt en file d'attente n'a pas pu être ajouté à votre brouillon : %s. Il a été enregistré comme brouillon détaché. Pour le récupérer, ouvrez Espaces de travail dans le tableau de bord du terminal, sélectionnez cet espace de travail, puis choisissez Brouillons.",
     "A queued prompt was refused and returned to your draft.": "Un prompt en file d'attente a été refusé et remis dans votre brouillon.",
     "A queued prompt was refused and returned to your draft: %s": "Un prompt en file d'attente a été refusé et remis dans votre brouillon : %s",
     "A readiness probe is still pending": "Une sonde de disponibilité est toujours en attente",

@@ -452,6 +452,16 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 			}
 			dtEqual(t, told, []string{test.notice})
 		}
+		if test.phase == core.MovePhaseFailed {
+			// A notice stored before the sentence was fixed still names the
+			// merge error and still reads in each reader's language.
+			legacy := l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "merge error")
+			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
+				if got := legacy.In(l10n.For(lang)); got == legacy.English() || !strings.Contains(got, "merge error") {
+					t.Fatalf("a stored detached-draft notice reads %q in %s", got, lang)
+				}
+			}
+		}
 		if test.phase != core.MovePhaseCancelled {
 			continue
 		}

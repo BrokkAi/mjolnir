@@ -429,6 +429,11 @@ func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*Startup
 	})
 }
 
+// Detached-draft notices stored before the notice became a fixed sentence
+// still carry this format in session_notices and conversation history, and
+// each reader words them from the catalogs, so its translations must stay.
+var _ = l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "")
+
 func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
 	var sessionID, stepJSON string
 	found, err := valuesOptional(conn.QueryRow(`SELECT session_id,step_json FROM startup_steps
