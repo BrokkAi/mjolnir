@@ -242,7 +242,10 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 			detail = view.Error.Detail()
 		}
 	}
-	for _, want := range []string{host, "No space left on device", "will not be restarted until space is freed"} {
+	if strings.Contains(detail, "No space left on device") {
+		t.Fatalf("raw write error in %q", detail)
+	}
+	for _, want := range []string{host, "ran out of disk space: a write failed for lack of space", "will not be restarted until space is freed"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("detail %q does not mention %q", detail, want)
 		}
