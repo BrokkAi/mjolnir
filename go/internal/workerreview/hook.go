@@ -213,7 +213,8 @@ fetch_refspecs_of() {
 # prints the branch for a name alone and the data otherwise. A ref holds one
 # when it is under refs/remotes/, is no symref, the pushed remote's refspecs
 # write it from exactly one source, refs/heads/<branch>, after negative
-# refspecs, and no other remote's refspecs can write it.
+# refspecs, and no other remote's refspecs can write it. A name alone is
+# checked against the refspecs only; its caller refuses a symref itself.
 remote_branches() {
   LC_ALL=C awk '
     function matches(pattern, name,   star, head, tail) {
@@ -288,6 +289,7 @@ remote_default_branch() {
     git rev-parse --verify --quiet "$default_target^{commit}" 2>/dev/null && return 0
   fi
   for cm_branch in main master; do
+    git symbolic-ref -q "refs/remotes/$1/$cm_branch" >/dev/null 2>&1 && continue
     [ "$(printf 'refs/remotes/%s/%s\n' "$1" "$cm_branch" | remote_branches)" = "$cm_branch" ] || continue
     git rev-parse --verify --quiet "refs/remotes/$1/$cm_branch^{commit}" 2>/dev/null && return 0
   done
@@ -295,7 +297,8 @@ remote_default_branch() {
 }
 # Treat conventional and configured default branch names as protected.
 # The cached HEAD must name the branch that its own path names
-# (core.CachedRemoteHead).
+# (core.CachedRemoteHead). git symbolic-ref follows a chain of symrefs to
+# its end, so the target is never a symref.
 valid_remote_head() {
   default_target=$(git symbolic-ref -q "refs/remotes/$1/HEAD" 2>/dev/null) || return 1
   default_branch=$(printf '%s\n' "$default_target" | remote_branches) || return 1

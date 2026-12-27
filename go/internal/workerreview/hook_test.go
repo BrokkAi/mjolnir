@@ -1647,6 +1647,26 @@ func TestHookRefusesARemoteHeadThatNamesAnotherRemotesRef(t *testing.T) {
 	}
 }
 
+func TestHookRefusesADefaultBranchRefThatIsASymref(t *testing.T) {
+	temp, root, reviewed := hookTestReviewedFeature(t)
+	hookTestForkRemote(t, temp, root)
+	branch := testsGit(root, "branch", "--show-current")
+	testsGit(root, "checkout", "-qb", "side", reviewed+"~2")
+	hookTestCommitFile(t, root, "upstream.txt", []byte("unreviewed\n"))
+	hookTestPushUngated(t, root, "origin/fork", "HEAD:refs/heads/main")
+	testsGit(root, "checkout", "-q", branch)
+	testsGit(root, "fetch", "-q", "origin/fork")
+	// origin's refspecs write refs/remotes/origin/main, but as a symref it
+	// shows origin/fork's branch.
+	testsGit(root, "update-ref", "-d", "refs/remotes/origin/main")
+	testsGit(root, "symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/fork/main")
+	testsGit(root, "merge", "-q", "--no-edit", "refs/remotes/origin/fork/main")
+	// Git follows origin's cached HEAD through refs/remotes/origin/main.
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+	testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+}
+
 // The hook and core.TrackedBranch must read the same refspecs the same way.
 func TestHookRemoteBranchesAgreeWithTrackedBranch(t *testing.T) {
 	start := strings.Index(script, "# Every remote's fetch refspecs")
