@@ -2980,48 +2980,42 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 	}
 }
 
-// Refreshing recorded SSH settings from the machine takes the machine's user
-// with its arguments: a recorded `bob` with `-l alice` and a machine with
-// user `alice` are one login, and the recorded user with the machine's
-// arguments would log in as bob.
-func TestRefreshedSSHSettingsKeepTheLoginTheyWereComparedOn(t *testing.T) {
-	// A host that holds the user, now written as a user and a host, is the
-	// same login, but the refresh joins the recorded host with the machine's
-	// user, so it must not follow: bob@bob@box is another login.
-	bobAtBox := TargetRuntimeSettings{Kind: TargetTemplateSshBare{}.KindName(), Connection: TargetConnectionSsh{SSH: SshConnection{Host: "bob@box"}}}
-	bobUser := "bob"
-	split := SshConnection{Host: "box", User: &bobUser, ExtraArgs: []string{"-i", "k2"}}
-	splitSettings := TargetRuntimeSettings{Kind: bobAtBox.Kind, Connection: TargetConnectionSsh{SSH: split}}
-	for name, refreshed := range map[string]*TargetRuntimeSettings{
-		"FollowingMachine":      bobAtBox.FollowingMachine(MachineSsh{SSH: split}),
-		"WithCurrentSSHOptions": bobAtBox.WithCurrentSSHOptions(&splitSettings),
-	} {
-		if refreshed != nil {
-			connection := refreshed.Connection.(TargetConnectionSsh).SSH
-			if destination := sshDestination(&connection); destination != "bob@box" {
-				t.Errorf("%s refreshed bob@box to %s", name, destination)
-			}
-		}
-	}
-
+// Refreshing recorded SSH settings from the machine keeps the recorded
+// host and user, which the placement's locator names, and takes how to
+// connect from the machine, only when both give ssh the same destination.
+// A host that holds the user (`bob@box`) is the same destination as that
+// user and host, so a rotated key follows. A login moved between the user
+// and -l is another destination text, so nothing follows it, and the
+// address family is no reason to call two destinations one.
+func TestRefreshedSSHSettingsKeepTheRecordedDestination(t *testing.T) {
 	bob, alice := "bob", "alice"
 	kind := TargetTemplateSshBare{}.KindName()
-	recorded := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: SshConnection{Host: "box", User: &bob, ExtraArgs: []string{"-l", "alice"}}}}
-	now := SshConnection{Host: "box", User: &alice, ExtraArgs: []string{"-i", "k2"}}
-	current := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: now}}
-	for name, refreshed := range map[string]*TargetRuntimeSettings{
-		"FollowingMachine":      recorded.FollowingMachine(MachineSsh{SSH: now}),
-		"WithCurrentSSHOptions": recorded.WithCurrentSSHOptions(&current),
-	} {
+	refresh := func(recorded, now SshConnection) map[string]*TargetRuntimeSettings {
+		settings := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: recorded}}
+		current := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: now}}
+		return map[string]*TargetRuntimeSettings{
+			"FollowingMachine":      settings.FollowingMachine(MachineSsh{SSH: now}),
+			"WithCurrentSSHOptions": settings.WithCurrentSSHOptions(&current),
+		}
+	}
+	now := SshConnection{Host: "box", User: &bob, ExtraArgs: []string{"-i", "k2"}}
+	for name, refreshed := range refresh(SshConnection{Host: "bob@box", ExtraArgs: []string{"-i", "k1"}}, now) {
 		if refreshed == nil {
-			t.Fatalf("%s did not follow the machine", name)
+			t.Fatalf("%s did not follow bob@box to box with user bob", name)
 		}
 		connection := refreshed.Connection.(TargetConnectionSsh).SSH
-		if connection.User == nil || *connection.User != "alice" || !slices.Equal(connection.ExtraArgs, now.ExtraArgs) {
-			t.Errorf("%s gave user %v with %q, want alice with %q", name, connection.User, connection.ExtraArgs, now.ExtraArgs)
+		if connection.Host != "bob@box" || connection.User != nil || !slices.Equal(connection.ExtraArgs, now.ExtraArgs) {
+			t.Errorf("%s refreshed bob@box to %+v", name, connection)
 		}
-		if connection.User == now.User {
-			t.Errorf("%s shares the machine's user value", name)
+	}
+	for name, refreshed := range refresh(SshConnection{Host: "box", User: &bob, ExtraArgs: []string{"-l", "alice"}}, SshConnection{Host: "box", User: &alice}) {
+		if refreshed != nil {
+			t.Errorf("%s followed a login moved from -l to the user", name)
 		}
+	}
+	four := SshConnection{Host: "box", User: &alice, ExtraArgs: []string{"-4"}}
+	six := SshConnection{Host: "box", ExtraArgs: []string{"-6", "-l", "alice"}}
+	if compareSSHPlaces(four, six) != sshPlaceUnknown {
+		t.Errorf("alice@box -4 and box -6 -l alice compare %v, want unknown", compareSSHPlaces(four, six))
 	}
 }

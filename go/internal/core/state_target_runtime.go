@@ -300,14 +300,12 @@ func (s *TargetRuntimeSettings) FollowingMachine(machine Machine) *TargetRuntime
 
 // withSSHOptionsOf is these settings with recorded, the connection they
 // hold, taking how to connect from now, which reaches the same place. The
-// user comes from now too: the comparison read the login from the user and
-// the arguments together, so the recorded user with now's arguments could
-// log in as someone else.
+// host and user stay as recorded: the placement's locator names that host,
+// and sameSSHPlace has shown they give ssh the same destination as now's.
 func (s *TargetRuntimeSettings) withSSHOptionsOf(recorded, now SshConnection) *TargetRuntimeSettings {
 	refreshed := *s
 	refreshed.Environment = maps.Clone(s.Environment)
 	connection := recorded
-	connection.User = cloneStringPtr(now.User)
 	connection.IdentityFile = cloneStringPtr(now.IdentityFile)
 	connection.ExtraArgs = slices.Clone(now.ExtraArgs)
 	refreshed.Connection = TargetConnectionSsh{SSH: connection}
@@ -345,14 +343,11 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 
 // sameSSHPlace reports whether two SSH connections certainly reach the same
 // place (compareSSHPlaces) with the same EC2 provisioning operation, or none
-// for both, so recorded settings may take how to connect from now. The host
-// must also be written the same way: a placement's locator names the
-// recorded host, and the refresh joins it with now's user, so `bob@box`
-// with user bob would log in as bob@bob.
+// for both, so recorded settings may take how to connect from now.
 func sameSSHPlace(recorded, now SshConnection) bool {
 	recOp, recOK := Ec2OperationOf(recorded)
 	nowOp, nowOK := Ec2OperationOf(now)
-	return recOK == nowOK && recOp == nowOp && recorded.Host == now.Host && compareSSHPlaces(recorded, now) == sshPlaceSame
+	return recOK == nowOK && recOp == nowOp && compareSSHPlaces(recorded, now) == sshPlaceSame
 }
 
 // sshPlaceMatch is what two SSH connections' settings say about whether
@@ -371,22 +366,26 @@ const (
 
 // compareSSHPlaces compares where two SSH connections reach: the host, the
 // login user and the port. It reads only plain settings and does not try to
-// copy ssh's own reading, which depends on ~/.ssh/config. Settings that
-// differ only in options that say how to connect are one place, whatever
-// the other arguments mean. Otherwise every argument must be read, the
-// arguments not read as a user or port must be the same on both sides, and
-// then the user and port decide. Routing acts only on sshPlaceSame;
-// removing a checkout or a machine needs sshPlaceDifferent.
+// copy ssh's own reading, which depends on ~/.ssh/config.
 //
-// A machine's host may hold a user (`bob@box`), so both sides are read as
-// ssh reads the destination it is given.
+// Only connections that give ssh the same destination text are the same
+// place. Among those, settings that differ only in options that say how to
+// connect are one place, whatever the other arguments mean; otherwise every
+// argument must be read, the arguments not read as a user or port must be
+// the same on both sides, and the user and port must agree. Different
+// destination text is at most unknown, unless the host or a plain user or
+// port certainly differs; for that the destination is split as ssh splits
+// it, at its last `@`, since a machine's host may hold a user (`bob@box`).
+// Routing acts only on sshPlaceSame; removing a checkout or a machine needs
+// sshPlaceDifferent.
 func compareSSHPlaces(a, b SshConnection) sshPlaceMatch {
+	sameDestination := sshDestination(&a) == sshDestination(&b)
 	a, b = sshConnectionTo(sshDestination(&a), a.ExtraArgs), sshConnectionTo(sshDestination(&b), b.ExtraArgs)
 	if a.Host != b.Host {
 		return sshPlaceDifferent
 	}
 	placeA, placeB := readSSHPlace(a), readSSHPlace(b)
-	if equalStringPtr(a.User, b.User) && slices.Equal(placeA.where, placeB.where) {
+	if sameDestination && slices.Equal(placeA.where, placeB.where) {
 		return sshPlaceSame
 	}
 	if !placeA.read || !placeB.read || !slices.Equal(placeA.other, placeB.other) {
@@ -396,7 +395,7 @@ func compareSSHPlaces(a, b SshConnection) sshPlaceMatch {
 	switch {
 	case user == sshPlaceDifferent || port == sshPlaceDifferent:
 		return sshPlaceDifferent
-	case user == sshPlaceSame && port == sshPlaceSame:
+	case sameDestination && user == sshPlaceSame && port == sshPlaceSame:
 		return sshPlaceSame
 	}
 	return sshPlaceUnknown

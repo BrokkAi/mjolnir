@@ -219,6 +219,23 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 	if compareSSHPlaces(machines[2], machines[4]) != sshPlaceSame {
 		t.Errorf("a host that holds the user is not the same place as that user and host")
 	}
+	// Whenever recorded settings follow a machine, the refreshed connection
+	// gives ssh the machine's command line and keeps the recorded host,
+	// which the placement's locator names.
+	for _, recorded := range machines {
+		for _, machine := range machines {
+			settings := TargetRuntimeSettings{Kind: TargetTemplateSshBare{}.KindName(), Connection: TargetConnectionSsh{SSH: recorded}}
+			refreshed := settings.FollowingMachine(MachineSsh{SSH: machine})
+			if refreshed == nil {
+				continue
+			}
+			connection := refreshed.Connection.(TargetConnectionSsh).SSH
+			got, want := SshTargetFromSshConnection(&connection), SshTargetFromSshConnection(&machine)
+			if got.Destination != want.Destination || !slices.Equal(got.SSHArgs, want.SSHArgs) || connection.Host != recorded.Host {
+				t.Errorf("following %+v from %+v gives %+v", machine, recorded, connection)
+			}
+		}
+	}
 
 	for _, group := range readable {
 		for _, a := range group {
