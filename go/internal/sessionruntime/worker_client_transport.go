@@ -305,24 +305,20 @@ func ClipCatchUpPage(page RelayEventPage, previous *core.RelayCursor, frontier *
 		if through.Ordinal < frontier.Ordinal {
 			// The page ended short of the frontier, because the next event
 			// did not fit or could not be read, so it can end between an event
-			// and the mode restatement committed with it. Leave the last event,
-			// with the restatements after it, to the next page. The frontier is
-			// a commit boundary, so a page that reaches it keeps everything. A
-			// page that is one such group keeps it, so catch-up always
-			// advances; it is whole, because an event (at most
-			// core.RelayEventByteBudget) and its restatements always fit in a
-			// core.RelayReplayByteBudget page. An event has at most
-			// len(core.SessionModeKeys) restatements (core.ModeRestatements,
-			// checked by stageModeRestatements), so the scan back stops there
-			// even in a run of mode values the worker stated one by one.
-			last := len(events) - 1
-			floor := max(0, last-len(core.SessionModeKeys))
-			for last > floor && core.RelayEventFollowsItsPredecessor(&events[last]) {
-				last--
+			// and the mode restatements committed with it. Leave that group to
+			// the next page: the nearest safe cut is at most
+			// len(core.SessionModeKeys) events back. The frontier is a commit
+			// boundary, so a page that reaches it keeps everything. A page that
+			// is one such group keeps it, so catch-up always advances; it is
+			// whole, because an event (at most core.RelayEventByteBudget) and
+			// its restatements always fit in a core.RelayReplayByteBudget page.
+			cut := len(events)
+			for cut > 0 && !core.RelayRestatementBoundary(events, cut) {
+				cut--
 			}
-			if last > 0 {
-				events = events[:last]
-				through = core.RelayCursor{Ordinal: events[last-1].Ordinal, Digest: events[last-1].Digest}
+			if cut > 0 && cut < len(events) {
+				events = events[:cut]
+				through = core.RelayCursor{Ordinal: events[cut-1].Ordinal, Digest: events[cut-1].Digest}
 			}
 		}
 		return RelayEventPage{

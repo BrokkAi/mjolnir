@@ -1355,9 +1355,11 @@ func TestProjectionNeverHoldsAnEventWithoutItsModeRestatement(t *testing.T) {
 	}
 	durablePlan("at the frontier")
 
-	// Mode values the worker stated one by one, each its own commit. An event
-	// has at most len(core.SessionModeKeys) restatements, so neither cut may
-	// grow by more than that across such a run.
+	// Mode values the worker stated one by one, each its own commit, end any
+	// restatement group, so neither cut may move by more than
+	// len(core.SessionModeKeys) events across such a run.
+	record(core.RelayObservationWarning{Message: "before the run"})
+	record(core.RelayObservationWarning{Message: "before the run"})
 	run := 2 * projectionTransactionEventBudget
 	for range run {
 		record(restated)
@@ -1376,7 +1378,7 @@ func TestProjectionNeverHoldsAnEventWithoutItsModeRestatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if held := cut - page.ThroughOrdinal; held != uint64(1+len(core.SessionModeKeys)) {
+	if held := cut - page.ThroughOrdinal; held > uint64(len(core.SessionModeKeys)) {
 		t.Errorf("a page inside a run of stated modes held back %d events", held)
 	}
 	if _, err := session.ApplyEventPage(t.Context(), page); err != nil {
@@ -1398,8 +1400,9 @@ func TestProjectionNeverHoldsAnEventWithoutItsModeRestatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := start + uint64(projectionTransactionEventBudget+len(core.SessionModeKeys)); stored.AppliedEventOrdinal != want {
-		t.Errorf("the first transaction inside a run of stated modes ended at %d, not %d", stored.AppliedEventOrdinal, want)
+	if applied := stored.AppliedEventOrdinal - start; applied < uint64(projectionTransactionEventBudget) ||
+		applied > uint64(projectionTransactionEventBudget+len(core.SessionModeKeys)) {
+		t.Errorf("the first transaction inside a run of stated modes applied %d events", applied)
 	}
 	durablePlan("inside a run of stated modes")
 }

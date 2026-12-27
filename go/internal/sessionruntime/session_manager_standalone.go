@@ -1638,14 +1638,11 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 		if pollingStopped(ctx) {
 			return core.RelayCursor{}, errPollingStopped
 		}
-		// A transaction never ends just before a mode restatement, which the
-		// worker committed with the event before it. An event has at most
-		// len(core.SessionModeKeys) restatements (core.ModeRestatements,
-		// checked by stageModeRestatements), so a run of mode values the
-		// worker stated one by one still ends the transaction there.
+		// A transaction never separates an event from the mode restatements
+		// the worker committed with it; the nearest safe cut is at most
+		// len(core.SessionModeKeys) events on.
 		end := min(start+projectionTransactionEventBudget, len(events))
-		limit := min(end+len(core.SessionModeKeys), len(events))
-		for end < limit && core.RelayEventFollowsItsPredecessor(&events[end]) {
+		for end < len(events) && !core.RelayRestatementBoundary(events, end) {
 			end++
 		}
 		if err := s.applyEventChunk(ctx, events[start:end], page.Clock, now, historyFloorMs); err != nil {
