@@ -5903,45 +5903,58 @@ var submoduleStatus = []string{
 }
 
 // statusDirty runs `git status` with arguments, which compare submodules, in
-// checkout and reports whether it found a change. A submodule below it that
-// Git cannot read is refused first (unreadableGitFiles). After a warning,
-// the walk for untracked files is checked when status lists them. Status
-// also leaves out a submodule it cannot look up, and the tracked scan
-// compares only a submodule's commit, so each submodule present is then
-// asked in turn, as status asks it, untracked files included. After a
-// warning every one is asked, even once a change is found, so a refusal
-// names each folder Git cannot read in any of them, and a change does not
-// hide a folder Git cannot read: both are returned.
+// checkout and reports whether it found a change. After a warning, the walk
+// for untracked files is checked when status lists them. Status also leaves
+// out a submodule it cannot look up, and the tracked scan compares only a
+// submodule's commit, so each submodule present is then asked in turn, as
+// status asks it, untracked files included. After a warning every one is
+// asked, even once a change is found, so a refusal names each folder Git
+// cannot read in any of them, and a change does not hide a folder Git
+// cannot read: both are returned.
 //
-// Where Git refuses the metadata of a submodule below checkout, it cannot
-// compare that tree, so no status runs in it, and where it refuses
-// checkout's own tracked scan, no further one runs: the tracked paths of
-// every checkout the metadata check reached are looked up instead
+// Where status stops, only the repositories Git cannot read that stop it,
+// at every level, are named (repositoryStops), and any other stop leaves
+// Git's failure. Status skips a submodule in a folder it cannot search
+// without a word, so every submodule below checkout whose metadata Git
+// cannot read, looked up before the status runs (unreadableGitFiles), is
+// named too once Git's failure is known not to stand. Git cannot compare the tree of such a submodule, so
+// no status runs in it, and where status stops in checkout, no further one
+// runs: the tracked paths of every checkout the walk reached, less checkout
+// itself when status finished, are looked up instead
 // (unreadableTrackedFolders). That refusal names every folder there that
 // hides a tracked path Git looks up, and nothing below a submodule whose
-// .git Git cannot read. A change checkout's own scan found is returned with
-// it; no other change in that tree is reported. Where status stops only at
-// repositories in place of a file in checkout (stoppedAtRepositories), the
-// tracked paths of each checkout it reached are looked up too.
+// .git Git cannot read. A change checkout's own status found is returned
+// with it; no other change in that tree is reported.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
-	walked, err := unreadableGitFiles(runner, checkout, action)
-	if err != nil {
-		return false, unreadableTrackedFolders(runner, checkout, walked, err, action)
-	}
-	scan, err := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
+	walked, walkErr := unreadableGitFiles(runner, checkout, action)
+	scan, failure := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
 	dirty := len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0
-	// A scan Git finished looked up every tracked path of checkout itself;
-	// one it stopped did not.
-	looked := walked[1:]
-	if scan.Status == 128 {
-		looked = walked
-	}
-	err = stoppedAtRepositories(runner, checkout, nil, nil, arguments, action, scan.Status, err)
-	if _, refused := errors.AsType[*unreadableCheckoutError](err); refused {
-		return dirty, unreadableTrackedFolders(runner, checkout, looked, err, action)
-	}
-	if err != nil {
+	stops := repositoryStops{runner: runner, action: action, nested: submoduleStatusCommand(arguments)}
+	err := stops.refusal(checkout, nil, arguments, scan.Status, failure)
+	found, refused := errors.AsType[*unreadableCheckoutError](err)
+	if err != nil && !refused {
 		return false, err
+	}
+	// After a status that stopped, any failure to ask leaves Git's.
+	stopped := scan.Status != 0
+	if found, err = keepUnreadable(checkout, found, walkErr); err != nil {
+		if stopped {
+			return false, failure
+		}
+		return false, err
+	}
+	if found != nil {
+		// A status Git finished looked up every tracked path of checkout
+		// itself; one it stopped did not.
+		looked := walked[1:]
+		if stopped {
+			looked = walked
+		}
+		err := unreadableTrackedFolders(runner, checkout, looked, found, action)
+		if _, refused := errors.AsType[*unreadableCheckoutError](err); stopped && !refused {
+			return false, failure
+		}
+		return dirty, err
 	}
 	if len(bytes.TrimSpace(scan.Stderr)) == 0 {
 		return dirty, nil
