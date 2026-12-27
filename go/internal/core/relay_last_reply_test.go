@@ -16,7 +16,7 @@ func TestRelayLastReplyTextSelection(t *testing.T) {
 	s.Execution = RelayExecutionStateRunning
 	s.resetLastReplyItem()
 	send := func(text, rating string, ordinal uint64) bool {
-		event := RelayObservationSessionUpdate{RatingItem: rating, Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{Content: credentialsTextBlock(text)}}}
+		event := RelayObservationSessionUpdate{ReplyItem: rating, Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{Content: credentialsTextBlock(text)}}}
 		changed, err := s.ApplySessionUpdate(&event, ordinal, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -76,7 +76,7 @@ func TestRelayLastReplyNamedChunks(t *testing.T) {
 	if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 6 {
 		t.Fatalf("interleaved reply: %+v", s)
 	}
-	closing := RelayObservationSessionUpdate{RatingItem: "agent:A", Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall}}
+	closing := RelayObservationSessionUpdate{ReplyItem: "agent:A", Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall}}
 	if _, err := s.ApplySessionUpdate(&closing, 7, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestRelayLastReplyPromptStarts(t *testing.T) {
 func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 	idA, idB := acpschema.MessageId("A"), acpschema.MessageId("B")
 	chunk := func(id *acpschema.MessageId, rating, text string) RelayObservationSessionUpdate {
-		return RelayObservationSessionUpdate{RatingItem: rating, Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}}
+		return RelayObservationSessionUpdate{ReplyItem: rating, Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}}
 	}
 	type reply struct {
 		id     *acpschema.MessageId
@@ -237,10 +237,10 @@ func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 // An escape left open by a reply without a name ends with that reply: the
 // next unnamed reply after a tool call, a new turn or a cleared context
 // draws its own text. A named reply's escape continues across a tool call.
-// Without a classifier the chunks are unrated, and the relay names the
-// unnamed reply only until the daemon seeds its history; the history then
-// continues the open reply (a known divergence from the transcript). A rated
-// chunk names its reply from the journal, as the transcript does.
+// Chunks journaled without an item, as a worker without a classifier wrote
+// them before #3147, leave the relay to name the unnamed reply itself. A
+// chunk with an item names its reply from the journal, as the transcript
+// does.
 func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 	idA, idB := acpschema.MessageId("A"), acpschema.MessageId("B")
 	text := func(id *acpschema.MessageId, text string) *RelayObservationSessionUpdate {
@@ -289,7 +289,7 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 		s.Execution = RelayExecutionStateRunning
 		s.resetLastReplyItem()
 		rated := func(event *RelayObservationSessionUpdate, ordinal uint64) bool {
-			event.RatingItem = s.MessageRatingItem(&event.Update, ordinal)
+			s.RecordReplyItem(event, ordinal, true)
 			return apply(t, s, event, ordinal)
 		}
 		rated(text(&idA, "answer"), 3)
@@ -432,7 +432,8 @@ func TestRelayEndedUnnamedRepliesLeaveNoState(t *testing.T) {
 	apply := func(update acpschema.SessionUpdate) {
 		t.Helper()
 		ordinal++
-		event := RelayObservationSessionUpdate{Update: update, RatingItem: s.MessageRatingItem(&update, ordinal)}
+		event := RelayObservationSessionUpdate{Update: update}
+		s.RecordReplyItem(&event, ordinal, true)
 		if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -569,10 +570,10 @@ func TestRelayDismissalSetsAsideACompletedGoalTurn(t *testing.T) {
 	}
 }
 
-// Unrated text that names no reply is a reply of its own to the relay: an
-// escape such text leaves open while the turn is idle ends at the next turn
-// start, so the first unnamed text of the new turn draws, as on builds before
-// #3072, although the history continues the reply that wrote last (#3147).
+// Text journaled without an item or a name, as a worker without a classifier
+// wrote it before #3147, is a reply of its own to the relay: an escape such
+// text leaves open while the turn is idle ends at the next turn start, so the
+// first unnamed text of the new turn draws, as on builds before #3072.
 func TestRelayUnratedUnnamedEscapeEndsAtATurnStart(t *testing.T) {
 	snapshot := NewRelaySnapshot("s")
 	s := &snapshot
@@ -616,7 +617,7 @@ func TestRelayReplyNamedLikeAnItemKeepsItsEscape(t *testing.T) {
 			t.Helper()
 			event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}}
 			if rated {
-				event.RatingItem = s.MessageRatingItem(&event.Update, ordinal)
+				s.RecordReplyItem(&event, ordinal, true)
 			}
 			if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
 				t.Fatal(err)

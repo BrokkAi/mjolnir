@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -704,13 +705,26 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.committed = committed
-	for range 2 {
+	const message = "EC2 Move destination cleanup remains pending; retry in 30s"
+	for i, want := range []string{"WARN", "DEBUG", "WARN"} {
+		if i == 2 {
+			aws.mu.Lock()
+			aws.code = "AuthFailure"
+			aws.mu.Unlock()
+		}
 		state.resumeMoveDestinationCleanups(t.Context(), true)
 		checkCleanupNotices(t, state, session.ID, 0)
+		pollDaemonTest(t, 30*time.Second, "Move cleanup retry diagnostic", func() bool { return strings.Count(logs.String(), message) >= i+1 })
+		var lines []string
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, message) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != i+1 || !strings.Contains(lines[i], "level="+want) || !strings.Contains(lines[i], fmt.Sprintf("req-%d", i+1)) {
+			t.Errorf("attempt %d want %s, got %v", i+1, want, lines)
+		}
 	}
-	pollDaemonTest(t, 30*time.Second, "Move cleanup retry warning", func() bool {
-		return strings.Contains(logs.String(), "EC2 Move destination cleanup remains pending; retry in 30s")
-	})
 	text := logs.String()
 	if !aws.saw("TerminateInstances", instance) || !strings.Contains(text, "retry-fixture-denied") {
 		t.Fatalf("missing EC2 denial in cleanup retry: %s", text)

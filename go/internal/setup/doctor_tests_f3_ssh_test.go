@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func f3Remediation(t *testing.T, check DoctorCheck) string {
@@ -121,7 +122,7 @@ func TestSSHPodmanChecksSkipHostLimitsWhenTheHostIsUnreachable(t *testing.T) {
 		ContainerTemplate: container("ubuntu:24.04"),
 	}})
 
-	checks := sshPodmanChecks(configStatus{Value: &config}, executor, false)
+	checks := sshPodmanChecks(configStatus{Value: &config}, newSSHReachability(executor), executor, false)
 
 	if len(checks) != 1 {
 		t.Fatalf("%+v", checks)
@@ -143,7 +144,7 @@ func TestSSHPodmanCheckExplainsWhenDurabilityCannotBeVerified(t *testing.T) {
 	ssh := core.SshTargetFromSshConnection(f3Ptr(sshConnection()))
 
 	readyExecutor := sshPodmanProbeExecutor(t, lingerProbe{0, "yes\n", ""})
-	ready, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", readyExecutor, false)
+	ready, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", newSSHReachability(readyExecutor), readyExecutor, false)
 	if ready.ID != "runtime.ssh-podman:remote" {
 		t.Fatal(ready.ID)
 	}
@@ -179,7 +180,7 @@ func TestSSHPodmanCheckExplainsWhenDurabilityCannotBeVerified(t *testing.T) {
 	}
 
 	disabledExecutor := sshPodmanProbeExecutor(t, lingerProbe{0, "no\n", ""})
-	disabled, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", disabledExecutor, false)
+	disabled, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", newSSHReachability(disabledExecutor), disabledExecutor, false)
 	if disabled.Status != CheckStatusWarning {
 		t.Fatalf("%+v", disabled)
 	}
@@ -197,7 +198,7 @@ func TestSSHPodmanCheckExplainsWhenDurabilityCannotBeVerified(t *testing.T) {
 	}
 
 	unknownExecutor := sshPodmanProbeExecutor(t, lingerProbe{127, "", "sh: loginctl: not found\n"})
-	unknown, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", unknownExecutor, false)
+	unknown, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", newSSHReachability(unknownExecutor), unknownExecutor, false)
 	if unknown.Status != CheckStatusWarning {
 		t.Fatalf("%+v", unknown)
 	}
@@ -224,7 +225,7 @@ func TestSSHPodmanCheckReportsTheSharedSSHRemediationBeforeProbingPodman(t *test
 	executor := newFakeExecutor(respond(failed("dev@example.test: Permission denied (publickey).")))
 
 	ssh := core.SshTargetFromSshConnection(f3Ptr(sshConnection()))
-	check, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", executor, false)
+	check, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", newSSHReachability(executor), executor, false)
 
 	if check.Status != CheckStatusFixable {
 		t.Fatalf("%+v", check)
@@ -247,7 +248,7 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 	roomy := output("home=/home/dev\nstorage=41943040\t491134172\t100000000\t/\t/tmp\n")
 	executor := newFakeExecutor(respond(full))
 	config := sshBareConfig()
-	checks := storageChecks(configStatus{Value: &config}, executor)
+	checks := storageChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 	if len(checks) != 1 {
 		t.Fatalf("%+v", checks)
 	}
@@ -279,7 +280,7 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 	}
 
 	executor = newFakeExecutor(respond(roomy))
-	checks = storageChecks(configStatus{Value: &config}, executor)
+	checks = storageChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 	if len(checks) == 0 || checks[0].Status != CheckStatusReady {
 		t.Fatalf("%+v", checks)
 	}
@@ -292,9 +293,8 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 // probe finds no filesystem, is named beside what the others measured, with
 // the targets that use it when another connection shares its destination
 // but never its `ssh` arguments, which can hold secrets. A connection that
-// does not answer is named too while another answers; a host no connection
-// answers is left to its access checks. The probes run at once, and their
-// answers are read in probe order.
+// does not answer is named too. The probes run at once, and their answers are
+// read in probe order.
 func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	const (
 		alice = "alice@example.test"
@@ -362,7 +362,6 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 		{"the other connection that shares the destination fails", &alicePortTarget, map[string]core.CommandOutput{alice: stale}, CheckStatusWarning,
 			"/: 42.95 GB free. Could not measure free space through alice@example.test (alice): df: /srv: Stale file handle",
 			"Check that `df` runs on the host."},
-		{"no connection answers", nil, map[string]core.CommandOutput{alice: unreachable, bob: unreachable}, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			second, want := bobTarget, []string{alice, bob}
@@ -399,15 +398,9 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 				}
 				return answers[*command.SSHDestination], nil
 			}}
-			checks := storageChecks(configStatus{Value: &config}, executor)
+			checks := storageChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 			if slices.Sort(probed); !slices.Equal(probed, want) {
 				t.Errorf("probed %v", probed)
-			}
-			if c.status == "" {
-				if len(checks) != 0 {
-					t.Fatalf("%+v", checks)
-				}
-				return
 			}
 			if len(checks) != 1 {
 				t.Fatalf("%+v", checks)
@@ -429,6 +422,190 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	}
 }
 
+// Doctor decides once per run whether each SSH connection reaches its host,
+// and the storage check reads that answer instead of guessing it from the
+// storage probe's exit status 255 (#3240). The access checks of two targets
+// that share a connection ask `ssh true` once. A target that configures the
+// same connection for Windows asks its own question, with its own probe. A
+// connection whose access check failed is not probed for free space, so its
+// error is not repeated and costs no second probe deadline, but the paths it
+// leaves unmeasured keep the check from passing; a host no connection
+// reaches gets no storage check. A connection that passed its access check
+// and then drops during the storage probe is named, even when every
+// connection to the host drops. bob is a Podman target whose Podman check
+// fails while SSH works, which says nothing about whether the host answers.
+// No other check probes a connection whose access check failed either: each
+// one it would have probed says it was not checked and which access check
+// failed (#3245).
+func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
+	const (
+		alice = "alice@example.test"
+		bob   = "bob@example.test"
+		// aliceWindows is the connection alice-windows configures for
+		// Windows, as the executor tells it apart.
+		aliceWindows = "alice@example.test (windows)"
+	)
+	timedOut := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: connect to host example.test port 22: Connection timed out")}
+	dropped := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("Connection closed by 192.0.2.7 port 22")}
+	roomy := output("home=/home/bob\nstorage=41943040\t100000000\t58056960\t/\t/tmp\n")
+	config := "[machines.a]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nbuild_cache.remote = \"s3://example-cache\"\n\n" +
+		"[machines.b]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"bob\"\n\n" +
+		"[machines.w]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nos = \"windows\"\n\n" +
+		"[targets.alice]\nmachine = \"a\"\nkind = \"bare\"\n\n" +
+		"[targets.alice-windows]\nmachine = \"w\"\nkind = \"bare\"\n\n" +
+		"[targets.alice-podman]\nmachine = \"a\"\nkind = \"podman\"\nimage = \"example.invalid/podman\"\n\n" +
+		"[targets.alice-nitro]\nmachine = \"a\"\nkind = \"nitro\"\n\n" +
+		"[targets.bob]\nmachine = \"b\"\nkind = \"podman\"\nimage = \"example.invalid/podman\"\n\n" +
+		// The Nitro remote build cache check reads a bundle's namespace.
+		"[bundles.app]\nprimary_repo = \"app\"\n[[bundles.app.repositories]]\nid = \"app\"\ngithub = \"BrokkAi/mjolnir\"\ndestination = \"app\"\n"
+	// The checks that would probe alice's or bob's connection.
+	aliceProbed := []string{"build-cache.host:ssh:" + alice, "build-cache.remote:alice-nitro", "git.ssh-bare:alice", "sshd:alice", "sshd:alice-nitro", "sshd:alice-podman", "worker.target:alice"}
+	bobProbed := []string{"build-cache.host:ssh:" + bob, "sshd:bob"}
+	for _, c := range []struct {
+		name string
+		// unreachable are the connections whose access probe fails.
+		unreachable []string
+		// storage are the storage probes' answers by connection.
+		storage map[string]core.CommandOutput
+		// probed are the connections the storage check probes.
+		probed []string
+		// status is the storage check's, empty for none.
+		status      CheckStatus
+		detail      string
+		remediation string
+		// notChecked are the checks that say they probed nothing because
+		// an access check failed.
+		notChecked []string
+	}{
+		{"an unreachable connection is not probed again", []string{alice},
+			map[string]core.CommandOutput{alice: timedOut, bob: roomy}, []string{bob},
+			CheckStatusWarning,
+			"/: 42.95 GB free. Free space through alice@example.test was not measured because its SSH access check failed",
+			"Fix the failed SSH access check for this host first.", aliceProbed},
+		{"a Windows login's failure is its own", []string{aliceWindows},
+			map[string]core.CommandOutput{alice: roomy, bob: roomy}, []string{alice, bob},
+			CheckStatusReady, "/: 42.95 GB free.", "", []string{"git.ssh-bare:alice-windows", "worker.target:alice-windows"}},
+		{"every connection drops after its access check", nil,
+			map[string]core.CommandOutput{alice: dropped, bob: dropped}, []string{alice, bob},
+			CheckStatusWarning,
+			"Could not measure free space through alice@example.test: Connection closed by 192.0.2.7 port 22; " +
+				"Could not measure free space through bob@example.test: Connection closed by 192.0.2.7 port 22",
+			"Check that the host is reachable and `df` runs on it.", nil},
+		{"one connection drops after its access check", nil,
+			map[string]core.CommandOutput{alice: dropped, bob: roomy}, []string{alice, bob},
+			CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test: Connection closed by 192.0.2.7 port 22",
+			"Check that the host is reachable and `df` runs on it.", nil},
+		{"no connection reaches the host", []string{alice, bob},
+			map[string]core.CommandOutput{alice: timedOut, bob: timedOut}, nil,
+			"", "", "", append(slices.Clone(aliceProbed), bobProbed...)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			f2ConfigAt(t, config, path)
+			var lock sync.Mutex
+			var accessed, probed, unreachableProbes []string
+			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if command.SSHDestination == nil {
+					return failed(""), nil
+				}
+				destination := *command.SSHDestination
+				// A command built for a POSIX host quotes its remote
+				// arguments for the shell; one built for Windows does not.
+				posix := strings.HasPrefix(command.Args[len(command.Args)-1], "'")
+				if !posix {
+					destination = aliceWindows
+				}
+				lock.Lock()
+				defer lock.Unlock()
+				switch command.Purpose {
+				case "verify SSH connectivity":
+					accessed = append(accessed, destination)
+					if slices.Contains(c.unreachable, destination) {
+						return timedOut, nil
+					}
+					return output(""), nil
+				case "measure deployment host free space":
+					probed = append(probed, destination)
+					return c.storage[destination], nil
+				}
+				if slices.Contains(c.unreachable, destination) {
+					unreachableProbes = append(unreachableProbes, command.Purpose+" through "+destination)
+				}
+				// A POSIX host says it is one, so the platform probe does
+				// not go on to ask whether it is Windows.
+				if command.Purpose == "detect target platform" && posix {
+					return output("Linux x86_64\n"), nil
+				}
+				return failed(""), nil
+			}}
+			checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
+			if slices.Sort(accessed); !slices.Equal(accessed, []string{alice, aliceWindows, bob}) {
+				t.Errorf("access probes %v", accessed)
+			}
+			if slices.Sort(probed); !slices.Equal(probed, c.probed) {
+				t.Errorf("storage probes %v, want %v", probed, c.probed)
+			}
+			if len(unreachableProbes) > 0 {
+				t.Errorf("probed connections whose access check failed: %q", unreachableProbes)
+			}
+			statuses := map[string]CheckStatus{}
+			for _, check := range checks {
+				statuses[check.ID] = check.Status
+			}
+			notChecked := []string{}
+			for _, check := range checks {
+				if !strings.HasPrefix(check.Detail, "Not checked because") {
+					continue
+				}
+				notChecked = append(notChecked, check.ID)
+				// A check that probed nothing is not a pass, and every
+				// access check it names failed in this run.
+				named := strings.Split(check.Detail, "`")
+				if check.Status != CheckStatusUnsupported || len(named) < 3 {
+					t.Errorf("%s: %s %s", check.ID, check.Status, check.Detail)
+				}
+				for index := 1; index < len(named); index += 2 {
+					if statuses[named[index]] != CheckStatusFixable {
+						t.Errorf("%s names %s, which is %q", check.ID, named[index], statuses[named[index]])
+					}
+				}
+			}
+			if slices.Sort(notChecked); !slices.Equal(notChecked, slices.Sorted(slices.Values(c.notChecked))) {
+				t.Errorf("not checked %q, want %q", notChecked, slices.Sorted(slices.Values(c.notChecked)))
+			}
+			for _, check := range checks {
+				if !strings.HasPrefix(check.ID, "runtime.ssh-") {
+					continue
+				}
+				target := check.ID[strings.Index(check.ID, ":")+1:]
+				unreachable := slices.Contains(c.unreachable, map[string]string{"alice": alice, "alice-nitro": alice, "alice-podman": alice, "alice-windows": aliceWindows, "bob": bob}[target])
+				if unreachable != strings.Contains(check.Detail, "Connection timed out") || check.Status == CheckStatusReady && target != "alice" && target != "alice-windows" {
+					t.Errorf("%s: %s %s", check.ID, check.Status, check.Detail)
+				}
+			}
+			index := slices.IndexFunc(checks, func(check DoctorCheck) bool { return check.ID == "storage:ssh:example.test" })
+			if c.status == "" {
+				if index >= 0 {
+					t.Fatalf("%+v", checks[index])
+				}
+				return
+			}
+			if index < 0 {
+				t.Fatalf("no storage check for example.test: %v", f3CheckIDs(checks))
+			}
+			check := checks[index]
+			remediation := ""
+			if check.Remediation != nil {
+				remediation = *check.Remediation
+			}
+			if check.Status != c.status || check.Detail != c.detail || remediation != c.remediation {
+				t.Fatalf("got  %s %q %q\nwant %s %q %q", check.Status, check.Detail, remediation, c.status, c.detail, c.remediation)
+			}
+		})
+	}
+}
+
 // Hard-won: 9ef0cd60: a timed-out SSH probe was wrongly diagnosed as a missing OpenSSH installation.
 func TestSSHBareCheckProbeTimeoutRecommendsCheckingTheHostIsReachable(t *testing.T) {
 	executor := newFakeExecutor(respondErr(&core.CommandTimedOut{
@@ -438,7 +615,7 @@ func TestSSHBareCheckProbeTimeoutRecommendsCheckingTheHostIsReachable(t *testing
 	}))
 
 	config := sshBareConfig()
-	checks := sshBareChecks(configStatus{Value: &config}, executor)
+	checks := sshBareChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 
 	if checks[0].Status != CheckStatusFixable {
 		t.Fatalf("%+v", checks[0])
@@ -460,7 +637,7 @@ func TestSSHBareCheckConnectTimeoutRecommendsCheckingTheHostIsReachable(t *testi
 	executor := newFakeExecutor(respond(failed("ssh: connect to host example.test port 22: Connection timed out")))
 
 	config := sshBareConfig()
-	checks := sshBareChecks(configStatus{Value: &config}, executor)
+	checks := sshBareChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 
 	remediation := f3Remediation(t, checks[0])
 	if !strings.Contains(remediation, "example.test is up and reachable") {
@@ -473,7 +650,7 @@ func TestSSHBareCheckHostKeyFailureRecommendsKeyscanWithAFingerprintCaution(t *t
 	executor := newFakeExecutor(respond(failed("Host key verification failed.\nNo ECDSA host key is known for example.test")))
 
 	config := sshBareConfig()
-	checks := sshBareChecks(configStatus{Value: &config}, executor)
+	checks := sshBareChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 
 	if checks[0].Status != CheckStatusFixable {
 		t.Fatalf("%+v", checks[0])
@@ -493,7 +670,7 @@ func TestSSHBareCheckFallsBackToQuotingAnUnrecognizedSSHFailure(t *testing.T) {
 	executor := newFakeExecutor(respond(failed("kex_exchange_identification: read: Connection reset by peer")))
 
 	config := sshBareConfig()
-	checks := sshBareChecks(configStatus{Value: &config}, executor)
+	checks := sshBareChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 
 	remediation := f3Remediation(t, checks[0])
 	if !strings.Contains(remediation, "Connection reset by peer") {
@@ -510,7 +687,7 @@ func TestSSHBareCheckOtherLaunchFailureFallsBackToRunningSSHByHand(t *testing.T)
 	executor := newFakeExecutor(respondErr(errors.New("operation cancelled while verify SSH connectivity")))
 
 	config := sshBareConfig()
-	checks := sshBareChecks(configStatus{Value: &config}, executor)
+	checks := sshBareChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 
 	if checks[0].Status != CheckStatusFixable {
 		t.Fatalf("%+v", checks[0])
@@ -534,7 +711,7 @@ func TestRemoteAppleContainerCheckReportsAStoppedDaemonAndAPresentImage(t *testi
 		respond(output(`{"status":"running"}`)),
 		respond(output("")),
 	)
-	check := sshAppleContainerCheck("mac-apple", &ssh, "example.invalid/agent:latest", ready, false)
+	check := sshAppleContainerCheck("mac-apple", &ssh, "example.invalid/agent:latest", newSSHReachability(ready), ready, false)
 	if check.Status != CheckStatusReady {
 		t.Fatalf("%+v", check)
 	}
@@ -560,7 +737,7 @@ func TestRemoteAppleContainerCheckReportsAStoppedDaemonAndAPresentImage(t *testi
 		respond(output("container 1.2.3\n")),
 		respond(core.CommandOutput{Status: 1, Stdout: []byte(`{"status":"unregistered"}`), Stderr: []byte{}}),
 	)
-	check = sshAppleContainerCheck("mac-apple", &ssh, "example.invalid/agent:latest", stopped, false)
+	check = sshAppleContainerCheck("mac-apple", &ssh, "example.invalid/agent:latest", newSSHReachability(stopped), stopped, false)
 	if check.Status != CheckStatusWarning {
 		t.Fatalf("%+v", check)
 	}
@@ -585,7 +762,7 @@ func TestRemoteAppleContainerCheckReportsAStoppedDaemonAndAPresentImage(t *testi
 func TestSSHBareGithubCheckRunsOnlyOnAReachableHost(t *testing.T) {
 	config := sshBareConfig()
 	unreachable := newFakeExecutor(respond(failed("ssh: connect to host example.test port 22: Connection timed out")))
-	checks := sshBareChecks(configStatus{Value: &config}, unreachable)
+	checks := sshBareChecks(configStatus{Value: &config}, newSSHReachability(unreachable), unreachable)
 	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"runtime.ssh-bare:builder"}) {
 		t.Fatal(got)
 	}
@@ -597,7 +774,7 @@ func TestSSHBareGithubCheckRunsOnlyOnAReachableHost(t *testing.T) {
 		respond(output("ssh://git@github.com/octocat/hello-world.git")),
 		respond(failed("Hi octocat! You've successfully authenticated, but GitHub does not provide shell access.")),
 	)
-	checks = sshBareChecks(configStatus{Value: &config}, reachable)
+	checks = sshBareChecks(configStatus{Value: &config}, newSSHReachability(reachable), reachable)
 	if len(checks) < 2 {
 		t.Fatalf("%+v", checks)
 	}

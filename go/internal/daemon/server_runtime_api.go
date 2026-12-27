@@ -1085,54 +1085,36 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	refusedCount := 0
 	eligible = make([]profileKind, 0, len(ids))
 	var toCheck []pendingCheck
-	unverified := map[string]l10n.Message{}
-	func() {
-		reports := a.quotaReports.Lock()
-		defer a.quotaReports.Unlock()
-		for id, publication := range *reports {
-			if reason, found := publication.VerificationRefusalWords(id); found {
-				unverified[id] = reason
-			}
+	for _, id := range ids {
+		profileID, harness := id.V0, id.V1
+		// The profile comes from the same configuration as the site, so a
+		// profile just edited is checked as it now is, and one whose harness
+		// changed since the catalogue saw it is not drawn.
+		profile, enabled := placing.EnabledProfile(profileID)
+		if !enabled {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("it is no longer an enabled profile")})
+			continue
 		}
-	}()
-	func() {
-		rejected := a.rejectedLogins.Lock()
-		defer a.rejectedLogins.Unlock()
-		for _, id := range ids {
-			profileID, harness := id.V0, id.V1
-			// The profile comes from the same configuration as the site, so
-			// a profile just edited is checked as it now is, and one whose
-			// harness changed since the catalogue saw it is not drawn.
-			profile, enabled := placing.EnabledProfile(profileID)
-			if !enabled {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("it is no longer an enabled profile")})
-				continue
-			}
-			if profile.Kind != harness {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
-				continue
-			}
-			if refusal, refused := check.launchRefusal(profile.Kind); refused {
-				if refusedCount == 0 {
-					launchErr = &refusal
-				} else if launchErr != nil && !launchErr.Equal(refusal) {
-					launchErr = nil
-				}
-				refusedCount++
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: refusal.Words()})
-				continue
-			}
-			if reason, found := rejected.RefusalWords(profileID); found {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
-				continue
-			}
-			if reason, found := unverified[profileID]; found {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
-				continue
-			}
-			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
+		if profile.Kind != harness {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
+			continue
 		}
-	}()
+		if refusal, refused := check.launchRefusal(profile.Kind); refused {
+			if refusedCount == 0 {
+				launchErr = &refusal
+			} else if launchErr != nil && !launchErr.Equal(refusal) {
+				launchErr = nil
+			}
+			refusedCount++
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: refusal.Words()})
+			continue
+		}
+		if reason, refused := a.accountRefusal(profileID); refused {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
+			continue
+		}
+		toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
+	}
 	if launchErr != nil && refusedCount == len(ids) {
 		return nil, unavailable, *launchErr, nil
 	}
@@ -1164,6 +1146,35 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 		}
 	}
 	return eligible, unavailable, nil, nil
+}
+
+// accountRefusal is why no launch may use profileID, wherever it runs: the
+// provider refused its login, or holds its account until its owner verifies
+// it. A draw leaves such a profile out (partitionEligibleProfiles), and a Move
+// that would launch one is refused (controller.AccountHolds).
+func (a *ApiBackend) accountRefusal(profileID string) (l10n.Message, bool) {
+	rejected := a.rejectedLogins.Lock()
+	reason, refused := rejected.RefusalWords(profileID)
+	a.rejectedLogins.Unlock()
+	if refused {
+		return reason, true
+	}
+	reports := a.quotaReports.Lock()
+	defer a.quotaReports.Unlock()
+	publication, found := (*reports)[profileID]
+	if !found {
+		return l10n.Message{}, false
+	}
+	return publication.VerificationRefusalWords(profileID)
+}
+
+// accountHolds is the daemon's source of account holds for Move preparation,
+// nil before the report backend is installed, when none can be known.
+func (r *RuntimeState) accountHolds() controller.AccountHolds {
+	if backend := r.quotaReportBackend(); backend != nil {
+		return backend.accountRefusal
+	}
+	return nil
 }
 
 // addCandidate adds a profile whose choices are known to candidates. The
@@ -3449,33 +3460,49 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 	return a.exports.ParkSubagent(ctx, childSessionID, completedOrdinal)
 }
 
-// Refuse a request that needs the session's checkout when the session has
-// none to read (core.SessionRecord.HasLiveCheckout), rather than run a command
-// on a target that no longer holds its work or cannot be addressed at all. A
+// liveTargetFacts is what requireLiveTarget reads: ExportRuntime's, and the
+// runtime's own for the session terminal.
+type liveTargetFacts interface {
+	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
+}
+
+// Refuse a request that needs the session's checkout or its worker when the
+// session has no checkout to read (core.SessionRecord.HasLiveCheckout),
+// rather than run a command on a target that no longer holds its work or
+// cannot be addressed at all, or reach a resource that now has its name. A
 // stopped session whose target may still hold a checkout no verified recovery
 // copy covers (controller.Controller.StoppedCheckoutKept) is told where that
 // checkout is, since Resume runs the same refused cleanup first.
-func (a *ApiBackend) requireLiveTarget(ctx context.Context, sessionID string) error {
-	record, found := a.exports.SessionRecord(sessionID)
+func requireLiveTarget(ctx context.Context, exports liveTargetFacts, sessionID string) error {
+	record, found := exports.SessionRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if !record.HasLiveCheckout() {
-		if record.State == core.SessionStateStopped && record.Target != nil {
-			kept, err := a.exports.StoppedCheckoutKept(ctx, sessionID)
-			if err != nil {
-				return err
-			}
-			if kept {
-				return record.KeptCheckoutRefusal()
-			}
-		}
-		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
-		}
-		return core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
+	return liveTargetRefusal(ctx, exports, &record)
+}
+
+// liveTargetRefusal is requireLiveTarget's decision on a record the caller
+// already read, so a caller that goes on to use the same snapshot decides
+// and acts on one record. The other facts only choose the refusal's words.
+func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *core.SessionRecord) error {
+	if record.HasLiveCheckout() {
+		return nil
 	}
-	return nil
+	if record.State == core.SessionStateStopped && record.Target != nil {
+		kept, err := exports.StoppedCheckoutKept(ctx, record.ID)
+		if err != nil {
+			return err
+		}
+		if kept {
+			return record.KeptCheckoutRefusal()
+		}
+	}
+	if _, life, _, found := exports.ChildParkSnapshot(record.ID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
+		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", record.ID, record.ID)
+	}
+	return core.RefusalPreconditionf("session %s has no live target; resume it first", record.ID)
 }
 
 // Refuse a push while the agent is still working. A push mid-turn would
@@ -5538,7 +5565,7 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 
 // Rust: `SubagentBackend::preflight_resume`.
 // Rust: `SubagentBackend::preflight_resume`.
-func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targetID string) (server.InnerResult[server.PreflightResume, server.PreflightFailure], error) {
+func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, profileID *string, targetID string) (server.InnerResult[server.PreflightResume, server.PreflightFailure], error) {
 	slot, err := a.preflightSlot(ctx)
 	if err != nil {
 		return server.InnerResult[server.PreflightResume, server.PreflightFailure]{}, err
@@ -5554,7 +5581,7 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targ
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
-		return runResumePreflight(config, state, sessionID, targetID, cancelled)
+		return runResumePreflight(config, state, sessionID, profileID, targetID, cancelled)
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -6660,7 +6687,7 @@ func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.
 }
 
 func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return "", err
 	}
 	layout, err := exportLayout(ctx, sessionID)
@@ -6728,7 +6755,7 @@ func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string
 }
 
 func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
 	return read(ctx, sessionID, path, mode)
@@ -6736,7 +6763,7 @@ func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string
 
 // Rust: `SubagentBackend::read_context_file`.
 func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path string) ([]byte, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return nil, err
 	}
 	layout, err := exportLayout(ctx, sessionID)
@@ -6837,7 +6864,7 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 // pushBranch is PushBranch with the stager that installs the current build's
 // worker when the root's own cannot serve the push.
 func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
 	if err := a.requireIdleTurn(ctx, sessionID); err != nil {

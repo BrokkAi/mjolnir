@@ -63,16 +63,7 @@ func testMoveDestinationRollback(t *testing.T, marker string, interrupt bool) {
 		}
 	}))
 	defer server.Close()
-	t.Setenv("AWS_ENDPOINT_URL", server.URL)
-	t.Setenv("AWS_ENDPOINT_URL_EC2", server.URL)
-	t.Setenv("AWS_ACCESS_KEY_ID", "test")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	t.Setenv("AWS_MAX_ATTEMPTS", "1")
-	credentials := filepath.Join(t.TempDir(), "credentials")
-	requireNoError(t, os.WriteFile(credentials, []byte("[default]\naws_access_key_id = test\naws_secret_access_key = test\n"), 0o600))
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
-	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+	configureCleanupEC2(t, server)
 	session := store.CheckpointTestSession("11111111111111111111111111111111")
 	requireNoError(t, store.SaveSession(&session))
 	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
@@ -114,4 +105,18 @@ func testMoveDestinationRollback(t *testing.T, marker string, interrupt bool) {
 	if !reflect.DeepEqual(actions, want) {
 		t.Fatalf("EC2 calls = %v, want %v", actions, want)
 	}
+}
+
+func configureCleanupEC2(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	t.Setenv("AWS_ENDPOINT_URL", server.URL)
+	t.Setenv("AWS_ENDPOINT_URL_EC2", server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	credentials := filepath.Join(t.TempDir(), "credentials")
+	requireNoError(t, os.WriteFile(credentials, []byte("[default]\naws_access_key_id = test\naws_secret_access_key = test\n"), 0o600))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 }

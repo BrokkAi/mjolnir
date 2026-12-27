@@ -700,7 +700,7 @@ func TestAutoSuspendLiveTargetGuidance(t *testing.T) {
 	exports.records["child-1"] = record
 	exports.mu.Unlock()
 	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, exports)
-	err := backend.requireLiveTarget(t.Context(), "child-1")
+	err := requireLiveTarget(t.Context(), backend.exports, "child-1")
 	if err == nil || !strings.Contains(err.Error(), "send_message") || !strings.Contains(err.Error(), "mj resume child-1") {
 		t.Fatalf("guidance = %v", err)
 	}

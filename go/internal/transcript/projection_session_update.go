@@ -463,7 +463,7 @@ func pushStreamChunk(
 	stableID := ""
 	if agent {
 		if observation, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
-			stableID = observation.RatingItem
+			stableID = observation.ReplyItem
 		}
 	}
 	if stableID == "" && chunk.MessageID != nil {

@@ -80,7 +80,7 @@ func TestDoctorCheckIDsStayDistinctWhenConfigurationIDsContainDots(t *testing.T)
 				"containers": core.TargetTemplateSshBare{SSH: sshConnection()},
 			}
 			status := configStatus{Value: &config}
-			return append(workerBinaryChecks(status), sshBareWorkerChecks(status, alwaysFailingExecutor())...)
+			return append(workerBinaryChecks(status), sshBareWorkerChecks(status, newSSHReachability(alwaysFailingExecutor()), alwaysFailingExecutor())...)
 		}},
 		{"targets and bundles whose IDs join to the same text", func() []DoctorCheck {
 			return workerBinaryChecks(configStatus{Value: bundles([2]string{"a", "b.c"}, [2]string{"a.b", "c"})})
@@ -100,10 +100,10 @@ func TestDoctorCheckIDsStayDistinctWhenConfigurationIDsContainDots(t *testing.T)
 				"local": core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "example.test", IdentityFile: &identity}},
 				"box":   core.TargetTemplateLocalPodman{},
 			}
-			return buildCacheChecks(configStatus{Value: &config}, alwaysFailingExecutor())
+			return buildCacheChecks(configStatus{Value: &config}, newSSHReachability(alwaysFailingExecutor()), alwaysFailingExecutor())
 		}},
 		{"an SSH Podman target named like another's host limits check", func() []DoctorCheck {
-			runtime, _ := sshPodmanCheck("x.limits", &ssh, "ubuntu:24.04", alwaysFailingExecutor(), false)
+			runtime, _ := sshPodmanCheck("x.limits", &ssh, "ubuntu:24.04", newSSHReachability(alwaysFailingExecutor()), alwaysFailingExecutor(), false)
 			return []DoctorCheck{runtime, sshPodmanLimitsCheck("x", &ssh, alwaysFailingExecutor())}
 		}},
 	} {

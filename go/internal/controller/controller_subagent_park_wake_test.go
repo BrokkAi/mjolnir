@@ -1172,7 +1172,7 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 			if currentParkPlacement(t) == parkInContainer {
 				return
 			}
-			if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, newMove().Selection, newWakeTarget(t), nil); err != nil {
+			if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, newMove().Selection, newWakeTarget(t), nil, nil); err != nil {
 				t.Fatalf("%s: a new Move is refused: %v", after, err)
 			}
 		}

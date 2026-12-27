@@ -241,17 +241,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		sourceRecord.Checkpoint = &checkpointCopy
 	}
 	var condition resumeEnvironment
-	if !transferringWorkspace &&
-		(previous.State == core.SessionStateError || previous.State == core.SessionStateRunning) &&
-		previous.Target != nil {
-		switch {
-		case loss != nil:
-			condition = resumeEnvironmentAbsent{}
-		case c.resumeLeavesHostToDaemon(&previous, targetID):
-			// Refused below, once the plan is known, in the daemon's words.
-		default:
-			condition = classifyResumeEnvironment(ctx, c, sessionID, executor)
-		}
+	if !transferringWorkspace {
+		condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, executor)
 	}
 	var pinnedGeneration *int64
 	if moveOperation != nil && moveOperation.SourceSnapshot == nil && moveOperation.Checkpoint == nil {
@@ -328,9 +319,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		_, absent := condition.(resumeEnvironmentAbsent)
 		_, unknown := condition.(resumeEnvironmentUnknown)
-		if !(absent || unknown) {
-			if profileID != previous.LastProfile || targetID != previous.TargetTemplateID {
-				return none, errors.New("Resume repairs the existing environment; resume with its current profile and target, then use Move to change them")
+		if !absent && !unknown {
+			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
+				return none, err
 			}
 			if (additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
 				return reflect.DeepEqual(left, right)

@@ -493,8 +493,10 @@ func isTombstone(session *core.SessionRecord) bool {
 		return false
 	}
 	// A removed machine name can be reused. Require positive evidence
-	// before discarding a remote placement, including after restart.
-	return !core.LocatorNeedsConnection(session.Target) || session.FailureKind() == core.SessionFailureTargetMissing
+	// before discarding a remote placement, including after restart: the
+	// store's record that the target was confirmed missing, which a later
+	// failure that replaces last_error does not erase.
+	return !core.LocatorNeedsConnection(session.Target) || session.PlacementLoss == core.SessionFailureTargetMissing
 }
 
 // Only leaves are eligible. Removing the last child schedules its parent.

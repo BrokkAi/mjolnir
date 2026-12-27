@@ -7587,11 +7587,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "Could not reload completed operation: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
     "Could not remember this conversation: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -9721,6 +9716,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Fix the failed SSH access check for this host first.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -9874,6 +9874,11 @@
       ]
     },
     "Free space on %s before it fills up.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Free space through %s was not measured because its SSH access check failed": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -13179,6 +13184,16 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "Not checked because the SSH access check `%s` failed.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Not checked because the SSH access check failed for every target on this host: %s.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Not checked: %s": {
       "in": [
         "internal/setup/doctor_catalog.go"
@@ -15993,6 +16008,11 @@
     "Resume previous settings": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.": {
+      "in": [
+        "internal/controller/controller_resume.go"
       ]
     },
     "Resume the existing goal with its remaining budget, or keep it paused.": {
@@ -23308,6 +23328,11 @@
         "internal/controller/controller_worker_restart.go"
       ]
     },
+    "cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
@@ -26863,6 +26888,7 @@
     },
     "profile %s is unavailable: %s": {
       "in": [
+        "internal/controller/controller_move_session_prepare.go",
         "internal/server/server_api_subagents.go"
       ]
     },
