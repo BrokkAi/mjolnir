@@ -212,7 +212,7 @@ func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityS
 	usage := state.Usage
 	hosts := CapacityStorageHosts(target, usage)
 	filesystems := []HostFilesystemRow{}
-	for _, view := range ViewsFor(storage, hosts) {
+	for _, view := range HostStorageViews(storage, hosts) {
 		for _, filesystem := range view.Filesystems {
 			filesystems = append(filesystems, HostFilesystemRow{
 				Host:           view.Host,

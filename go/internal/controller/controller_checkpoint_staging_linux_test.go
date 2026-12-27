@@ -68,12 +68,13 @@ exit 1
 				space := func(mount string) core.FilesystemSpace {
 					return core.FilesystemSpace{Mount: mount, AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{mount}}
 				}
-				targets.RecordSamples([]core.HostStorageSample{{
-					Host: "build", Home: &home, Filesystems: []core.FilesystemSpace{space("/"), space(home)},
-				}}, core.EpochSeconds())
 				locator := core.TargetsTargetLocator{
 					Kind: kind, SSH: &core.SshTarget{Destination: "user@build"}, ContainerID: "container",
 				}
+				connection := core.StorageConnectionOf(locator.SSH)
+				targets.RecordSamples([]core.HostStorageSample{{
+					Host: "build", Connection: connection, Home: &home, Filesystems: []core.FilesystemSpace{space("/"), space(home)},
+				}}, core.EpochSeconds())
 				remote := written
 				if kind == core.TargetsTargetLocatorSshHostBare {
 					remote = destination
@@ -82,7 +83,7 @@ exit 1
 					strings.Contains(err.Error(), "No space left on device") != full {
 					t.Fatalf("error = %v, want the remote cause", err)
 				}
-				view, _ := targets.View("build")
+				view, _ := targets.View("build", connection)
 				if view.UnattributedNoSpace != nil {
 					t.Fatalf("the whole host is held: %q", *view.UnattributedNoSpace)
 				}

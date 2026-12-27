@@ -25,19 +25,7 @@ func RecordedBackendLocator(
 	machineID *core.MachineID,
 	config *core.Config,
 ) (core.TargetsTargetLocator, error) {
-	var settings *core.TargetRuntimeSettings
-	if runtime != nil || core.LocatorNeedsConnection(locator) {
-		resolved, err := core.TargetRuntimeSettingsFor(sessionID, targetTemplateID, machineID, locator, runtime, config)
-		if err != nil {
-			return core.TargetsTargetLocator{}, err
-		}
-		settings = resolved
-	}
-	return core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{
-		Locator:   locator,
-		Runtime:   settings,
-		SessionID: sessionID,
-	})
+	return core.RecordedBackendLocator(locator, sessionID, targetTemplateID, runtime, machineID, config)
 }
 
 // WorkspaceRoot is the directory the session's repositories are checked out

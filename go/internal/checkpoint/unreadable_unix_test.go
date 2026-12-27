@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1943,23 +1942,23 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				unreadable("export", err)
 			}
 			// Git cannot compare the index with the disk past a .git file it
-			// cannot open, so that is refused before Git compares; a scan
-			// that runs keeps Git's failure. Git compares past a readable
-			// .git file without reading the Git directory it names, and
-			// stops where it reads HEAD from a packed-refs it cannot read,
-			// which Git is asked about before the scan.
-			gitFileRefused := !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
-			stopsScans := tc.stops || tc.head != "" && tc.head != "detached"
-			logged := &commandLog{}
-			_, err = gitScanTracked(logged, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
+			// cannot open. It compares past a readable .git file without
+			// reading the Git directory it names, and stops where it reads
+			// HEAD from a packed-refs it cannot read. A scan Git stops at sub
+			// alone names it; a scan that fails otherwise keeps Git's
+			// failure (#3252).
+			stopsScans := tc.stops || tc.head != "" && tc.head != "detached" || !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
+			_, err = gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
 			_, refused := errors.AsType[*unreadableCheckoutError](err)
 			switch {
-			case gitFileRefused && (!refused || logged.ran("diff-files")):
-				t.Errorf("tracked scan: error %v, commands %q, want sub refused before diff-files", err, logged.commands)
 			case stopsScans && !refused:
-				t.Errorf("tracked scan: error %v, want sub refused before the scan", err)
-			case !gitFileRefused && !stopsScans && (refused || err == nil):
-				t.Errorf("tracked scan: error %v, want Git's failure", err)
+				t.Errorf("tracked scan: error %v, want sub refused", err)
+			case !stopsScans && err != nil:
+				t.Errorf("tracked scan: %v", err)
+			}
+			_, err = gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
+			if _, refused := errors.AsType[*unreadableCheckoutError](err); refused || err == nil {
+				t.Errorf("tracked scan with an option Git refuses: error %v, want Git's failure", err)
 			}
 			if !readable {
 				// The retained-files preview of a checkout that stays in
@@ -2744,44 +2743,10 @@ func TestAnUnreadableRepositoryAtAStaleWorktreePathIsNotUnreadable(t *testing.T)
 	}
 }
 
-// commandLog is fileGit, recording the Git subcommands run.
-type commandLog struct {
-	mu       sync.Mutex
-	commands []string
-}
-
-func (l *commandLog) record(command *GitCommand) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for index, argument := range command.Arguments {
-		if index > 0 && command.Arguments[index-1] == "-c" || strings.HasPrefix(argument, "-") {
-			continue
-		}
-		l.commands = append(l.commands, argument)
-		return
-	}
-}
-
-func (l *commandLog) ran(subcommand string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Contains(l.commands, subcommand)
-}
-
-func (l *commandLog) Run(path string, command *GitCommand) (GitOutput, error) {
-	l.record(command)
-	return fileGit{}.Run(path, command)
-}
-
-func (l *commandLog) RunToFile(path string, command *GitCommand, output *os.File) (GitOutput, error) {
-	l.record(command)
-	return fileGit{}.RunToFile(path, command, output)
-}
-
 // Git does not look up a gitlink marked skip-worktree or assume-unchanged,
 // so its unreadable .git file neither blocks a scan of the checkout nor
-// hides why a scan failed. A conflicted gitlink is looked up, so its
-// unreadable .git file is refused before Git runs.
+// hides why a scan failed. A conflicted gitlink is looked up, so a scan
+// that stops at its unreadable .git file refuses it.
 func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -2828,13 +2793,17 @@ func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
 			} {
 				err := scan(arguments...)
 				problem, refused := errors.AsType[*unreadableCheckoutError](err)
+				// Git refuses the invalid option before it compares
+				// anything, and its failure stands (#3252).
+				invalid := arguments[1] == "--no-such-option"
 				switch {
+				case invalid && (refused || err == nil):
+					t.Errorf("%q: error %v, want Git's failure", arguments, err)
+				case invalid:
 				case tc.refused && (!refused || !slices.Equal(problem.Folders, []string{"sub"})):
 					t.Errorf("%q: error %v, want sub refused", arguments, err)
-				case !tc.refused && refused:
-					t.Errorf("%q: error %v, want Git's own outcome", arguments, err)
-				case !tc.refused && (err == nil) != (arguments[1] == "--raw"):
-					t.Errorf("%q: error %v, want Git to fail only on the invalid option", arguments, err)
+				case !tc.refused && err != nil:
+					t.Errorf("%q: %v", arguments, err)
 				}
 			}
 		})
@@ -3485,4 +3454,113 @@ func TestAComparisonThatStoppedKeepsGitsFailureWhenAskingWhereFails(t *testing.T
 	if err == nil || !strings.Contains(err.Error(), "diff.renamelimit") {
 		t.Errorf("scan: error %v, want Git's failure at the setting", err)
 	}
+}
+
+// A submodule Git cannot read does not hide another failure that stops the
+// same comparison: Git's own failure stands, and the submodule is named
+// only when the comparison of everything except it finishes (#3252).
+func TestAnUnreadableSubmoduleDoesNotHideAnotherGitFailure(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// lock is what of the submodule "sub" Git cannot read: its ".git
+		// file", or the "packed-refs" holding its HEAD.
+		lock string
+		// broken is what else stops Git: "diff" configuration stops every
+		// comparison, and a required clean "filter" that fails on file
+		// stops the session diffs.
+		broken string
+	}{
+		{name: "git file with diff configuration Git refuses", lock: ".git file", broken: "diff"},
+		{name: "git file with a clean filter that fails", lock: ".git file", broken: "filter"},
+		{name: "packed-refs with a clean filter that fails", lock: "packed-refs", broken: "filter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := unreadableSubmodules{modules: []string{"sub"}}
+			if tc.lock == ".git file" {
+				u.gitFiles = []string{"sub"}
+			}
+			r, _ := u.build(t)
+			if tc.lock == "packed-refs" {
+				snapGit(filepath.Join(r.checkout, "sub"), "pack-refs", "--all")
+				packedRefs := filepath.Join(r.checkout, ".git", "modules", "sub", "packed-refs")
+				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
+				snapMustDo(os.Chmod(packedRefs, 0))
+			}
+			base := snapGit(r.checkout, "rev-parse", "HEAD")
+			switch tc.broken {
+			case "diff":
+				snapGit(r.checkout, "config", "diff.renameLimit", "abc")
+			case "filter":
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git", "info", "attributes"), []byte("file filter=x\n"), 0o644))
+				snapGit(r.checkout, "config", "filter.x.clean", "false")
+				snapGit(r.checkout, "config", "filter.x.required", "true")
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
+			}
+			check := func(surface string, err error) {
+				t.Helper()
+				if _, refused := errors.AsType[*unreadableCheckoutError](err); refused || err == nil {
+					t.Errorf("%s: error %v, want Git's failure", surface, err)
+				}
+			}
+			switch tc.broken {
+			case "diff":
+				_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+				check("scan", err)
+				if err != nil && !strings.Contains(err.Error(), "diff.renamelimit") {
+					t.Errorf("scan: error %v, want Git's failure at the setting", err)
+				}
+			case "filter":
+				_, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
+				check("summary", err)
+				_, err = SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
+				check("patch", err)
+				_, err = SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file", "sub"})
+				check("selection", err)
+			}
+		})
+	}
+}
+
+// A comparison that stops at both a submodule whose .git file Git cannot
+// open and a repository in place of a file whose packed-refs holding HEAD
+// Git cannot read names both, once the comparison with both left out
+// finishes (#3252).
+func TestAComparisonNamesAnUnreadableSubmoduleAndARepositoryInPlaceOfAFileTogether(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	r, _ := unreadableSubmodules{modules: []string{"sub"}}.build(t)
+	location := filepath.Join(r.checkout, "f")
+	snapMustDo(os.WriteFile(location, []byte("tracked\n"), 0o644))
+	snapGit(r.checkout, "add", "f")
+	snapGit(r.checkout, "commit", "-m", "f")
+	base := snapGit(r.checkout, "rev-parse", "HEAD")
+	snapMustDo(os.Remove(location))
+	snapGit(r.checkout, "init", location)
+	snapMustDo(os.WriteFile(filepath.Join(location, "inner"), []byte("inner\n"), 0o644))
+	snapGit(location, "add", "inner")
+	snapGit(location, "commit", "-m", "inner")
+	snapGit(location, "pack-refs", "--all")
+	packedRefs := filepath.Join(location, ".git", "packed-refs")
+	t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
+	snapMustDo(os.Chmod(packedRefs, 0))
+	gitFile := filepath.Join(r.checkout, "sub", ".git")
+	t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
+	snapMustDo(os.Chmod(gitFile, 0))
+	want := []string{"f", "sub"}
+	check := func(surface string, err error) {
+		t.Helper()
+		if problem, refused := errors.AsType[*unreadableCheckoutError](err); !refused || !slices.Equal(problem.Folders, want) {
+			t.Errorf("%s: error %v, want a refusal naming %q", surface, err, want)
+		}
+	}
+	_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+	check("scan", err)
+	_, err = SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
+	check("summary", err)
+	_, err = SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
+	check("patch", err)
 }
