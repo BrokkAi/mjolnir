@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -120,11 +121,19 @@ type agreementFixture struct {
 // saveAgreementSessions saves a config and sessions into the child's store.
 func saveAgreementSessions(t *testing.T, sessions ...core.SessionRecord) {
 	t.Helper()
+	saveAgreementSessionsIn(t, func(*core.Config) {}, sessions...)
+}
+
+// saveAgreementSessionsIn is saveAgreementSessions with a change to the
+// configuration before it is saved.
+func saveAgreementSessionsIn(t *testing.T, configure func(*core.Config), sessions ...core.SessionRecord) {
+	t.Helper()
 	config := controller.ResumeCompatibilityConfig()
 	for _, id := range []string{agreementKeptProfile, agreementOtherProfile} {
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 	}
 	config.Bundles["project"] = store.LocalBundle(t.TempDir())
+	configure(&config)
 	resumeMust(t, config.Save())
 	for i := range sessions {
 		resumeSaveSession(t, &sessions[i])
@@ -151,6 +160,25 @@ func startAgreementRuntime(t *testing.T) *agreementFixture {
 		state:   state,
 		backend: &ApiBackend{preflightSlots: async.NewSemaphore(1), exports: delegationExports{state}},
 	}
+}
+
+// holdAccount makes the daemon hold profileID's account, as a provider that
+// requires verification does (controller.AccountHolds), and returns the
+// words Resume refuses with.
+func (f *agreementFixture) holdAccount(profileID string) string {
+	f.t.Helper()
+	verification := "https://example.invalid/verify"
+	reports := async.NewMutex(accounts.QuotaReportMap{profileID: {Report: &wiretypes.ProfileQuota{ProfileID: profileID, AccountVerificationURL: &verification}}})
+	backend := NewApiBackend(f.state.sessionManager.Client(), noSessionStates, delegationExports{f.state})
+	backend = backend.withQuotaReports(reports)
+	f.state.installReportBackend(&backend)
+	f.backend = &backend
+	err := f.state.accountHolds().Refusal(profileID)
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !strings.HasPrefix(refusal.Message(), "profile "+profileID+" is unavailable: ") {
+		f.t.Fatalf("the fixture's account is not held: %v", err)
+	}
+	return refusal.Message()
 }
 
 func (f *agreementFixture) web(sessionID string, profile *string, target string) preflightAnswer {
@@ -386,6 +414,76 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 					t.Errorf("%s refused a %s session for the Move: %s", surface, session.State, answer)
 				}
 			}
+		})
+	}
+}
+
+// Resume refuses a launch on a held account right after its placement check,
+// for the wake of a parked session (startResumeSession) and for the retry of
+// a failed first launch (startResumeSessionOrigin), both before any host is
+// touched. The preflights must say so instead of offering a Resume that is
+// refused.
+func TestResumePreflightsAgreeWithResumeForAHeldAccount(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parked := agreementSession("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a1", core.SessionStateParked)
+	failed := agreementSession("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a2", core.SessionStateError)
+	failed.Target = nil
+	saveAgreementSessions(t, parked, failed)
+	f := startAgreementRuntime(t)
+	held := f.holdAccount(agreementKeptProfile)
+
+	for _, session := range []core.SessionRecord{parked, failed} {
+		t.Run(fmt.Sprint(session.State), func(t *testing.T) {
+			f.t = t
+			profile := session.LastProfile
+			wantRefusal(t, "Resume", f.resume(request(session, session.LastProfile, session.TargetTemplateID)), held)
+			wantRefusal(t, "web preflight", f.web(session.ID, &profile, session.TargetTemplateID), held)
+			wantRefusal(t, "terminal preflight", f.tui(session.ID, &profile, session.TargetTemplateID), held)
+		})
+	}
+	// The placement refusal comes first, as in Resume.
+	t.Run("changed placement is refused for the placement", func(t *testing.T) {
+		f.t = t
+		profile := agreementOtherProfile
+		wantRefusal(t, "Resume", f.resume(request(parked, agreementOtherProfile, parked.TargetTemplateID)), parkedResumeRefusal)
+		wantRefusal(t, "web preflight", f.web(parked.ID, &profile, parked.TargetTemplateID), parkedResumeRefusal)
+		wantRefusal(t, "terminal preflight", f.tui(parked.ID, &profile, parked.TargetTemplateID), parkedResumeRefusal)
+	})
+}
+
+// A parked session's wake restores nothing and checks neither the target's
+// enablement nor the checkout's compatibility with it before it accepts
+// (unparkWork in daemon_subagent_park.go), so the preflight must not refuse
+// for either.
+func TestResumePreflightsOfAParkedWakeDoNotGateTheTarget(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	turnedOff := agreementSession("a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a1", core.SessionStateParked)
+	// A raw checkout last run on an SSH host while its template is now a
+	// local one: ResumeCompatibilityWithCheckout refuses that pairing.
+	repointed := agreementSession("a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a2", core.SessionStateParked)
+	checkout := t.TempDir()
+	repointed.ProjectDirectory = &checkout
+	repointed.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workspace/" + repointed.ID}
+	turnedOff.TargetTemplateID = "podman"
+	turnedOff.Target = core.TargetLocatorLocalPodman{ContainerID: turnedOff.ID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	saveAgreementSessionsIn(t, func(config *core.Config) {
+		config.DisabledTargets = map[string]struct{}{"podman": {}}
+	}, turnedOff, repointed)
+	f := startAgreementRuntime(t)
+
+	for name, session := range map[string]core.SessionRecord{"target turned off": turnedOff, "repointed target": repointed} {
+		t.Run(name, func(t *testing.T) {
+			f.t = t
+			profile := session.LastProfile
+			web := f.web(session.ID, &profile, session.TargetTemplateID)
+			wantReady(t, "web preflight", web)
+			tui := f.tui(session.ID, &profile, session.TargetTemplateID)
+			wantReady(t, "terminal preflight", tui)
+			wantAdvisoryReceipt(t, "terminal preflight", tui, session.ID)
 		})
 	}
 }
