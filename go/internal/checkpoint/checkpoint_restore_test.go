@@ -67,6 +67,10 @@ func TestLinkedWorktreesInsideACloneSurviveARecoveryCopy(t *testing.T) {
 	// A locked lane, and a registered lane whose directory is gone.
 	gitLine(repository, "worktree", "add", ".mj/lanes/l", "-b", "lane-l")
 	gitLine(repository, "worktree", "lock", "--reason", "busy", ".mj/lanes/l")
+	// Git keeps the reason as the bytes it was given, which need not be
+	// UTF-8 (#3412).
+	lockFile := filepath.Join(gitLine(filepath.Join(repository, ".mj/lanes/l"), "rev-parse", "--path-format=absolute", "--git-dir"), "locked")
+	checkpointWriteFile(t, lockFile, []byte("busy caf\xe9\n"))
 	gitLine(repository, "worktree", "add", ".mj/lanes/x", "-b", "lane-x")
 	checkpointNoError(t, os.RemoveAll(filepath.Join(repository, ".mj/lanes/x")))
 	checkpointWriteFile(t, filepath.Join(repository, "keep.txt"), []byte("untracked in the main checkout\n"))
@@ -143,7 +147,7 @@ func TestLinkedWorktreesInsideACloneSurviveARecoveryCopy(t *testing.T) {
 		reason := strings.TrimRight(string(body), " \t\r\n")
 		return &reason
 	}
-	if reason := lock(filepath.Join(restored, ".mj/lanes/l")); reason == nil || *reason != "busy" {
+	if reason := lock(filepath.Join(restored, ".mj/lanes/l")); reason == nil || *reason != "busy caf\uFFFD" {
 		t.Fatalf("lock reason = %v", reason)
 	}
 	if reason := lock(filepath.Join(restored, ".mj/lanes/d")); reason != nil {

@@ -47,7 +47,7 @@ func failViewerCapture(t *testing.T, state *RuntimeState) (restore func()) {
 // A bundle the daemon saved is a success even when the viewer projection
 // cannot be refreshed afterwards, and GET /api/v1/options never answers from
 // a projection that lacks the saved change: it reads fresh state, and reports
-// a failed read as a 500 without the raw error.
+// a failed read as a 503 without the raw error.
 func TestBundleMutationsSucceedWhenTheViewerRefreshFails(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -91,8 +91,8 @@ func TestBundleMutationsSucceedWhenTheViewerRefreshFails(t *testing.T) {
 	// While the projection cannot be read, options say so.
 	_, err = client.HttpGetJSON[server.LaunchOptions](ctx, api, "/api/v1/options")
 	var failure *client.HttpApiError
-	if !errors.As(err, &failure) || failure.Status != http.StatusInternalServerError {
-		t.Errorf("options with a failing projection = %v, want HTTP 500", err)
+	if !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable {
+		t.Errorf("options with a failing projection = %v, want HTTP 503", err)
 	} else if strings.Contains(failure.Message, viewerRefreshFailureText) {
 		t.Errorf("options answer leaks the raw error: %q", failure.Message)
 	}

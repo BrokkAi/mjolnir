@@ -6212,6 +6212,55 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 	return nil
 }
 
+// SettleRecordedOrigin gives the clone at destination the origin a snapshot
+// recorded, and reports whether it replaced the clone's own. Capture saves
+// the origin with credentials redacted; the seed keeps its URL as
+// configured. Both are compared redacted, so an unchanged origin keeps the
+// seed's credentialed URL and its push settings. A seed that fetches origin
+// settles it first, so it fetches the session's origin (#3335).
+func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded RecordedOrigin) (bool, error) {
+	origin := recorded.URL()
+	seeded, err := runGit(runner, destination, []string{"config", "--get", "remote.origin.url"}, nil)
+	if err != nil {
+		return false, err
+	}
+	originChanged := seeded.Status != 0
+	if !originChanged {
+		redacted, err := redactSnapshotURL(strings.TrimRightFunc(checkpointLossy(seeded.Stdout), unicode.IsSpace))
+		if err != nil {
+			return false, err
+		}
+		originChanged = redacted != origin
+	}
+	if !originChanged {
+		return false, nil
+	}
+	// The seed's push URL and tracking refs describe the seed's remote. Keep
+	// neither under the session's origin: a push must not reach the old
+	// destination, and upstreams must not resolve to its commits.
+	unset, err := runGit(runner, destination, []string{"config", "--local", "--unset-all", "remote.origin.pushurl"}, nil)
+	if err != nil {
+		return false, err
+	}
+	// Exit 5: there was no push URL to remove.
+	if unset.Status != 0 && unset.Status != 5 {
+		return false, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
+	}
+	stale, err := seedOriginTrackingRefs(runner, destination)
+	if err != nil {
+		return false, err
+	}
+	if len(stale) > 0 {
+		if _, err := gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, stale, "remove the seed's origin tracking refs"); err != nil {
+			return false, err
+		}
+	}
+	if _, err := gitText(runner, destination, []string{"config", "--local", "--replace-all", "remote.origin.url", origin}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // RestoreWorkspaceSnapshot applies a snapshot once to the fresh clone
 // create_managed_clone made for this resume. The provisioner owns
 // initialization, baseline history and publication. On failure it discards
@@ -6251,47 +6300,8 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		if recorded == nil {
 			return nil, errors.New("snapshot is in-place-only; resume its raw checkout without restoring Git state")
 		}
-		origin := recorded.URL()
-		// Capture saved origin with credentials redacted; the seed keeps its
-		// URL as configured. Compare both redacted, so an unchanged origin
-		// keeps the seed's credentialed URL and its push settings.
-		seeded, err := runGit(runner, destination, []string{"config", "--get", "remote.origin.url"}, nil)
-		if err != nil {
+		if _, err := SettleRecordedOrigin(runner, destination, recorded); err != nil {
 			return nil, err
-		}
-		originChanged := seeded.Status != 0
-		if !originChanged {
-			redacted, err := redactSnapshotURL(strings.TrimRightFunc(checkpointLossy(seeded.Stdout), unicode.IsSpace))
-			if err != nil {
-				return nil, err
-			}
-			originChanged = redacted != origin
-		}
-		if originChanged {
-			// The seed's push URL and tracking refs describe the seed's
-			// remote. Keep neither under the session's origin: a push must
-			// not reach the old destination, and upstreams must not resolve
-			// to its commits.
-			unset, err := runGit(runner, destination, []string{"config", "--local", "--unset-all", "remote.origin.pushurl"}, nil)
-			if err != nil {
-				return nil, err
-			}
-			// Exit 5: there was no push URL to remove.
-			if unset.Status != 0 && unset.Status != 5 {
-				return nil, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
-			}
-			stale, err := seedOriginTrackingRefs(runner, destination)
-			if err != nil {
-				return nil, err
-			}
-			if len(stale) > 0 {
-				if _, err := gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, stale, "remove the seed's origin tracking refs"); err != nil {
-					return nil, err
-				}
-			}
-			if _, err := gitText(runner, destination, []string{"config", "--local", "--replace-all", "remote.origin.url", origin}); err != nil {
-				return nil, err
-			}
 		}
 	}
 	// Tracking refs for the restored origin arrive with the next fetch;

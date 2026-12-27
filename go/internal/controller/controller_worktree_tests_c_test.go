@@ -114,7 +114,7 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 		Target:                 target,
 		BaseCommit:             nil,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, inspection.upstream, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, inspection.upstream, primaryCheckoutRequirementClean, nil))
 	if !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 		t.Fatal("the worktree does not hold nested/file.txt")
 	}
@@ -159,7 +159,7 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 		t.Fatal("the session branch must survive: later checkpoints are deltas against it")
 	}
 
-	restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree)
+	restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree, nil)
 	requireNoError(t, err)
 	if !restored {
 		t.Fatal("the first restore did not recreate the checkout")
@@ -167,7 +167,7 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 	if !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 		t.Fatal("the restored worktree does not hold nested/file.txt")
 	}
-	restored, err = restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree)
+	restored, err = restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree, nil)
 	requireNoError(t, err)
 	if restored {
 		t.Fatal("the second restore recreated an existing checkout")
@@ -219,7 +219,7 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	ssh := targets.ManagedTargetSSH(target)
 	refusedUntil := func(command string) (string, string) {
 		t.Helper()
-		_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
+		_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree, nil)
 		refusal, ok := core.RefusalOf(err)
 		if !ok || refusal.IsFinal() {
 			t.Fatalf("want a refusal that a later Resume can get past, got final=%v: %v", refusal.IsFinal(), err)
@@ -274,7 +274,7 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	// Without submodules nothing is refused, and a commit on no branch is kept.
 	recoveryRefs := "refs/mj/recovery/" + wtcSessionID + "/"
 	for range 2 {
-		restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
+		restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree, nil)
 		requireNoError(t, err)
 		if !restored || !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 			t.Fatal("the worktree was not recreated")
@@ -294,7 +294,7 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	store.TestGit(repository, []string{"worktree", "remove", worktree.WorktreeRoot})
 	live := filepath.Join(t.TempDir(), "live")
 	store.TestGit(repository, []string{"worktree", "add", live, worktree.Branch})
-	if _, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree); err == nil {
+	if _, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree, nil); err == nil {
 		t.Fatal("the branch of a live worktree was taken")
 	}
 	if got := store.TestGit(live, []string{"symbolic-ref", "--short", "HEAD"}); got != worktree.Branch {
@@ -342,7 +342,7 @@ func checkTearingDownADeletedWorktreeKeepsItsSubmoduleRepositories(t *testing.T,
 		t.Fatal("the branch of the kept registration was deleted")
 	}
 	// Resume still says where the repositories are.
-	_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
+	_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree, nil)
 	requireErrorContains(t, err, "`git worktree remove .mj/worktrees/"+wtcSessionID+"`")
 }
 
@@ -646,7 +646,7 @@ func TestASessionLeavingItsTargetClaimsAWorktreeOfItsOwnRepository(t *testing.T)
 	// The dirty primary checkout is beside the point: the worktree's
 	// contents come from the checkpoint.
 	requireNoError(t, os.WriteFile(filepath.Join(repository, "dirty.txt"), []byte("primary\n"), 0o666))
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &conversion.worktree, nil, primaryCheckoutRequirementAny))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &conversion.worktree, nil, primaryCheckoutRequirementAny, nil))
 	if !wtcIsDir(conversion.worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not created")
 	}
@@ -841,7 +841,7 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             nil,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 
 	session := store.CheckpointTestSession(sessionID)
 	session.ProjectDirectory = &worktree.WorktreeRoot
@@ -902,7 +902,7 @@ func TestManagedRawWorktreeRefusesDirtyPrimaryAndSkipsExistingWorktree(t *testin
 		Target:                 target,
 		BaseCommit:             nil,
 	}
-	err = createManagedWorktree(core.ProcessExecutor{}, &managed, nil, primaryCheckoutRequirementClean)
+	err = createManagedWorktree(core.ProcessExecutor{}, &managed, nil, primaryCheckoutRequirementClean, nil)
 	requireErrorContains(t, err, "uncommitted changes")
 	if wtcExists(managed.WorktreeRoot) {
 		t.Fatal("the worktree was created beside a dirty primary checkout")
@@ -1186,7 +1186,7 @@ func TestManagedWorktreeCommandsWaitForAnotherProcessToReleaseTheRefLock(t *test
 				Branch:           "mj/new",
 				Target:           local,
 				Kind:             core.ManagedCheckoutKindWorktree,
-			}, nil, primaryCheckoutRequirementAny)
+			}, nil, primaryCheckoutRequirementAny, nil)
 		}, "refs/heads/mj/new"},
 		{"fetch origin with a GitHub token", []string{"fetch"}, func(executor core.CommandExecutor, source string) error {
 			return refreshSourceOrigin(executor, local, source, "https://github.com/example/project.git", core.FixedGithubToken(&token))

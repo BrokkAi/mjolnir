@@ -906,12 +906,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	}
 	timing := workerlaunch.NewLaunchPhaseTimer(sessionID, "plan managed checkout")
 	defer timing.End()
-	// Bare checkouts use the target's Git login unless the user explicitly
-	// configured a session token. Never forward the daemon's own gh login.
-	if c.Config.Github.SessionTokenPath == nil {
-		githubToken = core.FixedGithubToken(nil)
-	}
-	managed, planned, err := c.planManagedRawWorktree(sessionID, executor, githubToken)
+	managed, planned, err := c.planManagedRawWorktree(sessionID, executor, ManagedCheckoutGithubToken(c.Config.Github, githubToken))
 	if err != nil {
 		return nil, err
 	}
