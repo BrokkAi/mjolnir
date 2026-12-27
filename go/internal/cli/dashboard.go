@@ -750,7 +750,7 @@ func launchRepositoryTopLevel() *string {
 	if !utf8.Valid(output.Stdout) {
 		return nil
 	}
-	topLevel := core.GitOutputLine(string(output.Stdout))
+	topLevel := strings.TrimSpace(string(output.Stdout))
 	if topLevel == "" {
 		return nil
 	}
