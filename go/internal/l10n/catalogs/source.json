@@ -14799,6 +14799,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Project %s changed while the session was starting, so no session was created. Start the session again.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Project %s is no longer configured.": {
       "in": [
         "internal/tui/availability.go",
@@ -14821,6 +14826,11 @@
       ]
     },
     "Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "Project %s was removed while the session was starting, so no session was created.": {
       "in": [
         "internal/controller/controller.go"
       ]
@@ -16268,6 +16278,7 @@
     },
     "Retry Move to recover this session.": {
       "in": [
+        "internal/controller/controller_resume.go",
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },

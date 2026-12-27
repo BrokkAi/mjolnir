@@ -552,7 +552,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	if scenario == "borrow-sealed" {
 		recoverCtx, cancel := context.WithTimeout(t.Context(), atomicSuspendWait)
 		defer cancel()
-		if err := state.recoverSuspension(recoverCtx, id, nil); err != nil {
+		if _, err := state.recoverSuspension(recoverCtx, id, nil); err != nil {
 			t.Fatalf("recover the sealed borrower's suspension: %v", err)
 		}
 		if got, found, err := store.LoadSessionState(id); err != nil || !found || got != core.SessionStateStopped {

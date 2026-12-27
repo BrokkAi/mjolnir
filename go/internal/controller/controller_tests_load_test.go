@@ -141,7 +141,7 @@ func TestUnchangedLaunchSettingsCompareEqualAcrossLoads(t *testing.T) {
 	installIsolatedWriter(t)
 	config := launchRegistrationConfig(t)
 	config.Targets["podman"] = durableRemoteTemplate(t, "original.test")
-	controller := registrationController(config)
+	controller := launchController(t, config)
 	options := launchOptions(nil)
 	options.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	parentID := register(t, controller, "parent", options)
@@ -187,7 +187,7 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(launchRegistrationConfig(t))
+	controller := launchController(t, launchRegistrationConfig(t))
 	controller.Config.Targets["podman"] = durableRemoteTemplate(t, "original.test")
 	options := launchOptions(nil)
 	// Set at creation, since a lifecycle transition does not own this
@@ -746,7 +746,7 @@ func TestRegistrationDefaultsToNativeInsteadOfTheLastSession(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	fixed := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	controller.State.LastSubagentPolicies = map[string]core.SubagentPolicy{"codex": fixed}
 	native := register(t, controller, "native", launchOptions(nil))
 	policyOf := func(state *core.StateState, id string) core.SubagentPolicy {
@@ -1046,7 +1046,7 @@ func TestARelaunchConfigKeepsTheSessionsSubagentTools(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	options := launchOptions(nil)
 	options.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	id := register(t, controller, "delegating", options)

@@ -392,17 +392,13 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 		return startedLifecycle{}, err
 	}
 	parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
-		record, _, waking := owner.unparkable(request.SessionID)
-		if !waking || owner.controller().State.Subagents.ContainsKey(request.SessionID) {
-			return nil
-		}
-		return &record
+		return owner.parkedForResume(request.SessionID)
 	})
 	if parked != nil {
 		// Everything a resume would restore is still in place, and a parked
 		// worker had nothing queued, so starting the worker is the whole resume.
-		if !keepsPlacement(request, parked) {
-			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
+		if err := validateParkedResumeRequest(request, parked); err != nil {
+			return startedLifecycle{}, err
 		}
 		// The wake starts the parked target before it holds the session, so
 		// a held account is refused here, before anything starts.
@@ -426,6 +422,26 @@ func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) 
 		return struct{}{}, r.accountHolds().Refusal(profileID)
 	})
 	return err
+}
+
+// parkedForResume is the record of a top-level session that Resume wakes
+// where it is instead of restoring it, or nil. A parked sub-agent, or a parked
+// session whose close is in flight, takes the ordinary Resume.
+func (r *runtimeStateOwner) parkedForResume(sessionID string) *core.SessionRecord {
+	record, _, waking := r.unparkable(sessionID)
+	if !waking || r.controller().State.Subagents.ContainsKey(sessionID) {
+		return nil
+	}
+	return &record
+}
+
+// validateParkedResumeRequest refuses a request that would move a session
+// Resume only wakes (parkedForResume).
+func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
+	if !keepsPlacement(request, record) {
+		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
+	}
+	return nil
 }
 
 // keepsPlacement is whether the request leaves the session where record has it.
