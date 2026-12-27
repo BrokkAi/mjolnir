@@ -82,7 +82,8 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	expect("plain folder", repository, "not a git checkout")
 
 	// The wording depends on Git's version. A submodule's missing repository
-	// does not make the checkout around it a plain folder, and is named.
+	// does not make the checkout around it a plain folder. It is not one Git
+	// cannot read, so Git's message stands (#3292).
 	unavailable := func(state, directory string) {
 		t.Helper()
 		if got := describe(read(directory)); !strings.HasPrefix(got, "unavailable: fatal: ") {
@@ -102,7 +103,7 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	}
 	requireNoError(t, os.RemoveAll(filepath.Join(module, ".git")))
 	write(filepath.Join(module, ".git"), "gitdir: ../.git/modules/module\n")
-	expect("submodule repository gone", super, `unavailable: Git cannot read submodule "module"`)
+	unavailable("submodule repository gone", super)
 
 	store.TestGit(repository, []string{"init", "--initial-branch=main"})
 	store.TestGit(repository, []string{"config", "user.name", "Hel Tests"})
@@ -204,7 +205,7 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 		read(&failure, "unavailable: fatal: error opening 'sub/.git': Permission denied")
 	}
 	hide("other")
-	read(nil, `unavailable: Git cannot read submodules "other", "sub"`)
+	read(nil, `unavailable: Git cannot read repositories "other", "sub"`)
 }
 
 // Losing the SSH caller must stop the worker and the descendants of its
@@ -217,9 +218,12 @@ func TestGitStatusStopsCancelsGitOnStdinEOF(t *testing.T) {
 	requireNoError(t, os.WriteFile(file, []byte("one"), 0644))
 	git("add", "file")
 	git("-c", "user.name=Tests", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
-	git("update-index", "--add", "--cacheinfo", "160000,"+git("rev-parse", "HEAD")+",sub")
-	requireNoError(t, os.Mkdir(filepath.Join(repo, "sub"), 0755))
-	requireNoError(t, os.WriteFile(filepath.Join(repo, "sub", ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0644))
+	// Git stops at a repository in place of the tracked file f whose
+	// packed-refs it cannot parse, which is named only once the status of
+	// everything else finishes.
+	git("update-index", "--add", "--cacheinfo", "100644,"+git("hash-object", "-w", "file")+",f")
+	git("init", "f")
+	requireNoError(t, os.WriteFile(filepath.Join(repo, "f", ".git", "packed-refs"), []byte("garbage\n"), 0644))
 
 	// The exclusion status compares a modified file of the same size.
 	// The filter holds the FIFO open for its lifetime. EOF proves that
