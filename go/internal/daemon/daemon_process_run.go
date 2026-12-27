@@ -1206,9 +1206,9 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
 			var recovered error
 			if deferred {
-				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverDestruction(ctx, id) })
+				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverDestruction(ctx, id, nil) })
 			} else {
-				recovered = recoveryState.recoverDestruction(recoverCtx, id)
+				recovered = recoveryState.recoverDestruction(recoverCtx, id, upgradeWork)
 			}
 			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
 				(deferred && errors.Is(recovered, context.Canceled))) {

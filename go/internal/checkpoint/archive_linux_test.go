@@ -139,3 +139,33 @@ func TestCheckpointCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 		}
 	})
 }
+
+// A restore lists the destination's worktrees to tell whether another one
+// holds a saved worktree's branch. A worktree there on a branch whose name is
+// not UTF-8, at such a path, with such a lock reason or reached through a
+// symbolic ref, cannot hold a saved branch and must not stop the restore
+// (#3421).
+func TestRestoreIgnoresDestinationWorktreesWithNamesThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, archivePath := checkpointFixture(t, temp)
+	repository := filepath.Join(spec.WorkspaceRoot, "app")
+	gitLine(repository, "worktree", "add", "-q", "-b", "lane", ".mj/lanes/a")
+	checkpointMust(ExportCheckpoint(&spec))(t)
+
+	root := filepath.Join(temp, "restored")
+	checkpointMkdirAll(t, root)
+	gitLine(root, "clone", "-q", repository, "app")
+	restored := filepath.Join(root, "app")
+	other := filepath.Join(temp, "other-\xff")
+	gitLine(restored, "worktree", "add", "-q", "-b", "feat-\xff", other)
+	gitLine(restored, "worktree", "lock", "--reason", "busy \xff", other)
+	gitLine(restored, "symbolic-ref", "refs/heads/alias-\xff", "refs/heads/feat-\xff")
+	checkpointNoError(t, RestoreRepositories(archivePath, root, SystemGit{}))
+	if got := gitLine(filepath.Join(restored, ".mj/lanes/a"), "branch", "--show-current"); got != "lane" {
+		t.Fatalf("lane branch = %q", got)
+	}
+	if got := gitLine(other, "branch", "--show-current"); got != "feat-\xff" {
+		t.Fatalf("other branch = %q", got)
+	}
+}
