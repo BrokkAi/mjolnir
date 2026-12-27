@@ -301,6 +301,46 @@ func TestMissingWorkspaceOfABorrowedSubagentPointsToItsParentsCheckout(t *testin
 	}
 }
 
+// A sub-agent that works in its parent's checkout is never restored from a
+// copy of its own, so whether it has published one yet must not decide
+// whether it is kept: without one it was marked Lost and its record was
+// discarded as if its target no longer existed (#3365). Its parent, which has
+// no copy either, is Lost but kept while the sub-agent is.
+func TestMissingWorkspaceKeepsABorrowedSubagentWithoutACopyOfItsOwn(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("borrower", parent.WorkspaceID, core.SessionStateRunning)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	state, _ := resumeStoreRuntimeWithManager(t)
+
+	state.persistMissingWorkspace(t.Context(), child.ID, resumeDurableRecord(t, child.ID).UpdatedAt)
+	state.persistMissingWorkspace(t.Context(), parent.ID, resumeDurableRecord(t, parent.ID).UpdatedAt)
+
+	stored := resumeDurableRecord(t, child.ID)
+	want := sessionruntime.RecordedWorkspaceMissingDetail(child.ID, false, false)
+	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != want {
+		t.Fatalf("session = (%v, %v), want (Error, %q)", stored.State, stored.LastError, want)
+	}
+	if strings.Contains(want, "recovery copy") || !strings.Contains(want, "parent's checkout") {
+		t.Fatalf("borrowed sub-agent is told %q", want)
+	}
+	if owner := resumeDurableRecord(t, parent.ID); owner.State != core.SessionStateLost {
+		t.Fatalf("parent state = %v, want Lost", owner.State)
+	}
+	discards := withOwner(state, func(owner *runtimeStateOwner) []string {
+		return append(slices.Collect(owner.pendingDiscards.Keys()), tombstoneSessionIDs(owner.controller())...)
+	})
+	if len(discards) != 0 {
+		t.Fatalf("sessions to discard = %q, want none", discards)
+	}
+	if notices := resumeNoticeTexts(state); len(notices) != 1 || notices[0] != want {
+		t.Fatalf("notices = %q, want one that says %q", notices, want)
+	}
+}
+
 func TestLateRuntimeRevisionPublicationCannotMoveCursorBackwards(t *testing.T) {
 	revisions := newRuntimeRevisions(40)
 	subscriber := revisions.subscribe()
