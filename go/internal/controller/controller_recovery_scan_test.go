@@ -3006,11 +3006,10 @@ func TestAdoptionRefusesAProjectHiddenByRemoval(t *testing.T) {
 	requireProjectAdoptionRefused(t, adopt())
 }
 
-func TestAdoptionRefusesAConfiguredProjectRemovedBeforeInstall(t *testing.T) {
-	if !isolatedScan(t) {
-		return
-	}
-	adopt := projectAdoption(t, registrationConfig())
+// adoptPausedBeforeInstall runs adopt, runs during while it waits at the
+// install decision, and returns what adopt returned.
+func adoptPausedBeforeInstall(t *testing.T, adopt func() error, during func()) error {
+	t.Helper()
 	const hook = "adoption_cut_before_install"
 	dir := t.TempDir()
 	core.EnableTestHooks()
@@ -3029,10 +3028,44 @@ func TestAdoptionRefusesAConfiguredProjectRemovedBeforeInstall(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	_, err := RemoveBundle("project")
+	during()
 	requireNoError(t, os.WriteFile(filepath.Join(dir, hook+".continue"), nil, 0600))
-	result := <-done
-	requireNoError(t, err)
+	return <-done
+}
+
+func TestAdoptionRefusesAConfiguredProjectRemovedBeforeInstall(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	adopt := projectAdoption(t, registrationConfig())
+	result := adoptPausedBeforeInstall(t, adopt, func() {
+		_, err := RemoveBundle("project")
+		requireNoError(t, err)
+	})
+	requireProjectAdoptionRefused(t, result)
+}
+
+// A project removed and saved again under its ID for another repository
+// while the adoption prepares is no longer the project the adoption read,
+// although its ID shows a visible catalog row again.
+func TestAdoptionRefusesACatalogProjectReplacedUnderItsIDBeforeInstall(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	config := registrationConfig()
+	original := config.Bundles["project"]
+	adopt := projectAdoption(t, config)
+	saveProject(t, "project", original)
+	result := adoptPausedBeforeInstall(t, adopt, func() {
+		_, err := RemoveBundle("project")
+		requireNoError(t, err)
+		replacement := cloneBundle(original)
+		replacement.Repositories[0].Github = ctlStr("owner/replacement")
+		saveProject(t, "project", replacement)
+		if _, shown := catalogShows(t, "project"); !shown {
+			t.Fatal("the replacement is not shown under the reused ID")
+		}
+	})
 	requireProjectAdoptionRefused(t, result)
 }
 

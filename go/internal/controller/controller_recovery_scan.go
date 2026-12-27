@@ -780,6 +780,9 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	// built from when the catalog had no row for it; nil when the project
 	// came from the catalog.
 	var configuredBundle *core.ProjectBundle
+	// catalogedBundleID is the ID a new record's project was looked up by
+	// in the catalog (an alias or the canonical ID); empty otherwise.
+	var catalogedBundleID string
 	if existing, tracked := c.State.Sessions.Get(sessionID); tracked {
 		// Adoption records its session before projection attachment, so a
 		// failed attachment leaves a tracked session that never connected. That
@@ -861,6 +864,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}
 		var project core.ProjectBundleSnapshot
 		if found {
+			catalogedBundleID = bundleID
 			bundleID, project = canonical, saved
 		} else {
 			bundle, ok := c.Config.Bundles[bundleID]
@@ -1142,6 +1146,17 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 				return err
 			}
 			saved = !hidden
+			if saved && catalogedBundleID != "" {
+				// A project removed and saved again under the same ID for
+				// another repository moves the old row to a hidden history
+				// ID and shows the new one under this ID, so the lookup must
+				// still find the project as it was read.
+				canonical, current, found, err := store.SavedProject(catalogedBundleID)
+				if err != nil {
+					return err
+				}
+				saved = found && canonical == record.BundleID && record.Project != nil && current.Bundle.SameRepositoryDefinition(record.Project.Bundle)
+			}
 		}
 		if !saved {
 			return core.RefusalPreconditionf("project %q changed or is no longer saved; worker continues running; retry recover adopt with --bundle selecting a saved project", record.BundleID)
