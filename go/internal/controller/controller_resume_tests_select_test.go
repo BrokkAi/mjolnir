@@ -121,7 +121,7 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 		return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte("fatal: injected failure")}, nil
 	}}
 	err = validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", unreadable)
-	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") {
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") || !strings.Contains(err.Error(), "injected failure") {
 		t.Fatalf("a failed Git check answered %v", err)
 	}
 	restored := filepath.Join(source, "restored")
@@ -142,36 +142,63 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 	}
 }
 
-// The preflight asks Git about the retained checkout itself; a repository in
-// a parent directory is not the checkout (#3319).
+// The preflight asks Git about the retained checkout itself: a repository in
+// a parent directory is not the checkout (#3319), and neither is a `.git`
+// configured bare, which has no working tree (#3432).
 func TestRetainedCheckoutPreflightIgnoresTheRepositoryAroundIt(t *testing.T) {
 	outer := CommittedRepository(t)
 	nested := filepath.Join(outer, "nested checkout")
 	store.TestGit(outer, []string{"init", nested})
 	linked := filepath.Join(outer, "linked worktree")
 	store.TestGit(outer, []string{"worktree", "add", "--detach", linked})
+	configuredBare := filepath.Join(outer, "checkout configured bare")
+	store.TestGit(outer, []string{"init", configuredBare})
+	store.TestGit(configuredBare, []string{"config", "core.bare", "true"})
 	plain := filepath.Join(outer, "plain directory")
 	requireNoError(t, os.Mkdir(plain, 0o777))
+	emptyGit := filepath.Join(outer, "empty git directory")
+	requireNoError(t, os.MkdirAll(filepath.Join(emptyGit, ".git"), 0o777))
 	broken := filepath.Join(outer, "broken gitfile")
 	requireNoError(t, os.Mkdir(broken, 0o777))
 	requireNoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(outer, "missing")+"\n"), 0o666))
-	check := func(checkout string) error {
-		owner := &struct {
-			V0 core.ManagedWorktreeTarget
-			V1 string
-		}{core.ManagedWorktreeTargetLocal{}, checkout}
-		origin := snapshotOriginRetained{checkout: checkout, owner: owner, ownerName: "local"}
-		return validateSnapshotOrigin(origin, nil, nil, core.ManagedWorktreeTargetLocal{}, core.ProcessExecutor{})
-	}
-	for _, checkout := range []string{nested, linked} {
-		if err := check(checkout); err != nil {
-			t.Errorf("retained checkout %s was refused: %v", checkout, err)
+
+	targetShell, err := core.POSIXShell()
+	requireNoError(t, err)
+	sshShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "ssh" || len(command.Args) == 0 {
+			t.Fatalf("expected an ssh command: %+v", command)
 		}
-	}
-	for _, checkout := range []string{plain, broken, filepath.Join(outer, "removed")} {
-		err := check(checkout)
-		if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") {
-			t.Errorf("retained checkout %s answered %v", checkout, err)
+		shell := core.NewCommandSpec(targetShell, []string{"-c", command.Args[len(command.Args)-1]})
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+	for _, on := range []struct {
+		name     string
+		target   core.ManagedWorktreeTarget
+		executor core.CommandExecutor
+		path     func(string) string
+	}{
+		{"local", core.ManagedWorktreeTargetLocal{}, core.ProcessExecutor{}, func(path string) string { return path }},
+		{"ssh", core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}, sshShim, filepath.ToSlash},
+	} {
+		check := func(checkout string) error {
+			checkout = on.path(checkout)
+			owner := &struct {
+				V0 core.ManagedWorktreeTarget
+				V1 string
+			}{on.target, checkout}
+			origin := snapshotOriginRetained{checkout: checkout, owner: owner, ownerName: on.name}
+			return validateSnapshotOrigin(origin, nil, nil, on.target, on.executor)
+		}
+		for _, checkout := range []string{nested, linked} {
+			if err := check(checkout); err != nil {
+				t.Errorf("%s: retained checkout %s was refused: %v", on.name, checkout, err)
+			}
+		}
+		for _, checkout := range []string{configuredBare, plain, emptyGit, broken, filepath.Join(outer, "removed")} {
+			err := check(checkout)
+			if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") {
+				t.Errorf("%s: retained checkout %s answered %v", on.name, checkout, err)
+			}
 		}
 	}
 }
