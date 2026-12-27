@@ -566,18 +566,19 @@ func spawnWorkspaceRefresh(
 
 // spawnBoundedRead runs a job that saves nothing, a read or a request the
 // daemon may repeat, bounded by timeout. No quit waits for it, and a failure
-// is logged once at WARN before answer gets it; a job that saves uses
-// spawnAsyncSave, and a read that its caller tries again after a failure
-// uses spawnRetriedRead.
+// is logged once at WARN, with attrs, before answer gets it; a job that
+// saves uses spawnAsyncSave, and a read that its caller tries again after a
+// failure uses spawnRetriedRead.
 func spawnBoundedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
+	attrs ...slog.Attr,
 ) *dashboardTask {
 	return spawnRetriedRead(label, updates, timeout, work, func(value T, err error) dashboardIoUpdate {
-		logJobFailure(label, jobReads, err)
+		logJobFailure(label, jobReads, err, attrs...)
 		return answer(value, err)
 	})
 }
@@ -1167,28 +1168,33 @@ func spawnSpinnerStyleSave(
 
 // spawnProjectSourceResolution resolves one raw checkout's Git origin off
 // the event loop. Each session is independent, so callers can launch these
-// concurrently and redraw as the answers arrive.
+// concurrently and redraw as the answers arrive. A session left unresolved
+// is resolved again on the next lifecycle change, so a failure is logged
+// against lastFailure, the failure of the attempt before
+// (logAttemptFailure). It is logged here, before the answer is sent, so a
+// failure the dashboard never takes, because it has stopped, is not lost;
+// the answer carries the failure to remember for the next attempt. The
+// dashboard runs one attempt per session at a time, so lastFailure is the
+// answer of the attempt before this one.
 func spawnProjectSourceResolution(
 	sessionID string,
-	sessionName string,
+	lastFailure string,
 	updates *async.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	reportedSessionID := sessionID
-	return spawnCancellableIO(
-		jobReads,
-		tracker,
-		l10n.F("resolving project for %s", sessionName),
+	return spawnRetriedRead(
+		projectSourceLabel,
 		updates,
-		func(_ *atomic.Bool) (core.ProjectSourceIdentity, error) {
-			return blockOnResult(func(ctx context.Context) (core.ProjectSourceIdentity, error) {
-				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ProjectSourceIdentity, error) {
-					return daemonClient.SessionProjectSource(ctx, sessionID)
-				})
+		0,
+		func(ctx context.Context) (core.ProjectSourceIdentity, error) {
+			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ProjectSourceIdentity, error) {
+				return daemonClient.SessionProjectSource(ctx, sessionID)
 			})
 		},
 		func(source core.ProjectSourceIdentity, err error) dashboardIoUpdate {
-			return dashboardIoUpdateProjectSource{sessionID: reportedSessionID, source: source, err: err}
+			failure := lastFailure
+			logAttemptFailure(projectSourceLabel, jobReads, &failure, err, slog.String("session_id", reportedSessionID))
+			return dashboardIoUpdateProjectSource{sessionID: reportedSessionID, source: source, err: err, lastFailure: failure}
 		},
 	)
 }
@@ -1454,6 +1460,7 @@ func spawnStoredSessionSummary(
 			func(summary tui.PreparedMaterializedSessionSummary, err error) dashboardIoUpdate {
 				return dashboardIoUpdateStoredSessionSummary{sessionID: reportedSessionID, generation: generation, summary: summary, err: err}
 			},
+			slog.String("session_id", reportedSessionID),
 		)
 		superviseSpawned(ctx, task, "stored summary supervisor failed")
 	})

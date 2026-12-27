@@ -375,15 +375,16 @@ func (c *dashboardContext) spawnGitProbe(sessionID string) {
 	)
 }
 
-// The periodic reads of a session's checkout, by the operation their
-// failures are logged under.
+// The reads of a session's checkout that run again while they fail, by the
+// operation their failures are logged under.
 const (
-	goContextLabel = "reading session working context"
-	gitStatusLabel = "reading session git status"
+	goContextLabel     = "reading session working context"
+	gitStatusLabel     = "reading session git status"
+	projectSourceLabel = "resolving project source"
 )
 
-// sessionRead is one periodic read of one session: its operation and the
-// session it reads.
+// sessionRead is one read of one session that runs again while it fails:
+// its operation and the session it reads.
 type sessionRead struct {
 	operation string
 	sessionID string
@@ -393,15 +394,21 @@ type sessionRead struct {
 // sessionID's checkout, the one place that does. The read runs again on
 // the next tick for as long as it fails, so it is logged against the
 // failure of the read before it (logAttemptFailure): each session and each
-// operation keep their own. A success removes the record, so only reads
-// that are failing hold one, and so does the session's removal
-// (clearSessionReadFailures). An answer that arrives after the session was
-// removed is logged and leaves no record, since no read follows it.
+// operation keep their own (rememberSessionReadFailure).
 func (c *dashboardContext) logSessionReadFailure(operation, sessionID string, err error) {
 	read := sessionRead{operation: operation, sessionID: sessionID}
 	lastFailure := c.sessionReadFailures[read]
 	logAttemptFailure(operation, jobReads, &lastFailure, err, slog.String("session_id", sessionID))
-	if lastFailure == "" || !c.controller.State.Sessions.ContainsKey(sessionID) {
+	c.rememberSessionReadFailure(read, lastFailure)
+}
+
+// rememberSessionReadFailure keeps lastFailure, the failure the next
+// attempt of read is logged against. A success, an empty lastFailure,
+// removes the record, so only reads that are failing hold one, and so does
+// the session's removal (clearSessionReadFailures). An answer that arrives
+// after the session was removed leaves no record, since no read follows it.
+func (c *dashboardContext) rememberSessionReadFailure(read sessionRead, lastFailure string) {
+	if lastFailure == "" || !c.controller.State.Sessions.ContainsKey(read.sessionID) {
 		delete(c.sessionReadFailures, read)
 		return
 	}
@@ -416,6 +423,7 @@ func (c *dashboardContext) logSessionReadFailure(operation, sessionID string, er
 func (c *dashboardContext) clearSessionReadFailures(sessionID string) {
 	delete(c.sessionReadFailures, sessionRead{operation: goContextLabel, sessionID: sessionID})
 	delete(c.sessionReadFailures, sessionRead{operation: gitStatusLabel, sessionID: sessionID})
+	delete(c.sessionReadFailures, sessionRead{operation: projectSourceLabel, sessionID: sessionID})
 }
 
 // daemonResult is a read's answer as the dashboard state stores it.
@@ -551,8 +559,8 @@ func (c *dashboardContext) resolveProjectSources() {
 	}
 	for _, sessionID := range sessionIDs {
 		c.projectSourcesInFlight[sessionID] = struct{}{}
-		sessionName := c.sessionNoticeName(sessionID)
-		spawnProjectSourceResolution(sessionID, sessionName, c.dashboardIoTx, c.criticalOperations)
+		lastFailure := c.sessionReadFailures[sessionRead{operation: projectSourceLabel, sessionID: sessionID}]
+		spawnProjectSourceResolution(sessionID, lastFailure, c.dashboardIoTx)
 	}
 }
 

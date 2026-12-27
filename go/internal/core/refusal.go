@@ -115,6 +115,13 @@ func (r Refusal) Wrap(source error) error {
 	return r
 }
 
+// withCause is r with source as its cause, still a Refusal: for a reason that
+// is returned as a value, where Wrap would make it an error.
+func (r Refusal) withCause(source error) Refusal {
+	r.source = source
+	return r
+}
+
 // Code is the reason's code, if it has one.
 func (r Refusal) Code() (string, bool) {
 	if r.code == nil {
