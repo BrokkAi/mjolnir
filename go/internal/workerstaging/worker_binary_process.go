@@ -1103,10 +1103,28 @@ func (r *WorkerExitRecord) Timestamp() (uint64, bool) {
 // cause, because Reason also carries the bridge's stderr, which can mention
 // an earlier, unrelated full disk.
 func (r *WorkerExitRecord) HarnessFailedToOpen() *core.WorkerHarnessStartupFailure {
-	if r.HarnessStartupFailure == nil || core.ReportsNoSpace(r.HarnessStartupFailure.Message) {
+	if r == nil || r.HarnessStartupFailure == nil || core.ReportsNoSpace(r.HarnessStartupFailure.Message) {
 		return nil
 	}
 	return r.HarnessStartupFailure
+}
+
+// ClientCause is why the worker stopped, worded for a client: the refusal the
+// worker wrote for whoever asked, else the first line of Reason. Later lines
+// of Reason hold the ACP bridge's stderr tail (worker.WorkerExitReason), which
+// is raw harness output and must not leave the daemon. "" when the record
+// says nothing.
+func (r *WorkerExitRecord) ClientCause() string {
+	if r == nil {
+		return ""
+	}
+	if r.Refusal != nil {
+		if text := strings.TrimSpace(*r.Refusal); text != "" {
+			return text
+		}
+	}
+	first, _, _ := strings.Cut(r.Reason, "\n")
+	return strings.TrimSpace(first)
 }
 
 func (p *WorkerProbe) Accepting() bool {

@@ -274,18 +274,7 @@ func newRecordingExecutor() *recordingExecutor {
 		executor.mutex.Lock()
 		executor.purposes = append(executor.purposes, command.Purpose)
 		executor.mutex.Unlock()
-		if command.Purpose != "export target checkpoint" {
-			return core.ProcessExecutor{}.ExecuteWithStdin(command, input)
-		}
-		exported, err := worker.ExportFromSpecReader(input)
-		if err != nil {
-			return core.CommandOutput{}, err
-		}
-		encoded, err := core.SerdeJSON(exported)
-		if err != nil {
-			return core.CommandOutput{}, err
-		}
-		return core.CommandOutput{Status: 0, Stdout: encoded}, nil
+		return core.ProcessExecutor{}.ExecuteWithStdin(command, input)
 	}
 	return executor
 }

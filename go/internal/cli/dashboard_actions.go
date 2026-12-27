@@ -637,7 +637,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if !c.clipboardReadInFlight {
 			c.clipboardReadInFlight = true
 			progress := progressNotice{c.dashboard.SetNotice(l10n.T("Reading clipboard…"))}
-			spawnClipboardRead(progress, c.dashboard.PasteTarget(), c.dashboardIoTx)
+			spawnClipboardRead(c.readClipboard, progress, c.dashboard.PasteTarget(), c.dashboardIoTx)
 		}
 	case tui.DashboardActionMarkAllRead:
 		receipts := make([]sessionThrough, 0, len(action.Receipts))

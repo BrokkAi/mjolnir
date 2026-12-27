@@ -10105,12 +10105,6 @@
         "internal/tui/wizards_projects.go"
       ]
     },
-    "Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry": {
-      "in": [
-        "internal/checkpoint/archive_git.go"
-      ],
-      "other": "Git cannot read %s in the checkout, so it cannot compare the session's changes; make them readable to the session and retry"
-    },
     "Git checkouts are clean.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11435,6 +11429,21 @@
       "in": [
         "internal/client/usage_format.go",
         "internal/tui/palette.go"
+      ]
+    },
+    "Like the copied session, the new session gets no GitHub credentials.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Like the copied session, the new session receives no GitHub events.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Like the copied session, the new session starts with no project memory.": {
+      "in": [
+        "internal/tui/lib.go"
       ]
     },
     "List every model the harness advertises, ignoring the profile's `models` allow-list. Use it to find the exact values to put there": {

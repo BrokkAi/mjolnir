@@ -319,7 +319,7 @@ func expectConflict(t *testing.T, checkout string, arguments ...string) {
 	if output := snapMust(runGit(fileGit{}, checkout, arguments, nil)); output.Status == 0 {
 		t.Fatalf("git %q did not conflict", arguments)
 	}
-	if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
+	if op, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
 		t.Fatalf("operation in progress: %v, %v", op, err)
 	}
 	if snapGit(checkout, "ls-files", "--unmerged") == "" {
@@ -728,7 +728,7 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 					snapGit(checkout, "update-ref", "refs/heads/"+own, unrelated)
 					snapGit(checkout, "update-ref", "refs/tags/"+own, unrelated)
 				}
-				if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
+				if op, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
 					t.Fatalf("operation %v %v before one started", op, err)
 				}
 				if test.before {
@@ -781,7 +781,7 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if !reflect.DeepEqual(rawState(r.checkout, []string{tree}), before) {
 					t.Fatal("capture changed the checkout")
 				}
-				if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op == nil || op.Kind != test.kind {
+				if op, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op == nil || op.Kind != test.kind {
 					t.Fatalf("operation %v %v, want %v", op, err, test.kind)
 				}
 				uncommitted, skipped := snapshot.Metadata.HasUncommittedState, snapshot.Metadata.WorkingStateSkipped
@@ -815,7 +815,7 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if got := snapGit(restored, "status", "--porcelain", "--untracked-files=no", "file"); got != test.conflict {
 					t.Fatalf("restored conflict %q, want %q", got, test.conflict)
 				}
-				if op, _, err := operation(fileGit{}, restored, CheckoutKey{}); err != nil || op != nil {
+				if op, err := operation(fileGit{}, restored, CheckoutKey{}); err != nil || op != nil {
 					t.Fatalf("restored operation %v %v", op, err)
 				}
 				stash := ""
@@ -1979,7 +1979,7 @@ func TestUnreachableOriginUsesStaleRemoteTrackingRefs(t *testing.T) {
 }
 
 // Hard-won: d7c636759: intent-to-add could fail capture after an already-approved managed abort.
-func TestIntentToAddRefusesBeforeAbortingAManagedMerge(t *testing.T) {
+func TestIntentToAddRefusesDuringAManagedMerge(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	root.conflict()
@@ -2118,7 +2118,7 @@ func TestRawReachableOriginDoesNotExcludeForcePushedTrackingTip(t *testing.T) {
 }
 
 // Hard-won: 227e874ea: retained source/configuration regression.
-func TestSessionConsentChecksAllRepositoriesBeforeAbortingAny(t *testing.T) {
+func TestSessionConsentChecksAllRepositoriesBeforeCapture(t *testing.T) {
 	t.Parallel()
 	a := newSnapRepo(t)
 	b := newSnapRepo(t)
@@ -2392,13 +2392,168 @@ func TestSubmoduleStashRefusalNamesTheSubmodule(t *testing.T) {
 				{ID: "project", Path: r.checkout, KeepDir: &keep},
 			}}, fileGit{})
 			_, managed := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(temp, "managed"), anyConsent(), nil)
-			want := "in checkout " + test.checkout + ", refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
-			for name, err := range map[string]error{"suspend preflight": preflight, "managed capture": managed} {
-				if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), temp) {
+			for name, capture := range map[string]struct {
+				err        error
+				repository string
+			}{"suspend preflight": {preflight, "project"}, "managed capture": {managed, "workspace"}} {
+				want := "in checkout " + test.checkout + " of repository " + capture.repository + ", refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
+				if err := capture.err; err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), temp) {
 					t.Errorf("%s: %v\nwant it to hold %q", name, err, want)
 				}
 			}
 		})
+	}
+}
+
+// Each repository of a session has its own refs and its own working tree, so
+// an error from one names it in the layer that holds the cause: readers that
+// keep one layer of the chain (the dry-run estimate reason, a worker's last
+// "Caused by") must still say where to run the repair (#3438).
+func TestSessionRefusalNamesTheRepository(t *testing.T) {
+	t.Parallel()
+	temp := core.ShortTempDir(t)
+	frontend := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	backend := newSnapRepoIn(temp, "sha1")
+	tree := snapGit(backend.checkout, "rev-parse", "HEAD^{tree}")
+	snapGit(backend.checkout, "update-ref", "refs/stash", tree)
+	want := "in repository backend, refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
+	var inputs []RepositoryInput
+	var repos []core.WorkerPreflightRepo
+	for _, entry := range []struct {
+		id   string
+		repo *snapRepo
+	}{{"frontend", frontend}, {"backend", backend}} {
+		input := snapMust(ManagedCloneSnapshotInput(entry.id, entry.repo.checkout, nil, filepath.Join(entry.repo.temp, "snapshot.pack"), nil))
+		inputs = append(inputs, input)
+		repos = append(repos, core.WorkerPreflightRepo{ID: entry.id, Path: entry.repo.checkout, KeepDir: input.KeepDir})
+	}
+	_, preflight := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: repos, DryRun: true}, fileGit{})
+	_, inventory := SessionInventory(fileGit{}, inputs)
+	_, resolve := ResolveSafeSuspendBlockers(fileGit{}, inputs)
+	consent := SessionCaptureConsent{Repositories: map[string]CaptureConsent{"frontend": anyConsent(), "backend": anyConsent()}}
+	_, capture := CaptureSessionSnapshot(fileGit{}, inputs, consent)
+	for name, err := range map[string]error{"suspend preflight": preflight, "session inventory": inventory, "resolve blockers": resolve, "session capture": capture} {
+		if err == nil || !strings.Contains(core.ErrorChain(err)[0], want) || strings.Contains(err.Error(), temp) {
+			t.Errorf("%s: %v\nwant its first layer to hold %q", name, err, want)
+		}
+	}
+}
+
+// failingGit fails the fail-th Git command it runs inside directory.
+type failingGit struct {
+	directories []string
+	fail        int64
+	calls       *atomic.Int64
+}
+
+var errInjectedGit = errors.New("injected Git failure")
+
+func (g failingGit) Run(path string, command *GitCommand) (GitOutput, error) {
+	for _, directory := range g.directories {
+		if _, ok := checkpointStripPrefix(path, directory); ok && g.calls.Add(1) == g.fail {
+			return GitOutput{}, errInjectedGit
+		}
+	}
+	return fileGit{}.Run(path, command)
+}
+
+// Whichever Git command fails in one repository of a session, and whichever
+// session operation runs it, the error names that repository in the layer
+// that holds the cause (#3438).
+func TestSessionErrorsNameTheRepositoryAtEveryGitFailure(t *testing.T) {
+	t.Parallel()
+	type fixture struct {
+		inputs []RepositoryInput
+		repos  []core.WorkerPreflightRepo
+	}
+	modes := map[string]func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo){
+		"managed": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			input := snapMust(ManagedCloneSnapshotInput(id, r.checkout, nil, filepath.Join(r.temp, "snapshot.pack"), nil))
+			return input, core.WorkerPreflightRepo{ID: id, Path: r.checkout, KeepDir: input.KeepDir}
+		},
+		"cutoff": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			base := []string{snapGit(r.checkout, "rev-parse", "HEAD")}
+			r.commit("after the cutoff\n")
+			input := snapMust(CutoffSnapshotInput(id, r.checkout, nil, base, filepath.Join(r.temp, "snapshot.pack")))
+			return input, core.WorkerPreflightRepo{ID: id, Path: r.checkout, ExcludeCommits: &base, KeepDir: input.KeepDir}
+		},
+		"raw": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			return RawSnapshotInput(id, r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack")), core.WorkerPreflightRepo{ID: id, Path: r.checkout, Raw: true}
+		},
+		"raw in place": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			snapGit(r.checkout, "remote", "remove", "origin")
+			return RawSnapshotInput(id, r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack")), core.WorkerPreflightRepo{ID: id, Path: r.checkout, Raw: true}
+		},
+	}
+	// An operation that changes neither repository runs every Git failure
+	// against the same fixture.
+	type operation struct {
+		readOnly bool
+		run      func(git GitCommandRunner, f fixture) error
+	}
+	operations := map[string]operation{
+		"capture": {false, func(git GitCommandRunner, f fixture) error {
+			_, err := CaptureSessionSnapshot(git, f.inputs, SessionCaptureConsent{Repositories: map[string]CaptureConsent{"frontend": anyConsent(), "backend": anyConsent()}})
+			return err
+		}},
+		"inventory": {true, func(git GitCommandRunner, f fixture) error {
+			_, err := SessionInventory(git, f.inputs)
+			return err
+		}},
+		"resolve blockers": {false, func(git GitCommandRunner, f fixture) error {
+			_, err := ResolveSafeSuspendBlockers(git, f.inputs)
+			return err
+		}},
+		"suspend preflight": {true, func(git GitCommandRunner, f fixture) error {
+			result, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: f.repos, DryRun: true}, git)
+			if err == nil && result.DryRun.GitDeltaUnavailableReason != nil {
+				return errors.New(*result.DryRun.GitDeltaUnavailableReason)
+			}
+			return err
+		}},
+	}
+	for modeName, mode := range modes {
+		for operationName, operation := range operations {
+			t.Run(modeName+"/"+operationName, func(t *testing.T) {
+				t.Parallel()
+				var f fixture
+				var directories []string
+				for fail := int64(1); ; fail++ {
+					if fail == 1 || !operation.readOnly {
+						frontend := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+						backend := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+						f = fixture{}
+						for _, entry := range []struct {
+							id   string
+							repo *snapRepo
+						}{{"frontend", frontend}, {"backend", backend}} {
+							input, repo := mode(entry.id, entry.repo)
+							f.inputs = append(f.inputs, input)
+							f.repos = append(f.repos, repo)
+						}
+						directories = []string{backend.temp}
+						if resolved, err := filepath.EvalSymlinks(backend.temp); err == nil && resolved != backend.temp {
+							directories = append(directories, resolved)
+						}
+					}
+					calls := &atomic.Int64{}
+					err := operation.run(failingGit{directories: directories, fail: fail, calls: calls}, f)
+					if calls.Load() < fail {
+						if err != nil {
+							t.Fatalf("without a failure: %v", err)
+						}
+						return
+					}
+					if err == nil {
+						continue
+					}
+					first := core.ErrorChain(err)[0]
+					if !strings.Contains(first, "repository backend") || !strings.Contains(first, errInjectedGit.Error()) {
+						t.Errorf("Git command %d: %v\nwant its first layer to name repository backend and hold the cause", fail, err)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -2501,7 +2656,7 @@ func TestReviewEighthSymbolicHeadPreservesUnicodeWhitespace(t *testing.T) {
 }
 
 // Hard-won: 58c5ca099: name-only ITA subtraction missed tracked nonempty and empty HEAD paths.
-func TestReviewTenthExistingHeadPathsWithIntentToAddRefuseBeforeAbort(t *testing.T) {
+func TestReviewTenthExistingHeadPathsWithIntentToAddRefuseCapture(t *testing.T) {
 	t.Parallel()
 	for _, empty := range []bool{false, true} {
 		root := newSnapRepo(t)
@@ -2734,14 +2889,16 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 	r := newSnapRepo(t)
 	r.conflict()
 	r.startConflict("merge")
+	conflict := snapMust(os.ReadFile(filepath.Join(r.checkout, "file")))
 	snapshot := r.capture(CheckoutOwnershipManaged())
-	if op, _, err := operation(fileGit{}, r.checkout, CheckoutKey{}); err != nil || op != nil {
-		t.Fatalf("operation still in progress: %v", err)
+	if op, err := operation(fileGit{}, r.checkout, CheckoutKey{}); err != nil || op == nil {
+		t.Fatalf("capture ended the merge: %v", err)
 	}
-	expected := snapshotState(r.checkout, []string{""})
 	snapMustDo(os.RemoveAll(r.checkout))
-	restored, baseline := r.restoreWithBaseline(snapshot)
-	assertProjectedState(t, expected, snapshotState(restored, []string{""}), nil, baseline)
+	restored := r.restore(snapshot)
+	if got := snapMust(os.ReadFile(filepath.Join(restored, "file"))); !bytes.Equal(got, conflict) {
+		t.Fatalf("restored file %q, want %q", got, conflict)
+	}
 }
 
 // Git's diff leaves out an edit that an index flag hides, and a capture cannot
@@ -3277,7 +3434,7 @@ func TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss(t *tes
 }
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
-func TestReviewFourteenthLocalShallowOriginsRefuseBeforeManagedAbort(t *testing.T) {
+func TestReviewFourteenthLocalShallowOriginsRefuseManagedCapture(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []bool{false, true} {
 		root := newSnapRepo(t)
@@ -3504,63 +3661,6 @@ func TestReviewEdgeManagedOriginsMustSurviveAllSelectedTeardownRoots(t *testing.
 	_, err := CaptureSessionSnapshot(fileGit{}, inputs, SessionCaptureConsent{})
 	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
 		t.Fatalf("%v", err)
-	}
-}
-
-// Hard-won: 227e874ea: managed origins must survive the complete teardown.
-func TestReviewNinthPostAbortRoutesUseTheCompleteSessionTeardownSet(t *testing.T) {
-	t.Parallel()
-	first := newSnapRepo(t)
-	second := newSnapRepo(t)
-	module := newSnapRepo(t)
-	addSubmodule(first, module)
-	snapGit(first.checkout, "submodule", "deinit", "-f", "sub")
-	snapMustDo(os.RemoveAll(filepath.Join(first.checkout, ".git/modules")))
-	mirror := filepath.Join(second.checkout, "mirror.git")
-	snapGit(second.temp, "clone", "--bare", module.origin, mirror)
-	snapMustDo(os.WriteFile(filepath.Join(second.checkout, ".git/info/exclude"), []byte("mirror.git\n"), 0o644))
-	snapGit(first.checkout, "config", "-f", ".gitmodules", "submodule.sub.url", mirror)
-	snapGit(first.checkout, "commit", "-am", "unsafe module route")
-	snapGit(first.checkout, "branch", "unsafe")
-	snapGit(first.checkout, "config", "-f", ".gitmodules", "submodule.sub.url", module.origin)
-	snapGit(first.checkout, "commit", "-am", "safe module route")
-	first.commit("safe middle\n")
-	first.commit("bad tip\n")
-	snapGit(first.checkout, "checkout", "unsafe")
-	snapGit(first.checkout, "bisect", "start", "main", "unsafe")
-	if got := snapGit(first.checkout, "config", "-f", ".gitmodules", "submodule.sub.url"); got != module.origin {
-		t.Fatalf("module url %q", got)
-	}
-	var inputs []RepositoryInput
-	consent := SessionCaptureConsent{Repositories: map[string]CaptureConsent{}}
-	for _, entry := range []struct {
-		id   string
-		repo *snapRepo
-	}{{"first", first}, {"second", second}} {
-		inputs = append(inputs, RepositoryInput{
-			ID:        entry.id,
-			Checkout:  entry.repo.checkout,
-			Ownership: CheckoutOwnershipManaged(),
-			PackPath:  filepath.Join(entry.repo.temp, "pending.pack"),
-		})
-		consent.Repositories[entry.id] = anyConsent()
-	}
-	_, err := CaptureSessionSnapshot(fileGit{}, inputs, consent)
-	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
-		t.Fatalf("%v", err)
-	}
-	if !strings.Contains(err.Error(), mirror) {
-		t.Fatal(err)
-	}
-	if checkpointExists(snapMust(gitPath(fileGit{}, first.checkout, "BISECT_START"))) {
-		t.Fatal("bisect was not aborted")
-	}
-	for _, root := range []*snapRepo{first, second} {
-		for _, entry := range snapMust(os.ReadDir(root.temp)) {
-			if extension, ok := checkpointExtension(entry.Name()); ok && extension == "pack" {
-				t.Fatalf("pending pack left behind: %s", entry.Name())
-			}
-		}
 	}
 }
 
@@ -4371,8 +4471,8 @@ func TestExternalWorktreeCollisionLiveAndHiddenIndex(t *testing.T) {
 	}
 }
 
-// Hard-won: #1762: operation consent must name and abort the physical checkout.
-func TestExternalOperationRequiresConsentBeforeAbort(t *testing.T) {
+// Hard-won: #1762: operation consent must name the physical checkout.
+func TestExternalOperationRequiresConsent(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"merge", "squash autostash"} {
 		t.Run(name, func(t *testing.T) {
@@ -4406,7 +4506,7 @@ func TestExternalOperationRequiresConsentBeforeAbort(t *testing.T) {
 				filepath.Join(root.temp, "no-operation"), CaptureConsent{}, nil); err == nil {
 				t.Fatal("capture without operation consent succeeded")
 			}
-			if record, _, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record == nil {
+			if record, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record == nil {
 				t.Fatal("the operation was aborted without consent")
 			}
 			yes := CaptureConsent{
@@ -4422,8 +4522,8 @@ func TestExternalOperationRequiresConsentBeforeAbort(t *testing.T) {
 				if got := snapGit(root.restore(snapshot), "show", "stash@{0}:other"); got != "set aside" {
 					t.Fatalf("restored stash %q", got)
 				}
-			} else if record, _, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record != nil {
-				t.Fatalf("the operation remains: %+v", record)
+			} else if record, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record == nil {
+				t.Fatalf("capture ended the operation: %+v", record)
 			}
 			if len(snapshot.Metadata.Worktrees) != 1 {
 				t.Fatalf("worktrees %d", len(snapshot.Metadata.Worktrees))

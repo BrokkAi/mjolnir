@@ -65,38 +65,6 @@ func (checkpointNativeState) Restore(session *core.SessionManifest, home string,
 	return true, nil
 }
 
-func exportCheckpoint(spec *checkpoint.CheckpointExportSpec) (checkpoint.TargetCheckpoint, error) {
-	root, err := checkpoint.ResolveTargetPath(spec.RelayRoot)
-	if err != nil {
-		return checkpoint.TargetCheckpoint{}, err
-	}
-	if err := SettleStandaloneRoot(root); err != nil {
-		return checkpoint.TargetCheckpoint{}, err
-	}
-	return checkpoint.ExportCheckpointWithNativeState(spec, checkpoint.SystemGit{}, checkpointNativeState{})
-}
-
-// ExportFromSpecFile is the hidden target CLI entry point:
-// `mj worker export-checkpoint --spec PATH|-`.
-func ExportFromSpecFile(path string) (checkpoint.TargetCheckpoint, error) {
-	if path == checkpoint.ExportSpecStdin {
-		return ExportFromSpecReader(os.Stdin)
-	}
-	spec, err := checkpoint.CheckpointExportSpecRead(path)
-	if err != nil {
-		return checkpoint.TargetCheckpoint{}, err
-	}
-	return exportCheckpoint(&spec)
-}
-
-func ExportFromSpecReader(reader io.Reader) (checkpoint.TargetCheckpoint, error) {
-	spec, err := checkpoint.CheckpointExportSpecReadFrom(reader)
-	if err != nil {
-		return checkpoint.TargetCheckpoint{}, err
-	}
-	return exportCheckpoint(&spec)
-}
-
 // ResolveSuspendBlockersFromSpecFile is the hidden target CLI entry point
 // `mj worker resolve-suspend-blockers --spec PATH|-`.
 func ResolveSuspendBlockersFromSpecFile(path string) (core.WorkerResolveBlockersResult, error) {
@@ -139,29 +107,6 @@ func SuspendPreflightFromSpecFile(path string) (core.WorkerSuspendPreflightResul
 		}
 	}
 	return checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
-}
-
-func CaptureFromSpecReader(reader io.Reader) (checkpoint.CapturedCheckpoint, error) {
-	spec, err := checkpoint.ReadJSONFrom[checkpoint.CheckpointCaptureSpec](reader, "checkpoint capture spec")
-	if err != nil {
-		return checkpoint.CapturedCheckpoint{}, err
-	}
-	root, err := checkpoint.ResolveTargetPath(spec.RelayRoot)
-	if err != nil {
-		return checkpoint.CapturedCheckpoint{}, err
-	}
-	if err := SettleStandaloneRoot(root); err != nil {
-		return checkpoint.CapturedCheckpoint{}, err
-	}
-	return checkpoint.CaptureCheckpointWithNativeState(&spec, checkpoint.SystemGit{}, checkpointNativeState{})
-}
-
-func PackFromSpecReader(reader io.Reader) (checkpoint.TargetCheckpoint, error) {
-	spec, err := checkpoint.ReadJSONFrom[checkpoint.CheckpointPackSpec](reader, "checkpoint pack spec")
-	if err != nil {
-		return checkpoint.TargetCheckpoint{}, err
-	}
-	return checkpoint.PackCheckpoint(&spec)
 }
 
 // DiscardQueuedPromptsBeforeStart discards the queue of a stopped worker.

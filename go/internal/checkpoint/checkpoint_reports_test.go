@@ -559,43 +559,7 @@ func TestSubagentReportsPastTheLimitKeepTheNewestFiles(t *testing.T) {
 	}
 }
 
-func TestAReportWrittenAfterThePrestageChangesTheSourceFingerprint(t *testing.T) {
-	t.Parallel()
-	temp := t.TempDir()
-	harness := filepath.Join(temp, "harness")
-	workspace := filepath.Join(temp, "workspace")
-	checkpointMkdirAll(t, harness)
-	checkpointMkdirAll(t, workspace)
-	before := checkpointMust(checkpointSourceFingerprint(harness, workspace, nil))(t)
-	if own := checkpointMust(nativeSourceFingerprint(harness))(t); before != own {
-		t.Fatal("without reports the fingerprint is the harness home's own")
-	}
-	reports := filepath.Join(workspace, core.ReportRootDir, "c")
-	checkpointMkdirAll(t, reports)
-	checkpointWriteFile(t, filepath.Join(reports, "r.md"), []byte("report"))
-	if after := checkpointMust(checkpointSourceFingerprint(harness, workspace, nil))(t); after == before {
-		t.Fatal("a new report did not change the fingerprint")
-	}
-	directories := []string{filepath.Join(workspace, "project/.mj/agents/owned")}
-	checkpointMkdirAll(t, directories[0])
-	selected := checkpointMust(checkpointSourceFingerprint(harness, workspace, &directories))(t)
-	checkpointWriteFile(t, filepath.Join(reports, "unrelated.md"), []byte("another parent's report"))
-	if after := checkpointMust(checkpointSourceFingerprint(harness, workspace, &directories))(t); after != selected {
-		t.Fatal("another parent's report changed the fingerprint")
-	}
-	checkpointWriteFile(t, filepath.Join(directories[0], "report.md"), []byte("our report"))
-	if after := checkpointMust(checkpointSourceFingerprint(harness, workspace, &directories))(t); after == selected {
-		t.Fatal("our own report did not change the fingerprint")
-	}
-}
-
-func TestCapturedCheckpointAcceptsAnOlderWorkersJSON(t *testing.T) {
-	t.Parallel()
-	var captured CapturedCheckpoint
-	checkpointNoError(t, json.Unmarshal([]byte(`{"stage_path":"stage","native_bytes":12,"repository_bytes":34,"reused_native":true}`), &captured))
-	if !reflect.DeepEqual(captured.OmittedReports, CheckpointReportOmissions{}) {
-		t.Fatalf("omitted reports = %+v", captured.OmittedReports)
-	}
+func TestCheckpointExportSpecOmitsAbsentReportDirectories(t *testing.T) {
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	encoded := checkpointMust(json.Marshal(spec))(t)
@@ -629,16 +593,6 @@ func TestQuotaMoveStreamsANativeTranscriptLargerThanOneGiB(t *testing.T) {
 	checkpointNoError(t, file.Close())
 	checkpointMust(ExportCheckpoint(&spec))(t)
 	checkpointMust(VerifyArchiveStreaming(spec.OutputPath))(t)
-	stagePath := filepath.Join(spec.RelayRoot, "large-native-stage")
-	captureSpec := captureSpecFromExport(&spec, stagePath)
-	checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	checkpointMust(PackCheckpoint(&CheckpointPackSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		RelayRoot:        spec.RelayRoot,
-		StagePath:        stagePath,
-		CanonicalSession: spec.CanonicalSession,
-		OutputPath:       spec.OutputPath,
-	}))(t)
 	repositoryArchive := checkpointMust(readArchiveRepositories(spec.OutputPath))(t)
 	for _, payload := range repositoryArchive.Manifest.Payloads {
 		if payload.Role.Kind == core.PayloadRoleNativeArtifact {

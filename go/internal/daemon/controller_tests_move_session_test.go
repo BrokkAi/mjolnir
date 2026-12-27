@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -184,13 +183,6 @@ func moveSessionIsolateDispatch(t *testing.T) bool {
 func moveSessionRecordingExecutor() *controller.RecordingProcessExecutor {
 	return controller.NewRecordingProcessExecutor(controller.WorkerCheckpoint{
 		Restore: worker.RestoreFromSpecFile,
-		Export: func(input io.Reader) ([]byte, error) {
-			exported, err := worker.ExportFromSpecReader(input)
-			if err != nil {
-				return nil, err
-			}
-			return core.SerdeJSON(exported)
-		},
 	})
 }
 

@@ -11,107 +11,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
-// exportedCheckpointJSON is the target-side answer of a successful export.
-func exportedCheckpointJSON(t *testing.T) []byte {
-	t.Helper()
-	encoded, err := core.SerdeJSON(checkpoint.TargetCheckpoint{
-		Path:                "/var/lib/hel/workers/session/checkpoint.hel.zip",
-		Sha256:              strings.Repeat("c", 64),
-		EventFrontier:       7,
-		EventFrontierDigest: strings.Repeat("d", 64),
-		Timings:             nil,
-		Manifest:            nil,
-	})
-	requireNoError(t, err)
-	return encoded
-}
-
-func exportSpecFixture(t *testing.T) checkpoint.CheckpointExportSpec {
-	t.Helper()
-	canonical, err := transcript.CanonicalSessionFromMaterializedOwned(core.MaterializedSessionEmpty(core.LatchRelaySession))
-	requireNoError(t, err)
-	return checkpoint.CheckpointExportSpec{
-		Consent:           core.CaptureConsent{},
-		ReportDirectories: nil,
-		ProtocolVersion:   checkpoint.CheckpointExportProtocolVersion,
-		Session: core.SessionManifest{
-			ID:              core.LatchRelaySession,
-			Title:           "streamed spec",
-			HarnessKind:     core.HarnessKindCodex,
-			ProfileID:       "codex",
-			NativeSessionID: "native-session",
-			CreatedAt:       "2026-08-12T00:00:00Z",
-			CheckpointedAt:  "2026-08-16T00:00:00Z",
-			HelVersion:      "test",
-			RelayVersion:    "test",
-			AdapterVersion:  "acp-v1",
-		},
-		Target: core.TargetManifest{
-			TemplateID: "podman",
-			TargetKind: "local-podman",
-			Details:    map[string]string{},
-		},
-		Bundle: core.BundleManifest{
-			ID:                "project",
-			PrimaryRepository: "app",
-		},
-		RelayRoot:        "/var/lib/hel/workers/session",
-		HarnessHome:      "/var/lib/hel/profiles/codex",
-		WorkspaceRoot:    "/workspace",
-		Repositories:     []checkpoint.CheckpointRepositorySpec{},
-		CanonicalSession: canonical,
-		OutputPath:       "/var/lib/hel/workers/session/checkpoint.hel.zip",
-	}
-}
-
-// exportExecutor answers the streamed export with a scripted status, and every
-// other command as a success.
-type exportExecutor struct {
-	checkpointTestsExecutor
-	streamedStatus         int
-	streamedStderr         string
-	retryStdinAfterFailure bool
-	stdinCalls             int
-	purposes               []string
-	streamedSpec           []byte
-}
-
-func newExportExecutor(t *testing.T, streamedStatus int, streamedStderr string) *exportExecutor {
-	executor := &exportExecutor{streamedStatus: streamedStatus, streamedStderr: streamedStderr}
-	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
-		executor.purposes = append(executor.purposes, command.Purpose)
-		return core.CommandOutput{Status: 0, Stdout: exportedCheckpointJSON(t)}, nil
-	}
-	executor.executeWithStdin = func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
-		executor.purposes = append(executor.purposes, command.Purpose)
-		spec, err := io.ReadAll(input)
-		if err != nil {
-			return core.CommandOutput{}, err
-		}
-		executor.streamedSpec = spec
-		attempt := executor.stdinCalls
-		executor.stdinCalls++
-		failed := executor.streamedStatus != 0 && (attempt == 0 || !executor.retryStdinAfterFailure)
-		if failed {
-			return core.CommandOutput{Status: executor.streamedStatus, Stderr: []byte(executor.streamedStderr)}, nil
-		}
-		return core.CommandOutput{Status: 0, Stdout: exportedCheckpointJSON(t)}, nil
-	}
-	return executor
-}
-
 // The spec reaches the worker as the same JSON `serde_json::to_vec` gives,
-// although it is serialized while the command reads; a borrowed pack spec
-// matches the owned one. The transcript is far larger than a pipe buffer and
-// the stream's chunks.
+// although it is serialized while the command reads. The transcript exceeds a pipe buffer.
 func TestAStreamedSpecIsTheSameJSONAsTheWholeSpec(t *testing.T) {
-	spec := exportSpecFixture(t)
+	spec, err := transcript.CanonicalSessionFromMaterializedOwned(core.MaterializedSessionEmpty(core.LatchRelaySession))
+	requireNoError(t, err)
 	items := make([]core.CanonicalTranscriptItem, 0, 41)
 	for index := range 40 {
 		items = append(items, core.CanonicalTranscriptItem{
@@ -134,42 +43,23 @@ func TestAStreamedSpecIsTheSameJSONAsTheWholeSpec(t *testing.T) {
 		LastChangedAtMs:           0,
 		Body:                      core.CanonicalTranscriptBodySystem{Text: strings.Repeat("a", 1024*1024+7)},
 	})
-	spec.CanonicalSession.Transcript = items
+	spec.Transcript = items
 	expected, err := core.SerdeJSON(spec)
 	requireNoError(t, err)
 	if len(expected) <= 4*1024*1024 {
 		t.Fatalf("the spec is only %d bytes", len(expected))
 	}
-	executor := newExportExecutor(t, 0, "")
+	var streamed []byte
+	executor := &checkpointTestsExecutor{executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		body, err := io.ReadAll(input)
+		streamed = body
+		return core.CommandOutput{}, err
+	}}
 	command := core.NewCommandSpec("stream-spec", nil)
 	_, err = sendSpecStreamed(executor, &command, &spec, "stream spec")
 	requireNoError(t, err)
-	if !bytes.Equal(executor.streamedSpec, expected) {
-		t.Fatalf("the streamed spec (%d bytes) differs from the whole spec (%d bytes)", len(executor.streamedSpec), len(expected))
-	}
-
-	owned := checkpoint.CheckpointPackSpec{
-		ProtocolVersion:  checkpoint.CheckpointStagingProtocolVersion,
-		RelayRoot:        spec.RelayRoot,
-		StagePath:        "/stage",
-		CanonicalSession: spec.CanonicalSession,
-		OutputPath:       spec.OutputPath,
-	}
-	borrowed := checkpoint.CheckpointPackSpecRef{
-		ProtocolVersion:  checkpoint.CheckpointStagingProtocolVersion,
-		RelayRoot:        spec.RelayRoot,
-		StagePath:        "/stage",
-		CanonicalSession: &spec.CanonicalSession,
-		OutputPath:       spec.OutputPath,
-	}
-	executor = newExportExecutor(t, 0, "")
-	command = core.NewCommandSpec("stream-spec", nil)
-	_, err = sendSpecStreamed(executor, &command, &borrowed, "stream spec")
-	requireNoError(t, err)
-	expectedOwned, err := core.SerdeJSON(owned)
-	requireNoError(t, err)
-	if !bytes.Equal(executor.streamedSpec, expectedOwned) {
-		t.Fatalf("the borrowed spec (%d bytes) differs from the owned spec (%d bytes)", len(executor.streamedSpec), len(expectedOwned))
+	if !bytes.Equal(streamed, expected) {
+		t.Fatalf("the streamed spec (%d bytes) differs from the whole spec (%d bytes)", len(streamed), len(expected))
 	}
 }
 
