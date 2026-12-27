@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -208,7 +209,7 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 		enteredMoveReview = moving
 		enteredNewReview = newSession
 	} else {
-		message := err.Error()
+		message := client.FailureText(err)
 		mounts.error = &message
 		form.Focus(WizardControlMountSource)
 	}
@@ -452,7 +453,7 @@ func (d *DashboardState) ApplyProjectDirectoryValidation(directory string, err e
 		wizard.form.Focus(WizardControlSubmit)
 		return
 	}
-	message := err.Error()
+	message := client.FailureText(err)
 	if wizard.projectDirectoryError == nil || *wizard.projectDirectoryError != message {
 		wizard.projectDirectoryError = &message
 	}
@@ -468,7 +469,7 @@ func applyFocusedCompletion(screen CompletesPaths, dashboard *DashboardState, pr
 	}
 	if err != nil {
 		if input.EndCompletion(prefix) {
-			dashboard.SetNotice(l10n.F("Path completion failed: %s", err.Error()))
+			dashboard.SetNotice(l10n.F("Path completion failed: %s", client.FailureText(err)))
 		}
 		return false
 	}

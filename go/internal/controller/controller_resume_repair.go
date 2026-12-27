@@ -342,7 +342,10 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 	return relay.Sync(ctx)
 }
 
-func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
+// A Resume's repair refuses to start a worker on a held account
+// (accountHolds) once it knows which profile that worker launches; recovery of
+// accepted work and the repair's own continuations pass nil.
+func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
 	}
@@ -477,6 +480,9 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			case err == nil:
 				attached = &observed
 			case errors.As(err, &preparationFailure):
+				if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
+					return core.MaterializedSession{}, err
+				}
 				executor.NotifyNotice(fmt.Sprintf(
 					"The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.",
 					workerstaging.FailureLine(err)))
@@ -490,6 +496,14 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 					}
 				}
 			default:
+				return core.MaterializedSession{}, err
+			}
+		}
+		// Every way on from here starts a worker on the profile the
+		// session now names, a settled in-place Move's destination
+		// included.
+		if attached == nil {
+			if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		}
@@ -648,6 +662,9 @@ func (c *Controller) settleRepairFailure(sessionID string, errorArg error) error
 	var lastError string
 	returned := errorArg
 	switch {
+	case isAccountHold(errorArg):
+		// The refusal says what to do; a retry needs the account first.
+		lastError = alternateErrorText(errorArg)
 	case isMissingNativeHistoryError(errorArg):
 		// Resume cannot repair a conversation the harness no longer has.
 		// Keep the whole operator instruction, not the generic retry
@@ -977,7 +994,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err := executor.EndResumableWork("resume recovered parent"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep, nil)
 }
 
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
@@ -2134,7 +2151,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err := executor.EndResumableWork("start reconstructed parent runtime"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep, nil)
 }
 
 // LifecycleWorker requests a pass outside the session or supplies its result.

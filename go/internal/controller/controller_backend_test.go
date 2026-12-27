@@ -1020,7 +1020,7 @@ func TestDeploymentCapacityTargetsIgnoreBareSessionChurn(t *testing.T) {
 			}
 			if !local {
 				changed := cloneCapacityTarget(active[0])
-				changed.StableIdentity.Connections[0].Nitro = !changed.StableIdentity.Connections[0].Nitro
+				changed.StableIdentity.NitroPool = !changed.StableIdentity.NitroPool
 				if active[0].SameScheduleIdentity(&changed) {
 					t.Fatal("a Nitro flip kept the schedule identity")
 				}
@@ -1107,8 +1107,8 @@ func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
 			commands++
 			return core.CommandOutput{}, nil
 		}}
-		_, statusErr := controller.SessionGitStatus(session.ID, executor)
-		_, _, workingErr := controller.SessionWorkingContext(session.ID, executor)
+		_, _, statusErr := controller.SessionGitStatus(session.ID, executor)
+		_, _, _, workingErr := controller.SessionWorkingContext(session.ID, executor)
 		_, layoutErr := controller.SessionExportLayout(session.ID, executor)
 		for name, err := range map[string]error{"git status": statusErr, "working context": workingErr, "export layout": layoutErr} {
 			if err == nil || !strings.Contains(err.Error(), "has no live target") {

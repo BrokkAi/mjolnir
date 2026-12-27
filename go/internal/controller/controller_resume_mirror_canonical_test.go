@@ -53,8 +53,8 @@ func mirrorCanonicalApply(t *testing.T, projection *core.MaterializedSession, ob
 }
 
 // mirrorCanonicalProject projects one event into the stored projection, as
-// live projection does, so SQLite records its command acceptance, settlement
-// and configuration result. It returns the event's ordinal.
+// live projection does, so SQLite records its command acceptance, settlement,
+// configuration result and steering state. It returns the event's ordinal.
 func mirrorCanonicalProject(t *testing.T, id string, observation core.RelayObservation) uint64 {
 	t.Helper()
 	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)
@@ -508,7 +508,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				V0 core.CanonicalMailbox
 				V1 uint64
 			}{V0: result.SeedMailbox, V1: cut}
-			requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &result.Canonical, nil, false, false, &mirrorCut))
+			requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &result.Canonical, nil, false, false, &mirrorCut, mirrorProjectedResults{}))
 			return result
 		}
 		queueIDs := func(queue []core.CanonicalQueuedPrompt) []string {
@@ -671,7 +671,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				V0 core.CanonicalMailbox
 				V1 uint64
 			}{V0: first.SeedMailbox, V1: cut}
-			requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &first.Canonical, nil, true, false, &firstCut))
+			requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &first.Canonical, nil, true, false, &firstCut, mirrorProjectedResults{}))
 			project(id, core.RelayObservationCommandQueued{CommandID: "opus", CreatedAtMs: 200, Command: setConfig("model", "opus")})
 			project(id, core.RelayObservationCommandQueued{CommandID: "prompt", CreatedAtMs: 200, Command: promptCommand})
 			project(id, core.RelayObservationCommandStarted{CommandID: "opus", StartedAtMs: 201})
@@ -1143,7 +1143,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			V0 core.CanonicalMailbox
 			V1 uint64
 		}{V0: result.SeedMailbox, V1: fields.Ordinal}
-		requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &result.Canonical, nil, false, false, &mirrorCut))
+		requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &result.Canonical, nil, false, false, &mirrorCut, mirrorProjectedResults{}))
 
 		reloaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)
 		requireNoError(t, err)
@@ -1240,7 +1240,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				V0 core.CanonicalMailbox
 				V1 uint64
 			}{V0: resWake.SeedMailbox, V1: fieldsWake.Ordinal}
-			requireNoError(t, restoreArchiveProjectionBody(context.Background(), idWake, &resWake.Canonical, nil, false, false, &wakeCut))
+			requireNoError(t, restoreArchiveProjectionBody(context.Background(), idWake, &resWake.Canonical, nil, false, false, &wakeCut, mirrorProjectedResults{}))
 			reloadedWake, wakeGen, err := store.LoadMaterializedSessionWithGeneration(idWake)
 			requireNoError(t, err)
 			wakeStart := core.RelayEvent{
@@ -2023,7 +2023,7 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 		V0 core.CanonicalMailbox
 		V1 uint64
 	}{V0: moveCanonical.SeedMailbox, V1: fields.Ordinal}
-	requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &moveCanonical.Canonical, nil, true, true, &moveMirrorCut))
+	requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &moveCanonical.Canonical, nil, true, true, &moveMirrorCut, mirrorProjectedResults{}))
 	reloadedMove, err := store.LoadMaterializedSession(id)
 	requireNoError(t, err)
 	if got := materializedIDs(reloadedMove.QueuedPrompts); !slices.Equal(got, wantQueue) {
@@ -2132,7 +2132,7 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 		V0 core.CanonicalMailbox
 		V1 uint64
 	}{V1: preCutOrdinal}
-	requireNoError(t, restoreArchiveProjectionBody(context.Background(), idDiscard, &discardCanonical, nil, true, false, &discardCut))
+	requireNoError(t, restoreArchiveProjectionBody(context.Background(), idDiscard, &discardCanonical, nil, true, false, &discardCut, mirrorProjectedResults{}))
 
 	preState, err := store.ActorSubmissionCheckForCommand(idDiscard, nil, "pre-cut-discarded", preDiscardCmd)
 	requireNoError(t, err)
@@ -2155,7 +2155,7 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 		EventFrontier:       loadedArchive.AppliedEventOrdinal,
 		EventFrontierDigest: loadedArchive.AppliedEventDigest,
 	}
-	requireNoError(t, restoreArchiveProjectionBody(context.Background(), idDiscard, &archiveCanonical, nil, true, false, nil))
+	requireNoError(t, restoreArchiveProjectionBody(context.Background(), idDiscard, &archiveCanonical, nil, true, false, nil, mirrorProjectedResults{}))
 	archiveState, err := store.ActorSubmissionCheckForCommand(idDiscard, nil, "archive-discarded", preArchiveCmd)
 	requireNoError(t, err)
 	if _, accepted := archiveState.Command.(store.CommandSubmissionStateAccepted); !accepted {
@@ -2332,11 +2332,11 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 				// the identical continuation.
 				materialized, err := transcript.MaterializedSessionFromCanonical(id, canonical)
 				requireNoError(t, err)
-				materialized.LastTurnOutcome = result.LastTurnOutcome
+				result.Results.applyTo(&materialized)
 				requireNoError(t, store.SaveRestoredMaterializedSession(&materialized, false, &store.MirrorMailboxSeed{Mailbox: &result.SeedMailbox, Ordinal: fields.Ordinal}))
 				stripped := withoutHostReplacementContinuation(canonical, result.ContinuationID)
 				requireNoError(t, stripped.Validate())
-				restoreProjectionAfterFailedResumeWithOutcome(id, stripped, true, result.LastTurnOutcome)
+				restoreProjectionAfterFailedResumeWithResults(id, stripped, true, result.Results)
 				restored, err := store.LoadMaterializedSession(id)
 				requireNoError(t, err)
 				if len(restored.QueuedPrompts) != 0 || len(canonical.QueuedPrompts) != 1 {

@@ -109,7 +109,6 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		}
 		state := d.state.Get()
 		if core.IsBareProjectTarget(target) {
-			wizard.mounts.history = nil
 			wizard.projectHistory = nil
 			if host, ok := core.ProjectHistoryHost(target); ok {
 				wizard.projectHistory = slices.Clone(state.ProjectDirectories(host))
@@ -139,13 +138,7 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 			}
 			wizard.step = WizardStepProjectDirectory
 		} else {
-			wizard.mounts.historySelection = 0
-			wizard.mounts.history = nil
-			if host, ok := core.MountHistoryHost(target); ok {
-				if history, ok := state.MountHistory.Get(host); ok {
-					wizard.mounts.history = slices.Clone(history)
-				}
-			}
+			wizard.mounts.historySelected = ""
 			wizard.step = WizardStepBundle
 		}
 		if wizard.step == WizardStepBundle && len(config.Bundles) == 0 {
@@ -204,7 +197,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			message := l10n.F("Could not select profile: %s", err)
+			message, refused := client.RefusalText(err)
+			if !refused {
+				message = l10n.F("Could not select profile: %s", err.Error())
+			}
 			// Advance only when removing directories on Review can resolve the refusal.
 			_, fixed, _ := d.reviewAttachments(wizard)
 			canRemove := stamp.Request.HasAdditionalMounts && !fixed && client.IsWorkspaceLaunchRefusal(err)
@@ -252,7 +248,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 	}
 	if err != nil {
-		message := l10n.F("Could not select profile: %s", err)
+		message, refused := client.RefusalText(err)
+		if !refused {
+			message = l10n.F("Could not select profile: %s", err.Error())
+		}
 		if wizard.step == WizardStepReview {
 			wizard.setProviderRefusal(&providerRefusal{providerDraw{asked, d.config.Revision()}, message})
 		} else {

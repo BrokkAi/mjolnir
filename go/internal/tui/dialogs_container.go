@@ -15,6 +15,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -39,6 +40,7 @@ type ContainerEditor struct {
 	offersDirectories bool
 	mounts            []core.AdditionalMount
 	suggestions       []string
+	forgotten         []string
 	source            chat.PathInput
 	destination       chat.PathInput
 	access            core.MountAccess
@@ -55,8 +57,8 @@ type ContainerEditor struct {
 	saving uint64
 	// pendingHistoryHost is the mount history host whose remembered
 	// directories the editor has not read yet, nil once they are read or
-	// when the target has none. A save replaces that host's whole list, so
-	// the editor cannot save until its own read answered.
+	// when the target has none. Save waits for this editor's read, because the
+	// editor can forget only directories it has listed.
 	pendingHistoryHost *string
 	// loading is the id of the read the editor waits for, 0 for none. A
 	// pending host with no read waiting means the last read failed, and Save
@@ -77,6 +79,7 @@ func (e *ContainerEditor) Clone() ContainerEditor {
 	clone := *e
 	clone.mounts = append([]core.AdditionalMount(nil), e.mounts...)
 	clone.suggestions = append([]string(nil), e.suggestions...)
+	clone.forgotten = slices.Clone(e.forgotten)
 	clone.form = e.form.Clone()
 	return clone
 }
@@ -397,11 +400,7 @@ func (e *ContainerEditor) addMount() bool {
 		index = len(mounts) - 1
 	}
 	if err := core.ValidateAdditionalMounts(mounts); err != nil {
-		message := err.Error()
-		if refusal, ok := core.RefusalOf(err); ok {
-			message = refusal.MessageIn(l10n.Current())
-		}
-		e.fail(message)
+		e.fail(client.FailureText(err))
 		return false
 	}
 	e.error = nil
@@ -462,6 +461,7 @@ func (e *ContainerEditor) removeSelected() {
 		if len(e.suggestions) == 0 {
 			return
 		}
+		e.forgotten = append(e.forgotten, e.suggestions[e.suggestionIndex])
 		e.suggestions = slices.Delete(e.suggestions, e.suggestionIndex, e.suggestionIndex+1)
 		e.suggestionIndex = min(e.suggestionIndex, max(len(e.suggestions)-1, 0))
 		if len(e.suggestions) == 0 {
@@ -487,10 +487,10 @@ func (e *ContainerEditor) save() (DashboardActionSaveContainerSettings, error) {
 		}
 	}
 	return DashboardActionSaveContainerSettings{
-		SessionID:          e.sessionID,
-		ResourceAllocation: allocation,
-		AdditionalMounts:   slices.Clone(e.mounts),
-		MountHistory:       slices.Clone(e.suggestions),
+		SessionID:             e.sessionID,
+		ResourceAllocation:    allocation,
+		AdditionalMounts:      slices.Clone(e.mounts),
+		ForgottenMountSources: slices.Clone(e.forgotten),
 	}, nil
 }
 
@@ -659,8 +659,7 @@ func (d *DashboardState) loadContainerHistory(editor *ContainerEditor) Dashboard
 // mount history, or the error that stopped it. Only the open editor that
 // waits for loadID takes it, and it fills its suggestions from this answer,
 // never from the dashboard's copy, which a failed read can leave stale. On a
-// failure the editor stays editable and Save reads again: a save replaces
-// the host's whole list, so an unknown list cannot stand for an empty one.
+// failure the editor stays editable and Save reads again.
 func (d *DashboardState) ContainerHistoryLoaded(loadID uint64, history core.SnapshotMap[string, []string], err error) {
 	d.underConfirmations(func() {
 		editor, ok := d.mode.(ModeEditContainer)
@@ -670,7 +669,7 @@ func (d *DashboardState) ContainerHistoryLoaded(loadID uint64, history core.Snap
 		editor.loading = 0
 		editor.form.SetSubmissionPending(false)
 		if err != nil {
-			editor.fail(l10n.F("Could not load remembered directories: %s. Select Save to try again.", err.Error()))
+			editor.fail(l10n.F("Could not load remembered directories: %s. Select Save to try again.", client.FailureText(err)))
 			editor.prepare()
 			return
 		}
@@ -706,7 +705,7 @@ func (d *DashboardState) containerPathResolved(context string, path string, err 
 		return
 	}
 	if err != nil {
-		editor.fail(err.Error())
+		editor.fail(client.FailureText(err))
 		return
 	}
 	draft := editor.source
@@ -744,7 +743,7 @@ func (d *DashboardState) ContainerSettingsFailed(saveID uint64, err error) bool 
 	return d.inSavingContainerEditor(saveID, func(editor *ContainerEditor) {
 		editor.saving = 0
 		editor.form.SetSubmissionPending(false)
-		editor.fail(l10n.F("Could not save: %s", err.Error()))
+		editor.fail(l10n.F("Could not save: %s", client.FailureText(err)))
 		editor.prepare()
 	})
 }
@@ -936,11 +935,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 				d.mode = ModeEditContainer{&editor}
 				return action
 			}
-			message := err.Error()
-			if refusal, ok := core.RefusalOf(err); ok {
-				message = refusal.MessageIn(l10n.Current())
-			}
-			editor.fail(message)
+			editor.fail(client.FailureText(err))
 		}
 	}
 	// An open combobox's cursor lives in the declared control kind, so it is

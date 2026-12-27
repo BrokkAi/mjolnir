@@ -20,9 +20,9 @@ import (
 func retainedUpgradePreview(plan *targets.RetainedContainer, session core.SessionRecord) core.ContainerUpgradePreview {
 	if plan.ReplacesSettings() {
 		return plan.SettingsPreview(session.ID, core.ContainerSettingsChange{
-			ResourceAllocation: session.ResourceAllocation,
-			Mounts:             session.AdditionalMounts,
-			MountHistory:       nil,
+			ResourceAllocation:    session.ResourceAllocation,
+			Mounts:                session.AdditionalMounts,
+			ForgottenMountSources: nil,
 		})
 	}
 	return plan.Preview(session.ID)
@@ -51,10 +51,7 @@ func containerUpgradePreviewsEqual(a, b *core.ContainerUpgradePreview) bool {
 	if !reflect.DeepEqual(left.ResourceAllocation, right.ResourceAllocation) || !slices.Equal(left.Mounts, right.Mounts) {
 		return false
 	}
-	if (left.MountHistory == nil) != (right.MountHistory == nil) {
-		return false
-	}
-	return left.MountHistory == nil || slices.Equal(*left.MountHistory, *right.MountHistory)
+	return slices.Equal(left.ForgottenMountSources, right.ForgottenMountSources)
 }
 
 // Save deferred settings or return the confirmation for applying them now.
@@ -81,7 +78,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 		if err != nil {
 			return prepared{err: err}
 		}
-		plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor)
+		plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor, r.accountHolds())
 		if err != nil {
 			return prepared{err: err}
 		}
@@ -122,7 +119,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 			if err != nil {
 				return err
 			}
-			return loaded.SaveValidatedSessionContainerSettings(sessionID, outcome.baseline, settings.ResourceAllocation, settings.Mounts, settings.MountHistory)
+			return loaded.SaveValidatedSessionContainerSettings(sessionID, outcome.baseline, settings.ResourceAllocation, settings.Mounts, settings.ForgottenMountSources)
 		}).Join(background)
 		if err != nil {
 			return fmt.Errorf("container settings persistence task panicked: %w", err)
@@ -159,7 +156,7 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
-		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor)
+		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor, r.accountHolds())
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
@@ -169,11 +166,12 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 
 // planConfirmedUpgrade plans the upgrade that selection confirmed, to a new
 // image or to new settings, and refuses when the container, its image or its
-// settings have changed since. It starts nothing.
-func planConfirmedUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor) (targets.RetainedContainer, error) {
+// settings have changed since, or the session's account is held
+// (accountHolds). It starts nothing.
+func planConfirmedUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor, accountHolds controller.AccountHolds) (targets.RetainedContainer, error) {
 	settings := selection.Settings
 	if settings == nil {
-		plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor)
+		plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor, accountHolds)
 		if err != nil {
 			return targets.RetainedContainer{}, err
 		}
@@ -182,7 +180,7 @@ func planConfirmedUpgrade(loaded *controller.Controller, operationID string, sel
 		}
 		return plan, nil
 	}
-	plan, replaces, err := loaded.PlanContainerSettingsReplacement(selection.SessionID, operationID, settings, executor)
+	plan, replaces, err := loaded.PlanContainerSettingsReplacement(selection.SessionID, operationID, settings, executor, accountHolds)
 	if err != nil {
 		return targets.RetainedContainer{}, err
 	}
@@ -207,12 +205,12 @@ func refuseHeldContainerUpgrade(sessionID string) error {
 }
 
 // selectionForRetainedPreview is the selection without the settings dialog's
-// mount history, which a recorded intent cannot reproduce. Only the comparison
+// forget list, which a recorded intent cannot reproduce. Only the comparison
 // with the retained preview ignores it; the request key keeps it.
 func selectionForRetainedPreview(selection core.ContainerUpgradePreview) core.ContainerUpgradePreview {
 	if selection.Settings != nil {
 		settings := *selection.Settings
-		settings.MountHistory = nil
+		settings.ForgottenMountSources = nil
 		selection.Settings = &settings
 	}
 	return selection
@@ -302,7 +300,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			if err != nil {
 				return struct{}{}, err
 			}
-			if _, err := planConfirmedUpgrade(&current, "preview", &request.Selection, executor); err != nil {
+			if _, err := planConfirmedUpgrade(&current, "preview", &request.Selection, executor, r.accountHolds()); err != nil {
 				return struct{}{}, err
 			}
 			// An ordinary wake would release a failed Move's hold on this
@@ -389,7 +387,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}
-				plan, err := planConfirmedUpgrade(&current, operationID, &request.Selection, control.executor())
+				plan, err := planConfirmedUpgrade(&current, operationID, &request.Selection, control.executor(), state.accountHolds())
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}

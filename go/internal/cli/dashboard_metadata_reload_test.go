@@ -20,6 +20,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -175,12 +176,8 @@ func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 	lifecycleRead.answer(t, metadataSnapshot(1))
 	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 	wantPaths, _ := newer.MountHistory.Get("project:local")
-	wantSize, _ := newer.ContainerSizes.Get("local")
 	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantPaths) {
 		t.Errorf("mount history %v, want the save's %v", got, wantPaths)
-	}
-	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
-		t.Errorf("container size %v, want the save's %v", got, wantSize)
 	}
 	if notice, _ := c.dashboard.Notice(); strings.Contains(notice, "Suspended") {
 		t.Errorf("the replaced suspension was reported: %q", notice)
@@ -305,7 +302,7 @@ func newMetadataStandIn(t *testing.T) *metadataStandIn {
 		if response, ok := daemon.mutations[request]; ok {
 			if r.Method == "PUT" {
 				var body struct {
-					History []string `json:"mount_history"`
+					History []string `json:"forgotten_mount_sources"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
@@ -404,8 +401,8 @@ func serveMetadataControl(t *testing.T, api net.Listener) {
 	})
 }
 
-// The container editor sends the history the daemon holds when it is
-// opened, not the dashboard's copy, after a container settings save and
+// The container editor lists, and so can forget, the history the daemon
+// holds when it is opened, not the dashboard's copy, after a container settings save and
 // after a lifecycle operation whose metadata read failed, and each failed
 // read logs one WARN (#3247).
 func TestContainerMetadataAfterChange(t *testing.T) {
@@ -431,6 +428,13 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				check(t, applyDashboardAction(ctx, c, openMetadataEditor(c.dashboard)))
 				daemon.nextRead(ctx, t).answer(t, metadataSnapshot(n))
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				// Tab past CPU, memory, source, destination and access to forget the suggestion.
+				for range 5 {
+					c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
+				}
+				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyDelete})
+				// Removing the last suggestion focuses Source. Return to Memory to save.
+				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 				check(t, applyDashboardAction(ctx, c, saveMetadataEditor(t, c.dashboard)))
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 				reloaded(daemon.nextRead(ctx, t))
@@ -457,7 +461,7 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				}
 			}
 			if got := save(3, func(read heldMetadataRead) { read.answer(t, metadataSnapshot(3)) }); !slices.Equal(got, []string{"/snapshot/3"}) {
-				t.Errorf("PUT mount_history %v, want /snapshot/3", got)
+				t.Errorf("PUT forgotten_mount_sources %v, want /snapshot/3", got)
 			}
 			if got := strings.Count(logs(), "level=WARN"); got != warnings {
 				t.Errorf("%d warnings, want %d: %s", got, warnings, logs())
@@ -474,7 +478,8 @@ func openWizardWithMetadata(ctx context.Context, t *testing.T, c *dashboardConte
 	c.dashboard.DispatchCommand(tui.CommandIdNewSessionWizard)
 	action, ok := c.dashboard.TakeMountHistoryRefresh()
 	if !ok {
-		t.Fatal("the wizard did not ask for the stored metadata")
+		n, _ := c.dashboard.Notice()
+		t.Fatalf("the wizard did not ask for the stored metadata; modal %v notice %q", c.dashboard.ModalOpen(), n)
 	}
 	check(t, applyDashboardAction(ctx, c, action))
 	daemon.nextRead(ctx, t).answer(t, metadata)
@@ -540,12 +545,14 @@ func TestALateContainerEditorReadLeavesTheDashboardMetadataAlone(t *testing.T) {
 	}
 }
 
-// Only the read after a change replaces the container sizes the dashboard
-// holds: a wizard's read applies mount history alone, so a wizard snapshot
-// taken before a change cannot roll the sizes back. The read after a
-// container settings save updates the history before the editor closes, so
-// a wizard opened right after the save starts from the saved history.
-func TestOnlyReadsAfterAChangeReplaceTheContainerSizes(t *testing.T) {
+// The container sizes the dashboard holds, and the default size its wizard
+// shows, come from the runtime feed alone. A failed read of the stored
+// metadata cannot leave them stale, and no read, whenever its answer arrives,
+// can put an older size back; mount history, in turn, comes from the reads.
+// A feed update leaves a size the person typed in the wizard alone and moves
+// one the wizard only shows. An update without sizes says the daemon
+// remembers none (every daemon sends the field, so absent means none).
+func TestContainerSizesComeFromTheRuntimeFeedAlone(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_WIZARD_SIZES") {
 		return
 	}
@@ -553,39 +560,98 @@ func TestOnlyReadsAfterAChangeReplaceTheContainerSizes(t *testing.T) {
 	daemon.mutations = map[string]string{"PUT /api/v1/sessions/session-1/container-settings": `{"preview":null}`, "POST /api/v1/projects": "{}"}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	c := noticeOperations()
-	c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", State: core.SessionStateRunning})
-	size := core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30}
-	c.controller.State.ContainerSizes.Insert("local", size)
-	openWizardWithMetadata(ctx, t, c, daemon, metadataSnapshot(2))
-	if got, _ := c.controller.State.MountHistory.Get("local"); !slices.Equal(got, []string{"/snapshot/2"}) {
-		t.Errorf("mount history after the wizard %v, want its [/snapshot/2]", got)
+	c := retirementDashboard()
+	// A save republishes the controller's configuration, which must be the
+	// dashboard's, with its profiles.
+	c.controller.Config = *c.dashboard.Config()
+	record := core.SessionRecord{ID: "session-1", WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", State: core.SessionStateRunning}
+	feed := func(sizes ...core.HostContainerSize) {
+		update := retirementUpdate(record, nil)
+		update.ContainerSizes = core.NewSnapshotMap[string, core.HostContainerSize]()
+		for _, size := range sizes {
+			update.ContainerSizes.Insert("local", size)
+		}
+		c.applyRuntimeState(update)
 	}
-	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != size {
-		t.Errorf("container size after the wizard %v, want the one held before, %v", got, size)
+	held := func(want core.HostContainerSize, when string) {
+		t.Helper()
+		if got, _ := c.controller.State.ContainerSizes.Get("local"); got != want {
+			t.Errorf("container size %v %s, want %v", got, when, want)
+		}
 	}
-	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	first := core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30}
+	second := core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30}
+	third := core.HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}
+	feed(first)
+	held(first, "after the feed")
+
+	// A lifecycle operation whose metadata read fails changes no size, and
+	// the feed that follows still does.
+	suspend := c.beginLifecycleOperation("session-1", tui.SessionOperationKindSuspending)
+	reload, _ := c.takeLifecycleUpdate(dashboardLifecycleUpdate{sessionID: "session-1", operation: suspend.cancelled, success: daemonfeed.LifecycleSuccessClosed{}})
+	c.spawnLifecycleReload(reload)
+	daemon.nextRead(ctx, t).fail()
+	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+	held(first, "after the failed lifecycle read")
+	feed(second)
+	held(second, "after the feed that followed the failed read")
+
+	// A container settings save and the read after it replace the history and
+	// leave the size alone; so does a wizard's read, answered later.
 	check(t, applyDashboardAction(ctx, c, openMetadataEditor(c.dashboard)))
 	daemon.nextRead(ctx, t).answer(t, metadataSnapshot(3))
 	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 	check(t, applyDashboardAction(ctx, c, saveMetadataEditor(t, c.dashboard)))
 	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 	<-daemon.puts
-	reload := daemon.nextRead(ctx, t)
-	if !c.dashboard.ModalOpen() {
-		t.Error("the container editor closed before the read after its save ended")
-	}
-	saved := metadataSnapshot(4)
-	reload.answer(t, saved)
+	daemon.nextRead(ctx, t).answer(t, metadataSnapshot(4))
 	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
-	if c.dashboard.ModalOpen() {
-		t.Error("the saved container editor stayed open")
-	}
 	if got, _ := c.controller.State.MountHistory.Get("local"); !slices.Equal(got, []string{"/snapshot/4"}) {
 		t.Errorf("mount history after the save %v, want the saved [/snapshot/4]", got)
 	}
-	wantSize, _ := saved.ContainerSizes.Get("local")
-	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
-		t.Errorf("container size after the save %v, want the saved %v", got, wantSize)
+	held(second, "after the read after a save")
+	openWizardWithMetadata(ctx, t, c, daemon, metadataSnapshot(2))
+	if got, _ := c.controller.State.MountHistory.Get("local"); !slices.Equal(got, []string{"/snapshot/2"}) {
+		t.Errorf("mount history after the wizard %v, want its [/snapshot/2]", got)
 	}
+	held(second, "after the wizard's read")
+
+	// The wizard shows the feed's size as it is now, and keeps a typed one.
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	shown := func(want string) {
+		t.Helper()
+		if got := wizardSizeRow(c.dashboard); got != want {
+			t.Errorf("the wizard shows %q, want %q", got, want)
+		}
+	}
+	shown("podman local Podman 8 16")
+	feed()
+	held(core.HostContainerSize{}, "after a feed without sizes")
+	shown("podman local Podman 4 8")
+	feed(third)
+	shown("podman local Podman 10 20")
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
+	// Typing goes in after the shown CPU count.
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: '3', Text: "3"})
+	shown("podman local Podman 103 20")
+	feed(first)
+	held(first, "after the feed that followed the edit")
+	shown("podman local Podman 103 20")
+}
+
+// wizardSizeRow is the open new-session wizard's target row, as the target
+// step draws it with its size fields, spaces collapsed.
+func wizardSizeRow(d *tui.DashboardState) string {
+	terminal := newDashboardTerminal(120, 40)
+	terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, d, nil, nil, false) })
+	for y := range terminal.height {
+		var line strings.Builder
+		for x := range terminal.width {
+			line.WriteString(terminal.symbol(x, y))
+		}
+		if _, row, found := strings.Cut(line.String(), "podman  local Podman"); found {
+			return "podman local Podman " + strings.Join(strings.Fields(strings.Split(row, "│")[0]), " ")
+		}
+	}
+	return ""
 }

@@ -40,10 +40,13 @@ import (
 // refusal their language words. A settings save that lands while the upgrade
 // plans after the wake makes the upgrade's validated settings stale, so the
 // upgrade is refused and leaves that save's settings and suggestions (#3097).
+// An account hold blocks both preview and confirmation before the wake. A
+// hold that appears once the upgrade is recorded does not stop it.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
-		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped"} {
+		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped",
+		"parked-held", "parked-settings-held", "parked-confirm-held", "parked-settings-confirm-held", "parked-held-after-recording"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -197,6 +200,32 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		noUpgrade()
 		return
 	}
+	if strings.HasSuffix(mode, "-held") {
+		confirm := strings.HasSuffix(mode, "-confirm-held")
+		var selection core.ContainerUpgradePreview
+		var err error
+		if confirm {
+			selection, err = preview()
+			must(err)
+		}
+		holdForVerification(state, "codex")
+		if confirm {
+			write("continue", "") // Let an unexpected wake finish.
+			err = state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
+		} else {
+			_, err = preview()
+		}
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Errorf("replacement with held account: %v, want mj quota --profile codex", err)
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.State != core.SessionStateParked || exists("started") || exists("replaced") {
+			t.Errorf("held account left session %s, container started %v", record.State, exists("started"))
+		}
+		noUpgrade()
+		return
+	}
 	selection, err := preview()
 	must(err)
 	switch mode {
@@ -275,6 +304,10 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 		defer release()
 	}
+	if mode == "parked-held-after-recording" {
+		containerUpgradeBeforeAcceptance = func(string, *async.WatchSender[*async.Result[struct{}]]) { holdForVerification(state, "codex") }
+		defer func() { containerUpgradeBeforeAcceptance = nil }()
+	}
 	commands, err := os.ReadFile(path("log"))
 	must(err)
 	done := make(chan error, 1)
@@ -289,9 +322,10 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		// directory waits for the next container, so this save is written at
 		// once, with the dialog's suggestions.
 		other := t.TempDir()
+		must(store.RememberMountSources("local", []core.AdditionalMount{{Source: "/srv/old"}, {Source: "/srv/newer"}}))
 		newer := core.ContainerSettingsChange{
-			Mounts:       []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
-			MountHistory: &[]string{"/srv/newer"},
+			Mounts:                []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
+			ForgottenMountSources: []string{"/srv/old"},
 		}
 		if _, replaces, err := state.SetContainerSettings(ctx, id, newer); err != nil || replaces {
 			t.Fatalf("the overlapping save: replaces %v, %v", replaces, err)
@@ -409,7 +443,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if !state.sessionInputRouting(id) {
 		t.Error("the woken session may park before its upgrade is accepted")
 	}
-	if (mode == "parked-stopped" || mode == "parked-settings") != exists("started") {
+	if (mode == "parked-stopped" || mode == "parked-settings" || mode == "parked-held-after-recording") != exists("started") {
 		t.Errorf("container started: %v", exists("started"))
 	}
 	write("continue", "")

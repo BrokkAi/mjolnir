@@ -84,19 +84,66 @@ func report[T any](operation string, updates *async.Unbounded[T], update T) {
 	}
 }
 
-// blockingResult turns a finished blocking job into the answer the
-// dashboard shows. err is the job's own failure; joinErr is a panic in the
-// job, which arrives here as a join error and becomes a reported failure, so
-// the screen never waits forever on work that died.
-func blockingResult[T any](operation string, value T, err, joinErr error) (T, error) {
+// jobEffect is what a dashboard job changes. It decides the level the job's
+// failure is logged at (logJobFailure).
+type jobEffect uint8
+
+const (
+	// jobReads saves nothing.
+	jobReads jobEffect = iota
+	// jobSaves saves or changes something, and nothing tries it again.
+	jobSaves
+	// jobRetriedSave is one attempt of a save that its caller tries again
+	// after a failure.
+	jobRetriedSave
+	// jobRepeatedAttempt is a retried attempt that failed as the attempt
+	// before it did: nothing has changed since that one was logged.
+	jobRepeatedAttempt
+)
+
+// logJobFailure is the one rule for the level of a dashboard job's failure
+// (AGENTS.md, Logging). A cancellation is expected, so it is never a WARN or
+// an ERROR; a cancelled save may still have been applied, so it is an INFO
+// that says so. A refused save, including one turned away during a daemon
+// handoff, has its answer, which the user is shown. A failed read, or a
+// failed attempt that will be tried again, is a WARN, and an attempt failing
+// again as the one before it did is a DEBUG. Any other failed save leaves
+// the change unconfirmed and nothing retries it, so it is an ERROR.
+func logJobFailure(operation string, effect jobEffect, err error) {
+	cancelled := errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+	// A daemon handing off to its replacement says it did not admit the
+	// request, as a refusal does; any other 503 leaves the outcome unknown.
+	var answer *client.HttpApiError
+	switch {
+	case err == nil:
+	case cancelled && effect == jobSaves:
+		slog.Info("dashboard save was cancelled before it was confirmed", "operation", operation, "error", err.Error())
+	case cancelled:
+		slog.Debug("dashboard background operation cancelled", "operation", operation, "error", err.Error())
+	case effect == jobReads:
+		slog.Warn("dashboard background operation failed", "operation", operation, "error", err.Error())
+	case effect == jobRepeatedAttempt:
+		slog.Debug("dashboard save is still not confirmed; retrying", "operation", operation, "error", err.Error())
+	case effect == jobRetriedSave:
+		slog.Warn("dashboard save was not confirmed; retrying", "operation", operation, "error", err.Error())
+	case client.IsConfirmedRefusal(err) || (errors.As(err, &answer) && answer.IsHandoff()):
+		slog.Debug("dashboard save was refused", "operation", operation, "error", err.Error())
+	default:
+		slog.Error("dashboard save was not confirmed", "operation", operation, "error", err.Error())
+	}
+}
+
+// blockingResult turns a finished job into the answer the dashboard shows
+// and logs its failure for effect. err is the job's own failure; joinErr is
+// a panic in the job, which arrives here as a join error and becomes a
+// reported failure, so the screen never waits forever on work that died.
+func blockingResult[T any](operation string, effect jobEffect, value T, err, joinErr error) (T, error) {
 	var zero T
 	if joinErr != nil {
-		failure := l10n.Errorf("%s task failed: %w", operation, joinErr)
-		slog.Warn("dashboard background operation panicked", "operation", operation, "error", failure.Error())
-		return zero, failure
+		err = l10n.Errorf("%s task failed: %w", operation, joinErr)
 	}
 	if err != nil {
-		slog.Warn("dashboard background operation failed", "operation", operation, "error", err.Error())
+		logJobFailure(operation, effect, err)
 		return zero, err
 	}
 	return value, nil
@@ -243,7 +290,7 @@ func spawnIO[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(operation, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(operation, jobReads, outcome.value, outcome.err, outcome.joinErr)
 		report(operation, updates, toUpdate(value, err))
 	})
 }
@@ -262,15 +309,16 @@ func spawnAsyncIO[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(operation, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(operation, jobReads, outcome.value, outcome.err, outcome.joinErr)
 		report(operation, updates, toUpdate(value, err))
 	})
 }
 
-// spawnCriticalIO runs a user-authored mutation off the event loop and
-// keeps dashboard exit pending until the mutation has reached its durable
-// boundary.
+// spawnCriticalIO runs blocking work off the event loop and keeps dashboard
+// exit pending until it has reached its durable boundary. effect says
+// whether the work saves, which decides how a failure is logged.
 func spawnCriticalIO[T any](
+	effect jobEffect,
 	tracker client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -284,16 +332,19 @@ func spawnCriticalIO[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(label, effect, outcome.value, outcome.err, outcome.joinErr)
 		report(label, updates, toUpdate(value, err))
 	})
 }
 
-// spawnAsyncJob: network waits must not hold a blocking-pool thread:
-// connecting to the daemon itself needs a blocking metadata read. Bound
-// acknowledgement waits so a silent daemon cannot indefinitely prevent
-// dashboard exit. tracker is nil for a job that does not hold exit.
-func spawnAsyncJob[T any](
+// spawnAsyncSave runs a job that saves or changes something. A failure the
+// daemon did not refuse leaves the change unconfirmed, so it is logged at
+// ERROR; a job that saves nothing uses spawnBoundedRead. Network waits must
+// not hold a blocking-pool thread: connecting to the daemon itself needs a
+// blocking metadata read. Bound acknowledgement waits so a silent daemon
+// cannot indefinitely prevent dashboard exit. tracker is nil when the caller
+// holds exit itself.
+func spawnAsyncSave[T any](
 	tracker *client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -310,28 +361,59 @@ func spawnAsyncJob[T any](
 			defer guard.Release()
 		}
 		outcome := awaitTask(ctx, &timeout, work)
-		var (
-			value T
-			err   error
-		)
-		switch {
-		case outcome.status == taskAborted:
+		if outcome.status == taskAborted {
 			return
-		case outcome.status == taskTimedOut:
-			err = l10n.Errorf(
-				"%s: the daemon did not acknowledge the save within %d seconds; it may still complete. Reconnect to verify the saved state",
-				label, int64(timeout/time.Second),
-			)
-		case outcome.joinErr != nil:
-			err = l10n.Errorf("%s task failed: %w", label, outcome.joinErr)
-		default:
-			value, err = outcome.value, outcome.err
 		}
-		if err != nil && !client.IsConfirmedRefusal(err) {
-			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
-		}
+		value, err := saveResult(label, timeout, outcome)
+		logJobFailure(label, jobSaves, err)
 		report(label, updates, toUpdate(value, err))
 	})
+}
+
+// awaitSaveAttempt runs one attempt of a save that its caller tries again
+// after a failure (retryAdmission), on the caller's goroutine and under ctx,
+// which the caller holds exit for. aborted is true when ctx ended first;
+// nothing is logged then. lastFailure is the failure of the attempt before
+// this one: a failure that repeats it is logged at DEBUG and any other at
+// WARN, so a retry that keeps failing the same way warns once (AGENTS.md,
+// Logging). Attempts run one after another, so lastFailure needs no lock.
+func awaitSaveAttempt[T any](
+	ctx context.Context,
+	label string,
+	timeout time.Duration,
+	lastFailure *string,
+	work func(ctx context.Context) (T, error),
+) (value T, aborted bool, err error) {
+	outcome := awaitTask(ctx, &timeout, work)
+	if outcome.status == taskAborted {
+		return value, true, nil
+	}
+	value, err = saveResult(label, timeout, outcome)
+	if err != nil {
+		effect := jobRetriedSave
+		if err.Error() == *lastFailure {
+			effect = jobRepeatedAttempt
+		}
+		*lastFailure = err.Error()
+		logJobFailure(label, effect, err)
+	}
+	return value, false, err
+}
+
+// saveResult is the answer of a save that was not aborted: its own, or the
+// failure its deadline or a panic in it leaves.
+func saveResult[T any](label string, timeout time.Duration, outcome taskOutcome[T]) (T, error) {
+	var zero T
+	switch {
+	case outcome.status == taskTimedOut:
+		return zero, l10n.Errorf(
+			"%s: the daemon did not acknowledge the save within %d seconds; it may still complete. Reconnect to verify the saved state",
+			label, int64(timeout/time.Second),
+		)
+	case outcome.joinErr != nil:
+		return zero, l10n.Errorf("%s task failed: %w", label, outcome.joinErr)
+	}
+	return outcome.value, outcome.err
 }
 
 func spawnCriticalAsync[T any](
@@ -342,17 +424,7 @@ func spawnCriticalAsync[T any](
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
-	return spawnAsyncJob(&tracker, label, updates, timeout, work, toUpdate)
-}
-
-func spawnBackgroundAsync[T any](
-	label string,
-	updates *async.Unbounded[dashboardIoUpdate],
-	timeout time.Duration,
-	work func(ctx context.Context) (T, error),
-	toUpdate func(T, error) dashboardIoUpdate,
-) *dashboardTask {
-	return spawnAsyncJob(nil, label, updates, timeout, work, toUpdate)
+	return spawnAsyncSave(&tracker, label, updates, timeout, work, toUpdate)
 }
 
 // loadWorkspaceManagementEntries loads the manager's complete view from the
@@ -413,22 +485,12 @@ func fillWorkspaceManagementDrafts(ctx context.Context, daemonClient *client.Htt
 	return nil
 }
 
-// spawnWorkspaceManagementOperation: tracker is nil for an operation that
-// does not hold dashboard exit.
-func spawnWorkspaceManagementOperation(
-	generation uint64,
-	label string,
-	updates *async.Unbounded[dashboardIoUpdate],
-	tracker *client.CriticalOperationTracker,
-	work func(ctx context.Context) (workspaceManagementResult, error),
-) *dashboardTask {
-	toUpdate := func(result workspaceManagementResult, err error) dashboardIoUpdate {
+// workspaceManagementAnswer is how the workspace manager's job for generation
+// reports its outcome.
+func workspaceManagementAnswer(generation uint64) func(workspaceManagementResult, error) dashboardIoUpdate {
+	return func(result workspaceManagementResult, err error) dashboardIoUpdate {
 		return dashboardIoUpdateWorkspaceManagement{generation: generation, result: result, err: err}
 	}
-	if tracker != nil {
-		return spawnCriticalAsync(*tracker, label, updates, saveAckTimeout, work, toUpdate)
-	}
-	return spawnBackgroundAsync(label, updates, saveAckTimeout, work, toUpdate)
 }
 
 func spawnWorkspaceMutation(
@@ -452,7 +514,7 @@ func spawnWorkspaceRefresh(
 	after tui.WorkspaceMutation,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
-	return spawnBoundedRead("refreshing workspaces", updates,
+	return spawnBoundedRead("refreshing workspaces", updates, saveAckTimeout,
 		func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 				return loadWorkspaceManagementEntries(ctx, api)
@@ -469,16 +531,18 @@ func spawnWorkspaceRefresh(
 		})
 }
 
-// spawnBoundedRead runs a read-only job bounded by saveAckTimeout. No quit
-// waits for it, and a failure is logged once at WARN before answer gets it.
+// spawnBoundedRead runs a job that saves nothing, a read or a request the
+// daemon may repeat, bounded by timeout. No quit waits for it, and a failure
+// is logged once at WARN before answer gets it; a job that saves uses
+// spawnAsyncSave.
 func spawnBoundedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
+	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
 	return spawnDashboardTask(func(ctx context.Context) {
-		timeout := saveAckTimeout
 		outcome := awaitTask(ctx, &timeout, work)
 		if outcome.status == taskAborted {
 			return
@@ -489,10 +553,10 @@ func spawnBoundedRead[T any](
 		)
 		switch outcome.status {
 		case taskTimedOut:
-			err = context.DeadlineExceeded
-			slog.Warn("dashboard background operation failed", "operation", label, "error", err.Error())
+			err = l10n.Errorf("the daemon did not answer within %d seconds", int64(timeout/time.Second))
+			logJobFailure(label, jobReads, err)
 		default:
-			value, err = blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+			value, err = blockingResult(label, jobReads, outcome.value, outcome.err, outcome.joinErr)
 		}
 		report(label, updates, answer(value, err))
 	})
@@ -500,11 +564,10 @@ func spawnBoundedRead[T any](
 
 func spawnWorkspaceManagementLoad(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	namesUpdates := updates
-	return spawnWorkspaceManagementOperation(
-		generation,
+	return spawnBoundedRead(
 		"loading workspaces",
 		updates,
-		nil,
+		saveAckTimeout,
 		func(ctx context.Context) (workspaceManagementResult, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(daemonClient *client.HttpDaemonClient) (workspaceManagementResult, error) {
 				entries, err := workspaceManagementListings(ctx, daemonClient)
@@ -525,6 +588,7 @@ func spawnWorkspaceManagementLoad(generation uint64, updates *async.Unbounded[da
 				return workspaceManagementResult{entries: &entries}, nil
 			})
 		},
+		workspaceManagementAnswer(generation),
 	)
 }
 
@@ -533,7 +597,7 @@ func spawnWorkspaceManagementLoad(generation uint64, updates *async.Unbounded[da
 // runtime snapshot so a late result cannot overwrite a pane size the local
 // client already edited.
 func spawnWorkspacePaneSizesLoad(workspaceIDs []string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load workspace pane sizes",
 		updates,
 		saveAckTimeout,
@@ -556,7 +620,7 @@ func spawnWorkspacePaneSizesLoad(workspaceIDs []string, updates *async.Unbounded
 // discovered after the dashboard opened, for the same reason pane sizes are
 // read separately.
 func spawnWorkspaceLayoutsLoad(workspaceIDs []string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load workspace layouts",
 		updates,
 		saveAckTimeout,
@@ -653,13 +717,11 @@ func spawnWorkspaceDraftRecovery(
 	generation uint64,
 	draftID string,
 	updates *async.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
-	return spawnWorkspaceManagementOperation(
-		generation,
+	return spawnBoundedRead(
 		l10n.T("reading workspace draft"),
 		updates,
-		&tracker,
+		saveAckTimeout,
 		func(ctx context.Context) (workspaceManagementResult, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (workspaceManagementResult, error) {
 				recovered, err := api.RecoverDraft(ctx, draftID)
@@ -673,15 +735,15 @@ func spawnWorkspaceDraftRecovery(
 				}}, nil
 			})
 		},
+		workspaceManagementAnswer(generation),
 	)
 }
 
 func spawnWorkspaceDraftsReload(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnWorkspaceManagementOperation(
-		generation,
+	return spawnBoundedRead(
 		"refreshing workspace drafts",
 		updates,
-		nil,
+		saveAckTimeout,
 		func(ctx context.Context) (workspaceManagementResult, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (workspaceManagementResult, error) {
 				entries, err := loadWorkspaceManagementEntries(ctx, api)
@@ -691,6 +753,7 @@ func spawnWorkspaceDraftsReload(generation uint64, updates *async.Unbounded[dash
 				return workspaceManagementResult{entries: &entries}, nil
 			})
 		},
+		workspaceManagementAnswer(generation),
 	)
 }
 
@@ -743,17 +806,19 @@ const saveAckTimeout = 15 * time.Second
 // cancellation flag for work that can own a subprocess while the dashboard
 // is shutting down.
 func spawnCancellableIO[T any](
+	effect jobEffect,
 	tracker client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	work func(cancelled *atomic.Bool) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
-	_, task := spawnCancellableIOWithToken(tracker, label, updates, work, toUpdate)
+	_, task := spawnCancellableIOWithToken(effect, tracker, label, updates, work, toUpdate)
 	return task
 }
 
 func spawnCancellableIOWithToken[T any](
+	effect jobEffect,
 	tracker client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -768,15 +833,15 @@ func spawnCancellableIOWithToken[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(label, effect, outcome.value, outcome.err, outcome.joinErr)
 		report(label, updates, toUpdate(value, err))
 	})
 	return cancelled, worker
 }
 
-// spawnCancellableHTTP runs HTTP work off the event loop, holding dashboard
-// exit as a cancellable operation; setting the returned flag abandons the
-// work and reports "operation cancelled".
+// spawnCancellableHTTP runs HTTP work that saves nothing off the event loop,
+// holding dashboard exit as a cancellable operation; setting the returned
+// flag abandons the work and reports "operation cancelled".
 func spawnCancellableHTTP[T any](
 	tracker client.CriticalOperationTracker,
 	label string,
@@ -813,7 +878,7 @@ func spawnCancellableHTTP[T any](
 			select {
 			case <-handle.Done():
 				answer, joinErr := handle.Join(context.Background())
-				value, err = blockingResult(label, answer.value, answer.err, joinErr)
+				value, err = blockingResult(label, jobReads, answer.value, answer.err, joinErr)
 				break wait
 			case <-ticker.C:
 			case <-ctx.Done():
@@ -830,6 +895,9 @@ func spawnCancellableHTTP[T any](
 func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
 	progress := updates
 	return spawnCancellableIO(
+		// Logged as a read: setup stays due until its automatic
+		// configuration is saved, so the next launch tries again.
+		jobReads,
 		tracker,
 		l10n.T("first-run setup"),
 		updates,
@@ -876,7 +944,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 					// failed setup.
 					problems, err := daemonClient.RunDoctor(ctx)
 					if err != nil {
-						problems = []string{l10n.F("Could not check prerequisites: %s. Run `mj doctor` to check them.", err.Error())}
+						problems = []string{l10n.F("Could not check prerequisites: %s. Run `mj doctor` to check them.", client.FailureText(err))}
 					}
 					return &problems, nil
 				})
@@ -896,7 +964,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 // spawnAvailabilityCheck asks the daemon to check launch availability.
 // Results arrive on the feed.
 func spawnAvailabilityCheck(updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnBackgroundAsync(
+	spawnBoundedRead(
 		"asking the daemon to check availability",
 		updates,
 		saveAckTimeout,
@@ -940,6 +1008,7 @@ func spawnSetupDiscovery(
 		label = l10n.T("detecting agent profiles")
 	}
 	return spawnCancellableIO(
+		jobReads,
 		tracker,
 		label,
 		updates,
@@ -1024,6 +1093,7 @@ func spawnSpinnerStyleSave(
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnCriticalIO(
+		jobSaves,
 		tracker,
 		l10n.T("saving spinner style"),
 		updates,
@@ -1051,6 +1121,7 @@ func spawnProjectSourceResolution(
 ) *dashboardTask {
 	reportedSessionID := sessionID
 	return spawnCancellableIO(
+		jobReads,
 		tracker,
 		l10n.F("resolving project for %s", sessionName),
 		updates,
@@ -1199,7 +1270,7 @@ func spawnMaterializedSessionProjection(
 // loop.
 func spawnStoppedSubagentTranscript(sessionID string, updates *async.Unbounded[dashboardIoUpdate]) {
 	reportedSessionID := sessionID
-	spawnBackgroundAsync(
+	spawnBoundedRead(
 		"load a stopped sub-agent's transcript",
 		updates,
 		saveAckTimeout,
@@ -1238,7 +1309,7 @@ func spawnNotificationMessageRead(
 			return
 		}
 		defer func() { <-permits }()
-		task := spawnBackgroundAsync(
+		task := spawnBoundedRead(
 			"read notification message",
 			updates,
 			saveAckTimeout,
@@ -1300,7 +1371,7 @@ func spawnStoredSessionSummary(
 			return
 		}
 		defer func() { <-permits }()
-		task := spawnBackgroundAsync(
+		task := spawnBoundedRead(
 			"load stored session summary",
 			updates,
 			saveAckTimeout,
@@ -1445,7 +1516,7 @@ func spawnConfigRename(
 // the daemon has confirmed; applyStoredMetadataRead applies the answer. The
 // read is bounded on its own and decides no change's result.
 func (c *dashboardContext) spawnStoredMetadataRead(label string, answer func(storedMetadataRead) dashboardIoUpdate) {
-	spawnBoundedRead(label, c.dashboardIoTx, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
+	spawnBoundedRead(label, c.dashboardIoTx, saveAckTimeout, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
 		return answer(storedMetadataRead{metadata: metadata, err: err})
 	})
 }
@@ -1479,7 +1550,7 @@ func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 // deadline and its own answer. The deadline holds even while connecting
 // blocks without watching the context, and its expiry counts as no answer
 // (daemonAnswered). The daemon's answer is a value, not the task's failure,
-// so a daemon that could not be reached is not logged as a failed save; the
+// so a daemon that could not be reached is not logged as a failed read; the
 // dashboard decides what it means (logRefreshFailure).
 func spawnRefreshRequest[T any](
 	label string,
@@ -1491,7 +1562,7 @@ func spawnRefreshRequest[T any](
 		value T
 		err   error
 	}
-	spawnBackgroundAsync(label, updates, saveAckTimeout,
+	spawnBoundedRead(label, updates, saveAckTimeout,
 		// The answer's error is the daemon's answer, a value; the second fails the task.
 		func(ctx context.Context) (answer, error) {
 			value, err := actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (T, error) {
@@ -1549,11 +1620,11 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *
 // containerSettingsRequest is what the container editor asks the
 // controller to persist.
 type containerSettingsRequest struct {
-	saveID             uint64
-	sessionID          string
-	resourceAllocation *core.SessionResourceAllocation
-	additionalMounts   []core.AdditionalMount
-	mountHistory       []string
+	saveID                uint64
+	sessionID             string
+	resourceAllocation    *core.SessionResourceAllocation
+	additionalMounts      []core.AdditionalMount
+	forgottenMountSources []string
 }
 
 func spawnDashboardContainerSettings(
@@ -1575,7 +1646,7 @@ func spawnDashboardContainerSettings(
 				allocation = *request.resourceAllocation
 			}
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.ContainerUpgradePreview, error) {
-				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.mountHistory)
+				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
 			})
 		},
 		func(upgradePreview *core.ContainerUpgradePreview, err error) dashboardIoUpdate {
@@ -1702,7 +1773,7 @@ func spawnCreateBundle(
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
-	spawnAsyncJob(
+	spawnAsyncSave(
 		&tracker,
 		l10n.T("creating project"),
 		updates,
@@ -1733,7 +1804,7 @@ func spawnCreateProject(
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
-	spawnAsyncJob(
+	spawnAsyncSave(
 		&tracker,
 		l10n.T("creating project"),
 		updates,
@@ -1798,6 +1869,7 @@ func spawnImportedSessionApply(
 	spawnBoundedRead(
 		"read imported session",
 		updates,
+		saveAckTimeout,
 		func(ctx context.Context) (importedDashboardSessionApply, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (importedDashboardSessionApply, error) {
 				published, err := api.SessionRecordWithVerdict(ctx, imported.sessionID)
@@ -1832,7 +1904,7 @@ func spawnImportedSessionApply(
 // spawnResumeCandidates loads the stopped sessions the resume dialog lists.
 // The runtime feed carries only live sessions.
 func spawnResumeCandidates(discoveryID uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load suspended sessions",
 		updates,
 		saveAckTimeout,
@@ -1851,7 +1923,7 @@ func spawnResumeCandidates(discoveryID uint64, updates *async.Unbounded[dashboar
 // resume dialog.
 func spawnResumeRecord(sessionID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	requested := sessionID
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load session to resume",
 		updates,
 		saveAckTimeout,
@@ -1878,7 +1950,7 @@ func spawnCheckpointArchiveSizeRefresh(
 			return api.CheckpointArchiveSizes(ctx, paths)
 		})
 		if err != nil {
-			message := err.Error()
+			message := client.FailureText(err)
 			sizes = make(client.ArchiveSizes, len(targets))
 			for id := range targets {
 				sizes[id] = client.DaemonErr[*uint64](message)
@@ -2021,15 +2093,14 @@ func spawnDashboardCreateSession(
 				return nil, err
 			}
 			return &registeredDashboardSession{
-				retryLaunch:             retryLaunch,
-				session:                 registered.Session,
-				rememberedContainerSize: registered.RememberedContainerSize,
-				cancelled:               cancelled,
+				retryLaunch: retryLaunch,
+				session:     registered.Session,
+				cancelled:   cancelled,
 			}, nil
 		}()
 		if err != nil {
 			report[dashboardIoUpdate]("creating session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
-				message:     err.Error(),
+				message:     client.FailureText(err),
 				retryLaunch: retryLaunch,
 				final:       client.IsFinalRefusal(err),
 			}})
@@ -2170,7 +2241,7 @@ func supervisedWikiTask[T any](
 		var zero T
 		return zero, ctx.Err()
 	}
-	return blockingResult(operation, outcome.value, outcome.err, outcome.joinErr)
+	return blockingResult(operation, jobReads, outcome.value, outcome.err, outcome.joinErr)
 }
 
 // sleepOrDone waits for delay, or reports false when ctx ends first.
@@ -2430,17 +2501,16 @@ func spawnDashboardRestoreSession(
 		})
 		if err != nil {
 			report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
-				message:     err.Error(),
+				message:     client.FailureText(err),
 				retryLaunch: retryLaunch,
 				final:       client.IsFinalRefusal(err),
 			}})
 			return struct{}{}
 		}
 		restored := &registeredDashboardSession{
-			retryLaunch:             retryLaunch,
-			session:                 registered.Session,
-			rememberedContainerSize: registered.RememberedContainerSize,
-			cancelled:               cancelled,
+			retryLaunch: retryLaunch,
+			session:     registered.Session,
+			cancelled:   cancelled,
 		}
 		report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{
 			update: dashboardCreateSessionUpdateRegistered{registered: restored},
@@ -2459,36 +2529,27 @@ func machineRequest[T any](
 	send func(ctx context.Context, http *client.HttpDaemonClient) (T, error),
 ) (T, error) {
 	return blockOnResult(func(ctx context.Context) (T, error) {
-		requestCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		var abandoned atomic.Bool
-		done := make(chan struct{})
-		defer close(done)
-		go func() {
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					if cancelled.Load() {
-						abandoned.Store(true)
-						cancel()
-						return
-					}
-				}
-			}
-		}()
-		value, err := actionHTTPRequest(requestCtx, ConnectOrStart, func(api *client.HttpDaemonClient) (T, error) {
-			return send(requestCtx, api)
+		return cancellableRequest(ctx, cancelled, func(ctx context.Context) (T, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (T, error) {
+				return send(ctx, api)
+			})
 		})
-		if err != nil && abandoned.Load() {
-			var zero T
-			return zero, l10n.Errorf("machine request cancelled")
-		}
-		return value, err
 	})
+}
+
+// cancellableRequest runs request under a context that ends once cancelled
+// is set. Only a request that context ended is reported as cancelled: a
+// reply or another failure that arrives as the flag is set keeps its own
+// error, so a save it leaves unconfirmed is still logged as one.
+func cancellableRequest[T any](ctx context.Context, cancelled *atomic.Bool, request func(ctx context.Context) (T, error)) (T, error) {
+	requestCtx, stop := core.ContextCancelledWhen(ctx, cancelled.Load)
+	defer stop()
+	value, err := request(requestCtx)
+	if errors.Is(err, context.Canceled) {
+		var zero T
+		return zero, core.OperationCancelled(l10n.T("machine request cancelled"))
+	}
+	return value, err
 }
 
 // The draw loop only raises the desired frontier. One writer drains it,
@@ -2539,7 +2600,7 @@ func (c *dashboardContext) finishActivityRead(update dashboardIoUpdateActivityRe
 	r.inFlight = nil
 	if update.err != nil {
 		if r.failures == 0 {
-			c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", l10n.T("Activity"), update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", l10n.T("Activity"), client.FailureText(update.err)))
 		}
 		r.failures = min(r.failures+1, 7)
 		c.dashboard.SetActivityReadPending(r.saved)

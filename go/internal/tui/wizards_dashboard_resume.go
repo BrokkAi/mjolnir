@@ -74,13 +74,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 		if request := d.moveDraw(wizard); request != nil && !wizard.drawRefused(d) {
 			return d.drawMoveProfile(wizard, *request)
 		}
-		wizard.mounts.historySelection = 0
-		wizard.mounts.history = nil
-		if host, ok := core.MountHistoryHost(targets[targetID]); ok {
-			if history, ok := d.state.Get().MountHistory.Get(host); ok {
-				wizard.mounts.history = slices.Clone(history)
-			}
-		}
+		wizard.mounts.historySelected = ""
 		wizard.mounts.selectedMount = 0
 		if wizard.SkipsReview() {
 			wizard.step = WizardStepLaunching
@@ -599,12 +593,12 @@ func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core
 }
 
 // SetMovePreparationFailed is ApplyMovePreparation for a failure.
-func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID uint64, message string) (applied bool) {
-	d.underConfirmations(func() { applied = d.setMovePreparationFailed(sessionID, requestID, message) })
+func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID uint64, err error) (applied bool) {
+	d.underConfirmations(func() { applied = d.setMovePreparationFailed(sessionID, requestID, err) })
 	return applied
 }
 
-func (d *DashboardState) setMovePreparationFailed(sessionID string, requestID uint64, message string) bool {
+func (d *DashboardState) setMovePreparationFailed(sessionID string, requestID uint64, err error) bool {
 	mode, ok := d.mode.(ModeResume)
 	if !ok {
 		return false
@@ -620,6 +614,10 @@ func (d *DashboardState) setMovePreparationFailed(sessionID string, requestID ui
 	wizard.preparing = false
 	wizard.preparation = nil
 	wizard.preparationRequestID = nil
+	message, refused := client.RefusalText(err)
+	if !refused {
+		message = l10n.F("Move preparation failed: %s", err.Error())
+	}
 	wizard.preparationError = PreparationIssueFailed(message)
 	wizard.form.Focus(WizardControlSubmit)
 	return true

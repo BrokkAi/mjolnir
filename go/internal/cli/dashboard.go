@@ -1179,7 +1179,7 @@ func loadedDashboardFromDaemon(workspaceID, clientID string, startup client.Dash
 	state.EnvironmentOwners = bootstrap.Projection.EnvironmentOwners
 	state.OperatorPresence = metadata.OperatorPresence
 	state.MountHistory = startup.Metadata.MountHistory
-	state.ContainerSizes = startup.Metadata.ContainerSizes
+	state.ContainerSizes = metadata.ContainerSizes
 	state.ApplyLaunchPreferences(core.LaunchPreferences{
 		LastSubagentPolicies: maps.Clone(metadata.LastSubagentPolicies),
 	})

@@ -357,7 +357,7 @@ func TestMuseAutoReviewMountChanges(t *testing.T) {
 		w := newWizard(d)
 		w.form.Focus(WizardControlAdd)
 		readyKey(d, key(tea.KeyEnter))
-		w.mounts.history = []string{"/opt/cache"}
+		setWizardMountHistory(d, "/opt/cache")
 		w.form.Focus(WizardControlMountHistory)
 		if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
 			t.Fatal("expected mount validation")
@@ -495,7 +495,7 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		if w := resumeWizard(d); w.step != WizardStepTarget || w.drawRefusal != nil {
 			t.Errorf("step %v refusal %v", w.step, w.drawRefusal)
 		}
-		if notice, ok := d.notices.Current(); !ok || !strings.Contains(notice, err.Message) {
+		if notice, ok := d.notices.Current(); !ok || notice != err.Message {
 			t.Errorf("notice %q", notice)
 		}
 	})
@@ -514,6 +514,9 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		}
 		view := museReviewText(d)
 		wzContains(t, view, "blocked")
+		if strings.Contains(view, "HTTP 400") || strings.Contains(view, "Could not select profile") {
+			t.Errorf("Move profile: %s", view)
+		}
 		wzContains(t, view, "Retry")
 	}
 	prepare := func(t *testing.T, d *DashboardState, g uint64, id string) DashboardActionMoveSession {

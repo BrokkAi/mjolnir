@@ -22,6 +22,7 @@ import (
 // target still draws on its host's memory.
 func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionRecord]) []core.DeploymentCapacityTarget {
 	hosts := map[string]*core.DeploymentCapacityTarget{}
+	hasNitro := map[string]bool{}
 	for _, targetID := range sortedKeys(config.Targets) {
 		template := config.Targets[targetID]
 		host := core.DeploymentCapacityTarget{Kind: core.DeploymentCapacityKindHost}
@@ -47,6 +48,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 			if host.Kind == core.DeploymentCapacityKindHost {
 				host.StableIdentity = &core.HostCapacityIdentity{
 					Connections:        []core.HostCapacityConnection{},
+					NitroPool:          !host.Local,
 					LocalTemplatePaths: []string{},
 				}
 			}
@@ -57,24 +59,32 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 		if template.SSHConnection() == nil {
 			continue
 		}
-		connection := &entry.StableIdentity.Connections[connectionIndex(entry.StableIdentity, template)]
-		// The flag marks a connection on which every target is a Nitro
-		// sandbox, whose memory total is the engine's pool. A host shared
-		// with other runtimes keeps its physical memory as the total,
-		// because their sessions draw on all of it.
+		identity := entry.StableIdentity
+		connectionIndex(identity, template)
+		// A host with a Nitro sandbox, on which every target that draws on
+		// memory is one, through whichever login, has the engine's pool as
+		// its memory total. A host shared with other runtimes keeps its
+		// physical memory as the total, because their sessions draw on all
+		// of it.
 		//
 		// A disabled target with no live session draws on no memory.
 		// `mj ec2 create` registers a Nitro host with a disabled bare
 		// sibling, which must not turn the pool back into physical memory
 		// less the host reserve.
-		if _, nitro := template.(core.TargetTemplateSshNitro); !nitro && connection.Nitro {
+		_, nitro := template.(core.TargetTemplateSshNitro)
+		hasNitro[host.ID] = hasNitro[host.ID] || nitro
+		if !nitro && identity.NitroPool {
 			_, disabled := config.DisabledTargets[targetID]
-			connection.Nitro = disabled && !hasActiveSession(activeRecords, targetID)
+			identity.NitroPool = disabled && !hasActiveSession(activeRecords, targetID)
 		}
 	}
 	grouped := make([]core.DeploymentCapacityTarget, 0, len(hosts))
 	for _, id := range sortedKeys(hosts) {
-		grouped = append(grouped, *hosts[id])
+		entry := hosts[id]
+		if !hasNitro[id] && entry.StableIdentity != nil {
+			entry.StableIdentity.NitroPool = false
+		}
+		grouped = append(grouped, *entry)
 	}
 	return grouped
 }
@@ -91,7 +101,7 @@ func connectionIndex(identity *core.HostCapacityIdentity, template core.TargetTe
 	})
 	if position < 0 {
 		position = len(identity.Connections)
-		identity.Connections = append(identity.Connections, core.HostCapacityConnection{SSH: connection, Nitro: true})
+		identity.Connections = append(identity.Connections, core.HostCapacityConnection{SSH: connection})
 	}
 	return position
 }
@@ -223,7 +233,18 @@ type liveStorage struct {
 	ssh map[string][]liveSSHSession
 	// ec2 are the EC2 sessions of each fleet, by the fleet's capacity entry
 	// ID, in session ID order.
-	ec2 map[string][]*core.SessionRecord
+	ec2 map[string][]liveEC2Session
+}
+
+// liveEC2Session is a live session on an EC2 instance and the paths it writes
+// to there. owner is whether it owns its workspace: a sub-agent works in its
+// environment owner's, and its own locator names a workspace that does not
+// exist.
+type liveEC2Session struct {
+	session  *core.SessionRecord
+	instance string
+	owner    bool
+	paths    []string
 }
 
 // liveSSHSession is a live session on an SSH host: the paths it writes to and
@@ -237,26 +258,12 @@ type liveSSHSession struct {
 }
 
 // liveSessionStorage reads each active session's paths once. A session that
-// has recorded no target yet is still being provisioned. An EC2 session is
-// measured by its fleet's probe of its instance (AWSAllocatedCapacityCommand),
-// whose fixed directories hold the paths the session writes to.
+// has recorded no target yet is still being provisioned.
 func liveSessionStorage(state *core.StateState, config *core.Config) liveStorage {
-	live := liveStorage{local: []string{}, ssh: map[string][]liveSSHSession{}, ec2: map[string][]*core.SessionRecord{}}
+	live := liveStorage{local: []string{}, ssh: map[string][]liveSSHSession{}, ec2: map[string][]liveEC2Session{}}
 	sessions := slices.SortedFunc(state.Sessions.Values(), func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
 	for _, session := range sessions {
 		if !session.State.IsActive() || session.Target == nil {
-			continue
-		}
-		var local bool
-		switch session.Target.(type) {
-		case core.TargetLocatorLocalBare, core.TargetLocatorLocalPodman, core.TargetLocatorLocalDocker, core.TargetLocatorAppleContainer:
-			local = true
-		case core.TargetLocatorSshHostBare, core.TargetLocatorSshBare, core.TargetLocatorSshPodman, core.TargetLocatorSshDocker,
-			core.TargetLocatorSshAppleContainer, core.TargetLocatorSshNitro:
-			local = false
-		case core.TargetLocatorAwsEc2:
-			fleet := awsFleetID(session.TargetTemplateID)
-			live.ec2[fleet] = append(live.ec2[fleet], session)
 			continue
 		}
 		storage, err := state.SessionStorage(session, config)
@@ -268,22 +275,28 @@ func liveSessionStorage(state *core.StateState, config *core.Config) liveStorage
 			slog.Debug("a live session's storage cannot be measured", "session_id", session.ID, "error", err)
 			continue
 		}
-		if local {
-			live.local = append(live.local, storage.Measured()...)
-			continue
-		}
 		paths := slices.DeleteFunc(sortedDedup(storage.Measured()), func(path string) bool { return path == "" })
-		entry := liveSSHSession{session: session, paths: paths}
-		if locator, err := BackendLocator(session.Target, session, config); err != nil {
-			entry.err = err
-		} else if locator.SSH == nil {
-			entry.err = errors.New("no SSH connection")
-		} else {
-			entry.ssh = locator.SSH
+		switch target := session.Target.(type) {
+		case core.TargetLocatorLocalBare, core.TargetLocatorLocalPodman, core.TargetLocatorLocalDocker, core.TargetLocatorAppleContainer:
+			live.local = append(live.local, paths...)
+		case core.TargetLocatorSshHostBare, core.TargetLocatorSshBare, core.TargetLocatorSshPodman, core.TargetLocatorSshDocker,
+			core.TargetLocatorSshAppleContainer, core.TargetLocatorSshNitro:
+			entry := liveSSHSession{session: session, paths: paths}
+			if locator, err := BackendLocator(session.Target, session, config); err != nil {
+				entry.err = err
+			} else if locator.SSH == nil {
+				entry.err = errors.New("no SSH connection")
+			} else {
+				entry.ssh = locator.SSH
+			}
+			live.ssh[storage.Host] = append(live.ssh[storage.Host], entry)
+		case core.TargetLocatorAwsEc2:
+			fleet := awsFleetID(session.TargetTemplateID)
+			owner, _ := state.EnvironmentOwners.Get(session.ID)
+			live.ec2[fleet] = append(live.ec2[fleet], liveEC2Session{session: session, instance: target.InstanceID, owner: owner == session.ID, paths: paths})
 		}
-		live.ssh[storage.Host] = append(live.ssh[storage.Host], entry)
 	}
-	live.local = slices.DeleteFunc(sortedDedup(live.local), func(path string) bool { return path == "" })
+	live.local = sortedDedup(live.local)
 	return live
 }
 
@@ -345,7 +358,7 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 	for _, id := range sortedKeys(l.ec2) {
 		if !fleetCovered[id] {
 			extra = append(extra, core.DeploymentCapacityTarget{
-				ID: id, Host: l.ec2[id][0].TargetTemplateID, Kind: core.DeploymentCapacityKindAwsFleet, TargetIDs: []string{},
+				ID: id, Host: l.ec2[id][0].session.TargetTemplateID, Kind: core.DeploymentCapacityKindAwsFleet, TargetIDs: []string{},
 			})
 		}
 	}
@@ -411,20 +424,50 @@ func (l liveStorage) routesTo(name string) liveRoutes {
 	return out
 }
 
-// addFleetProbes gives an AWS fleet one probe per live instance.
-func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, sessions []*core.SessionRecord) {
-	for _, session := range sessions {
-		locator, err := BackendLocator(session.Target, session, config)
-		var command core.CommandSpec
-		if err == nil {
-			command, err = AWSAllocatedCapacityCommand(&locator, session.ID)
+// addFleetProbes gives an AWS fleet one probe per live instance, measuring the
+// paths of every session on it through the locator of a workspace owner on it
+// whose locator resolves, or else of the first other session whose locator
+// does; an instance none of them reaches is the fleet's ProbeError. Sessions
+// share an instance when an EC2 sub-agent keeps its parent's locator: a probe
+// each would count the instance's totals twice, and each sample would replace
+// the other's reading on the board.
+func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, sessions []liveEC2Session) {
+	type instance struct {
+		locator   *core.TargetsTargetLocator
+		sessionID string
+		owner     bool
+		err       error
+		paths     []string
+	}
+	instances, order := map[string]*instance{}, []*instance{}
+	for _, live := range sessions {
+		known := instances[live.instance]
+		if known == nil {
+			known = &instance{}
+			instances[live.instance] = known
+			order = append(order, known)
 		}
-		if err != nil {
-			message := err.Error()
-			host.ProbeError = &message
+		known.paths = append(known.paths, live.paths...)
+		if known.owner || known.locator != nil && !live.owner {
 			continue
 		}
-		host.Probes = append(host.Probes, command)
+		if locator, err := BackendLocator(live.session.Target, live.session, config); err != nil {
+			known.err = err
+		} else {
+			known.locator, known.sessionID, known.owner = &locator, live.session.ID, live.owner
+		}
+	}
+	for _, known := range order {
+		err := known.err
+		if known.locator != nil {
+			var command core.CommandSpec
+			if command, err = AWSAllocatedCapacityCommand(known.locator, known.sessionID, known.paths); err == nil {
+				host.Probes = append(host.Probes, command)
+				continue
+			}
+		}
+		message := err.Error()
+		host.ProbeError = &message
 	}
 }
 
@@ -480,7 +523,7 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 		}
 		switch {
 		case len(host.TargetIDs) == 0:
-		case connection.Nitro:
+		case host.StableIdentity.NitroPool:
 			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
 		default:
 			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH))

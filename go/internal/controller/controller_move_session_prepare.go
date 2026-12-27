@@ -28,10 +28,30 @@ import (
 // verifies it. Only the daemon knows these facts; nil means no source of them.
 type AccountHolds func(profileID string) (l10n.Message, bool)
 
-// HeldAccountRefusal refuses a launch on profileID, whose account is held for
-// reason (AccountHolds).
-func HeldAccountRefusal(profileID string, reason l10n.Message) core.Refusal {
-	return core.RefusalPreconditionf("profile %s is unavailable: %s", profileID, reason)
+// Refusal refuses a launch on profileID when its account is held, saying why
+// and what to do. It is nil when the account is not held or holds is nil.
+func (holds AccountHolds) Refusal(profileID string) error {
+	if holds == nil {
+		return nil
+	}
+	if reason, held := holds(profileID); held {
+		return core.RefusalPreconditionf("profile %s is unavailable: %s", profileID, reason).WithCode(accountHeldCode)
+	}
+	return nil
+}
+
+// accountHeldCode marks the refusal of a launch on a held account.
+const accountHeldCode = "account-held"
+
+// isAccountHold is whether err is a refusal of a launch on a held account
+// (AccountHolds.Refusal).
+func isAccountHold(err error) bool {
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		return false
+	}
+	code, ok := refusal.Code()
+	return ok && code == accountHeldCode
 }
 
 // Limits are the destination host's latest totals when a reading is
@@ -343,7 +363,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err := core.ValidateRequestedAdditionalMounts(target, c.State.MoveInheritedSettings(source).AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
-	containerUpgrade, err := c.MoveContainerReplacement(source, resolved, retry, executor)
+	containerUpgrade, err := c.MoveContainerReplacement(source, resolved, retry, executor, accountHolds)
 	if err != nil {
 		return none, err
 	}
@@ -355,8 +375,14 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// probe belongs to the best-effort inventory below, not a refusal.
 	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
 	if captureSource && !retry {
-		if missing := c.missingCheckout(source.ID, executor); missing != "" {
-			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", missing)
+		// The words reach the client, so they name the SSH host but no path;
+		// the trace they point to has it.
+		if missing := c.missingCheckout(source.ID, executor); missing != nil {
+			trace := missing.traceCommand(source.ID)
+			if missing.sshHost != "" {
+				return none, core.RefusalPreconditionf("Cannot move the session because its working directory on %s no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
+			}
+			return none, core.RefusalPreconditionf("Cannot move the session because its working directory no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		}
 	}
 	var plannedConversion *rawToWorkspaceConversion
@@ -381,7 +407,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// Refuse here, before anything is confirmed or stopped, a profile the
 	// launch this Move makes would refuse. Three preparations launch nothing:
 	// a container replacement preview (the replacement planner checks the
-	// relaunch of the current profile), a Move that changes nothing, and a
+	// relaunch of the current profile, its account included), a Move that changes nothing, and a
 	// retry that only finishes admitting queued work on a destination that
 	// already runs.
 	launches := containerUpgrade == nil &&
@@ -391,10 +417,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if err := c.launchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
 			return none, err
 		}
-		if accountHolds != nil {
-			if reason, held := accountHolds(profileID); held {
-				return none, HeldAccountRefusal(profileID, reason)
-			}
+		if err := accountHolds.Refusal(profileID); err != nil {
+			return none, err
 		}
 	}
 	continuity, err := c.Config.NativeContinuity(sourceRecord.HarnessKind, sourceRecord.LastProfile, profileID)
@@ -820,8 +844,10 @@ func MoveRetries(previous *core.MoveOperation, source *core.SessionRecord) bool 
 // keeps the environment or launches afresh. The replacement relaunches the
 // session's current profile in the recorded runtime. Preparation and the draw
 // of a Move's account both ask it, so they agree which launch the Move makes.
-// It queries the target, so callers run it outside the runtime owner.
-func (c *Controller) MoveContainerReplacement(source *core.SessionRecord, environment MoveEnvironment, retry bool, executor core.CommandExecutor) (*core.ContainerUpgradePreview, error) {
+// The planner refuses the replacement when accountHolds holds the current
+// account (PlanContainerSettingsReplacement). It queries the target, so
+// callers run it outside the runtime owner.
+func (c *Controller) MoveContainerReplacement(source *core.SessionRecord, environment MoveEnvironment, retry bool, executor core.CommandExecutor, accountHolds AccountHolds) (*core.ContainerUpgradePreview, error) {
 	// Replacing a parked container would wake it with its old profile.
 	if retry || *environment.Selection.TargetTemplateID != source.TargetTemplateID || environment.InPlace || source.State == core.SessionStateParked {
 		return nil, nil
@@ -830,7 +856,7 @@ func (c *Controller) MoveContainerReplacement(source *core.SessionRecord, enviro
 		ResourceAllocation: MoveRequestedAllocation(&c.State, source, &environment.Selection),
 		Mounts:             slices.Clone(environment.Mounts),
 	}
-	plan, planned, err := c.PlanContainerSettingsReplacement(source.ID, "preview", &settings, executor)
+	plan, planned, err := c.PlanContainerSettingsReplacement(source.ID, "preview", &settings, executor, accountHolds)
 	if err != nil || !planned {
 		return nil, err
 	}

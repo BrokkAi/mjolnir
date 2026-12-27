@@ -5,6 +5,7 @@ package tui
 import (
 	"errors"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -634,7 +636,55 @@ func TestContainerEditWaitsForCurrentHistoryBeforeSaving(t *testing.T) {
 	d.HandleKey(key(tea.KeyDelete))
 	containerEditor(t, d).form.Focus(ContainerEditFocusSave)
 	save := d.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
-	if !slices.Equal(save.MountHistory, []string{"/keep"}) || containerEditor(t, d).cpus.Value() != "4" {
+	if !slices.Equal(save.ForgottenMountSources, []string{"/remove"}) || containerEditor(t, d).cpus.Value() != "4" {
 		t.Fatalf("save after retry %#v", save)
+	}
+}
+
+// A daemon refusal reaches the container editor as the daemon wrote it,
+// inside each place's own wording; any other failure keeps its error text.
+func TestContainerEditorDaemonFailureText(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&client.HttpApiError{Status: http.StatusConflict, Message: "The session is moving."}, "The session is moving."},
+		{&client.HttpApiError{Status: http.StatusInternalServerError, Message: "Offline."}, "HTTP 500 Internal Server Error: Offline."},
+	} {
+		shown := func(d *DashboardState) string {
+			if failure := containerEditor(t, d).error; failure != nil {
+				return *failure
+			}
+			return ""
+		}
+
+		d := dashboardWithSession(runningSession())
+		load := d.beginContainerEdit().(DashboardActionLoadContainerHistory)
+		d.ContainerHistoryLoaded(load.LoadID, d.state.Get().MountHistory, tc.err)
+		if got, want := shown(d), "Could not load remembered directories: "+tc.want+". Select Save to try again."; got != want {
+			t.Errorf("history: %q, want %q", got, want)
+		}
+
+		d = dialogsOpenContainerEditor(t)
+		editor := containerEditor(t, d)
+		editor.source.SetValue("~/cache")
+		editor.destination.SetValue("/mnt/cache")
+		editor.form.Focus(ContainerEditFocusSource)
+		if _, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionResolveContainerPath); !ok {
+			t.Fatal("a home-relative source is resolved on the target first")
+		}
+		d.ContainerPathResolved(d.PathInputContext(), "", tc.err)
+		if got := shown(d); got != tc.want {
+			t.Errorf("path: %q, want %q", got, tc.want)
+		}
+
+		d = dashboardWithSession(runningSession())
+		save := saveContainerCpus(t, d)
+		if !d.ContainerSettingsFailed(save.SaveID, tc.err) {
+			t.Fatal("the editor did not take its failure")
+		}
+		if got, want := shown(d), "Could not save: "+tc.want; got != want {
+			t.Errorf("save: %q, want %q", got, want)
+		}
 	}
 }

@@ -1148,6 +1148,9 @@ type restoreIntoTarget struct {
 	UtilityHandoff      *string
 	ProjectionBuild     *core.JoinHandle[async.Result[core.MaterializedSession]]
 	ProjectionInstalled *bool
+	// The results a mirror restore settled, for a rebuild of the projection
+	// at install; the zero value for any other restore.
+	MirrorResults mirrorProjectedResults
 	// The mirror mailbox the restored projection commits with.
 	MirrorMailbox *struct {
 		V0 core.CanonicalMailbox
@@ -1209,8 +1212,8 @@ func deferredMailCommandsFromMailbox(mailbox *core.CanonicalMailbox) []struct {
 func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
 	V0 core.CanonicalMailbox
 	V1 uint64
-}) error {
-	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, discardQueuedPrompts, preserveMoveQueue, mirrorMailbox)
+}, mirrorResults mirrorProjectedResults) error {
+	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, discardQueuedPrompts, preserveMoveQueue, mirrorMailbox, mirrorResults)
 }
 
 // Prepare the destination worker, seed its relay, start the harness, and

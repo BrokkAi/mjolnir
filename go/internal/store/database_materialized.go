@@ -792,49 +792,87 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 	panic("unexpected prompt acceptance state")
 }
 
-// LoadMaterializedSessionWithSettledCommands loads a projection and its
-// generation together with the subset of commandIDs that reached a terminal
-// outcome at or before its frontier: completion, rejection, interruption or
-// removal from the queue. One read snapshot holds all three, so every
-// settlement returned is already part of the returned projection.
-func LoadMaterializedSessionWithSettledCommands(sessionID string, commandIDs []string) (*core.MaterializedSession, uint64, map[string]struct{}, error) {
+// UnfinishedCommand is an accepted command the projection has not seen finish.
+type UnfinishedCommand struct {
+	CommandID string
+	Kind      core.RelayCommandKind
+}
+
+// MaterializedCut is a projection read together with what its commands have
+// done, all from one read snapshot, so every settlement returned is already
+// part of Projection.
+type MaterializedCut struct {
+	Projection *core.MaterializedSession
+	Generation uint64
+	// Settled is the subset of the requested command IDs that reached a
+	// terminal outcome at or before the projection's frontier: completion,
+	// rejection, interruption or removal from the queue.
+	Settled map[string]struct{}
+	// Unfinished lists the commands accepted at or before the frontier with
+	// no terminal outcome at or before it and a known kind, in acceptance
+	// order: the complement of Settled at the frontier. Rows written before
+	// revision 238 have no kind and are not listed.
+	Unfinished []UnfinishedCommand
+}
+
+// LoadMaterializedCut reads a session's projection and generation, which of
+// commandIDs have settled, and the commands still unfinished. It returns a
+// nil Projection when the session has none.
+func LoadMaterializedCut(sessionID string, commandIDs []string) (*MaterializedCut, error) {
 	encoded, err := json.Marshal(nonNilSlice(commandIDs))
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	tx, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	defer done()
 	projection, err := loadMaterializedSessionWith(tx, sessionID)
 	if err != nil || projection == nil {
-		return nil, 0, nil, err
+		return &MaterializedCut{}, err
 	}
 	generation, err := generationWith(tx, sessionID)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
+	cut := &MaterializedCut{Projection: projection, Generation: generation, Settled: map[string]struct{}{}}
 	rows, err := tx.Query(`SELECT command_id FROM materialized_accepted_commands
  WHERE session_id = ?1 AND discarded = 0 AND terminal_ordinal <= ?2
  AND command_id IN (SELECT value FROM json_each(?3))`,
 		sessionID, projection.AppliedEventOrdinal, string(encoded))
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	defer rows.Close()
-	settled := map[string]struct{}{}
 	for rows.Next() {
 		var commandID string
 		if err := rows.Scan(&commandID); err != nil {
-			return nil, 0, nil, err
+			return nil, err
 		}
-		settled[commandID] = struct{}{}
+		cut.Settled[commandID] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
-	return projection, generation, settled, nil
+	unfinished, err := tx.Query(`SELECT command_id, command_kind FROM materialized_accepted_commands
+ WHERE session_id = ?1 AND discarded = 0 AND (terminal_ordinal IS NULL OR terminal_ordinal > ?2) AND accepted_ordinal <= ?2
+ AND command_kind IS NOT NULL ORDER BY accepted_ordinal, command_id`,
+		sessionID, projection.AppliedEventOrdinal)
+	if err != nil {
+		return nil, err
+	}
+	defer unfinished.Close()
+	for unfinished.Next() {
+		var command UnfinishedCommand
+		var kind string
+		if err := unfinished.Scan(&command.CommandID, &kind); err != nil {
+			return nil, err
+		}
+		command.Kind = core.RelayCommandKind(kind)
+		cut.Unfinished = append(cut.Unfinished, command)
+	}
+	return cut, unfinished.Err()
 }
 
 func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
@@ -3319,7 +3357,6 @@ type ProjectionPage struct {
 	// it.
 	steering         *core.SteeringOperation
 	steeringKnown    bool
-	steeringObserved bool // false once an event has been applied without its steering transition
 	queuedCommandIDs []string
 }
 
@@ -3336,8 +3373,9 @@ type pendingAPIEvent struct {
 }
 
 // Apply applies the projection effects of the next relay event to the open
-// page. The event must continue the chain the page has reached so far, which
-// is the persisted frontier plus every event already applied to this page.
+// page, including its steering transition (mutation.Steering). The event
+// must continue the chain the page has reached so far, which is the
+// persisted frontier plus every event already applied to this page.
 func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
 	if eventOrdinal == 0 {
 		return 0, errors.New("relay event ordinal must be positive")
@@ -3569,17 +3607,29 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	}
 	p.appliedOrdinal = eventOrdinal
 	p.appliedDigest = eventDigest
-	// The caller must follow with ApplySteering before the page flushes, or
-	// the sidecar stays at its previous frontier.
-	p.steeringObserved = false
+	// After the queue update, so a queue removal in the same event resolves
+	// a hold.
+	p.applySteering(mutation.Steering)
 	p.dirty = true
 	return core.ProjectionApplyOutcomeApplied, nil
 }
 
-// ApplySteering folds one event's steering transition into the page. Call
-// after Apply so a queue removal in the same event resolves a hold.
-func (p *ProjectionPage) ApplySteering(transition core.SteeringEvent) {
-	p.steeringObserved = true
+// ApplyUnreadable applies the tombstone of an event the worker could not
+// read. Whatever steering transition that event carried is lost, so the page
+// forgets the steering state; it stays unknown until a later transition
+// states it again.
+func (p *ProjectionPage) ApplyUnreadable(eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
+	outcome, err := p.Apply(eventOrdinal, previousEventDigest, eventDigest, mutation)
+	if err != nil || outcome != core.ProjectionApplyOutcomeApplied {
+		return outcome, err
+	}
+	p.steering, p.steeringKnown = nil, false
+	return outcome, nil
+}
+
+// applySteering folds one event's steering transition (nil for none) into
+// the page.
+func (p *ProjectionPage) applySteering(transition core.SteeringEvent) {
 	if transition != nil {
 		// An unconfirmed delivery or interrupted steer names an operation
 		// this projection never saw queued (its state predates the
@@ -3723,7 +3773,11 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	for _, accepted := range p.pending.AcceptedCommands {
-		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES (?1, ?2, ?3, ?4, NULL, 0) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest); err != nil {
+		var kind any
+		if accepted.Kind != "" {
+			kind = string(accepted.Kind)
+		}
+		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded, command_kind) VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0, command_kind=excluded.command_kind", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest, kind); err != nil {
 			return err
 		}
 	}
@@ -3772,7 +3826,7 @@ func (p *ProjectionPage) Flush() error {
 			return err
 		}
 	}
-	if p.steeringKnown && p.steeringObserved {
+	if p.steeringKnown {
 		steering, err := databaseMarshalJSON(p.steering)
 		if err != nil {
 			return err
@@ -3906,7 +3960,6 @@ func loadProjectionPage(transaction *Transaction, sessionID string, expectedGene
 	for _, prompt := range queued {
 		page.queuedCommandIDs = append(page.queuedCommandIDs, prompt.CommandID)
 	}
-	page.steeringObserved = true
 	return page, nil
 }
 

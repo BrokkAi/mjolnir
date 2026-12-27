@@ -64,12 +64,11 @@ func TestEachWriteIsJudgedByTheFilesystemItLandsOn(t *testing.T) {
 	if !IsStorageFull(err) {
 		t.Fatalf("not a storage-full error: %v", err)
 	}
-	text := err.Error()
-	if !strings.Contains(text, "precision-3260 has 0 B free on /home/jonathan/Projects") {
+	if text := err.Error(); !strings.Contains(text, "precision-3260 has 0 B free") || !strings.Contains(text, "there to continue") {
 		t.Fatal(text)
 	}
-	if !strings.Contains(text, "free space on precision-3260 to continue") {
-		t.Fatal(text)
+	if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, "precision-3260 has 0 B free on /home/jonathan/Projects") {
+		t.Fatal(cause)
 	}
 
 	// And the other way round: a full / blocks staging, not the restore.
@@ -78,8 +77,8 @@ func TestEachWriteIsJudgedByTheFilesystemItLandsOn(t *testing.T) {
 	if err == nil {
 		t.Fatal("staging onto a full filesystem was allowed")
 	}
-	if text := err.Error(); !strings.Contains(text, "precision-3260 has 0 B free on / (the filesystem reserves 26.84 GB more for root)") {
-		t.Fatal(text)
+	if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, "precision-3260 has 0 B free on / (the filesystem reserves 26.84 GB more for root)") {
+		t.Fatal(cause)
 	}
 	storageMustHaveRoom(t, EnsureRoom(target, storageClone, 100<<20, "restore the checkpoint"))
 
@@ -116,6 +115,42 @@ func TestAFailedWriteMarksTheFilesystemItNamesUntilALaterMeasurement(t *testing.
 	}
 	RecordSamples(storageSample(host, 20<<30, 20<<30), nowEpochSeconds()+noSpaceHoldSeconds)
 	storageMustHaveRoom(t, EnsureRoom(target, storageClone, 0, "restore"))
+}
+
+// A storage-full refusal ends a wake, a Move or a staging step, and the
+// lifecycle failure notice publishes its words to every reader. The failed
+// write's error and the mount are host paths, so only the wrapped cause, which
+// the daemon log and `mj trace` read, carries them.
+func TestAStorageFullRefusalNamesNoPathAndKeepsTheFailedWriteInItsCause(t *testing.T) {
+	host := "leaky-3260"
+	target := storageSshBare(host)
+	RecordSamples(storageSample(host, 20<<30, 20<<30), nowEpochSeconds())
+	failed := `scp: write remote "/home/jonathan/Projects/app/.mj/clones/abc/x": No space left on device`
+	ObserveNoSpace(host, storageConnection(host), failed)
+
+	err := EnsureRoom(target, storageClone, 0, "restore the checkpoint")
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("not a refusal: %v", err)
+	}
+	if code, _ := refusal.Code(); code != StorageFullCode {
+		t.Errorf("code %q, want %q", code, StorageFullCode)
+	}
+	if refusal.Words().IsZero() {
+		t.Errorf("the refusal is English only: %q", refusal.Message())
+	}
+	public := refusal.Sentence().English()
+	for _, leak := range []string{"/home/jonathan", "scp:", "No space left on device"} {
+		if strings.Contains(public, leak) {
+			t.Errorf("the public words name %q: %s", leak, public)
+		}
+	}
+	if !strings.Contains(public, host) {
+		t.Errorf("the public words do not name the host: %s", public)
+	}
+	if chain := strings.Join(core.ErrorChain(err), "\n"); !strings.Contains(chain, failed) {
+		t.Errorf("the cause lost the failed write:\n%s", chain)
+	}
 }
 
 // The path a command declares is exact. The one in its error can be missing, or
@@ -434,7 +469,7 @@ func TestALoginsDiskQuotaBindsOnlyThatLogin(t *testing.T) {
 		err := EnsureRoom(bob.locator, "/tmp/upload", 0, "upload")
 		if err == nil {
 			t.Errorf("%s: bob's write was allowed beyond his quota", when)
-		} else if !strings.Contains(err.Error(), "within its disk quota") {
+		} else if !strings.Contains(err.Error(), "The disk quota on two-quotas") {
 			t.Errorf("%s: bob's refusal does not name his quota: %v", when, err)
 		}
 	}
@@ -497,7 +532,7 @@ func TestTargetsThatDifferOnlyInTheirHostNameAreSeparateConnections(t *testing.T
 	if err := EnsureRoom(first.locator, "/tmp/upload", 0, "upload"); err != nil {
 		t.Errorf("the second route's quota refused a write through the first: %v", err)
 	}
-	if err := EnsureRoom(second.locator, "/tmp/upload", 0, "upload"); err == nil || !strings.Contains(err.Error(), "within its disk quota") {
+	if err := EnsureRoom(second.locator, "/tmp/upload", 0, "upload"); err == nil || !strings.Contains(err.Error(), "The disk quota on") {
 		t.Errorf("the second route's quota did not bind it: %v", err)
 	}
 

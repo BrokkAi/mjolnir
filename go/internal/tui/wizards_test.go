@@ -2837,7 +2837,7 @@ func TestRecentMountEntryUsesAddValidationAndReturnsToReview(t *testing.T) {
 	terminal := newWizardsTerminal(120, 30)
 	terminal.draw(dashboard)
 	wzNotContains(t, strings.Join(terminal.lines(), "\n"), "Recent on this host:")
-	newWizard(dashboard).mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(dashboard, "/opt/cache")
 	terminal.draw(dashboard)
 	newWizard(dashboard).form.Focus(WizardControlMountHistory)
 	if action := readyKey(dashboard, key(tea.KeyEnter)); !isValidateMountSource(action) {
@@ -2855,6 +2855,17 @@ func TestRecentMountEntryUsesAddValidationAndReturnsToReview(t *testing.T) {
 	}
 }
 
+// setWizardMountHistory is the dashboard's stored recent sources for the open
+// wizard's target host, as a history read delivers them.
+func setWizardMountHistory(dashboard *DashboardState, sources ...string) {
+	wizard := dashboard.openWizard()
+	host, ok := core.MountHistoryHost(dashboard.config.Get().Targets[wizard.TargetID(dashboard)])
+	if !ok {
+		panic("the open wizard's target keeps no mount history")
+	}
+	dashboard.ApplyMountHistory(map[string][]string{host: sources})
+}
+
 func isValidateMountSource(action DashboardAction) bool {
 	_, ok := action.(DashboardActionValidateMountSource)
 	return ok
@@ -2865,31 +2876,31 @@ func TestRecentMountListFiltersAttachedSourcesAndScrolls(t *testing.T) {
 	for n := range 8 {
 		history = append(history, fmt.Sprintf("/opt/recent-%d", n))
 	}
-	mounts := newMountWizard(history)
+	mounts := newMountWizard()
 	mounts.mounts = append(mounts.mounts, core.AdditionalMount{
 		Source:      "/opt/recent-0",
 		Destination: "/mnt/recent-0",
 		Access:      core.MountAccessRo,
 	})
-	if available := mounts.availableHistory(); len(available) != 7 || available[0] != "/opt/recent-1" {
+	if available := mounts.availableHistory(history); len(available) != 7 || available[0] != "/opt/recent-1" {
 		t.Fatalf("available history %q", available)
 	}
 	editing := 0
 	mounts.editingMount = &editing
-	if available := mounts.availableHistory(); len(available) != 8 {
+	if available := mounts.availableHistory(history); len(available) != 8 {
 		t.Fatalf("available history %q, want all 8 while editing", available)
 	}
 
 	dashboard := dashboardAtMountEditor("")
-	newWizard(dashboard).mounts.history = mounts.history
+	setWizardMountHistory(dashboard, history...)
 	terminal := newWizardsTerminal(120, 30)
 	terminal.draw(dashboard)
 	newWizard(dashboard).form.Focus(WizardControlMountHistory)
 	for range 7 {
 		readyKey(dashboard, key(tea.KeyDown))
 	}
-	if selection := wizardMounts(dashboard).historySelection; selection != 7 {
-		t.Fatalf("history selection %d, want 7", selection)
+	if selected := wizardMounts(dashboard).historySelected; selected != "/opt/recent-7" {
+		t.Fatalf("history selection %q, want /opt/recent-7", selected)
 	}
 	terminal.draw(dashboard)
 	lines := terminal.lines()
@@ -2900,10 +2911,156 @@ func TestRecentMountListFiltersAttachedSourcesAndScrolls(t *testing.T) {
 	wzContains(t, strings.Join(small.lines(), "\n"), "/opt/recent-7")
 }
 
+// The recent sources a mount editor offers are the dashboard's history for
+// the target's host as it is now, not a copy taken when the target was
+// chosen: the wizard opens before its read of the stored history answers, and
+// a later reload can replace the history. Fresh history shows at once and
+// changes nothing the person did: what they typed, the mounts they added and
+// the source the cursor is on.
+func TestRecentMountSuggestionsFollowTheCurrentHistory(t *testing.T) {
+	text := func(d *DashboardState) string {
+		terminal := newWizardsTerminal(120, 30)
+		terminal.draw(d)
+		return strings.Join(terminal.lines(), "\n")
+	}
+	history := func(d *DashboardState, host string, sources ...string) {
+		d.ApplyMountHistory(map[string][]string{host: sources})
+	}
+	// follow runs the same story on whichever wizard reached an open mount
+	// editor on a target of host "local" before any history was stored.
+	follow := func(t *testing.T, d *DashboardState, mountWizard func() *MountWizard) {
+		t.Helper()
+		wzNotContains(t, text(d), "Recent on this host:")
+		history(d, "local", "/opt/a", "/opt/b", "/opt/c")
+		wzContains(t, text(d), "/opt/a")
+
+		// The person adds /opt/b, types an entry and moves to /opt/c, the
+		// second row of the sources that are left.
+		mounts := mountWizard()
+		mounts.mounts = append(mounts.mounts, core.AdditionalMount{Source: "/opt/b", Destination: "/mnt/b", Access: core.MountAccessRo})
+		mounts.source = chat.PathInputFromValue("/typed/source")
+		mounts.destination = chat.PathInputFromValue("/typed/destination")
+		d.openWizard().FormMut().Focus(WizardControlMountHistory)
+		readyKey(d, key(tea.KeyDown))
+		unchanged := func(when string) {
+			t.Helper()
+			mounts := mountWizard()
+			if mounts.source.String() != "/typed/source" || mounts.destination.String() != "/typed/destination" ||
+				len(mounts.mounts) != 1 || mounts.historySelected != "/opt/c" {
+				t.Fatalf("%s: source %q, destination %q, %d mounts, cursor %q", when,
+					mounts.source.String(), mounts.destination.String(), len(mounts.mounts), mounts.historySelected)
+			}
+		}
+		unchanged("before fresh history")
+
+		// A read answers with new rows ahead of the cursor, and /opt/b still
+		// attached stays out of the list.
+		history(d, "local", "/opt/n1", "/opt/a", "/opt/b", "/opt/c")
+		unchanged("after a history read")
+		if got := mounts.availableHistory(d.mountHistoryFor(d.openWizard().TargetID(d))); !slices.Equal(got, []string{"/opt/n1", "/opt/a", "/opt/c"}) {
+			t.Fatalf("suggestions %q", got)
+		}
+
+		// A reload of the dashboard's state, as after a lifecycle operation.
+		state := *d.state.Get()
+		state.MountHistory = core.NewSnapshotMap[string, []string]()
+		state.MountHistory.Insert("local", []string{"/opt/n2", "/opt/n1", "/opt/a", "/opt/b", "/opt/c"})
+		d.SetState(state)
+		unchanged("after a state reload")
+		if got := mounts.availableHistory(d.mountHistoryFor(d.openWizard().TargetID(d))); !slices.Equal(got, []string{"/opt/n2", "/opt/n1", "/opt/a", "/opt/c"}) {
+			t.Fatalf("suggestions %q after a state reload", got)
+		}
+
+		d.openWizard().FormMut().Focus(WizardControlMountHistory)
+		if action := readyKey(d, key(tea.KeyEnter)); !isValidateMountSource(action) {
+			t.Fatalf("action %s, want a mount source validation", wzDebug(action))
+		}
+		if source := mountWizard().source.String(); source != "/opt/c" {
+			t.Fatalf("the cursor chose %q, want /opt/c", source)
+		}
+	}
+	addDirectory := func(d *DashboardState) {
+		d.openWizard().FormMut().Focus(WizardControlAdd)
+		readyKey(d, key(tea.KeyEnter))
+	}
+
+	t.Run("new session whose target step passed before the history answered", func(t *testing.T) {
+		d := dashboardAtMountEditor("")
+		follow(t, d, func() *MountWizard { return wizardMounts(d) })
+	})
+	t.Run("resume", func(t *testing.T) {
+		d := dashboardWithSession(stoppedSession())
+		d.BeginResumeFor("session-1")
+		readyKey(d, key(tea.KeyEnter))
+		readyKey(d, key(tea.KeyEnter))
+		if step := resumeWizard(d).step; step != WizardStepReview {
+			t.Fatalf("step %v, want Review", step)
+		}
+		addDirectory(d)
+		follow(t, d, func() *MountWizard { return &resumeWizard(d).mounts })
+	})
+	t.Run("switching target", func(t *testing.T) {
+		configuration := config()
+		configuration.Targets["box"] = core.TargetTemplateSshPodman{
+			SSH:               core.SshConnection{Host: "box"},
+			ContainerTemplate: *configuration.Targets["podman"].Container(),
+		}
+		d := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(d)
+		readyKey(d, key(tea.KeyEnter))
+		if step := newWizard(d).step; step != WizardStepTarget {
+			t.Fatalf("step %v, want Target", step)
+		}
+		// Each host's history is what the dashboard holds for it when the
+		// target step is left and while the editor is open.
+		d.ApplyMountHistory(map[string][]string{"local": {"/opt/local"}, "box": {"/opt/box"}})
+		for newWizard(d).target != "box" {
+			before := newWizard(d).target
+			readyKey(d, key(tea.KeyDown))
+			if newWizard(d).target == before {
+				t.Fatalf("the target stays %q", before)
+			}
+		}
+		for step := newWizard(d).step; step != WizardStepReview; step = newWizard(d).step {
+			readyKey(d, key(tea.KeyEnter))
+		}
+		addDirectory(d)
+		suggestions := func() []string {
+			return wizardMounts(d).availableHistory(d.mountHistoryFor(newWizard(d).target))
+		}
+		if got := suggestions(); !slices.Equal(got, []string{"/opt/box"}) {
+			t.Fatalf("suggestions %q, want the box's", got)
+		}
+		d.ApplyMountHistory(map[string][]string{"local": {"/opt/local"}, "box": {"/opt/box", "/opt/box-new"}})
+		if got := suggestions(); !slices.Equal(got, []string{"/opt/box", "/opt/box-new"}) {
+			t.Fatalf("suggestions %q, want the box's current", got)
+		}
+		wzNotContains(t, text(d), "/opt/local")
+	})
+	t.Run("move", func(t *testing.T) {
+		session := runningSession()
+		session.HarnessKind = core.HarnessKindClaude
+		session.LastProfile = "claude-1"
+		d := dashboardWithSession(session)
+		d.FocusSessions()
+		wzAction(t, d.beginMove(), DashboardActionNone{})
+		w := resumeWizard(d)
+		w.picker.profile = ProfileChoice{}
+		w.picker.focusedProvider = core.QuotaProviderOpenAI{}
+		chooseMoveProvider(t, d)
+		draw := drawMoveProvider(t, d)
+		if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+			t.Fatal("expected preparation")
+		}
+		addDirectory(d)
+		follow(t, d, func() *MountWizard { return &resumeWizard(d).mounts })
+	})
+}
+
 func TestRecentMountSingleClickSelectsAndDoubleClickValidates(t *testing.T) {
 	dashboard := dashboardAtMountEditor("")
 	advance := stopClickClock(dashboard)
-	newWizard(dashboard).mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(dashboard, "/opt/cache")
 	terminal := newWizardsTerminal(120, 30)
 	wzAction(t, clickProjectText(t, dashboard, terminal, "/opt/cache"), DashboardActionNone{})
 	if !wizardMounts(dashboard).source.IsEmpty() {
@@ -2924,7 +3081,7 @@ func TestRecentMountEntryWorksInMoveWizard(t *testing.T) {
 	dashboard.BeginResumeFor("session-1")
 	wizard := resumeWizard(dashboard)
 	wizard.step = WizardStepMounts
-	wizard.mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(dashboard, "/opt/cache")
 	terminal := newWizardsTerminal(120, 30)
 	terminal.draw(dashboard)
 	resumeWizard(dashboard).form.Focus(WizardControlMountHistory)
@@ -4220,7 +4377,7 @@ func TestAMovePreparationReachesACoveredReview(t *testing.T) {
 		coverWizard(dashboard)
 		applied := false
 		if failed {
-			applied = dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable")
+			applied = dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable"))
 		} else {
 			applied = dashboard.ApplyMovePreparation(requestID, movePreparation())
 		}
@@ -5389,7 +5546,7 @@ func wzPreparationRequest(t testing.TB, action DashboardAction, context string) 
 func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	requestID := openMoveReview(t, dashboard)
-	if !dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable") {
+	if !dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable")) {
 		t.Fatal("the failure applies")
 	}
 
@@ -5400,7 +5557,7 @@ func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing
 	if mode.preparing || mode.preparation != nil {
 		t.Fatal("the failed preparation is neither running nor ready")
 	}
-	if mode.preparationError != PreparationIssueFailed("destination is unavailable") {
+	if mode.preparationError != PreparationIssueFailed("Move preparation failed: destination is unavailable") {
 		t.Fatalf("error %v", mode.preparationError)
 	}
 
@@ -5494,7 +5651,7 @@ func TestStaleMovePreparationIsIgnoredAfterCancelAndReopen(t *testing.T) {
 	if dashboard.ApplyMovePreparation(oldRequestID, preparation) {
 		t.Fatal("a cancelled move's preparation was applied")
 	}
-	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, "late failure") {
+	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, errors.New("late failure")) {
 		t.Fatal("a cancelled move's failure was applied")
 	}
 
@@ -5662,6 +5819,14 @@ func TestNewSessionDefaultsToTheLatestSizeOnItsHostAndClampsToCapacity(t *testin
 	readyOpenNewWizard(dashboard)
 	readyKey(dashboard, key(tea.KeyEnter))
 	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 12, MemoryBytes: 36 * gib})
+
+	// A size the daemon remembers while the wizard is open is the default
+	// from then on; nothing of the wizard's own holds the old one.
+	reloaded := *dashboard.state.Get()
+	reloaded.ContainerSizes = core.NewSnapshotMap[string, core.HostContainerSize]()
+	reloaded.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 8, MemoryBytes: 24 * gib})
+	dashboard.SetState(reloaded)
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 8, MemoryBytes: 24 * gib})
 }
 
 // wzDefaultSizeIs fails t unless the draft shows want as its default size
@@ -9328,7 +9493,7 @@ func addMoveReviewDirectory(t *testing.T, d *DashboardState) {
 	w := resumeWizard(d)
 	w.form.Focus(WizardControlAdd)
 	readyKey(d, key(tea.KeyEnter))
-	w.mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(d, "/opt/cache")
 	w.form.Focus(WizardControlMountHistory)
 	if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
 		t.Fatal("expected mount validation")
@@ -11205,5 +11370,46 @@ func TestMoveProviderChangedReopensOnlySameSourceWithoutModal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWizardDaemonFailureText(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		want    string
+		refused bool
+	}{
+		{&client.HttpApiError{Status: 409, Message: "Choose another."}, "Choose another.", true},
+		{errors.New("offline"), "offline", false},
+	} {
+		check := func(view, prefix string) {
+			t.Helper()
+			want := prefix + tc.want
+			if tc.refused {
+				want = tc.want
+				if strings.Contains(view, prefix) {
+					t.Errorf("unexpected %q before refusal:\n%s", prefix, view)
+				}
+			}
+			if !strings.Contains(view, want) || strings.Contains(view, "HTTP 409") {
+				t.Errorf("want %q:\n%s", want, view)
+			}
+		}
+
+		d := dashboardWithSession(runningSession())
+		request := openMoveReview(t, d)
+		d.SetMovePreparationFailed("session-1", request, tc.err)
+		check(strings.Join(capturedDrawn(d, 140, 40), "\n"), "Move preparation failed: ")
+
+		d = museAutoReview(t, "pair", nil)
+		action, _ := d.TakePrerequisiteCheck()
+		d.ApplyProviderProfileSelection(action.(DashboardActionSelectProviderProfile).Generation, "", tc.err)
+		check(museReviewText(d), "Could not select profile: ")
+
+		d = dashboardAtLocalProjectStep("/work/newer")
+		typeSource(d, "/work/newer")
+		readyKey(d, key(tea.KeyEnter))
+		d.ApplyProjectDirectoryValidation(newWizard(d).projectDirectory.String(), tc.err)
+		wzContains(t, strings.Join(capturedDrawn(d, 140, 40), "\n"), "Error: "+tc.want)
 	}
 }

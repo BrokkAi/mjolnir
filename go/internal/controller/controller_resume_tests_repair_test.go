@@ -48,7 +48,8 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 
 	ordinal := projection.AppliedEventOrdinal + 1
 	previousDigest := projection.AppliedEventDigest
-	firstDigest := strings.Repeat("1", 64)
+	queuedDigest := strings.Repeat("1", 64)
+	firstDigest := strings.Repeat("3", 64)
 	projected := core.SteeringOperation{
 		CommandID:      "steer-projected",
 		ActivePromptID: "first",
@@ -59,14 +60,16 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	generation, err := store.ReadProjectionGeneration(sessionID)
 	requireNoError(t, err)
 	_, err = store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
-		if _, err := page.Apply(ordinal, previousDigest, firstDigest, &core.MaterializedSessionMutation{}); err != nil {
+		if _, err := page.Apply(ordinal, previousDigest, queuedDigest, &core.MaterializedSessionMutation{
+			Steering: core.SteeringEventQueued{Operation: projected},
+		}); err != nil {
 			return struct{}{}, err
 		}
-		page.ApplySteering(core.SteeringEventQueued{Operation: projected})
-		page.ApplySteering(core.SteeringEventDeliveryUnconfirmed{
-			CommandID: "steer-projected",
-			Message:   "worker reported uncertain",
-		})
+		if _, err := page.Apply(ordinal+1, queuedDigest, firstDigest, &core.MaterializedSessionMutation{
+			Steering: core.SteeringEventDeliveryUnconfirmed{CommandID: "steer-projected", Message: "worker reported uncertain"},
+		}); err != nil {
+			return struct{}{}, err
+		}
 		return struct{}{}, nil
 	})
 	requireNoError(t, err)
@@ -88,16 +91,17 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	}
 
 	// A projected resolution suppresses the archive's stale hold.
-	ordinal++
+	ordinal += 2
 	previousDigest = firstDigest
 	secondDigest := strings.Repeat("2", 64)
 	generation, err = store.ReadProjectionGeneration(sessionID)
 	requireNoError(t, err)
 	_, err = store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
-		if _, err := page.Apply(ordinal, previousDigest, secondDigest, &core.MaterializedSessionMutation{}); err != nil {
+		if _, err := page.Apply(ordinal, previousDigest, secondDigest, &core.MaterializedSessionMutation{
+			Steering: core.SteeringEventResolveCompleted{},
+		}); err != nil {
 			return struct{}{}, err
 		}
-		page.ApplySteering(core.SteeringEventResolveCompleted{})
 		return struct{}{}, nil
 	})
 	requireNoError(t, err)
@@ -232,6 +236,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 		_, err := controller.resumeSessionWithOrigin(
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil, sourceCheckout, func() {}, nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})
@@ -248,6 +253,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil,
 			&RefusingExecutor{Value: "legacy local archive"}, func() {}, nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})

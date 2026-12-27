@@ -25,25 +25,95 @@ const initialBackoff time.Duration = 200 * time.Millisecond
 const maxBackoff time.Duration = 2 * time.Second
 
 // Start a best-effort delivery round for one session. Safe to call any number
-// of times: command IDs are stable, the relay deduplicates them, and deleting
-// an already-delivered row succeeds.
+// of times: each session has one delivery owner, and a call while it runs
+// asks it for one more round instead of starting a second one. Command IDs
+// are stable, the relay deduplicates them, and deleting an already-delivered
+// row succeeds.
 func spawnPendingNoticeDelivery(state *RuntimeState, sessionID string) {
+	startNoticeDelivery(state, sessionID, func(trigger <-chan struct{}) {
+		deliverPendingNoticesWith(context.Background(), state, sessionID, deliveryAttempts, trigger)
+	})
+}
+
+// noticeDeliveryRun is a session's running delivery owner.
+type noticeDeliveryRun struct {
+	// rerun records a trigger that arrived while a round ran: its rows may
+	// postdate that round's last read, so the owner runs one more round.
+	rerun bool
+	// trigger wakes a round waiting between attempts, so a new trigger
+	// starts its fresh round at once, as it would with no round running.
+	// It is set and drained with rerun, under the same lock.
+	trigger chan struct{}
+}
+
+// startNoticeDelivery makes this the one decision point for whether a round
+// starts: under one lock, either no owner exists and this call becomes it,
+// or the running owner is told to run once more. Only the owner removes its
+// entry, so two owners for one session cannot exist. A round that fails does
+// not request another; the rows wait for the next trigger.
+func startNoticeDelivery(state *RuntimeState, sessionID string, round func(trigger <-chan struct{})) {
+	var run *noticeDeliveryRun
+	state.noticeDeliveries.With(func(runs *map[string]*noticeDeliveryRun) {
+		if running, found := (*runs)[sessionID]; found {
+			running.rerun = true
+			select {
+			case running.trigger <- struct{}{}:
+			default:
+			}
+			return
+		}
+		if *runs == nil {
+			*runs = map[string]*noticeDeliveryRun{}
+		}
+		run = &noticeDeliveryRun{trigger: make(chan struct{}, 1)}
+		(*runs)[sessionID] = run
+	})
+	if run == nil {
+		return
+	}
 	goLogged("pending notice delivery", func() {
-		deliverPendingNoticesWith(context.Background(), state, sessionID, deliveryAttempts)
+		owned := true
+		// A round that panics ends the owner too; a later trigger starts a
+		// new one.
+		defer func() {
+			if owned {
+				state.noticeDeliveries.With(func(runs *map[string]*noticeDeliveryRun) { delete(*runs, sessionID) })
+			}
+		}()
+		for owned {
+			round(run.trigger)
+			state.noticeDeliveries.With(func(runs *map[string]*noticeDeliveryRun) {
+				if run.rerun {
+					run.rerun = false
+					select {
+					case <-run.trigger:
+					default:
+					}
+					return
+				}
+				delete(*runs, sessionID)
+				owned = false
+			})
+		}
 	})
 }
 
 // Record every notice this session still owes the conversation. The session
 // manager is absent while the session is stopped, suspended, or between
 // workers; the attempt then leaves the rows untouched for a later round.
-func deliverPendingNoticesWith(ctx context.Context, state *RuntimeState, sessionID string, attempts int) {
+// A value on trigger ends the round at its next pause, for the owner to start
+// a fresh one; a nil trigger never fires.
+func deliverPendingNoticesWith(ctx context.Context, state *RuntimeState, sessionID string, attempts int, trigger <-chan struct{}) {
 	backoff := initialBackoff
-	// pause is the sleep between rounds; it ends early with the context.
+	// pause is the sleep between attempts; it ends early with the context
+	// or a new trigger.
 	pause := func() bool {
 		select {
 		case <-time.After(backoff):
 			backoff = min(backoff*2, maxBackoff)
 			return true
+		case <-trigger:
+			return false
 		case <-ctx.Done():
 			return false
 		}

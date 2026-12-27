@@ -243,23 +243,37 @@ func TestSettledCommandsAreReadAtTheProjectionFrontier(t *testing.T) {
 	}
 	defer db.Close()
 	mailboxTestExec(t, db, `UPDATE materialized_sessions SET applied_event_ordinal=10, applied_event_digest=?1 WHERE session_id='session'`, EventDigest(10))
-	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal,discarded) VALUES
- ('session','settled',3,'',8,0),
- ('session','at-frontier',3,'',10,0),
- ('session','after-frontier',3,'',11,0),
- ('session','unsettled',3,'',NULL,0),
- ('session','discarded',3,'',8,1)`)
+	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal,discarded,command_kind) VALUES
+ ('session','settled',3,'',8,0,'clear_context'),
+ ('session','at-frontier',3,'',10,0,'clear_context'),
+ ('session','after-frontier',3,'',11,0,'steer'),
+ ('session','unsettled',3,'',NULL,0,'steer'),
+ ('session','unsettled-b',3,'',NULL,0,'clear_context'),
+ ('session','unsettled-unknown-kind',3,'',NULL,0,NULL),
+ ('session','unsettled-after-frontier',11,'',NULL,0,'steer'),
+ ('session','discarded',3,'',NULL,1,'steer')`)
 	ids := []string{"settled", "at-frontier", "after-frontier", "unsettled", "discarded", "unknown"}
-	projection, _, settled, err := LoadMaterializedSessionWithSettledCommands("session", ids)
+	cut, err := LoadMaterializedCut("session", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
+	projection, settled := cut.Projection, cut.Settled
 	if projection == nil || projection.AppliedEventOrdinal != 10 {
 		t.Fatalf("projection = %+v, want frontier 10", projection)
 	}
 	want := map[string]struct{}{"settled": {}, "at-frontier": {}}
 	if !reflect.DeepEqual(settled, want) {
 		t.Fatalf("settled = %v, want %v", settled, want)
+	}
+	// Acceptance order, then ID; a terminal after the frontier is not yet
+	// one, and no row without a kind, accepted after the frontier or discarded.
+	wantUnfinished := []UnfinishedCommand{
+		{CommandID: "after-frontier", Kind: core.RelayCommandKindSteer},
+		{CommandID: "unsettled", Kind: core.RelayCommandKindSteer},
+		{CommandID: "unsettled-b", Kind: core.RelayCommandKindClearContext},
+	}
+	if !reflect.DeepEqual(cut.Unfinished, wantUnfinished) {
+		t.Fatalf("unfinished = %v, want %v", cut.Unfinished, wantUnfinished)
 	}
 }
 
@@ -319,7 +333,6 @@ func TestLastCommandResultRoundTripsAndRewindClearsIt(t *testing.T) {
 		if _, err := page.Apply(1, core.RelayEventGenesisDigest, strings.Repeat("1", 64), &mutation); err != nil {
 			return struct{}{}, err
 		}
-		page.ApplySteering(nil)
 		return struct{}{}, nil
 	}); err != nil {
 		t.Fatal(err)

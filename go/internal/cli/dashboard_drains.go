@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
@@ -579,6 +580,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 		update.Subagents,
 		update.EnvironmentOwners,
 		update.LaunchPreferences,
+		update.ContainerSizes,
 	)
 	c.dashboard.SetNativeAgentSnapshot(update.NativeAgents)
 	c.dashboard.SetSessionCPU(update.SessionCPU)
@@ -717,6 +719,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 	subagents core.SnapshotMap[string, core.SubagentMetadata],
 	environmentOwners core.SnapshotMap[string, string],
 	launchPreferences core.LaunchPreferences,
+	containerSizes core.SnapshotMap[string, core.HostContainerSize],
 ) {
 	sessions := records
 	preserveReadPositions(&sessions, c.controller.State.Sessions)
@@ -729,6 +732,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 	}
 	preferencesChanged := c.controller.State.ApplyLaunchPreferences(launchPreferences)
 	if !preferencesChanged &&
+		c.controller.State.ContainerSizes.Equal(containerSizes, derivedEqual[core.HostContainerSize]) &&
 		c.controller.State.Sessions.Equal(sessions, derivedEqual[core.SessionRecord]) &&
 		c.controller.State.Subagents.Equal(subagents, derivedEqual[core.SubagentMetadata]) &&
 		c.controller.State.EnvironmentOwners.Equal(environmentOwners, derivedEqual[string]) {
@@ -754,6 +758,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 	c.controller.State.Sessions = sessions
 	c.controller.State.Subagents = subagents
 	c.controller.State.EnvironmentOwners = environmentOwners
+	c.controller.State.ContainerSizes = containerSizes
 	c.dashboard.SetState(c.controller.State)
 	for _, id := range retiredIDs {
 		c.workerDiagnoses.Observe(id, true, nil)
@@ -839,7 +844,7 @@ func (c *dashboardContext) drainImportTasks() {
 			if update.err != nil {
 				c.dashboard.FinishImport()
 				slog.Info("Session import failed", "error", update.err.Error())
-				c.dashboard.ShowImportFailure(update.err.Error())
+				c.dashboard.ShowImportFailure(client.FailureText(update.err))
 				continue
 			}
 			switch result := update.result.(type) {

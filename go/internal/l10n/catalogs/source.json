@@ -4459,6 +4459,16 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space there to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "A file attachment failed; remove its marker or attach it again": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -4554,6 +4564,16 @@
     "A turn is currently running; suspend will ask before interrupting.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "A write on %s failed for lack of space. Free space there to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "A write on the computer that runs Mjolnir failed for lack of space. Free space on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "ACP authentication method id. Sign-in normally picks an interactive method itself; use this to choose one when a bridge offers several": {
@@ -5984,7 +6004,12 @@
         "internal/buildcache/git_cache.go"
       ]
     },
-    "Cannot move the session because %s no longer exists. Restore the working directory and retry Move.": {
+    "Cannot move the session because its working directory no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
+    "Cannot move the session because its working directory on %s no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
       "in": [
         "internal/controller/controller_move_session_prepare.go"
       ]
@@ -12423,7 +12448,7 @@
     },
     "Move preparation failed: %s": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Move profile %s is no longer configured.": {
@@ -18651,7 +18676,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Suspend failed and the agent could not restart. Run `mj resume --session %s` to retry, or run Suspend with --history-only to save the conversation alone, without its Git changes.": {
+    "Suspend failed and the agent could not restart. Run `%s` to restart it, or run Suspend with --history-only to save the conversation alone, without its Git changes.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -19663,6 +19688,16 @@
         "internal/mjimport/project_picker.go"
       ]
     },
+    "The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "The drafts were discarded, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -20181,6 +20216,11 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "The target was lost before the command finished; it was not replayed": {
+      "in": [
+        "internal/controller/controller_resume_mirror_canonical.go"
+      ]
+    },
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
       "in": [
         "internal/controller/controller.go",
@@ -20245,16 +20285,6 @@
         "internal/chat/chat_input_state.go"
       ]
     },
-    "The working directory %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
-      ]
-    },
-    "The working directory %s is missing. Run `mj resume --session %s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
-      ]
-    },
     "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -20270,24 +20300,9 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "The working directory %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory and suspend again. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
-      ]
-    },
     "The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.": {
       "in": [
         "internal/controller/controller_resume_session.go"
-      ]
-    },
-    "The working directory %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
-      ]
-    },
-    "The working directory %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete, then suspend again. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
       ]
     },
     "The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.": {
@@ -20885,6 +20900,66 @@
     "This session's working directory is missing or is no longer a Git repository. Restore it": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's working directory is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory is missing. Run `%s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists, so Suspend is saving the conversation without it.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory on %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory on %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory on %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
@@ -29378,6 +29453,11 @@
     "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "the daemon did not answer within %d seconds": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": {

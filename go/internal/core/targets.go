@@ -1000,11 +1000,9 @@ const (
 )
 
 // HostCapacityConnection is one SSH connection of a HostCapacityIdentity:
-// the target, whether it is a Nitro host, and the template storage paths it
-// measures (Rust's `(SshTarget, bool, Vec<String>)`).
+// the target and the template storage paths it measures.
 type HostCapacityConnection struct {
 	SSH   SshTarget
-	Nitro bool
 	Paths []string
 }
 
@@ -1014,8 +1012,7 @@ func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
 
 func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 	return c.SSH.Destination == other.SSH.Destination &&
-		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs) &&
-		c.Nitro == other.Nitro
+		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs)
 }
 
 // HostCapacityIdentity is the stable host probe inputs excluding live
@@ -1024,6 +1021,9 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 // periodic, manual and disk-full samples.
 type HostCapacityIdentity struct {
 	Connections []HostCapacityConnection
+	// NitroPool is whether the host's memory total is its Nitro engine's
+	// pool, so every connection samples it (targets.CapacityHosts decides).
+	NitroPool bool
 	// StorageConnections are the connections (StorageConnectionOf) the host's
 	// storage probes measure through, configured ones then those only a live
 	// session uses. A reading of the host's storage describes the same
@@ -1038,22 +1038,24 @@ type HostCapacityIdentity struct {
 // another connection joined and prune what that connection measured.
 func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
 	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
+		i.NitroPool == other.NitroPool &&
 		slices.Equal(i.StorageConnections, other.StorageConnections) &&
 		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
 }
 
 // SameSource reports whether a reading taken for one identity describes the
-// other: the same connections, each measuring the same kind of memory. Storage
+// other: the same connections, measuring the same kind of memory. Storage
 // paths do not count, because CPU and memory do not depend on them. nil is a
 // host or fleet reached without SSH.
 func (i *HostCapacityIdentity) SameSource(other *HostCapacityIdentity) bool {
-	connections := func(identity *HostCapacityIdentity) []HostCapacityConnection {
+	source := func(identity *HostCapacityIdentity) HostCapacityIdentity {
 		if identity == nil {
-			return nil
+			return HostCapacityIdentity{}
 		}
-		return identity.Connections
+		return *identity
 	}
-	return slices.EqualFunc(connections(i), connections(other), HostCapacityConnection.sameSource)
+	a, b := source(i), source(other)
+	return a.NitroPool == b.NitroPool && slices.EqualFunc(a.Connections, b.Connections, HostCapacityConnection.sameSource)
 }
 
 // DeploymentCapacityTarget is one host or AWS fleet whose capacity is

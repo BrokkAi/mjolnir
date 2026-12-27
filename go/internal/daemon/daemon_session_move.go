@@ -390,7 +390,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
-		release, err := r.acquireEc2AdmissionGuard(&loaded.Config, destinationTarget)
+		release, err := r.acquireEc2PreviewGuard(&loaded.Config, destinationTarget)
 		if err != nil {
 			return core.MovePreparation{}, err
 		}

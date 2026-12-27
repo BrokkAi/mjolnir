@@ -19,6 +19,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -230,7 +231,7 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		return
 	}
 	if err != nil {
-		d.SetFailureNotice(l10n.F("Usage Dashboard: %s", err))
+		d.SetFailureNotice(l10n.F("Usage Dashboard: %s", client.FailureText(err)))
 	}
 	dialog, ok := openMode[ModeSessionUsageReport](d.mode)
 	if !ok {
@@ -238,7 +239,7 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 	}
 	result := &SessionUsageResult{Report: report}
 	if err != nil {
-		text := err.Error()
+		text := client.FailureText(err)
 		result = &SessionUsageResult{Error: &text}
 	} else {
 		dialog.hours = slices.Clone(report.Hours)

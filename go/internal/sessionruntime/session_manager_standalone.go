@@ -1111,7 +1111,7 @@ func (s *StandaloneSession) skipUnreadableHistoryEvent(ctx context.Context, deta
 	previousDigest := s.Materialized.AppliedEventDigest
 	result, err := relayBlocking(ctx, "unreadable-history skip projection task failed", func() (projectedChunk, error) {
 		return store.ApplyProjectionPage(sessionID, generation, func(committed *store.ProjectionPage) (projectedChunk, error) {
-			outcome, err := committed.Apply(ordinal, previousDigest, digest, &mutation)
+			outcome, err := committed.ApplyUnreadable(ordinal, previousDigest, digest, &mutation)
 			if err != nil {
 				return projectedChunk{}, err
 			}
@@ -1879,7 +1879,6 @@ func projectEventChunk(sessionID string, projectionGeneration uint64, projection
 		previousDigest string
 		digest         string
 		mutation       core.MaterializedSessionMutation
-		steering       core.SteeringEvent
 	}
 	prepared := make([]preparedEvent, 0, len(events))
 	for index := range events {
@@ -1889,8 +1888,7 @@ func projectEventChunk(sessionID string, projectionGeneration uint64, projection
 			return applied{}, err
 		}
 		mutation := projected.Mutation
-		steering, _ := core.SteeringEventOf(event)
-		prepared = append(prepared, preparedEvent{event.Ordinal, event.PreviousDigest, event.Digest, mutation, steering})
+		prepared = append(prepared, preparedEvent{event.Ordinal, event.PreviousDigest, event.Digest, mutation})
 		if err := transcript.ApplyCommittedProjectionEventIndexed(&projection, projectionIndex, event, mutation); err != nil {
 			return applied{}, err
 		}
@@ -1919,7 +1917,6 @@ func projectEventChunk(sessionID string, projectionGeneration uint64, projection
 			if outcome == core.ProjectionApplyOutcomeAlreadyApplied {
 				return applied{}, &ProjectionAdvancedError{Required: core.RelayCursor{Ordinal: event.ordinal, Digest: event.digest}}
 			}
-			committed.ApplySteering(event.steering)
 		}
 		window.Trim(&projection, store.ProjectionTailItems)
 		var title *string

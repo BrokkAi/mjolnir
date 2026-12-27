@@ -1572,7 +1572,7 @@ func (d *DashboardState) NotificationDismissalFinished(sessionID string, target 
 	case applied == nil:
 		d.SetNotice(l10n.T("Notification dismissed."))
 	default:
-		d.SetNotice(l10n.F("Could not dismiss notification: %s", applied.Error()))
+		d.SetNotice(l10n.F("Could not dismiss notification: %s", client.FailureText(applied)))
 	}
 }
 
@@ -1594,7 +1594,7 @@ func (d *DashboardState) applyNotificationDismissal(sessionID string, target cor
 		if d.notifications.errors == nil {
 			d.notifications.errors = map[string]string{}
 		}
-		d.notifications.errors[sessionID] = err.Error()
+		d.notifications.errors[sessionID] = client.FailureText(err)
 		return err, true
 	}
 	accepted := NotificationDismissalStateAccepted{Target: target, Ordinal: ordinal}
