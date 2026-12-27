@@ -663,6 +663,7 @@ type dashboardContext struct {
 	nativeScanCache  *mjimport.NativeScanCache
 	nextImportTaskID uint64
 	activeImport     *activeDashboardImport
+	readClipboard    func() (string, error)
 	// clipboardReadInFlight: at most one desktop clipboard IPC request is
 	// allowed at a time. The request itself runs on a blocking worker; this
 	// flag keeps repeated Ctrl-V key repeats from creating an unbounded queue

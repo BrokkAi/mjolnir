@@ -131,7 +131,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 				running, turn, started = slot.StartTurn()
 			}
 			defer running.Release()
-			executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot}
+			executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor()}, syncs: slot}
 			if swap.lifecycle {
 				requireNoError(t, executor.EndResumableWork("lifecycle"))
 				defer func() { requireNoError(t, executor.BeginResumableWork()) }()
@@ -190,7 +190,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		})
 	}
 	t.Run("restart cancelled as the sync ends", func(t *testing.T) {
-		executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot, cancelAfterSync: true}
+		executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor()}, syncs: slot, cancelAfterSync: true}
 		requireNoError(t, executor.EndResumableWork("lifecycle"))
 		defer func() { requireNoError(t, executor.BeginResumableWork()) }()
 		admission := store.SessionAdmission(id)
@@ -206,7 +206,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 	// A hold published while the Restart waits for the sync refuses it
 	// before the worker is replaced, as a cancel does.
 	t.Run("restart held as the sync ends", func(t *testing.T) {
-		executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot}
+		executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor()}, syncs: slot}
 		requireNoError(t, executor.EndResumableWork("lifecycle"))
 		defer func() { requireNoError(t, executor.BeginResumableWork()) }()
 		admission := store.SessionAdmission(id)
@@ -225,7 +225,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 	// accepted stops it before acceptance, with nothing changed or held.
 	for _, interrupt := range []bool{false, true} {
 		t.Run(fmt.Sprintf("suspend upgrade cancelled after the interrupt, interrupt=%v", interrupt), func(t *testing.T) {
-			executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot, cancelAtSwap: true}
+			executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor()}, syncs: slot, cancelAtSwap: true}
 			requireNoError(t, executor.EndResumableWork("lifecycle"))
 			defer func() { requireNoError(t, executor.BeginResumableWork()) }()
 			admission := store.SessionAdmission(id)
@@ -310,7 +310,7 @@ func TestMoveWaitsForSyncBeforeReplacingSource(t *testing.T) {
 	defer admission.Release()
 	var relay MoveSourceRelay
 	defer relay.Drop()
-	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(t, true, ""), func(ctx context.Context, e *syncSwapExecutor) error {
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(), func(ctx context.Context, e *syncSwapExecutor) error {
 		return controller.prepareMoveSourceCheckpoint(ctx, &admission, id, e, &channels.Control, &operation, &relay, nil)
 	})
 }
@@ -325,7 +325,7 @@ func TestChildCloseWaitsForSyncBeforeStop(t *testing.T) {
 	controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
-	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(t, true, ""), func(ctx context.Context, e *syncSwapExecutor) error {
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(), func(ctx context.Context, e *syncSwapExecutor) error {
 		// The relay Close stops this worker without a shell command.
 		_, err := controller.SuspendSubagentControlled(ctx, &admission, id, e, &channels.Control, func(context.Context) error {
 			e.observeStop()

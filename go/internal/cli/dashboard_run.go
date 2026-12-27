@@ -1329,6 +1329,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	autoAfkAway := ctrl.State.OperatorPresence.Away
 
 	c := &dashboardContext{
+		readClipboard:                   chat.ReadText,
 		terminal:                        terminal,
 		controller:                      ctrl,
 		workspaceID:                     workspaceID,

@@ -202,7 +202,7 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 		archiveDestination,
 		sha256Hex,
 		executor,
-		&streamCfg,
+		streamCfg,
 		directPeer,
 		ec2Manager,
 	)

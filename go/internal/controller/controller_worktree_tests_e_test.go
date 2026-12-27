@@ -452,13 +452,11 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		if strings.Contains(line, `"windows-git"`) {
 			return core.CommandOutput{Status: 128, Stderr: []byte("hel-run-start\nfatal: failed\nhel-run-exit: 128\n")}, nil
 		}
-		if !strings.Contains(line, `\workers\`+id+`\hel.exe" "worker" "git-status-stops" "--repository" "C:\Users\dev\repo"`) {
-			t.Errorf("unexpected diagnosis command: %s", line)
-		}
-		return core.CommandOutput{Stdout: []byte("module\x00")}, nil
+		t.Fatalf("unexpected command %s", line)
+		return core.CommandOutput{}, nil
 	}})
 	requireNoError(t, err)
-	if status.Branch != `unavailable: Git cannot read repository "module"` {
+	if status.Branch != `unavailable: fatal: failed` {
 		t.Errorf("branch = %q", status.Branch)
 	}
 

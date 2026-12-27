@@ -10,7 +10,6 @@ Commands:
   prepare-harness           Prepare an exact managed harness without starting a session worker
   proxy                     Proxy JSON-lines between stdio and a detached worker
   acp-supervisor            Supervise the ACP bridge process tree for a worker daemon
-  export-checkpoint         Build a target-side archive for verified controller transfer
   resolve-suspend-blockers  Clear hidden index flags and move eligible external worktrees inside the clone
   suspend-preflight         Run read-only workspace inventory and optional dry-run size estimate on the target
   restore-keep-s3           Restore verified keep files from S3
@@ -143,7 +142,6 @@ Commands:
   prepare-harness           Prepare an exact managed harness without starting a session worker
   proxy                     Proxy JSON-lines between stdio and a detached worker
   acp-supervisor            Supervise the ACP bridge process tree for a worker daemon
-  export-checkpoint         Build a target-side archive for verified controller transfer
   resolve-suspend-blockers  Clear hidden index flags and move eligible external worktrees inside the clone
   suspend-preflight         Run read-only workspace inventory and optional dry-run size estimate on the target
   restore-keep-s3           Restore verified keep files from S3
@@ -192,14 +190,6 @@ exit=2
 error: unexpected argument '--not-an-option' found
 
 Usage: mj-worker worker push-branch --root <ROOT> --repository <REPOSITORY> --branch <BRANCH>
-
-For more information, try '--help'.
-exit=2
-=== worker git-status-stops
-error: the following required arguments were not provided:
-  --repository <REPOSITORY>
-
-Usage: mj-worker worker git-status-stops --repository <REPOSITORY>
 
 For more information, try '--help'.
 exit=2
