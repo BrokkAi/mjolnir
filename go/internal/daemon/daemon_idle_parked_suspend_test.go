@@ -1729,39 +1729,43 @@ func TestIdleParkedRecoveryRefusesChangedWakeTargetFromAdmittedRecheck(t *testin
 }
 
 // A refused recovery puts the child back in Parked only under session
-// admission: while a person's permanent close of the same child holds it,
-// the rollback must not undo the close it is about to record.
+// admission: while another lifecycle holds the child, the rollback must not
+// write the record that lifecycle owns.
 func TestIdleParkedRecoveryRollbackWaitsForSessionAdmission(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	state, childID, _ := parkedPosixChildForWakeRecovery(t)
+	state, childID, episode := parkedPosixChildForWakeRecovery(t)
 	switchWakeTargetToWindows(t)
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
-	reached, proceed, remove := hookPair(&suspendBeforeEnqueueTestHook)
-	defer remove()
-	closed := make(chan error, 1)
-	go func() { closed <- state.SuspendSession(ctx, childID) }()
-	waitHook(t, reached, "the person's close holding session admission")
-	_, err := state.recoverSuspension(ctx, childID, nil)
-	if err == nil {
-		t.Fatal("recovery succeeded while a person's close held the child")
+	release := make(chan struct{})
+	holder, err := state.startAutomaticLifecycle(ctx, childID, lifecycleKindPark, func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return daemonLifecycleResultDone{}, nil
+	})
+	resumeMust(t, err)
+	defer holder.Close()
+	if _, err := state.recoverSuspension(ctx, childID, nil); err == nil {
+		t.Fatal("recovery succeeded while another lifecycle held the child")
 	}
 	snapshot, err := store.ActorSubmissionCheck(childID, nil)
 	resumeMust(t, err)
 	if snapshot.State == nil || *snapshot.State != core.SessionStateClosing || !snapshot.AutoSuspended {
-		t.Fatalf("recovery rolled the child back while a person's close held its admission: %+v", snapshot)
+		t.Fatalf("recovery rolled the child back while another lifecycle held its admission: %+v", snapshot)
 	}
-	remove()
-	proceed <- struct{}{}
-	select {
-	case err := <-closed:
-		// The fixture's target host does not exist, so only the record matters.
-		t.Logf("the person's close ended: %v", err)
-	case <-ctx.Done():
-		t.Fatal("the person's close never finished")
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, holder); err != nil {
+		t.Fatal(err)
 	}
+	// Once the child is free, the next recovery rolls it back.
+	if _, err := state.recoverSuspension(ctx, childID, nil); err == nil || !strings.Contains(errorChainText(err), "#1957") {
+		t.Fatalf("recovery refusal = %v, want cross-OS wake refusal", err)
+	}
+	requireIdleParkedRecoveryRollback(t, childID, episode)
 }
 
 func TestIdleParkedChecksWakeDestination(t *testing.T) {

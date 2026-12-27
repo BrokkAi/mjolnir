@@ -734,13 +734,16 @@ func prepareSuspendBeforeAdmission(ctx context.Context, loaded *controller.Contr
 			return nil, err
 		}
 	}
+	// A parent's cascade brings the preparation it made for the whole tree.
 	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
-	if invocation == suspendInvocationParent {
-		return prepared, nil
+	if invocation != suspendInvocationParent {
+		var err error
+		if prepared, err = prepareWindowsSuspendTree(ctx, sessionID, cascadeOwned, control, &windowsPreparationCache{}); err != nil {
+			return nil, err
+		}
 	}
-	prepared, err := prepareWindowsSuspendTree(ctx, sessionID, cascadeOwned, control, &windowsPreparationCache{})
-	if err != nil || prepared == nil {
-		return prepared, err
+	if prepared == nil {
+		return nil, nil
 	}
 	entry, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
 	if err != nil {
