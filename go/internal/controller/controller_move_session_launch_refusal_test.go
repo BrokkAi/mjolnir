@@ -62,7 +62,7 @@ func TestPrepareMoveLaunchSite(t *testing.T) {
 				hasKey = tc.templateKey
 			}
 			ctx := t.Context()
-			_, err := c.PrepareMoveSessionControlled(ctx, profilecatalog.NewProfileCatalog(ctx), selection, failingExecutor{}, nil)
+			_, err := c.PrepareMoveSessionControlled(ctx, profilecatalog.NewProfileCatalog(ctx), selection, failingExecutor{}, nil, nil)
 			// Cross-target moves reach the destination probe after checking the login.
 			if tc.crossTarget && hasKey {
 				if err == nil || !strings.Contains(err.Error(), "teardown unavailable") {

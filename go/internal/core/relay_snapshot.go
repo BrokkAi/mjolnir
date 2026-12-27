@@ -3708,9 +3708,16 @@ func (v RelayObservationSessionModesConfigured) MarshalJSONTo(enc *jsontext.Enco
 }
 
 type RelayObservationSessionUpdate struct {
-	// RatingItem records the transcript item this update extends or closes.
-	// Empty for workers without a classifier and for unrelated events.
-	RatingItem string `json:"rating_item,omitempty"`
+	// ReplyItem is the transcript item this update extends or closes, chosen
+	// once when the worker journals it (RecordReplyItem). Empty for quiet
+	// text, for unrelated events, and in journals written before #3147 by a
+	// worker without a classifier, whose items only the transcript chose.
+	// The JSON name is from when only rated sessions recorded it.
+	ReplyItem string `json:"rating_item,omitempty"`
+	// Unrated marks an item that is not rated: the worker has no classifier
+	// for its replies. An item recorded without it is rated, as every item
+	// was before #3147.
+	Unrated bool `json:"unrated,omitempty"`
 	// Quiet marks an update from a park question's turn that has only answered
 	// so far. Agent text in it is not a reply: it changes no reply, rating or
 	// unread state.

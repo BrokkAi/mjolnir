@@ -70,7 +70,7 @@ func TestMoveProviderChangeIsRefusedBeforeEitherAdmission(t *testing.T) {
 	moveSessionMust(t, fixture.Controller.Config.Save())
 	selection := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile).Selection
 	catalog := profilecatalog.NewProfileCatalog(ctx)
-	prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, nil)
+	prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, nil, nil)
 	moveSessionMust(t, err)
 	profile := fixture.Controller.Config.Profiles[controller.InPlaceDestinationProfile]
 	moveSessionMust(t, os.WriteFile(filepath.Join(profile.Home, "config.toml"), []byte("model_provider = \"ollama\"\n"), 0o600))
@@ -539,7 +539,7 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	preparation, err := state.PrepareMoveSession(ctx, selection)
 	moveSessionMust(t, err)
 	firstID := preparation.OperationID
-	outcome, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{})
+	outcome, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{}, nil)
 	moveSessionMust(t, err)
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "interrupted" {
@@ -579,7 +579,7 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	if preparation.OperationID != firstID {
 		t.Fatalf("operation id = %q, want %q", preparation.OperationID, firstID)
 	}
-	outcome, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{})
+	outcome, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{}, nil)
 	moveSessionMust(t, err)
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "completed" {
@@ -737,7 +737,7 @@ func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *
 			moveSessionMust(t, err)
 			admission := store.SessionAdmission(record.ID)
 			interrupted, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, profilecatalog.NewProfileCatalog(ctx),
-				core.MoveSessionRequest{Preparation: preparation}, nil, moveSessionRecordingExecutor(), &channels.Control, func() {}, controller.LifecycleWorker{})
+				core.MoveSessionRequest{Preparation: preparation}, nil, moveSessionRecordingExecutor(), &channels.Control, func() {}, controller.LifecycleWorker{}, nil)
 		}
 		moveSessionMust(t, err)
 		if interrupted.Outcome != "interrupted" {
@@ -1495,7 +1495,7 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 			if admitted.Swap(true) {
 				t.Errorf("the Move was accepted twice")
 			}
-		}, controller.LifecycleWorker{})
+		}, controller.LifecycleWorker{}, nil)
 	if race == "idle" && !admitted.Load() {
 		t.Fatal("the idle Move was never accepted")
 	}

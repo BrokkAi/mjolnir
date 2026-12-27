@@ -254,7 +254,7 @@ func TestRecoveredParkedMoveWhoseWorkerDiedReturnsToTheSource(t *testing.T) {
 		// A child may not change these.
 		selection.Subagents, selection.OracleChoice = nil, nil
 		catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
-		if _, err := move.controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, newWakeTarget(t), nil); err != nil {
+		if _, err := move.controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, newWakeTarget(t), nil, nil); err != nil {
 			t.Fatalf("a new Move is refused: %v", err)
 		}
 	})

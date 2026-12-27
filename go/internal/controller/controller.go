@@ -828,8 +828,9 @@ func uniqueID(base string, isUsed func(string) bool) string {
 // A newly registered session and any notice about its review settings,
 // which the request that asked for the session words.
 type SessionRegistration struct {
-	ID           string
-	ReviewNotice *l10n.Message
+	GitURLCredentialsRemoved bool
+	ID                       string
+	ReviewNotice             *l10n.Message
 }
 
 type SessionLaunchOptions struct {
@@ -1399,8 +1400,10 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	var plainDirectory core.PlainDirectoryReason
 	primaryCheckout := false
 	var project *core.ProjectBundleSnapshot
+	var credentialsRemoved bool
 	if bundle != nil {
-		snapshot, err := mjimport.Snapshot(bundle, executor, true)
+		snapshot, removed, err := mjimport.LaunchSnapshot(bundle, executor)
+		credentialsRemoved = removed
 		if err != nil {
 			return SessionRegistration{}, err
 		}
@@ -1586,8 +1589,9 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		}
 	}
 	return SessionRegistration{
-		ID:           id,
-		ReviewNotice: reviewNotice,
+		GitURLCredentialsRemoved: credentialsRemoved,
+		ID:                       id,
+		ReviewNotice:             reviewNotice,
 	}, nil
 }
 

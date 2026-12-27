@@ -431,7 +431,9 @@ func TestTheParkQuestionLeavesTheLastTurnsStateAlone(t *testing.T) {
 			relay.Write(func(owner *DurableRelay) {
 				parkClaimQuestion(owner, question)
 				end.run(owner, question)
-				if changed := parkChangedMembers(&before, &owner.snapshot); !slices.Equal(changed, []string{"idle_since_ms", "park_inquiry"}) {
+				// The question ends the last reply's stream, as the transcript
+				// does, so no later text joins that reply.
+				if changed := parkChangedMembers(&before, &owner.snapshot); !slices.Equal(changed, []string{"idle_since_ms", "message_stream", "park_inquiry"}) {
 					t.Errorf("the question changed %q", changed)
 				}
 			})

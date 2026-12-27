@@ -9,7 +9,8 @@ import (
 
 // A ref holds one of origin's branches when a fetch from origin writes it
 // from that branch and nothing else can write it, as the refs Git's fetch
-// writes show for each set of refspecs (#2894).
+// writes show for each set of refspecs (#2894), and a fetch brings the
+// branches it writes to such refs.
 func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 	identity := []string{"-c", "user.name=Refspec Test", "-c", "user.email=refspec@example.test"}
 	upstream := initializedTestRepository(t)
@@ -171,6 +172,14 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 			}
 			if !maps.Equal(tracks, test.tracks) {
 				t.Fatalf("tracked branches = %v, want %v", tracks, test.tracks)
+			}
+			// A fetch brings a branch when it wrote the branch to a ref
+			// read as that branch, and only then (#2997).
+			for _, branch := range branchAt {
+				fetched := slices.Contains(slices.Collect(maps.Values(tracks)), branch)
+				if got := FetchesBranch(specs, "origin", branch); got != fetched {
+					t.Errorf("FetchesBranch(%q) = %t, want %t", branch, got, fetched)
+				}
 			}
 		})
 	}
