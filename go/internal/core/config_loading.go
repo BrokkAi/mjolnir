@@ -906,7 +906,7 @@ func stageReplacement(path string, body []byte, leftover Leftover) (string, erro
 		if runtime.GOOS != "windows" {
 			if err := file.Chmod(0o600); err != nil {
 				file.Close() //nolint:errcheck // already failing; the earlier error is reported
-				return err
+				return fmt.Errorf("chmod %s: %w", temporary, err)
 			}
 		}
 		if _, err := file.Write(body); err != nil {
