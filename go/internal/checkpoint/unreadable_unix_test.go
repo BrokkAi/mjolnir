@@ -3596,8 +3596,8 @@ func TestAStatusThatComparesSubmodulesNamesOnlyTheSubmodulesThatStopIt(t *testin
 		// broken is the checkout, from the top ("." for the top itself),
 		// whose status setting Git refuses.
 		broken string
-		// ignoreBroken is the checkout, from the top, whose ignore setting
-		// for its submodule "nested" Git refuses.
+		// ignoreBroken is a submodule, from the top, whose ignore setting
+		// in its checkout Git refuses.
 		ignoreBroken string
 		// inPlace is a tracked file, from the top, that a repository whose
 		// packed-refs holding HEAD Git cannot read replaces.
@@ -3623,7 +3623,13 @@ func TestAStatusThatComparesSubmodulesNamesOnlyTheSubmodulesThatStopIt(t *testin
 		{name: "git files at two depths", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"b"}, gitFiles: []string{"a", "b/nested"}}, want: []string{"a", "b/nested"}},
 		{name: "git file beside a submodule folder Git cannot search", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, gitFiles: []string{"a"}, locked: []string{"b"}}, want: []string{"a", "b"}},
 		{name: "submodule folder Git cannot search beside a change", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub"}, locked: []string{"sub"}}, edited: true, want: []string{"sub"}},
-		{name: "repository in place of a file in a nested submodule whose ignore setting Git refuses", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}}, ignoreBroken: "a", inPlace: "a/nested/f"},
+		{name: "repository in place of a file in a nested submodule whose ignore setting Git refuses", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}}, ignoreBroken: "a/nested", inPlace: "a/nested/f"},
+		// The comparison overrides the setting, and so does the question
+		// whether Git accepts it (#3394).
+		{name: "git file whose ignore setting Git refuses under the comparison's own", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub"}, gitFiles: []string{"sub"}}, ignoreBroken: "sub", want: []string{"sub"}},
+		// Git opens the .git file first, but whether it did cannot be
+		// told apart from a stop at the setting, so Git's failure stands.
+		{name: "nested git file whose ignore setting Git refuses", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}}, ignoreBroken: "a/nested"},
 		{name: "nested submodule folder Git cannot search", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/nested"}}, want: []string{"a/nested"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3644,7 +3650,7 @@ func TestAStatusThatComparesSubmodulesNamesOnlyTheSubmodulesThatStopIt(t *testin
 				snapGit(filepath.Join(r.checkout, tc.ignoring), "config", "diff.ignoreSubmodules", "all")
 			}
 			if tc.ignoreBroken != "" {
-				snapGit(filepath.Join(r.checkout, tc.ignoreBroken), "config", "submodule.nested.ignore", "bogus")
+				snapGit(filepath.Join(r.checkout, filepath.Dir(tc.ignoreBroken)), "config", "submodule."+filepath.Base(tc.ignoreBroken)+".ignore", "bogus")
 			}
 			arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
 			if tc.overriding {

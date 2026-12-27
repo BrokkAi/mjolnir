@@ -4758,7 +4758,7 @@ func restoreGitSnapshotForSessionWithOptions(
 						return nil, err
 					}
 				}
-				held, err := holders.heldElsewhere(branch)
+				held, err := holders.held(branch, true)
 				if err != nil {
 					return nil, err
 				}
@@ -5004,42 +5004,6 @@ func nestedWorktreePaths(checkout string, relatives []string) ([]string, error) 
 	return paths, nil
 }
 
-// listedWorktree is one entry of `git worktree list --porcelain`.
-type listedWorktree struct {
-	path   string
-	branch *string
-}
-
-func listWorktrees(runner GitCommandRunner, repository string) ([]listedWorktree, error) {
-	listed, err := gitBytes(runner, repository, []string{"worktree", "list", "--porcelain"}, nil, "list restore worktrees")
-	if err != nil {
-		return nil, err
-	}
-	var worktrees []listedWorktree
-	for _, line := range bytes.Split(listed, []byte("\n")) {
-		if raw, ok := bytes.CutPrefix(line, []byte("worktree ")); ok {
-			path, err := core.FromGitBytes(raw)
-			if err != nil {
-				return nil, err
-			}
-			worktrees = append(worktrees, listedWorktree{path: path})
-			continue
-		}
-		if len(worktrees) == 0 {
-			continue
-		}
-		worktree := &worktrees[len(worktrees)-1]
-		if branch, ok := bytes.CutPrefix(line, []byte("branch refs/heads/")); ok {
-			name, err := gitDecodeUTF8(branch)
-			if err != nil {
-				return nil, fmt.Errorf("decode a worktree branch name: %w", err)
-			}
-			worktree.branch = &name
-		}
-	}
-	return worktrees, nil
-}
-
 func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree *LinkedWorktreeSnapshot) ([]string, error) {
 	metadata := &worktree.Metadata
 	if err := validateLinkedWorktreeMetadata(metadata); err != nil {
@@ -5081,13 +5045,6 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		return nil, fmt.Errorf("inspect %s: %w", directory, err)
 	}
 
-	// The restore removed the registration of the worktree that was here
-	// (forgetMissingLinkedWorktrees), with any rebase or bisect it was in and
-	// the branch it held.
-	listed, err := listWorktrees(runner, repository)
-	if err != nil {
-		return nil, err
-	}
 	arguments := []string{"worktree", "add"}
 	// branchArguments is nil for a detached worktree, empty for a new branch
 	// made from the commit, and the branch name for an existing branch.
@@ -5119,19 +5076,21 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		default:
 			return nil, gitFailure("read the linked worktree's branch", &current)
 		}
-		common, err := gitCommonDirectory(runner, repository)
+		// The restore removed the registration of the worktree that was here
+		// (forgetMissingLinkedWorktrees), with any rebase or bisect it was in
+		// and the branch it held. Every other worktree counts, the checkout
+		// and the worktrees restored before this one included: Git adds a
+		// worktree on a symbolic ref's branch without checking that branch.
+		holders, err := readBranchHolders(runner, repository)
 		if err != nil {
 			return nil, err
 		}
-		operations, err := worktreeOperationsHolding(common, branch)
+		held, err := holders.held(branch, false)
 		if err != nil {
 			return nil, err
 		}
-		heldElsewhere := len(operations) > 0 || slices.ContainsFunc(listed, func(entry listedWorktree) bool {
-			return entry.branch != nil && *entry.branch == branch
-		})
 		switch {
-		case heldElsewhere:
+		case held:
 			fallback = "the branch is checked out in another worktree"
 		case existing != nil && metadata.HeadCommit == "":
 			fallback = "the branch had no commit when it was saved and has one here"
@@ -5422,7 +5381,7 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	if err != nil {
 		return err
 	}
-	held, err := holders.heldElsewhere(branch)
+	held, err := holders.held(branch, true)
 	if err != nil {
 		return err
 	}
@@ -5432,7 +5391,7 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	return nil
 }
 
-// branchHolders is what tells whether another worktree holds a branch:
+// branchHolders is what tells whether a worktree holds a branch:
 // this checkout's HEAD, the branch lines of `git worktree list`, the
 // symbolic refs among the branches, and every worktree's Git directory with
 // its unfinished rebase or bisect.
@@ -5536,11 +5495,11 @@ func (h *branchHolders) resolve(ref string) (string, error) {
 			ref = target
 			continue
 		}
-		if h.branches[ref] || len(h.dirs) < 2 {
+		if h.branches[ref] {
 			return ref, nil
 		}
-		// A symbolic ref to a branch with no commit is not listed; only a
-		// worktree can hold that branch, so ask Git when there is one.
+		// A symbolic ref to a branch with no commit is not listed, so ask
+		// Git.
 		named, err := runGit(h.runner, h.repository, []string{"symbolic-ref", "--quiet", ref}, nil)
 		if err != nil {
 			return "", err
@@ -5557,13 +5516,12 @@ func (h *branchHolders) resolve(ref string) (string, error) {
 	return ref, nil
 }
 
-// heldElsewhere reports whether a worktree other than this checkout has
-// branch, or the branch it names as a symbolic ref, as its HEAD or in its
-// unfinished rebase or bisect. This checkout's own rebase or bisect does not
-// count.
-func (h *branchHolders) heldElsewhere(branch string) (bool, error) {
+// held reports whether a worktree has branch, or the branch it names as a
+// symbolic ref, as its HEAD or in its unfinished rebase or bisect. With
+// elsewhere, this checkout's own HEAD, rebase and bisect do not count.
+func (h *branchHolders) held(branch string, elsewhere bool) (bool, error) {
 	// No other worktree.
-	if len(h.dirs) < 2 {
+	if elsewhere && len(h.dirs) < 2 {
 		return false, nil
 	}
 	ref := "refs/heads/" + branch
@@ -5574,7 +5532,7 @@ func (h *branchHolders) heldElsewhere(branch string) (bool, error) {
 	count := h.listed[resolved]
 	// The worktree list names the branch once for this checkout when its
 	// HEAD does.
-	if h.head == resolved {
+	if elsewhere && h.head == resolved {
 		count--
 	}
 	if count > 0 {
@@ -5594,6 +5552,9 @@ func (h *branchHolders) heldElsewhere(branch string) (bool, error) {
 	}
 	for _, name := range names {
 		if slices.ContainsFunc(core.WorktreeGitDirsHolding(h.dirs, name), func(dir core.WorktreeGitDir) bool {
+			if !elsewhere {
+				return true
+			}
 			if h.inMain {
 				return dir.Linked
 			}
@@ -5603,17 +5564,6 @@ func (h *branchHolders) heldElsewhere(branch string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// worktreeOperationsHolding is the Git directories of the worktrees of the
-// repository whose common Git directory is common and whose unfinished rebase
-// or bisect holds branch while their HEAD is detached.
-func worktreeOperationsHolding(common string, branch string) ([]core.WorktreeGitDir, error) {
-	dirs, err := core.ReadLocalWorktreeGitDirs(common)
-	if err != nil {
-		return nil, err
-	}
-	return core.WorktreeGitDirsHolding(dirs, "refs/heads/"+branch), nil
 }
 
 // checkoutAdvice names the missing commit and how to make it reachable

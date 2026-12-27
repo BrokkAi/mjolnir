@@ -583,6 +583,44 @@ func (q *remedyQuoter) snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	return " -C " + q.arg(checkout.CheckoutPath)
 }
 
+// nestedCheckoutError is an error from a checkout nested in the one being
+// captured: a linked worktree or a submodule, at a slash path relative to it.
+// Its text names the checkout in the same layer as the cause, because a
+// remedy such as `git update-ref -d refs/stash` acts on whichever repository
+// it runs in, and readers that keep one layer of a chain
+// (core.ErrorChain(err)[0], targets.CommandErrorDetail) still show both.
+type nestedCheckoutError struct {
+	checkout string
+	err      error
+}
+
+func (e *nestedCheckoutError) Error() string {
+	return fmt.Sprintf("in checkout %s, %s", core.VisiblePath(e.checkout), e.err)
+}
+
+func (e *nestedCheckoutError) Unwrap() error { return e.err }
+
+// inNestedCheckout names the nested checkout at path, relative to the
+// checkout being captured, in an error that came from inside it. The
+// repository root (path "") is named by its caller, and a typed refusal
+// already names its checkout; both are returned as they are. An error from a
+// checkout nested inside this one is named by the joined path.
+func inNestedCheckout(path string, err error) error {
+	if err == nil || path == "" || isSnapshotRefused(err) {
+		return err
+	}
+	path = filepath.ToSlash(path)
+	if inner, ok := err.(*nestedCheckoutError); ok {
+		return &nestedCheckoutError{checkout: nestedCheckoutKey(CheckoutKey{CheckoutPath: path}, inner.checkout).CheckoutPath, err: inner.err}
+	}
+	return &nestedCheckoutError{checkout: path, err: err}
+}
+
+func isSnapshotRefused(err error) bool {
+	var refused SnapshotRefused
+	return errors.As(err, &refused)
+}
+
 func formatCheckoutKey(key CheckoutKey) string {
 	return formatScopedPath(key, "")
 }
@@ -1572,12 +1610,16 @@ func headOID(runner GitCommandRunner, checkout string) (string, error) {
 		return trimOutput(output.Stdout, "decode the HEAD commit id")
 	case 1:
 		// Git answers the same for a branch whose ref is damaged, but refuses
-		// to name that branch.
-		name, err := gitText(runner, checkout, []string{"symbolic-ref", "HEAD"})
-		if err == nil && !strings.HasPrefix(name, "refs/heads/") {
-			err = fmt.Errorf("HEAD names %s, which does not exist and is not a branch", name)
+		// to name that branch. The name stays bytes: it need not be UTF-8,
+		// and a caller that records it refuses it by name (#3418).
+		output, err := gitBytesOwned(runner, checkout, []string{"symbolic-ref", "HEAD"}, "read symbolic HEAD")
+		if err != nil {
+			return "", err
 		}
-		return "", err
+		if name := core.GitOutputLine(string(output)); !strings.HasPrefix(name, "refs/heads/") {
+			return "", fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
+		}
+		return "", nil
 	}
 	return "", gitFailure("read HEAD", &output)
 }
@@ -2705,7 +2747,7 @@ func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope workt
 	for _, tree := range trees {
 		treeHead, err := read(tree.directory)
 		if err != nil {
-			return PinnedWorkspaceCut{}, err
+			return PinnedWorkspaceCut{}, inNestedCheckout(tree.relative, err)
 		}
 		worktrees = append(worktrees, PinnedWorktree{
 			Head:            treeHead,
@@ -3378,6 +3420,17 @@ func selectedRefs(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 	return selected, nil
 }
 
+// eachWorktree visits the cut's linked worktrees in order, stopping at the
+// first error, which names the worktree it came from.
+func (cut PinnedWorkspaceCut) eachWorktree(visit func(index int, tree PinnedWorktree) error) error {
+	for index, tree := range cut.Worktrees {
+		if err := visit(index, tree); err != nil {
+			return inNestedCheckout(tree.RelativePath, err)
+		}
+	}
+	return nil
+}
+
 func worktreeHeads(cut PinnedWorkspaceCut) []SnapshotHead {
 	heads := make([]SnapshotHead, 0, len(cut.Worktrees))
 	for _, tree := range cut.Worktrees {
@@ -3621,14 +3674,17 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if state != nil {
 		working = append(working, *state)
 	}
-	for _, tree := range cut.Worktrees {
+	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		state, _, err := workingState(runner, tree.sourceDirectory)
 		if err != nil {
-			return DeltaEstimate{}, err
+			return err
 		}
 		if state != nil {
 			working = append(working, *state)
 		}
+		return nil
+	}); err != nil {
+		return DeltaEstimate{}, err
 	}
 	workingExclusions := append(slices.Clone(exclusions.objects), committed...)
 	var workingStateBytes uint64
@@ -3753,8 +3809,7 @@ func (s *SessionSnapshot) UnmarshalJSON(data []byte) error {
 }
 
 func sessionError(id string, err error) error {
-	var refused SnapshotRefused
-	if errors.As(err, &refused) {
+	if isSnapshotRefused(err) {
 		return err
 	}
 	return fmt.Errorf("snapshot repository %s: %w", id, err)
@@ -3916,7 +3971,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			if entry.tree.canAbortOperation {
 				kind := entry.tree.Operation.Kind
 				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
-					return SessionSnapshot{}, err
+					return SessionSnapshot{}, inNestedCheckout(entry.path, err)
 				}
 				aborted = true
 			}
@@ -4216,34 +4271,34 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	conflicted := len(conflicts) > 0
 	worktrees := []SnapshotWorktree{}
-	for _, tree := range cut.Worktrees {
+	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
 		treeOperation, _, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		if err := operations.add(runner, directory, treeOperation); err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		state, treeConflicts, err := workingState(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		for _, path := range treeConflicts {
 			conflicts = append(conflicts, gitJoin(tree.RelativePath, path))
 		}
 		treeGitlinks, err := snapshotIndexGitlinks(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		gitlinkChanges, err := stagedGitlinkChanges(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		var treeModules snapshotSubmoduleInspection
 		if inspectSubmodules {
 			if treeModules, err = inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false); err != nil {
-				return WorkspaceSnapshot{}, err
+				return err
 			}
 		}
 		worktrees = append(worktrees, SnapshotWorktree{
@@ -4254,6 +4309,9 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			InitializedSubmodules: snapshotNonNil(treeModules.initialized),
 			IndexGitlinks:         treeGitlinks,
 		})
+		return nil
+	}); err != nil {
+		return WorkspaceSnapshot{}, err
 	}
 	moved, err := liveCutMoved(runner, checkout, cut)
 	if err != nil {
@@ -4386,14 +4444,12 @@ func liveCutMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 		return true, nil
 	}
 	moved := false
-	for _, tree := range cut.Worktrees {
+	err = cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		head, err := readHead(runner, tree.sourceDirectory)
-		if err != nil {
-			return false, err
-		}
 		moved = moved || head != tree.Head
-	}
-	return moved, nil
+		return err
+	})
+	return moved, err
 }
 
 // liveWorkingStateParentMoved reports whether a working-state stash has a
@@ -4407,14 +4463,13 @@ func liveWorkingStateParentMoved(runner GitCommandRunner, checkout string, cut P
 		return true, nil
 	}
 	wrong := false
-	for index, tree := range worktrees {
-		head, err := headForWorkingState(runner, cut.Worktrees[index].sourceDirectory, tree.Head, tree.WorkingState)
-		if err != nil {
-			return false, err
-		}
+	err = cut.eachWorktree(func(index int, pinned PinnedWorktree) error {
+		tree := worktrees[index]
+		head, err := headForWorkingState(runner, pinned.sourceDirectory, tree.Head, tree.WorkingState)
 		wrong = wrong || head != tree.Head
-	}
-	return wrong, nil
+		return err
+	})
+	return wrong, err
 }
 
 func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership CheckoutOwnership) (bool, error) {
@@ -4629,28 +4684,28 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		tips = append(tips, *working)
 	}
 	worktrees := []SnapshotWorktree{}
-	for _, tree := range cut.Worktrees {
+	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
 		index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
 			return checkpointPathEqual(nested.Path, tree.RelativePath)
 		})
 		if index < 0 {
-			return WorkspaceSnapshot{}, errors.New("missing checkout inventory")
+			return errors.New("missing checkout inventory")
 		}
 		own := &inventory.Worktrees[index].Inventory
 		if err := operations.add(runner, directory, own.Operation); err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		state, treeConflicts, err := workingState(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		for _, path := range treeConflicts {
 			conflicts = append(conflicts, gitJoin(tree.RelativePath, path))
 		}
 		treeHead, err := headForWorkingState(runner, directory, tree.Head, state)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		tips = append(tips, treeHead.Commit)
 		if state != nil {
@@ -4659,12 +4714,12 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		uncommitted := state != nil || own.Operation != nil || len(treeConflicts) > 0
 		if !uncommitted {
 			if uncommitted, err = stagedGitlinkChanges(runner, directory); err != nil {
-				return WorkspaceSnapshot{}, err
+				return err
 			}
 		}
 		if !uncommitted {
 			if uncommitted, err = submoduleUncommittedState(runner, directory, own); err != nil {
-				return WorkspaceSnapshot{}, err
+				return err
 			}
 		}
 		worktrees = append(worktrees, SnapshotWorktree{
@@ -4675,6 +4730,9 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			InitializedSubmodules: scopedValues(own.InitializedSubmodules),
 			IndexGitlinks:         scopedValues(own.IndexGitlinks),
 		})
+		return nil
+	}); err != nil {
+		return WorkspaceSnapshot{}, err
 	}
 	if len(conflicts) > 0 {
 		notices = append(notices, conflictNotice(conflicts))
@@ -4926,11 +4984,11 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 				stripKeepPathsFromUntracked(&nested.Inventory, keep)
 				tracked, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, false)
 				if err != nil {
-					return WorkspaceInventory{}, err
+					return WorkspaceInventory{}, inNestedCheckout(nested.Path, err)
 				}
 				committed, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, true)
 				if err != nil {
-					return WorkspaceInventory{}, err
+					return WorkspaceInventory{}, inNestedCheckout(nested.Path, err)
 				}
 				nested.Inventory.TrackedKeepFiles = sortScopedPaths(append(tracked, committed...))
 			}
@@ -5882,7 +5940,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		}
 		nestedKey := nestedCheckoutKey(key, tree.relative)
 		inventory, err := inventoryCollect(runner, tree.directory, raw, children, nestedKey, originOverride, historyCutoff)
-		return NestedInventory{Path: tree.relative, Inventory: inventory}, err
+		return NestedInventory{Path: tree.relative, Inventory: inventory}, inNestedCheckout(tree.relative, err)
 	})
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -6958,16 +7016,17 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		}
 		type checkoutInventory struct {
 			path      string
+			relative  string
 			inventory WorkspaceInventory
 		}
-		checkouts := []checkoutInventory{{root, inventory}}
+		checkouts := []checkoutInventory{{root, "", inventory}}
 		for _, nested := range inventory.Worktrees {
-			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Inventory})
+			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Path, nested.Inventory})
 		}
 		for _, checkout := range checkouts {
 			modules, err := inspectSnapshotSubmodules(runner, checkout.path, checkout.inventory.Checkout, nil, false)
 			if err != nil {
-				return SafeBlockerResolution{}, err
+				return SafeBlockerResolution{}, inNestedCheckout(checkout.relative, err)
 			}
 			indexes := []string{checkout.path}
 			for _, module := range modules.initialized {

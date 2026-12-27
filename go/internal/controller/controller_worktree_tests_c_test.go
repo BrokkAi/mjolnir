@@ -1432,3 +1432,53 @@ func checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t *testing.T, target 
 		})
 	}
 }
+
+// A managed checkout sits inside its source repository, so Git run in a
+// folder that has replaced it answers for the source repository instead
+// (#3369). Moving the session must neither describe nor carry the source
+// repository's branch, commits and edits as the session's. A missing
+// checkout is refused before planning, by the Move's own check.
+func TestARawConversionRefusesAManagedCheckoutThatIsNotItsOwnCheckout(t *testing.T) {
+	for _, kind := range []core.ManagedCheckoutKind{core.ManagedCheckoutKindWorktree, core.ManagedCheckoutKindClone} {
+		for _, replacement := range []string{"intact", "plain directory", "empty .git directory"} {
+			t.Run(string(kind)+"/"+replacement, func(t *testing.T) {
+				source, _, remote := CheckoutWithNetworkRemote(t)
+				session := managedCheckoutSession(source, wtcSessionID, kind)
+				root := session.ManagedWorktree.WorktreeRoot
+				// Work in the source repository that is not the session's.
+				store.TestGit(source, []string{"switch", "-c", "source-branch"})
+				store.TestGit(source, []string{"commit", "--allow-empty", "-m", "source commit"})
+				requireNoError(t, os.WriteFile(filepath.Join(source, "nested", "file.txt"), []byte("source edit\n"), 0o666))
+				executor := &FixtureRemoteExecutor{remote: remote}
+				if replacement == "intact" {
+					conversion, err := planRawToWorkspace(&session, executor)
+					requireNoError(t, err)
+					preview, err := rawConversionPreview(&session, &conversion, executor)
+					requireNoError(t, err)
+					if preview.Branch == nil || *preview.Branch != session.ManagedWorktree.Branch || preview.UnstagedFiles != 0 || preview.UnpushedCommits != 0 {
+						t.Fatalf("the preview does not describe the session's checkout: %+v", preview)
+					}
+					return
+				}
+				requireNoError(t, os.RemoveAll(root))
+				requireNoError(t, os.Mkdir(root, 0o755))
+				if replacement == "empty .git directory" {
+					requireNoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o755))
+				}
+				conversion, err := planRawToWorkspace(&session, executor)
+				if err == nil {
+					preview, err := rawConversionPreview(&session, &conversion, executor)
+					requireNoError(t, err)
+					branch := "(detached)"
+					if preview.Branch != nil {
+						branch = *preview.Branch
+					}
+					t.Fatalf("the move describes branch %s with %d unpushed commits and %d unstaged files", branch, preview.UnpushedCommits, preview.UnstagedFiles)
+				}
+				// Restoring the checkout makes the same Move work, and the
+				// sentence names no host path.
+				requireWorkspaceRefusal(t, err, core.RefusalKindPrecondition, false, "This session's working directory is missing or is no longer a Git repository. Restore it")
+			})
+		}
+	}
+}

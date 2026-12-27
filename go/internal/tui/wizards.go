@@ -177,6 +177,10 @@ func (w *NewWizard) removingProject() bool {
 
 // NewWizard is the new-session wizard's draft.
 type NewWizard struct {
+	// carried holds the settings of the session this wizard copies, when it
+	// opened in place of "New session with these settings". It has no step;
+	// the account draw and the launch read it.
+	carried   CarriedLaunchSettings
 	subagents *SubagentDraft
 	// worktreeOptions is the background check of the bare project
 	// directory, for the target and directory it ran against.
@@ -568,13 +572,14 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 	switch w.step {
 	case WizardStepProfile:
 		if provider := w.selectedProvider(dashboard); provider != nil {
-			return &client.ProviderProfileSelectionRequest{Provider: provider}
+			return &client.ProviderProfileSelectionRequest{Provider: provider, NoGithubCredentials: w.carried.NoGithubCredentials}
 		}
 	case WizardStepTarget, WizardStepReview:
 		if resolved := w.resolvedProfile; resolved != nil {
 			id, target := resolved.id, w.target
 			request := &client.ProviderProfileSelectionRequest{
 				Provider: resolved.provider, ProfileID: &id, TargetTemplateID: &target,
+				NoGithubCredentials: w.carried.NoGithubCredentials,
 			}
 			// Before Bundle, the draft holds only a suggested project. It must
 			// not prevent reaching the page where a different one can be chosen.

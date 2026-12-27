@@ -723,17 +723,19 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		if !core.PathStartsWith(retained.owner.V1, retained.checkout) {
 			return noRemote
 		}
-		// `--git-dir` alone also answers for a repository in a parent
-		// directory (#3319); `--resolve-git-dir .git` accepts only a Git
-		// directory or a gitfile in the checkout itself.
-		command := managedGitCommand(core.SshTrafficClassControl, destination, retained.checkout, []string{"rev-parse", "--resolve-git-dir", ".git", "--git-dir"}, "check retained checkout")
-		output, err := executor.Execute(&command)
+		// Capture records the checkout's top level, so the checkout must
+		// still be one: not a folder in a repository around it (#3319), nor
+		// a `.git` configured bare (#3432).
+		holdsGit, output, err := holdsOwnGitCheckout(executor, destination, retained.checkout)
 		if err != nil {
 			return fmt.Errorf("retained checkout host is unreachable: %w", err)
 		}
 		if output.Status != 0 {
 			// A failed command is no answer about the checkout.
 			return fmt.Errorf("check retained checkout: git rev-parse exited with status %d: %s", output.Status, core.LossyUTF8(output.Stderr))
+		}
+		if !holdsGit {
+			return fmt.Errorf("check retained checkout: %s is not the top level of a Git working tree", retained.checkout)
 		}
 		return nil
 	}

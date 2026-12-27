@@ -679,6 +679,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 		TargetTemplateID:      targetTemplateID,
 		AdditionalMounts:      mounts,
 		ResourceAllocation:    wizard.resourceAllocation,
+		Carried:               wizard.carried,
 	}
 }
 
@@ -693,7 +694,9 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 //
 // A choice that cannot apply now is replaced and the launch notice says so.
 // When the runtime or the project cannot apply, nothing sensible replaces
-// it, so the ordinary new-session wizard opens instead.
+// it, so the new-session wizard opens instead. That wizard keeps the
+// settings it has no step for (CarriedLaunchSettings), and its notices say
+// which.
 func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 	record := d.state.Get().Sessions.GetShared(sourceID)
 	if record == nil {
@@ -709,21 +712,34 @@ func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 	if err == nil {
 		return d.GateLaunchOnGitIdentity(action)
 	}
-	reason := err.Error()
-	if held := d.gitIdentityGateAction(); held != nil {
+	carried := carriedLaunchSettingsOf(&source)
+	if kept := carried.keptSentences(); len(kept) > 0 {
+		joined := strings.Join(kept, " ")
+		carried.Note = &joined
+	}
+	fallback := GitIdentityResumeNewSessionWizard{Carried: carried, Reason: err.Error()}
+	// The check holds this wizard, not a plain new-session one, so what
+	// opens after it is the wizard promised here, with the copied settings.
+	if held := d.holdForGitIdentity(fallback); held != nil {
 		if d.gitIdentityGate.Kind == GitIdentityGateChecking {
 			d.SetNotice(l10n.F(
 				"%s Checking the Git identity on this host before choosing new settings…",
-				reason,
+				fallback.Reason,
 			))
 		}
 		return held
 	}
-	action = d.beginNewWizard()
+	return d.beginNewSessionWizard(fallback)
+}
+
+// beginNewSessionWizard opens the wizard that replaces a copy that could not
+// be built, with the copied settings, and says why it opened.
+func (d *DashboardState) beginNewSessionWizard(fallback GitIdentityResumeNewSessionWizard) DashboardAction {
+	action := d.beginNewWizardCarrying(fallback.Carried)
 	// With no profile or runtime to offer, the wizard has already said why
 	// in its own notice.
 	if _, ok := d.mode.(ModeNew); ok {
-		d.notices.Set(l10n.F("%s Choose the settings for the new session.", reason))
+		d.notices.Set(fallback.Carried.Annotate(l10n.F("%s Choose the settings for the new session.", fallback.Reason)))
 	}
 	return action
 }
@@ -808,10 +824,10 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 	if !rawProject {
 		mounts = slices.Clone(source.AdditionalMounts)
 	}
-	var note *string
+	carried := carriedLaunchSettingsOf(source)
 	if len(changes) > 0 {
 		joined := strings.Join(changes, " ")
-		note = &joined
+		carried.Note = &joined
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
@@ -828,12 +844,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		// A sub-agent runs in its owner's container, whose size lives on the
 		// owner's record.
 		ResourceAllocation: chooser.ResourceAllocation,
-		Carried: CarriedLaunchSettings{
-			NoProjectMemory:     source.NoProjectMemory,
-			NoGithubEvents:      source.NoGithubEvents,
-			NoGithubCredentials: source.NoGithubCredentials,
-			Note:                note,
-		},
+		Carried:            carried,
 	}, nil
 }
 

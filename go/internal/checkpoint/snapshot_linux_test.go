@@ -239,4 +239,52 @@ func TestCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 			t.Fatalf("capture error %v", err)
 		}
 	})
+	// A session can start on a branch with no commit yet; capture refuses the
+	// name, and a submodule on one is refused as having no commit (#3418).
+	t.Run("HEAD with no commit", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "switch", "--orphan", "feat-\xff")
+		if err := RecordLaunchIfAbsent(fileGit{}, r.checkout, "session-a"); err != nil {
+			t.Errorf("launch record error %v", err)
+		}
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), "HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
+			t.Errorf("capture error %v", err)
+		}
+
+		r = newSnapRepo(t)
+		snapGit(addSubmodule(r, newSnapRepo(t)), "switch", "--orphan", "feat-\xff")
+		_, err = CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), "submodule workspace:sub is on a branch with no commit") {
+			t.Errorf("submodule capture error %v", err)
+		}
+	})
+	// The refusal names the linked worktree whose HEAD it is, or `git branch
+	// -m` in the workspace renames another branch (#3411).
+	t.Run("linked worktree HEAD", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "worktree", "add", "-b", "feat-\xff", filepath.Join(r.checkout, ".mj", "lanes", "l"))
+		captures := map[string]func() error{
+			"managed": func() error {
+				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "managed"), anyConsent(), nil)
+				return err
+			},
+			"raw": func() error {
+				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw"), anyConsent(), nil)
+				return err
+			},
+			"live": func() error {
+				_, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
+				return err
+			},
+		}
+		for name, capture := range captures {
+			err := capture()
+			if err == nil || !strings.Contains(err.Error(), "in checkout .mj/lanes/l, HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
+				t.Errorf("%s capture error %v", name, err)
+			}
+		}
+	})
 }

@@ -115,15 +115,18 @@ func TestCheckpointCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 			}
 		}
 	})
-	t.Run("HEAD", func(t *testing.T) {
-		t.Parallel()
-		source, base := repository(t)
-		git(source, "switch", "-q", "-c", "feat-\xff")
-		_, err := clone(source, base)
-		if err == nil || !strings.Contains(err.Error(), "HEAD names branch "+core.RustOsStrDebug("feat-\xff")) {
-			t.Fatalf("capture error %v", err)
-		}
-	})
+	// Also when the branch has no commit yet (#3418).
+	for name, option := range map[string]string{"HEAD": "-c", "HEAD with no commit": "--orphan"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source, base := repository(t)
+			git(source, "switch", "-q", option, "feat-\xff")
+			_, err := clone(source, base)
+			if err == nil || !strings.Contains(err.Error(), "HEAD names branch "+core.RustOsStrDebug("feat-\xff")) {
+				t.Fatalf("capture error %v", err)
+			}
+		})
+	}
 	t.Run("not saved", func(t *testing.T) {
 		t.Parallel()
 		source, base := repository(t)
@@ -138,4 +141,34 @@ func TestCheckpointCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 			t.Fatalf("saved refs %q", snapshot.Metadata.SavedRefs)
 		}
 	})
+}
+
+// A restore lists the destination's worktrees to tell whether another one
+// holds a saved worktree's branch. A worktree there on a branch whose name is
+// not UTF-8, at such a path, with such a lock reason or reached through a
+// symbolic ref, cannot hold a saved branch and must not stop the restore
+// (#3421).
+func TestRestoreIgnoresDestinationWorktreesWithNamesThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, archivePath := checkpointFixture(t, temp)
+	repository := filepath.Join(spec.WorkspaceRoot, "app")
+	gitLine(repository, "worktree", "add", "-q", "-b", "lane", ".mj/lanes/a")
+	checkpointMust(ExportCheckpoint(&spec))(t)
+
+	root := filepath.Join(temp, "restored")
+	checkpointMkdirAll(t, root)
+	gitLine(root, "clone", "-q", repository, "app")
+	restored := filepath.Join(root, "app")
+	other := filepath.Join(temp, "other-\xff")
+	gitLine(restored, "worktree", "add", "-q", "-b", "feat-\xff", other)
+	gitLine(restored, "worktree", "lock", "--reason", "busy \xff", other)
+	gitLine(restored, "symbolic-ref", "refs/heads/alias-\xff", "refs/heads/feat-\xff")
+	checkpointNoError(t, RestoreRepositories(archivePath, root, SystemGit{}))
+	if got := gitLine(filepath.Join(restored, ".mj/lanes/a"), "branch", "--show-current"); got != "lane" {
+		t.Fatalf("lane branch = %q", got)
+	}
+	if got := gitLine(other, "branch", "--show-current"); got != "feat-\xff" {
+		t.Fatalf("other branch = %q", got)
+	}
 }
