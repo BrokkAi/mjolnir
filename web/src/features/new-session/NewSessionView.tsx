@@ -647,38 +647,50 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const activeRefresh = useRef<AbortController | null>(null);
   useEffect(() => () => activeRefresh.current?.abort(), []);
 
+  const [catalogRetrying, setCatalogRetrying] = useState(false);
+
   const refreshCatalogs = useCallback(async () => {
-    activeRefresh.current?.abort();
+    // One retry at a time: another POST would queue a second scan.
+    if (activeRefresh.current) return;
     const controller = new AbortController();
     activeRefresh.current = controller;
     const { signal } = controller;
     catalogEpoch.current++;
     setCatalogError('');
+    setCatalogRetrying(true);
 
     // Request discovery once. If a bundle changed during either read,
     // fetch a fresh pair without restarting discovery.
     let start = true;
-    while (!signal.aborted) {
-      const epoch = catalogEpoch.current;
-      try {
-        const catalog = await (start ? refreshProjects(true, signal) : getProjects(signal));
-        // Discovery has started only once the daemon accepted the request.
-        start = false;
-        if (signal.aborted || epoch !== catalogEpoch.current) continue;
-        if (catalog.status.state === 'refreshing') {
-          // Match the terminal dashboard in go/internal/cli/dashboard_actions.go.
-          await sleep(250, signal);
-          continue;
+    try {
+      while (!signal.aborted) {
+        const epoch = catalogEpoch.current;
+        try {
+          const catalog = await (start ? refreshProjects(true, signal) : getProjects(signal));
+          // Discovery has started only once the daemon accepted the request.
+          start = false;
+          if (signal.aborted || epoch !== catalogEpoch.current) continue;
+          if (catalog.status.state === 'refreshing') {
+            // Match the terminal dashboard in go/internal/cli/dashboard_actions.go.
+            await sleep(250, signal);
+            continue;
+          }
+          const launch = await getLaunchOptions(signal);
+          if (signal.aborted || epoch !== catalogEpoch.current) continue;
+          setOptions(launch);
+          setProjects(catalog);
+        } catch (error) {
+          if (signal.aborted || epoch !== catalogEpoch.current) continue;
+          setCatalogError(describe(error));
         }
-        const launch = await getLaunchOptions(signal);
-        if (signal.aborted || epoch !== catalogEpoch.current) continue;
-        setOptions(launch);
-        setProjects(catalog);
-      } catch (error) {
-        if (signal.aborted || epoch !== catalogEpoch.current) continue;
-        setCatalogError(describe(error));
+        return;
       }
-      return;
+    } finally {
+      // Only the retry that is still current clears the busy state.
+      if (activeRefresh.current === controller) {
+        activeRefresh.current = null;
+        setCatalogRetrying(false);
+      }
     }
   }, []);
 
@@ -1028,9 +1040,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           <button
             type="button"
             onClick={() => void refreshCatalogs()}
-            className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs"
+            disabled={catalogRetrying}
+            aria-busy={catalogRetrying}
+            className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs disabled:opacity-60"
           >
-            <RefreshCw className="size-3.5" aria-hidden />
+            {catalogRetrying
+              ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+              : <RefreshCw className="size-3.5" aria-hidden />}
             {t('Retry project catalog')}
           </button>
         </div>

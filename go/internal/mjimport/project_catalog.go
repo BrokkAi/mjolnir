@@ -765,7 +765,16 @@ func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.Save
 
 // View is the stored catalog with network URLs made displayable, and the
 // current refresh status.
+//
+// The status is read before the rows. Run commits a refresh's rows before it
+// publishes that refresh's Ready or Failed status under mu, so rows read after
+// a finished status are at least as new as the refresh it reports. Reading
+// the rows first could pair rows from before a refresh with the status it
+// ends with, and a poller would stop with the scan's projects missing.
 func (c *Catalog) View() (core.ProjectCatalogView, error) {
+	c.mu.Lock()
+	status := core.ProjectCatalogStatus{State: c.status.State, Errors: slices.Clone(c.status.Errors)}
+	c.mu.Unlock()
 	view, err := store.ReadProjectCatalog()
 	if err != nil {
 		return core.ProjectCatalogView{}, err
@@ -773,9 +782,7 @@ func (c *Catalog) View() (core.ProjectCatalogView, error) {
 	for index := range view.Projects {
 		view.Projects[index] = ShownProject(view.Projects[index].BundleID, view.Projects[index].Project)
 	}
-	c.mu.Lock()
-	view.Status = core.ProjectCatalogStatus{State: c.status.State, Errors: slices.Clone(c.status.Errors)}
-	c.mu.Unlock()
+	view.Status = status
 	return view, nil
 }
 

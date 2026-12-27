@@ -185,6 +185,30 @@ describe('new session wizard', () => {
     expect(screen.queryByText('Catalog scan failed')).not.toBeInTheDocument();
   });
 
+  // A second click while a retry polled aborted it and queued another scan.
+  it('shows a catalog retry as busy and ignores clicks until it finishes', async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    let reads = 0;
+    const { calls } = mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => [
+        jsonResponse(failedCatalog), jsonResponse({ ...PROJECT_CATALOG, status: { state: 'refreshing' } }), pending,
+      ][reads++],
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    const retry = await screen.findByRole('button', { name: 'Retry project catalog' });
+    fireEvent.click(retry);
+    expect(retry).toBeDisabled();
+    expect(retry).toHaveAttribute('aria-busy', 'true');
+    await waitFor(() => expect(reads).toBe(3));
+    fireEvent.click(retry);
+    expect(calls.filter(call => call.url === '/api/v1/projects?retry=true')).toHaveLength(1);
+    await act(async () => release(jsonResponse(PROJECT_CATALOG)));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry project catalog' })).toBeNull());
+  });
+
   // A late options read brought a deleted bundle back.
   it('discards launch options read before a bundle deletion', async () => {
     let release!: (response: Response) => void;
