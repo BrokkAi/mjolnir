@@ -921,7 +921,10 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	// The controller's durable queue/frontier may be newer than the copy.
 	// Recover native files from the archive without replaying work already
 	// completed since that archive was captured.
-	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, archivedNativeSessionID != "", spec.QueuePolicy)
+	// The conversation this recovery continues, if the copy holds one. A
+	// restarted wake needs it, and the session loads it below.
+	nativeSessionID, continues := archive.nativeSessionToLoad(true)
+	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, continues, spec.QueuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -996,12 +999,10 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		return core.MaterializedSession{}, fmt.Errorf("read missing parent recovery result: %w", err)
 	}
 	reportLostWakes(executor, sessionID, lostWakes)
-	if c.State.Sessions.Index(sessionID).NativeSessionID == nil {
-		if nativeSessionID, ok := archive.nativeSessionToLoad(true); ok {
-			c.State.Sessions.GetMut(sessionID).NativeSessionID = &nativeSessionID
-			if err := c.persistSessionState(sessionID); err != nil {
-				return core.MaterializedSession{}, err
-			}
+	if c.State.Sessions.Index(sessionID).NativeSessionID == nil && continues {
+		c.State.Sessions.GetMut(sessionID).NativeSessionID = &nativeSessionID
+		if err := c.persistSessionState(sessionID); err != nil {
+			return core.MaterializedSession{}, err
 		}
 	}
 	if err := executor.EndResumableWork("resume recovered parent"); err != nil {
