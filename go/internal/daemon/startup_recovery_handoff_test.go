@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -285,5 +287,217 @@ func TestStartupSuspendRecoverySkipsSessionResumedBeforeAdmission(t *testing.T) 
 	parkedMust(t, err)
 	if snapshot.State == nil || *snapshot.State != core.SessionStateRunning || snapshot.CloseKind != nil || consent != nil {
 		t.Fatalf("resumed session = %+v, consent = %+v", snapshot, consent)
+	}
+}
+
+// recoveredDestroyInTeardown is a destroy that startup recovery started,
+// holding a clone of the startup admission as runDaemonRuntime does, and that
+// now waits in its target teardown for the session's live sync turn to end: a
+// wait that only its context can stop, as a destroy of a slow or unreachable
+// target waits.
+type recoveredDestroyInTeardown struct {
+	state     *RuntimeState
+	sessionID string
+	recovered <-chan error
+	// syncTurn holds the live sync slot; releasing it lets the teardown go on.
+	syncTurn *core.ProjectMemorySyncGuard
+}
+
+func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recoveredDestroyInTeardown {
+	t.Helper()
+	state, recovery, upgrades := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	// The coordinator stays reachable for the whole test: dropping it closes
+	// the session gate.
+	t.Cleanup(func() { _ = upgrades })
+	workspace, err := store.CreateWorkspace("Destroy recovery")
+	parkedMust(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	session := runtimeTestSession(sessionID, workspace.ID, core.SessionStateError)
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(sessionID)}
+	resumeSaveSession(t, &session)
+	syncTurn, turn, started := recovery.ProjectMemorySyncSlot(sessionID).StartTurn()
+	if !started {
+		t.Fatal("the live sync slot is busy")
+	}
+	t.Cleanup(syncTurn.Release)
+	startup, err := core.UpgradeStartupRecovery()
+	parkedMust(t, err)
+	hold := startup.Clone()
+	startup.Release()
+	gate := core.UpgradeGate()
+	// The last point before the destroy registers: the startup hold must
+	// still be held there, and the destroy's own hold already taken, so the
+	// gate is never left without either.
+	beforeRegistration := make(chan []string, 1)
+	lifecycleCommitDecided = func(id string) {
+		if id == sessionID {
+			beforeRegistration <- gate.ActiveLabels()
+		}
+	}
+	t.Cleanup(func() { lifecycleCommitDecided = nil })
+	recovered := make(chan error, 1)
+	go func() {
+		defer hold.Release()
+		recovered <- state.recoverDestruction(ctx, sessionID, hold)
+	}()
+	// The teardown asks the turn to end before it waits for the slot.
+	select {
+	case <-turn.Done():
+	case <-ctx.Done():
+		t.Fatalf("the recovered destroy never reached its teardown; blockers %v", gate.ActiveLabels())
+	}
+	if labels := <-beforeRegistration; !slices.Contains(labels, "daemon startup recovery") ||
+		!slices.ContainsFunc(labels, func(label string) bool { return strings.HasPrefix(label, core.DestroyLabel) }) {
+		t.Fatalf("blockers just before the recovered destroy registered = %v, want the startup hold and the destroy hold", labels)
+	}
+	// Only destroys hold the gate during the teardown, so a handoff waits for
+	// them up to the destroy bound and no longer.
+	onlyDestroys := func() bool {
+		labels := gate.ActiveLabels()
+		return len(labels) != 0 && !slices.ContainsFunc(labels, func(label string) bool { return !strings.HasPrefix(label, core.DestroyLabel) })
+	}
+	for deadline := time.Now().Add(daemonTestWait); !onlyDestroys(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("blockers during the recovered destroy's teardown = %v, want only %q", gate.ActiveLabels(), core.DestroyLabel)
+		}
+	}
+	t.Cleanup(gate.ExpireDrainForTest)
+	if gate.TryClose() {
+		t.Fatal("the gate closed while the recovered destroy tore its target down")
+	}
+	if !gate.DestroysHoldTheStop() {
+		t.Fatal("the recovered destroy's teardown does not hold the stop")
+	}
+	return recoveredDestroyInTeardown{state: state, sessionID: sessionID, recovered: recovered, syncTurn: syncTurn}
+}
+
+// A recovered destroy holds its own "session destroy" admission, which a
+// handoff waits for only up to DestroyWaitBound. Once that destroy has
+// registered, the startup recovery that started it must stop holding the
+// gate, and its teardown must hold nothing else, or the handoff waits for
+// the whole destroy (#3374).
+func TestStartupDestroyRecoveryLeavesTheHandoffToTheDestroyHold(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	destroy := startRecoveredDestroyInTeardown(t, ctx)
+	destroy.syncTurn.Release()
+	select {
+	case err := <-destroy.recovered:
+		parkedMust(t, err)
+	case <-ctx.Done():
+		t.Fatal("the recovered destroy never finished")
+	}
+	if record := resumeDurableRecord(t, destroy.sessionID); record != nil {
+		t.Fatalf("the recovered destroy left the session: %+v", record)
+	}
+	gate := core.UpgradeGate()
+	// The destroy's own writes can still be settling, as each holds admission.
+	pollDaemonTest(t, daemonTestWait, "admission released after the destroy", func() bool { return len(gate.ActiveLabels()) == 0 })
+	if !gate.TryClose() {
+		t.Fatal("nothing holds admission, but the handoff is refused")
+	}
+}
+
+// Past the destroy bound the handoff closes the gate and shutdown joins the
+// destroy's lifecycle. A teardown waiting on something only its context can
+// stop must stop then, leaving the session for the next daemon, instead of
+// holding the shutdown until the watchdog ends the process (#3374).
+func TestShutdownStopsARecoveredDestroyWaitingInItsTeardown(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	destroy := startRecoveredDestroyInTeardown(t, ctx)
+	// Well inside the watchdog's shutdownForceExitTimeout; the sync turn is
+	// never given up.
+	joined, stopJoining := context.WithTimeout(ctx, shutdownForceExitTimeout/2)
+	defer stopJoining()
+	if err := destroy.state.cancelAndWaitLifecycles(joined); err != nil {
+		t.Fatalf("shutdown could not join the destroy waiting in its teardown: %v", err)
+	}
+	select {
+	case err := <-destroy.recovered:
+		if err == nil {
+			t.Fatal("the interrupted destroy reported success")
+		}
+	case <-ctx.Done():
+		t.Fatal("the interrupted destroy never answered its recovery")
+	}
+	// The next daemon finishes the destroy from what it left: a record that
+	// still names its target, failed as a destroy or stopped mid-close.
+	if record := resumeDurableRecord(t, destroy.sessionID); record == nil || !(isInterruptedDestroy(record) || IsInterruptedClose(record)) {
+		t.Fatalf("the interrupted destroy left no record the next daemon recovers: %+v", record)
+	}
+	gate := core.UpgradeGate()
+	pollDaemonTest(t, daemonTestWait, "destroy admission released after shutdown", func() bool {
+		return !slices.ContainsFunc(gate.ActiveLabels(), func(label string) bool { return strings.HasPrefix(label, core.DestroyLabel) })
+	})
+}
+
+// A person's Suspend that joins a startup recovery which then finds the close
+// already settled must not be told the session was suspended.
+func TestStartupSuspendRecoveryRefusesJoinedSuspendAfterSettledClose(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	state := runningPhoneSession(t, ctx)
+	const id = core.LatchRelaySession
+	original, err := store.ReadDurableSessionRecord(id)
+	parkedMust(t, err)
+	parkedMust(t, state.recordSuspensionIntent(ctx, id))
+	reached, resume, remove := hookPair(&suspendPreparedTestHook)
+	defer remove()
+	defer close(resume)
+	recovered := make(chan startupSuspendRecovery, 1)
+	go func() {
+		skipped, err := state.recoverSuspension(ctx, id, nil)
+		recovered <- startupSuspendRecovery{report: !skipped, err: err}
+	}()
+	waitHook(t, reached, "startup preparation")
+	stopped := *original
+	stopped.State = core.SessionStateStopped
+	parkedMust(t, store.SaveSuspendedSession(&stopped))
+	parkedMust(t, store.SaveResumedSession(original, nil))
+	// Hold the recovery after its work, while its lifecycle is still
+	// running and joinable.
+	hooks := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", "lifecycle_reservation_before_result_publication")
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	remove()
+	resume <- struct{}{}
+	pollDaemonTest(t, daemonTestWait, "the recovery's finished work", func() bool {
+		_, err := os.Stat(filepath.Join(hooks, "lifecycle_reservation_before_result_publication.reached"))
+		return err == nil
+	})
+	joined, err := state.startSuspendSession(ctx, id, core.SuspendConsent{})
+	parkedMust(t, err)
+	parkedMust(t, os.WriteFile(filepath.Join(hooks, "lifecycle_reservation_before_result_publication.continue"), nil, 0600))
+	_, err = waitStartedLifecycle(ctx, joined)
+	snapshot, snapshotErr := store.ActorSubmissionCheck(id, nil)
+	parkedMust(t, snapshotErr)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateRunning {
+		t.Fatalf("session after the settled recovery = %+v", snapshot)
+	}
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("joined Suspend of a session that kept running = %v, want a refusal", err)
+	}
+	if record, readErr := store.ReadDurableSessionRecord(id); readErr != nil || record.LastError != nil {
+		t.Fatalf("the refused join recorded a failure on the running session: %+v, %v", record, readErr)
+	}
+	select {
+	case outcome := <-recovered:
+		if outcome.report || outcome.err != nil {
+			t.Fatalf("recovery of a settled close = %+v, want a skip", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

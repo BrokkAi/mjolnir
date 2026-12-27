@@ -450,11 +450,12 @@ const policyOwnedSetting = "The target's permission policy sets this setting. Us
 // matters.
 //
 // Only SetConfig depends on choices the session can change mid-flight, so only
-// it pays for the extra lookup. A New validates against the daemon's newest
-// view, because it can name a bundle the daemon saved just before (a project
-// directory becomes a bundle in startSession). The other actions validate
-// against the watch and read the newest view only for a session the watch
-// does not list yet (decideOnView), so a failed capture refuses only those.
+// it pays for the extra lookup. An action that checks a profile, target or
+// bundle validates against the daemon's newest view (decidesOnConfiguration),
+// because a settings save or a new bundle does not wait for the watch. The
+// other actions validate against the watch and read the newest view only for
+// a session the watch does not list yet (decideOnView), so a failed capture
+// refuses only those.
 func validateActionLive(ctx context.Context, state *serverState, action ControllerAction) error {
 	decide := func(snapshot *ViewerSnapshot) error {
 		var live []ViewerConfigOption
@@ -486,7 +487,7 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 		}
 		return requireWorkerSource(ctx, state, snapshot, action)
 	}
-	if _, ok := action.(ControllerActionNew); ok {
+	if decidesOnConfiguration(action) {
 		current, err := currentViewerSnapshot(state)
 		if err != nil {
 			return err
@@ -496,6 +497,18 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 	snapshot := state.snapshotRx.Borrow()
 	_, err := decideOnView(state, &snapshot, decide)
 	return err
+}
+
+// decidesOnConfiguration reports whether validating action checks a profile,
+// target or bundle (requireProfile, requireTarget, requireBundle and the
+// helpers built on them).
+func decidesOnConfiguration(action ControllerAction) bool {
+	switch action.(type) {
+	case ControllerActionNew, ControllerActionResume, ControllerActionMove, ControllerActionRefreshQuota:
+		return true
+	default:
+		return false
+	}
 }
 
 // validationLaunchTarget (Rust `launch_target`, renamed: options.rs owns that name) is the target a launch, resume or move would put a session on.
@@ -572,12 +585,18 @@ func restartRefusal(session *ViewerSession) error {
 	// A teardown that began under a kept container upgrade leaves only Destroy,
 	// whether the session is still marked as closing or already failed with a
 	// resume source.
-	held, err := store.HeldContainerUpgrade(session.ID)
+	intent, held, err := store.ContainerUpgradeHold(session.ID)
 	if err != nil {
-		return fmt.Errorf("check the session for a held container upgrade: %w", err)
+		return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
 	}
+	upgrade := core.ContainerUpgradeDispositionNone
 	if held {
-		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+		upgrade = core.ContainerUpgradeDispositionHeld
+	} else if intent.IsCommittedContainerUpgrade() {
+		upgrade = core.ContainerUpgradeDispositionCommitted
+	}
+	if refusal, ok := upgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+		return apiErrorWording(http.StatusBadRequest, refusal)
 	}
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition
@@ -1200,6 +1219,8 @@ func requireListedWorkspace(ctx context.Context, state *serverState, id string) 
 	return nil
 }
 
+// Profile, target and bundle checks read configuration. Pass the daemon's
+// newest view from currentViewerSnapshot so a settings change is visible.
 func requireProfile(snapshot *ViewerSnapshot, id string) (*ViewerProfile, error) {
 	for i := range snapshot.Profiles {
 		if snapshot.Profiles[i].ID == id {

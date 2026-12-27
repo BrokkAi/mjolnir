@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -26,8 +27,7 @@ import (
 //   - parked, changed placement: startResumeSession (daemon_resume.go);
 //   - failed first launch, changed placement: validateFailedLaunchRequest;
 //   - an unfinished Move holding the source environment: the controller's
-//     "an unfinished Move retains this environment" refusal
-//     (controller_resume_session.go), whose wording a person reads is
+//     UnfinishedMoveResumeRefusal (controller_resume_session.go), worded
 //     "Retry Move to recover this session." as the dashboard draws it
 //     (tui/wizards_dashboard_begin.go).
 const (
@@ -357,6 +357,57 @@ func TestResumePreflightsAgreeWithResumeForAFailedFirstLaunch(t *testing.T) {
 	})
 }
 
+// Retry Launch compares the target's access settings with the ones the failed
+// launch recorded before it contacts a host
+// (controller.ValidateProvisioningTargetAccess, through
+// prepareRecoveringCreateHosts), and refuses when they changed (#3401). The
+// preflights must give the same refusal instead of offering a Retry that is
+// refused, and must still offer the retry while the settings are unchanged.
+func TestResumePreflightsAgreeWithResumeForAFailedFirstLaunchWhoseTargetAccessChanged(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const sshTarget = "ssh-bare"
+	recordedOn := func(id string) core.SessionRecord {
+		session := agreementSession(id, core.SessionStateError)
+		session.TargetTemplateID = sshTarget
+		session.Target = nil
+		recorded := core.TargetRuntimeSettingsFromTemplate(controller.ResumeCompatibilityConfig().Targets[sshTarget])
+		session.TargetRuntime = &recorded
+		return session
+	}
+	changed := recordedOn("a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a1")
+	unchanged := recordedOn("a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a2")
+	// The same template with another SSH user: what the changed launch
+	// recorded no longer matches it.
+	changedUser := "ops"
+	changedRuntime := core.TargetRuntimeSettingsFromTemplate(controller.ResumeCompatibilityConfig().Targets[sshTarget])
+	ssh := changedRuntime.Connection.(core.TargetConnectionSsh)
+	ssh.SSH.User = &changedUser
+	changedRuntime.Connection = ssh
+	changed.TargetRuntime = &changedRuntime
+	saveAgreementSessions(t, changed, unchanged)
+	f := startAgreementRuntime(t)
+	const accessChanged = "Target access settings changed before provisioning. Destroy the session and create it again."
+
+	t.Run("changed access settings", func(t *testing.T) {
+		f.t = t
+		profile := changed.LastProfile
+		wantRefusal(t, "Resume", f.resume(request(changed, changed.LastProfile, sshTarget)), accessChanged)
+		wantRefusal(t, "web preflight", f.web(changed.ID, &profile, sshTarget), accessChanged)
+		wantRefusal(t, "terminal preflight", f.tui(changed.ID, &profile, sshTarget), accessChanged)
+	})
+	// Control: settings that still match are not refused.
+	t.Run("unchanged access settings", func(t *testing.T) {
+		f.t = t
+		profile := unchanged.LastProfile
+		wantReady(t, "web preflight", f.web(unchanged.ID, &profile, sshTarget))
+		tui := f.tui(unchanged.ID, &profile, sshTarget)
+		wantReady(t, "terminal preflight", tui)
+		wantAdvisoryReceipt(t, "terminal preflight", tui, unchanged.ID)
+	})
+}
+
 // An unfinished cross-target Move that holds the source environment makes
 // Resume refuse whatever the request says (controller_resume_session.go), and
 // the published verdict says so. Resume wakes a parked session without
@@ -394,6 +445,22 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 			t.Run(fmt.Sprintf("%s, %s", session.State, placement.name), func(t *testing.T) {
 				f.t = t
 				profile := placement.profile
+				// Resume refuses under the session's permit, after admission,
+				// so wait for the lifecycle's answer. A stopped session's
+				// Resume first runs its target's deferred cleanup, which
+				// answers for this fixture; a Move leaves its source Closing
+				// or Parked, not Stopped with a target.
+				if session.State == core.SessionStateError {
+					err := f.state.ResumeSession(t.Context(), request(session, placement.profile, placement.target))
+					resume := resumeAnswer(err)
+					wantRefusal(t, "Resume", resume, moveRetainedResumeRefusal)
+					if !resume.final {
+						t.Errorf("Resume refusal is not final: retrying cannot help while the Move holds the environment")
+					}
+					if refusal, ok := core.RefusalOf(err); ok && refusal.MessageIn(l10n.For("es")) != l10n.For("es").T(moveRetainedResumeRefusal) {
+						t.Errorf("Resume refusal is not worded in the reader's language: %q", refusal.MessageIn(l10n.For("es")))
+					}
+				}
 				web := f.web(session.ID, &profile, placement.target)
 				wantRefusal(t, "web preflight", web, moveRetainedResumeRefusal)
 				tui := f.tui(session.ID, &profile, placement.target)

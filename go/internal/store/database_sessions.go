@@ -3232,6 +3232,7 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 	for _, statement := range []string{
 		"UPDATE session_contexts SET profile_id = ?2 WHERE profile_id = ?1",
 		"UPDATE session_turn_selections SET profile = ?2 WHERE profile = ?1",
+		"UPDATE session_mirror_captures SET profile_id = ?2 WHERE profile_id = ?1",
 		renameParkedSourceSQL("last_profile"),
 		// The source wins on a rename. A retry after commit finds no source
 		// row.

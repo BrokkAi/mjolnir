@@ -415,8 +415,14 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	bare := false
 	{
-		snapshot := state.snapshotRx.Borrow()
-		target, err := requireLaunchableTarget(&snapshot, targetID)
+		// Profile and model discovery can take seconds, and a settings save
+		// meanwhile can remove the target or make it bare. Read the target
+		// again here, where it decides whether a project bundle is saved.
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		target, err := requireLaunchableTarget(view, targetID)
 		if err != nil {
 			return nil, err
 		}
@@ -606,7 +612,10 @@ func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
 func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
-	snapshot := state.snapshotRx.Borrow()
+	snapshot, err := currentViewerSnapshot(state)
+	if err != nil {
+		return nil, "", err
+	}
 	saved := savedDefault(state.preferencesPath)
 	modelFirst := request.ProfileID == nil && request.Model != nil
 	autoPrimary := request.ProfileID == nil && request.Model == nil && request.Effort == nil && snapshot.PrimaryConfigured
@@ -633,9 +642,9 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 	if !modelFirst && profileID != nil {
 		var refusal error
 		if request.ProfileID != nil {
-			refusal = requireNamedProfile(&snapshot, *profileID)
+			refusal = requireNamedProfile(snapshot, *profileID)
 		} else {
-			_, refusal = requireProfile(&snapshot, *profileID)
+			_, refusal = requireProfile(snapshot, *profileID)
 		}
 		if refusal != nil {
 			if request.ProfileID != nil {
@@ -645,7 +654,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 				"the saved default names an unknown profile \"%s\"; name a `profile_id`", *profileID)
 		}
 	}
-	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
+	if _, refusal := requireTarget(snapshot, targetID); refusal != nil {
 		// A configured runtime that takes no work is refused with its own
 		// reason, which names it, wherever the id came from.
 		if _, configured := snapshot.TargetRefusals[targetID]; request.TargetID != nil || configured {
@@ -656,7 +665,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 	}
 	// A target whose runtime is not on this host is refused by name, with
 	// the reason, whether the caller named it or took it from the default.
-	if _, err := requireLaunchableTarget(&snapshot, targetID); err != nil {
+	if _, err := requireLaunchableTarget(snapshot, targetID); err != nil {
 		return nil, "", err
 	}
 	return profileID, targetID, nil
@@ -692,6 +701,9 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 		_, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
+		}
+		if refusal := upgradeRefusal(session); refusal != nil {
+			return nil, refusal
 		}
 		// A live session or retained Move needs daemon-side loss classification.
 		// Other sessions with no recovery source can still be refused immediately.
@@ -827,11 +839,21 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 	}
 }
 
+func upgradeRefusal(session *ViewerSession) *ApiFailure {
+	if refusal, ok := session.Verdict.ContainerUpgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+		return NewApiFailureMsg(http.StatusConflict, refusal.Words())
+	}
+	return nil
+}
+
 // missingResumeSource is why Resume refuses a session with nothing to
 // resume from, and what can be done with it instead. A borrowing sub-agent
 // that still holds a recovery copy gets Resume's own refusal. Each case is
 // one whole message, worded in the language of the request it answers.
 func missingResumeSource(session *ViewerSession) *ApiFailure {
+	if refusal := upgradeRefusal(session); refusal != nil {
+		return refusal
+	}
 	if session.BorrowedWorkspace && session.HasCheckpoint {
 		return NewApiFailureMsg(http.StatusConflict, core.BorrowedRecoveryRefusal().Words())
 	}
@@ -1130,14 +1152,17 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	resourceAllocation := request.ResourceAllocation
 	if !includeRegistration {
-		snapshot := state.snapshotRx.Borrow()
-		if err := requireNamedProfile(&snapshot, request.ProfileID); err != nil {
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireNamedProfile(view, request.ProfileID); err != nil {
 			return nil, err
 		}
 		// Refuse an unknown or unrunnable target here, before the daemon
 		// can find or create the archived project's bundle (writing
 		// bundle config) for a launch that will only fail.
-		if _, err := requireLaunchableTarget(&snapshot, request.TargetID); err != nil {
+		if _, err := requireLaunchableTarget(view, request.TargetID); err != nil {
 			return nil, err
 		}
 		// An omitted allocation stays omitted: the daemon resolves the

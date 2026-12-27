@@ -1039,10 +1039,13 @@ type lifecycleFailure struct {
 	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
-	detail     string
-	cause      string
-	refusal    *core.Refusal
-	reason     *sessiontypes.LifecycleFailureReason
+	// noPendingSuspension: a suspend recovery found its close already
+	// settled (errNoPendingSuspension under the refusal joined callers read).
+	noPendingSuspension bool
+	detail              string
+	cause               string
+	refusal             *core.Refusal
+	reason              *sessiontypes.LifecycleFailureReason
 }
 
 // One lifecycle operation's outcome, and the channel every waiter reads it
@@ -1113,6 +1116,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
 		wakeBootPending:            errors.Is(errorArg, controller.ErrWakeBootPending),
 		localStore:                 store.IsLocalFailure(errorArg),
+		noPendingSuspension:        errors.Is(errorArg, errNoPendingSuspension),
 	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
@@ -1139,7 +1143,7 @@ func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason}
+	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason, noPendingSuspension: l.noPendingSuspension}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
@@ -1151,10 +1155,11 @@ func (l *lifecycleFailure) intoError() error {
 // included, so they are carried as values errors.As finds, not as causes whose
 // text would be repeated after it (#3023).
 type rebuiltLifecycleFailure struct {
-	detail  string
-	cause   string
-	refusal *core.Refusal
-	reason  *sessiontypes.LifecycleFailureReason
+	detail              string
+	cause               string
+	refusal             *core.Refusal
+	reason              *sessiontypes.LifecycleFailureReason
+	noPendingSuspension bool
 }
 
 func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
@@ -1167,6 +1172,9 @@ func (e *rebuiltLifecycleFailure) FailureCause() string {
 }
 
 func (e *rebuiltLifecycleFailure) Is(target error) bool {
+	if e.noPendingSuspension && target == errNoPendingSuspension {
+		return true
+	}
 	return e.refusal != nil && errors.Is(*e.refusal, target)
 }
 

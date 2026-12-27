@@ -1986,6 +1986,92 @@ func TestEnterOnAFailedSessionOffersRecoveryAndTheTranscript(t *testing.T) {
 	if dashboard.focus != FocusPrompt {
 		t.Fatalf("focus %v", dashboard.focus)
 	}
+
+	removeProfile := func(d *DashboardState) {
+		t.Helper()
+		row := d.selectedSession()
+		delete(d.config.Mut().Profiles, row.LastProfile)
+		if _, ok := d.state.Get().ConfigurationIssue(row, d.config.Get()); !ok {
+			t.Fatal("expected missing profile")
+		}
+		if _, repair := rowPresentation(d, row, true, false, false).form.(SessionRowFormRepair); repair {
+			t.Fatal("upgrade row offered configuration repair")
+		}
+	}
+	held := failedUpgradeDashboard(core.ContainerUpgradeDispositionHeld)
+	removeProfile(held)
+	requireDashboardAction(t, held.BeginResumeFor(session.ID), DashboardActionNone{})
+	if notice, _ := held.Notice(); notice != core.HeldContainerUpgradeRefusal(session.ID).Message() {
+		t.Fatalf("held notice: %q", notice)
+	}
+	held.HandleKey(key(tea.KeyEnter))
+	held.HandleKey(key('d'))
+	if _, ok := held.mode.(ModeConfirm).confirmation.(ConfirmationForceDestroy); !ok {
+		t.Fatal("Destroy should ask for confirmation")
+	}
+
+	committed := failedUpgradeDashboard(core.ContainerUpgradeDispositionCommitted)
+	removeProfile(committed)
+	if hint := committed.stoppedFailureGuidance(session.ID); hint != core.CommittedContainerUpgradeRefusal(session.ID).Message() {
+		t.Fatalf("upgrade hint: %q", hint)
+	}
+	committed.HandleKey(key(tea.KeyEnter))
+	requireDashboardAction(t, committed.HandleKey(key('r')), DashboardActionPreviewContainerUpgrade{SessionID: session.ID, UpgradeOnly: true})
+	preview := core.ContainerUpgradePreview{SessionID: session.ID, Available: true}
+	committed.ShowContainerUpgradePreview(preview, true)
+	requireDashboardAction(t, committed.HandleKey(key('u')), DashboardActionUpgradeContainer{Request: core.ContainerUpgradeRequest{Selection: preview, AcknowledgeWritableLayerLoss: true}})
+
+	verdict := committed.verdict(session.ID)
+	session.State = core.SessionStateRunning
+	running := dashboardWithSession(session)
+	running.setSessionVerdict(session.ID, verdict)
+	running.HandleKey(key(tea.KeyEnter))
+	requireDashboardAction(t, running.HandleKey(key('r')), DashboardActionPreviewContainerUpgrade{SessionID: session.ID, UpgradeOnly: true})
+
+	verdict.ContainerUpgradeRetry = wiretypes.SessionOfferHidden
+	transition := core.SessionTransitionKindResuming
+	verdict.Transition = &transition
+	committed.setSessionVerdict(session.ID, verdict)
+	if got := committed.stoppedFailureGuidance(session.ID); got != core.ContainerUpgradeInProgressRefusal().Message() {
+		t.Fatalf("transition hint: %q", got)
+	}
+	committed.HandleKey(key(tea.KeyEnter))
+	if _, ok := committed.mode.(ModeConfirm); ok {
+		t.Fatal("upgrade in progress opened recovery")
+	}
+	requireDashboardAction(t, committed.BeginResumeFor(session.ID), DashboardActionNone{})
+	if notice, _ := committed.Notice(); notice != "This session already has an operation in progress." {
+		t.Fatalf("upgrade transition notice: %q", notice)
+	}
+
+	verdict.Transition = nil
+	verdict.Resume = wiretypes.SessionOfferOperationInProgress
+	committed.setSessionVerdict(session.ID, verdict)
+	committed.HandleKey(key(tea.KeyEnter))
+	if _, ok := committed.mode.(ModeConfirm); ok {
+		t.Fatal("operation in progress opened recovery")
+	}
+
+	verdict.Resume = wiretypes.SessionOfferHidden
+	committed.setSessionVerdict(session.ID, verdict)
+	committed.HandleKey(key(tea.KeyEnter))
+	if buttons := confirmationButtons(committed.mode.(ModeConfirm).confirmation); len(buttons) != 2 || buttons[0] != "Cancel" || buttons[1] != "Open transcript" {
+		t.Fatalf("unavailable upgrade buttons: %v", buttons)
+	}
+}
+
+func failedUpgradeDashboard(disposition core.ContainerUpgradeDisposition) *DashboardState {
+	session := stoppedSession()
+	session.State = core.SessionStateError
+	session.LastError = optionalText("container recreation failed")
+	dashboard := dashboardWithSession(session)
+	verdict := wiretypes.SessionVerdict{LiveDashboard: true, ContainerUpgrade: disposition}
+	if disposition == core.ContainerUpgradeDispositionCommitted {
+		verdict.ContainerUpgradeRetry = wiretypes.SessionOfferReady
+	}
+	dashboard.setSessionVerdict(session.ID, verdict)
+	dashboard.SetFailedLaunchRetries(map[string]struct{}{session.ID: {}})
+	return dashboard
 }
 
 // TestAFailedSessionWithoutARecoveryCopyIsNotOfferedRecovery: an absent

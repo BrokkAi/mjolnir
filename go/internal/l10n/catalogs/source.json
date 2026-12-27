@@ -10105,12 +10105,6 @@
         "internal/tui/wizards_projects.go"
       ]
     },
-    "Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry": {
-      "in": [
-        "internal/checkpoint/archive_git.go"
-      ],
-      "other": "Git cannot read %s in the checkout, so it cannot compare the session's changes; make them readable to the session and retry"
-    },
     "Git checkouts are clean.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11435,6 +11429,21 @@
       "in": [
         "internal/client/usage_format.go",
         "internal/tui/palette.go"
+      ]
+    },
+    "Like the copied session, the new session gets no GitHub credentials.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Like the copied session, the new session receives no GitHub events.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Like the copied session, the new session starts with no project memory.": {
+      "in": [
+        "internal/tui/lib.go"
       ]
     },
     "List every model the harness advertises, ignoring the profile's `models` allow-list. Use it to find the exact values to put there": {
@@ -16318,6 +16327,12 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Retry upgrade": {
+      "in": [
+        "internal/tui/dialogs_render.go",
+        "internal/tui/resume.go"
+      ]
+    },
     "Retrying move for %s…": {
       "in": [
         "internal/cli/dashboard_actions.go"
@@ -20227,6 +20242,11 @@
         "internal/cli/ui_command.go"
       ]
     },
+    "The session's interrupted close was settled before this suspension started; retry the suspension.": {
+      "in": [
+        "internal/daemon/daemon_close.go"
+      ]
+    },
     "The session's project does not fit runtime %s.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
@@ -20949,9 +20969,14 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "This session's container upgrade is in progress. Wait for it to finish.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.": {
       "in": [
-        "internal/daemon/daemon_lifecycle.go"
+        "internal/core/state.go"
       ]
     },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {

@@ -1,3 +1,63 @@
+=== container upgrade held (100x28) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Session failed ──────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│ The session's target failed, so there is no conversation │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│ to open.                                                 │
+│ Create   O                                                                                       │
+│                                                                                                  │
+│  Priority   ╭ × Session failed ────────────────────────────────────────────────────╮             │
+│             │Session: ACP pretty name                                              │             │
+│hel ───────  │                                                                      │             │
+│› · ACP pre  │Failed: container recreation failed                                   │             │
+│  Error  po  │                                                                      │             │
+│  │ No mess  │Cleanup of this session has begun with its container upgrade kept, so │             │
+│  │          │the session cannot be resumed, restarted, moved or upgraded. Finish   │             │
+│             │removing it with `mj destroy --session session-1`.                    │  ───────────╯
+│             │                                                                      │  ───────────╮
+│             │c Cancel  ·  o Open transcript  ·  d Destroy session                  │  ers it on a│
+│             │                                                                      │             │
+╰───────────  │                                                                      │  ───────────╯
+╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
+│  Host / fl  │  Cancel     Open transcript     Destroy session                      │  dd machine │
+╰───────────  ╰──────────────────────────────────────────────────────────────────────╯  ───────────╯
+╭ Profiles ▾                                                                            ──── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== container upgrade committed (100x28) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Session failed ──────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│ The session's target failed, so there is no conversation │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│ to open.                                                 │
+│ Create   O                                                                                       │
+│                                                                                                  │
+│  Priority   ╭ × Session failed ────────────────────────────────────────────────────╮             │
+│             │Session: ACP pretty name                                              │             │
+│hel ───────  │                                                                      │             │
+│› · ACP pre  │Failed: container recreation failed                                   │             │
+│  Error  po  │                                                                      │             │
+│  │ No mess  │This session's container upgrade stopped after it committed, and its  │             │
+│  │          │source and storage are kept. Retry the upgrade, or remove the session │             │
+│             │with `mj destroy --session session-1`.                                │  ───────────╯
+│             │                                                                      │  ───────────╮
+│             │c Cancel  ·  o Open transcript  ·  r Retry upgrade                    │  ers it on a│
+│             │                                                                      │             │
+╰───────────  │                                                                      │  ───────────╯
+╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
+│  Host / fl  │  Cancel     Open transcript     Retry upgrade                        │  dd machine │
+╰───────────  ╰──────────────────────────────────────────────────────────────────────╯  ───────────╯
+╭ Profiles ▾                                                                            ──── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
 === close failure (100x28) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ default                            ≡ ││                                                          │

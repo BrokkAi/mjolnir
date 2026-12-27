@@ -864,6 +864,8 @@ func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
 	parent.HarnessKind = core.HarnessKindClaude
 	parent.LastProfile = "claude"
 	parent.TargetTemplateID = "local-bare"
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	parent.TargetRuntime = &runtimeSettings
 	parent.ProjectDirectory = &checkout
 	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(parentID)}
 	requireNoError(t, store.SaveSession(&parent))

@@ -10,6 +10,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -355,5 +359,286 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	}
 	if commands := executor.commands; len(commands) != 0 {
 		t.Fatalf("commands ran: %v", commands)
+	}
+}
+
+// A worker that dies again after every automatic restart is restarted with a
+// growing wait, measured from the restart, while probes keep their own
+// 60 second cadence: the view names the exit of the worker that stopped last
+// (never the one before, and never the bridge's stderr tail, which is raw
+// harness output), and a marked startup failure ends recovery without waiting
+// for the restart. Only a worker that stayed reachable for its whole wait
+// starts a new streak.
+func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RESTART_STREAK_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	id := core.LeasedRelaySession
+	directory := t.TempDir()
+	restarted := filepath.Join(directory, "worker-restarted")
+	target := smMissingWorkspaceTarget(t, "", restarted)
+	plan := *target.WorkerRecovery
+	plan.Workspace = nil
+	exitPath := filepath.Join(plan.LaunchRoot, core.FencedWorkerExitFile)
+	exitRecord := workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, core.WorkerRootLayouts(true))
+	if err := os.WriteFile(filepath.Join(plan.LaunchRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"old","state":"accepted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan.ExitRecord = &exitRecord
+	target.WorkerRecovery = &plan
+
+	_, recoveryRx := async.NewWatch(&plan)
+	_, commandsRx := async.NewMpsc[ActorCommand](1)
+	_, retirementRx := async.NewWatch(false)
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, id), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
+	defer a.stopStorage()
+	a.reconnectInterval = time.Hour
+
+	launch := func() string {
+		intent, err := store.LoadWorkerRestart(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if intent == nil {
+			return "old"
+		}
+		return intent.OperationID
+	}
+	message := func() string {
+		if view := a.viewTx.Borrow(); view.Error != nil {
+			return view.Error.Message
+		}
+		return ""
+	}
+	// exits writes the exit record of the current launch.
+	exits := func(record map[string]any) {
+		t.Helper()
+		record["launch_id"] = launch()
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(exitPath, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// stops records that the current launch ran out of memory, naming it by
+	// cause, with a stderr tail no client may see.
+	stops := func(cause string) {
+		t.Helper()
+		exits(map[string]any{"reason": "worker exited: " + cause + "\nACP bridge stderr: SECRET-TAIL"})
+	}
+	// clock puts the last restart and the last probe that long ago.
+	clock := func(sinceRestart, sinceProbe time.Duration) {
+		now := time.Now()
+		if !a.restartedAt.IsZero() {
+			a.restartedAt = now.Add(-sinceRestart)
+		}
+		if !a.lastRecoveryProbe.IsZero() {
+			a.lastRecoveryProbe = now.Add(-sinceProbe)
+		}
+	}
+	// handshake makes the next failed connects a handshake the worker did
+	// not serve, which allows restarting a live worker.
+	handshake := false
+	connect := func() {
+		a.connection = minimalConnection(&RelayClient{protocolVersion: core.RelayProtocolVersion}, core.RelayOperationalState{})
+		a.connection.connectionGeneration = nextConnectionGeneration()
+	}
+	// crash is one more failed connect to the worker. It returns the view's
+	// message and whether the actor restarted the worker.
+	crash := func(what string) (string, bool) {
+		t.Helper()
+		before := a.restartedAt
+		a.failures = unreachableFailureThreshold - 1
+		failure := NewRelayTransportDead("relay proxy exited")
+		failure.HandshakeFailed = handshake
+		if a.tickFailed(failure) {
+			t.Fatal("the actor stopped")
+		}
+		text := message()
+		t.Logf("%s: %s", what, text)
+		if strings.Contains(text, "SECRET-TAIL") {
+			t.Errorf("%s: the message leaks the bridge's stderr tail: %q", what, text)
+		}
+		if a.restartedAt.Equal(before) {
+			return text, false
+		}
+		smEventually(t, 5*time.Second, "fenced worker did not start", func() bool { _, err := os.Stat(restarted); return err == nil })
+		if err := os.Remove(restarted); err != nil {
+			t.Fatal(err)
+		}
+		return text, true
+	}
+	expect := func(what string, restart bool, wants []string, unwanted ...string) {
+		t.Helper()
+		text, restarted := crash(what)
+		if restarted != restart {
+			t.Fatalf("%s: restarted = %v, want %v", what, restarted, restart)
+		}
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: message lacks %q: %q", what, want, text)
+			}
+		}
+		for _, not := range unwanted {
+			if strings.Contains(text, not) {
+				t.Errorf("%s: message has %q: %q", what, not, text)
+			}
+		}
+	}
+
+	// The first restart reads as it always did.
+	stops("cause-0")
+	if text, restarted := crash("restart 1"); !restarted || text != "relay proxy exited; confirmed the relay worker was dead and restarted it" {
+		t.Errorf("the first restart changed: restarted = %v, %q", restarted, text)
+	}
+	// Until a probe finds the replacement stopped, a failed connect is only
+	// that: the view claims no stop and names no cause.
+	stops("cause-1")
+	clock(30*time.Second, 30*time.Second)
+	expect("before the probe", false, []string{"relay proxy exited"}, "it stopped", "cause-0", "exit record")
+	// The probe runs on its own cadence and reads the replacement's exit
+	// even though its restart is not due yet.
+	clock(59*time.Second, workerRestartCooldown)
+	expect("probe before the restart is due", false, []string{"(last cause: worker exited: cause-1), so the next automatic restart comes 1 minute"}, "cause-0")
+	// The restart becomes due between probes, and runs then.
+	clock(workerRestartCooldown, time.Second)
+	expect("restart 2", true, []string{"automatic restart 2 in a row (last cause: worker exited: cause-1); if it stops again, the next automatic restart comes 2 minutes after this one"})
+	stops("cause-2")
+	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
+	expect("probe in the second wait", false, []string{"it stopped after 2 automatic restarts in a row without staying up (last cause: worker exited: cause-2), so the next automatic restart comes 2 minutes"}, "cause-1")
+	// A probe that finds the worker alive withdraws the claim that it stopped.
+	dead := plan.LivenessProbe
+	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
+	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
+	expect("probe finds the worker alive", false, []string{"still alive"}, "it stopped")
+	clock(2*workerRestartCooldown-time.Second, time.Second)
+	expect("failed connect after an alive probe", false, []string{"relay proxy exited"}, "it stopped", "cause-2")
+	// The restart of a worker that is alive but serves no handshake waits as
+	// well, and says why. Once the worker answers again that cause is out of
+	// date, though the streak waits for uptime.
+	handshake = true
+	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
+	expect("probe finds the worker not serving handshakes", false, []string{"it stopped after 2 automatic restarts in a row without staying up (last cause: the relay worker stopped serving handshakes)"})
+	handshake = false
+	connect()
+	a.tickSucceeded(tickSync{})
+	if a.lastExit != nil || a.restartStreak != 2 {
+		t.Fatalf("after the worker answered: cause %v, streak %d", a.lastExit, a.restartStreak)
+	}
+	clock(2*workerRestartCooldown-time.Second, time.Second)
+	expect("failed connect after the worker answered", false, []string{"relay proxy exited"}, "it stopped", "handshakes")
+	plan.LivenessProbe = dead
+	// A projection integrity failure is not one recovery acts on, and the
+	// worker answered the sync that found it: the view neither tells the
+	// stopped launch's history nor brings its cause back on the next failed
+	// connect.
+	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
+	expect("probe finds the worker stopped again", false, []string{"(last cause: worker exited: cause-2)"})
+	if a.tickFailed(fmt.Errorf("sync: %w", core.ProjectionIntegrityError("projection row out of order"))) {
+		t.Fatal("the actor stopped")
+	}
+	if text := message(); !strings.Contains(text, "projection row out of order") || strings.Contains(text, "it stopped") || strings.Contains(text, "cause-2") {
+		t.Errorf("integrity failure after a deferred restart: %q", text)
+	}
+	clock(2*workerRestartCooldown-time.Second, time.Second)
+	expect("failed connect after the integrity failure", false, []string{"relay proxy exited"}, "it stopped", "cause-2")
+	clock(2*workerRestartCooldown, time.Second)
+	expect("restart 3", true, []string{"automatic restart 3 in a row (last cause: worker exited: cause-2)", "comes 4 minutes after this one"})
+
+	// Uptime counts on one connection: its first sync starts the clock, and
+	// only a sync on the same connection a whole wait later ends the streak.
+	// A connection lost without a failed tick (an event sync that fails
+	// drops it through dropConnectionAfter) takes its clock with it.
+	keeps := func(what string) {
+		t.Helper()
+		if a.restartStreak != 3 {
+			t.Fatalf("%s cleared the streak: %d", what, a.restartStreak)
+		}
+	}
+	wait := 4 * workerRestartCooldown
+	connect()
+	a.tickSucceeded(tickSync{})
+	a.reachableSince = a.reachableSince.Add(-(wait - time.Second))
+	a.tickSucceeded(tickSync{})
+	keeps("a connection reachable for less than its wait")
+	dropConnectionAfter(errors.New("event sync failed"), &a.connection)
+	a.reachableSince = a.reachableSince.Add(-time.Hour)
+	a.tickSucceeded(tickSync{})
+	keeps("a sync with no connection")
+	connect()
+	a.tickSucceeded(tickSync{})
+	keeps("the first sync on a new connection")
+	a.reachableSince = a.reachableSince.Add(-(wait - time.Second))
+	a.tickSucceeded(tickSync{})
+	keeps("a new connection reachable for less than its wait")
+	a.reachableSince = a.reachableSince.Add(-time.Second)
+	a.tickSucceeded(tickSync{})
+	if a.restartStreak != 0 || a.lastExit != nil {
+		t.Fatalf("a worker that stayed up kept its streak: %d, %v", a.restartStreak, a.lastExit)
+	}
+	stops("cause-3")
+	clock(0, workerRestartCooldown)
+	if text, restarted := crash("restart after the streak ended"); !restarted || text != "relay proxy exited; confirmed the relay worker was dead and restarted it" {
+		t.Errorf("the streak did not start again: restarted = %v, %q", restarted, text)
+	}
+	if err := os.Remove(exitPath); err != nil {
+		t.Fatal(err)
+	}
+	clock(workerRestartCooldown, workerRestartCooldown)
+	expect("restart of a worker without an exit record", true, []string{"automatic restart 2 in a row (it left no exit record)"})
+
+	// Each restart that lengthens the wait warns. At the ceiling, a restart
+	// for the cause the last warning named changes nothing worth a WARN; a new
+	// cause warns again.
+	warned := func() int {
+		return logs.count("WARN", `msg="relay worker stopped again after an automatic restart; backing off"`)
+	}
+	before := warned()
+	// Restarts 2 and 3 of the first streak warned, and restart 2 of the
+	// streak that began after the worker stayed up warned again.
+	if before != 3 {
+		t.Errorf("warnings before the ceiling = %d, want 3", before)
+	}
+	for streak := uint32(3); streak <= 7; streak++ {
+		stops("cause-ceiling")
+		clock(a.restartCooldown(), workerRestartCooldown)
+		expect(fmt.Sprintf("restart %d", streak), true, []string{fmt.Sprintf("automatic restart %d in a row", streak)})
+	}
+	if got := warned() - before; got != 4 {
+		t.Errorf("restarts 3 to 7 warned %d times, want 4 (not the one at the ceiling)", got)
+	}
+	if got := logs.count("DEBUG", `msg="relay worker stopped again after an automatic restart; staying at backoff ceiling"`); got != 1 {
+		t.Errorf("restarts at the ceiling logged at DEBUG %d times, want 1", got)
+	}
+	stops("cause-other")
+	clock(a.restartCooldown(), workerRestartCooldown)
+	expect("restart 8", true, []string{"automatic restart 8 in a row (last cause: worker exited: cause-other)", "comes 30 minutes after this one"})
+	if got := warned() - before; got != 5 {
+		t.Errorf("a new cause at the ceiling did not warn: %d warnings, want 5", got)
+	}
+
+	// A marked startup failure is read on the probe's cadence, long before
+	// the restart would be due, and ends recovery.
+	cause := "ACP runtime failed: fixture load failure"
+	exits(map[string]any{"reason": "worker exited", "harness_startup_failure": map[string]string{"message": cause}})
+	clock(workerRestartCooldown, workerRestartCooldown)
+	expect("marked startup failure", false, nil)
+	failed, err := store.ReadDurableSessionRecord(id)
+	if err != nil || failed == nil {
+		t.Fatalf("read the session: %v, %v", failed, err)
+	}
+	if failed.State != core.SessionStateError || failed.LastError == nil || *failed.LastError != cause {
+		t.Fatalf("state = %s, last error = %v", failed.State, failed.LastError)
 	}
 }

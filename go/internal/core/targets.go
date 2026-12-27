@@ -2419,7 +2419,7 @@ func streamCommandWithStdin(
 		writerDone <- func() (result inputResult) {
 			var progress *ObservedStdin
 			// Closing stdin is what ends the transfer for the child: a child
-			// that reads to EOF, such as `mj worker export-checkpoint
+			// that reads to EOF, such as `mj worker restore-checkpoint
 			// --spec -`, never exits while the write end is still open. It
 			// closes before the progress guard reports the end.
 			defer func() {

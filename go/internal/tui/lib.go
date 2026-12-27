@@ -224,17 +224,46 @@ const testVersionLabel = "vX.Y.Z"
 
 // CarriedLaunchSettings are settings a launch copies from an existing session
 // because the wizard has no step for them: "New session with these settings"
-// sets them, and every wizard launch leaves them at their defaults.
+// sets them, and so does the wizard it opens when the copy cannot be built.
+// Every other wizard launch leaves them at their defaults.
 type CarriedLaunchSettings struct {
 	NoProjectMemory     bool
 	NoGithubEvents      bool
 	NoGithubCredentials bool
-	// Note is what the copy changed because a setting could not apply now,
-	// in a sentence the launch notices show. Nil when nothing changed.
+	// Note is what the launch notices add, in sentences: what the copy
+	// changed because a setting could not apply now, or what the wizard
+	// opened in its place keeps from the copied session. Nil when there is
+	// nothing to say.
 	Note *string
 }
 
-// Annotate is notice followed by the note, when the copy changed something.
+// carriedLaunchSettingsOf is what a launch copies from source that the
+// wizard cannot set.
+func carriedLaunchSettingsOf(source *core.SessionRecord) CarriedLaunchSettings {
+	return CarriedLaunchSettings{
+		NoProjectMemory:     source.NoProjectMemory,
+		NoGithubEvents:      source.NoGithubEvents,
+		NoGithubCredentials: source.NoGithubCredentials,
+	}
+}
+
+// keptSentences says, one sentence for each, which settings the launch
+// keeps from the copied session; none when all are at their defaults.
+func (c CarriedLaunchSettings) keptSentences() []string {
+	var kept []string
+	if c.NoProjectMemory {
+		kept = append(kept, l10n.T("Like the copied session, the new session starts with no project memory."))
+	}
+	if c.NoGithubEvents {
+		kept = append(kept, l10n.T("Like the copied session, the new session receives no GitHub events."))
+	}
+	if c.NoGithubCredentials {
+		kept = append(kept, l10n.T("Like the copied session, the new session gets no GitHub credentials."))
+	}
+	return kept
+}
+
+// Annotate is notice followed by the note, when there is one.
 func (c CarriedLaunchSettings) Annotate(notice string) string {
 	if c.Note != nil {
 		return notice + " " + *c.Note

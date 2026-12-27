@@ -151,11 +151,8 @@ func (i *SessionRestartIntent) IsCommittedContainerUpgrade() bool {
 // session or not active shows the teardown began. The broad test is valid
 // only here, inside a session that failed under a recorded upgrade; it is not
 // a statement about when any session can resume.
-func upgradeTeardownBegun(state core.SessionState, closeKind *core.CloseKind, intent *SessionRestartIntent, sessionID string, environmentOwner *string, environmentPhase string) bool {
-	if intent == nil || intent.ContainerUpgrade == nil {
-		return false
-	}
-	closing := state == core.SessionStateDestroying && intent.IsCommittedContainerUpgrade() &&
+func upgradeTeardownBegun(state core.SessionState, closeKind *core.CloseKind, committed bool, sessionID string, environmentOwner *string, environmentPhase string) bool {
+	closing := state == core.SessionStateDestroying && committed &&
 		closeKind != nil && *closeKind == core.CloseKindClose
 	if state != core.SessionStateError && !closing {
 		return false
@@ -191,17 +188,29 @@ func ContainerUpgradeHold(sessionID string) (intent *SessionRestartIntent, held 
 	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
 		return intent, false, err
 	}
-	var storedState string
-	var storedKind *string
-	if err := snapshot.QueryRow("SELECT state, close_kind FROM sessions WHERE session_id=?1", sessionID).Scan(&storedState, &storedKind); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return intent, false, nil
-		}
-		return nil, false, err
+	_, disposition, err := containerUpgradeDispositionWith(snapshot, sessionID)
+	return intent, disposition == core.ContainerUpgradeDispositionHeld, err
+}
+
+// Presence tracks even uncommitted upgrades. Keep the publication path independent
+// of decoding the retained plan so damaged plans cannot prevent teardown.
+func containerUpgradeDispositionWith(q Queryer, sessionID string) (bool, core.ContainerUpgradeDisposition, error) {
+	var phase, storedState string
+	var storedKind, owner, environmentPhase *string
+	err := q.QueryRow(`SELECT r.phase,s.state,s.close_kind,e.owner_session_id,e.phase
+FROM session_restart_intents r JOIN sessions s ON s.session_id=r.session_id
+LEFT JOIN environment_bindings b ON b.session_id=r.session_id
+LEFT JOIN environments e ON e.environment_id=b.environment_id
+WHERE r.session_id=?1 AND r.container_upgrade_json IS NOT NULL`, sessionID).Scan(&phase, &storedState, &storedKind, &owner, &environmentPhase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
 	}
 	state, ok := core.SessionStateFromStored(storedState)
 	if !ok {
-		return nil, false, fmt.Errorf("session %s has an unknown state %q", sessionID, storedState)
+		return false, "", fmt.Errorf("session %s has an unknown state %q", sessionID, storedState)
 	}
 	var closeKind *core.CloseKind
 	// An unknown close kind counts as none, as LoadState reads it.
@@ -210,17 +219,18 @@ func ContainerUpgradeHold(sessionID string) (intent *SessionRestartIntent, held 
 			closeKind = &kind
 		}
 	}
-	var owner, phase string
-	var environmentOwner *string
-	err = snapshot.QueryRow(`SELECT e.owner_session_id, e.phase FROM environment_bindings b
-         JOIN environments e ON e.environment_id = b.environment_id WHERE b.session_id = ?1`, sessionID).Scan(&owner, &phase)
-	switch {
-	case err == nil:
-		environmentOwner = &owner
-	case !errors.Is(err, sql.ErrNoRows):
-		return nil, false, err
+	committed := phase == SessionRestartPhaseRecreatingContainer.asStr()
+	var activePhase string
+	if environmentPhase != nil {
+		activePhase = *environmentPhase
 	}
-	return intent, upgradeTeardownBegun(state, closeKind, intent, sessionID, environmentOwner, phase), nil
+	if upgradeTeardownBegun(state, closeKind, committed, sessionID, owner, activePhase) {
+		return true, core.ContainerUpgradeDispositionHeld, nil
+	}
+	if committed {
+		return true, core.ContainerUpgradeDispositionCommitted, nil
+	}
+	return true, core.ContainerUpgradeDispositionNone, nil
 }
 
 // BeginSessionRestart creates one intent, or returns the unfinished intent

@@ -917,7 +917,10 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 }
 
 // ValidateProvisioningTargetAccess uses the provisioning comparison before
-// Retry Launch contacts any prospective host.
+// Retry Launch contacts any prospective host, and for the Resume preflights
+// of a failed first launch (RuntimeState.ResumeWithoutRestore), which must
+// refuse as Retry Launch does. It reads only the configuration and the
+// record, so it never contacts a host.
 func (c *Controller) ValidateProvisioningTargetAccess(session *core.SessionRecord) error {
 	selected, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
@@ -936,7 +939,7 @@ func validatedProvisioningTargetRuntime(config *core.Config, session *core.Sessi
 		runtime.ToolCache = recorded.ToolCache
 		runtime.ContainerSettings = recorded.ContainerSettings
 		if !sameTargetRuntimeSettings(recorded, &runtime) {
-			return core.TargetRuntimeSettings{}, errors.New(l10n.T("Target access settings changed before provisioning. Destroy the session and create it again."))
+			return core.TargetRuntimeSettings{}, core.RefusalPreconditionf("Target access settings changed before provisioning. Destroy the session and create it again.")
 		}
 	}
 	return runtime, nil

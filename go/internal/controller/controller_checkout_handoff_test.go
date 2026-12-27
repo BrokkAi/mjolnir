@@ -190,7 +190,7 @@ func TestSuspendUpgradeControlInstallYieldsToHandoff(t *testing.T) {
 	}
 	controller, channels := suspendUpgradeFixture(t)
 	const id = core.LatchRelaySession
-	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, ""), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
+	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
 	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
 		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
 	})
@@ -345,7 +345,7 @@ esac
 	owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	fence := newFenceFixtureExecutor(t, newRestartCheckpointExecutor(t, true, ""))
+	fence := newFenceFixtureExecutor(t, newRestartCheckpointExecutor())
 	fence.publishFiles = true
 	executor := &readinessHandoffExecutor{suspendHandoffExecutor: &suspendHandoffExecutor{CommandExecutor: fence}}
 	requireNoError(t, executor.EndResumableWork("suspend"))
