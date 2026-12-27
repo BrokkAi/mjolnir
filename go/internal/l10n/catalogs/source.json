@@ -7418,6 +7418,11 @@
         "internal/tui/native_agents.go"
       ]
     },
+    "Could not load remembered directories: %s. Select Save to try again.": {
+      "in": [
+        "internal/tui/dialogs_container.go"
+      ]
+    },
     "Could not load the matching passages: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -11475,6 +11480,11 @@
     "Loading projects…": {
       "in": [
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Loading remembered directories…": {
+      "in": [
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Loading review models…": {
