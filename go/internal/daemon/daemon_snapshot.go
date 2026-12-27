@@ -109,6 +109,11 @@ func (r *RuntimeState) refreshBackgroundPolicies(ctx context.Context, tasks *asy
 			}
 			r.observeBackgroundPolicy(session, &config, &policy)
 		}
+		// A handoff drain would refuse each discard; keep them queued
+		// until it lapses or the next daemon's startup sweep takes them.
+		if core.UpgradeIsDraining() {
+			return members{}
+		}
 		pending := owner.pendingDiscards
 		owner.pendingDiscards = members{}
 		return pending
