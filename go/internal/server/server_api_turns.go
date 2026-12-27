@@ -435,12 +435,12 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			RecordRequestWait(ctx, time.Since(waitStarted))
 			if last != nil && awaitingWorkerReport(last) && last.RelayState != nil && *last.RelayState != RelayStateConnected {
 				return 0, ApiFailureConflictf(
-					"this session's worker did not report within %d seconds (relay state %s), so the prompt was not submitted; check `mj sessions --session %s` before trying again",
-					int(promptReadinessWait/time.Second), string(*last.RelayState), last.ID)
+					"this session's worker did not report within %d seconds (relay state %s), so the prompt was not submitted; check `%s` before trying again",
+					int(promptReadinessWait/time.Second), string(*last.RelayState), core.MjCommand("sessions --session "+last.ID))
 			}
 			return 0, ApiFailureConflictf(
-				"this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again",
-				int(promptReadinessWait/time.Second))
+				"this session is not ready to take a prompt after %d seconds; check `%s` for its startup or lifecycle operation before trying again",
+				int(promptReadinessWait/time.Second), core.MjCommand("sessions"))
 		case <-hold.withdrawnReady():
 			RecordRequestWait(ctx, time.Since(waitStarted))
 			return 0, withdrawnPrompt()

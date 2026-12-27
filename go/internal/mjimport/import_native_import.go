@@ -278,6 +278,7 @@ func ImportNativeSession(
 		return ImportedClaudeSession{}, err
 	}
 	var projectDirectory *string
+	var targetRuntime *core.TargetRuntimeSettings
 	recordedTargetID := targetID
 	if raw {
 		directory := rawDirectory
@@ -286,14 +287,14 @@ func ImportNativeSession(
 		}
 		projectDirectory = &directory
 		recordedTargetID = rawTargetID
-	}
-	// The session records the access settings of its target, as a session
-	// registered now does, so Resume knows the host it is placed on (for
-	// one, whether that host runs Windows) without waiting for the daemon's
-	// next start to backfill them.
-	var targetRuntime *core.TargetRuntimeSettings
-	if template, ok := config.Targets[recordedTargetID]; ok {
-		settings := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, config.Guardian)
+		// A raw project session stays in its checkout on the daemon's
+		// machine, so it records that local bare target's access settings,
+		// as a session registered now does: Resume then knows the host
+		// (for one, whether it runs Windows) without waiting for the
+		// daemon's next start to backfill them. A bundle session's target
+		// is only a default for its first resume, not where it ran, so it
+		// records none.
+		settings := core.TargetRuntimeSettingsFromTemplateWithGuardian(config.Targets[rawTargetID], config.Guardian)
 		targetRuntime = &settings
 	}
 	recordedNativeSessionID := nativeSessionID

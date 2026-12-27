@@ -30385,7 +30385,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again": {
+    "this session is not ready to take a prompt after %d seconds; check `%s` for its startup or lifecycle operation before trying again": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
@@ -30450,7 +30450,7 @@
         "internal/controller/controller_checkpoint_export.go"
       ]
     },
-    "this session's worker did not report within %d seconds (relay state %s), so the prompt was not submitted; check `mj sessions --session %s` before trying again": {
+    "this session's worker did not report within %d seconds (relay state %s), so the prompt was not submitted; check `%s` before trying again": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
