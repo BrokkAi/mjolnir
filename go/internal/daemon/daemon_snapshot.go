@@ -65,7 +65,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 			if owner.lifecycleOwnsPlacement(session.ID) {
 				continue
 			}
-			if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, &ctrl.Config) {
+			if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, &ctrl.Config) {
 				continue
 			}
 			// An unresolved Move can wait indefinitely for manual recovery.

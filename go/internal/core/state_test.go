@@ -2899,3 +2899,60 @@ func TestEverySessionStateIsWordedInEveryLanguage(t *testing.T) {
 		}
 	}
 }
+
+// A removed SSH machine stays removed when another configured machine shares
+// its host name but logs in as another user or on another port: the session's
+// recorded access settings, not the locator's host alone, say where it runs.
+// A machine that reaches the same host, user and port is the machine renamed,
+// whatever its other SSH options. Without recorded access settings only the
+// host is known, which cannot prove removal.
+func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T) {
+	removedID, err := NewMachineID("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := NewMachineID("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, otherUser := "alice", "bob"
+	recorded := SshConnection{Host: "box.example.test", User: &user, ExtraArgs: []string{"-p", "2222"}}
+	session := SessionRecord{
+		State:         SessionStateRunning,
+		MachineID:     &removedID,
+		Target:        TargetLocatorSshBare{Host: recorded.Host, Workspace: "/workspace/s1"},
+		TargetRuntime: &TargetRuntimeSettings{Kind: TargetTemplateSshBare{}.KindName(), Connection: TargetConnectionSsh{SSH: recorded}},
+	}
+	withOther := func(ssh SshConnection) *Config {
+		config := DefaultConfig()
+		config.Machines[otherID] = MachineSsh{SSH: ssh}
+		return &config
+	}
+	removed := func(config *Config) bool {
+		return PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, config)
+	}
+	for _, c := range []struct {
+		name    string
+		other   SshConnection
+		removed bool
+	}{
+		{"another user", SshConnection{Host: recorded.Host, User: &otherUser, ExtraArgs: []string{"-p", "2222"}}, true},
+		{"the default port", SshConnection{Host: recorded.Host, User: &user}, true},
+		{"another port", SshConnection{Host: recorded.Host, User: &user, ExtraArgs: []string{"-p", "22"}}, true},
+		{"no user", SshConnection{Host: recorded.Host, ExtraArgs: []string{"-p", "2222"}}, true},
+		{"renamed with other options", SshConnection{Host: recorded.Host, User: &user, ExtraArgs: []string{"-o", "ServerAliveInterval=30", "-p2222"}}, false},
+	} {
+		config := withOther(c.other)
+		if got := removed(config); got != c.removed {
+			t.Errorf("%s: PlacementNoLongerConfigured = %v, want %v", c.name, got, c.removed)
+		}
+		if got := session.HasLiveCheckout(config); got == c.removed {
+			t.Errorf("%s: HasLiveCheckout = %v, want %v", c.name, got, !c.removed)
+		}
+	}
+
+	session.TargetRuntime = nil
+	if removed(withOther(SshConnection{Host: recorded.Host, User: &otherUser})) {
+		t.Error("a placement without recorded access settings proved removal from its host name")
+	}
+}
