@@ -333,10 +333,20 @@ func TestWindowsCleanupPreparationAcrossAdmissionEntryPoints(t *testing.T) {
 	t.Run("phone_suspend", TestPhoneSuspendWindowsPreparationFailure)
 }
 
-func TestIdleParkedRecoveryYieldsToHandoffDuringWindowsPreparation(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
+// windowsRecoveryFixture records an idle-parked orchestrator child in
+// Closing whose descendant lives on a Windows host, so its recovery prepares
+// that host first. The fake SSH there touches entered and blocks until the
+// test's cleanup writes release; on its exit it touches exited.
+type windowsRecoveryFixture struct {
+	state           *RuntimeState
+	childID         string
+	entered, exited string
+	pidPath         string
+	before          store.ActorSubmissionSnapshot
+}
+
+func newWindowsRecoveryFixture(t *testing.T) windowsRecoveryFixture {
+	t.Helper()
 	dir := t.TempDir()
 	marker, release, exited, pidPath := filepath.Join(dir, "entered"), filepath.Join(dir, "release"), filepath.Join(dir, "exited"), filepath.Join(dir, "pid")
 	t.Setenv("MJ_TEST_CLOSE_PROBE", marker)
@@ -396,6 +406,15 @@ esac
 	if err != nil || before.State == nil || *before.State != core.SessionStateClosing || !before.AutoSuspended {
 		t.Fatalf("initial intent: %+v, %v", before, err)
 	}
+	return windowsRecoveryFixture{state: state, childID: childID, entered: marker, exited: exited, pidPath: pidPath, before: before}
+}
+
+func TestIdleParkedRecoveryYieldsToHandoffDuringWindowsPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	fixture := newWindowsRecoveryFixture(t)
+	state, childID, marker, before := fixture.state, fixture.childID, fixture.entered, fixture.before
 	done := make(chan error, 1)
 	go func() { done <- state.recoverSuspension(t.Context(), childID, nil) }()
 	pollDaemonTest(t, daemonTestWait, "recovery preparation", func() bool { _, err := os.Stat(marker); return err == nil })

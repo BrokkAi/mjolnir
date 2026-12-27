@@ -1167,24 +1167,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		}
 		id := sessionID
 		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
-			defer upgradeWork.Release()
-			recoverCtx, stopRecovering := context.WithCancel(ctx)
-			defer stopRecovering()
-			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
-			var recovered error
-			if deferred {
-				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverSuspension(ctx, id, nil) })
-			} else {
-				recovered = recoveryState.recoverSuspension(recoverCtx, id, upgradeWork)
-			}
-			// A handoff refusal counts only once the gate has closed: then the
-			// next daemon recovers the durable Closing record. One returned
-			// while the gate is still open (Windows preparation during a drain
-			// that later lapses) means no daemon took over, so it is reported.
-			handedOff := isUpgradeHandoffRefusal(recovered) && !core.UpgradeGate().IsOpen()
-			if recovered != nil && (handedOff || (recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
-				(deferred && errors.Is(recovered, context.Canceled))) {
-				// A handoff leaves the durable operation for its successor.
+			report, recovered := recoveryState.recoverInterruptedSuspend(ctx, recoveryShutdown, id, deferred, upgradeWork)
+			if !report {
 				return struct{}{}
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
@@ -1773,4 +1757,71 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	epilogue.begin("persist pending Activity").record(&outcome, errorResult(state.drainActivity()))
 	epilogue.begin("release runtime resources")
 	return outcome.Err
+}
+
+// recoverInterruptedSuspend resumes an interrupted suspend found at startup.
+// It answers false when the durable Closing record is left for the next
+// daemon, and otherwise the outcome to report.
+//
+// A handoff refusal made no mutation. The gate decides what follows: once it
+// closes, the next daemon recovers the record; if the drain lapses, this
+// daemon still serves and tries again. Each refusal comes from a drain, so
+// every further attempt follows a drain that began and ended.
+func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
+	defer startupHold.Release()
+	recoverCtx, stopRecovering := context.WithCancel(ctx)
+	defer stopRecovering()
+	defer context.AfterFunc(shutdown, stopRecovering)()
+	// A refusal makes no mutation, so a record that no longer has this state
+	// after a drain means someone else acted on the session.
+	initial, err := r.storedSessionState(recoverCtx, sessionID)
+	if err != nil {
+		return recoverCtx.Err() == nil, err
+	}
+	if initial == "" {
+		return false, nil
+	}
+	// A deferred recovery holds no startup admission, so it starts once
+	// startup recovery has ended. Its Windows preparation stops on a drain
+	// itself (prepareWindowsBeforeAdmission) and answers with the refusal.
+	if deferred && core.UpgradeWaitForStartupRecovery(recoverCtx) != nil {
+		return false, nil
+	}
+	for {
+		recovered := r.recoverSuspension(recoverCtx, sessionID, startupHold)
+		if recovered != nil && shutdown.Err() != nil && recoverCtx.Err() != nil {
+			return false, nil
+		}
+		if !isUpgradeHandoffRefusal(recovered) {
+			return true, recovered
+		}
+		// The handoff waits for every admission, so none may be held while
+		// this waits for it. A later attempt registers its own.
+		startupHold.Release()
+		startupHold = nil
+		slog.Debug("startup recovery of an interrupted close waits for a daemon upgrade handoff", "session_id", sessionID)
+		if !core.UpgradeGate().WaitAfterDraining(recoverCtx) || recoverCtx.Err() != nil {
+			return false, nil
+		}
+		// The owner that changed the record settles the session.
+		current, err := r.storedSessionState(recoverCtx, sessionID)
+		if err != nil {
+			return recoverCtx.Err() == nil, err
+		}
+		if current != initial {
+			slog.Debug("interrupted close changed while its recovery waited for a handoff", "session_id", sessionID)
+			return false, nil
+		}
+	}
+}
+
+// storedSessionState is the session's stored state, or "" without a record.
+func (r *RuntimeState) storedSessionState(ctx context.Context, sessionID string) (core.SessionState, error) {
+	return blocking(ctx, func() (core.SessionState, error) {
+		record, err := store.ReadDurableSessionRecord(sessionID)
+		if err != nil || record == nil {
+			return "", err
+		}
+		return record.State, nil
+	})
 }
