@@ -117,6 +117,15 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 		if err := executor.BeginResumableWork(); err != nil {
 			return false, err
 		}
+		// The sync uses its own connection. Join it before either a
+		// checkpoint-only restart or the ordinary close stops the child.
+		if manager != nil {
+			guard, err := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+			if err != nil {
+				return false, err
+			}
+			defer guard.Release()
+		}
 		backend, err := targets.BackendLocator(previous.Target, &previous, &c.Config)
 		if err != nil {
 			return false, err

@@ -160,13 +160,8 @@ func lifecycleBFieldsFile(t *testing.T) ([]byte, checkpoint.ManifestFile) {
 	}
 }
 
-func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
-	skipLocalBareOnWindows(t)
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	ctx := context.Background()
+func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperation) {
+	t.Helper()
 	directory := t.TempDir()
 	id := "move-clean-receipt"
 	controller, root := interruptedLocalSuspendFixture(t, directory, id)
@@ -208,6 +203,17 @@ func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
 	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
+	return controller, id, operation
+}
+
+func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	controller, id, operation := cleanMoveCaptureFixture(t)
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	admission := store.SessionAdmission(id)

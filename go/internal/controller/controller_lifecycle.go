@@ -3447,12 +3447,19 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err := executor.BeginResumableWork(); err != nil {
 		return err
 	}
-	stopped := workerstaging.StopWorker(owner, executor, &backend, root)
+	var guard *core.ProjectMemorySyncGuard
+	if manager != nil {
+		guard, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+	}
+	if err == nil {
+		err = workerstaging.StopWorker(owner, executor, &backend, root)
+	}
+	guard.Release()
 	if err := executor.EndResumableWork("record recovered Move worker stop"); err != nil {
 		return err
 	}
-	if stopped != nil {
-		return stopped
+	if err != nil {
+		return err
 	}
 	source := *c.State.Sessions.Index(sessionID)
 	if parked {
