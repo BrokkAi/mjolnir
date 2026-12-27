@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -332,6 +333,9 @@ func TestFinalLiveSyncWaiterFailsWhenActorDrops(t *testing.T) {
 	}
 }
 
+// The actor reports a missing working directory without a remedy and marks
+// its view, so the daemon records the session's error worded from the
+// recovery copy (store.MarkSessionWorkspaceMissingIfCurrent).
 func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 	const child = "MJ_TEST_FINAL_SYNC_MISSING_WORKSPACE"
 	if !smIsChild(child) {
@@ -341,16 +345,13 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	smRegisterWithRecoveryTarget(t)
-	directory := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "missing")
 	target := sessiontypes.RelaySessionTarget{
 		SessionID: core.LeasedRelaySession,
 		Spec:      core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
 		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
-			SourceTarget: smRecoverySourceTarget(),
-			Workspace: &sessiontypes.WorkerWorkspace{
-				Target:    core.ManagedWorktreeTargetLocal{},
-				Directory: filepath.Join(directory, "missing"),
-			},
+			SourceTarget:  smRecoverySourceTarget(),
+			Workspace:     &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: missing},
 			LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"})),
 			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
 				Description: "unused",
@@ -373,8 +374,24 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
 	}()
 	answer := smMustRecv(t, response, 15*time.Second, "the pending final waiter must finish")
-	if answer.Err == nil || !strings.Contains(answer.Err.Error(), "the session's target is missing") {
-		t.Fatalf("error = %v, want a missing target failure", answer.Err)
+	waiting, stop := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stop()
+	view, err := viewTx.Reader().WaitFor(waiting, func(view client.ManagedSessionView) bool {
+		return view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindTargetMissing
+	})
+	if err != nil {
+		t.Fatalf("missing workspace was not reported: %v", err)
+	}
+	notice := view.Error.Message
+	if notice != WorkspaceMissingDetail(core.LeasedRelaySession) || !view.WorkspaceMissing {
+		t.Fatalf("view = %q (workspace missing %v), want %q marked as a missing workspace", notice, view.WorkspaceMissing, WorkspaceMissingDetail(core.LeasedRelaySession))
+	}
+	trace := core.MjCommand("trace --session " + core.LeasedRelaySession)
+	if strings.Contains(notice, missing) || !strings.Contains(notice, trace) {
+		t.Fatalf("notice names its path or lacks %s: %s", trace, notice)
+	}
+	if answer.Err == nil || answer.Err.Error() != "the session's target is missing; "+notice {
+		t.Fatalf("final waiter error = %v, want the missing target failure with %q", answer.Err, notice)
 	}
 	retirementTx.SendReplace(true)
 	<-done

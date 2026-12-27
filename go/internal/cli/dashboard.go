@@ -536,7 +536,10 @@ type dashboardContext struct {
 	goContextInFlight bool
 	// gitProbesInFlight are sessions whose checkout is being read right now,
 	// so a slow target is asked once rather than once per tick.
-	gitProbesInFlight    map[string]struct{}
+	gitProbesInFlight map[string]struct{}
+	// sessionReadFailures is the failure of the last periodic read of each
+	// session's checkout that failed (logSessionReadFailure).
+	sessionReadFailures  map[sessionRead]string
 	goSelectionRequested *string
 	goSelectionInFlight  bool
 	// drawnNoticeGeneration is the notice generation the frame on screen was
