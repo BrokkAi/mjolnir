@@ -1421,7 +1421,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	popup := wizardModal(frame, surfaces, area)
 	lines = chat.WrapLines(lines, max(popup.Dx()-4, 0))
 	infoHeight := min(len(lines), dialogsMaxU16)
-	history := mounts.availableHistory()
+	history := mounts.availableHistory(dashboard.mountHistoryFor(targetID))
 	historyHeight := 0
 	if len(history) > 0 {
 		historyHeight = 2 + min(len(history), 5)
@@ -1441,7 +1441,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		case WizardControlMountAccess:
 			row = infoHeight + 4
 		case WizardControlMountHistory:
-			row = infoHeight + 7 + min(mounts.historySelection, 4)
+			row = infoHeight + 7 + min(mounts.historyIndex(history), 4)
 		default:
 		}
 		if row >= 0 {
@@ -1494,7 +1494,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			rows = append(rows, chat.RawLine(path))
 		}
 		list := viewport.Row(infoHeight+7, min(len(rows), 5))
-		chat.ChoiceListRender(frame, list, rows, min(mounts.historySelection, len(rows)-1), &form.Form, WizardControlMountHistory)
+		chat.ChoiceListRender(frame, list, rows, mounts.historyIndex(history), &form.Form, WizardControlMountHistory)
 	}
 	form.RenderActions(frame, layout.Actions, []chat.ButtonSpec[WizardControl]{
 		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true},

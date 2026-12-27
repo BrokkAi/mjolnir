@@ -109,7 +109,6 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		}
 		state := d.state.Get()
 		if core.IsBareProjectTarget(target) {
-			wizard.mounts.history = nil
 			wizard.projectHistory = nil
 			if host, ok := core.ProjectHistoryHost(target); ok {
 				wizard.projectHistory = slices.Clone(state.ProjectDirectories(host))
@@ -139,13 +138,7 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 			}
 			wizard.step = WizardStepProjectDirectory
 		} else {
-			wizard.mounts.historySelection = 0
-			wizard.mounts.history = nil
-			if host, ok := core.MountHistoryHost(target); ok {
-				if history, ok := state.MountHistory.Get(host); ok {
-					wizard.mounts.history = slices.Clone(history)
-				}
-			}
+			wizard.mounts.historySelected = ""
 			wizard.step = WizardStepBundle
 		}
 		if wizard.step == WizardStepBundle && len(config.Bundles) == 0 {

@@ -662,7 +662,7 @@ func TestSubmoduleWithADanglingGitLinkIsNotCheckedOut(t *testing.T) {
 	sub := addSubmodule(r, newSnapRepo(t))
 	snapMustDo(os.Remove(filepath.Join(sub, ".git")))
 	snapMustDo(os.Symlink("missing", filepath.Join(sub, ".git")))
-	modules, err := inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+	modules, err := inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 	if err != nil || len(modules.initialized) != 0 {
 		t.Fatalf("initialized %v, error %v", modules.initialized, err)
 	}

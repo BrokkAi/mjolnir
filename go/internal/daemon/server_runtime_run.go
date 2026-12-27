@@ -114,7 +114,7 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
-func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
+func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
 	tcp, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
 		return server.ServerOptions{}, nil, fmt.Errorf("read the loopback API address: %s is not a TCP address", listener.Addr())
@@ -128,7 +128,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 			terminationCancel()
 		}
 	}()
-	daemonRevisions := daemonRuntime.revisions.subscribe()
+	daemonRevisions := revisions.subscribe()
 	daemonRevisions.BorrowAndUpdate()
 	apiBackend := services.Backend
 	daemonRuntime.installReportBackend(apiBackend)
@@ -150,7 +150,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	installedRuntimeConfig := initial.Metadata.Config
 	workspaces := initial.Metadata.Workspaces
 
-	browserRevisions := daemonRuntime.revisions.subscribe()
+	browserRevisions := revisions.subscribe()
 	browserRevisions.BorrowAndUpdate()
 	viewerStart := time.Now()
 	snapshotRx, err := daemonRuntime.subscribeBrowserViews()
@@ -168,7 +168,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		daemonRuntime.browserConversations(),
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
-			Revisions:          daemonRuntime.revisions.subscribe(),
+			Revisions:          revisions.subscribe(),
 			WatchConversations: func() func() { _, release := daemonRuntime.acquireBrowserConversations(); return release },
 			ProjectConversation: func(reqCtx context.Context, id string) (*client.WebBrowserTranscript, error) {
 				return daemonRuntime.projectBrowserConversation(reqCtx, terminationCtx, id)

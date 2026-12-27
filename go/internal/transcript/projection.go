@@ -491,7 +491,8 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 		return ProjectedRelayEvent{}, err
 	}
 	recordedAtMs := event.RecordedAtMs
-	mutation := core.MaterializedSessionMutation{LastActivityAtMs: &recordedAtMs}
+	steering, _ := core.SteeringEventOf(event)
+	mutation := core.MaterializedSessionMutation{LastActivityAtMs: &recordedAtMs, Steering: steering}
 	if err := projectObservation(current, index, event, &mutation); err != nil {
 		return ProjectedRelayEvent{}, err
 	}

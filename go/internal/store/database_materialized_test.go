@@ -333,7 +333,6 @@ func TestLastCommandResultRoundTripsAndRewindClearsIt(t *testing.T) {
 		if _, err := page.Apply(1, core.RelayEventGenesisDigest, strings.Repeat("1", 64), &mutation); err != nil {
 			return struct{}{}, err
 		}
-		page.ApplySteering(nil)
 		return struct{}{}, nil
 	}); err != nil {
 		t.Fatal(err)

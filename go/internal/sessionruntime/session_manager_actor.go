@@ -1964,7 +1964,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 	case WorkerRecoveryOutcomeKindTargetMissing, WorkerRecoveryOutcomeKindWorkspaceMissing:
 		detail := outcome.TargetMissing
 		if outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing {
-			detail = fmt.Sprintf("the worker working directory %s is missing; resume this session from its recovery archive to restore it", outcome.WorkspaceMissing)
+			// Every viewer reads the detail, and the daemon stores it as the
+			// session's error, so it names no path; this line keeps the path
+			// in the daemon log, which the trace it points to shows.
+			slog.Warn("worker working directory is missing; the session waits for Resume from its recovery archive", "session_id", id, "path", outcome.WorkspaceMissing)
+			detail = fmt.Sprintf("the worker working directory is missing; resume this session from its recovery archive to restore it, or run `%s` on the computer that runs Mjolnir to see which directory is missing", core.MjCommand("trace --session "+id))
 		}
 		for _, pending := range a.finalPending {
 			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})

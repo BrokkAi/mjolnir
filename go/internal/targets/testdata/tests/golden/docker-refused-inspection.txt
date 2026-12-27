@@ -1,0 +1,16 @@
+== stop ==
+-- confirm owned container writers stopped through the engine: status 1
+err: could not determine whether the Docker session container exists
+docker [container] [inspect] [--format] [{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791]
+docker [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
+left container-mj-018f9dd2a3b4-d0f791
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== close ==
+-- remove local Docker session container, overlay volumes, and cache state: status 1
+err: could not determine whether the Docker session container exists
+docker [container] [inspect] [--format] [{{index .Config.Labels "dev.mj.attachment-helper"}}|{{index .Config.Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-mount-init]
+docker [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
+docker [container] [inspect] [--format] [{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791]
+docker [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
+left container-mj-018f9dd2a3b4-d0f791
+left volume-mj-018f9dd2a3b4-d0f791-tmp

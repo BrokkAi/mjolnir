@@ -649,6 +649,10 @@ type snapshotSubmoduleInspection struct {
 	// submoduleUninspected is whether a registered submodule could not be
 	// read, so its Git directory is unknown.
 	submoduleUninspected bool
+	// unborn are checked-out submodules whose own branch has no commit, as
+	// after `git switch --orphan` in one. A snapshot records a submodule only
+	// as the commit it is on, so it has no form for one.
+	unborn []string
 }
 
 // recordUnreadable keeps a refusal from Git, together with those already
@@ -661,15 +665,35 @@ func (i *snapshotSubmoduleInspection) recordUnreadable(err error) error {
 	return err
 }
 
-func inspectSnapshotSubmodules(runner GitCommandRunner, repository string, originOverride *string, managed bool) (snapshotSubmoduleInspection, error) {
+// inspectSnapshotSubmodules inspects the submodules of repository, the
+// checkout that key names in refusals.
+func inspectSnapshotSubmodules(runner GitCommandRunner, repository string, key CheckoutKey, originOverride *string, managed bool) (snapshotSubmoduleInspection, error) {
 	inspection := snapshotSubmoduleInspection{repository: repository}
 	if err := inspectSnapshotCheckout(runner, repository, "", originOverride, managed, &inspection); err != nil {
 		return snapshotSubmoduleInspection{}, err
+	}
+	if len(inspection.unborn) != 0 {
+		return snapshotSubmoduleInspection{}, unbornSubmodulesRefusal(key, inspection.unborn)
 	}
 	if inspection.unreadable != nil {
 		return inspection, inspection.unreadable
 	}
 	return inspection, nil
+}
+
+// unbornSubmodulesRefusal names each submodule of the checkout that key
+// names whose own branch has no commit.
+func unbornSubmodulesRefusal(key CheckoutKey, paths []string) error {
+	named := make([]string, len(paths))
+	for index, path := range paths {
+		named[index] = formatScopedPath(key, path)
+	}
+	if len(named) == 1 {
+		return fmt.Errorf("submodule %s is on a branch with no commit, and a checkpoint saves a submodule only as the commit it is on; "+
+			"commit in it or switch it back to a commit, then try again", named[0])
+	}
+	return fmt.Errorf("submodules %s are on branches with no commit, and a checkpoint saves a submodule only as the commit it is on; "+
+		"commit in each or switch each back to a commit, then try again", strings.Join(named, ", "))
 }
 
 func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix string, originOverride *string, managed bool, inspection *snapshotSubmoduleInspection) error {
@@ -820,15 +844,19 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			}
 			continue
 		}
-		headBytes, err := submoduleGit(runner, directory, []string{"rev-parse", "HEAD"})
+		head, err := headOID(runner, directory)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to inspect submodule %s: %w", named, err)
 		}
-		headText, err := gitDecodeUTF8(headBytes)
-		if err != nil {
-			return err
+		if head == "" {
+			// Its index can stage a submodule of its own, which may be on a
+			// branch with no commit too; the refusal names that one as well.
+			inspection.unborn = append(inspection.unborn, named)
+			if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
+				return err
+			}
+			continue
 		}
-		head := strings.TrimSpace(headText)
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
 		files, err := untrackedPaths(runner, directory)
 		if err := inspection.recordUnreadable(err); err != nil {

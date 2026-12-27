@@ -964,10 +964,9 @@ type recoveredWorkspaceDraft struct {
 // registration and the create wait's answer both carry it, on separate
 // channels, and either can be applied first.
 type registeredDashboardSession struct {
-	retryLaunch             tui.DashboardAction
-	session                 core.SessionRecord
-	rememberedContainerSize *wiretypes.DaemonPair[string, core.HostContainerSize]
-	cancelled               *atomic.Bool
+	retryLaunch tui.DashboardAction
+	session     core.SessionRecord
+	cancelled   *atomic.Bool
 	// ended is set when the dashboard loop takes the create wait's answer.
 	// Only the loop reads or writes it. A registration applied after the
 	// answer neither waits for the feed nor shows "Launching …".
@@ -1090,19 +1089,18 @@ func remotePreflightOutcomeFrom(result client.PreflightNew) remotePreflightOutco
 
 // dashboardMetadata is the preferences absent from the runtime feed. A
 // background completion cannot carry config or session records back into the
-// dashboard's authoritative view.
+// dashboard's authoritative view. The remembered container sizes are in the
+// feed, which alone gives them to the dashboard (applyRuntimeRecords), so a
+// read of the stored metadata never replaces them: a failed read cannot leave
+// them stale, and a read that arrives late cannot put an older size back.
 type dashboardMetadata struct {
-	mountHistory   core.SnapshotMap[string, []string]
-	containerSizes core.SnapshotMap[string, core.HostContainerSize]
+	mountHistory core.SnapshotMap[string, []string]
 }
 
 // dashboardMetadataFrom is Rust's `From<StoredSessionMetadata> for
 // DashboardMetadata`.
 func dashboardMetadataFrom(stored client.StoredSessionMetadata) dashboardMetadata {
-	return dashboardMetadata{
-		mountHistory:   stored.MountHistory,
-		containerSizes: stored.ContainerSizes,
-	}
+	return dashboardMetadata{mountHistory: stored.MountHistory}
 }
 
 // storedSessionMetadata is the store's session metadata, read by the
@@ -1126,7 +1124,6 @@ func storedSessionMetadata(ctx context.Context) (dashboardMetadata, error) {
 
 func (m dashboardMetadata) apply(state *core.StateState) {
 	state.MountHistory = m.mountHistory
-	state.ContainerSizes = m.containerSizes
 }
 
 // pendingRuntimeUpdate: completed mutations wait for their referenced
@@ -1222,15 +1219,16 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 	return sessionNoticeName(&c.controller.State, sessionID)
 }
 
-// applyStoredMetadataRead replaces the dashboard's copy of the stored
-// metadata with a read's snapshot. A failed read, already logged where it
+// applyStoredMetadataRead replaces the dashboard's copy of the stored mount
+// history with a read's snapshot. A failed read, already logged where it
 // ended, changes nothing. Snapshots are applied in the order they arrive:
 // only the daemon knows the order in which it took them, and the read does
 // not say, so two overlapping reads can leave the older snapshot until the
 // next read. A failed read can leave the copy stale until a later read
-// succeeds; the container editor, whose save replaces a host's history,
-// therefore takes its suggestions from a read of its own instead of this
-// copy (dashboardIoUpdateContainerHistory).
+// succeeds. The wizards draw their suggestions from the copy as it is when
+// drawn, so the next read shows in an open wizard; the container editor,
+// whose save replaces a host's history, takes its suggestions from a read of
+// its own instead (dashboardIoUpdateContainerHistory).
 func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
 	if read.err != nil {
 		return
@@ -2419,9 +2417,6 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		// A restore has its session now; the archive may be restored again
 		// from here on.
 		c.releaseLaunchArchiveRestore(registered)
-		if remembered := registered.rememberedContainerSize; remembered != nil {
-			c.controller.State.RememberContainerSize(remembered.First, remembered.Second)
-		}
 		c.resolveProjectSources()
 		// The create wait's answer was applied first and has shown how the
 		// launch ended; "Launching …" would replace it.

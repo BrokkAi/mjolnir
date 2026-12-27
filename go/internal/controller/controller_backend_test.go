@@ -1020,7 +1020,7 @@ func TestDeploymentCapacityTargetsIgnoreBareSessionChurn(t *testing.T) {
 			}
 			if !local {
 				changed := cloneCapacityTarget(active[0])
-				changed.StableIdentity.Connections[0].Nitro = !changed.StableIdentity.Connections[0].Nitro
+				changed.StableIdentity.NitroPool = !changed.StableIdentity.NitroPool
 				if active[0].SameScheduleIdentity(&changed) {
 					t.Fatal("a Nitro flip kept the schedule identity")
 				}

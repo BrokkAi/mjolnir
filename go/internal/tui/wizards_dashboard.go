@@ -16,6 +16,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -59,7 +60,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 			form.DeclareWithEnabled(WizardControlSubmit, chat.ControlKindButton{}, true)
 		}
 	case WizardStepMounts:
-		declareMountControls(form, wizard.Mounts())
+		declareMountControls(form, wizard.Mounts(), dashboard.mountHistoryFor(wizard.TargetID(dashboard)))
 	case WizardStepReview:
 		_, _, canAttach := dashboard.reviewAttachments(wizard)
 		submitEnabled := wizard.DeclareReviewExtras(dashboard, form)
@@ -107,7 +108,22 @@ func commitMountAccess(mounts *MountWizard, index int) {
 	}
 }
 
-func declareMountControls(form *chat.Dialog[WizardControl], mounts *MountWizard) {
+// mountHistoryFor is the recent sources on targetID's host as the dashboard
+// holds them now; nil for a target that takes no attached directories.
+func (d *DashboardState) mountHistoryFor(targetID string) []string {
+	target, ok := d.config.Get().Targets[targetID]
+	if !ok {
+		return nil
+	}
+	host, ok := core.MountHistoryHost(target)
+	if !ok {
+		return nil
+	}
+	history, _ := d.state.Get().MountHistory.Get(host)
+	return history
+}
+
+func declareMountControls(form *chat.Dialog[WizardControl], mounts *MountWizard, history []string) {
 	form.DeclareWithEnabled(WizardControlMountSource, mounts.source.ControlKind(), true)
 	form.DeclareWithEnabled(WizardControlMountDestination, chat.ControlKindTextField{}, true)
 	form.DeclareWithEnabled(
@@ -115,10 +131,10 @@ func declareMountControls(form *chat.Dialog[WizardControl], mounts *MountWizard)
 		accessComboKind(&mounts.accessCombo, mounts.accessChoices(), mounts.access, WizardControlMountAccess),
 		true,
 	)
-	if historyLen := len(mounts.availableHistory()); historyLen > 0 {
+	if available := mounts.availableHistory(history); len(available) > 0 {
 		form.DeclareWithEnabled(
 			WizardControlMountHistory,
-			chat.ControlKindChoiceList{Len: historyLen, Selected: min(mounts.historySelection, historyLen-1)},
+			chat.ControlKindChoiceList{Len: len(available), Selected: mounts.historyIndex(available)},
 			true,
 		)
 	}
@@ -229,8 +245,8 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 			}
 			return d.keep(wizard)
 		case WizardControlMountHistory:
-			if length := len(wizard.Mounts().availableHistory()); length > 0 {
-				wizard.MountsMut().historySelection = min(it.Index, length-1)
+			if available := wizard.Mounts().availableHistory(d.mountHistoryFor(wizard.TargetID(d))); len(available) > 0 {
+				wizard.MountsMut().historySelected = available[max(min(it.Index, len(available)-1), 0)]
 				wizard.FormMut().Focus(WizardControlMountHistory)
 			}
 			return d.keep(wizard)
@@ -520,9 +536,8 @@ func (d *DashboardState) activateWizardMount(id WizardControl, wizard WizardDraf
 		openMountAccess(wizard.MountsMut())
 		return d.keep(wizard)
 	case WizardControlMountHistory:
-		history := wizard.Mounts().availableHistory()
-		if selection := wizard.Mounts().historySelection; selection >= 0 && selection < len(history) {
-			source := history[selection]
+		if history := wizard.Mounts().availableHistory(d.mountHistoryFor(targetTemplateID)); len(history) > 0 {
+			source := history[wizard.Mounts().historyIndex(history)]
 			wizard.MountsMut().source = chat.PathInputFromValue(source)
 			if wizard.Mounts().destination.IsEmpty() {
 				destination := defaultResourceDestination(targets[targetTemplateID], source, wizard.Mounts().mounts)

@@ -2847,30 +2847,28 @@ type TrackingRefFilter struct {
 	othersUnmapped   []string
 }
 
-// ReadTrackingRefFilter reads the fetch refspecs of selected and of every
-// other remote in remotes once.
+// ReadTrackingRefFilter reads every remote's fetch refspecs once
+// (ReadFetchRefspecs). Every remote with a fetch refspec that is not selected
+// is another; remotes names the remotes without one that Owns must know of.
 func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []string, selected []string) (TrackingRefFilter, error) {
+	specs, err := ReadFetchRefspecs(runner, checkout)
+	if err != nil {
+		return TrackingRefFilter{}, err
+	}
 	var filter TrackingRefFilter
 	for _, remote := range selected {
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.selected = append(filter.selected, specs)
-		if len(specs) == 0 {
+		filter.selected = append(filter.selected, specs[remote])
+		if len(specs[remote]) == 0 {
 			filter.selectedUnmapped = append(filter.selectedUnmapped, remote)
 		}
 	}
+	for _, remote := range slices.Sorted(maps.Keys(specs)) {
+		if !slices.Contains(selected, remote) {
+			filter.others = append(filter.others, specs[remote])
+		}
+	}
 	for _, remote := range remotes {
-		if slices.Contains(selected, remote) {
-			continue
-		}
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.others = append(filter.others, specs)
-		if len(specs) == 0 {
+		if len(specs[remote]) == 0 && !slices.Contains(selected, remote) {
 			filter.othersUnmapped = append(filter.othersUnmapped, remote)
 		}
 	}
@@ -2945,11 +2943,8 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
-	remotes, err := gitText(runner, checkout, []string{"remote"})
-	if err != nil {
-		return originTracking{}, err
-	}
-	filter, err := ReadTrackingRefFilter(runner, checkout, gitLines(remotes), []string{"origin"})
+	// Classify needs no remote without a fetch refspec.
+	filter, err := ReadTrackingRefFilter(runner, checkout, nil, []string{"origin"})
 	if err != nil {
 		return originTracking{}, err
 	}
@@ -4147,7 +4142,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	inspectSubmodules := managed && !historyCutoff
 	var modules snapshotSubmoduleInspection
 	if inspectSubmodules {
-		if modules, err = inspectSnapshotSubmodules(runner, checkout, nil, false); err != nil {
+		if modules, err = inspectSnapshotSubmodules(runner, checkout, CheckoutKey{}, nil, false); err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
@@ -4191,7 +4186,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 		var treeModules snapshotSubmoduleInspection
 		if inspectSubmodules {
-			if treeModules, err = inspectSnapshotSubmodules(runner, directory, nil, false); err != nil {
+			if treeModules, err = inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false); err != nil {
 				return WorkspaceSnapshot{}, err
 			}
 		}
@@ -5598,7 +5593,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		return WorkspaceInventory{}, err
 	}
 	// Keep inventorying independent scans even when one blocks capture.
-	submodules, err := inspectSnapshotSubmodules(runner, checkout, originOverride, !raw && !historyCutoff)
+	submodules, err := inspectSnapshotSubmodules(runner, checkout, key, originOverride, !raw && !historyCutoff)
 	if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -6834,7 +6829,7 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Inventory})
 		}
 		for _, checkout := range checkouts {
-			modules, err := inspectSnapshotSubmodules(runner, checkout.path, nil, false)
+			modules, err := inspectSnapshotSubmodules(runner, checkout.path, checkout.inventory.Checkout, nil, false)
 			if err != nil {
 				return SafeBlockerResolution{}, err
 			}

@@ -357,7 +357,7 @@ func TestMuseAutoReviewMountChanges(t *testing.T) {
 		w := newWizard(d)
 		w.form.Focus(WizardControlAdd)
 		readyKey(d, key(tea.KeyEnter))
-		w.mounts.history = []string{"/opt/cache"}
+		setWizardMountHistory(d, "/opt/cache")
 		w.form.Focus(WizardControlMountHistory)
 		if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
 			t.Fatal("expected mount validation")

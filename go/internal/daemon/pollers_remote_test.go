@@ -70,6 +70,28 @@ func TestRemoteRuntimePriorityPublication(t *testing.T) {
 			}
 		})
 	}
+	// The sizes the daemon remembers reach the dashboard only here, so a
+	// change in them alone is a new publication, and a rebuilt map with the
+	// same sizes is not.
+	t.Run("container sizes", func(t *testing.T) {
+		sizes := func(cpus uint64) core.SnapshotMap[string, core.HostContainerSize] {
+			sizes := core.NewSnapshotMap[string, core.HostContainerSize]()
+			sizes.Insert("local", core.HostContainerSize{Cpus: cpus, MemoryBytes: cpus << 30})
+			return sizes
+		}
+		update := func(cpus uint64) daemonfeed.RuntimeStateUpdate {
+			withSizes := snapshot
+			withSizes.Metadata.ContainerSizes = sizes(cpus)
+			return runtimeStateUpdate(withSizes, core.SnapshotMap[string, core.NativeAgentView]{})
+		}
+		first, same, other := update(4), update(4), update(8)
+		if got, _ := first.ContainerSizes.Get("local"); got != (core.HostContainerSize{Cpus: 4, MemoryBytes: 4 << 30}) {
+			t.Fatalf("the update carries %v", got)
+		}
+		if !runtimeStateUpdateEqual(&first, &same) || runtimeStateUpdateEqual(&first, &other) || runtimeStateUpdateEqual(&other, &first) || runtimeStateUpdateEqual(&base, &first) {
+			t.Fatal("only a change in the sizes makes the updates differ")
+		}
+	})
 }
 
 // startTestDashboardAPIOn is `crate::daemon::tests::start_test_dashboard_http_api_on`:
