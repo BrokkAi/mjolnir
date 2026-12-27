@@ -1755,7 +1755,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 		t.Fatal("a retired session is not in the retired set")
 	}
 
-	resumeMust(t, state.recoverDestruction(ctx, session.ID))
+	resumeMust(t, state.recoverDestruction(ctx, session.ID, nil))
 	retained, err := store.LoadRetiredHarnessSession(session.ID)
 	resumeMust(t, err)
 	if retained == nil || retained.OwnedEnvironment == nil {
@@ -1806,7 +1806,7 @@ func TestRetiredHarnessChildIsDestroyedDuringParentDestructionRecovery(t *testin
 	}
 
 	state := testRuntimeStateLoadingTheStore(t)
-	resumeMust(t, state.recoverDestruction(t.Context(), parent.ID))
+	resumeMust(t, state.recoverDestruction(t.Context(), parent.ID, nil))
 
 	if resumeDurableRecord(t, parent.ID) != nil {
 		t.Fatal("recovery left the parent")
