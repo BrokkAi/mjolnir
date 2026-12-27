@@ -249,35 +249,6 @@ func (e *batchProbeRecordingExecutor) Execute(command *core.CommandSpec) (core.C
 	return core.ProcessExecutor{}.Execute(command)
 }
 
-// unrunExecutor records commands and runs none.
-type unrunExecutor struct {
-	core.ProcessExecutor
-	commands []core.CommandSpec
-}
-
-func (e *unrunExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	e.commands = append(e.commands, *command)
-	return core.CommandOutput{}, nil
-}
-
-// A Windows SSH host gets no English environment, so a checkpoint Git
-// command that reads Git's messages is refused there rather than run in the
-// host's language.
-func TestManagedTargetGitRefusesTheEnvironmentItCannotGiveWindows(t *testing.T) {
-	command := &checkpoint.GitCommand{Arguments: []string{"rev-parse", "--resolve-git-dir", "/srv/p"}, Env: [][2]string{{"LC_ALL", "C"}}}
-	posix := &unrunExecutor{}
-	if _, err := (managedTargetGit{executor: posix, target: core.ManagedWorktreeTargetSsh{Destination: "dev@posix.test", Os: core.SshHostOsPosix}}).Run("/", command); err != nil {
-		t.Fatal(err)
-	}
-	if len(posix.commands) != 1 || !strings.Contains(strings.Join(posix.commands[0].Args, " "), "LC_ALL=C") {
-		t.Fatalf("POSIX host ran %+v", posix.commands)
-	}
-	windows := &unrunExecutor{}
-	if _, err := (managedTargetGit{executor: windows, target: core.ManagedWorktreeTargetSsh{Destination: "dev@win.test", Os: core.SshHostOsWindows}}).Run("/", command); err == nil || len(windows.commands) != 0 {
-		t.Fatalf("Windows host: error %v, ran %+v", err, windows.commands)
-	}
-}
-
 func TestLocalOriginPrerequisitesUseOneBatchProbe(t *testing.T) {
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "batched-prerequisites")

@@ -2367,20 +2367,21 @@ type LocalRecordedOrigin struct {
 
 // LocalTransportRepository is the Git directory, or the gitfile that names
 // one, that Git's local transport opens for the repository at path, or ""
-// when it opens none. path is absolute, and runner runs Git in directory on
-// the machine that holds it.
+// when it opens none. path is absolute; runner runs Git in directory, and
+// regularFile asks whether a path is a regular file, both on the machine that
+// holds path.
 //
 // Upload-pack's enter_repo (path.c) drops trailing slashes and takes the
-// first of path/.git, path, path.git/.git and path.git that is a Git
-// directory or a regular file; a regular file must be a gitfile, or
-// upload-pack fails. It never looks for a repository around path, as
-// `git -C path` does. `rev-parse --resolve-git-dir` asks the same of one
-// candidate: it says "not a gitdir" for a candidate enter_repo passes over,
-// and fails otherwise for a file that is no gitfile, which also covers a
-// bundle the transport reads in place of a repository. Upload-pack can
-// still refuse the repository chosen (its owner, its format), so only a
-// caller that saw the transport answer has the transport's repository.
-func LocalTransportRepository(runner GitCommandRunner, directory string, path string) (string, error) {
+// first of path/.git, path, path.git/.git and path.git that is a regular file
+// or a Git directory; a regular file must be a gitfile, or upload-pack fails.
+// It never looks for a repository around path, as `git -C path` does. Here
+// `rev-parse --resolve-git-dir` accepts a Git directory or a gitfile and
+// dies (status 128) on anything else; then a regular file ends the search, as
+// it does in enter_repo, and also stands for a bundle, which the transport
+// reads in place of a repository. Upload-pack can still refuse the
+// repository chosen (its owner, its format), so only a caller that saw the
+// transport answer has the transport's repository.
+func LocalTransportRepository(runner GitCommandRunner, regularFile func(string) (bool, error), directory string, path string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
@@ -2395,24 +2396,37 @@ func LocalTransportRepository(runner GitCommandRunner, directory string, path st
 			suffix = strings.TrimPrefix(suffix, "/")
 		}
 		candidate := path + suffix
-		// Git translates the message that tells the two failures apart.
 		output, err := runner.Run(directory, &GitCommand{
 			Arguments: []string{"rev-parse", "--resolve-git-dir", candidate},
-			Env:       [][2]string{{"LC_ALL", "C"}},
 			ReadOnly:  true,
 		})
 		if err != nil {
 			return "", err
 		}
-		if output.Status == 0 {
+		switch output.Status {
+		case 0:
 			return candidate, nil
+		case 128:
+		default:
+			return "", gitFailure("resolve local origin repository", &output)
 		}
-		stderr := bytes.TrimSuffix(bytes.TrimSuffix(output.Stderr, []byte("\n")), []byte("\r"))
-		if !bytes.HasSuffix(stderr, []byte("fatal: not a gitdir '"+candidate+"'")) {
+		regular, err := regularFile(candidate)
+		if err != nil {
+			return "", err
+		}
+		if regular {
 			return "", nil
 		}
 	}
 	return "", nil
+}
+
+// localRegularFile is whether path on this machine is a regular file,
+// following symbolic links: stat(2) and S_ISREG, which Git asks of a
+// repository candidate. A path stat cannot reach is none, as for Git.
+func localRegularFile(path string) (bool, error) {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular(), nil
 }
 
 // ResolveRecordedOrigin resolves a recorded origin into the source Git will
@@ -2991,11 +3005,7 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	}
 	// Ask about the repository Git's transport opens for the remote, not
 	// one around its path.
-	localRemote, err = core.AbsolutePath(localRemote)
-	if err != nil {
-		return none, err
-	}
-	remoteRepository, err := LocalTransportRepository(runner, checkout, localRemote)
+	remoteRepository, err := LocalTransportRepository(runner, localRegularFile, checkout, localRemote)
 	if err != nil || remoteRepository == "" {
 		return none, err
 	}
@@ -5117,7 +5127,17 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 		return route, true, nil
 	}
 	if snapshotIsAbsolute(address) || relativeLocalRemote(address) {
-		return gitJoin(repository, address), true, nil
+		// The route keeps the URL's spelling: Git adds suffixes to the
+		// text, so `source/.` must not become `source`.
+		anchor := repository
+		if !snapshotIsAbsolute(anchor) {
+			absolute, err := core.AbsolutePath(anchor)
+			if err != nil {
+				return "", false, err
+			}
+			anchor = absolute
+		}
+		return gitJoin(anchor, address), true, nil
 	}
 	return "", false, nil
 }
@@ -5191,7 +5211,7 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	notInspected := func(err error) (localOriginProviders, error) {
 		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s: %w", origin, err)
 	}
-	marker, err := LocalTransportRepository(runner, context, origin)
+	marker, err := LocalTransportRepository(runner, localRegularFile, context, origin)
 	if err != nil {
 		return notInspected(err)
 	}
@@ -5412,10 +5432,10 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			}))
 			continue
 		}
-		cacheKey := gitComponentKey(absolute)
-		found, cached := providerCache[cacheKey]
+		// Keyed by the route as spelled, which decides the repository.
+		found, cached := providerCache[candidate.route]
 		if !cached {
-			found, err = localOriginObjectProviders(runner, checkout, absolute)
+			found, err = localOriginObjectProviders(runner, checkout, candidate.route)
 			if err != nil {
 				return err
 			}
@@ -5441,7 +5461,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 					inventory.Presence = append(inventory.Presence, scoped(candidate.key, *found.shallow))
 				}
 			}
-			providerCache[cacheKey] = found
+			providerCache[candidate.route] = found
 		}
 		for _, provider := range found.providers {
 			_, _, depends, err := teardownPathDependency(provider, roots)

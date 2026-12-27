@@ -73,6 +73,16 @@ func (fileGit) Run(path string, command *GitCommand) (GitOutput, error) {
 	return SystemGit{}.Run(path, prepareFileGit(command))
 }
 
+// tracingGit is fileGit with Git's performance trace on, which Git writes to
+// stderr after a fatal message too.
+type tracingGit struct{ fileGit }
+
+func (g tracingGit) Run(path string, command *GitCommand) (GitOutput, error) {
+	traced := *command
+	traced.Env = append(slices.Clone(command.Env), [2]string{"GIT_TRACE_PERFORMANCE", "1"})
+	return g.fileGit.Run(path, &traced)
+}
+
 func (fileGit) RunToFile(path string, command *GitCommand, output *os.File) (GitOutput, error) {
 	return runToFile(SystemGit{}, path, prepareFileGit(command), output)
 }
@@ -2852,6 +2862,51 @@ func TestInactiveSubmoduleWorkRefusesManagedCaptureAndWarnsRaw(t *testing.T) {
 	snapMust(capture(CheckoutOwnershipManaged()))
 }
 
+// Git adds the .git suffixes to the origin as spelled: for `mirror/.` it
+// opens `mirror/..git`, not `mirror.git`. A route cleaned to `mirror` would
+// inspect the wrong repository, and one inventory holding both spellings must
+// inspect both.
+func TestOriginDependenciesFollowTheOriginAsSpelled(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepo(t)
+	root.commit("only source owns this commit\n")
+	mirror := filepath.Join(root.temp, "mirror")
+	snapMustDo(os.Mkdir(mirror, 0o755))
+	snapGit(root.temp, "clone", "-q", "--bare", root.origin, mirror+".git")
+	snapGit(root.temp, "clone", "-q", "--shared", "--bare", root.checkout, filepath.Join(mirror, "..git"))
+	borrows := func(origins []Scoped[OriginDependency]) bool {
+		return slices.ContainsFunc(origins, func(origin Scoped[OriginDependency]) bool {
+			return origin.Value.ObjectProvider != nil && checkpointPathStartsWith(*origin.Value.ObjectProvider, root.checkout)
+		})
+	}
+	snapGit(root.checkout, "remote", "set-url", "origin", mirror+"/.")
+	if origins := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown; !borrows(origins) {
+		t.Fatalf("origin %s/.: %+v", mirror, origins)
+	}
+	// The checkout's origin names the independent repository and is
+	// inspected first; a submodule's names the borrowing one.
+	snapGit(root.checkout, "remote", "set-url", "origin", mirror)
+	snapGit(root.checkout, "-c", "protocol.file.allow=always", "submodule", "add", "-q", newSnapRepo(t).origin, "sub")
+	snapGit(filepath.Join(root.checkout, "sub"), "remote", "set-url", "origin", mirror+"/.")
+	if origins := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown; !borrows(origins) {
+		t.Fatalf("origins %s and %s/.: %+v", mirror, mirror, origins)
+	}
+	// A regular file where Git looks first ends its search, as upload-pack
+	// fails on it: no repository is inspected, even one that borrows.
+	snapGit(filepath.Join(root.checkout, "sub"), "remote", "set-url", "origin", mirror)
+	stray := filepath.Join(root.temp, "stray")
+	snapMustDo(os.Mkdir(stray, 0o755))
+	snapMustDo(os.WriteFile(filepath.Join(stray, ".git"), []byte("not a gitfile\n"), 0o644))
+	snapGit(root.temp, "clone", "-q", "--shared", "--bare", root.checkout, stray+".git")
+	snapGit(root.checkout, "remote", "set-url", "origin", stray)
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
+	if borrows(inventory.OriginsRemovedByTeardown) || !slices.ContainsFunc(inventory.Notices, func(notice string) bool {
+		return strings.Contains(notice, "Git's transport opens no repository there")
+	}) {
+		t.Fatalf("origins %+v, notices %q", inventory.OriginsRemovedByTeardown, inventory.Notices)
+	}
+}
+
 // Hard-won: 58c5ca099: an external shared origin lost its only objects during source teardown.
 func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testing.T) {
 	t.Parallel()
@@ -2885,7 +2940,7 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	// Git's transport opens the same repository for the origin without its
 	// .git suffix, and the remedy names that repository.
 	snapGit(root.checkout, "remote", "set-url", "origin", strings.TrimSuffix(last, ".git"))
-	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "shorthand.pack"), anyConsent(), nil)
+	_, err = CaptureWorkspaceSnapshot(tracingGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "shorthand.pack"), anyConsent(), nil)
 	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
 		t.Fatalf("%v", err)
 	}

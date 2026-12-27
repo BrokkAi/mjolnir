@@ -812,7 +812,12 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	}
 	if len(prerequisites) != 0 {
 		// The object check reads the repository the transport opened.
-		repository, err := checkpoint.LocalTransportRepository(managedTargetGit{executor: executor, target: destination}, "/", objects)
+		repository, err := checkpoint.LocalTransportRepository(
+			managedTargetGit{executor: executor, target: destination},
+			func(path string) (bool, error) {
+				return targets.RegularFileOnManagedTarget(executor, destination, path)
+			},
+			"/", objects)
 		if err != nil {
 			return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
 		}
@@ -854,27 +859,18 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 }
 
 // managedTargetGit runs checkpoint's Git commands on a managed worktree's
-// target. Over SSH targets.ManagedTargetCommand already runs Git in English
-// on a POSIX host, the only environment those commands ask for there. It
-// cannot on a Windows host, which has no managed clones (#1791), so a
-// command that asks for any environment there is refused.
+// target. They take no extra environment, which an SSH host could not get.
 type managedTargetGit struct {
 	executor core.CommandExecutor
 	target   core.ManagedWorktreeTarget
 }
 
 func (g managedTargetGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	if len(command.Env) != 0 {
+		return checkpoint.GitOutput{}, errors.New("a Git command on the checkpoint source host takes no extra environment")
+	}
 	spec := targets.ManagedTargetCommand(core.SshTrafficClassControl, g.target, "git", append([]string{"-C", repository}, command.Arguments...)).
 		WithPurpose("inspect local checkpoint source")
-	ssh := targets.ManagedTargetSSH(g.target)
-	for _, entry := range command.Env {
-		if ssh != nil && (ssh.Os.IsWindows() || entry != [2]string{"LC_ALL", "C"}) {
-			return checkpoint.GitOutput{}, fmt.Errorf("a Git command on the checkpoint source host cannot set %s", entry[0])
-		}
-		if ssh == nil {
-			spec.Env[entry[0]] = entry[1]
-		}
-	}
 	if len(command.Stdin) != 0 {
 		spec = spec.WithSensitiveStdin(command.Stdin)
 	}

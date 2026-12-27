@@ -193,6 +193,9 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		global bool
 		// shape is how the project's origin names the repository.
 		shape originShape
+		// trace turns on Git's performance trace, which Git writes to
+		// stderr after a fatal message too.
+		trace bool
 		// arrange changes the world after capture and before both checks.
 		arrange       func(t *testing.T, w *world)
 		wantPreflight bool
@@ -286,6 +289,14 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			// Git's local transport opens `real.git` for `real`.
 			name:          "origin without its .git suffix",
 			shape:         originShorthand,
+			arrange:       func(t *testing.T, w *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:          "origin without its .git suffix while Git traces",
+			shape:         originShorthand,
+			trace:         true,
 			arrange:       func(t *testing.T, w *world) {},
 			wantPreflight: true,
 			wantRestore:   true,
@@ -514,6 +525,9 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			requireNoError(t, os.WriteFile(global, nil, 0o666))
 			t.Setenv("GIT_CONFIG_GLOBAL", global)
 			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			if tc.trace {
+				t.Setenv("GIT_TRACE_PERFORMANCE", "1")
+			}
 			w := newRewriteWorld(t, tc.global, tc.shape)
 			snapshot, mirror, manifest := w.capture(t)
 			tc.arrange(t, w)
