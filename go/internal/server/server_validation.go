@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -542,7 +543,17 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 // Restart only for a state that does not admit it. A session changing state, or
 // one whose environment a Move keeps, is not told to resume; one that is
 // starting or resuming is told to wait for that.
-func restartRefusal(session *ViewerSession) *apiError {
+func restartRefusal(session *ViewerSession) error {
+	// A teardown that began under a kept container upgrade leaves only Destroy,
+	// whether the session is still marked as closing or already failed with a
+	// resume source.
+	held, err := store.HeldContainerUpgrade(session.ID)
+	if err != nil {
+		return fmt.Errorf("check the session for a held container upgrade: %w", err)
+	}
+	if held {
+		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+	}
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition
 	starting := state == core.SessionStateProvisioning && transition != nil &&
@@ -713,10 +724,26 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
+		// A committed upgrade that no teardown holds may be retried even when
+		// the session has no worker to restart. The daemon compares the
+		// selection with the recorded one and checks again under the
+		// lifecycle owner.
+		committedRetry := false
 		if session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement {
-			return restartRefusal(session)
+			intent, held, err := store.ContainerUpgradeHold(session.ID)
+			if err != nil {
+				return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
+			}
+			switch {
+			case held:
+				return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+			case intent.IsCommittedContainerUpgrade():
+				committedRetry = true
+			default:
+				return restartRefusal(session)
+			}
 		}
-		if !(session.Capabilities.Restart || settingsReplacement) || !typed.Request.AcknowledgeWritableLayerLoss {
+		if !(session.Capabilities.Restart || settingsReplacement || committedRetry) || !typed.Request.AcknowledgeWritableLayerLoss {
 			return apiErrorBadRequestf("container upgrade is unavailable or writable-layer loss has not been acknowledged")
 		}
 		return nil

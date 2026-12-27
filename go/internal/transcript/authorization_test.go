@@ -5,6 +5,7 @@ package transcript
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -283,7 +284,7 @@ func TestEvidenceRefusesAReplyWrittenAfterALaterOneBegan(t *testing.T) {
 		t.Fatalf("evidence %q omitted %t, want %q omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
 	}
 	s.Transcript[1].LatestContentEventOrdinal = ordinal(4)
-	if e, err := Evidence(&s); err == nil || !strings.Contains(err.Error(), "resumed after a later reply began") {
+	if e, err := Evidence(&s); !errors.As(err, new(*EvidenceRefusal)) || !strings.Contains(err.Error(), "resumed after a later reply began") {
 		t.Fatalf("evidence %q, %v", evidenceIDs(e), err)
 	}
 }
@@ -404,8 +405,8 @@ func TestEvidenceExcludesGeneratedInputAndPriorContext(t *testing.T) {
 	image := *s.Transcript[1]
 	image.Body = core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"image","data":"not-text"}`)}}
 	s.Transcript[1] = &image
-	if _, err := Evidence(&s); err == nil {
-		t.Fatal("non-text context was accepted as authorization")
+	if _, err := Evidence(&s); !errors.As(err, new(*EvidenceRefusal)) {
+		t.Fatalf("expected non-text context refusal, got %v", err)
 	}
 }
 

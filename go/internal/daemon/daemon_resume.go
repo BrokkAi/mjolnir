@@ -435,6 +435,13 @@ func (r *RuntimeState) startResumeSessionWithParent(ctx context.Context, request
 }
 
 func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool) (startedLifecycle, error) {
+	// A held container upgrade leaves only Destroy. Say so before a failed
+	// first launch checks or prepares its hosts; admission asks again.
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, refuseHeldContainerUpgrade(request.SessionID)
+	}); err != nil {
+		return startedLifecycle{}, err
+	}
 	for {
 		failed, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
 		if err != nil {

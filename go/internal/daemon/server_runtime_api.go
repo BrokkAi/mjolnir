@@ -5241,22 +5241,16 @@ func savedProject(ctx context.Context, created *controller.QuickBundleCreation) 
 	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}, nil
 }
 
-func bundleFailure(errorArg controller.QuickBundleFailure) server.BundleFailure {
-	switch failure := errorArg.(type) {
-	case controller.QuickBundleFailureInvalidSource:
-		slog.Debug("phone bundle source was invalid", "error", failure.Value.Error())
-		if refusal, ok := core.RefusalOf(failure.Value); ok {
-			return server.BundleFailureRefused{Refusal: refusal}
-		}
-		return server.BundleFailureInvalidSource{}
-	case controller.QuickBundleFailurePersistence:
-		slog.Warn("phone bundle creation failed", "error", failure.Value.Error())
-		if refusal, ok := core.RefusalOf(failure.Value); ok {
-			return server.BundleFailureRefused{Refusal: refusal}
-		}
-		return server.BundleFailureController{}
+// bundleFailure is what a browser learns of a failed bundle creation: a
+// refusal it can act on, or that the controller failed. The source
+// interpreter decides which; the detail of a controller failure stays here.
+func bundleFailure(err error) server.BundleFailure {
+	if refusal, ok := core.RefusalOf(err); ok {
+		slog.Debug("phone bundle creation was refused", "error", err.Error())
+		return server.BundleFailureRefused{Refusal: refusal}
 	}
-	panic(fmt.Sprintf("unknown quick bundle failure %T", errorArg))
+	slog.Warn("phone bundle creation failed", "error", err.Error())
+	return server.BundleFailureController{}
 }
 
 // Rust: `SubagentBackend::live_checkpoint_published_at`.
@@ -5390,11 +5384,7 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 		defer slot.Release()
 		created, err := exports.CreateViewerBundle(detached, source, exactSources, discovered)
 		if err != nil {
-			var failure controller.QuickBundleFailure
-			if !errors.As(err, &failure) {
-				failure = controller.QuickBundleFailurePersistence{Value: err}
-			}
-			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(failure))
+			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err))
 		}
 		var project *core.SavedProject
 		if includeProject {
@@ -5586,6 +5576,11 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
+		// A held container upgrade leaves only Destroy; say so before any
+		// host is probed, as Resume itself does.
+		if err := refuseHeldContainerUpgrade(sessionID); err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
 		return runResumePreflight(config, state, sessionID, profileID, targetID, cancelled)
 	})
 	if err != nil {

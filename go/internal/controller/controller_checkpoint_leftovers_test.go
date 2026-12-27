@@ -378,6 +378,7 @@ type localRemoteShell struct{ hostCacheExecutorBase }
 
 func (localRemoteShell) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	shell := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+	shell.KeepStdinOpen = command.KeepStdinOpen
 	return core.ProcessExecutor{}.Execute(&shell)
 }
 

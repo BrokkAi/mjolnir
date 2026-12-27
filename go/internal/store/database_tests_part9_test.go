@@ -432,9 +432,9 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 	dtEqual(t, ids, []string{"user:request", "agent:other", "agent:third"})
 	dtTrue(t, collected.AssistantHistoryOmitted)
 	_, err = loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal+1, materialized.AppliedEventDigest)
-	dtTrue(t, err != nil)
+	dtTrue(t, err != nil && !errors.As(err, new(*transcript.EvidenceRefusal)))
 	_, err = loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal, "wrong-digest")
-	dtTrue(t, err != nil)
+	dtTrue(t, err != nil && !errors.As(err, new(*transcript.EvidenceRefusal)))
 }
 
 func TestQuotaRecoveryMigrationAdvancesTheBreakingFloorAndPreservesCache(t *testing.T) {
