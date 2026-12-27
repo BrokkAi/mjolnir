@@ -369,7 +369,7 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interr
 	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
 	record := tbLoadSession(t)
 	resume := func(prep LifecycleWorker) error {
-		_, err := fixture.Controller.ResumeSessionWithConfirmedLoss(owner.Scope(ctx), core.LatchRelaySession, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, fencedExecutor, func() {}, nil, prep)
+		_, err := fixture.Controller.ResumeSessionWithConfirmedLoss(owner.Scope(ctx), core.LatchRelaySession, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, fencedExecutor, func() {}, nil, prep, nil)
 		return err
 	}
 	request := errors.New("prepare worker")

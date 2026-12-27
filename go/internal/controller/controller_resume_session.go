@@ -83,6 +83,8 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 		onAccepted,
 		nil,
 		LifecycleWorker{},
+		// Restart recovery finishes work already accepted.
+		nil,
 	)
 }
 
@@ -98,7 +100,7 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 // Classification is what the daemon found when it classified the recorded
 // target, or nil when it did not classify it. Only a confirmed loss lets a
 // remote raw checkout convert; any other answer is refused in its own words.
-func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	return c.resumeSessionWithOrigin(
 		ctx,
 		sessionID,
@@ -112,6 +114,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 		onAccepted,
 		sizelessDefault,
 		prep,
+		accountHolds,
 	)
 }
 
@@ -145,6 +148,8 @@ func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operat
 		func() {},
 		nil,
 		LifecycleWorker{},
+		// Move preparation and confirmation already asked.
+		nil,
 	)
 }
 
@@ -175,12 +180,12 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	return nil
 }
 
-func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
-		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, classification, executor, onAccepted, sizelessDefault, prep)
+		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, classification, executor, onAccepted, sizelessDefault, prep, accountHolds)
 	})
 }
 
@@ -194,7 +199,9 @@ type directMoveSource struct {
 
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
-func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+// A Resume that launches a profile whose account is held (accountHolds) is
+// refused before it is accepted. A live worker it reattaches launches nothing.
+func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	var none core.MaterializedSession
 	var loss *ConfirmedTargetLoss
 	if lost, confirmed := classification.(TargetLossClassificationLost); confirmed {
@@ -322,6 +329,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if !absent && !unknown {
 			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
 				return none, err
+			}
+			// Every repair but a reattach to a live worker launches the
+			// current profile, which resumeRepairRefusal made profileID.
+			if _, live := condition.(resumeEnvironmentLiveWorker); !live {
+				if err := accountHolds.Refusal(profileID); err != nil {
+					return none, err
+				}
 			}
 			if (additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
 				return reflect.DeepEqual(left, right)
@@ -498,6 +512,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	attached := core.AttachesDirectories(targetTemplate, len(destinationMounts) != 0)
 	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
 		return none, core.RefusalUnusableMsg(words)
+	}
+	if err := accountHolds.Refusal(profileID); err != nil {
+		return none, err
 	}
 	// The plan also decides whether a history-only recovery copy is
 	// rebuilt below for a raw checkout that converts.
