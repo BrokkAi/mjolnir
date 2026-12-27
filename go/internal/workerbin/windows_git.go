@@ -29,15 +29,19 @@ func runGit(encoded string) int {
 			fmt.Fprintln(os.Stderr, core.WindowsGitMissingDirectorySentinel)
 			return core.WindowsGitMissingDirectoryStatus
 		}
-		probe, err := core.RunWithInput(exec.Command("git", "-C", path, "rev-parse", "--git-dir"), nil)
+		// --show-toplevel refuses a repository without a work tree, as
+		// the POSIX host's script does; LC_ALL=C keeps Git's words readable.
+		probe := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel")
+		probe.Env = append(os.Environ(), "LC_ALL=C")
+		result, err := core.RunWithInput(probe, nil)
 		if err != nil {
 			return reportMainError(err)
 		}
-		if !probe.Status.Success() {
-			if _, err := os.Stderr.Write(probe.Stderr); err != nil {
+		if !result.Status.Success() {
+			if _, err := os.Stderr.Write(result.Stderr); err != nil {
 				return reportMainError(err)
 			}
-			return probe.Status.ExitCode()
+			return result.Status.ExitCode()
 		}
 		request.Args = []string{"-C", path, "rev-parse", "--verify", "HEAD"}
 	}

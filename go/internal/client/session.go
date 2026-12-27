@@ -27,6 +27,10 @@ type ManagedSessionView struct {
 	// a real reconnect from a routine update.
 	ConnectionGeneration uint64
 	Error                *wiretypes.ViewError
+	// WorkspaceMissing marks a TargetMissing Error published because the
+	// worker's working directory is missing. The daemon then records the
+	// session's error worded from its recovery copy. It stays in this process.
+	WorkspaceMissing bool `json:"-"`
 }
 
 // RelayConnectivity distinguishes a pending first report from a lost worker.
