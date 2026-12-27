@@ -348,6 +348,16 @@ func DescribeConfig(home string, overlay *string) string { //l10n:ignore names c
 	return fmt.Sprintf("%s layered with %s%s", base, *overlay, OverlaySuffix)
 }
 
+// DescribeConfigName is DescribeConfig without the home, for words a client
+// reads in any language: the files are named, not where they are, and joined
+// with a sign rather than English words.
+func DescribeConfigName(overlay *string) string { //l10n:ignore names configuration files in words for clients
+	if overlay == nil {
+		return "config.toml"
+	}
+	return fmt.Sprintf("config.toml + %s%s", *overlay, OverlaySuffix)
+}
+
 // ConfigFiles is the raw files a Codex configuration is layered from, as
 // read: nil for a file that does not exist. Read separately from Layer so a
 // poller can tell whether anything changed before it layers again.

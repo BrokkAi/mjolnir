@@ -1312,7 +1312,12 @@ func TestAProfileThatCannotStartDoesNotRefuseTheReplacement(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	err = config.Profiles["other"].EnsureReadyAt("other", core.ProfileOnlySite(core.ThisMachineOS()))
-	if err == nil || !strings.Contains(err.Error(), "FAKE_TOKEN = { from_secret") || !strings.Contains(err.Error(), "secrets.toml") {
+	// The words name the key and the secret; the entry and the secrets file
+	// are the cause.
+	if err == nil || !strings.Contains(err.Error(), "FAKE_TOKEN needs the secret its entry names, which secrets.toml does not supply") {
+		t.Fatalf("%v", err)
+	}
+	if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, "FAKE_TOKEN = { from_secret") || !strings.Contains(cause, "secrets.toml") {
 		t.Fatalf("%v", err)
 	}
 }

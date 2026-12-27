@@ -654,6 +654,7 @@ func TestTransportBeforeAdmissionRetriesTheSamePayloadBeforeRecallCanRun(t *test
 // A startup prompt whose admission keeps failing is tried again without end,
 // so a failure is logged at WARN only when it differs from the attempt
 // before it; a repeat is logged at DEBUG. Each prompt keeps its own record.
+// A daemon handoff, which is expected, is never logged above DEBUG.
 func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var output bytes.Buffer
@@ -677,8 +678,11 @@ func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 				t.Fatalf("%s: %d attempts, want %d", id, attempt, len(failures)+1)
 			}
 		}
+		handoffCode := "daemon_handoff"
+		handoff := &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoffCode, Message: "the daemon is being replaced"}
 		admit("first", refused, refused, restarting, refused)
 		admit("second", refused)
+		admit("third", handoff, handoff, refused)
 		var got []string
 		for line := range strings.Lines(output.String()) {
 			_, logged, _ := strings.Cut(line, "level=")
@@ -690,6 +694,9 @@ func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 			`WARN msg="dashboard save was not confirmed; retrying" operation=first error="daemon restarting"`,
 			`WARN msg="dashboard save was not confirmed; retrying" operation=first error="connection refused"`,
 			`WARN msg="dashboard save was not confirmed; retrying" operation=second error="connection refused"`,
+			`DEBUG msg="dashboard operation was refused during a daemon handoff" operation=third error="HTTP 503 Service Unavailable: the daemon is being replaced"`,
+			`DEBUG msg="dashboard operation was refused during a daemon handoff" operation=third error="HTTP 503 Service Unavailable: the daemon is being replaced"`,
+			`WARN msg="dashboard save was not confirmed; retrying" operation=third error="connection refused"`,
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -702,7 +709,8 @@ func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 // that keeps the session's previous failure: at WARN when it differs from
 // the check before it in that session, and at DEBUG when it repeats it. A
 // success makes the next failure warn again. A cancellation, a refusal and a
-// daemon handoff are levelled as logJobFailure levels any read.
+// daemon handoff are levelled as logJobFailure levels any read: a handoff,
+// which is expected, never above DEBUG.
 func TestAFailedStartupPromptOutcomeCheckWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 	if rerunWithoutDaemon(t, "MJ_TEST_OUTCOME_CHECK_CHILD") {
 		return
@@ -799,8 +807,8 @@ func TestAFailedStartupPromptOutcomeCheckWarnsOnlyWhenItsFailureChanges(t *testi
 		fmt.Sprintf(failed, "first", "unreachable"),
 		fmt.Sprintf(failed, "first", `"HTTP 404 Not Found: unknown session"`),
 		fmt.Sprintf(again, "first", `"HTTP 404 Not Found: unknown session"`),
-		fmt.Sprintf(failed, "first", `"HTTP 503 Service Unavailable: the daemon is being replaced"`),
-		fmt.Sprintf(again, "first", `"HTTP 503 Service Unavailable: the daemon is being replaced"`),
+		`DEBUG msg="dashboard operation was refused during a daemon handoff" session_id=first operation="checking queued prompt outcomes" error="HTTP 503 Service Unavailable: the daemon is being replaced"`,
+		`DEBUG msg="dashboard operation was refused during a daemon handoff" session_id=first operation="checking queued prompt outcomes" error="HTTP 503 Service Unavailable: the daemon is being replaced"`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

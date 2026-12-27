@@ -30,6 +30,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -564,16 +565,23 @@ func StorageConnection(locator *core.TargetsTargetLocator) string {
 }
 
 // hostPath is where on its host a write to path on locator lands. A path
-// inside a container lands in the engine's storage; Apple's runtime keeps
-// its storage in a VM image this board does not measure.
+// inside a container lands in the engine's storage, except a Podman
+// workspace kept in a host directory; Apple's runtime keeps its storage in a
+// VM image this board does not measure.
 func hostPath(locator *core.TargetsTargetLocator, path string) (string, bool) {
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare,
 		core.TargetsTargetLocatorSshHostBare:
 		return path, true
 	case core.TargetsTargetLocatorLocalPodman:
+		if directory, ok := podmanWorkspaceHostDirectory(locator.WorkspaceStorage, path); ok {
+			return directory, true
+		}
 		return core.LocalHomePath(core.ContainerStoragePodman.Path()), true
 	case core.TargetsTargetLocatorSshPodman:
+		if directory, ok := podmanWorkspaceHostDirectory(locator.WorkspaceStorage, path); ok {
+			return directory, true
+		}
 		return core.ContainerStoragePodman.Path(), true
 	case core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshDocker:
 		return core.ContainerStorageDocker.Path(), true
@@ -587,6 +595,21 @@ func hostPath(locator *core.TargetsTargetLocator, path string) (string, bool) {
 		// host runs it, which this board does not measure.
 		return "", false
 	}
+}
+
+// podmanWorkspaceHostDirectory is the host directory a write to path inside a
+// Podman container lands in, when the session keeps its workspace in one. The
+// directory is bind-mounted at the session's container workspace, which is
+// core.ContainerWorkspace or a directory under it (core.ContainerWorkspaceRoot),
+// and the board measures the directory itself (core.SessionStoragePathsOf).
+// The locator does not name the session's own workspace, so any path under
+// core.ContainerWorkspace counts; Mjolnir writes nothing there outside it.
+func podmanWorkspaceHostDirectory(storage core.TargetsPodmanWorkspaceLocator, path string) (string, bool) {
+	if storage.EffectiveKind() != core.TargetsPodmanWorkspaceLocatorHostPath || strings.TrimSpace(storage.Path) == "" ||
+		!core.IsWithin(path, core.ContainerWorkspace) {
+		return "", false
+	}
+	return storage.Path, true
 }
 
 // EnsureRoom refuses a write of bytes (zero when the size is unknown) to
@@ -669,8 +692,8 @@ func FullProblem(host, connection string, paths []string) (string, bool) {
 
 // WorkerRestartProblem is the host and sentence while any filesystem a
 // session's worker and harness write to is full: its worker root (journal,
-// staged worker), workspace, staged profile home or `/tmp`. Recovery waits
-// on exactly this, because a restart needs room on all of them.
+// staged worker), workspace, staged profile home, `/tmp` or a directory it
+// attaches (core.SessionStoragePaths). Recovery waits on exactly this.
 func WorkerRestartProblem(paths *core.SessionStoragePaths) (host string, problem string, ok bool) {
 	problem, ok = FullProblem(paths.Host, paths.Connection, paths.All())
 	if !ok {

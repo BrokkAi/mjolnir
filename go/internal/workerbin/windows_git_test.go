@@ -100,7 +100,9 @@ func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
 	if out.Status.Success() || out.Status.ExitCode() == core.WindowsGitMissingDirectoryStatus || len(out.Stderr) == 0 || strings.Contains(string(out.Stderr), core.WindowsGitMissingDirectorySentinel) {
 		t.Fatalf("%s: %v %q", plain, out.Status, out.Stderr)
 	}
-	diagnostic, err := core.RunWithInput(exec.Command("git", "-C", plain, "rev-parse", "--git-dir"), nil)
+	probe := exec.Command("git", "-C", plain, "rev-parse", "--show-toplevel")
+	probe.Env = append(os.Environ(), "LC_ALL=C")
+	diagnostic, err := core.RunWithInput(probe, nil)
 	if err != nil || !bytes.Equal(out.Stderr, diagnostic.Stderr) {
 		t.Fatalf("Git diagnostic changed: got %q, want %q (%v)", out.Stderr, diagnostic.Stderr, err)
 	}
@@ -108,6 +110,21 @@ func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
 	out = run(core.WindowsGitRequest{ValidateProject: repo})
 	if !out.Status.Success() {
 		t.Fatalf("%v %s", out.Status, out.Stderr)
+	}
+	// Git finds a repository with a HEAD, but no work tree, in a folder
+	// whose .git is a bare repository, below it, and inside a Git directory.
+	layout := filepath.Join(t.TempDir(), "layout")
+	git("clone", "-q", "--bare", repo, filepath.Join(layout, ".git"))
+	if err := os.Mkdir(filepath.Join(layout, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ssh := core.SshTarget{Destination: "windows.test", Os: core.SshHostOsWindows}
+	for _, path := range []string{layout, filepath.Join(layout, "sub"), filepath.Join(layout, ".git"), filepath.Join(repo, ".git")} {
+		out = run(core.WindowsGitRequest{ValidateProject: path})
+		refusal, ok := core.RefusalOf(core.ValidateBareProjectOutput(&ssh, path, core.CommandOutput{Status: out.Status.ExitCode(), Stderr: out.Stderr}))
+		if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "not a checkout") {
+			t.Fatalf("%s: %v %q", path, out.Status, out.Stderr)
+		}
 	}
 
 	spaced := filepath.Join(t.TempDir(), "space project")

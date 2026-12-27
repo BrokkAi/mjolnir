@@ -1150,8 +1150,8 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 		out := make([]checkedProfile, 0, len(toCheck))
 		for _, pending := range toCheck {
 			var missing *l10n.Message
-			if err := pending.profile.RefusalAt(pending.profileID, site); err != nil {
-				reason := l10n.Msg("%s", err)
+			if refusal, refused := pending.profile.RefusalAt(pending.profileID, site); refused {
+				reason := refusal.Words()
 				missing = &reason
 			}
 			out = append(out, checkedProfile{pending.profileID, pending.harness, missing})

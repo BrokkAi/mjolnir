@@ -1604,10 +1604,15 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 				}
 				if detail, observedUpdatedAt, missing := state.missingTargetRecord(update.SessionID, &update.View); missing {
 					sessionID := update.SessionID
+					workspaceMissing := update.View.WorkspaceMissing
 					clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
 						// Shutdown cancels this task. An uncommitted write
 						// is rediscovered from the next daemon's actor.
-						state.persistMissingTarget(taskCtx, sessionID, detail, observedUpdatedAt)
+						if workspaceMissing {
+							state.persistMissingWorkspace(taskCtx, sessionID, observedUpdatedAt)
+						} else {
+							state.persistMissingTarget(taskCtx, sessionID, detail, observedUpdatedAt)
+						}
 						return struct{}{}
 					})
 				}

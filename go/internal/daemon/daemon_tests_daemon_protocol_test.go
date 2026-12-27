@@ -216,6 +216,55 @@ func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
 	}
 }
 
+// A missing workspace's notice is the error the store words from the session's
+// recovery copy, not the actor's text without a remedy.
+func TestMissingWorkspaceNoticeIsTheRecordedError(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Missing workspace notice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("missing", workspace.ID, core.SessionStateRunning)
+	session.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "/isolated/recovery.zip",
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2026-12-27T00:00:00Z",
+		EventFrontier: 1,
+	}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+
+	state.persistMissingWorkspace(t.Context(), session.ID, session.UpdatedAt)
+
+	stored := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
+		return *owner.controller().State.Sessions.GetShared(session.ID)
+	})
+	want := sessionruntime.RecordedWorkspaceMissingDetail(session.ID, true)
+	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != want {
+		t.Fatalf("session = (%v, %v), want (Error, %q)", stored.State, stored.LastError, want)
+	}
+	notices := state.notices.Lock()
+	defer state.notices.Unlock()
+	if len(*notices) != 1 || (*notices)[0].notice.Text != want {
+		t.Fatalf("notices = %+v, want one that says %q", *notices, want)
+	}
+}
+
 func TestLateRuntimeRevisionPublicationCannotMoveCursorBackwards(t *testing.T) {
 	revisions := newRuntimeRevisions(40)
 	subscriber := revisions.subscribe()
