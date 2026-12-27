@@ -183,13 +183,13 @@ func TestStoredSummariesKeepEveryReplyThatMayHaveDrawnLast(t *testing.T) {
 }
 
 // However many replies resumed after the newest reply began, a tight
-// Render keeps the latest prompt and the newest reply to begin, then the
-// replies written last while their shortest rendering fits, instead of
-// clipping the whole transcript.
+// Render keeps the text of the latest prompt and the newest reply to begin,
+// then the replies written last while each kept entry still shows text,
+// instead of clipping the whole transcript or emptying every body.
 func TestTightRenderKeepsTheLatestPromptAmongManyResumedReplies(t *testing.T) {
 	const resumed = 50
-	reply := func(id string, position, written uint64) *core.TranscriptItem {
-		encoded, err := json.Marshal(map[string]any{"content": map[string]any{"type": "text", "text": id + " " + strings.Repeat("x", 100)}})
+	reply := func(id string, position, written uint64, text string) *core.TranscriptItem {
+		encoded, err := json.Marshal(map[string]any{"content": map[string]any{"type": "text", "text": text}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,10 +205,10 @@ func TestTightRenderKeepsTheLatestPromptAmongManyResumedReplies(t *testing.T) {
 	var byWritten []string
 	for i := range resumed {
 		id := fmt.Sprintf("agent:r%02d", i)
-		session.Transcript = append(session.Transcript, reply(id, uint64(2+i), newest+1+uint64(i)))
+		session.Transcript = append(session.Transcript, reply(id, uint64(2+i), newest+1+uint64(i), id+" "+strings.Repeat("x", 100)))
 		byWritten = append([]string{id}, byWritten...)
 	}
-	session.Transcript = append(session.Transcript, reply("agent:newest", newest, newest))
+	session.Transcript = append(session.Transcript, reply("agent:newest", newest, newest, "N writes."))
 	session.AppliedEventOrdinal = newest + resumed
 	snapshot, err := CanonicalSessionFromMaterialized(&session)
 	if err != nil {
@@ -226,6 +226,9 @@ func TestTightRenderKeepsTheLatestPromptAmongManyResumedReplies(t *testing.T) {
 		if !slices.Contains(kept, "user:1") || !slices.Contains(kept, "agent:newest") {
 			t.Errorf("%s: rendered %v, want the prompt and the newest reply:\n%s", name, kept, rendered)
 			continue
+		}
+		if !strings.Contains(rendered, "\nprompt\n") || !strings.Contains(rendered, "\nN writes.\n") || strings.Contains(rendered, "[omitted]") {
+			t.Errorf("%s: rendered without the text of the prompt and the newest reply:\n%s", name, rendered)
 		}
 		var replies []string
 		for _, id := range byWritten {

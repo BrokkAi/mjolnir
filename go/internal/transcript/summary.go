@@ -927,26 +927,31 @@ func (s *TranscriptSummary) RenderWithIDs(limit int) (string, []string) {
 		return historyMarker
 	}
 	// The other replies that may have drawn last are kept newest written
-	// first while the shortest rendering still fits, so however many there
-	// are they never crowd out the entries above.
+	// first while every kept entry still fits at floor, so however many there
+	// are they never crowd out the text of the entries above. floor comes from
+	// Excerpt's omission marker, at its longest for the whole transcript: at
+	// that body cap, any body keeps at least one character from each end.
+	floor := len(fmt.Sprintf("\n[%d bytes omitted]\n", all.Len())) + 2*utf8.UTFMax
 	slices.SortFunc(replies, func(a, b int) int {
 		x, y := &s.Entries[a], &s.Entries[b]
 		return cmp.Or(cmp.Compare(y.writtenAt(), x.writtenAt()), cmp.Compare(y.Position, x.Position), strings.Compare(y.ID, x.ID))
 	})
-	shortest := 0
+	extra := slices.DeleteFunc(replies, func(index int) bool { return selected[index] })
+	// floored[n] is the size of the selected entries and the first n extra
+	// replies, each rendered at floor.
+	floored := make([]int, len(extra)+1)
 	for index := range selected {
-		shortest += len(s.Entries[index].render(0))
+		floored[0] += len(s.Entries[index].render(floor))
 	}
-	for _, index := range replies {
-		if selected[index] {
-			continue
-		}
-		size := shortest + len(s.Entries[index].render(0))
-		if len(prefixFor(len(s.Entries)-len(selected)-1))+size > limit {
-			break
-		}
+	for i, index := range extra {
+		floored[i+1] = floored[i] + len(s.Entries[index].render(floor))
+	}
+	kept := len(extra)
+	for kept > 0 && len(prefixFor(len(s.Entries)-len(selected)-kept))+floored[kept] > limit {
+		kept--
+	}
+	for _, index := range extra[:kept] {
 		selected[index] = true
-		shortest = size
 	}
 	used := 0
 	for index := range selected {
