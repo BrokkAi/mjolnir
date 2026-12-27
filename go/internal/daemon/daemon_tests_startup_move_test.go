@@ -548,9 +548,9 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	if !refusedNotice {
 		t.Fatalf("no notice names the refused image prompt: %v", noticeTexts(state))
 	}
-	// The conversation records the same sentence; the image never reaches it.
+	// The conversation records a fixed sentence that names no refusal.
 	recorded := startupTestRecvSubmit(t, manager, 10*time.Second, "the refused image prompt's notice")
-	if notice, isNotice := recorded.Command.(core.RelayCommandRecordNotice); !isNotice || !strings.Contains(notice.Text, "does not support image prompts") {
+	if notice, isNotice := recorded.Command.(core.RelayCommandRecordNotice); !isNotice || notice.Text != "A queued prompt was refused and returned to your draft." {
 		t.Fatalf("submitted %#v, want the refused image prompt's notice", recorded.Command)
 	}
 	startupTestAccept(recorded.Reply, 1)
@@ -797,7 +797,7 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 	texts := slices.Sorted(maps.Values(recorded))
 	if want := []string{
 		"A Move did not deliver your queued prompts; they were returned to your draft.",
-		"A queued prompt was refused and returned to your draft: the prompt could not be delivered",
+		"A queued prompt was refused and returned to your draft.",
 	}; !slices.Equal(texts, want) {
 		t.Fatalf("recorded notices %q, want %q", texts, want)
 	}
@@ -1169,7 +1169,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			}
 		}
 	})
-	for _, path := range []string{"wake", "wake diagnostic", "wake English refusal", "Move", "saved failure"} {
+	for _, path := range []string{"wake", "wake diagnostic", "Move", "saved failure"} {
 		t.Run(path, func(t *testing.T) {
 			if !startupPromptTestStore(t) {
 				return
@@ -1195,24 +1195,16 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 				t.Fatal(err)
 			}
 			refusal := core.RefusalPreconditionf("session %s is closing; its worker was not started", id)
-			// told is the refusal as the conversation is told it: only words
-			// written for people, which a refusal made from an English sentence
-			// alone is not known to be.
-			told := refusal.Words()
-			undelivered := l10n.Msg("the prompt could not be delivered")
+			if path == "wake diagnostic" {
+				// Words that carry a raw diagnostic, as a target that could not
+				// be made ready refuses.
+				refusal = core.RefusalPreconditionf("target %s: %s", "worker-host", errors.New(raw))
+			}
 			var reason string
 			switch path {
-			case "wake", "wake diagnostic", "wake English refusal":
-				// Join a wake whose result carries diagnostic context and a
-				// refusal, a bare diagnostic, or a refusal with English only.
-				cause := error(refusal)
-				switch path {
-				case "wake diagnostic":
-					cause, told = errors.New(raw), undelivered
-				case "wake English refusal":
-					cause, told = core.RefusalPrecondition("worker-host has 0 B free on /var; a write failed: scp: write remote \"/var/lib/mjolnir/workers/x\": No space left on device"), undelivered
-				}
-				failure := lifecycleFailureOf(fmt.Errorf("wake: %w", cause))
+			case "wake", "wake diagnostic":
+				// Join a wake whose result carries both diagnostic context and a refusal.
+				failure := lifecycleFailureOf(fmt.Errorf("wake: %w", refusal))
 				reason = errorChainText(&startupWakeFailure{cause: lifecycleResultError(&failure)})
 				finish, result := async.NewWatch(&lifecycleResult{Err: &failure})
 				defer finish.Close()
@@ -1261,26 +1253,27 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			if err != nil || saved == nil || saved.Error == nil || *saved.Error != reason {
 				t.Fatalf("saved step = %+v (%v), want reason %q", saved, err, reason)
 			}
-			// Every reader of the conversation is told, once, and an attached
-			// terminal sees the same sentence at once; none of them sees the
-			// diagnostic.
+			// An attached terminal is told why a prompt returned; the
+			// conversation, which every reader sees, is told once in a fixed
+			// sentence that never holds the refusal.
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
+				words := refusal.Words().In(l)
 				want := l.T("A Move did not deliver your queued prompts; they were returned to your draft.")
-				live := noticeTextsIn(state, l)
-				stored := storedNoticeTextsIn(t, id, l)
 				if strings.HasPrefix(path, "wake") {
-					want = l.F("A queued prompt was refused and returned to your draft: %s", told.In(l))
-					if !slices.Contains(live, want) {
-						t.Errorf("%s notices = %q, want %q", lang, live, want)
+					live := l.F("A queued prompt was refused and returned to your draft: %s", words)
+					if got := noticeTextsIn(state, l); !slices.Contains(got, live) || (path == "wake" && strings.Contains(live, refusal.Message())) {
+						t.Errorf("%s notices = %q, want %q", lang, got, live)
 					}
+					want = l.T("A queued prompt was refused and returned to your draft.")
 				}
-				if index := slices.Index(stored, want); index < 0 || slices.Contains(stored[index+1:], want) {
-					t.Errorf("%s stored notices = %q, want %q once", lang, stored, want)
+				got := storedNoticeTextsIn(t, id, l)
+				if told := slices.Index(got, want); told < 0 || slices.Contains(got[told+1:], want) {
+					t.Errorf("%s stored notices = %q, want %q once", lang, got, want)
 				}
-				for _, text := range append(live, stored...) {
-					if strings.Contains(text, "/var/lib/mjolnir") || strings.Contains(text, "prepare destination") || strings.Contains(text, refusal.Message()) {
-						t.Errorf("%s notice %q shows the raw diagnostic", lang, text)
+				for _, text := range got {
+					if strings.Contains(text, "/var/lib/mjolnir") || strings.Contains(text, "prepare destination") || (strings.HasPrefix(path, "wake") && strings.Contains(text, words)) {
+						t.Errorf("%s stored notice %q shows the raw diagnostic", lang, text)
 					}
 				}
 			}
@@ -1303,65 +1296,18 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			if !ok || refused.Reason != reason {
 				t.Fatalf("outcome = %#v, want reason %q", decoded, reason)
 			}
-			// Words written for people reach that terminal in its language.
-			// Without them it reads the full reason, as the terminal may.
-			if path != "wake" && refused.Words != nil {
-				t.Errorf("outcome words = %#v, want none", refused.Words)
-			}
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
-				want := reason
-				if path == "wake" {
-					want = told.In(l)
+				want := refusal.Words().In(l)
+				switch path {
+				case "Move":
+					want = l.F("Move failed before destination delivery: %s", want)
+				case "saved failure":
+					want = l.F("Move failed: %s", raw)
 				}
-				if got := refused.ReasonIn(l); got != want {
+				if got := refused.ReasonIn(l); got != want || (path != "saved failure" && path != "wake diagnostic" && strings.Contains(got, refusal.Message())) {
 					t.Errorf("%s outcome reason = %q, want %q", lang, got, want)
 				}
-			}
-		})
-	}
-}
-
-// A startup step that is not a prompt and gives up names the failure to the
-// terminal, alone or in its group; only a returned prompt is told in the
-// fixed words the conversation may show.
-func TestStartupStepsThatGiveUpNameTheirFailure(t *testing.T) {
-	for _, grouped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("grouped=%v", grouped), func(t *testing.T) {
-			if !startupPromptTestStore(t) {
-				return
-			}
-			const id, commandID, cause = "session-1", "required-setting", "ssh: exit status 255"
-			manager := newTestRemoteManager(t, id)
-			state := testRuntimeStateWithManager(t, manager)
-			insertStartingSession(t, state, "")
-			// Settled as every startup step that is not a prompt, such as an
-			// archive's handoff.
-			payload, err := core.SerdeJSON(store.StartupStepConfigure{Key: "model", Value: "model-a"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			step := store.StartupDelivery{SessionID: id, CommandID: commandID, StepJSON: string(payload), Phase: "pending"}
-			if grouped {
-				group := commandID
-				step.GroupID = &group
-			}
-			steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{step})
-			if err != nil {
-				t.Fatal(err)
-			}
-			retry := &startupRetry{attempts: startupStepAttempts, attemptError: cause}
-			if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], retry); err != nil {
-				t.Fatal(err)
-			}
-			l := l10n.For("fr")
-			want := l.F("startup delivery gave up after %d attempts: %s", startupStepAttempts, cause)
-			if grouped {
-				want = l.F("Session startup failed: %s", want)
-			}
-			got := noticeTextsIn(state, l)
-			if !slices.Contains(got, want) || slices.ContainsFunc(got, func(text string) bool { return strings.Contains(text, l.T("the prompt could not be delivered")) }) {
-				t.Errorf("notices = %q, want %q", got, want)
 			}
 		})
 	}

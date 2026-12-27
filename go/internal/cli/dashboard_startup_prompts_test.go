@@ -1017,16 +1017,16 @@ func TestARefusedPromptIsReportedInTheTerminalsLanguage(t *testing.T) {
 	dashboard.AdoptStandbyComposer("apart", composer.TakeLiveComposer())
 	var pending startupPrompts
 	pending.insertPending("apart", prompt.CommandID, waitingPrompt(prompt, nil, false, 1))
-	words, err := json.Marshal(l10n.Msg("the prompt could not be delivered"))
+	words, err := json.Marshal(l10n.Msg("Move failed: %s", l10n.Msg("the destination was not ready")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	outcome, err := wiretypes.UnmarshalStartupPromptOutcomeJSON([]byte(`{"state":"refused","encoded_draft":"","reason":"the prompt could not be delivered","words":` + string(words) + `}`))
+	outcome, err := wiretypes.UnmarshalStartupPromptOutcomeJSON([]byte(`{"state":"refused","encoded_draft":"","reason":"Move failed: the destination was not ready","words":` + string(words) + `}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	pending.applyOutcomes("apart", map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
-	const want = "Prompt en file d'attente non envoyé. Pour le récupérer, ouvrez Espaces de travail et choisissez Brouillons : le prompt n'a pas pu être livré"
+	const want = "Prompt en file d'attente non envoyé. Pour le récupérer, ouvrez Espaces de travail et choisissez Brouillons : Le déplacement a échoué : la destination n'était pas prête"
 	if _, shown := dashboard.ShownNotice(); shown != want {
 		t.Fatalf("notice = %q, want %q", shown, want)
 	}

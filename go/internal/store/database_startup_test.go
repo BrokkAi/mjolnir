@@ -350,16 +350,17 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			if draft != wantDraft {
 				t.Fatalf("session draft = %q, want %q", draft, wantDraft)
 			}
-			// Wherever the input went, the conversation is told once, and a
-			// step with no input tells nothing.
+			// Wherever the input went, the conversation is told once, in a
+			// fixed sentence that never holds the refusal, and a step with no
+			// input tells nothing.
 			notices := dtMust(LoadSessionNotices(tc.name))
 			if told := tc.name != "empty-step"; refusal == nil || (refusal.Notice != nil) != told || (len(notices) == 1) != told {
 				t.Fatalf("refusal %+v with notices %+v, want a notice: %v", refusal, notices, told)
 			}
 			if inDraft := tc.saved == "" && tc.name != "empty-step"; inDraft {
-				want := l10n.For("fr").F("A queued prompt was refused and returned to your draft: %s", "refused")
-				if got := notices[0].Words.In(l10n.For("fr")); got != want {
-					t.Fatalf("notice %q, want %q", got, want)
+				want := l10n.For("fr").T("A queued prompt was refused and returned to your draft.")
+				if got := notices[0].Words.In(l10n.For("fr")); got != want || refusal.InDraft != inDraft {
+					t.Fatalf("notice %q in draft %v, want %q", got, refusal.InDraft, want)
 				}
 			}
 			if next := dtMust(NextStartupDelivery(tc.name)); next != nil {
@@ -407,7 +408,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		notice string
 	}{
 		{"failed", core.ChatDraftPrefix + "broken", core.MovePhaseFailed,
-			l10n.For("fr").F("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "decode composer draft envelope: jsonvalue: not a JSON value serde_json accepts")},
+			l10n.For("fr").T("A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")},
 		{"cancelled", "", core.MovePhaseCancelled,
 			l10n.For("fr").T("A Move did not deliver your queued prompts; they were returned to your draft.")},
 	} {
@@ -432,7 +433,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		for range 2 {
 			dtOK(t, SaveMoveOperation(&operation))
 			// Saving the failure already returned the prompt; nothing is left.
-			dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed"))
+			dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
 			var detached []string
 			for _, draft := range dtMust(ListAllDetachedDrafts()) {
 				if draft.SessionID != nil && *draft.SessionID == record.ID {
@@ -464,7 +465,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		// while the first line is still undelivered. It is its own return, told
 		// by its own line.
 		returnLate("late")
-		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed"))
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
 		if saved := dtMust(LoadSessionRecord(record.ID)); !strings.Contains(saved.DraftInput, "late") {
 			t.Fatalf("draft %q, want the late prompt in it", saved.DraftInput)
 		}
@@ -484,7 +485,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 			t.Fatalf("notices after the retry = %+v, want one new %q", retold, test.notice)
 		}
 		// A return with nothing left to return tells nothing.
-		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed"))
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
 		dtEqual(t, dtMust(LoadSessionNotices(record.ID)), retold)
 	}
 	dtEqual(t, startupTestRemaining(t), []string{"failed-unreadable", "failed-other", "cancelled-unreadable", "cancelled-other"})
@@ -523,8 +524,8 @@ func TestMalformedSettledStepsDoNotStopStartupPruning(t *testing.T) {
 }
 
 // A refused prompt stored before revision 231 reads in English. A Move that
-// fails or is cancelled records no words, since nothing in its error was
-// written for people, so the terminal reads the unchanged English error.
+// fails or is cancelled now records its refusal's words beside the unchanged
+// English error, so the terminal words it in its own language.
 func TestRefusedStartupPromptWordsForwardMigration(t *testing.T) {
 	const child = "MJ_TEST_STARTUP_REFUSAL_WORDS"
 	if _, ok := os.LookupEnv(child); !ok {
@@ -588,12 +589,12 @@ func TestRefusedStartupPromptWordsForwardMigration(t *testing.T) {
 		return commandID
 	}
 
-	// A Move's refusal has no words written for people: the terminal reads
-	// its full reason, not a cause the store would have to guess.
-	detail := "ssh: exit status 255"
-	failed := refused("failed", failedMove("failed", "", core.MovePhaseFailed, &detail))
-	if failed.Reason != "Move failed: "+detail || failed.Words != nil || failed.ReasonIn(french) != failed.Reason || failed.EncodedDraft == "" {
+	failed := refused("failed", failedMove("failed", "", core.MovePhaseFailed, nil))
+	if failed.Reason != oldReason || failed.EncodedDraft == "" {
 		t.Fatalf("a failed Move's refusal = %#v", failed)
+	}
+	if want := french.F("Move failed: %s", french.T("the destination was not ready")); failed.ReasonIn(french) != want {
+		t.Fatalf("a failed Move's refusal reads %q in French, want %q", failed.ReasonIn(french), want)
 	}
 
 	// The input could not join the session's draft, so the receipt is
@@ -605,8 +606,8 @@ func TestRefusedStartupPromptWordsForwardMigration(t *testing.T) {
 	if !ok || unmerged == "" || cancelled.EncodedDraft != "" {
 		t.Fatalf("a cancelled Move's refusal = %#v, want reason starting %q", cancelled, prefix)
 	}
-	// Without words, saving the input apart adds none.
-	if cancelled.Words != nil || cancelled.ReasonIn(french) != cancelled.Reason {
-		t.Fatalf("a cancelled Move's refusal = %#v, want no words", cancelled)
+	want := french.F("%s; it was saved as a detached draft because %s", french.F("Move was cancelled: %s", cause), unmerged)
+	if got := cancelled.ReasonIn(french); got != want || strings.Contains(got, "Move was cancelled") {
+		t.Fatalf("a cancelled Move's refusal reads %q in French, want %q", got, want)
 	}
 }
