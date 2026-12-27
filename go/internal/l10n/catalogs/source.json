@@ -3509,11 +3509,6 @@
         "internal/core/codex_provider.go"
       ]
     },
-    "%s needs %s set in the environment Mjolnir starts with; set it and run `%s`": {
-      "in": [
-        "internal/core/config_secrets.go"
-      ]
-    },
     "%s needs --workspace NAME: every session lives in a workspace": {
       "in": [
         "internal/cli/main.go"
@@ -3529,7 +3524,12 @@
         "internal/cli/main.go"
       ]
     },
-    "%s needs the secret %s, which secrets.toml does not supply; run `%s` to see why": {
+    "%s needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "%s needs the secret its entry names, which secrets.toml does not supply; run `%s` to see why": {
       "in": [
         "internal/core/config_secrets.go"
       ]
@@ -29554,11 +29554,6 @@
     "the downloaded %s does not match the checksum in the release; it was not installed": {
       "in": [
         "internal/cli/app_command.go"
-      ]
-    },
-    "the environment reference for %s is not a valid variable name; correct it in the configuration": {
-      "in": [
-        "internal/core/config_secrets.go"
       ]
     },
     "the existing container is missing; Restart and upgrade cannot reconstruct its filesystem": {
