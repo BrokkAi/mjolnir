@@ -3974,6 +3974,18 @@ func (v RelayObservationUserShellOutput) MarshalJSONTo(enc *jsontext.Encoder) er
 	return relayWriteAdjacent(enc, "type", "data", "user_shell_output", plain(v))
 }
 
+// RelayObservationConfigurationRetired names both canonical keys and catalogue IDs.
+type RelayObservationConfigurationRetired struct {
+	Keys []string `json:"keys"`
+}
+
+func (RelayObservationConfigurationRetired) isRelayObservation() {}
+
+func (v RelayObservationConfigurationRetired) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type plain RelayObservationConfigurationRetired
+	return relayWriteAdjacent(enc, "type", "data", "configuration_retired", plain(v))
+}
+
 type RelayObservationConfigurationUpdated struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
@@ -4236,6 +4248,7 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 	"command_rejected":            relayVariant[RelayObservationCommandRejected, RelayObservation](false),
 	"command_interrupted":         relayVariant[RelayObservationCommandInterrupted, RelayObservation](false),
 	"user_shell_output":           relayVariant[RelayObservationUserShellOutput, RelayObservation](false),
+	"configuration_retired":       relayVariant[RelayObservationConfigurationRetired, RelayObservation](true),
 	"configuration_updated":       relayVariant[RelayObservationConfigurationUpdated, RelayObservation](false),
 	"checkpoint_ready":            relayVariant[RelayObservationCheckpointReady, RelayObservation](false),
 	"session_fault":               relayVariant[RelayObservationSessionFault, RelayObservation](false),

@@ -40,7 +40,7 @@ func RelayObservationStateful(observation RelayObservation) (StatefulObservation
 		RelayObservationCommandInterrupted, RelayObservationMailboxHookLeaseCreated,
 		RelayObservationMailboxHookLeaseReturned, RelayObservationMailboxEventsDelivered,
 		RelayObservationFinishedKeysRetired,
-		RelayObservationConfigurationUpdated, RelayObservationCheckpointReady,
+		RelayObservationConfigurationRetired, RelayObservationConfigurationUpdated, RelayObservationCheckpointReady,
 		// A restart ends any turn the harness started on its own, so it now
 		// moves durable state instead of only the frontier.
 		RelayObservationSessionRestarted, RelayObservationHarnessTurnStarted, RelayObservationHarnessTurnSettled,
@@ -150,6 +150,8 @@ func (s *RelaySnapshot) applyStatefulObservation(stateful StatefulObservation, o
 			observation.Reason, observation.ContinuationID, ordinal, recordedAtMs); err != nil {
 			return err
 		}
+	case RelayObservationConfigurationRetired:
+		s.RetireConfiguration(observation.Keys)
 	case RelayObservationConfigurationUpdated:
 		s.ApplyConfigurationUpdated(observation.Key, observation.Value)
 	case RelayObservationCheckpointReady:
