@@ -2222,7 +2222,11 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 	case core.RuntimeEventClaudeTurnResult:
 		return relay.ClaudeTurnResult(&event.ClaudeTurnResult)
 	case core.RuntimeEventElicitationRequested:
-		return observe(core.RelayObservationElicitationRequested{Request: event.Request, Words: event.Words})
+		requested := core.RelayObservationElicitationRequested{Request: event.Request, Words: event.Words}
+		if event.DelegatedToParent {
+			return observe(requested, core.RelayObservationElicitationResolved{ElicitationID: event.Request.ID, Action: "cancel"})
+		}
+		return observe(requested)
 	case core.RuntimeEventGuardianReviewed:
 		return observe(core.RelayObservationGuardianReviewed{Review: event.Review})
 	case core.RuntimeEventElicitationResolved:

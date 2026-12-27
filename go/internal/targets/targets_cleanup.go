@@ -279,7 +279,7 @@ func removeBareProfilesScript(stop, workerRoot, profileRoot, workspace string) s
 // which lies under the data directory rather than the worker root, so
 // closing the session names it separately.
 func LocalNestedProfileRoot(sessionID string) string {
-	return filepath.Join(core.CurrentDataLayout().ProfilesDir(), sessionID)
+	return core.CurrentDataLayout().ProfileRoot(sessionID)
 }
 
 // BorrowedWorkerCleanupPlan stops and removes only a child session's private

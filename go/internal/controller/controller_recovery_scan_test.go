@@ -1636,14 +1636,24 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	requireNoError(t, store.SaveState(&state))
 	identity, err := store.OwnershipIdentity()
 	requireNoError(t, err)
-	const sessionID = "0123456789abcdef0123456789abcdef"
+	const sessionID, otherSession = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	mine := identity.String()
 	for name, test := range map[string]struct {
 		prefix       string
 		instance     string
 		markedTarget string
 		recorded     string
-		tracked      bool
+		// records replaces the worker's records that bareMarker gives.
+		records string
+		// other gives the worker to otherSession, so that a command for
+		// sessionID finds nothing and must not name it.
+		other bool
+		// all scans every instance's workers.
+		all     bool
+		tracked bool
+		// leftover is a session Mjolnir still tracks whose record no longer
+		// names the worker, so the worker can only be destroyed.
+		leftover bool
 		// want is the workspace of the listed worker, "" when none is listed.
 		want     string
 		warnings []string
@@ -1663,6 +1673,17 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		"a refused prefix and an older marker":  {prefix: "./", instance: mine, warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"a refused prefix and a tracked worker": {prefix: "./", instance: mine, tracked: true},
 		"a refused prefix elsewhere":            {prefix: "./", instance: "another", hidden: 1},
+		// The worker is left out for its workspace, and the scan also says
+		// that its records could not be read, which adoption needs (#3113).
+		"a refused prefix and an unreadable marker": {prefix: "./", records: "{not json\n", all: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the ownership marker of the worker (session " + sessionID + ") could not be read"}},
+		"a refused prefix and an unread marker hidden": {prefix: "./", records: "{not json\n", hidden: 1},
+		"a refused prefix and an unreadable peer.json": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n",
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the workspace of the worker (session " + sessionID + ") could not be read"}},
+		"a refused prefix and another session's unread worker": {prefix: "./", records: ownershipMarker(otherSession, "box", mine) + "\n\"unreadable\"\n", other: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the workspace of the worker (session " + otherSession + ") could not be read"}},
+		"a refused prefix and an unread leftover": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n", leftover: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"another session's directory": {prefix: "/srv", instance: mine, recorded: "/old/ffffffffffffffffffffffffffffffff", want: "/srv/" + sessionID, guessed: true,
 			warnings: []string{`records the unsafe workspace "/old/ffffffffffffffffffffffffffffffff"`}},
 		"a parent component": {prefix: "/srv", instance: mine, recorded: "/old/../" + sessionID, want: "/srv/" + sessionID, guessed: true,
@@ -1681,13 +1702,26 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			record.TargetRuntime = &settings
 			controller.State.Sessions.Insert(sessionID, record)
 		}
+		if test.leftover {
+			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, nil)
+			record.State = core.SessionStateError
+			controller.State.Sessions.Insert(sessionID, record)
+		}
 		markedTarget := "box"
 		if test.markedTarget != "" {
 			markedTarget = test.markedTarget
 		}
-		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
+		records := bareMarker(sessionID, markedTarget, test.instance, test.recorded)
+		if test.records != "" {
+			records = test.records
+		}
+		worker := sessionID
+		if test.other {
+			worker = otherSession
+		}
+		host := bareMarkerHost(map[string]string{worker: records}, nil)
 
-		scan := controller.ScanOrphanWorkers(host, false)
+		scan := controller.ScanOrphanWorkers(host, test.all)
 
 		got := ""
 		for _, candidate := range scan.Candidates {
@@ -1708,10 +1742,23 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 				t.Errorf("%s: warning %q does not say %q", name, scan.Warnings[index], want)
 			}
 		}
-		if len(test.warnings) != 0 && test.want == "" {
-			err := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
-			if err == nil || !strings.Contains(err.Error(), test.warnings[0]) {
-				t.Errorf("%s: adoption does not say why it found nothing: %v", name, err)
+		if len(test.warnings) != 0 && test.want == "" && !test.leftover {
+			// An adoption or a destroy that finds nothing says why, but
+			// names no other session's worker.
+			adoption := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
+			named, err := controller.ScanOrphanWorkersOnTarget("box", host, true)
+			requireNoError(t, err)
+			_, destroy := controller.chooseOrphan(&named, sessionID, "box", nil, false, true, host)
+			for _, err := range []error{adoption, destroy} {
+				if err == nil || strings.Contains(err.Error(), otherSession) {
+					t.Errorf("%s: the command names another session: %v", name, err)
+					continue
+				}
+				for _, want := range test.warnings {
+					if !strings.Contains(want, otherSession) && !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: the command does not say %q: %v", name, want, err)
+					}
+				}
 			}
 		}
 	}
@@ -1887,8 +1934,8 @@ func TestABareSSHWorkerAdoptedAfterAPrefixChangeClosesItsRealWorkspace(t *testin
 }
 
 // The environment row outlives a session this build cannot load. Destroying the
-// orphan retires that environment only when the scan names the same workspace;
-// otherwise it stops the worker and leaves the files.
+// orphan retires that environment only when the worker records the same
+// workspace; otherwise it stops the worker and leaves the files.
 func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -1936,6 +1983,55 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	ran := strings.Join(commands, "\n")
 	if !strings.Contains(ran, "rm -rf") || !strings.Contains(ran, "/old/"+sessionID) || strings.Contains(ran, "/srv/") {
 		t.Fatalf("the session's workspace was not removed: %s", ran)
+	}
+}
+
+// A bare SSH worker that records no usable workspace is found at one derived
+// from the prefix as configured now. That guess does not say whose files are
+// there, so an environment of the session at the same path is left alone: the
+// worker is stopped and nothing is removed.
+func TestDestroyingABareSSHOrphanAtAGuessedWorkspaceKeepsTheEnvironmentThere(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	config := core.DefaultConfig()
+	config.Targets["box"] = template
+	for sessionID, records := range map[string]func(marker string) string{
+		"0123456789abcdef0123456789abcdef": withoutPeer,
+		"fedcba9876543210fedcba9876543210": func(marker string) string { return marker + "\n\"unreadable\"\n" },
+	} {
+		record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
+			core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID})
+		settings := core.TargetRuntimeSettingsFromTemplate(template)
+		record.TargetRuntime = &settings
+		requireNoError(t, store.SaveSession(&record))
+		requireNoError(t, store.RetireTestHarness(sessionID))
+		controller := Controller{Config: config, State: core.NewStateState()}
+		var commands []string
+		host := bareMarkerHost(map[string]string{
+			sessionID: records(ownershipMarker(sessionID, "box", identity.String())),
+		}, &commands)
+
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err == nil && (outcome.Retained == nil || outcome.Retained.Workspace != "") {
+				t.Errorf("%s: retained %+v, want the worker stopped and no workspace named", sessionID, outcome.Retained)
+			}
+			return err
+		}))
+
+		environments, err := store.WorkerEnvironments(sessionID)
+		requireNoError(t, err)
+		if len(environments) != 1 || environments[0].Phase == store.EnvironmentPhaseReclaimed {
+			t.Errorf("%s: environments = %+v, want the environment kept", sessionID, environments)
+		}
+		if ran := strings.Join(commands, "\n"); strings.Contains(ran, "rm -rf") || strings.Contains(ran, "/srv/"+sessionID) {
+			t.Errorf("%s: destroy touched the guessed workspace: %s", sessionID, ran)
+		}
 	}
 }
 

@@ -3325,6 +3325,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "%s is not a Git repository; choose another directory": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
       "in": [
         "internal/core/project_picker.go"
@@ -4431,6 +4436,11 @@
     "A Jev API key must use printable ASCII without spaces.": {
       "in": [
         "internal/core/jev_provider.go"
+      ]
+    },
+    "A Move did not deliver your queued prompts; they were returned to your draft.": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "A checkpoint does not preserve the whole environment.": {
@@ -10033,6 +10043,11 @@
         "internal/controller/controller_move_session_admit.go"
       ]
     },
+    "Git source has no repository identity": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Git tracking needs repair": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -12277,11 +12292,6 @@
     "Move confirmation expired; prepare the move again.": {
       "in": [
         "internal/cli/dashboard_actions.go"
-      ]
-    },
-    "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {
@@ -15445,6 +15455,11 @@
     "Remove the fence from this instance's store. Does not start a daemon": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Removed credentials from the Git URL. Configure Git credentials on the target.": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "Removed machine %s and its %d runtime %s.": {
@@ -19573,6 +19588,11 @@
     "The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach. Changing it clears the API key.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "The harness accepted the %s change but no longer offers this setting": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "The harness refused %s.": {
@@ -25251,6 +25271,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "local repository path %s does not exist": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "lock daemon exit waiter: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -25756,6 +25781,11 @@
     "name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "name a project directory: the archived session's own project is no longer on this machine": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "name a task id or use --all": {
@@ -27548,6 +27578,7 @@
     },
     "repository source cannot be empty": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_handlers.go"
       ]
     },
@@ -27639,11 +27670,6 @@
     "restore account login environment for the daemon: %w": {
       "in": [
         "internal/cli/daemon.go"
-      ]
-    },
-    "restore failed: %v": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "restored %s into %s": {
@@ -30627,6 +30653,7 @@
     },
     "use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_handlers.go"
       ]
     },

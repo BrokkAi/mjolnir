@@ -23,6 +23,7 @@ type interleaveStep struct {
 
 type interleaveResult struct {
 	live, rebuilt core.ContinuationEvidence
+	rebuiltErr    error
 	open          *string
 	lastReply     string
 	lastOrdinal   uint64
@@ -43,10 +44,13 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 	history := core.DefaultContextHistory()
 	s.AssessmentContext = &history
 	session := core.MaterializedSessionEmpty("isolated-interleaved-replies")
+	// A prompt takes the next relay ordinal, as the projection records it.
 	prompt := func(id string) {
 		s.AssessmentContext.User(id, []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}})
+		session.AppliedEventOrdinal++
 		session.Transcript = append(session.Transcript, &core.TranscriptItem{
 			StableID: "user:" + id,
+			Position: session.AppliedEventOrdinal,
 			Body: core.TranscriptBodyUser{Content: []json.RawMessage{
 				transcriptTestJSON(map[string]any{"type": "text", "text": "Fix it."}),
 			}},
@@ -104,10 +108,7 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 			}
 		}
 	}
-	rebuilt, err := Evidence(&session)
-	if err != nil {
-		t.Fatalf("daemon evidence: %v", err)
-	}
+	rebuilt, rebuiltErr := Evidence(&session)
 	live := s.AssessmentContext.Evidence()
 	// The worker names a reply by its provider id, the transcript by its item.
 	for i := range live.Messages {
@@ -116,7 +117,7 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 		}
 	}
 	return interleaveResult{
-		live: live, rebuilt: rebuilt, open: s.AssessmentContext.OpenAssistantID,
+		live: live, rebuilt: rebuilt, rebuiltErr: rebuiltErr, open: s.AssessmentContext.OpenAssistantID,
 		lastReply: s.LastReplyItemID, lastOrdinal: s.LastReplyItemOrdinal,
 		locator: core.Build(s.AssessmentContext).MessageIDs,
 	}
@@ -137,9 +138,13 @@ func interleaveSummary(e core.ContinuationEvidence) string {
 // checkExchanges compares the worker's and the daemon's entries as a set
 // within each exchange, sorting each exchange's replies by ID in place: the
 // worker orders replies by when each last drew, the daemon by where each
-// began. Each reply is one joined entry on both sides.
+// began.
+// Each reply is one joined entry on both sides.
 func checkExchanges(t *testing.T, r interleaveResult) {
 	t.Helper()
+	if r.rebuiltErr != nil {
+		t.Fatalf("daemon evidence: %v", r.rebuiltErr)
+	}
 	for _, e := range []core.ContinuationEvidence{r.live, r.rebuilt} {
 		for start := 0; start < len(e.Messages); {
 			end := start + 1
@@ -220,22 +225,153 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 	}
 }
 
-// The worker orders by last drawn write and keeps A over budget.
-// The daemon orders by first position and drops A (#3149).
+// checkSame compares the worker's and the daemon's evidence exactly, order
+// included.
+func checkSame(t *testing.T, r interleaveResult) {
+	t.Helper()
+	if r.rebuiltErr != nil {
+		t.Fatalf("daemon evidence: %v", r.rebuiltErr)
+	}
+	if !reflect.DeepEqual(r.live, r.rebuilt) {
+		t.Fatalf("worker %s differs from daemon %s", interleaveSummary(r.live), interleaveSummary(r.rebuilt))
+	}
+}
+
+// seededLocator is the question locator's reply IDs over the history the
+// daemon seeds a worker with (continuationService.startSeed).
+func seededLocator(e core.ContinuationEvidence) []string {
+	return core.Build(&core.ContextHistory{Messages: e.Messages, AuthorizationComplete: true, AssistantHistoryOmitted: e.AssistantHistoryOmitted}).MessageIDs
+}
+
+// A reply that resumes after others and asks the turn's question is kept on
+// both sides, so neither gives it up to the budget (#3149): the worker
+// moves its entry to the end, and the daemon keeps every reply of the
+// latest exchange written after the newest one began. The daemon places A
+// where it began.
 func TestLiveHistoryKeepsTheTurnsReplyOverTheBudget(t *testing.T) {
 	big := func(c string, n int) string { return strings.Repeat(c, n) }
+	question := " Shall I commit?"
 	r := replayInterleaved(t, true, []interleaveStep{
-		{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)}, {id: "A", text: big("d", 3*1024) + " Shall I commit?"},
+		{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)},
+		{id: "A", text: big("d", 3*1024-len(question)) + question},
 	})
 	t.Logf("worker history:   %s locator=%q", interleaveSummary(r.live), r.locator)
 	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
-	var ids []string
-	for _, m := range r.live.Messages {
-		ids = append(ids, m.ID)
-	}
-	if want := []string{"user:0", "agent:C", "agent:A"}; !reflect.DeepEqual(ids, want) || !r.live.AssistantHistoryOmitted ||
+	if want := []string{"user:0", "agent:C", "agent:A"}; !reflect.DeepEqual(evidenceIDs(r.live), want) || !r.live.AssistantHistoryOmitted ||
 		r.lastReply != "agent:A" || len(r.locator) == 0 || r.locator[len(r.locator)-1] != "A" {
-		t.Fatalf("worker history %q (omitted %v), last reply %q, locator %q", ids, r.live.AssistantHistoryOmitted, r.lastReply, r.locator)
+		t.Fatalf("worker history %q (omitted %v), last reply %q, locator %q", evidenceIDs(r.live), r.live.AssistantHistoryOmitted, r.lastReply, r.locator)
+	}
+	if want := []string{"user:0", "agent:A", "agent:C"}; !reflect.DeepEqual(evidenceIDs(r.rebuilt), want) || !r.rebuilt.AssistantHistoryOmitted {
+		t.Fatalf("daemon evidence %q (omitted %v)", evidenceIDs(r.rebuilt), r.rebuilt.AssistantHistoryOmitted)
+	}
+	if locator := seededLocator(r.rebuilt); !reflect.DeepEqual(locator, []string{"agent:A", "agent:C"}) {
+		t.Fatalf("seeded locator %q", locator)
+	}
+	checkExchanges(t, r)
+}
+
+// A reply over the entry size is kept by its head and tail on both sides,
+// so a long resumed reply still fits and its question at the end survives.
+func TestLiveHistoryKeepsALongResumedReplyTrimmed(t *testing.T) {
+	big := func(c string, n int) string { return strings.Repeat(c, n) }
+	var steps []interleaveStep
+	steps = append(steps, interleaveStep{id: "A", text: big("a", 3*1024)}, interleaveStep{id: "B", text: big("b", 6*1024)}, interleaveStep{id: "C", text: big("c", 6*1024)})
+	// The resumed reply streams 20 KiB in 1 KiB chunks, more than the whole
+	// assistant budget.
+	for range 20 {
+		steps = append(steps, interleaveStep{id: "A", text: big("d", 1024)})
+	}
+	steps = append(steps, interleaveStep{id: "A", text: " Shall I commit?"})
+	r := replayInterleaved(t, true, steps)
+	t.Logf("worker history:   %s", interleaveSummary(r.live))
+	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
+	if r.rebuiltErr != nil || len(r.rebuilt.Messages) != 3 {
+		t.Fatalf("daemon evidence %s, %v", interleaveSummary(r.rebuilt), r.rebuiltErr)
+	}
+	a := r.rebuilt.Messages[1]
+	if a.ID != "agent:A" || !strings.HasSuffix(a.Text, " Shall I commit?") || !strings.Contains(a.Text, "bytes omitted from the middle") {
+		t.Fatalf("resumed reply %s", interleaveSummary(core.ContinuationEvidence{Messages: []core.EvidenceMessage{a}}))
+	}
+	checkExchanges(t, r)
+}
+
+// A provider message that resumes after the person's next prompt is one
+// transcript item, so the daemon cannot tell its text before the prompt
+// from its text after it. It places the item where it began: a question
+// asked before the person answered stays before the answer. With no other
+// reply after the prompt the evidence ends with the person's message and is
+// refused, as when no seed is possible; a reply begun later and written
+// after it makes it whole. When the resumed message wrote after the newest
+// reply began, it may be the turn's reply, and the evidence is refused.
+func TestResumedReplyAfterAPromptStaysBeforeThePrompt(t *testing.T) {
+	steps := []interleaveStep{{id: "A", text: "Shall I commit?"}, {user: true}, {id: "A", text: " Understood."}}
+	r := replayInterleaved(t, true, steps)
+	t.Logf("worker history:   %s locator=%q", interleaveSummary(r.live), r.locator)
+	if !reflect.DeepEqual(r.locator, []string{"A"}) || r.live.Messages[len(r.live.Messages)-1].Text != " Understood." {
+		t.Fatalf("worker history %s, locator %q", interleaveSummary(r.live), r.locator)
+	}
+	if r.rebuiltErr == nil || !strings.Contains(r.rebuiltErr.Error(), "missing final assistant reply") {
+		t.Fatalf("daemon evidence %s, %v", interleaveSummary(r.rebuilt), r.rebuiltErr)
+	}
+	r = replayInterleaved(t, true, append(steps, interleaveStep{id: "B", text: "Left it uncommitted."}))
+	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
+	want := []core.EvidenceMessage{
+		{ID: "user:0", Role: "user", Text: "Fix it."},
+		{ID: "agent:A", Role: "assistant", Text: "Shall I commit? Understood."},
+		{ID: "user:2", Role: "user", Text: "Fix it."},
+		{ID: "agent:B", Role: "assistant", Text: "Left it uncommitted."},
+	}
+	if r.rebuiltErr != nil || !reflect.DeepEqual(r.rebuilt.Messages, want) {
+		t.Fatalf("daemon evidence %s, %v", interleaveSummary(r.rebuilt), r.rebuiltErr)
+	}
+	if locator := seededLocator(r.rebuilt); !reflect.DeepEqual(locator, []string{"agent:B"}) {
+		t.Fatalf("seeded locator %q", locator)
+	}
+	r = replayInterleaved(t, true, []interleaveStep{
+		{id: "A", text: "Shall I commit?"}, {user: true}, {id: "B", text: "Checking."}, {id: "A", text: " Understood."},
+	})
+	if r.rebuiltErr == nil || !strings.Contains(r.rebuiltErr.Error(), "resumed across the latest prompt") {
+		t.Fatalf("daemon evidence %s, %v", interleaveSummary(r.rebuilt), r.rebuiltErr)
+	}
+}
+
+// A chunk that draws nothing, written to an older reply after the turn's
+// reply drew, moves neither side: the turn's reply stays last.
+func TestNonDrawingChunkKeepsTheTurnsReplyLast(t *testing.T) {
+	for name, text := range map[string]string{"escape": "\x1b[0m", "line break": "\n"} {
+		t.Run(name, func(t *testing.T) {
+			r := replayInterleaved(t, true, []interleaveStep{
+				{id: "A", text: "Tests pass."}, {id: "B", text: "Shall I commit?"}, {id: "A", text: text},
+			})
+			t.Logf("worker history:   %s", interleaveSummary(r.live))
+			t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
+			if want := []string{"user:0", "agent:A", "agent:B"}; !reflect.DeepEqual(evidenceIDs(r.rebuilt), want) {
+				t.Fatalf("daemon evidence %q, want %q", evidenceIDs(r.rebuilt), want)
+			}
+			checkSame(t, r)
+		})
+	}
+}
+
+// A chunk that draws nothing still counts as a write in the transcript, so
+// the reply that got it may have drawn last: the daemon keeps it with the
+// turn's reply and gives up an older one, never the turn's reply. When the
+// replies that may have drawn last do not fit, the evidence is refused.
+func TestNonDrawingChunksNeverCostTheTurnsReply(t *testing.T) {
+	big := func(c string) string { return strings.Repeat(c, 6000) }
+	steps := []interleaveStep{{id: "A", text: big("a")}, {id: "B", text: big("b")}, {id: "C", text: big("c") + " Shall I commit?"}, {id: "A", text: "\n"}}
+	r := replayInterleaved(t, true, steps)
+	t.Logf("worker history:   %s", interleaveSummary(r.live))
+	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
+	if want := []string{"user:0", "agent:A", "agent:C"}; r.rebuiltErr != nil || !reflect.DeepEqual(evidenceIDs(r.rebuilt), want) || !r.rebuilt.AssistantHistoryOmitted {
+		t.Fatalf("daemon evidence %q omitted %t, %v; want %q omitted", evidenceIDs(r.rebuilt), r.rebuilt.AssistantHistoryOmitted, r.rebuiltErr, want)
+	}
+	r = replayInterleaved(t, true, append(steps, interleaveStep{id: "B", text: "\x1b[0m"}))
+	if r.rebuiltErr == nil || !strings.Contains(r.rebuiltErr.Error(), "possible final replies exceed evidence budget") {
+		t.Fatalf("daemon evidence %s, %v", interleaveSummary(r.rebuilt), r.rebuiltErr)
+	}
+	if want := []string{"user:0", "agent:B", "agent:C"}; !reflect.DeepEqual(evidenceIDs(r.live), want) {
+		t.Fatalf("worker history %q, want %q", evidenceIDs(r.live), want)
 	}
 }
 

@@ -311,6 +311,7 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 	requireNoError(t, os.WriteFile(filepath.Join(legacyWT, "session.txt"), []byte("unstaged edit\n"), 0o666))
 	requireNoError(t, os.WriteFile(filepath.Join(legacyWT, "untracked.txt"), []byte("untracked\n"), 0o666))
 
+	store.TestGit(legacyWT, []string{"worktree", "add", "--detach", "nested"})
 	// Capture a legacy DeltaFrom snapshot whose saved branch is `main`
 	// (which already exists on origin at a different commit -> collision!).
 	snapshot, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, legacyWT, &checkpoint.GitCollectionSpec{
@@ -359,6 +360,20 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 		SourceProjectDirectory: source,
 		Kind:                   core.ManagedCheckoutKindWorktree,
 		Target:                 core.ManagedWorktreeTargetLocal{},
+	}
+	for _, kind := range []string{"linked", "clone"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("LC_ALL", "C")
+			clone := upgradeLegacyWorktreeToClone(&legacyRecord, "legacy-"+kind)
+			var check func()
+			executor := &staleRegistrationExecutor{afterClone: func(staging string) {
+				check = occupyLegacyRegistration(t, staging, clone.WorktreeRoot, kind)
+			}}
+			_, err := restoreLegacyWorktreeAsManagedClone(executor, &clone, archivePath, &verified.Manifest, nil)
+			requireNoError(t, err)
+			check()
+			checkLegacyNested(t, clone.WorktreeRoot)
+		})
 	}
 	upgradedClone := upgradeLegacyWorktreeToClone(&legacyRecord, "legacy-sess")
 	if upgradedClone.Kind != core.ManagedCheckoutKindClone {
@@ -775,5 +790,83 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 	}
 	if _, err := os.Stat(external); err != nil {
 		t.Fatalf("the external checkout is gone: %v", err)
+	}
+}
+
+// A fresh legacy clone has no other registrations unless another process
+// creates one while the clone is being restored.
+type staleRegistrationExecutor struct {
+	core.ProcessExecutor
+	afterClone func(string)
+}
+
+func (e *staleRegistrationExecutor) Execute(c *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.ProcessExecutor.Execute(c)
+	if err == nil && out.Status == 0 && c.Purpose == "clone origin for legacy worktree resume" {
+		e.afterClone(c.Args[len(c.Args)-1])
+	}
+	return out, err
+}
+
+func occupyLegacyRegistration(t *testing.T, repo, published, kind string) func() {
+	temp := t.TempDir()
+	other := filepath.Join(temp, "other")
+	occupied := filepath.Join(temp, "occupied")
+	repairGit(t, repo, "worktree", "add", "--detach", occupied)
+	requireNoError(t, os.Rename(occupied, filepath.Join(temp, "moved")))
+	repairGit(t, temp, "clone", repo, other)
+	if kind == "linked" {
+		repairGit(t, other, "worktree", "add", "--detach", occupied)
+	} else {
+		repairGit(t, temp, "clone", other, occupied)
+	}
+	// Compare the whole registration and either the foreign .git file
+	// or the regular clone's entire .git directory.
+	files := func(root string) map[string]string {
+		result := map[string]string{}
+		requireNoError(t, filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			name, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			raw, err := os.ReadFile(path)
+			result[name] = string(raw)
+			return err
+		}))
+		return result
+	}
+	dotGit := filepath.Join(occupied, ".git")
+	const registration = ".git/worktrees/occupied"
+	before, old := files(dotGit), files(filepath.Join(repo, registration))
+	admin := repairGit(t, occupied, "rev-parse", "--absolute-git-dir")
+	return func() {
+		if got := repairGit(t, occupied, "rev-parse", "--absolute-git-dir"); got != admin || !reflect.DeepEqual(files(dotGit), before) {
+			t.Error("recovery changed unrelated checkout")
+		}
+		if !reflect.DeepEqual(files(filepath.Join(published, registration)), old) {
+			t.Error("recovery changed unrelated registration")
+		}
+	}
+}
+
+func checkLegacyNested(t *testing.T, root string) {
+	nested := filepath.Join(root, "nested")
+	list := repairGit(t, root, "worktree", "list", "--porcelain")
+	for _, path := range []string{root, nested} {
+		repairGit(t, path, "status", "--porcelain")
+		real, err := core.Canonicalize(path)
+		requireNoError(t, err)
+		if !strings.Contains(list, "worktree "+filepath.ToSlash(real)+"\n") {
+			t.Fatalf("missing %s in %s", real, list)
+		}
+	}
+	common := func(path string) string {
+		return repairGit(t, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	}
+	if !core.HostPathEqual(common(nested), common(root)) {
+		t.Fatal("wrong common directory")
 	}
 }

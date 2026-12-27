@@ -64,6 +64,43 @@ func recordCatalogueMode(snapshot *RelaySnapshot, previous []acpschema.SessionCo
 	}
 }
 
+// ConfigInUse is the value the session uses for key, as every surface reads
+// it; offered is false when the catalogue no longer offers the selector. A
+// mode key reads what recordCatalogueMode kept, model and effort the
+// effective pair, and any other selector the value the catalogue reports, or
+// the applied value when it reports none.
+func (s *RelaySnapshot) ConfigInUse(key string) (value string, offered bool) {
+	if IsSessionModeKey(key) {
+		value, offered = s.Config[key]
+		return value, offered
+	}
+	option := FindSessionConfigOption(s.ConfigOptions, key)
+	if option == nil {
+		return "", false
+	}
+	selects := func(canonical string) bool {
+		found := FindSessionConfigOption(s.ConfigOptions, canonical)
+		return found != nil && found.ID == option.ID
+	}
+	var inUse *string
+	switch effective := EffectiveSessionConfigFromOperational(s.Config, s.ConfigOptions); {
+	case selects("model"):
+		inUse = effective.Model
+	case selects("effort"):
+		inUse = effective.Effort
+	default:
+		if current := ConfigCurrentValue(s.ConfigOptions, key); current != nil && strings.TrimSpace(*current) != "" {
+			inUse = current
+		} else if applied, ok := s.Config[key]; ok {
+			inUse = &applied
+		}
+	}
+	if inUse == nil {
+		return "", false
+	}
+	return *inUse, true
+}
+
 // ModeRestatements is what a journal reader that keeps only configuration
 // values needs to hold the mode this snapshot's fold resolved. The transcript
 // projection replaces its values with each catalogue and ignores mode lists

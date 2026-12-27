@@ -769,7 +769,7 @@ func TestAgentMessageThroughAnOrdinalIgnoresNewerReplies(t *testing.T) {
 	dtOK(t, SaveMaterializedSessionTo(database, &materialized))
 	connection := dtOpen(t, database)
 	through := func(ordinal *uint64) *string {
-		_, text, ok, err := lastMaterializedAgentMessageIn(connection, "session-1", 0, nil, ordinal)
+		_, text, ok, err := lastMaterializedAgentMessageIn(connection, "session-1", 0, ordinal)
 		dtOK(t, err)
 		if !ok {
 			return nil
@@ -1607,7 +1607,7 @@ func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T)
 		Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"earlier report"}}`)},
 		Streaming: false,
 	}
-	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',?1)",
+	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,update_ordinal,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',3,?1)",
 		string(dtMust(databaseMarshalJSON(agent))))
 	for _, key := range []string{"parent-1", "parent-2"} {
 		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('session-1',?1,1,'wake','mailbox-wake-12345678',1)", key)

@@ -958,6 +958,10 @@ type RuntimeEventElicitationRequested struct {
 	Request ElicitationRequest `json:"request"`
 	// Words is the request's texts in pieces, when Mjolnir asks it itself.
 	Words *ElicitationWords `json:"words,omitempty"`
+	// DelegatedToParent: the form went to the parent agent and its ACP
+	// request was answered cancel as it was shown, so the relay records it
+	// shown and closed in one step. Worker-local; never serialized.
+	DelegatedToParent bool `json:"-"`
 }
 
 type RuntimeEventGuardianReviewed struct {
@@ -1678,20 +1682,12 @@ func EffectiveSessionConfigFromOperational(values map[string]string, options []s
 // AcpSessionFactsFromOperational reads the facts out of one relay
 // operational snapshot.
 func AcpSessionFactsFromOperational(harnessKind HarnessKind, configuration map[string]string, configOptions []schema.SessionConfigOption, modes *schema.SessionModeState) AcpSessionFacts {
-	values := make(map[string]any, len(configuration))
-	for key, value := range configuration {
-		values[key] = value
-	}
-	surface := AcpSessionSurfaceFromConfiguration(values)
+	var surface AcpSessionSurface
 	surface.SetHarnessKind(harnessKind)
 	surface.SetConfigOptions(configOptions)
 	effective := EffectiveSessionConfigFromOperational(configuration, configOptions)
 	surface.setEffectiveSelectors(effective.Model, effective.Effort)
-	if modes != nil {
-		copied := *modes
-		modes = &copied
-	}
-	surface.SetSessionModes(modes)
+	surface.AdoptOperationalModes(configuration, modes)
 	return AcpSessionFacts{surface: surface}
 }
 

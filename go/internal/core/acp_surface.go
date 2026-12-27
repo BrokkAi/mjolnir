@@ -53,9 +53,14 @@ const (
 // AcpSessionSurface is the ACP controls and commands available to one live
 // session.
 type AcpSessionSurface struct {
-	harnessKind           *HarnessKind
-	configOptions         []schema.SessionConfigOption
-	sessionModes          *schema.SessionModeState
+	harnessKind   *HarnessKind
+	configOptions []schema.SessionConfigOption
+	sessionModes  *schema.SessionModeState
+	// modeOutsideCatalogue is the current mode reported outside the option
+	// catalogue: by the legacy session modes on a live surface, or by the
+	// relay fold on a surface that adopted operational state. It is the mode
+	// when the catalogue has no mode value.
+	modeOutsideCatalogue  *string
 	currentMode           *string
 	agentCommands         []schema.AvailableCommand
 	currentModel          *string
@@ -112,14 +117,41 @@ func (s *AcpSessionSurface) ConfigOptions() []schema.SessionConfigOption {
 	return s.configOptions
 }
 
+// SetSessionModes takes the legacy session modes an agent reported live,
+// current mode included.
 func (s *AcpSessionSurface) SetSessionModes(modes *schema.SessionModeState) {
-	// The surface owns its copy, as Rust's by-value Option does:
-	// ApplyCurrentModeUpdate writes into it.
+	var current *string
+	if modes != nil {
+		mode := string(modes.CurrentModeID)
+		current = &mode
+	}
+	s.setSessionModes(modes, current)
+}
+
+// AdoptOperationalModes takes the session's modes from a relay snapshot's
+// operational state. Outside the catalogue, the relay fold owns the current
+// mode and keeps it in configuration. It leaves the mode out on purpose when
+// the catalogue drops the selector that set it, and when a fresh open or a
+// harness change forgets it, while the legacy list keeps its last current
+// mode. So the legacy list only says which modes are offered (#3201).
+func (s *AcpSessionSurface) AdoptOperationalModes(configuration map[string]string, modes *schema.SessionModeState) {
+	var current *string
+	if mode, ok := configuration[s.modeConfigKey()]; ok {
+		current = &mode
+	}
+	s.setSessionModes(modes, current)
+}
+
+func (s *AcpSessionSurface) setSessionModes(modes *schema.SessionModeState, current *string) {
+	// The surface owns its copy, as Rust's by-value Option does.
+	// modeOutsideCatalogue holds the current mode, so the copy carries none.
 	if modes != nil {
 		copied := *modes
+		copied.CurrentModeID = ""
 		modes = &copied
 	}
 	s.sessionModes = modes
+	s.modeOutsideCatalogue = current
 	s.syncPlanMode()
 }
 
@@ -127,9 +159,7 @@ func (s *AcpSessionSurface) ApplyCurrentModeUpdate(mode string) {
 	if s.modeConfigKey() == "collaboration_mode" {
 		return
 	}
-	if s.sessionModes != nil {
-		s.sessionModes.CurrentModeID = schema.SessionModeId(mode)
-	}
+	s.modeOutsideCatalogue = &mode
 	if s.planModeChangePending {
 		return
 	}
@@ -390,11 +420,7 @@ func (s *AcpSessionSurface) syncPlanMode() {
 	if value := ConfigCurrentValue(s.configOptions, s.modeConfigKey()); value != nil {
 		s.currentMode = value
 	} else if s.harnessKind == nil || *s.harnessKind != HarnessKindCodex {
-		s.currentMode = nil
-		if s.sessionModes != nil {
-			mode := string(s.sessionModes.CurrentModeID)
-			s.currentMode = &mode
-		}
+		s.currentMode = s.modeOutsideCatalogue
 	}
 }
 
