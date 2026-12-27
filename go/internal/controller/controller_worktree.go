@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -807,7 +808,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		if reference, ok := cached.refs[branch]; ok {
 			return branch, reference, nil
 		}
-		if origin.Status == 0 && !core.FetchesBranch(cached.specs, "origin", branch) {
+		if origin.Status == 0 && !core.FetchesBranch(cached.specs, branch) {
 			// Advice to fetch a branch origin does not have would leave a
 			// refspec that fails every later fetch.
 			advertised, err := originNetworkGitStdout(
@@ -865,7 +866,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		}
 		reference, ok := cached.refs[branch]
 		if !ok {
-			if !core.FetchesBranch(cached.specs, "origin", branch) {
+			if !core.FetchesBranch(cached.specs, branch) {
 				return "", "", unfetchableOriginBranch(branch)
 			}
 			// The fetch above brings it, so origin changed its default
@@ -895,15 +896,14 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 // the refusals for a remote's URL do (resolveLocalRepositoryWithRemote in
 // core). Its command holds no branch name, so it needs no shell quoting.
 func unfetchableOriginBranch(branch string) error {
-	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from",
+	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-all remote.origin.fetch` lists origin's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec writes and that no ^ refspec excludes, then try again; or select a local branch to start from",
 		core.RustDebugString("refs/heads/"+branch))
 }
 
 // sourceOriginBranches are the refs of a user's checkout that hold origin's
 // branches. The checkout's fetch refspecs decide which of its
 // remote-tracking refs those are, not the path `refs/remotes/origin/`: they
-// can put origin's branches elsewhere under `refs/remotes/`, and a remote
-// named, for example, origin/fork writes under that path (#2894).
+// can put origin's branches elsewhere under `refs/remotes/` (#2894).
 type sourceOriginBranches struct {
 	// refs maps each of origin's branches to the ref that holds it
 	// (core.TrackedBranch). When two refspecs write one
@@ -918,9 +918,9 @@ type sourceOriginBranches struct {
 	// head is the branch origin's cached HEAD shows (core.CachedRemoteHead)
 	// when tracked holds its target and its name is UTF-8 text, or empty.
 	head string
-	// specs are every remote's fetch refspecs, which decide whether a
+	// specs are origin's fetch refspecs, which decide whether a
 	// fetch from origin can bring a branch refs lacks.
-	specs map[string][]string
+	specs []string
 }
 
 type sourceOriginRef struct {
@@ -939,11 +939,12 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return sourceOriginBranches{}, err
 	}
-	specs, err := core.ParseFetchRefspecs(&output)
+	byRemote, err := core.ParseFetchRefspecs(&output)
 	if err != nil {
 		return sourceOriginBranches{}, err
 	}
-	if len(specs["origin"]) == 0 {
+	specs := byRemote["origin"]
+	if len(specs) == 0 {
 		return sourceOriginBranches{specs: specs}, nil
 	}
 	// A broken symref is left out, with a warning on standard error.
@@ -977,7 +978,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 		if kind != "commit" {
 			continue
 		}
-		if branch, ok := core.TrackedBranch(specs, "origin", name); ok {
+		if branch, ok := core.TrackedBranch(specs, name); ok {
 			reference := sourceOriginRef{ref: name, branch: branch, commit: commit}
 			branches.tracked = append(branches.tracked, reference)
 			if _, held := branches.refs[branch]; !held || reference.gitNamed() {
@@ -1335,8 +1336,7 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 		project = &copied
 		record.Project = project
 	}
-	if !project.Bundle.SameRepositoryDefinition(conversion.project.Bundle) ||
-		!projectIdentitiesEqual(project.Identities, conversion.project.Identities) {
+	if !sameAcceptedProject(project, &conversion.project) {
 		return errors.New("the accepted project changed while preparing the checkout transition")
 	}
 	// Copy on write: the snapshot may be shared with the conversion.
@@ -1359,17 +1359,11 @@ func optionalStringsEqual(a *string, b *string) bool {
 	return *a == *b
 }
 
-func projectIdentitiesEqual(a map[string]core.RepositoryIdentity, b map[string]core.RepositoryIdentity) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for id, identity := range a {
-		other, ok := b[id]
-		if !ok || identity != other {
-			return false
-		}
-	}
-	return true
+// sameAcceptedProject reports whether two snapshots describe the same
+// accepted project: the same repository definition, each repository
+// resolved to the same identity. Sources and sizing may differ.
+func sameAcceptedProject(a, b *core.ProjectBundleSnapshot) bool {
+	return a.Bundle.SameRepositoryDefinition(b.Bundle) && maps.Equal(a.Identities, b.Identities)
 }
 
 // A resume that changes how a session is represented, resolved before the

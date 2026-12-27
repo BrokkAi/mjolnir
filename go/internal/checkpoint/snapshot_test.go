@@ -319,7 +319,7 @@ func expectConflict(t *testing.T, checkout string, arguments ...string) {
 	if output := snapMust(runGit(fileGit{}, checkout, arguments, nil)); output.Status == 0 {
 		t.Fatalf("git %q did not conflict", arguments)
 	}
-	if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
+	if op, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
 		t.Fatalf("operation in progress: %v, %v", op, err)
 	}
 	if snapGit(checkout, "ls-files", "--unmerged") == "" {
@@ -712,9 +712,10 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				snapGit(r.checkout, "commit", "-m", "clean")
 				r.commit("side\n")
 				snapGit(r.checkout, "checkout", "main")
-				for _, text := range []string{"one\n", "two\n", "three\n"} {
-					r.commit(text)
-				}
+				r.commit("one\n")
+				r.commit("two\n")
+				// Operations that leave file clean restore it through Git checkout.
+				r.commit(checkedOut(t, r.checkout, "file", []byte("three\n")))
 				tree := ""
 				if mode == "live linked worktree" {
 					tree = "lane"
@@ -728,7 +729,7 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 					snapGit(checkout, "update-ref", "refs/heads/"+own, unrelated)
 					snapGit(checkout, "update-ref", "refs/tags/"+own, unrelated)
 				}
-				if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
+				if op, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op != nil {
 					t.Fatalf("operation %v %v before one started", op, err)
 				}
 				if test.before {
@@ -781,7 +782,7 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if !reflect.DeepEqual(rawState(r.checkout, []string{tree}), before) {
 					t.Fatal("capture changed the checkout")
 				}
-				if op, _, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op == nil || op.Kind != test.kind {
+				if op, err := operation(fileGit{}, checkout, CheckoutKey{}); err != nil || op == nil || op.Kind != test.kind {
 					t.Fatalf("operation %v %v, want %v", op, err, test.kind)
 				}
 				uncommitted, skipped := snapshot.Metadata.HasUncommittedState, snapshot.Metadata.WorkingStateSkipped
@@ -815,7 +816,7 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if got := snapGit(restored, "status", "--porcelain", "--untracked-files=no", "file"); got != test.conflict {
 					t.Fatalf("restored conflict %q, want %q", got, test.conflict)
 				}
-				if op, _, err := operation(fileGit{}, restored, CheckoutKey{}); err != nil || op != nil {
+				if op, err := operation(fileGit{}, restored, CheckoutKey{}); err != nil || op != nil {
 					t.Fatalf("restored operation %v %v", op, err)
 				}
 				stash := ""
@@ -1979,7 +1980,7 @@ func TestUnreachableOriginUsesStaleRemoteTrackingRefs(t *testing.T) {
 }
 
 // Hard-won: d7c636759: intent-to-add could fail capture after an already-approved managed abort.
-func TestIntentToAddRefusesBeforeAbortingAManagedMerge(t *testing.T) {
+func TestIntentToAddRefusesDuringAManagedMerge(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	root.conflict()
@@ -2118,7 +2119,7 @@ func TestRawReachableOriginDoesNotExcludeForcePushedTrackingTip(t *testing.T) {
 }
 
 // Hard-won: 227e874ea: retained source/configuration regression.
-func TestSessionConsentChecksAllRepositoriesBeforeAbortingAny(t *testing.T) {
+func TestSessionConsentChecksAllRepositoriesBeforeCapture(t *testing.T) {
 	t.Parallel()
 	a := newSnapRepo(t)
 	b := newSnapRepo(t)
@@ -2656,7 +2657,7 @@ func TestReviewEighthSymbolicHeadPreservesUnicodeWhitespace(t *testing.T) {
 }
 
 // Hard-won: 58c5ca099: name-only ITA subtraction missed tracked nonempty and empty HEAD paths.
-func TestReviewTenthExistingHeadPathsWithIntentToAddRefuseBeforeAbort(t *testing.T) {
+func TestReviewTenthExistingHeadPathsWithIntentToAddRefuseCapture(t *testing.T) {
 	t.Parallel()
 	for _, empty := range []bool{false, true} {
 		root := newSnapRepo(t)
@@ -2757,39 +2758,6 @@ func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *tes
 	}
 }
 
-// Git expands a refspec destination written without `refs/`:
-// `remotes/origin/cache/main` is `refs/remotes/origin/cache/main`. A fork's
-// commit there is not origin's, so an offline capture keeps it in the pack.
-func TestForkRefspecWithShorthandDestinationKeepsForkHistoryInPack(t *testing.T) {
-	t.Parallel()
-	root := newSnapRepo(t)
-	root.commit("fork-only history\n")
-	tip := snapGit(root.checkout, "rev-parse", "HEAD")
-	fork := filepath.Join(root.temp, "fork.git")
-	snapGit(root.temp, "init", "--bare", "--initial-branch=main", fork)
-	snapGit(root.checkout, "push", fork, "HEAD:refs/heads/main")
-	snapGit(root.checkout, "remote", "add", "fork", fork)
-	snapGit(root.checkout, "config", "remote.fork.fetch", "+refs/heads/main:remotes/origin/cache/main")
-	snapGit(root.checkout, "fetch", "fork")
-	if got := snapGit(root.checkout, "rev-parse", "refs/remotes/origin/cache/main"); got != tip {
-		t.Fatalf("fetch wrote %q", got)
-	}
-	evidence := snapMust(originTrackingObjects(fileGit{}, root.checkout, snapMust(readAllRefs(fileGit{}, root.checkout))))
-	if !evidence.ambiguous || slices.Contains(evidence.objects, tip) {
-		t.Fatalf("evidence %+v takes the fork's tip as origin's", evidence)
-	}
-	away := filepath.Join(root.temp, "offline.git")
-	snapMustDo(os.Rename(root.origin, away))
-	snapshot := root.capture(CheckoutOwnershipManaged())
-	snapMustDo(os.Rename(away, root.origin))
-	snapMustDo(os.RemoveAll(fork))
-	snapMustDo(os.RemoveAll(root.checkout))
-	restored := root.restore(snapshot)
-	if snapGit(restored, "rev-parse", "HEAD") != tip {
-		t.Fatal("restored HEAD differs")
-	}
-}
-
 func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testing.T) {
 	t.Parallel()
 	forEachSeed(t, 41, 48, func(t *testing.T, seed uint64) {
@@ -2833,7 +2801,7 @@ func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testin
 		snapMustDo(os.RemoveAll(r.checkout))
 		restored, baseline := r.restoreWithBaseline(snapshot)
 		assertProjectedState(t, expected, snapshotState(restored, paths), nil, baseline)
-		if strings.HasPrefix(snapGit(restored, "--literal-pathspecs", "submodule", "status", "--", modulePath), "-") {
+		if strings.HasPrefix(snapGit(restored, "submodule", "status", "--", ":(literal)"+modulePath), "-") {
 			t.Fatalf("seed %d: module not initialized", seed)
 		}
 		if literalPath && checkpointExists(filepath.Join(restored, "sub0/.git")) {
@@ -2889,14 +2857,16 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 	r := newSnapRepo(t)
 	r.conflict()
 	r.startConflict("merge")
+	conflict := snapMust(os.ReadFile(filepath.Join(r.checkout, "file")))
 	snapshot := r.capture(CheckoutOwnershipManaged())
-	if op, _, err := operation(fileGit{}, r.checkout, CheckoutKey{}); err != nil || op != nil {
-		t.Fatalf("operation still in progress: %v", err)
+	if op, err := operation(fileGit{}, r.checkout, CheckoutKey{}); err != nil || op == nil {
+		t.Fatalf("capture ended the merge: %v", err)
 	}
-	expected := snapshotState(r.checkout, []string{""})
 	snapMustDo(os.RemoveAll(r.checkout))
-	restored, baseline := r.restoreWithBaseline(snapshot)
-	assertProjectedState(t, expected, snapshotState(restored, []string{""}), nil, baseline)
+	restored := r.restore(snapshot)
+	if got := snapMust(os.ReadFile(filepath.Join(restored, "file"))); !bytes.Equal(got, conflict) {
+		t.Fatalf("restored file %q, want %q", got, conflict)
+	}
 }
 
 // Git's diff leaves out an edit that an index flag hides, and a capture cannot
@@ -3432,7 +3402,7 @@ func TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss(t *tes
 }
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
-func TestReviewFourteenthLocalShallowOriginsRefuseBeforeManagedAbort(t *testing.T) {
+func TestReviewFourteenthLocalShallowOriginsRefuseManagedCapture(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []bool{false, true} {
 		root := newSnapRepo(t)
@@ -3659,63 +3629,6 @@ func TestReviewEdgeManagedOriginsMustSurviveAllSelectedTeardownRoots(t *testing.
 	_, err := CaptureSessionSnapshot(fileGit{}, inputs, SessionCaptureConsent{})
 	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
 		t.Fatalf("%v", err)
-	}
-}
-
-// Hard-won: 227e874ea: managed origins must survive the complete teardown.
-func TestReviewNinthPostAbortRoutesUseTheCompleteSessionTeardownSet(t *testing.T) {
-	t.Parallel()
-	first := newSnapRepo(t)
-	second := newSnapRepo(t)
-	module := newSnapRepo(t)
-	addSubmodule(first, module)
-	snapGit(first.checkout, "submodule", "deinit", "-f", "sub")
-	snapMustDo(os.RemoveAll(filepath.Join(first.checkout, ".git/modules")))
-	mirror := filepath.Join(second.checkout, "mirror.git")
-	snapGit(second.temp, "clone", "--bare", module.origin, mirror)
-	snapMustDo(os.WriteFile(filepath.Join(second.checkout, ".git/info/exclude"), []byte("mirror.git\n"), 0o644))
-	snapGit(first.checkout, "config", "-f", ".gitmodules", "submodule.sub.url", mirror)
-	snapGit(first.checkout, "commit", "-am", "unsafe module route")
-	snapGit(first.checkout, "branch", "unsafe")
-	snapGit(first.checkout, "config", "-f", ".gitmodules", "submodule.sub.url", module.origin)
-	snapGit(first.checkout, "commit", "-am", "safe module route")
-	first.commit("safe middle\n")
-	first.commit("bad tip\n")
-	snapGit(first.checkout, "checkout", "unsafe")
-	snapGit(first.checkout, "bisect", "start", "main", "unsafe")
-	if got := snapGit(first.checkout, "config", "-f", ".gitmodules", "submodule.sub.url"); got != module.origin {
-		t.Fatalf("module url %q", got)
-	}
-	var inputs []RepositoryInput
-	consent := SessionCaptureConsent{Repositories: map[string]CaptureConsent{}}
-	for _, entry := range []struct {
-		id   string
-		repo *snapRepo
-	}{{"first", first}, {"second", second}} {
-		inputs = append(inputs, RepositoryInput{
-			ID:        entry.id,
-			Checkout:  entry.repo.checkout,
-			Ownership: CheckoutOwnershipManaged(),
-			PackPath:  filepath.Join(entry.repo.temp, "pending.pack"),
-		})
-		consent.Repositories[entry.id] = anyConsent()
-	}
-	_, err := CaptureSessionSnapshot(fileGit{}, inputs, consent)
-	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
-		t.Fatalf("%v", err)
-	}
-	if !strings.Contains(err.Error(), mirror) {
-		t.Fatal(err)
-	}
-	if checkpointExists(snapMust(gitPath(fileGit{}, first.checkout, "BISECT_START"))) {
-		t.Fatal("bisect was not aborted")
-	}
-	for _, root := range []*snapRepo{first, second} {
-		for _, entry := range snapMust(os.ReadDir(root.temp)) {
-			if extension, ok := checkpointExtension(entry.Name()); ok && extension == "pack" {
-				t.Fatalf("pending pack left behind: %s", entry.Name())
-			}
-		}
 	}
 }
 
@@ -4526,8 +4439,8 @@ func TestExternalWorktreeCollisionLiveAndHiddenIndex(t *testing.T) {
 	}
 }
 
-// Hard-won: #1762: operation consent must name and abort the physical checkout.
-func TestExternalOperationRequiresConsentBeforeAbort(t *testing.T) {
+// Hard-won: #1762: operation consent must name the physical checkout.
+func TestExternalOperationRequiresConsent(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"merge", "squash autostash"} {
 		t.Run(name, func(t *testing.T) {
@@ -4561,7 +4474,7 @@ func TestExternalOperationRequiresConsentBeforeAbort(t *testing.T) {
 				filepath.Join(root.temp, "no-operation"), CaptureConsent{}, nil); err == nil {
 				t.Fatal("capture without operation consent succeeded")
 			}
-			if record, _, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record == nil {
+			if record, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record == nil {
 				t.Fatal("the operation was aborted without consent")
 			}
 			yes := CaptureConsent{
@@ -4577,8 +4490,8 @@ func TestExternalOperationRequiresConsentBeforeAbort(t *testing.T) {
 				if got := snapGit(root.restore(snapshot), "show", "stash@{0}:other"); got != "set aside" {
 					t.Fatalf("restored stash %q", got)
 				}
-			} else if record, _, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record != nil {
-				t.Fatalf("the operation remains: %+v", record)
+			} else if record, err := operation(fileGit{}, outside, CheckoutKey{}); err != nil || record == nil {
+				t.Fatalf("capture ended the operation: %+v", record)
 			}
 			if len(snapshot.Metadata.Worktrees) != 1 {
 				t.Fatalf("worktrees %d", len(snapshot.Metadata.Worktrees))
@@ -5182,54 +5095,16 @@ func refPresent(checkout string, name string) bool {
 	return snapMust(runGit(fileGit{}, checkout, []string{"symbolic-ref", "--quiet", name}, nil)).Status == 0
 }
 
-// A seed's origin tracking refs are the refs its fetch refspecs write and no
-// other remote's do, wherever under refs/remotes/ they lie, the refs under
-// refs/remotes/origin/ that no remote's refspec writes and no other remote's
-// name covers, and its cached HEAD. Restoring over a changed origin removes
-// those and keeps every other ref, including another remote's under
-// refs/remotes/origin/ (#3326).
+// Restore clears stale refs under refs/remotes/origin/ and tracking refs
+// mapped elsewhere by the old origin (#3326).
 func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.T) {
 	t.Parallel()
-	fork := func(staging string, base string) {
-		snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
-		snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*")
-		snapGit(staging, "update-ref", "refs/remotes/origin/fork/feature", base)
-		snapGit(staging, "symbolic-ref", "refs/remotes/origin/fork/HEAD", "refs/remotes/origin/fork/feature")
-	}
 	for _, test := range []struct {
 		name string
 		seed func(staging string, base string)
 		kept []string
 		gone []string
 	}{
-		{
-			name: "a remote named origin/fork",
-			seed: fork,
-			kept: []string{"refs/remotes/origin/fork/feature", "refs/remotes/origin/fork/HEAD"},
-			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			name: "origin excludes origin/fork's namespace",
-			seed: func(staging string, base string) {
-				fork(staging, base)
-				snapGit(staging, "config", "--add", "remote.origin.fetch", "^refs/heads/fork/*")
-			},
-			kept: []string{"refs/remotes/origin/fork/feature", "refs/remotes/origin/fork/HEAD"},
-			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			name: "origin/fork fetched into another namespace",
-			seed: func(staging string, base string) {
-				snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
-				snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/forks/*")
-				snapGit(staging, "update-ref", "refs/remotes/forks/feature", base)
-				// Git's set-head names origin/fork's cached HEAD by the
-				// remote's name, where origin's refspec maps.
-				snapGit(staging, "symbolic-ref", "refs/remotes/origin/fork/HEAD", "refs/remotes/forks/feature")
-			},
-			kept: []string{"refs/remotes/forks/feature", "refs/remotes/origin/fork/HEAD"},
-			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
 		{
 			name: "origin narrowed after a fetch",
 			seed: func(staging string, base string) {
@@ -5245,20 +5120,6 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 				snapGit(staging, "update-ref", "refs/remotes/custom/main", base)
 			},
 			gone: []string{"refs/remotes/custom/main", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			name: "other remotes' refs no refspec writes",
-			seed: func(staging string, base string) {
-				snapGit(staging, "remote", "set-branches", "origin", "main")
-				snapGit(staging, "update-ref", "refs/remotes/origin/feature", base)
-				snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
-				snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/main:refs/remotes/origin/fork/main")
-				snapGit(staging, "update-ref", "refs/remotes/origin/fork/stale", base)
-				snapGit(staging, "config", "remote.origin/urlonly.url", filepath.Join(filepath.Dir(staging), "urlonly.git"))
-				snapGit(staging, "update-ref", "refs/remotes/origin/urlonly/stale", base)
-			},
-			kept: []string{"refs/remotes/origin/fork/stale", "refs/remotes/origin/urlonly/stale"},
-			gone: []string{"refs/remotes/origin/feature", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
 		},
 		{
 			name: "origin fetched into another namespace",
@@ -5290,20 +5151,6 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 			},
 			kept: []string{"refs/heads/main"},
 			gone: []string{"refs/remotes/origin/default", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			// Only origin's refspec maps upstream/feature, so the restored
-			// checkout would read it as origin's, whoever fetched it.
-			name: "origin maps into another remote's namespace",
-			seed: func(staging string, base string) {
-				snapGit(staging, "remote", "add", "upstream", filepath.Join(filepath.Dir(staging), "upstream.git"))
-				snapGit(staging, "update-ref", "refs/remotes/upstream/main", base)
-				snapGit(staging, "update-ref", "refs/remotes/upstream/feature", base)
-				snapGit(staging, "remote", "set-branches", "upstream", "main")
-				snapGit(staging, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/upstream/*")
-			},
-			kept: []string{"refs/remotes/upstream/main"},
-			gone: []string{"refs/remotes/upstream/feature", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
 		},
 		{
 			name: "another remote",

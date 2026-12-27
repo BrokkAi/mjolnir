@@ -904,7 +904,7 @@ func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) 
 	// default even with a remembered row on the host.
 	metadata := wiretypes.RuntimeMetadata{}
 	metadata.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 6, MemoryBytes: 64 << 30})
-	sizing, sized := snapshotTargetContainerSizing(template, &metadata, nil, config.BundleContainerSize("sized"))
+	sizing, sized := snapshotTargetContainerSizing(template, &metadata, "container", config.BundleContainerSize("sized"))
 	if !sized {
 		t.Fatal("the container target has no sizing")
 	}

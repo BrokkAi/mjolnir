@@ -77,11 +77,9 @@ func TestAnOpencodeProfileWithoutADatabaseIsSignedOut(t *testing.T) {
 // need a login, whatever another runtime could read (#2532, #2647).
 func TestAProfilesLoginStatusIsWhatItsRuntimesUse(t *testing.T) {
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
-	// The spelling the other system alone would read as a token.
-	otherSystemOnly := map[string]string{"Copilot_GitHub_Token": "token"}
-	if core.ThisMachineOS().IsWindows() {
-		otherSystemOnly = map[string]string{"COPILOT_GITHUB_TOKEN": "token", "copilot_github_token": " "}
-	}
+	// Only the Windows target recognizes this spelling. A blank profile
+	// entry still selects token authentication, so omit the POSIX spelling.
+	windowsOnly := map[string]string{"Copilot_GitHub_Token": "token"}
 	for _, tc := range []struct {
 		name        string
 		kind        core.HarnessKind
@@ -99,7 +97,7 @@ func TestAProfilesLoginStatusIsWhatItsRuntimesUse(t *testing.T) {
 		{name: "login beside Mantle", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, login: true, needsNone: true},
 		{name: "login beside a gateway switch alone", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1"}, login: true, signedIn: true},
 		{name: "token beside Bedrock", kind: core.HarnessKindClaude, environment: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "token"}, needsNone: true},
-		{name: "token another runtime reads", kind: core.HarnessKindCopilot, environment: otherSystemOnly},
+		{name: "token another runtime reads", kind: core.HarnessKindCopilot, environment: windowsOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := profileLoginProfile(tc.kind, t.TempDir())

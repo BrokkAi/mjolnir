@@ -916,17 +916,22 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	return &managed, nil
 }
 
-// ValidateProvisioningTargetAccess uses the provisioning comparison before
-// Retry Launch contacts any prospective host, and for the Resume preflights
-// of a failed first launch (RuntimeState.ResumeWithoutRestore), which must
-// refuse as Retry Launch does. It reads only the configuration and the
-// record, so it never contacts a host.
-func (c *Controller) ValidateProvisioningTargetAccess(session *core.SessionRecord) error {
-	selected, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return errors.New("target template disappeared before provisioning")
+// ValidateRetryLaunchPlacement is whether a failed first launch can run its
+// stored request again under the current configuration: its profile is still
+// configured (a turned-off profile is allowed, as for any named profile), its
+// target still takes new work, and the target's access settings are the ones
+// the launch recorded. Retry Launch asks it before it contacts a host, and
+// both Resume preflights ask it (RuntimeState.ResumeWithoutRestore). It reads
+// only the configuration and the record, so it never contacts a host.
+func (c *Controller) ValidateRetryLaunchPlacement(session *core.SessionRecord) error {
+	if _, err := c.Config.NamedProfile(session.LastProfile); err != nil {
+		return err
 	}
-	_, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
+	selected, err := c.Config.EnsureTargetEnabled(session.TargetTemplateID)
+	if err != nil {
+		return err
+	}
+	_, err = validatedProvisioningTargetRuntime(&c.Config, session, selected)
 	return err
 }
 

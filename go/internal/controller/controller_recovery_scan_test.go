@@ -20,10 +20,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -2959,5 +2961,183 @@ func TestAWorkerWhoseMarkerCouldNotBeReadIsListedButNotAdopted(t *testing.T) {
 	err = controller.adoptOrphanWorker(context.Background(), "fedcba9876543210fedcba9876543210", "local", &profile, &bundle, true, executor)
 	if err == nil || strings.Contains(err.Error(), "running containers") {
 		t.Fatalf("adoption of another session: %v", err)
+	}
+}
+
+func projectAdoption(t *testing.T, config core.Config) func() error {
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const id = core.LatchRelaySession
+	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv", Permissions: core.PermissionModeGuardian}
+	requireNoError(t, config.Save())
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "ssh", LatchRelayProxyCommand(t.TempDir())+"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c := Controller{Config: config, State: core.NewStateState()}
+	host := bareMarkerHost(map[string]string{id: bareMarker(id, "box", identity.String(), "/srv/"+id)}, nil)
+	// Config-only projects resolve their local checkout through this executor.
+	markerCommand := host.execute
+	host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "git" {
+			return projectCatalogExecutor().Execute(command)
+		}
+		return markerCommand(command)
+	}
+	return func() error { return c.adoptOrphanWorker(context.Background(), id, "box", nil, nil, false, host) }
+}
+
+func requireProjectAdoptionRefused(t *testing.T, err error) {
+	t.Helper()
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), `project "project" changed or is no longer saved`) {
+		t.Errorf("expected project refusal, got %v", err)
+	}
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	if durable.Sessions.Len() != 0 {
+		t.Fatal("adoption recorded a session")
+	}
+}
+
+func TestAdoptionRefusesAProjectHiddenByRemoval(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	config := registrationConfig()
+	adopt := projectAdoption(t, config)
+	saveProject(t, "project", config.Bundles["project"])
+	_, err := RemoveBundle("project")
+	requireNoError(t, err)
+	if _, shown := catalogShows(t, "project"); shown {
+		t.Fatal("removed project still visible")
+	}
+	requireProjectAdoptionRefused(t, adopt())
+}
+
+// adoptPausedBeforeInstall runs adopt, runs during while it waits at the
+// install decision, and returns what adopt returned.
+func adoptPausedBeforeInstall(t *testing.T, adopt func() error, during func()) error {
+	t.Helper()
+	const hook = "adoption_cut_before_install"
+	dir := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", dir)
+	done := make(chan error, 1)
+	go func() { done <- adopt() }()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, hook+".reached")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("adoption returned before reaching install: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	during()
+	requireNoError(t, os.WriteFile(filepath.Join(dir, hook+".continue"), nil, 0600))
+	return <-done
+}
+
+func TestAdoptionRefusesAConfiguredProjectRemovedBeforeInstall(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	adopt := projectAdoption(t, registrationConfig())
+	result := adoptPausedBeforeInstall(t, adopt, func() {
+		_, err := RemoveBundle("project")
+		requireNoError(t, err)
+	})
+	requireProjectAdoptionRefused(t, result)
+}
+
+// A project removed and saved again under its ID for another repository
+// while the adoption prepares is no longer the project the adoption read,
+// although its ID shows a visible catalog row again.
+func TestAdoptionRefusesACatalogProjectReplacedUnderItsIDBeforeInstall(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	config := registrationConfig()
+	original := config.Bundles["project"]
+	adopt := projectAdoption(t, config)
+	saveProject(t, "project", original)
+	result := adoptPausedBeforeInstall(t, adopt, func() {
+		_, err := RemoveBundle("project")
+		requireNoError(t, err)
+		replacement := cloneBundle(original)
+		replacement.Repositories[0].Github = ctlStr("owner/replacement")
+		saveProject(t, "project", replacement)
+		if _, shown := catalogShows(t, "project"); !shown {
+			t.Fatal("the replacement is not shown under the reused ID")
+		}
+	})
+	requireProjectAdoptionRefused(t, result)
+}
+
+func TestAdoptionAcceptsAVisibleCatalogOnlyProject(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	config := registrationConfig()
+	bundle := config.Bundles["project"]
+	delete(config.Bundles, "project")
+	adopt := projectAdoption(t, config)
+	project, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
+	requireNoError(t, err)
+	_, err = store.StoreCatalogProject("project", &project, true)
+	requireNoError(t, err)
+	requireNoError(t, adopt())
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	if session, ok := durable.Sessions.Get(core.LatchRelaySession); !ok || session.BundleID != "project" {
+		t.Fatal("adoption did not record the catalog project")
+	}
+}
+
+func TestAdoptionRefusesAProjectSavedAgainFromAMovedCheckoutBeforeInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cataloged bool
+	}{{"cataloged", true}, {"config_only", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedScan(t) {
+				return
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			dir := t.TempDir()
+			convGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "init")
+			convGit(t, dir, "remote", "add", "origin", "https://github.com/owner/a.git")
+			config := registrationConfig()
+			bundle := config.Bundles["project"]
+			bundle.Repositories[0].Github = nil
+			bundle.Repositories[0].Local = &dir
+			adopt := projectAdoption(t, config)
+			if tc.cataloged {
+				saveProject(t, "project", bundle)
+			}
+			before, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
+			requireNoError(t, err)
+			result := adoptPausedBeforeInstall(t, adopt, func() {
+				_, err := RemoveBundle("project")
+				requireNoError(t, err)
+				convGit(t, dir, "remote", "set-url", "origin", "https://github.com/owner/b.git")
+				saveProject(t, "project", bundle)
+				after, shown := catalogShows(t, "project")
+				if !shown || !before.Bundle.SameRepositoryDefinition(after.Bundle) {
+					t.Fatal("expected the same checkout under the reused ID")
+				}
+				oldKey, err := before.Key()
+				requireNoError(t, err)
+				newKey, err := after.Key()
+				requireNoError(t, err)
+				if oldKey == newKey {
+					t.Fatal("changing origin did not change the project key")
+				}
+			})
+			requireProjectAdoptionRefused(t, result)
+		})
 	}
 }

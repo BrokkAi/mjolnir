@@ -295,14 +295,6 @@ type workerCommandAcpSupervisor struct {
 	spec string
 }
 
-// workerCommandExportCheckpoint builds a target-side archive for verified
-// controller transfer.
-type workerCommandExportCheckpoint struct {
-	// spec is the export specification path, or `-` to read it from
-	// standard input.
-	spec string
-}
-
 // workerCommandResolveSuspendBlockers clears hidden index flags and moves
 // eligible external worktrees inside the clone.
 type workerCommandResolveSuspendBlockers struct {
@@ -316,14 +308,6 @@ type workerCommandSuspendPreflight struct {
 	// standard input.
 	spec string
 }
-
-// workerCommandCaptureCheckpoint seals target-owned checkpoint inputs while
-// ACP dispatch is frozen (hidden).
-type workerCommandCaptureCheckpoint struct{}
-
-// workerCommandPackCheckpoint packages a sealed checkpoint after ACP
-// dispatch has resumed (hidden).
-type workerCommandPackCheckpoint struct{}
 
 // workerCommandWindowsCleanup stops a worker and removes its owned paths.
 type workerCommandWindowsCleanup struct {
@@ -424,10 +408,6 @@ type workerCommandSubagentMcp struct {
 	// instead of the delegation tools.
 	reviewServer bool
 }
-
-type workerCommandGitStatusStops struct{ repository string }
-
-func (workerCommandGitStatusStops) isWorkerCommand() {}
 
 // workerCommandDiff summarizes changes or prints a patch for selected paths
 // in a session checkout.
@@ -585,11 +565,8 @@ func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
 func (workerCommandProxy) isWorkerCommand()                  {}
 func (workerCommandAcpSupervisor) isWorkerCommand()          {}
-func (workerCommandExportCheckpoint) isWorkerCommand()       {}
 func (workerCommandResolveSuspendBlockers) isWorkerCommand() {}
 func (workerCommandSuspendPreflight) isWorkerCommand()       {}
-func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
-func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreKeepS3) isWorkerCommand()          {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
 func (workerCommandWindowsCleanup) isWorkerCommand()         {}
@@ -1152,7 +1129,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 	}
 	ctx := context.Background()
 	switch parsed.command.(commandWorker).command.(type) {
-	case workerCommandDiscoverConfig, workerCommandPrepareHarness, workerCommandGitStatusStops:
+	case workerCommandDiscoverConfig, workerCommandPrepareHarness:
 		// The daemon closes stdin when it stops waiting for this command.
 		// Commands that re-exec for login keep stdin and watch it again.
 		var stop context.CancelFunc
@@ -1464,28 +1441,6 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return printJSONLine(result)
-	case workerCommandExportCheckpoint:
-		exported, err := worker.ExportFromSpecFile(command.spec)
-		if err != nil {
-			var refused checkpoint.SnapshotRefused
-			if errors.As(err, &refused) {
-				return exportRefused{message: refused.Error()}
-			}
-			return err
-		}
-		return printJSONLine(exported)
-	case workerCommandCaptureCheckpoint:
-		captured, err := worker.CaptureFromSpecReader(bufio.NewReader(os.Stdin))
-		if err != nil {
-			return err
-		}
-		return printJSONLine(captured)
-	case workerCommandPackCheckpoint:
-		packed, err := worker.PackFromSpecReader(bufio.NewReader(os.Stdin))
-		if err != nil {
-			return err
-		}
-		return printJSONLine(packed)
 	case workerCommandWindowsCleanup:
 		return worker.WindowsCleanup(command.root, command.stop, command.paths)
 	case workerCommandRemoveRawLaunchRecord:
@@ -1526,17 +1481,6 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			SubtleSubagents:      command.subtleSubagents,
 			OrchestratorsEnabled: false,
 		})
-	case workerCommandGitStatusStops:
-		names, err := checkpoint.GitStatusStops(checkpoint.SystemGit{Context: ctx}, command.repository)
-		if err != nil {
-			return err
-		}
-		var data []byte
-		for _, name := range names {
-			data = append(data, name...)
-			data = append(data, 0)
-		}
-		return writeStdout(data)
 	case workerCommandDiff:
 		if command.base == nil && command.sessionID != nil {
 			base, failure := checkpoint.SessionLaunchBase(checkpoint.SystemGit{}, command.repository, *command.sessionID)

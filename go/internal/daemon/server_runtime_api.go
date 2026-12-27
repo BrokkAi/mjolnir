@@ -4319,7 +4319,7 @@ func listTargets(projection *wiretypes.RuntimeProjection, parentID string, now u
 				memory = &usage
 			}
 		}
-		sizing, hasSizing := snapshotTargetContainerSizing(template, metadata, host, bundleSize)
+		sizing, hasSizing := snapshotTargetContainerSizing(template, metadata, id, bundleSize)
 		var defaultContainerSize any
 		var defaultContainerSizeSource any
 		var capacity any

@@ -1548,6 +1548,51 @@ func HeldContainerUpgradeRefusal(sessionID string) Refusal {
 	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
 }
 
+// ContainerUpgradeInProgressRefusal is the answer while a committed container
+// upgrade is running: it is not stopped, so no recovery applies yet.
+func ContainerUpgradeInProgressRefusal() Refusal {
+	return RefusalPreconditionf("This session's container upgrade is in progress. Wait for it to finish.")
+}
+
+// CommittedContainerUpgradeRefusal is the answer to every action other than
+// the upgrade's retry and Destroy on a session whose container upgrade
+// committed and stopped and that no teardown holds.
+func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
+}
+
+// ContainerUpgradeDisposition is what a session's recorded container upgrade
+// leaves a person able to do, as store.ContainerUpgradeHold decides it. The
+// zero value is none: no upgrade, or one that has not committed and no
+// teardown holds. A plain string, so a decoder never fails on a later value.
+type ContainerUpgradeDisposition string
+
+const (
+	ContainerUpgradeDispositionNone ContainerUpgradeDisposition = ""
+	// ContainerUpgradeDispositionCommitted is an upgrade that began to
+	// replace the source and that no teardown holds: only its retry or
+	// Destroy can go on.
+	ContainerUpgradeDispositionCommitted ContainerUpgradeDisposition = "committed"
+	// ContainerUpgradeDispositionHeld is an upgrade under which a teardown
+	// began: only Destroy can go on.
+	ContainerUpgradeDispositionHeld ContainerUpgradeDisposition = "held"
+)
+
+// Refusal explains why the session cannot resume or restart during upgrade recovery.
+func (d ContainerUpgradeDisposition) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
+	switch d {
+	case ContainerUpgradeDispositionNone:
+	case ContainerUpgradeDispositionHeld:
+		return HeldContainerUpgradeRefusal(id), true
+	case ContainerUpgradeDispositionCommitted:
+		if transition != nil {
+			return ContainerUpgradeInProgressRefusal(), true
+		}
+		return CommittedContainerUpgradeRefusal(id), true
+	}
+	return Refusal{}, false
+}
+
 // RestartRefusal is why a session whose state does not admit a Restart cannot
 // take one, and what to do instead. failedLaunch is whether the session is a
 // failed first launch, which Resume runs again; hasResumeSource is
@@ -3743,13 +3788,16 @@ type ContainerCharge struct {
 // already consumes the parent's allocation. Charges account for containers
 // that no session record in sessions stands for.
 //
-// targetIDs are the targets configured on the host now. They decide only for a
-// session that has recorded no placement: provisioning will use its target as
-// configured now.
+// targetIDs are the targets configured on the host now, and nitroTargetIDs
+// those of them that run Nitro sandboxes. They decide only for a session that
+// has recorded no placement: provisioning will use its target as configured
+// now.
 //
 // When the total is a Nitro pool, other containers on the host take CPU but
 // none of its RAM, so an unknown size of theirs does not hide what is left.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
+// When it is physical memory, every container takes from it, a Nitro sandbox
+// too: the pool is reserved out of the host's RAM.
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3796,7 +3844,7 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 		}
 		placement, recorded := SessionContainerPlacement(session)
 		if !recorded && slices.Contains(targetIDs, session.TargetTemplateID) {
-			placement = ContainerPlacement{HostID: hostID, Nitro: memoryIsPool}
+			placement = ContainerPlacement{HostID: hostID, Nitro: slices.Contains(nitroTargetIDs, session.TargetTemplateID)}
 		}
 		if placement.HostID == hostID {
 			charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
@@ -3820,6 +3868,25 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 		},
 		Complete: complete,
 	}
+}
+
+// NitroSandboxCapacity is what a Nitro sandbox may take on a host that also
+// runs other containers. pool is the host's capacity against its Nitro pool
+// and physical its capacity against physical memory less the reserve, both
+// from ComputeHostContainerCapacity. A sandbox must fit both: the pool limits
+// what the engine can allocate, and the pool is reserved out of the host's
+// RAM, which the other containers draw on as well. The result is the pool's
+// figures with no more RAM left than physical memory has, and it is complete
+// only when both are.
+func NitroSandboxCapacity(pool, physical HostContainerCapacity) HostContainerCapacity {
+	capacity := pool
+	capacity.Complete = pool.Complete && physical.Complete
+	if !physical.Complete {
+		capacity.Remaining.MemoryBytes = 0
+	} else {
+		capacity.Remaining.MemoryBytes = min(pool.Remaining.MemoryBytes, physical.Remaining.MemoryBytes)
+	}
+	return capacity
 }
 
 // Refuses reports whether admission must refuse this allocation. CPU is

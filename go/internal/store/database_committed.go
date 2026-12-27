@@ -173,6 +173,7 @@ func changedRecordText(value driver.Value) (string, error) {
 // observedTables are the tables whose changes publish a record: table,
 // record kind, and the column holding the record key.
 var observedTables = [][3]string{
+	{"session_restart_intents", "restart_intent", "session_id"},
 	{"sessions", "session", "session_id"},
 	{"session_contexts", "session", "session_id"},
 	{"session_targets", "session", "session_id"},
@@ -395,6 +396,7 @@ func (o *writerOperation) finish(connection *Connection) (*CommittedState, commi
 }
 
 type CommittedState struct {
+	ContainerUpgrades           core.SnapshotMap[string, core.ContainerUpgradeDisposition]
 	NativeArrivalSeq            int64
 	Sequence                    uint64
 	State                       core.StateState
@@ -669,7 +671,20 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 	if err != nil {
 		return nil, err
 	}
+	upgradeIDs, err := committedStrings(transaction, "SELECT session_id FROM session_restart_intents WHERE container_upgrade_json IS NOT NULL")
+	if err != nil {
+		return nil, err
+	}
+	var upgrades core.SnapshotMap[string, core.ContainerUpgradeDisposition]
+	for _, id := range upgradeIDs {
+		_, d, err := containerUpgradeDispositionWith(transaction, id)
+		if err != nil {
+			return nil, err
+		}
+		upgrades.Insert(id, d)
+	}
 	return &CommittedState{
+		ContainerUpgrades:           upgrades,
 		RetiredContainerAllocations: retired,
 		Sequence:                    0,
 		State:                       state,
@@ -774,6 +789,8 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	directReportKeys := map[string]struct{}{}
 	directTurnKeys := map[string]struct{}{}
 	retiredAllocations := previous.RetiredContainerAllocations
+	upgrades := previous.ContainerUpgrades
+	upgradeKeys := map[string]struct{}{}
 	environmentOwners := map[string]struct{}{}
 	for _, change := range keys {
 		if change[0] == "session" || change[0] == "environment" {
@@ -782,7 +799,14 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	}
 	for _, change := range keys {
 		kind, key := change[0], change[1]
+		// Borrowers already have a non-owner binding, so only their own binding
+		// changes, not the owner's phase, can change their answer.
+		if (kind == "session" || kind == "environment" || kind == "environment_owner") && upgrades.GetShared(key) != nil {
+			upgradeKeys[key] = struct{}{}
+		}
 		switch kind {
+		case "restart_intent":
+			upgradeKeys[key] = struct{}{}
 		case "turn":
 			directTurnKeys[key] = struct{}{}
 		case "move":
@@ -1180,10 +1204,25 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			changed = true
 		}
 	}
+	for id := range upgradeKeys {
+		present, d, err := containerUpgradeDispositionWith(transaction, id)
+		if err != nil {
+			return nil, err
+		}
+		if old, ok := upgrades.Get(id); ok != present || old != d {
+			changed = true
+			if present {
+				upgrades.Insert(id, d)
+			} else {
+				upgrades.Remove(id)
+			}
+		}
+	}
 	if !changed {
 		return nil, nil
 	}
 	return &CommittedState{
+		ContainerUpgrades:           upgrades,
 		Sequence:                    next,
 		RetiredContainerAllocations: retiredAllocations,
 		State:                       state,

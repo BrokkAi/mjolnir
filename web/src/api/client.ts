@@ -537,6 +537,13 @@ export function dispatchAction(action: ControllerAction, options?: ActionOptions
   });
 }
 
+/**
+ * The container upgrade the daemon retained for a session whose upgrade
+ * committed; the upgrade request echoes it unchanged.
+ */
+export const getContainerUpgradePreview = (id: string, signal?: AbortSignal) =>
+  apiFetch<ContainerUpgradePreview>(`/api/v1/sessions/${seg(id)}/container-upgrade`, { signal });
+
 /** `ControllerAction::Destroy` is `#[serde(skip)]`; destroy has its own route. */
 export const destroySession = (id: string) =>
   apiFetch<void>(`/api/v1/sessions/${seg(id)}/destroy`, { method: 'POST', json: {} });

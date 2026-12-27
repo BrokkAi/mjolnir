@@ -44,7 +44,7 @@ func TestRestartSessionWorkerPreparesAgainAfterAFailureForUnknownSettings(t *tes
 	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
 	session.ProjectDirectory = &projectDirectory
 	requireNoError(t, store.SaveSession(session))
-	executor := newRestartCheckpointExecutor(t, true, "")
+	executor := newRestartCheckpointExecutor()
 	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
 	requireNoError(t, err)
 	admission := store.SessionAdmission(core.LatchRelaySession)
@@ -102,7 +102,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		requireNoError(t, err)
 		barrierLease.Release()
 
-		executor := newRestartCheckpointExecutor(t, true, "")
+		executor := newRestartCheckpointExecutor()
 		worker := preparedRestart(t, ctx, &controller, executor)
 		restartError := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
 			func() { panic("busy worker must not accept restart") }, worker, nil)

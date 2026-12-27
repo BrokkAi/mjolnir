@@ -230,13 +230,29 @@ func (d *DashboardState) borrowedRecoveryRefusal(session *core.SessionRecord) (s
 	return core.BorrowedRecoveryRefusal().MessageIn(l10n.Current()), true
 }
 
+func (d *DashboardState) resumeInProgress(verdict wiretypes.SessionVerdict) bool {
+	if verdict.Transition == nil && verdict.Resume != wiretypes.SessionOfferTransitioning && verdict.Resume != wiretypes.SessionOfferOperationInProgress {
+		return false
+	}
+	d.notices.Set(l10n.T("This session already has an operation in progress."))
+	return true
+}
+
 func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID string) DashboardAction {
 	record := d.SessionRecord(sessionID)
 	if record == nil {
 		return DashboardActionNone{}
 	}
 	session := *record
-	offer := d.verdict(sessionID).Resume
+	verdict := d.verdict(sessionID)
+	if d.resumeInProgress(verdict) {
+		return DashboardActionNone{}
+	}
+	if refusal := upgradeRecoveryRefusal(sessionID, verdict); refusal != "" {
+		d.notices.Set(refusal)
+		return DashboardActionNone{}
+	}
+	offer := verdict.Resume
 	if !offer.Offered() {
 		var message string
 		switch offer {
@@ -244,8 +260,6 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 			message = l10n.T("This session is active; press Enter to open it.")
 		case wiretypes.SessionOfferMoveQueueHeld, wiretypes.SessionOfferMoveEnvironmentRetained:
 			message = l10n.T("Retry Move to recover this session.")
-		case wiretypes.SessionOfferTransitioning, wiretypes.SessionOfferOperationInProgress:
-			message = l10n.T("This session already has an operation in progress.")
 		default:
 			message = l10n.T("This session has no verified recovery copy to resume.")
 			if refusal, borrowed := d.borrowedRecoveryRefusal(&session); borrowed {

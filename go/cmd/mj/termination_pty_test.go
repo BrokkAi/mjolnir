@@ -1249,7 +1249,7 @@ func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
 // Hard-won: 69ada9be4: a fresh daemon could miss the detach count deadline.
 func TestDashboardDetachRestoresTerminalThenExitsPromptlyWithFinalMessage(t *testing.T) {
 	const reattachMessage = "The Mjolnir daemon is still running with no active sessions. " +
-		"`mj --instance terminal-regression daemon stop` stops it."
+		"`mj --instance=terminal-regression daemon stop` stops it."
 	// This assertion is about leaving the daemon behind, so it must not race an
 	// idle-exit daemon disappearing while the dashboard counts its sessions.
 	fixture := spawnDashboardPtyWithIdleExit(t, false)

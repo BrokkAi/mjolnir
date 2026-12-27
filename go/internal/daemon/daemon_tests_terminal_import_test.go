@@ -80,6 +80,11 @@ func TestTerminalImportStreamsCleansUpAndRefusesRegistrationDuringDrain(t *testi
 		return
 	}
 	installIsolatedWriter(t)
+	config := core.DefaultConfig()
+	config.ReplaceBundle("project", store.LocalBundle(t.TempDir()))
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
 	state := testRuntimeStateLoadingTheStore(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

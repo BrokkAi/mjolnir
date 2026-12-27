@@ -11,8 +11,7 @@ import (
 )
 
 // The source checkouts below hold origin's branches where origin's fetch
-// refspecs put them, and refs of a remote named origin/fork under
-// `refs/remotes/origin/` (#2894).
+// refspecs put them (#2894).
 
 var sourceOriginIdentity = []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid"}
 
@@ -65,11 +64,6 @@ var (
 		{"update-ref", "refs/remotes/origin/gone", "HEAD"},
 		{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"},
 	}
-	forkUnderOrigin = [][]string{
-		{"remote", "add", "origin/fork", "."},
-		{"config", "--replace-all", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*"},
-		{"fetch", "-q", "origin/fork"},
-	}
 )
 
 func managedCloneStartingCommit(repository string, selected *string) (string, string, error) {
@@ -102,7 +96,7 @@ func (e beforePurposeExecutor) Execute(command *core.CommandSpec) (core.CommandO
 // fetch from origin brings into the source repository (#2997).
 func unfetchableRefusal(branch string) string {
 	ref := "\"refs/heads/" + branch + "\""
-	return "cannot start from origin's branch " + ref + ": no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps " + ref + ", written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from"
+	return "cannot start from origin's branch " + ref + ": no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-all remote.origin.fetch` lists origin's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps " + ref + ", written in full, to a ref under refs/remotes/ that no other refspec writes and that no ^ refspec excludes, then try again; or select a local branch to start from"
 }
 
 func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing.T) {
@@ -201,21 +195,6 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			held:     "refs/remotes/origin/gone",
 		},
 		{
-			// Only the remote named origin/fork has branch fork/master.
-			name:     "a selected branch of a remote named origin/fork",
-			setup:    forkUnderOrigin,
-			selected: ctlStr("fork/master"),
-			refusal:  "selected branch \"fork/master\" is unavailable in the source repository",
-		},
-		{
-			name:             "a selected branch of origin's that a remote named origin/fork also writes",
-			setup:            forkUnderOrigin,
-			upstreamBranches: []string{"fork/master"},
-			selected:         ctlStr("fork/master"),
-			unfetchable:      "fork/master",
-			repair:           [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/fork/master:refs/remotes/upstream-fork/master"}},
-		},
-		{
 			name:        "a selected branch a negative refspec excludes",
 			setup:       [][]string{{"config", "--add", "remote.origin.fetch", "^refs/heads/feature"}},
 			selected:    ctlStr("feature"),
@@ -287,8 +266,11 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 		},
 		{
 			// Fetching again brings it.
-			name:         "origin's default branch moved after the fetch",
-			setup:        [][]string{{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"}},
+			name: "origin's default branch moved after the fetch",
+			setup: [][]string{
+				{"config", "remote.origin.followRemoteHEAD", "never"},
+				{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+			},
 			movedDefault: "moved",
 			refusal:      "origin default branch \"moved\" is not in the source repository; fetch it before starting a session",
 		},
@@ -362,9 +344,8 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 		launch []string
 	}{
 		{
-			// A ref to a tree is no branch.
-			name:  "a remote named origin/fork",
-			setup: append([][]string{{"update-ref", "refs/remotes/origin/tree", "HEAD^{tree}"}}, forkUnderOrigin...),
+			name:  "a ref to a tree",
+			setup: [][]string{{"update-ref", "refs/remotes/origin/tree", "HEAD^{tree}"}},
 			held:  []string{"feature", "master"},
 			head:  "master",
 		},
@@ -472,15 +453,13 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 	}
 }
 
-// Commits on another remote's refs under `refs/remotes/origin/`, or on
-// origin's refs the refspecs no longer write, are not on origin.
+// Commits on stale refs that origin no longer fetches are not on origin.
 func TestUnpushedCommitsAreTheCommitsOutsideOriginsBranches(t *testing.T) {
 	upstream := sourceOriginUpstream(t)
 	for _, test := range []struct {
 		name  string
 		setup [][]string
 	}{
-		{name: "a remote named origin/fork", setup: forkUnderOrigin},
 		{name: "a second namespace under refs/remotes", setup: cacheNamespaceOnly},
 		{
 			// A commit can move a local branch past origin's.

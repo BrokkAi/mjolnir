@@ -201,6 +201,12 @@ type SessionVerdict struct {
 	ChangeWorkspace   SessionOffer `json:"change_workspace"`
 	ContainerSettings SessionOffer `json:"container_settings"`
 	Resume            SessionOffer `json:"resume"`
+	// ContainerUpgrade is the session's container-upgrade disposition,
+	// omitted when none. Either other value withholds Resume.
+	ContainerUpgrade core.ContainerUpgradeDisposition `json:"container_upgrade,omitempty"`
+	// ContainerUpgradeRetry offers the retry of a committed container
+	// upgrade; omitted when hidden.
+	ContainerUpgradeRetry SessionOffer `json:"container_upgrade_retry,omitempty"`
 	// RecoveryAvailable is omitted when false.
 	RecoveryAvailable bool `json:"recovery_available,omitempty"`
 	LiveCheckout      bool `json:"live_checkout,omitempty"`
@@ -730,6 +736,18 @@ func followRecords[T any](scoped *core.SnapshotMap[string, T], before, after cor
 type RuntimeContainerCapacity struct {
 	TargetIDs []string                   `json:"target_ids"`
 	Capacity  core.HostContainerCapacity `json:"capacity"`
+}
+
+// ContainerCapacityOf is the budget a new container of targetID is admitted
+// against: the entry that lists the target. A host whose Nitro sandboxes and
+// other containers have budgets of their own publishes an entry for each.
+func ContainerCapacityOf(capacities map[string]RuntimeContainerCapacity, targetID string) (core.HostContainerCapacity, bool) {
+	for _, key := range slices.Sorted(maps.Keys(capacities)) {
+		if entry := capacities[key]; slices.Contains(entry.TargetIDs, targetID) {
+			return entry.Capacity, true
+		}
+	}
+	return core.HostContainerCapacity{}, false
 }
 
 func (c RuntimeContainerCapacity) MarshalJSON() ([]byte, error) {

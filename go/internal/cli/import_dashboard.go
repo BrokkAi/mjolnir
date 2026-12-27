@@ -393,8 +393,14 @@ func displayHomeRelative(path string) string {
 // backgroundBundleResolution is a bundle the import can proceed with, or the
 // question to settle first. Exactly one of the two is set.
 type backgroundBundleResolution struct {
-	ready        *string
+	ready        *resolvedImportBundle
 	confirmation *importBundlePrompt
+}
+
+// resolvedImportBundle is what resolveImportBundle chose.
+type resolvedImportBundle struct {
+	id          string
+	synthesized *core.ProjectBundle
 }
 
 func reportImportArchiveProgress(progress mjimport.ImportArchiveProgress, report importReport) {
@@ -415,17 +421,9 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 	if err != nil {
 		return backgroundBundleResolution{}, err
 	}
-	resolution, err := mjimport.ResolveBundle(config, &targets, nil)
+	bundleID, synthesized, err := resolveImportBundle(config, &targets, nil)
 	if err != nil {
 		return backgroundBundleResolution{}, err
-	}
-	var bundleID string
-	switch resolved := resolution.(type) {
-	case mjimport.BundleResolutionExisting:
-		bundleID = string(resolved)
-	case mjimport.BundleResolutionSynthesized:
-		config.ReplaceBundle(resolved.ID, resolved.Bundle)
-		bundleID = resolved.ID
 	}
 	bundle := config.Bundles[bundleID]
 	managedWorktree := core.ManagedWorktreeOptions{}
@@ -461,7 +459,7 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 		}
 		return backgroundBundleResolution{confirmation: &prompt}, nil
 	}
-	return backgroundBundleResolution{ready: &bundleID}, nil
+	return backgroundBundleResolution{ready: &resolvedImportBundle{id: bundleID, synthesized: synthesized}}, nil
 }
 
 // cloneImportController is Rust's `Controller { config: config.clone(),
@@ -519,7 +517,7 @@ func importSessionFromProfile(
 	if resolution.confirmation != nil {
 		return dashboardImportTaskResultNeedsBundle{prompt: *resolution.confirmation}, nil
 	}
-	bundleID := *resolution.ready
+	resolved := *resolution.ready
 	control := mjimport.ImportControl{
 		Cancelled:        cancelled,
 		Progress:         func(progress mjimport.ImportArchiveProgress) { reportImportArchiveProgress(progress, report) },
@@ -551,7 +549,7 @@ func importSessionFromProfile(
 		NativeSessionID:   source.NativeSessionID,
 		SourcePath:        source.SourcePath,
 		Transcript:        &transcript,
-		BundleID:          bundleID,
+		BundleID:          resolved.id,
 		ProfileID:         &profileID,
 		Title:             &title,
 		ArchiveDirectory:  archiveDirectory,
@@ -576,5 +574,6 @@ func importSessionFromProfile(
 		harness:           profile.Kind.DisplayName(),
 		sessionID:         imported.SessionID,
 		controller:        *ctrl,
+		bundle:            importedBundleMetadata(&imported, resolved.synthesized),
 	}}, nil
 }

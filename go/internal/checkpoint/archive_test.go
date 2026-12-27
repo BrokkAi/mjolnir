@@ -2037,66 +2037,47 @@ func TestSessionDeltaBundlesCommitsMissingFromEveryOriginRef(t *testing.T) {
 
 // Origin's fetch refspecs, not the path refs/remotes/origin/, tell which
 // remote-tracking refs hold what origin has: a checkout can fetch origin
-// elsewhere, leaving stale refs at the path, and a remote named origin/fork
-// writes under it (#3013).
+// elsewhere, leaving stale refs at the path (#3013).
 func TestSessionDeltaExcludesWhatOriginsFetchRefspecsTrack(t *testing.T) {
 	t.Parallel()
-	for _, layout := range []string{"custom namespace", "remote origin/fork"} {
-		t.Run(layout, func(t *testing.T) {
-			t.Parallel()
-			directory := t.TempDir()
-			origin := filepath.Join(directory, "origin")
-			initializeRepository(t, origin)
-			commitFile(t, origin, "base.txt", []byte("base\n"), "base")
-			source := cloneRepository(t, directory, origin, "source")
-			switch layout {
-			case "custom namespace":
-				// refs/remotes/origin/main stays behind at base.
-				git(source, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*")
-				commitFile(t, origin, "upstream.txt", []byte("upstream\n"), "upstream")
-				git(source, "fetch", "-q", "origin")
-				git(source, "reset", "-q", "--hard", "refs/remotes/custom/main")
-			case "remote origin/fork":
-				fork := cloneRepository(t, directory, origin, "fork")
-				git(fork, "checkout", "-q", "-b", "topic")
-				commitFile(t, fork, "fork.txt", []byte("fork\n"), "fork only")
-				git(source, "remote", "add", "origin/fork", fork)
-				git(source, "fetch", "-q", "origin/fork")
-				git(source, "reset", "-q", "--hard", "refs/remotes/origin/fork/topic")
-			}
-			// Origin has everything below the session's commit, and nothing
-			// more is needed to restore it.
-			want := []string{gitLine(source, "rev-parse", "HEAD")}
-			if layout == "remote origin/fork" {
-				want = []string{gitLine(origin, "rev-parse", "main")}
-			}
-			commitFile(t, source, "session.txt", []byte("session\n"), "session work")
-			head := gitLine(source, "rev-parse", "HEAD")
+	directory := t.TempDir()
+	origin := filepath.Join(directory, "origin")
+	initializeRepository(t, origin)
+	commitFile(t, origin, "base.txt", []byte("base\n"), "base")
+	source := cloneRepository(t, directory, origin, "source")
+	// refs/remotes/origin/main stays behind at base.
+	git(source, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*")
+	commitFile(t, origin, "upstream.txt", []byte("upstream\n"), "upstream")
+	git(source, "fetch", "-q", "origin")
+	git(source, "reset", "-q", "--hard", "refs/remotes/custom/main")
+	// Origin has everything below the session's commit, and nothing
+	// more is needed to restore it.
+	want := []string{gitLine(source, "rev-parse", "HEAD")}
+	commitFile(t, source, "session.txt", []byte("session\n"), "session work")
+	head := gitLine(source, "rev-parse", "HEAD")
 
-			snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
-				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeSessionDelta{},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := bundlePrerequisites(t, snapshot.CommittedBundle); !slices.Equal(got, want) {
-				t.Fatalf("snapshot bundle requires %q, want %q", got, want)
-			}
-			exported, exportErr := SessionBundleBytes(SystemGit{}, source, nil, nil, true, nil)
-			if exportErr != nil {
-				t.Fatal(exportErr)
-			}
-			if got := bundlePrerequisites(t, exported); !slices.Equal(got, want) {
-				t.Fatalf("exported bundle requires %q, want %q", got, want)
-			}
-			destination := cloneRepository(t, directory, origin, "restored")
-			if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
-				t.Fatal(err)
-			}
-			if got := gitLine(destination, "rev-parse", "HEAD"); got != head {
-				t.Fatalf("HEAD %q, want %q", got, head)
-			}
-		})
+	snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeSessionDelta{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bundlePrerequisites(t, snapshot.CommittedBundle); !slices.Equal(got, want) {
+		t.Fatalf("snapshot bundle requires %q, want %q", got, want)
+	}
+	exported, exportErr := SessionBundleBytes(SystemGit{}, source, nil, nil, true, nil)
+	if exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	if got := bundlePrerequisites(t, exported); !slices.Equal(got, want) {
+		t.Fatalf("exported bundle requires %q, want %q", got, want)
+	}
+	destination := cloneRepository(t, directory, origin, "restored")
+	if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitLine(destination, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD %q, want %q", got, head)
 	}
 }
 

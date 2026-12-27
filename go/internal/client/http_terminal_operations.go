@@ -123,7 +123,10 @@ func (v *MoveSourcesRequest) UnmarshalJSON(data []byte) error {
 
 type ImportSessionMetadata struct {
 	Session core.SessionRecord `json:"session"`
-	Bundle  *ImportedBundle    `json:"bundle"`
+	// Bundle is the project the import synthesized or remapped, saved with
+	// the session. It is nil when the session uses a project the daemon
+	// already has and must still have when the session is recorded.
+	Bundle *ImportedBundle `json:"bundle"`
 }
 
 func (v ImportSessionMetadata) MarshalJSON() ([]byte, error) {

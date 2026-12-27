@@ -402,14 +402,6 @@ func TestLocalCheckpointTransferAndCleanupAcceptNativePaths(t *testing.T) {
 		t.Fatal("the installed archive is gone")
 	}
 
-	specPath := filepath.Join(root, "checkpoint spec.json")
-	command, err := ExportCommand(locator, ctSession, specPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lastArg(&command) != specPath {
-		t.Fatalf("export command ends with %q, want %q", lastArg(&command), specPath)
-	}
 	invalid := spec.RelayRoot + "/../source.hel.zip"
 	_, err = TransferPlan(locator, ctSession, invalid, destination, "staging")
 	if err == nil {
@@ -983,49 +975,22 @@ func TestStagingCommandRunsInARealShellAndReportsTheRemoteHome(t *testing.T) {
 }
 
 // POSIX spec commands request SSH gzip; Windows restore sends the spec
-// directly. The path form of export sends no stdin.
-func TestExportAndRestoreStreamTheirSpecGzippedOverSsh(t *testing.T) {
+func TestRestoreStreamsItsSpecGzippedOverSsh(t *testing.T) {
 	for _, locator := range ctLocators(t) {
-		export, err := ExportStdinCommand(locator, ctSession)
-		if err != nil {
-			t.Fatal(err)
-		}
 		restore, err := targets.OperationsFor(locator, nil).WorkerStdinCommand(ctSession, "hel", "restore-checkpoint", true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, isWindows := targets.WindowsTargetOf(locator)
-		if !export.SSHGzipStdin {
-			t.Fatalf("%s export: %q", locator.Kind, export.Args)
-		}
 		wantRestoreGzip := !isWindows
 		if restore.SSHGzipStdin != wantRestoreGzip {
 			t.Fatalf("%s restore: gzip=%v args=%q", locator.Kind, restore.SSHGzipStdin, restore.Args)
 		}
-		for _, command := range []core.CommandSpec{export, restore} {
-			if command.SSHGzipStdout {
-				t.Fatalf("%s gzips stdout", locator.Kind)
-			}
-			if !slices.ContainsFunc(command.Args, func(arg string) bool { return strings.Contains(arg, "--spec") }) {
-				t.Fatalf("%q", command.Args)
-			}
-		}
-		pack, err := PackStdinCommand(locator, ctSession)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !pack.SSHGzipStdin {
-			t.Fatalf("%s: %q", locator.Kind, pack.Args)
-		}
-		if pack.SSHGzipStdout {
+		if restore.SSHGzipStdout {
 			t.Fatalf("%s gzips stdout", locator.Kind)
 		}
-		path, err := ExportCommand(locator, ctSession, "/spec.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if path.SSHGzipStdin {
-			t.Fatalf("%s: the path form of export gzips stdin", locator.Kind)
+		if !slices.ContainsFunc(restore.Args, func(arg string) bool { return strings.Contains(arg, "--spec") }) {
+			t.Fatalf("%q", restore.Args)
 		}
 	}
 }

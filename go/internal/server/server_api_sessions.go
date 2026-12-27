@@ -702,6 +702,9 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if err != nil {
 			return nil, err
 		}
+		if refusal := upgradeRefusal(session); refusal != nil {
+			return nil, refusal
+		}
 		// A live session or retained Move needs daemon-side loss classification.
 		// Other sessions with no recovery source can still be refused immediately.
 		if !session.Lifecycle.IsDashboardVisible() &&
@@ -836,11 +839,21 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 	}
 }
 
+func upgradeRefusal(session *ViewerSession) *ApiFailure {
+	if refusal, ok := session.Verdict.ContainerUpgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+		return NewApiFailureMsg(http.StatusConflict, refusal.Words())
+	}
+	return nil
+}
+
 // missingResumeSource is why Resume refuses a session with nothing to
 // resume from, and what can be done with it instead. A borrowing sub-agent
 // that still holds a recovery copy gets Resume's own refusal. Each case is
 // one whole message, worded in the language of the request it answers.
 func missingResumeSource(session *ViewerSession) *ApiFailure {
+	if refusal := upgradeRefusal(session); refusal != nil {
+		return refusal
+	}
 	if session.BorrowedWorkspace && session.HasCheckpoint {
 		return NewApiFailureMsg(http.StatusConflict, core.BorrowedRecoveryRefusal().Words())
 	}
