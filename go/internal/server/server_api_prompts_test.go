@@ -185,37 +185,59 @@ func TestPromptsAndUserMessagesWaitForLifecycleWorkToFinish(t *testing.T) {
 // right now".
 func TestAPromptWaitsForTheRelayToReadAResumedWorker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		connecting := RelayStateConnecting
-		view := liveView(t, "flash", []string{"high"})
-		backend := &FakeBackend{liveView: &view}
-		app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
-			session := firstSession(snapshot)
-			session.State = core.SessionStateRunning.AsStr()
-			session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
-			session.Operation = nil
-			session.Transitioning = false
-			session.HasError = false
-			session.RelayState = &connecting
-			session.Capabilities.Prompt = false
-		})
-		response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/prompt",
-			promptHeaders(), `{"text":"keep this input","command_id":"resumed-prompt"}`)
-		select {
-		case answered := <-response:
-			t.Fatalf("the prompt answered before the relay read the worker: %d %s", answered.Code, answered.Body.String())
-		case <-time.After(time.Second):
-		}
-		server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
-			connected := RelayStateConnected
-			session := firstSession(snapshot)
-			session.RelayState = &connected
-			session.Capabilities.Prompt = true
-		})
-		if answered := <-response; answered.Code != http.StatusAccepted {
-			t.Fatalf("status = %d, want 202: %s", answered.Code, answered.Body.String())
-		}
-		if got := backend.submissions.Len(); got != 1 {
-			t.Fatalf("%d submissions, want 1", got)
+		for _, relayReads := range []bool{true, false} {
+			connecting := RelayStateConnecting
+			view := liveView(t, "flash", []string{"high"})
+			backend := &FakeBackend{liveView: &view}
+			app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+				session := firstSession(snapshot)
+				session.State = core.SessionStateRunning.AsStr()
+				session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+				session.Operation = nil
+				session.Transitioning = false
+				session.HasError = false
+				session.RelayState = &connecting
+				session.Capabilities.Prompt = false
+			})
+			response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/prompt",
+				promptHeaders(), `{"text":"keep this input","command_id":"resumed-prompt"}`)
+			select {
+			case answered := <-response:
+				t.Fatalf("the prompt answered before the relay read the worker: %d %s", answered.Code, answered.Body.String())
+			case <-time.After(time.Second):
+			}
+			if !relayReads {
+				// The first attach fails: the prompt is refused then, not
+				// at the readiness deadline.
+				server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+					unreachable := RelayStateUnreachable
+					firstSession(snapshot).RelayState = &unreachable
+				})
+				select {
+				case answered := <-response:
+					if answered.Code != http.StatusConflict || strings.Contains(answered.Body.String(), "60 seconds") {
+						t.Fatalf("status = %d, want an immediate 409: %s", answered.Code, answered.Body.String())
+					}
+				case <-time.After(time.Second):
+					t.Fatal("the prompt kept waiting after the relay failed to reach the worker")
+				}
+				if got := backend.submissions.Len(); got != 0 {
+					t.Fatalf("%d submissions, want 0", got)
+				}
+				continue
+			}
+			server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+				connected := RelayStateConnected
+				session := firstSession(snapshot)
+				session.RelayState = &connected
+				session.Capabilities.Prompt = true
+			})
+			if answered := <-response; answered.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want 202: %s", answered.Code, answered.Body.String())
+			}
+			if got := backend.submissions.Len(); got != 1 {
+				t.Fatalf("%d submissions, want 1", got)
+			}
 		}
 	})
 }

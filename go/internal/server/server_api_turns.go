@@ -385,10 +385,11 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 				// pass through stopped or failed records before restoring them.
 				// A transition can also precede the operation's publication.
 				// After it finishes, keep waiting for the worker's first report
-				// unless the session stopped or failed.
+				// unless the session stopped or failed, or the relay could not
+				// reach its worker.
 				waiting = parked || session.Operation != nil ||
 					(session.Transitioning && !session.HasError) ||
-					(waiting && stillLive(session)) ||
+					(waiting && stillLive(session) && !relayFailed(session)) ||
 					(!waiting && isComingUp(session))
 				if !waiting {
 					return 0, promptRefusal(session)
@@ -669,6 +670,15 @@ func isComingUp(session *ViewerSession) bool {
 		return session.RelayState == nil || *session.RelayState == RelayStateConnecting
 	}
 	return stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected
+}
+
+// relayFailed reports whether the daemon's relay has given up reaching the
+// session's worker for now: it reports a state other than connecting or
+// connected. A lifecycle operation's worker gets a fresh, connecting relay
+// view once the operation finishes, so this is a failed attach, not the
+// operation's own handover.
+func relayFailed(session *ViewerSession) bool {
+	return session.RelayState != nil && *session.RelayState != RelayStateConnecting && *session.RelayState != RelayStateConnected
 }
 
 // stillLive reports whether a session is starting or running without a
