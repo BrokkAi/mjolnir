@@ -221,7 +221,7 @@ func materializeVerified(record *core.SessionRecord, executor core.CommandExecut
 	case originDelta != nil && originDelta.HistoryCutoff:
 		return ScratchCheckout{}, exportRefused("this session's checkpoint covers a history-cutoff checkout, which cannot be rebuilt outside its workspace without fetching later history; resume the session and export from there")
 	case originDelta != nil && originDelta.OriginURL == nil:
-		return ScratchCheckout{}, exportRefused("this session's checkpoint has no Git origin to rebuild its work from: the raw checkout stayed in place on its original target, so resume the session there and export from it")
+		return ScratchCheckout{}, exportRefused("this session's checkpoint has no Git origin to rebuild its work from, so its work can be exported only from the session's own checkout; if that checkout still exists, resume the session and export from there")
 	case originDelta == nil && len(verified.Manifest.Repositories) != 1:
 		return ScratchCheckout{}, exportRefused("this older checkpoint holds several repositories and cannot be rebuilt for export; resume the session and export from there")
 	}
