@@ -3327,12 +3327,13 @@ func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedA
 
 // MarkSessionWorkspaceMissingIfCurrent is MarkSessionTargetMissingIfCurrent
 // for a worker whose working directory is missing. detailFor words the error
-// from whether the session has a recovery copy. The transaction that chooses
-// Error or Lost reads that fact once and words the error from it, so the
-// recorded words cannot disagree with the state, even when a copy is
+// from whether the session has a recovery copy and whether Resume may restore
+// it from that copy (core.RestoresFromRecoveryCopy). The transaction that
+// chooses Error or Lost reads those facts once and words the error from them,
+// so the recorded words cannot disagree with the state, even when a copy is
 // published after the caller observed the session. It returns the recorded
 // detail.
-func MarkSessionWorkspaceMissingIfCurrent(sessionID string, detailFor func(hasRecoveryCopy bool) string, updatedAt, observedUpdatedAt string) (core.SessionState, string, bool, error) {
+func MarkSessionWorkspaceMissingIfCurrent(sessionID string, detailFor func(hasRecoveryCopy, restoresFromIt bool) string, updatedAt, observedUpdatedAt string) (core.SessionState, string, bool, error) {
 	type marked struct {
 		state  core.SessionState
 		detail string
@@ -3416,8 +3417,8 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 }
 
 // markSessionTargetMissingWordedWith is markSessionTargetMissingWith with the
-// detail worded from the recovery-copy fact the transaction reads.
-func markSessionTargetMissingWordedWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy bool) string, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, string, bool, error) {
+// detail worded from the recovery-copy facts the transaction reads.
+func markSessionTargetMissingWordedWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy, restoresFromIt bool) string, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, string, bool, error) {
 	return markSessionMissingWordedWith(connection, sessionID, detailFor, updatedAt, observedUpdatedAt, kind,
 		func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool) {
 			switch {
@@ -3441,14 +3442,16 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 }
 
 // fixedDetail words every outcome the same.
-func fixedDetail(detail string) func(bool) string {
-	return func(bool) string { return detail }
+func fixedDetail(detail string) func(bool, bool) string {
+	return func(bool, bool) string { return detail }
 }
 
 // markSessionMissingWordedWith is markSessionMissingWith with the detail
-// worded from the recovery-copy fact that also decides the outcome. It returns
-// the detail it recorded.
-func markSessionMissingWordedWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy bool) string, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, string, bool, error) {
+// worded from the recovery-copy fact that also decides the outcome and, when
+// the session has a copy, from whether Resume may restore it from that copy
+// (core.RestoresFromRecoveryCopy): a sub-agent that works in its parent's
+// checkout keeps a copy Resume refuses. It returns the detail it recorded.
+func markSessionMissingWordedWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy, restoresFromIt bool) string, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, string, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return "", "", false, err
@@ -3488,7 +3491,15 @@ func markSessionMissingWordedWith(connection *Connection, sessionID string, deta
 	if !admitted {
 		return "", "", false, nil
 	}
-	detail := detailFor(hasCheckpoint)
+	restoresFromIt := false
+	if hasCheckpoint {
+		owner, err := sessionEnvironmentOwnerWith(tx, sessionID)
+		if err != nil {
+			return "", "", false, err
+		}
+		restoresFromIt = core.RestoresFromRecoveryCopy(sessionID, owner)
+	}
+	detail := detailFor(hasCheckpoint, restoresFromIt)
 	if previous == core.SessionStateParked || previous == core.SessionStateError {
 		move, err := loadMoveOperationWith(tx, sessionID)
 		if err != nil || (move != nil && !move.IsResolved()) {

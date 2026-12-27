@@ -28,10 +28,12 @@ import (
 // The dashboard reads the selected session's working context every 5
 // seconds in Go mode and each live checkout's git status every minute, for
 // as long as a read fails. Each failed read is logged once, with its
-// session, by the dashboard that keeps the session's previous failure of
-// that read: at WARN when it differs from the read before it, and at DEBUG
-// when it repeats it. A success makes the next failure warn again. Each
-// session and each of the two reads keep their own previous failure.
+// session, by its job, against the session's previous failure of that read,
+// which the dashboard keeps: at WARN when it differs from the read before
+// it, and at DEBUG when it repeats it. A success makes the next failure
+// warn again. Each session and each of the two reads keep their own
+// previous failure. A read is logged before the dashboard takes its answer,
+// so one whose answer a stopped dashboard never takes is logged too.
 func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_SESSION_CHECKOUT_READ") {
 		return
@@ -160,8 +162,9 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 	read("context", "session-2", "a")
 
 	// A snapshot without session-2 forgets its failures. Reads of it that
-	// were already running answer after that: they are logged, as new
-	// failures, and leave nothing behind, since no read of it follows.
+	// were already running answer after that: they were logged against the
+	// failures they started with, and leave nothing behind, since no read of
+	// it follows.
 	lateGit := start("git", "session-2", "a")
 	lateContext := start("context", "session-2", "a")
 	if got := recorded("session-2"); len(got) != 2 {
@@ -182,6 +185,9 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 	if got, want := recorded("session-1"), []string{gitStatusLabel, goContextLabel}; !slices.Equal(got, want) {
 		t.Fatalf("session-1 holds failures of %v, want %v", got, want)
 	}
+	// The dashboard stops before it takes the answers of these reads.
+	start("git", "session-1", "b")
+	start("context", "session-1", "b")
 
 	// Each logged line, shortened to its level, session, read and failure.
 	var got []string
@@ -222,8 +228,10 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 		"WARN session-1 context a",
 		"WARN session-1 context a",
 		"DEBUG session-2 context a",
-		"WARN session-2 git a",
-		"WARN session-2 context a",
+		"DEBUG session-2 git a",
+		"DEBUG session-2 context a",
+		"WARN session-1 git b",
+		"WARN session-1 context b",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("logged\n%s\nwant\n%s\nlog:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), log)

@@ -22,11 +22,10 @@ import (
 // folds back into the combined surface's mouse hitboxes once the borrow of
 // the session list has ended.
 //
-// The pairs are Rust's `(usize, Rect)` (an index into ordered_sessions())
-// and `(String, Rect)` (a project key), in the shape DashboardState keeps
-// them.
+// The pairs name what each row drew, a session ID or a project key, in the
+// shape DashboardState keeps them.
 type SessionRowsRendered struct {
-	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
+	sessionRowAreas     []wiretypes.DaemonPair[string, uv.Rectangle]
 	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
 	priorityRowArea     *uv.Rectangle
 }
@@ -140,9 +139,8 @@ func paneSizeControlAreas(area uv.Rectangle, pane SupportPane, maximizeEnabled b
 
 // DrawnSessionRow is one table row of the Sessions pane, already laid out.
 type DrawnSessionRow struct {
-	// session is the index into ordered_sessions() for the session this row
-	// draws.
-	session *int
+	// sessionID is the session this row draws.
+	sessionID string
 	// heading is the project key of the heading this row carries, if it
 	// opens a group.
 	heading *string
@@ -397,13 +395,12 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 					lines[i].Style = chat.Selection(false).Patch(lines[i].Style)
 				}
 			}
-			sessionIndex := index
 			rows = append(rows, DrawnSessionRow{
-				session: &sessionIndex,
-				heading: headingKey,
-				lines:   lines,
-				height:  presentation.height(),
-				spacing: presentation.spacing,
+				sessionID: session.ID,
+				heading:   headingKey,
+				lines:     lines,
+				height:    presentation.height(),
+				spacing:   presentation.spacing,
 			})
 		}
 	}
@@ -1743,16 +1740,14 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 				Second: uv.Rect(rowsArea.Min.X, rowY, rowsArea.Dx(), 1),
 			})
 		}
-		if row.session != nil {
-			sessionY := rowY + headingRows
-			height := max(row.contentHeight()-headingRows, 0)
-			visibleHeight := min(height, max(rowsArea.Max.Y-sessionY, 0))
-			if sessionY < rowsArea.Max.Y && visibleHeight > 0 {
-				rendered.sessionRowAreas = append(rendered.sessionRowAreas, wiretypes.DaemonPair[int, uv.Rectangle]{
-					First:  *row.session,
-					Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), visibleHeight),
-				})
-			}
+		sessionY := rowY + headingRows
+		height := max(row.contentHeight()-headingRows, 0)
+		visibleHeight := min(height, max(rowsArea.Max.Y-sessionY, 0))
+		if sessionY < rowsArea.Max.Y && visibleHeight > 0 {
+			rendered.sessionRowAreas = append(rendered.sessionRowAreas, wiretypes.DaemonPair[string, uv.Rectangle]{
+				First:  row.sessionID,
+				Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), visibleHeight),
+			})
 		}
 		rowY += row.contentHeight() + row.spacing
 	}

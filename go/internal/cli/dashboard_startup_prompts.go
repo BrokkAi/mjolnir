@@ -120,7 +120,7 @@ func admitStartupPrompt(
 		if err != nil {
 			result, definitelyUnaccepted, terminal = err, false, false
 		}
-		report(label, updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+		report(updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
 			sessionID:            sessionID,
 			prompt:               prompt,
 			err:                  result,
@@ -299,7 +299,7 @@ type outcomePoll struct {
 	backoff time.Duration
 	offset  int
 	// lastFailure is the failure of the query before, which the next one's
-	// is logged against (logAttemptFailure); empty after a success.
+	// job logs its own against (spawnRetriedRead); empty after a success.
 	lastFailure string
 }
 
@@ -716,7 +716,7 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 			settle:         settle,
 		})
 		p.nextOrder++
-		report("queueing startup prompt", updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+		report(updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
 			sessionID:            sessionID,
 			prompt:               prompt,
 			err:                  admitted,
@@ -788,7 +788,7 @@ func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPromp
 		}
 	}); err != nil {
 		guard.Release()
-		report("withdrawing startup prompt", updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptWithdrawn{
+		report(updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptWithdrawn{
 			sessionID: sessionID,
 			prompt:    prompt,
 			err:       err,
@@ -855,6 +855,7 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 			outcomeCheckLabel,
 			updates,
 			saveAckTimeout,
+			poll.lastFailure,
 			func(ctx context.Context) (map[string]wiretypes.StartupPromptOutcome, error) {
 				daemonClient, err := ConnectOrStart(ctx)
 				if err != nil {
@@ -866,20 +867,24 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 			func(outcomes map[string]wiretypes.StartupPromptOutcome, err error) dashboardIoUpdate {
 				return dashboardIoUpdateStartupPromptOutcomes{sessionID: querySession, outcomes: outcomes, err: err}
 			},
+			slog.String("session_id", querySession),
 		)
 		poll.task = task.abort
 	}
 }
 
-// outcomes takes the answer of the session's outcome query: it logs the
-// query's failure, the one place that does, and schedules the next query,
-// backing off after a failure.
+// outcomes takes the answer of the session's outcome query, whose job has
+// logged its failure against the failure of the query before
+// (spawnRetriedRead): it keeps the failure the next query is logged
+// against, and schedules that query, backing off after a failure. A session
+// runs one query at a time (poll.task), so the failure the next one gets is
+// this query's.
 func (p *startupPrompts) outcomes(sessionID string, err error) {
 	poll := p.polls[sessionID]
 	if poll == nil {
 		return
 	}
-	logAttemptFailure(outcomeCheckLabel, jobReads, &poll.lastFailure, err, slog.String("session_id", sessionID))
+	poll.lastFailure = attemptFailure(err)
 	if poll.task != nil {
 		poll.task()
 	}

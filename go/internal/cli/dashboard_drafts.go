@@ -108,7 +108,7 @@ func chatDaemonRequests(bridges map[string]chat.ChatDaemonSender, sessionID stri
 			}
 			err := sendChatDaemonRequest(context.Background(), request)
 			if err != nil && refusalSession != nil {
-				report("persisting chat state", refusals, dashboardIoUpdate(dashboardIoUpdateReviewRefused{
+				report(refusals, dashboardIoUpdate(dashboardIoUpdateReviewRefused{
 					sessionID: *refusalSession,
 					message:   client.FailureText(err),
 				}))
@@ -576,7 +576,7 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 			return &prepared, nil
 		},
 		func(generation uint64, prepared *chat.PreparedChat, err error) {
-			report("opening a session", updates, dashboardIoUpdate(dashboardIoUpdateChatOpened{
+			report(updates, dashboardIoUpdate(dashboardIoUpdateChatOpened{
 				generation: generation,
 				sessionID:  sessionID,
 				prepared:   prepared,

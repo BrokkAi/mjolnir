@@ -7,7 +7,6 @@ package tui
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -40,8 +39,8 @@ type SurfaceControlNotification struct {
 // SurfaceControlFooter is a footer hint that runs its command.
 type SurfaceControlFooter CommandId
 
-// SurfaceControlSession is a session row's menu, by row index.
-type SurfaceControlSession int
+// SurfaceControlSession is a session row's menu, by session ID.
+type SurfaceControlSession string
 
 // SurfaceControlPaneTitleMenu is a support pane's title, which opens the
 // menu that hangs from it.
@@ -142,14 +141,9 @@ func adjacentEnabledSessionAction(dashboard *DashboardState, current CommandId, 
 
 func (d *DashboardState) beginSurfaceFrame() {
 	d.notifications.visiblePriorityEvents = nil
-	sessions := []string{}
-	for _, session := range d.orderedSessions() {
-		sessions = append(sessions, session.ID)
-	}
-	if !slices.Equal(d.sessionMenuIDs, sessions) || d.ModalOpen() {
+	if d.ModalOpen() {
 		d.surfaceForm.CancelPointer()
 	}
-	d.sessionMenuIDs = sessions
 	if focus := d.sessionActionFocus; focus != nil && !sessionActionEnabled(d, *focus) {
 		d.sessionActionFocus = nil
 		if id, ok := firstEnabledSessionAction(d); ok {
@@ -250,11 +244,10 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 	case SurfaceControlFooter:
 		return d.runAvailableCommand(CommandId(control))
 	case SurfaceControlSession:
-		index := int(control)
-		if index >= 0 && index < len(d.sessionMenuIDs) {
-			if id := d.sessionMenuIDs[index]; d.state.Get().Sessions.ContainsKey(id) {
-				d.beginSessionPaletteFor(id)
-			}
+		// Like a click on the row itself, the menu acts only while its
+		// session is still on the list.
+		if _, listed := d.orderedSessionPosition(string(control)); listed {
+			d.beginSessionPaletteFor(string(control))
 		}
 		return DashboardActionNone{}
 	case SurfaceControlPriority:
@@ -530,7 +523,7 @@ func renderSessionsFilterInput(frame *chat.Frame, row uv.Rectangle, start int, d
 func renderSessionRowActions(frame *chat.Frame, dashboard *DashboardState) {
 	form := &dashboard.surfaceForm
 	for _, entry := range dashboard.sessionRowAreas {
-		index, row := entry.First, entry.Second
+		sessionID, row := entry.First, entry.Second
 		width := row.Dx()
 		if width < 5 || row.Dy() == 0 {
 			continue
@@ -539,7 +532,7 @@ func renderSessionRowActions(frame *chat.Frame, dashboard *DashboardState) {
 			continue
 		}
 		area := uv.Rect(max(row.Max.X-3, 0), row.Min.Y, min(3, width), 1)
-		id := SurfaceControlSession(index)
+		id := SurfaceControlSession(sessionID)
 		form.Register(id, chat.ControlKindButton{}, area, true)
 		style := chat.Actionable()
 		if form.IsArmed(id) {

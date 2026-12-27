@@ -281,10 +281,11 @@ func reachabilityWarnable(ctx context.Context, gate *core.RecoveryGate, sessionI
 }
 
 // storageWaitDetail is what an unreachable session on a full disk says: the
-// disk first, because that is what the user can fix, then the transport
-// failure behind it.
-func storageWaitDetail(problem string, err error) string {
-	return fmt.Sprintf("%s; the relay worker will not be restarted until space is freed (last error: %v)", problem, err)
+// disk, because that is what the user can fix, and that recovery waits for
+// it. The transport failure behind it is raw SSH or dial output that can name
+// hosts, users and paths, so only the daemon log's full-disk WARN carries it.
+func storageWaitDetail(problem string) string {
+	return problem + "; the relay worker will not be restarted until space is freed"
 }
 
 // captureHarnessFailure binds a reported failure to the durable lifecycle
@@ -1771,7 +1772,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		detail := err.Error()
 		switch {
 		case storageFull:
-			detail = storageWaitDetail(problem, err)
+			detail = storageWaitDetail(problem)
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
 		}
@@ -1816,7 +1817,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		// One WARN per wait: the wait ends when the disk has room, a sync
 		// succeeds or the recovery plan changes, and any of those clears it.
 		if a.storageWait == nil || *a.storageWait != host {
-			slog.Warn("relay worker is unreachable on a full disk; waiting for space before recovery", "session_id", id, "host", host)
+			slog.Warn("relay worker is unreachable on a full disk; waiting for space before recovery", "session_id", id, "host", host, "error", err.Error())
 		} else {
 			slog.Debug("relay worker is still unreachable on a full disk", "session_id", id, "host", host)
 		}
@@ -1928,8 +1929,8 @@ func (a *sessionActor) recoverWorker(cause error) {
 		// Committed Error removes this actor from the desired targets.
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindStorageFull:
-		slog.Warn("relay worker stopped on a full disk; waiting for space before restarting it", "session_id", id, "host", outcome.Host)
-		a.publishFailure(viewUnreachable(storageWaitDetail(outcome.Problem, cause)))
+		slog.Warn("relay worker stopped on a full disk; waiting for space before restarting it", "session_id", id, "host", outcome.Host, "error", cause.Error())
+		a.publishFailure(viewUnreachable(storageWaitDetail(outcome.Problem)))
 		host := outcome.Host
 		a.storageWait = &host
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
@@ -1996,13 +1997,19 @@ func WorkspaceMissingDetail(sessionID string) string {
 }
 
 // RecordedWorkspaceMissingDetail is the session's error for a missing working
-// directory, worded from whether the session has a recovery copy. The store
-// words it in the transaction that reads that fact and chooses Error or Lost
-// from it (store.MarkSessionWorkspaceMissingIfCurrent). Resume rebuilds a
-// checkout Mjolnir manages when the copy holds its files, and refuses to
-// recreate a directory the person attached.
-func RecordedWorkspaceMissingDetail(sessionID string, hasRecoveryCopy bool) string {
+// directory, worded from whether the session has a recovery copy and whether
+// Resume may restore the session from it (core.RestoresFromRecoveryCopy). The
+// store words it in the transaction that reads both facts and chooses Error
+// or Lost from the first (store.MarkSessionWorkspaceMissingIfCurrent). Resume
+// rebuilds a checkout Mjolnir manages when the copy holds its files, and
+// refuses to recreate a directory the person attached. A sub-agent that works
+// in its parent's checkout is never restored from a copy of its own
+// (core.BorrowedRecoveryRefusal).
+func RecordedWorkspaceMissingDetail(sessionID string, hasRecoveryCopy, restoresFromIt bool) string {
 	trace := core.MjCommand("trace --session " + sessionID)
+	if hasRecoveryCopy && !restoresFromIt {
+		return fmt.Sprintf("the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory from the sub-agent's own recovery copy; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+	}
 	if hasRecoveryCopy {
 		return fmt.Sprintf("the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it; if you attached the directory yourself, restore it at its original path before you resume; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
 	}

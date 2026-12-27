@@ -208,9 +208,6 @@ type dashboardIoUpdateProjectSource struct {
 	sessionID string
 	source    core.ProjectSourceIdentity
 	err       error
-	// lastFailure is the failure the next attempt is logged against, empty
-	// after a success. The job has logged err.
-	lastFailure string
 }
 
 type dashboardIoUpdateChatOpened struct {
@@ -368,10 +365,12 @@ type dashboardIoUpdateProjectCatalog struct {
 	err     error
 }
 
+// dashboardIoUpdateMountHistory is a project refresh's read of the recent
+// project directories. Only a read that succeeded is sent: a failed one ends
+// the refresh with its failure (dashboardIoUpdateProjectCatalog).
 type dashboardIoUpdateMountHistory struct {
 	context *string
 	history map[string][]string
-	err     error
 }
 
 type dashboardIoUpdateTargetTest struct {
@@ -1464,7 +1463,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.finishStartupSummary(update.sessionID)
 	case dashboardIoUpdateProjectSource:
 		delete(c.projectSourcesInFlight, update.sessionID)
-		c.rememberSessionReadFailure(sessionRead{operation: projectSourceLabel, sessionID: update.sessionID}, update.lastFailure)
+		c.rememberSessionReadFailure(sessionRead{operation: projectSourceLabel, sessionID: update.sessionID}, attemptFailure(update.err))
 		if update.err == nil {
 			c.dashboard.SetProjectSource(update.sessionID, update.source)
 		}
@@ -1483,11 +1482,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateGitStatus:
 		delete(c.gitProbesInFlight, update.sessionID)
-		c.logSessionReadFailure(gitStatusLabel, update.sessionID, update.err)
+		c.rememberSessionReadFailure(sessionRead{operation: gitStatusLabel, sessionID: update.sessionID}, attemptFailure(update.err))
 		c.dashboard.SetGitStatus(update.sessionID, daemonResult(update.status, update.err))
 	case dashboardIoUpdateGoContext:
 		c.goContextInFlight = false
-		c.logSessionReadFailure(goContextLabel, update.sessionID, update.err)
+		c.rememberSessionReadFailure(sessionRead{operation: goContextLabel, sessionID: update.sessionID}, attemptFailure(update.err))
 		c.dashboard.SetGoContext(update.sessionID, daemonResult(update.working, update.err))
 	case dashboardIoUpdateGoPrepared:
 		launch := update.launch
@@ -1692,10 +1691,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
 		}
 	case dashboardIoUpdateMountHistory:
-		if update.err != nil {
-			slog.Warn("could not refresh recent project directories", "error", update.err.Error())
-			return
-		}
 		// The controller copy is what later SetState calls publish, so it
 		// has to carry the fresh history too.
 		history := core.SnapshotMap[string, []string]{}
@@ -2619,7 +2614,7 @@ func spawnWorkerDiagnosis(
 		if err != nil {
 			err = fmt.Errorf("worker diagnosis task failed: %w", err) //l10n:ignore only logged
 		}
-		report[dashboardIoUpdate]("diagnosing a worker", updates, dashboardIoUpdateWorkerDiagnosis{
+		report[dashboardIoUpdate](updates, dashboardIoUpdateWorkerDiagnosis{
 			sessionID: sessionID,
 			episodeID: episodeID,
 			diagnosis: diagnosis,

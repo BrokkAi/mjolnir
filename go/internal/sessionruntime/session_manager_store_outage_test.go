@@ -811,6 +811,13 @@ func TestFullDiskWarnsOncePerWait(t *testing.T) {
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, core.LeasedRelaySession, "", nil)
 	targets.ObserveNoSpaceOn(paths.Host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	const warning = `msg="relay worker is unreachable on a full disk; waiting for space before recovery"`
+	_, problem, full := restartStorageProblem(plan)
+	if !full {
+		t.Fatal("the storage owner does not say the disk is full")
+	}
+	// The view a person reads says why recovery waits and nothing of the
+	// transport failure; the daemon log keeps that error.
+	wantView := problem + "; the relay worker will not be restarted until space is freed"
 	// waitThreeTicks runs three failing ticks on a fresh actor, after
 	// prepare, and returns the full-disk WARNs they logged and the host waited on.
 	waitThreeTicks := func(prepare func(*sessionActor)) (int, string) {
@@ -830,12 +837,18 @@ func TestFullDiskWarnsOncePerWait(t *testing.T) {
 			if !a.tickWanted() || a.targetMissing() || a.handleTick() || a.storageWait == nil {
 				t.Fatalf("tick %d did not wait on storage: %s", i, logs.text.String())
 			}
+			if view := a.viewTx.Borrow(); view.Error == nil || view.Error.Message != wantView {
+				t.Fatalf("tick %d view error = %+v, want %q", i, view.Error, wantView)
+			}
 		}
 		return logs.count("WARN", warning) - before, *a.storageWait
 	}
 	n, host := waitThreeTicks(func(*sessionActor) {})
 	if n != 1 {
 		t.Fatalf("got %d warnings during one storage wait, want 1:\n%s", n, logs.text.String())
+	}
+	if logs.count("WARN", warning+" session_id="+core.LeasedRelaySession+" host="+host+" error=") != 1 {
+		t.Fatalf("the full-disk warning does not carry the transport error:\n%s", logs.text.String())
 	}
 	// A recovery that found the disk full has already warned and left the
 	// wait set; the reconnects that follow must not warn again.
