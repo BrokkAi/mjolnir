@@ -239,6 +239,26 @@ func stageProjectImport(t *testing.T) *preparedImport {
 	}
 }
 
+func TestImportRefusesMismatchedProjectMetadata(t *testing.T) {
+	if !inIsolatedStore(t, t.Name()) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	p := stageProjectImport(t)
+	p.bundle.BundleID = "other"
+	err := p.register()
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable {
+		t.Errorf("expected unusable project refusal, got %v", err)
+	}
+	assertImportNotRecorded(t, p)
+}
+
 func TestImportRefusesAnExistingProjectRemovedBeforeRegistration(t *testing.T) {
 	if !inIsolatedStore(t, t.Name()) {
 		return
@@ -267,6 +287,11 @@ func TestImportRefusesAnExistingProjectRemovedBeforeRegistration(t *testing.T) {
 	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "was removed while the session was being imported") {
 		t.Errorf("expected project removal refusal, got %v", err)
 	}
+	assertImportNotRecorded(t, p)
+}
+
+func assertImportNotRecorded(t *testing.T, p *preparedImport) {
+	t.Helper()
 	state, err := store.LoadState()
 	if err != nil {
 		t.Fatal(err)

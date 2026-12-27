@@ -4342,6 +4342,7 @@
     "The home directory could not be resolved. Enter an explicit directory path instead of ~ or ~user.": "No se pudo resolver el directorio personal. Escribe una ruta de directorio explícita en lugar de ~ o ~usuario.",
     "The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.": "El inicio de sesión de AWS del host asumió %s para una sesión de sonda que existe solo para esta comprobación, con nombre de sesión real (mj-<32 dígitos hexadecimales>); las sesiones en %s reciben credenciales limitadas a ese rol.",
     "The image operation completed before cancellation.": "La operación de imagen terminó antes de la cancelación.",
+    "The import names project %s for a session recorded under project %s, so no session was created.": "La importación indica el proyecto %s para una sesión registrada en el proyecto %s, así que no se creó ninguna sesión.",
     "The imported session will use this project on the daemon host.": "La sesión importada usará este proyecto en el host del daemon.",
     "The in-place Move already released dispatch and is finishing; it is completing rather than cancelling.": "El traslado in situ ya liberó el envío y está terminando; se completa en lugar de cancelarse.",
     "The inotify instance limit on %s could not be read.": "No se pudo leer el límite de instancias de inotify en %s.",

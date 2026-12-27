@@ -211,6 +211,10 @@ func (p *preparedImport) register() error {
 		// imported session and refuses. A session in a project directory
 		// does not keep its project from removal (BundleUsers), so it needs
 		// no check. Lock order is config lock, then the SQLite writer.
+		if bundle != nil && bundle.BundleID != session.BundleID {
+			return core.RefusalUnusablef("The import names project %s for a session recorded under project %s, so no session was created.",
+				core.RustDebugString(bundle.BundleID), core.RustDebugString(session.BundleID))
+		}
 		if bundle == nil && (session.BundleID == "" || session.ProjectDirectory != nil) {
 			return store.SaveImportedSession(session, &materialized)
 		}
@@ -221,7 +225,7 @@ func (p *preparedImport) register() error {
 		defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		bundleID, want := session.BundleID, (*core.ProjectBundle)(nil)
 		if bundle != nil {
-			bundleID, want = bundle.BundleID, &bundle.Bundle
+			want = &bundle.Bundle
 		} else if session.Project != nil {
 			want = &session.Project.Bundle
 		}

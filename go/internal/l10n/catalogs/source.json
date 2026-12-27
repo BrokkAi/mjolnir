@@ -19885,6 +19885,11 @@
         "internal/cli/image_commands.go"
       ]
     },
+    "The import names project %s for a session recorded under project %s, so no session was created.": {
+      "in": [
+        "internal/server/server_api_terminal_operations_imports.go"
+      ]
+    },
     "The imported session will use this project on the daemon host.": {
       "in": [
         "internal/tui/dialogs_render.go"
