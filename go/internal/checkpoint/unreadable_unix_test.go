@@ -1955,28 +1955,25 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				t.Errorf("tracked scan with an option Git refuses: error %v, want Git's failure", err)
 			}
 			if !readable {
-				// When Git can finish, the preview names the submodule
-				// and still lists the checkout's own untracked files.
+				// The retained-files preview of a checkout that stays in
+				// place names the submodule it could not read, and still
+				// lists the checkout's own untracked files.
 				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "parent-note.txt"), []byte("kept\n"), 0o644))
 				snapGit(r.checkout, "remote", "rename", "origin", "kept")
 				inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
 				inventories, err := SessionInventory(fileGit{}, inputs)
-				if stopsScans {
-					requireGitFailure(t, err)
-				} else {
-					if err != nil {
-						t.Fatal(err)
-					}
-					kept := inventories["root"]
-					named := slices.DeleteFunc(slices.Clone(kept.Notices), func(notice string) bool {
-						return !strings.Contains(notice, "sub/.git: ") || !strings.Contains(notice, "permission denied")
-					})
-					if !kept.InPlaceOnly || len(named) != 1 {
-						t.Errorf("retained preview notices %q, want sub named once", kept.Notices)
-					}
-					if !slices.ContainsFunc(kept.Untracked, func(path UntrackedPath) bool { return path.Path == "parent-note.txt" }) {
-						t.Errorf("retained preview untracked %v, want parent-note.txt", kept.Untracked)
-					}
+				if err != nil {
+					t.Fatalf("retained preview: %v", err)
+				}
+				kept := inventories["root"]
+				named := slices.DeleteFunc(slices.Clone(kept.Notices), func(notice string) bool {
+					return !strings.Contains(notice, "sub/.git: ") || !strings.Contains(notice, "permission denied")
+				})
+				if !kept.InPlaceOnly || len(named) != 1 {
+					t.Errorf("retained preview notices %q, want sub named once", kept.Notices)
+				}
+				if !slices.ContainsFunc(kept.Untracked, func(path UntrackedPath) bool { return path.Path == "parent-note.txt" }) {
+					t.Errorf("retained preview untracked %v, want parent-note.txt", kept.Untracked)
 				}
 				snapGit(r.checkout, "remote", "rename", "kept", "origin")
 				restore()
@@ -2633,7 +2630,10 @@ func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.
 	}
 }
 
-func TestRetainedPreviewReportsGitFailureForUnreadableSubmodules(t *testing.T) {
+// When Git cannot scan a kept checkout past the unreadable .git files of two
+// submodules, the retained-files preview still lists the checkout's untracked
+// files and names each submodule once.
+func TestTheRetainedPreviewNamesEachUnreadableSubmoduleOnce(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
@@ -2648,9 +2648,24 @@ func TestRetainedPreviewReportsGitFailureForUnreadableSubmodules(t *testing.T) {
 		snapMustDo(os.Chmod(gitFile, 0))
 	}
 	snapGit(r.checkout, "remote", "remove", "origin")
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "parent-note.txt"), []byte("kept\n"), 0o644))
 	inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
-	_, err := SessionInventory(fileGit{}, inputs)
-	requireGitFailure(t, err)
+	inventories, err := SessionInventory(fileGit{}, inputs)
+	if err != nil {
+		t.Fatalf("retained preview: %v", err)
+	}
+	if !slices.ContainsFunc(inventories["root"].Untracked, func(path UntrackedPath) bool { return path.Path == "parent-note.txt" }) {
+		t.Errorf("untracked %v, want parent-note.txt", inventories["root"].Untracked)
+	}
+	notices := inventories["root"].Notices
+	for _, path := range []string{"one", "two"} {
+		named := slices.DeleteFunc(slices.Clone(notices), func(notice string) bool {
+			return !strings.Contains(notice, path+"/.git: permission denied")
+		})
+		if len(named) != 1 {
+			t.Errorf("notices %q, want %s named once", notices, path)
+		}
+	}
 }
 
 // Git's checks open HEAD in a .git folder, but a pipe there would block the
@@ -2916,17 +2931,17 @@ func TestTheRetainedPreviewListsRepositoriesInPlaceOfFilesGitCannotCompare(t *te
 			restore := func() { snapMustDo(os.Chmod(lock, original)) }
 			t.Cleanup(restore)
 			snapMustDo(os.Chmod(lock, mode))
+			// A captured checkout stops on Git's failure or refuses the
+			// folder; the kept checkout below is still previewed.
 			managed, inventoryErr := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
-			if locked == "git file" {
+			switch {
+			case locked == "git file":
 				requireGitFailure(t, inventoryErr)
-				return
-			}
-			if inventoryErr != nil {
+			case inventoryErr != nil:
 				t.Fatal(inventoryErr)
-			}
-			if !slices.ContainsFunc(managed.Blockers, func(blocker InventoryBlocker) bool {
+			case !slices.ContainsFunc(managed.Blockers, func(blocker InventoryBlocker) bool {
 				return blocker.Kind.refusedKind() == "unreadable_checkout"
-			}) {
+			}):
 				t.Errorf("managed blockers %v, want unreadable_checkout", managed.Blockers)
 			}
 			snapGit(r.checkout, "remote", "rename", "origin", "kept")

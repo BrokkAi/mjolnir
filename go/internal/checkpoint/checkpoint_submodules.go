@@ -351,7 +351,11 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, noti
 		*notices = append(*notices, problem.Error())
 		named = problem.Folders
 	} else if err != nil {
-		return nil, err
+		// The checkout stays in place and this listing is only shown, so
+		// Git's failure, such as a submodule whose .git file it cannot
+		// open, is reported with what was listed rather than ending the
+		// preview.
+		*notices = append(*notices, err.Error())
 	}
 	links, err := gitlinks(runner, checkout)
 	if err != nil {
