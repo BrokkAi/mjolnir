@@ -75,6 +75,35 @@ func TrackedBranch(specs map[string][]string, remote string, destination string)
 	return branch, ok && branch != ""
 }
 
+// FetchesBranch reports whether a fetch from remote brings branch,
+// `refs/heads/<branch>`, into a ref that TrackedBranch takes as that
+// branch. When it does not, fetching again cannot help a checkout that
+// lacks such a ref (#2997).
+func FetchesBranch(specs map[string][]string, remote string, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	source := "refs/heads/" + branch
+	for _, spec := range specs[remote] {
+		if strings.HasPrefix(spec, "^") {
+			continue
+		}
+		pattern, destination, ok := strings.Cut(strings.TrimLeft(spec, "+"), ":")
+		if !ok {
+			continue
+		}
+		suffix, ok := refspecSuffix(pattern, source)
+		if !ok {
+			continue
+		}
+		ref := strings.Replace(fetchDestination(destination), "*", suffix, 1)
+		if tracked, ok := TrackedBranch(specs, remote, ref); ok && tracked == branch {
+			return true
+		}
+	}
+	return false
+}
+
 // CachedRemoteHead is the branch that target, the ref remote's cached HEAD
 // (`refs/remotes/<remote>/HEAD`) names, shows. Git writes the symref once:
 // git clone as the ref its fetch refspecs then wrote from the default

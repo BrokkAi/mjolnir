@@ -13184,6 +13184,16 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "Not checked because the SSH access check `%s` failed.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Not checked because the SSH access check failed for every target on this host: %s.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Not checked: %s": {
       "in": [
         "internal/setup/doctor_catalog.go"
@@ -23316,6 +23326,11 @@
     "cannot restart session worker: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`": {
       "in": [
         "internal/controller/controller_worker_restart.go"
+      ]
+    },
+    "cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt": {

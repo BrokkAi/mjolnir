@@ -6836,6 +6836,19 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: a value revision 236 already defines, given to Lost
+	// sessions that a build before it marked for a missing target. Their
+	// failure fact says so while its text is still last_error; nothing else
+	// in their row does. A Lost session has no live checkout, so the value
+	// changes only that the daemon may discard the record, which that fact
+	// already allowed. Error sessions carry no such fact (#3213). sessions and
+	// session_failure_facts hold one row per session.
+	if version < lostPlacementLossRevision {
+		if err := migrateLostPlacementLoss(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -6989,6 +7002,26 @@ func migratePlacementLoss(connection *Connection) error {
         INSERT INTO schema_migrations(version, applied_at)
             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
         PRAGMA user_version=%[1]d;`, placementLossRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateLostPlacementLoss is revision 237: a Lost session whose current
+// failure fact records a missing target records it as its placement loss.
+func migrateLostPlacementLoss(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(fmt.Sprintf(`UPDATE sessions SET placement_loss='%[2]s'
+        WHERE state='lost' AND placement_loss IS NULL
+          AND EXISTS (SELECT 1 FROM session_failure_facts f WHERE f.session_id=sessions.session_id
+              AND f.kind='%[2]s' AND sessions.last_error IS NOT NULL AND f.text = sessions.last_error);
+        INSERT INTO schema_migrations(version, applied_at)
+            VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, lostPlacementLossRevision, core.SessionFailureTargetMissing)); err != nil {
 		return err
 	}
 	return tx.Commit()

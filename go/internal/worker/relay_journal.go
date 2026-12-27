@@ -179,12 +179,9 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 	case core.RelayObservationSessionUpdate:
 		if base.QuietParkQuestion() {
 			value = r.annotateParkQuestion(value)
-			observation = value
 		}
-		if !value.Quiet && r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns() {
-			value.RatingItem = base.MessageRatingItem(&value.Update, ordinal)
-			observation = value
-		}
+		base.RecordReplyItem(&value, ordinal, r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns())
+		observation = value
 	default:
 		// No other observation needs journal metadata.
 	}

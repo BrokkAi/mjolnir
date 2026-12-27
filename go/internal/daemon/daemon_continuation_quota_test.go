@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
-	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -159,13 +158,9 @@ func TestQuotaResetIsReadFromTheReplyAsAPersonSeesIt(t *testing.T) {
 	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "prompt", TurnStartPosition: &start, CompletedOrdinal: 3, CompletedAtMs: 1_000}
 	relay := core.NewRelaySnapshot("quota-session")
 	snapshot := &core.ManagedSessionSnapshot{Materialized: materialized, Operational: core.NewSharedSnapshot(relay.OperationalState())}
-	text, ok := message(snapshot)
-	if !ok {
-		t.Fatal("the reply was not read")
-	}
 	const observedMs = 1_800_000_000_000
-	if reset := accounts.MessageReset(text, observedMs); reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
-		t.Fatalf("reset from %q = %+v, want 40 seconds after the refusal", text, reset)
+	if reset := messageReset(snapshot, observedMs); reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
+		t.Fatalf("reset = %+v, want 40 seconds after the refusal", reset)
 	}
 }
 
