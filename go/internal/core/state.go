@@ -2450,15 +2450,9 @@ func (v ManagedWorktreeTargetSsh) MayShareLocation(other ManagedWorktreeTarget) 
 }
 
 // connection is the SSH connection this target's destination and arguments
-// describe. The user is what precedes the last `@`, as ssh splits a
-// destination, so a user name that holds `@` stays whole.
+// describe.
 func (v ManagedWorktreeTargetSsh) connection() SshConnection {
-	connection := SshConnection{Host: v.Destination, ExtraArgs: v.SSHArgs}
-	if at := strings.LastIndexByte(v.Destination, '@'); at >= 0 {
-		user := v.Destination[:at]
-		connection.User, connection.Host = &user, v.Destination[at+1:]
-	}
-	return connection
+	return sshConnectionTo(v.Destination, v.SSHArgs)
 }
 
 func (ManagedWorktreeTargetLocal) MarshalJSON() ([]byte, error) {

@@ -374,7 +374,11 @@ const (
 // arguments not read as a user or port must be the same on both sides, and
 // then the user and port decide. Routing acts only on sshPlaceSame;
 // removing a checkout or a machine needs sshPlaceDifferent.
+//
+// A machine's host may hold a user (`bob@box`), so both sides are read as
+// ssh reads the destination it is given.
 func compareSSHPlaces(a, b SshConnection) sshPlaceMatch {
+	a, b = sshConnectionTo(sshDestination(&a), a.ExtraArgs), sshConnectionTo(sshDestination(&b), b.ExtraArgs)
 	if a.Host != b.Host {
 		return sshPlaceDifferent
 	}
@@ -448,7 +452,7 @@ var sshAccessOptions = []string{
 
 // readSSHPlace reads a connection's arguments one at a time as ssh's getopt
 // does: flags without an operand, alone or leading a cluster; -i; -l and
-// -p; and -o lines spelled `Keyword=value` or `Keyword value`. A user, port
+// -p; and -o lines whose keyword ends at `=`, a space or a tab. A user, port
 // or -o line in another spelling is kept as written but not read. When it
 // cannot tell which argument is which (a word that is not a flag, an
 // unknown flag, a missing operand), it keeps the rest as written and stops.
@@ -477,7 +481,7 @@ func readSSHPlace(ssh SshConnection) sshPlace {
 		unit := args[first : index+1]
 		keyword, value := string(flag), operand
 		if flag == 'o' {
-			at := strings.IndexAny(operand, "= ")
+			at := strings.IndexAny(operand, "= \t")
 			if at <= 0 || strings.Trim(operand[:at], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
 				keyword = ""
 			} else {

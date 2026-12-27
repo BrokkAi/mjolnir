@@ -16,6 +16,7 @@ package core
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // pathText is the single place path text crosses into an execution plan.
@@ -121,11 +122,27 @@ func SSHMachineIdentity(ssh *SshTarget) (string, bool) {
 // SshTargetFromSshConnection is the execution-plan form of a configured SSH
 // connection (Rust: From<&SshConnection> for targets::SshTarget).
 func SshTargetFromSshConnection(ssh *SshConnection) SshTarget {
-	destination := ssh.Host
+	return SshTarget{Destination: sshDestination(ssh), SSHArgs: SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile), Os: ssh.Os}
+}
+
+// sshDestination is the destination ssh is given for a connection.
+func sshDestination(ssh *SshConnection) string {
 	if ssh.User != nil {
-		destination = *ssh.User + "@" + ssh.Host
+		return *ssh.User + "@" + ssh.Host
 	}
-	return SshTarget{Destination: destination, SSHArgs: SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile), Os: ssh.Os}
+	return ssh.Host
+}
+
+// sshConnectionTo is the connection a destination and arguments describe,
+// with the user and host split as ssh splits a destination: at the last
+// `@`, so a user name that holds `@` stays whole.
+func sshConnectionTo(destination string, args []string) SshConnection {
+	connection := SshConnection{Host: destination, ExtraArgs: args}
+	if at := strings.LastIndexByte(destination, '@'); at >= 0 {
+		user := destination[:at]
+		connection.User, connection.Host = &user, destination[at+1:]
+	}
+	return connection
 }
 
 // TargetTemplateImageHost is the host that downloads this configured

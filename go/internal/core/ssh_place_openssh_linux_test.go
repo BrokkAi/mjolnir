@@ -29,6 +29,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 	spellings := [][]string{
 		{}, {"--"}, {"-v"}, {"-vvv"}, {"-i", "k1"}, {"-i", "-p"},
 		{"-o", "ServerAliveInterval=30"}, {"-o", "IdentityFile=k2"},
+		{"-o", "ServerAliveInterval  30"}, {"-o", "ServerAliveInterval\t60"},
 		{"-p", "22"}, {"-p", "2222"}, {"-p2222"}, {"-p", "02222"}, {"-p", "2200"},
 		{"-4p", "2222"}, {"-4p2222"}, {"-4p", "2222", "-p", "22"}, {"-p", "2222", "-p", "22"},
 		{"-i", "-p", "-p", "2222"}, {"-p", "ssh"},
@@ -53,6 +54,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 	readable := [][][]string{
 		{
 			{}, {"-v"}, {"-vvv"}, {"-i", "k1"}, {"-o", "ServerAliveInterval=30"}, {"-o", "IdentityFile=k2"},
+			{"-o", "ServerAliveInterval  30", "-i", "k1"}, {"-o", "ServerAliveInterval\t60", "-i", "k2"},
 			// The options Mjolnir adds after a machine's arguments, with a
 			// rotated key, and an EC2 machine's options.
 			{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15", "-i", "k1"},
@@ -187,6 +189,34 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 			}
 		}
 	}
+	// A machine's host may hold a user. Mjolnir gives ssh the user and
+	// host joined (`alice@bob@dest`), and ssh splits that at its last `@`.
+	bob, alice := "bob", "alice"
+	machines := []SshConnection{
+		{Host: "bob@dest", ExtraArgs: []string{"-l", "alice"}}, {Host: "bob@dest", User: &alice},
+		{Host: "bob@dest"}, {Host: "dest", User: &bob}, {Host: "dest", User: &bob, ExtraArgs: []string{"-i", "k2"}},
+		{Host: "dest", ExtraArgs: []string{"-l", "alice"}}, {Host: "dest", User: &alice},
+	}
+	for i, a := range machines {
+		for _, b := range machines[i+1:] {
+			placeA, placeB := resolve(spelling{sshDestination(&a), a.ExtraArgs}), resolve(spelling{sshDestination(&b), b.ExtraArgs})
+			switch compareSSHPlaces(a, b) {
+			case sshPlaceSame:
+				if placeA != placeB {
+					t.Errorf("machine routing reads %+v and %+v as one place; ssh reaches %s and %s", a, b, placeA, placeB)
+				}
+			case sshPlaceDifferent:
+				if placeA == placeB {
+					t.Errorf("removal proof reads %+v and %+v as different places; ssh reaches %s for both", a, b, placeA)
+				}
+			case sshPlaceUnknown:
+			}
+		}
+	}
+	if compareSSHPlaces(machines[2], machines[4]) != sshPlaceSame {
+		t.Errorf("a host that holds the user is not the same place as that user and host")
+	}
+
 	for _, group := range readable {
 		for _, a := range group {
 			for _, b := range group {
