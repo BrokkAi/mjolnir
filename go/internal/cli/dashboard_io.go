@@ -627,6 +627,9 @@ type dashboardIoUpdateRemovedBundle struct {
 	err       error
 }
 
+// dashboardIoUpdateImportedSessionApplied is the read of a saved import's
+// record. err is set when the session could not be opened; applied still
+// names the import then.
 type dashboardIoUpdateImportedSessionApplied struct {
 	applied importedDashboardSessionApply
 	err     error
@@ -1193,7 +1196,7 @@ func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
 	case dashboardIoUpdateRemovedBundle:
 		return dashboardIoUpdateRemovedBundle{requestID: update.requestID, bundleID: update.bundleID, err: err}
 	case dashboardIoUpdateImportedSessionApplied:
-		return dashboardIoUpdateImportedSessionApplied{err: err}
+		return dashboardIoUpdateImportedSessionApplied{applied: update.applied, err: err}
 	case dashboardIoUpdateCreateSession:
 		return dashboardIoUpdateRuntimeConfirmationMissing{message: l10n.T(runtimeConfirmationMissing)}
 	default:
@@ -1974,12 +1977,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		c.dashboard.ApplyRemovedBundle(update.requestID, c.controller.Config, update.bundleID)
 	case dashboardIoUpdateImportedSessionApplied:
+		applied := update.applied
 		if update.err != nil {
-			slog.Info("Saving imported session failed", "error", update.err.Error())
-			c.dashboard.ShowImportFailure(update.err.Error())
+			// The session is imported; only opening it failed, and
+			// Sessions lists it (#3255). A failed read was logged where
+			// it ended.
+			c.dashboard.SetFailureNotice(importedUnopenedNotice(applied.harness, applied.nativeSessionID, applied.unverifiedSources, update.err))
 			return
 		}
-		applied := update.applied
 		sessionID := applied.session.ID
 		// The import's own answer carries the stopped record the resume
 		// wizard opens on.
