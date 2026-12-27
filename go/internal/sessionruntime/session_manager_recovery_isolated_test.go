@@ -539,6 +539,20 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	clock(2*workerRestartCooldown-time.Second, time.Second)
 	expect("failed connect after the worker answered", false, []string{"relay proxy exited"}, "it stopped", "handshakes")
 	plan.LivenessProbe = dead
+	// A projection integrity failure is not one recovery acts on, and the
+	// worker answered the sync that found it: the view neither tells the
+	// stopped launch's history nor brings its cause back on the next failed
+	// connect.
+	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
+	expect("probe finds the worker stopped again", false, []string{"(last cause: worker exited: cause-2)"})
+	if a.tickFailed(fmt.Errorf("sync: %w", core.ProjectionIntegrityError("projection row out of order"))) {
+		t.Fatal("the actor stopped")
+	}
+	if text := message(); !strings.Contains(text, "projection row out of order") || strings.Contains(text, "it stopped") || strings.Contains(text, "cause-2") {
+		t.Errorf("integrity failure after a deferred restart: %q", text)
+	}
+	clock(2*workerRestartCooldown-time.Second, time.Second)
+	expect("failed connect after the integrity failure", false, []string{"relay proxy exited"}, "it stopped", "cause-2")
 	clock(2*workerRestartCooldown, time.Second)
 	expect("restart 3", true, []string{"automatic restart 3 in a row (last cause: worker exited: cause-2)", "comes 4 minutes after this one"})
 

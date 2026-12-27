@@ -1772,6 +1772,11 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	// failure: the worker is alive, and transport recovery must not run.
 	integrity := ProjectionIntegrityFailure(err) && !unverified
 	deterministic := integrity || unverified
+	if deterministic {
+		// The worker answered this sync, so a cause recorded for a stopped
+		// launch is no longer true.
+		a.lastExit = nil
+	}
 	if !a.unreachable {
 		a.unreachable = true
 		slog.Debug("session worker connection lost", "session_id", id, "error", err.Error())
@@ -1812,9 +1817,10 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		switch {
 		case storageFull:
 			detail = storageWaitDetail(problem)
-		case a.restartStreak > 0 && a.lastExit != nil:
-			// A probe found the current launch stopped. Later probes only
-			// update the cause; the sentence stays.
+		case recoveryEligible && a.target.WorkerRecovery != nil && a.restartStreak > 0 && a.lastExit != nil:
+			// A probe found the current launch stopped, and recovery still
+			// acts on this failure. Later probes only update the cause; the
+			// sentence stays.
 			detail += "; " + a.restartHistory()
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
