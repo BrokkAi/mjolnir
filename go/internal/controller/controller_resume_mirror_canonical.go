@@ -170,38 +170,15 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}
 	projection := *cut.projection
 	generation, cutQueue := cut.generation, cut.queue
-	// The lost target never finished the control commands the projection still
-	// holds, and a new worker neither has nor replays them: settle each as
-	// interrupted, in acceptance order, before the settlement below reads the
-	// frontier. A settled row leaves the list, so a retry after a crash
-	// continues with what remains, and none of these events sets
-	// LastTurnOutcome, so priorMirrorSettlement cannot mistake one for its own.
-	for _, command := range cut.unfinished {
-		if !core.RelayCommandKindSettlesWhenTargetLost(command.Kind) {
-			continue
-		}
-		reason := core.OutcomeReasonWorkerRestarted
-		words := mirrorRestoreUnfinishedCommandMessage
-		err := applyMirrorSettlement(sessionID, generation, &projection, core.RelayObservationCommandInterrupted{
-			CommandID: command.CommandID,
-			Command:   command.Kind,
-			Message:   words.English(),
-			Reason:    &reason,
-			Words:     &words,
-		})
-		if err != nil {
-			return MirrorCanonical{}, err
-		}
-	}
+	// Everything below decides on this one snapshot, and the settlement events
+	// commit as one page, so a retry sees all of them or none. The sweep's
+	// interruption of a /clear idles the session, which would hide the
+	// running state the restart decision reads.
 	priorSettled, settledCommandID := priorMirrorSettlement(&projection)
 	originalFrontier := projection.AppliedEventOrdinal
 	var interrupted bool
 	var observation core.RelayObservation
-	if priorSettled {
-		if originalFrontier > 0 {
-			originalFrontier--
-		}
-	} else {
+	if !priorSettled {
 		active := projection.ActiveTurn
 		interrupted = active != nil
 		orphaned := false
@@ -241,15 +218,49 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			observation = core.RelayObservationSessionRestarted{}
 		}
 	}
-	// originalFrontier includes the commands settled above. A control command
-	// accepted at the cut may have reached the native session after it, so
-	// the native session counts as used past the cut even when the projection
-	// stood at it.
+	// The lost target never finished the control commands the projection still
+	// holds, and a new worker neither has nor replays them: settle each as
+	// interrupted, in acceptance order, ahead of the settlement above. A
+	// prior settlement committed in the same page as its sweep, so with one
+	// there is nothing left to sweep.
+	var settlements []core.RelayObservation
+	if priorSettled {
+		if originalFrontier > 0 {
+			originalFrontier--
+		}
+	} else {
+		for _, command := range cut.unfinished {
+			if !core.RelayCommandKindSettlesWhenTargetLost(command.Kind) {
+				continue
+			}
+			reason := core.OutcomeReasonWorkerRestarted
+			words := mirrorRestoreUnfinishedCommandMessage
+			settlements = append(settlements, core.RelayObservationCommandInterrupted{
+				CommandID: command.CommandID,
+				Command:   command.Kind,
+				Message:   words.English(),
+				Reason:    &reason,
+				Words:     &words,
+			})
+		}
+		// The frontier counts the swept commands and not the final event, so
+		// the first run and a retry (which sees that event as already applied)
+		// agree on it.
+		originalFrontier += uint64(len(settlements))
+	}
+	// A control command accepted at the cut may have reached the native
+	// session after it, so the native session counts as used past the cut
+	// even when the projection stood at it.
 	evidenceDowngraded := originalFrontier > fields.Ordinal
 	if observation != nil {
-		if err := applyMirrorSettlement(sessionID, generation, &projection, observation); err != nil {
+		settlements = append(settlements, observation)
+	}
+	if len(settlements) != 0 {
+		settled, err := applyMirrorSettlements(sessionID, generation, projection, settlements)
+		if err != nil {
 			return MirrorCanonical{}, err
 		}
+		projection = settled
 	}
 	canonical, err := transcript.CanonicalSessionFromMaterializedOwned(projection)
 	if err != nil {
@@ -366,31 +377,53 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}, nil
 }
 
-// applyMirrorSettlement appends one synthetic settlement event to the stored
-// projection and to the in-memory copy of it.
-func applyMirrorSettlement(sessionID string, generation uint64, projection *core.MaterializedSession, observation core.RelayObservation) error {
+// applyMirrorSettlements appends the synthetic settlement events to the stored
+// projection as one page and returns the projection they leave. The page
+// commits whole or not at all, and the last event, which priorMirrorSettlement
+// recognizes, is committed with the events before it. Like a single applied
+// event, it records no steering transition and no resolved title.
+func applyMirrorSettlements(sessionID string, generation uint64, projection core.MaterializedSession, observations []core.RelayObservation) (core.MaterializedSession, error) {
 	recordedAtMs := time.Now().UnixMilli()
 	if projection.LastActivityAtMs != nil {
 		recordedAtMs = max(recordedAtMs, *projection.LastActivityAtMs)
 	} else {
 		recordedAtMs = max(recordedAtMs, 0)
 	}
-	event, err := mirrorSettlementEvent(projection.AppliedEventOrdinal+1, recordedAtMs, observation)
-	if err != nil {
-		return err
+	index := transcript.NewProjectionIndex(&projection)
+	type preparedEvent struct {
+		event    core.RelayEvent
+		previous string
+		mutation core.MaterializedSessionMutation
 	}
-	projected, err := transcript.ProjectRelayEvent(projection, &event)
-	if err != nil {
-		return err
+	prepared := make([]preparedEvent, 0, len(observations))
+	for _, observation := range observations {
+		event, err := mirrorSettlementEvent(projection.AppliedEventOrdinal+1, recordedAtMs, observation)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
+		projected, err := transcript.ProjectRelayEventIndexed(&projection, index, &event)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
+		prepared = append(prepared, preparedEvent{event, projection.AppliedEventDigest, projected.Mutation})
+		if err := transcript.ApplyCommittedProjectionEventIndexed(&projection, index, &event, projected.Mutation); err != nil {
+			return core.MaterializedSession{}, err
+		}
 	}
-	outcome, err := store.ApplyProjectionEvent(sessionID, generation, event.Ordinal, projection.AppliedEventDigest, event.Digest, &projected.Mutation)
-	if err != nil {
-		return err
-	}
-	if outcome != core.ProjectionApplyOutcomeApplied {
-		return errors.New("projection changed while settling mirror restore")
-	}
-	return transcript.ApplyCommittedProjectionEvent(projection, &event, projected.Mutation)
+	_, err := store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
+		for _, next := range prepared {
+			mutation := next.mutation
+			outcome, err := page.Apply(next.event.Ordinal, next.previous, next.event.Digest, &mutation)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if outcome != core.ProjectionApplyOutcomeApplied {
+				return struct{}{}, errors.New("projection changed while settling mirror restore")
+			}
+		}
+		return struct{}{}, nil
+	})
+	return projection, err
 }
 
 func mirrorSettlementEvent(ordinal uint64, recordedAtMs int64, observation core.RelayObservation) (core.RelayEvent, error) {

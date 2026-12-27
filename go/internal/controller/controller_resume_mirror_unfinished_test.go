@@ -193,3 +193,68 @@ func TestMirrorRestoreSettlesControlCommandsTheLostTargetNeverFinished(t *testin
 		})
 	}
 }
+
+// A /clear that was open when the target was lost leaves the session Running
+// with no active prompt. Settling the /clear idles the session, but the
+// restore still decides on the state it found: the restart event clears the
+// questions the old worker asked and adds the restart line. Both settlements
+// commit in one page, so a retry finds either none or all of them.
+func TestMirrorRestoreKeepsTheRestartOfAnOpenClearInOnePage(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_MIRROR_OPEN_CLEAR_CHILD", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "open-clear"
+	state := core.NewStateState()
+	state.Sessions.Insert(id, store.CheckpointTestSession(id))
+	requireNoError(t, store.SaveState(&state))
+	projection := core.MaterializedSessionEmpty(id)
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "clear", Command: core.RelayCommandClearContext{}, CreatedAtMs: 100})
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "clear", StartedAtMs: 101})
+	cut := mirrorCanonicalProject(t, id, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "question", Message: "continue?", Fields: []core.ElicitationField{}}})
+	queue := []core.CanonicalQueuedPrompt{}
+	opened := uint64(0)
+	fields := core.SyncWorkerFields{
+		Ordinal:           cut,
+		QueuedPrompts:     &queue,
+		NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "native", OpenedOrdinal: &opened, Usage: core.NativeSessionUseUnused},
+	}
+	before, err := store.LoadMaterializedSession(id)
+	requireNoError(t, err)
+	if _, running := before.Execution.(core.MaterializedExecutionStateRunning); !running || len(before.PendingElicitations) != 1 {
+		t.Fatalf("fixture: execution %+v, %d questions; want running with one", before.Execution, len(before.PendingElicitations))
+	}
+
+	result, err := prepareMirrorCanonicalWithFields(id, fields, false)
+	requireNoError(t, err)
+	saved, err := store.LoadMaterializedSession(id)
+	requireNoError(t, err)
+	if saved.AppliedEventOrdinal != before.AppliedEventOrdinal+2 {
+		t.Fatalf("applied %d, want the /clear's interruption and the restart after %d", saved.AppliedEventOrdinal, before.AppliedEventOrdinal)
+	}
+	if len(saved.PendingElicitations) != 0 {
+		t.Fatalf("questions of the lost worker remain: %+v", saved.PendingElicitations)
+	}
+	restartLine := false
+	for _, item := range saved.Transcript {
+		restartLine = restartLine || strings.HasPrefix(item.StableID, core.SessionRestartItemPrefix)
+	}
+	if !restartLine {
+		t.Fatal("the restart line is missing")
+	}
+	if terminals := acceptedCommandTerminals(t, id); terminals["clear"] == 0 {
+		t.Fatal("the /clear was not settled")
+	}
+
+	retry, err := prepareMirrorCanonicalWithFields(id, fields, false)
+	requireNoError(t, err)
+	after, err := store.LoadMaterializedSession(id)
+	requireNoError(t, err)
+	if after.AppliedEventOrdinal != saved.AppliedEventOrdinal || after.AppliedEventDigest != saved.AppliedEventDigest ||
+		retry.Canonical.EventFrontier != result.Canonical.EventFrontier ||
+		retry.EvidenceDowngraded != result.EvidenceDowngraded || !result.EvidenceDowngraded ||
+		!reflect.DeepEqual(retry.Canonical.NativeUseEvidence, result.Canonical.NativeUseEvidence) {
+		t.Fatalf("the retry wrote or changed something: frontier %d -> %d, retry %+v", saved.AppliedEventOrdinal, after.AppliedEventOrdinal, retry)
+	}
+}

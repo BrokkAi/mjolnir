@@ -382,6 +382,7 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 					UtilityHandoff:       utilityHandoff,
 					ProjectionBuild:      projectionBuild,
 					MirrorMailbox:        plan.mirrorMailbox,
+					MirrorResults:        plan.mirrorResults,
 					ResumeNotices:        plan.resumeNotices,
 					// Refresh the retained-child roster immediately before prompt context and
 					// the conversation notice are installed.

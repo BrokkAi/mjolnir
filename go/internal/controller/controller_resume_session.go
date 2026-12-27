@@ -1536,6 +1536,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				ProjectionBuild:           projectionBuild,
 				ProjectionInstalled:       &projectionInstalled,
 				MirrorMailbox:             mirrorMailbox,
+				MirrorResults:             preparedResults,
 				ResumeNotices:             resumeNotices,
 				IncludeInPlaceSubagents:   false,
 				InstallAttachedResources:  true,
