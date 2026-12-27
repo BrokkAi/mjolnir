@@ -5450,10 +5450,12 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		if err == nil {
 			return server.InnerOk[core.CreatedProject, core.Refusal](created)
 		}
-		slog.Warn("project creation failed", "error", err)
+		// A refusal's text leaves out the error it wraps, which can name host
+		// paths; the log keeps the whole chain.
+		slog.Warn("project creation failed", "error", errorChainText(err))
 		refusal, ok := core.RefusalOf(err)
 		if !ok {
-			refusal = core.RefusalPreconditionf("The project could not be created: %s", err)
+			refusal = core.RefusalPreconditionf("The project could not be created. The daemon log has the reason.")
 		}
 		return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
 	}).Join(ctx)
@@ -5472,8 +5474,11 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	// relative path as `owner/name`.
 	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
 	if err != nil {
-		return core.CreatedProject{}, core.RefusalPreconditionf("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, err).
-			WithCode(core.GithubRepositoryExistsCode).Wrap(err)
+		words := l10n.Msg("%s is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.", created.Repository)
+		if refusal, ok := core.RefusalOf(err); ok {
+			words = l10n.Msg("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, refusal.Words())
+		}
+		return core.CreatedProject{}, core.RefusalPreconditionMsg(words).WithCode(core.GithubRepositoryExistsCode).Wrap(err)
 	}
 	project := mjimport.ShownProject(bundle.BundleID, bundle.Project)
 	created.Project = &project
