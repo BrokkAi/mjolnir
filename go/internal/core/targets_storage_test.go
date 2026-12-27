@@ -372,3 +372,20 @@ func TestAHostsConnectionViewsMergeForDisplayWithTheWorstReadingPerMount(t *test
 		t.Errorf("a connection the host was not measured as reads %+v, want none", view)
 	}
 }
+
+// This machine's view is (local, ""). An SSH host named `local` shares its
+// host name, and a session there whose connection has no reading yet is not
+// measured: it never reads this machine's disk or its full-disk state.
+func TestASessionOnAnSSHHostNamedLocalDoesNotReadThisMachinesDisk(t *testing.T) {
+	held := "No space left on device"
+	full := []FilesystemSpace{{Mount: "/", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/srv/mj"}}}
+	views := []TargetStorageView{TargetStorageViewEvaluate(LocalStorageHost, nil, full, nil, func(*FilesystemSpace) *string { return nil }, &held)}
+	connection := StorageConnectionOf(&SshTarget{Destination: "user@local"})
+	if view := StorageViewFor(views, LocalStorageHost, connection); view != nil {
+		t.Fatalf("user@local with no reading reads %+v, want none", view)
+	}
+	paths := SessionStoragePaths{Host: LocalStorageHost, Connection: connection, WorkerRoot: "/srv/mj/worker"}
+	if problem, full := paths.ProblemIn(views); full {
+		t.Errorf("a session on user@local is disk-full from this machine's reading: %s", problem)
+	}
+}

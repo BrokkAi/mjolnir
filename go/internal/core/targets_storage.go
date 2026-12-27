@@ -1054,25 +1054,17 @@ func CapacityStorageHosts(target *DeploymentCapacityTarget, usage *DeploymentCap
 }
 
 // StorageViewFor is the one rule that picks the view a write or a session's
-// disk verdict reads: the view of exactly (host, connection); otherwise the
-// host's view that names no connection (this machine, or an older daemon's
-// host-wide view); otherwise nil. A host measured only through other
-// connections gives nil, "not measured", and never another connection's view.
+// disk verdict reads: the view of exactly (host, connection), the same key the
+// storage board uses, or nil. A host measured only through other connections
+// gives nil, "not measured", and never another connection's view: this
+// machine's (local, "") is not an SSH host named `local`.
 func StorageViewFor(views []TargetStorageView, host, connection string) *TargetStorageView {
-	var untagged *TargetStorageView
 	for index := range views {
-		view := &views[index]
-		if view.Host != host {
-			continue
-		}
-		if view.Connection == connection {
+		if view := &views[index]; view.Host == host && view.Connection == connection {
 			return view
 		}
-		if view.Connection == "" && untagged == nil {
-			untagged = view
-		}
 	}
-	return untagged
+	return nil
 }
 
 // HostStorageViews are the views a row that stands for hosts shows: one per

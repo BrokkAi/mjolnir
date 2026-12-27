@@ -490,8 +490,8 @@ func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at
 }
 
 // View is what the board says about exactly (host, connection), if it has
-// heard anything about it. A reader that may talk to an older daemon asks
-// core.StorageViewFor of the published views instead.
+// heard anything about it. A client reads the published views with
+// core.StorageViewFor, which uses the same key.
 func View(host, connection string) (core.TargetStorageView, bool) {
 	b := currentBoard()
 	b.hostsMu.Lock()
