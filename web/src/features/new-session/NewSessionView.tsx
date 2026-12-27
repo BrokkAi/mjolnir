@@ -672,8 +672,18 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [bundleId],
   );
 
+  // A create can save over a project the catalog already holds, under the
+  // same ID, so the answer also replaces that catalog entry.
   const addCreatedProject = useCallback((created: SavedProject) => {
     setCreatedProjects(current => [...current.filter(project => project.bundle_id !== created.bundle_id), created]);
+    setProjects(current =>
+      current
+        ? {
+            ...current,
+            projects: [created, ...current.projects.filter(project => project.bundle_id !== created.bundle_id)],
+          }
+        : current,
+    );
   }, []);
 
   // The choices that decide where the repository goes are locked until GitHub

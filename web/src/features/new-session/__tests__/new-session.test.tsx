@@ -166,6 +166,31 @@ describe('new session wizard', () => {
     await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toBe(notice));
   });
 
+  it('shows a bundle created over a saved project with the source the daemon saved', async () => {
+    // The daemon keeps the project ID b1 and replaces its source.
+    const saved = {
+      bundle_id: 'b1',
+      name: 'App',
+      project: {
+        bundle: { primary_repo: 'app', repositories: [{ id: 'app', github: 'git@github.com:owner/app.git', destination: '.' }] },
+        identities: {},
+      },
+    };
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/bundles': () => jsonResponse({ bundle_id: 'b1', project: saved }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Create bundle from repository' }));
+    fireEvent.change(screen.getByLabelText('Repository source'), { target: { value: 'git@github.com:owner/app.git' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
+    const list = screen.getByRole('listbox', { name: 'Project bundles' });
+    await waitFor(() => expect(within(list).getByRole('option', { selected: true })).toHaveTextContent('App b1 · git@github.com:owner/app.git'));
+    expect(within(list).getAllByRole('option')).toHaveLength(1);
+  });
+
   it('shows a created bundle as the daemon saved it, never the typed credentials', async () => {
     // A catalog retry that started before the bundle was created reads the
     // catalog without it and answers last, after a delete failed.
