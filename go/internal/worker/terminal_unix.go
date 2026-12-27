@@ -23,8 +23,7 @@ func spawnTerminalShell(ctx context.Context, line string, spawn *TerminalSpawn) 
 	for _, pair := range spawn.Env {
 		environment[pair[0]] = pair[1]
 	}
-	delete(environment, "GH_TOKEN")
-	delete(environment, "GITHUB_TOKEN")
+	core.RemoveHarnessWithheldEnvironment(environment)
 	command := childCommand("sh", []string{"-c", line}, environment)
 	command.Dir = spawn.Cwd
 	// ACP has no terminal-input method, so nothing ever writes to the child;

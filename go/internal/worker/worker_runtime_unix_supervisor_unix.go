@@ -59,9 +59,6 @@ func startSupervisedBridge(ctx context.Context, spec *AcpSupervisorSpec) (*super
 		return nil, err
 	}
 	environment := supervisorEnvironment(spec, inherited)
-	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-		removeEnvKey(environment, name)
-	}
 	command := exec.Command(spec.Command, spec.Args...)
 	command.Env = make([]string, 0, len(environment))
 	for name, value := range environment {
