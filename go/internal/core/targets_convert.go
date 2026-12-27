@@ -256,6 +256,33 @@ func TargetsTargetLocatorFromStoredTarget(stored TargetsStoredTarget) (TargetsTa
 	})
 }
 
+// RecordedBackendLocator is the execution-plan locator for a session's
+// stored target under config: the recorded runtime, refreshed the way
+// TargetRuntimeSettingsFor says, converted by
+// TargetsTargetLocatorFromRecordedTarget.
+func RecordedBackendLocator(
+	locator TargetLocator,
+	sessionID string,
+	targetTemplateID string,
+	runtime *TargetRuntimeSettings,
+	machineID *MachineID,
+	config *Config,
+) (TargetsTargetLocator, error) {
+	var settings *TargetRuntimeSettings
+	if runtime != nil || LocatorNeedsConnection(locator) {
+		resolved, err := TargetRuntimeSettingsFor(sessionID, targetTemplateID, machineID, locator, runtime, config)
+		if err != nil {
+			return TargetsTargetLocator{}, err
+		}
+		settings = resolved
+	}
+	return TargetsTargetLocatorFromRecordedTarget(RecordedTarget{
+		Locator:   locator,
+		Runtime:   settings,
+		SessionID: sessionID,
+	})
+}
+
 // TargetsTargetLocatorFromRecordedTarget converts a recorded target (Rust:
 // TryFrom<RecordedTarget> for targets::TargetLocator).
 func TargetsTargetLocatorFromRecordedTarget(stored RecordedTarget) (TargetsTargetLocator, error) {

@@ -15,6 +15,7 @@ package core
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -231,7 +232,13 @@ func (s ContainerStorage) Path() string {
 // home and `/tmp`; a container session writes them all inside its engine's
 // storage.
 type SessionStoragePaths struct {
-	Host       string
+	Host string
+	// Connection is the SSH connection (StorageConnectionOf) the session's
+	// worker runs through: its relative paths are read against that
+	// connection's home, and its disk is the one that connection measures.
+	// Empty for this machine, and for a session whose connection cannot be
+	// resolved.
+	Connection string
 	WorkerRoot string
 	Others     []string
 	// BuildCache is where the mbx cache the session recorded lives on Host.
@@ -252,14 +259,10 @@ func (p *SessionStoragePaths) Measured() []string {
 	return append(p.All(), p.BuildCache...)
 }
 
-// ViewIn is the board's view of the session's host, nil when views has none.
+// ViewIn is the board's view of the session's connection on its host, nil when
+// views has none (StorageViewFor).
 func (p *SessionStoragePaths) ViewIn(views []TargetStorageView) *TargetStorageView {
-	for index := range views {
-		if views[index].Host == p.Host {
-			return &views[index]
-		}
-	}
-	return nil
+	return StorageViewFor(views, p.Host, p.Connection)
 }
 
 // ProblemIn is the sentence for a full filesystem the worker or its harness
@@ -275,8 +278,11 @@ func (p *SessionStoragePaths) ProblemIn(views []TargetStorageView) (string, bool
 // SessionStorage is the storage paths of session, whose checkout is the one
 // its environment owner holds (a sub-agent works in its owner's). It fails when
 // the session recorded no target or this state has no binding for it, so a
-// caller never guesses from the record alone.
-func (s *StateState) SessionStorage(session *SessionRecord) (SessionStoragePaths, error) {
+// caller never guesses from the record alone. The paths' connection is the one the
+// session's recorded connection resolves to under config; a record that
+// resolves to none (a legacy record with neither recorded runtime nor
+// template) keeps this machine's empty connection and its paths.
+func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (SessionStoragePaths, error) {
 	if session.Target == nil {
 		return SessionStoragePaths{}, fmt.Errorf("session %s has recorded no target", session.ID)
 	}
@@ -289,10 +295,22 @@ func (s *StateState) SessionStorage(session *SessionRecord) (SessionStoragePaths
 		projectDirectory = &directory
 	}
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
+	paths.Connection = sessionStorageConnection(session, config)
 	if session.BuildCache != nil {
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
 	return paths, nil
+}
+
+// sessionStorageConnection is the connection session's commands run through
+// under config, the composition targets.BackendLocator uses. It is empty when
+// the session runs on this machine or resolves to no connection.
+func sessionStorageConnection(session *SessionRecord, config *Config) string {
+	locator, err := RecordedBackendLocator(session.Target, session.ID, session.TargetTemplateID, session.TargetRuntime, session.MachineID, config)
+	if err != nil {
+		return ""
+	}
+	return StorageConnectionOf(locator.SSH)
 }
 
 // SessionStoragePathsOf is SessionStoragePaths for a recorded target
@@ -426,9 +444,9 @@ func pathWithin(path, base string) bool {
 	return ok && strings.HasPrefix(rest, "/")
 }
 
-// NoSpaceObserver is told that a write failed on host because its disk is
-// full. path is where that write landed, when it is known.
-type NoSpaceObserver func(host string, path *string, detail string)
+// NoSpaceObserver is told that a write failed on host through connection
+// because its disk is full. path is where that write landed, when it is known.
+type NoSpaceObserver func(host, connection string, path *string, detail string)
 
 var (
 	noSpaceObserverOnce sync.Once
@@ -442,11 +460,12 @@ func SetNoSpaceObserver(observer NoSpaceObserver) {
 }
 
 // ReportIfNoSpace reports detail to the installed owner when it says the
-// disk on host is full. path is where the command writes; when it is empty, the
-// path detail names is used, which is cut short at a space unless it is quoted.
-// foreignPaths says that detail names paths of a container and not of host, so
-// they are not used. Returns whether detail says so.
-func ReportIfNoSpace(host, path, detail string, foreignPaths bool) bool {
+// disk on host is full for the connection that ran the command. path is where the
+// command writes; when it is empty, the path detail names is used, which is cut
+// short at a space unless it is quoted. foreignPaths says that detail names
+// paths of a container and not of host, so they are not used. Returns whether
+// detail says so.
+func ReportIfNoSpace(host, connection, path, detail string, foreignPaths bool) bool {
 	if !ReportsNoSpace(detail) {
 		return false
 	}
@@ -458,7 +477,7 @@ func ReportIfNoSpace(host, path, detail string, foreignPaths bool) bool {
 		if path != "" {
 			known = &path
 		}
-		observer(host, known, strings.TrimSpace(detail))
+		observer(host, connection, known, strings.TrimSpace(detail))
 	}
 	return true
 }
@@ -562,10 +581,11 @@ func TagPeerStderr(script string) string {
 }
 
 // WithStderrPeer records that the error lines TagPeerStderr marked in this
-// command's script are about destination rather than the host the command
+// command's script are about peer rather than the host the command
 // runs on.
-func (c CommandSpec) WithStderrPeer(destination string) CommandSpec {
-	c.stderrPeer = destination
+func (c CommandSpec) WithStderrPeer(peer *SshTarget) CommandSpec {
+	c.stderrPeer = peer.Destination
+	c.stderrPeerConnection = StorageConnectionOf(peer)
 	return c
 }
 
@@ -604,32 +624,32 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 		return
 	}
 	stderr := targetsLossyText(output.Stderr)
-	host := StorageHostOfDestination(command.SSHDestination)
+	host, connection := StorageHostOfDestination(command.SSHDestination), command.StorageConnection()
 	if command.writesLocally {
-		host = LocalStorageHost
+		host, connection = LocalStorageHost, ""
 	}
 	if command.stderrPeer != "" {
 		own, peer := splitPeerStderr(stderr)
-		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", peer, command.peerErrorPaths.foreign(output.Status))
+		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), command.stderrPeerConnection, "", peer, command.peerErrorPaths.foreign(output.Status))
 		stderr = own
 	}
-	observeHostStderr(command, host, command.writesPath, stderr, command.errorPaths.foreign(output.Status))
+	observeHostStderr(command, host, connection, command.writesPath, stderr, command.errorPaths.foreign(output.Status))
 }
 
 // sensitiveNoSpace is what is reported of a full disk that a command with
 // SensitiveOutput names: the fact, and no word of what it printed.
 const sensitiveNoSpace = "No space left on device"
 
-func observeHostStderr(command *CommandSpec, host, path, stderr string, foreignPaths bool) {
+func observeHostStderr(command *CommandSpec, host, connection, path, stderr string, foreignPaths bool) {
 	if command.SensitiveOutput {
 		if !ReportsNoSpace(stderr) {
 			return
 		}
 		stderr = sensitiveNoSpace
 	}
-	if ReportIfNoSpace(host, path, stderr, foreignPaths) {
+	if ReportIfNoSpace(host, connection, path, stderr, foreignPaths) {
 		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
-			"host", host, "purpose", command.Purpose)
+			"host", host, "connection", connection, "purpose", command.Purpose)
 	}
 }
 
@@ -666,11 +686,13 @@ func (s FilesystemSpace) MarshalJSON() ([]byte, error) {
 // Mjolnir writes to there.
 type HostStorageSample struct {
 	Host string `json:"host"`
-	// Source is the SSH connection that took the sample (StorageSourceOf),
-	// empty for this machine. An SSH host reached by several connections
-	// has one sample from each, and each replaces only its own source's
-	// earlier one on the storage board. The daemon does not publish it.
-	Source string `json:"-"`
+	// Connection is the SSH connection that took the sample
+	// (StorageConnectionOf), empty for this machine. An SSH host reached by
+	// several connections has one sample from each, and each replaces only
+	// its own connection's earlier one on the storage board. The daemon does
+	// not publish it here: the board's views carry it
+	// (TargetStorageView.Connection).
+	Connection string `json:"-"`
 	// Home is the probing user's home, against which relative paths are read.
 	Home        *string           `json:"home"`
 	Filesystems []FilesystemSpace `json:"filesystems"`
@@ -772,7 +794,11 @@ func (v *FilesystemView) UnmarshalJSON(data []byte) error {
 
 // TargetStorageView is the storage owner's published answer for one host.
 type TargetStorageView struct {
-	Host                  string           `json:"host"`
+	Host string `json:"host"`
+	// Connection is the SSH connection (StorageConnectionOf) this view
+	// measures; empty for this machine and for an older daemon's host-wide
+	// view. The board has one view per host and connection (StorageViewFor).
+	Connection            string           `json:"connection,omitempty"`
 	Home                  *string          `json:"home"`
 	Filesystems           []FilesystemView `json:"filesystems"`
 	SampledAtEpochSeconds *uint64          `json:"sampled_at_epoch_seconds"`
@@ -1027,18 +1053,103 @@ func CapacityStorageHosts(target *DeploymentCapacityTarget, usage *DeploymentCap
 	return hosts
 }
 
-// ViewsFor are the views a row that stands for hosts shows.
-func ViewsFor(views []TargetStorageView, hosts []string) []*TargetStorageView {
-	var out []*TargetStorageView
-	for i := range views {
-		for _, host := range hosts {
-			if views[i].Host == host {
-				out = append(out, &views[i])
-				break
-			}
+// StorageViewFor is the one rule that picks the view a write or a session's
+// disk verdict reads: the view of exactly (host, connection), the same key the
+// storage board uses, or nil. A host measured only through other connections
+// gives nil, "not measured", and never another connection's view: this
+// machine's (local, "") is not an SSH host named `local`.
+func StorageViewFor(views []TargetStorageView, host, connection string) *TargetStorageView {
+	for index := range views {
+		if view := &views[index]; view.Host == host && view.Connection == connection {
+			return view
+		}
+	}
+	return nil
+}
+
+// HostStorageViews are the views a row that stands for hosts shows: one per
+// host, the host's connection views merged. Only a display reads it; a
+// decision asks StorageViewFor for one connection's view.
+//
+// Per mount the merge keeps the reading with the worst condition, then less
+// room, then the quota-limited one on a tie, and carries a connection's unattributed
+// hold into the filesystem it made full so Explanation still names it.
+func HostStorageViews(views []TargetStorageView, hosts []string) []*TargetStorageView {
+	var order []string
+	byHost := map[string][]*TargetStorageView{}
+	for index := range views {
+		host := views[index].Host
+		if !slices.Contains(hosts, host) {
+			continue
+		}
+		if _, known := byHost[host]; !known {
+			order = append(order, host)
+		}
+		byHost[host] = append(byHost[host], &views[index])
+	}
+	out := make([]*TargetStorageView, 0, len(order))
+	for _, host := range order {
+		if connections := byHost[host]; len(connections) == 1 {
+			out = append(out, connections[0])
+		} else {
+			merged := mergeConnectionViews(connections)
+			out = append(out, &merged)
 		}
 	}
 	return out
+}
+
+// mergeConnectionViews is HostStorageViews' merge of one host's connection
+// views.
+func mergeConnectionViews(connections []*TargetStorageView) TargetStorageView {
+	merged := TargetStorageView{Host: connections[0].Host, Filesystems: []FilesystemView{}}
+	for _, view := range connections {
+		if merged.Home == nil {
+			merged.Home = view.Home
+		}
+		if merged.UnattributedNoSpace == nil {
+			merged.UnattributedNoSpace = view.UnattributedNoSpace
+		}
+		if view.SampledAtEpochSeconds != nil && (merged.SampledAtEpochSeconds == nil || *view.SampledAtEpochSeconds > *merged.SampledAtEpochSeconds) {
+			sampled := *view.SampledAtEpochSeconds
+			merged.SampledAtEpochSeconds = &sampled
+		}
+		for _, filesystem := range view.Filesystems {
+			filesystem.Paths = slices.Clone(filesystem.Paths)
+			if filesystem.Condition == StorageConditionFull && filesystem.NoSpaceDetail == nil &&
+				filesystem.AvailableBytes >= WriteReserveBytes {
+				filesystem.NoSpaceDetail = view.UnattributedNoSpace
+			}
+			index := slices.IndexFunc(merged.Filesystems, func(known FilesystemView) bool { return known.Mount == filesystem.Mount })
+			if index < 0 {
+				merged.Filesystems = append(merged.Filesystems, filesystem)
+				continue
+			}
+			known := &merged.Filesystems[index]
+			paths := known.Paths
+			if cmp.Or(
+				-cmp.Compare(filesystem.Condition.rank(), known.Condition.rank()),
+				cmp.Compare(filesystem.AvailableBytes, known.AvailableBytes),
+				-boolRank(filesystem.QuotaLimited)+boolRank(known.QuotaLimited),
+			) < 0 {
+				*known = filesystem
+			}
+			known.Paths = paths
+			for _, path := range filesystem.Paths {
+				if !slices.Contains(known.Paths, path) {
+					known.Paths = append(known.Paths, path)
+				}
+			}
+		}
+	}
+	return merged
+}
+
+func boolRank(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 // StorageProbeScript is shell that prints the probing user's home and clock,
@@ -1195,107 +1306,50 @@ func quotaRoomBytes(row string, now *uint64) (string, uint64, bool) {
 	return mount, roomKiB * 1024, true
 }
 
-// StorageSourceOf names the connection a storage probe runs through, as
-// HostStorageSample.Source: its destination and `ssh` arguments, which can
-// change the user, port or route. Empty for a command run on this machine.
-func StorageSourceOf(command *CommandSpec) string {
-	if command.SSHSession == nil {
+// StorageConnectionOf names the SSH connection a storage probe or command
+// reaches: the hex SHA-256 of its connection key, the destination and every
+// `ssh` argument, so two targets that differ in any of them (a `-o HostName`,
+// a port, a configuration file) are different connections, each with its own
+// home, quota and disk. It is opaque: it holds none of the key's text, so it
+// can be logged and cross the wire. Empty for this machine, which has one.
+func StorageConnectionOf(ssh *SshTarget) string {
+	if ssh == nil {
 		return ""
 	}
-	return connectionKey(&command.SSHSession.Target, SshTrafficClassControl)
+	digest := sha256.Sum256([]byte(connectionKey(ssh, SshTrafficClassControl)))
+	return LowerHex(digest[:])
 }
 
-// MergeFilesystems is the filesystems of several samples of one host, one
-// entry per mount holding the paths every sample measured on it. Where two
-// samples measured a mount, the one with less room describes it: each
-// login's disk quota can leave it less than the filesystem has free, and on
-// a tie the quota-limited one does, so the quota stays visible.
-//
-// Each path belongs to one filesystem. A login that cannot enter a
-// directory measures a path below it at an ancestor's filesystem, so where
-// samples place a path on several, a mount inside another wins over it;
-// between mounts neither holds, the one with less room does. A filesystem
-// left with none of the paths it was measured for is dropped.
-func MergeFilesystems(samples [][]FilesystemSpace) []FilesystemSpace {
-	merged := []FilesystemSpace{}
-	for _, filesystems := range samples {
-		for _, measured := range filesystems {
-			index := slices.IndexFunc(merged, func(known FilesystemSpace) bool { return known.Mount == measured.Mount })
-			if index < 0 {
-				measured.Paths = slices.Clone(measured.Paths)
-				merged = append(merged, measured)
-				continue
-			}
-			known := &merged[index]
-			paths := known.Paths
-			if measured.AvailableBytes < known.AvailableBytes ||
-				measured.AvailableBytes == known.AvailableBytes && measured.QuotaLimited && !known.QuotaLimited {
-				*known = measured
-				known.Paths = paths
-			}
-			for _, path := range measured.Paths {
-				if !slices.Contains(known.Paths, path) {
-					known.Paths = append(known.Paths, path)
-				}
-			}
-		}
+// StorageConnection is the connection (StorageConnectionOf) this command's
+// storage failures are charged to, and the key of what is held per connection;
+// empty for a command run on this machine. A storage owner recorded on the
+// command (WithStorageOwner, or the identity captured when its SSH session was
+// leased) comes first, then the command's own SSH session.
+func (c *CommandSpec) StorageConnection() string {
+	if c.storageConnection != "" {
+		return c.storageConnection
 	}
-	return withOneFilesystemPerPath(merged)
+	if c.SSHSession != nil {
+		return StorageConnectionOf(&c.SSHSession.Target)
+	}
+	return ""
 }
 
-// withOneFilesystemPerPath keeps each path of filesystems on the filesystem
-// it belongs to (MergeFilesystems), whatever order they come in.
-func withOneFilesystemPerPath(filesystems []FilesystemSpace) []FilesystemSpace {
-	holders := map[string][]int{}
-	for index := range filesystems {
-		for _, path := range filesystems[index].Paths {
-			holders[path] = append(holders[path], index)
-		}
-	}
-	owner := map[string]int{}
-	for path, candidates := range holders {
-		if len(candidates) == 1 {
-			continue
-		}
-		// A mount that holds another candidate's was reached by walking up.
-		innermost := slices.DeleteFunc(slices.Clone(candidates), func(outer int) bool {
-			return slices.ContainsFunc(candidates, func(inner int) bool {
-				return filesystems[inner].Mount != filesystems[outer].Mount && pathWithin(filesystems[inner].Mount, filesystems[outer].Mount)
-			})
-		})
-		owner[path] = slices.MinFunc(innermost, func(left, right int) int {
-			a, b := &filesystems[left], &filesystems[right]
-			return cmp.Or(cmp.Compare(a.AvailableBytes, b.AvailableBytes), -compareBool(a.QuotaLimited, b.QuotaLimited), cmp.Compare(a.Mount, b.Mount))
-		})
-	}
-	if len(owner) == 0 {
-		return filesystems
-	}
-	kept := make([]FilesystemSpace, 0, len(filesystems))
-	for index, filesystem := range filesystems {
-		measured := len(filesystem.Paths) != 0
-		filesystem.Paths = slices.DeleteFunc(filesystem.Paths, func(path string) bool {
-			holder, shared := owner[path]
-			return shared && holder != index
-		})
-		if measured && len(filesystem.Paths) == 0 {
-			continue
-		}
-		kept = append(kept, filesystem)
-	}
-	return kept
+// WithStorageOwner charges this command's storage failures to the connection
+// of owner, when the command reaches the host through a different spelling of
+// it, such as a copy of owner with an option added for transport.
+func (c CommandSpec) WithStorageOwner(owner *SshTarget) CommandSpec {
+	c.storageConnection = StorageConnectionOf(owner)
+	return c
 }
 
-// compareBool orders false before true.
-func compareBool(left, right bool) int {
-	switch {
-	case left == right:
-		return 0
-	case right:
-		return -1
-	default:
-		return 1
-	}
+// releaseSSHSession is the one place a leased command lets go of its SSH
+// session, keeping the connection it was charged to: the executors clear
+// SSHSession before the command finishes, and observeCommandOutput reads the
+// connection afterwards.
+func (c *CommandSpec) releaseSSHSession() {
+	c.storageConnection = c.StorageConnection()
+	c.SSHSession = nil
 }
 
 // placeMeasuredPath adds one measurement, a filesystem holding one path,
