@@ -832,19 +832,27 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 	if err != nil {
 		return collectedGitIdentity{}, err
 	}
-	branchOutput, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "--short", "HEAD"}, nil)
+	// The full name, because `--short` prints heads/<name> when a tag or
+	// another ref shares the branch's name (#3419).
+	branchOutput, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
 	if err != nil {
 		return collectedGitIdentity{}, err
 	}
 	var branch *string
 	switch branchOutput.Status {
 	case 0:
-		// A checkpoint records HEAD's branch as JSON text.
-		text := strings.TrimSuffix(string(branchOutput.Stdout), "\n")
-		if !utf8.ValidString(text) {
-			return collectedGitIdentity{}, fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(text))
+		// A HEAD that names a ref outside refs/heads/ is on no branch, as
+		// `git branch --show-current` reports, and is recorded detached at
+		// its commit. headOID has refused one that names no commit.
+		name, ok := strings.CutPrefix(strings.TrimSuffix(string(branchOutput.Stdout), "\n"), "refs/heads/")
+		if !ok {
+			break
 		}
-		branch = &text
+		// A checkpoint records HEAD's branch as JSON text.
+		if !utf8.ValidString(name) {
+			return collectedGitIdentity{}, fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(name))
+		}
+		branch = &name
 	case 1:
 	default:
 		return collectedGitIdentity{}, gitFailure("read Git branch", &branchOutput)
