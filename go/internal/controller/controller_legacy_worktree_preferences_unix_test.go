@@ -186,12 +186,7 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 					t.Errorf("%s = %q, want the checkout's %q", key, got, want)
 				}
 			}
-			// The rules reach Git outside its command line, which copying
-			// the preferences into the clone still uses.
 			for _, command := range executor.commands {
-				if command.Purpose == "preserve Git identity and local preferences" {
-					continue
-				}
 				if line := strings.Join(command.Args, " "); strings.Contains(line, "SECRET") || (reach.recorded == alias && strings.Contains(line, rewritten)) {
 					t.Errorf("%s ran with a rule on its command line: %s", command.Purpose, line)
 				}
@@ -236,9 +231,7 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		}
 	})
 
-	// So is one whose configured spelling holds credentials, which stay off
-	// every command line and out of the clone, which records the recorded
-	// origin.
+	// Keep credentials in the configured spelling and off the command line.
 	t.Run("chained rules from a configured origin with credentials", func(t *testing.T) {
 		secret := filepath.Join(temp, "secret")
 		store.TestGit(temp, []string{"init", "-b", "main", secret})
@@ -250,11 +243,15 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		if recorded != "ssh://example.invalid"+origin {
 			t.Fatalf("recorded origin = %q, want %q", recorded, "ssh://example.invalid"+origin)
 		}
-		_, executor := resume(t, "chained-rules-with-credentials", legacy, secret, recorded, recorded, snapshot)
+		clone, executor := resume(t, "chained-rules-with-credentials", legacy, secret, recorded, "ssh://git:SECRET@alias.invalid"+origin, snapshot)
+		store.TestGit(source, []string{"commit", "--allow-empty", "-m", "later chained"})
+		later := store.TestGit(source, []string{"rev-parse", "HEAD"})
+		store.TestGit(source, []string{"push", "origin", "HEAD:main"})
+		store.TestGit(clone, []string{"fetch", "origin"})
+		if got := store.TestGit(clone, []string{"rev-parse", "refs/remotes/origin/main"}); got != later {
+			t.Fatalf("origin/main = %q, want %q", got, later)
+		}
 		for _, command := range executor.commands {
-			if command.Purpose == "preserve Git identity and local preferences" {
-				continue
-			}
 			if line := strings.Join(command.Args, " "); strings.Contains(line, "SECRET") {
 				t.Errorf("%s ran with a credential on its command line: %s", command.Purpose, line)
 			}
@@ -306,5 +303,43 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 				}
 			}
 		})
+	}
+}
+
+// A managed clone takes its checkout's origin, push URLs and local
+// preferences without any of them on a command line, where other users of the
+// host could read the credentials they hold (#3332).
+func TestManagedCloneConfigOffArgv(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("LC_ALL", "C")
+	source := t.TempDir()
+	store.TestGit(source, []string{"init", "-b", "main"})
+	store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"})
+	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	const origin = "https://user:SECRET@example.invalid/repo.git"
+	store.TestGit(source, []string{"remote", "add", "origin", origin})
+	settings := [][2]string{
+		{"remote.origin.pushurl", origin + "1"},
+		{"remote.origin.pushurl", origin + "2"},
+		{"url.https://u:SECRET@mirror.invalid/.insteadof", "mirror:"},
+		{"credential.https://example.invalid.helper", "helper SECRET"},
+	}
+	for _, pair := range settings {
+		store.TestGit(source, []string{"config", "--add", pair[0], pair[1]})
+	}
+	checkout := core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: source, SourceRepository: source, WorktreeRoot: filepath.Join(source, ".mj/clones/private"), Branch: "main", Target: core.ManagedWorktreeTargetLocal{}, BaseCommit: &base}
+	executor := &argvRecordingExecutor{}
+	requireNoError(t, createManagedClone(executor, &checkout))
+	for _, command := range executor.commands {
+		if line := strings.Join(command.Args, " "); strings.Contains(line, "SECRET") {
+			t.Errorf("%s exposed credentials: %s", command.Purpose, line)
+		}
+	}
+	config := store.TestGit(checkout.WorktreeRoot, []string{"config", "--local", "--null", "--list"})
+	for _, pair := range append(settings, [2]string{"remote.origin.url", origin}, [2]string{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"}) {
+		if !strings.Contains(config, pair[0]+"\n"+pair[1]+"\x00") {
+			t.Errorf("missing %q in %q", pair, config)
+		}
 	}
 }

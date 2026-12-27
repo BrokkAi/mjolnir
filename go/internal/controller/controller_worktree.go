@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -3460,17 +3461,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if hasOrigin {
 				// One URL: restore compares a seed's single origin with
 				// the saved one (#2810).
-				addOrigin := managedGitCommand(
-					core.SshTrafficClassControl,
-					checkout.Target,
-					staging,
-					[]string{"remote", "add", "origin", originURL},
-					"set clone fetch and push remote",
-				)
-				if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
-					return nil, err
-				}
-				if err := copyClonePushConfiguration(executor, checkout, staging); err != nil {
+				if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
 					return nil, err
 				}
 			}
@@ -3710,12 +3701,13 @@ func firstActiveRemoteURL(values []byte) ([]byte, bool) {
 	return configured[first], true
 }
 
-func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, originURL string) error {
+	entries := []gitConfigEntry{{key: "remote.origin.url", value: originURL}, {key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"}}
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		checkout.Target,
 		checkout.SourceRepository,
-		[]string{"config", "--local", "--get-all", "remote.origin.pushurl"},
+		[]string{"config", "--local", "--null", "--get-all", "remote.origin.pushurl"},
 		"read source push destinations",
 	)
 	output, err := executor.Execute(&command)
@@ -3728,26 +3720,16 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 		if err != nil {
 			return err
 		}
-		for _, url := range rustLines(text) {
-			if url == "" {
-				continue
-			}
-			setURL := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				staging,
-				[]string{"remote", "set-url", "--push", "--add", "origin", url},
-				"preserve clone push destination",
-			)
-			if _, err := targets.ExecuteChecked(executor, setURL); err != nil {
-				return err
+		for url := range strings.SplitSeq(text, "\x00") {
+			if url != "" {
+				entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
 			}
 		}
 	case 1:
 	default:
 		return fmt.Errorf("read source push destinations failed with status %d", output.Status)
 	}
-	return nil
+	return appendCloneGitConfig(executor, checkout.Target, staging, entries)
 }
 
 // seedCloneFromSource fetches from the source into the clone the commit the
@@ -3831,8 +3813,62 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 // gitConfigEntry is one value of a Git configuration variable. key is spelled
 // as `git config --list` prints it: section and variable in lower case.
 type gitConfigEntry struct {
-	key   string
-	value string
+	key       string
+	value     string
+	valueless bool
+}
+
+var cloneConfigKey = regexp.MustCompile(`^([a-zA-Z0-9-]+)(?:\.([^\n\x00]*))?\.([a-zA-Z][a-zA-Z0-9-]*)$`)
+
+// appendCloneGitConfig appends entries, in order, to the configuration file of
+// repository, a staging clone no one else uses yet. Keys and values can hold
+// credentials, so they never reach a command line: this machine writes the
+// file itself, and an SSH host receives the text on standard input. Entries
+// are spelled as Git's own writer spells them (config.c, write_pair), with
+// every value quoted.
+func appendCloneGitConfig(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, entries []gitConfigEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	subsection := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	value := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`, "\b", `\b`)
+	var text bytes.Buffer
+	text.WriteByte('\n')
+	var previous string
+	for _, entry := range entries {
+		parts := cloneConfigKey.FindStringSubmatch(entry.key)
+		if parts == nil || strings.ContainsRune(entry.value, 0) {
+			return errors.New("invalid Git configuration entry")
+		}
+		section, sub, name := parts[1], parts[2], parts[3]
+		header := entry.key[:len(entry.key)-len(name)-1]
+		if header != previous {
+			text.WriteString("[" + section)
+			if header != section {
+				text.WriteString(` "` + subsection.Replace(sub) + `"`)
+			}
+			text.WriteString("]\n")
+			previous = header
+		}
+		text.WriteString("\t" + name)
+		if !entry.valueless {
+			// Quoted, Git keeps whitespace, CR, `;` and `#` as written.
+			text.WriteString(` = "` + value.Replace(entry.value) + `"`)
+		}
+		text.WriteByte('\n')
+	}
+	path := joinOnManagedTarget(target, repository, ".git/config")
+	if targets.ManagedTargetSSH(target) != nil {
+		command := targets.ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", []string{"-c", `cat >> "$1"`, "mj-append-git-config", path}).WithSensitiveStdin(text.Bytes()).WithPurpose("append clone Git configuration")
+		_, err := targets.ExecuteChecked(executor, targets.WritesPathOnManagedTarget(command, target, path))
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(text.Bytes())
+	return errors.Join(err, file.Close())
 }
 
 // cloneLocalPreferences lists, in order, the entries of source's own
@@ -3854,22 +3890,19 @@ func cloneLocalPreferences(executor core.CommandExecutor, target core.ManagedWor
 	}
 	var entries []gitConfigEntry
 	for _, entry := range splitNonEmptyNUL(config.Stdout) {
-		split := slices.Index(entry, '\n')
-		if split < 0 {
-			return nil, errors.New("source Git configuration contains a malformed entry")
-		}
-		key, err := stringFromUTF8(entry[:split])
+		rawKey, rawValue, valued := bytes.Cut(entry, []byte("\n"))
+		key, err := stringFromUTF8(rawKey)
 		if err != nil {
 			return nil, err
 		}
 		if !cloneLocalPreference(key) {
 			continue
 		}
-		value, err := stringFromUTF8(entry[split+1:])
+		value, err := stringFromUTF8(rawValue)
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, gitConfigEntry{key: key, value: value})
+		entries = append(entries, gitConfigEntry{key: key, value: value, valueless: !valued})
 	}
 	return entries, nil
 }
@@ -3886,17 +3919,8 @@ func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.
 // cloneLocalPreferences read from the checkout, and the checkout's Git
 // exclusions.
 func writeCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, entries []gitConfigEntry) error {
-	for _, entry := range entries {
-		add := managedGitCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			staging,
-			[]string{"config", "--local", "--add", entry.key, entry.value},
-			"preserve Git identity and local preferences",
-		)
-		if _, err := targets.ExecuteChecked(executor, add); err != nil {
-			return err
-		}
+	if err := appendCloneGitConfig(executor, checkout.Target, staging, entries); err != nil {
+		return err
 	}
 	sourceExcludeOutput, err := managedGitStdout(
 		executor,
@@ -4322,7 +4346,7 @@ const legacyOriginRemote = "mj-legacy-origin"
 // command line. An origin recorded as the checkout's rules rewrote its
 // configured one is cloned from that rewriting, because applying the rules
 // again to a URL they produced could lead elsewhere, and the clone records the
-// configured spelling unless it holds credentials. Otherwise the clone
+// configured spelling, including any credentials. Otherwise the clone
 // records origin as given.
 func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, origin string, staging string, configuration *legacyCheckoutConfiguration) error {
 	var reach []gitConfigEntry
@@ -4357,11 +4381,7 @@ func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.Man
 			}
 			if effective != configured && core.RedactOriginCredentials(effective) == origin {
 				rewritten, matched = effective, true
-				// A configured URL with credentials stays out of the
-				// clone's configuration, which keeps the recorded one.
-				if core.RedactOriginCredentials(configured) == configured {
-					record = configured
-				}
+				record = configured
 			}
 		}
 		if !matched {
@@ -4392,9 +4412,11 @@ func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.Man
 	if source == record {
 		return nil
 	}
-	set := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging, []string{"remote", "set-url", "--", "origin", record}, "record origin in legacy worktree resume clone")
-	_, err := targets.ExecuteChecked(executor, set)
-	return err
+	unset := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging, []string{"config", "--local", "--unset-all", "remote.origin.url"}, "remove temporary legacy clone origin")
+	if _, err := targets.ExecuteChecked(executor, unset); err != nil {
+		return err
+	}
+	return appendCloneGitConfig(executor, checkout.Target, staging, []gitConfigEntry{{key: "remote.origin.url", value: record}})
 }
 
 // withGitConfigEnvironment gives command, Git run on this machine, entries as
@@ -4408,12 +4430,17 @@ func withGitConfigEnvironment(command core.CommandSpec, entries []gitConfigEntry
 	if err != nil || first < 0 {
 		first = 0
 	}
-	for index, entry := range entries {
-		n := strconv.Itoa(first + index)
+	for _, entry := range entries {
+		// GIT_CONFIG_VALUE cannot represent a valueless key.
+		if entry.valueless {
+			continue
+		}
+		n := strconv.Itoa(first)
+		first++
 		command = command.WithSensitiveEnv("GIT_CONFIG_KEY_"+n, []byte(entry.key))
 		command = command.WithSensitiveEnv("GIT_CONFIG_VALUE_"+n, []byte(entry.value))
 	}
-	return command.WithSensitiveEnv("GIT_CONFIG_COUNT", []byte(strconv.Itoa(first+len(entries))))
+	return command.WithSensitiveEnv("GIT_CONFIG_COUNT", []byte(strconv.Itoa(first)))
 }
 
 func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, bool, error) {
