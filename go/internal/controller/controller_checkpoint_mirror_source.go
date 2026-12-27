@@ -167,13 +167,18 @@ func (m *selectedMirror) capturedBy(record *core.SessionRecord) (core.HarnessKin
 }
 
 // mirrorArchiveSession is the session part of an archive synthesized from a
-// mirror. It names the harness and profile that captured the mirror, so a
-// reader decides native continuity from them rather than from the session's
-// current ones.
-func mirrorArchiveSession(record *core.SessionRecord, generation *selectedMirror, fields *core.SyncWorkerFields) (core.SessionManifest, error) {
-	harness, profile, err := generation.capturedBy(record)
-	if err != nil {
-		return core.SessionManifest{}, err
+// mirror. An archive that carries the mirror's native history names the
+// harness and profile that captured it, so a reader decides native
+// continuity from them rather than from the session's current ones. A
+// Git-only archive carries none, and names the session's own.
+func mirrorArchiveSession(record *core.SessionRecord, generation *selectedMirror, fields *core.SyncWorkerFields, carriesNativeHistory bool) (core.SessionManifest, error) {
+	harness, profile := record.HarnessKind, record.LastProfile
+	if carriesNativeHistory {
+		var err error
+		harness, profile, err = generation.capturedBy(record)
+		if err != nil {
+			return core.SessionManifest{}, err
+		}
 	}
 	return core.SessionManifest{
 		ID:              record.ID,
@@ -221,7 +226,7 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 			}
 		}
 	}
-	session, err := mirrorArchiveSession(record, &generation, selection.MirrorFields)
+	session, err := mirrorArchiveSession(record, &generation, selection.MirrorFields, true)
 	if err != nil {
 		return preparedMirrorArchive{}, err
 	}
@@ -334,7 +339,7 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 		PendingPromptContext: nil,
 		UncertainSteering:    nil,
 	}
-	session, err := mirrorArchiveSession(record, generation, selection.MirrorFields)
+	session, err := mirrorArchiveSession(record, generation, selection.MirrorFields, !repositoryOnly)
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
 	}
