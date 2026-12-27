@@ -403,27 +403,27 @@ func (r *RuntimeState) SuspendPreflight(ctx context.Context, sessionID string, d
 
 // persistSuspensionIntent makes the close intent durable. commit is the
 // lifecycle's control, which arbitrates the parked borrower transition.
-func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID string, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit *LifecycleControl) (core.SessionRecord, error) {
+func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID string, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit *LifecycleControl) (store.SuspensionIntent, error) {
 	var consentCopy *core.SuspendConsent
 	if consent != nil {
 		copied := *consent
 		consentCopy = &copied
 	}
-	previous, err := blocking(ctx, func() (core.SessionRecord, error) {
+	intent, err := blocking(ctx, func() (store.SuspensionIntent, error) {
 		if sessionruntime.MoveHasPendingQueue(sessionID) {
-			return core.SessionRecord{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before suspending")
+			return store.SuspensionIntent{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before suspending")
 		}
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return core.SessionRecord{}, err
+			return store.SuspensionIntent{}, err
 		}
 		record := loaded.State.Sessions.GetMut(sessionID)
 		if record == nil {
-			return core.SessionRecord{}, fmt.Errorf("unknown session %s", sessionID)
+			return store.SuspensionIntent{}, fmt.Errorf("unknown session %s", sessionID)
 		}
 		readyMove, hasReadyMove, err := controller.MoveDestinationBeforeClose(record)
 		if err != nil {
-			return core.SessionRecord{}, err
+			return store.SuspensionIntent{}, err
 		}
 		var ready *core.MoveOperation
 		if hasReadyMove {
@@ -434,13 +434,13 @@ func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID st
 		})
 	})
 	if err != nil {
-		return core.SessionRecord{}, err
+		return store.SuspensionIntent{}, err
 	}
 	if err := r.ReloadController(ctx); err != nil {
-		return core.SessionRecord{}, err
+		return store.SuspensionIntent{}, err
 	}
 	r.publishRevision()
-	return previous, nil
+	return intent, nil
 }
 
 func (r *RuntimeState) SuspendSession(ctx context.Context, sessionID string) error {
@@ -918,14 +918,14 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if record == nil {
 		return nil, errors.New("unknown session")
 	}
-	// Parked and failed owners may have no relay. Even history-only
+	// Offline owners may have no relay. Even history-only
 	// needs a running target to record acceptance in that case.
-	offline := record.State == core.SessionStateParked || record.State == core.SessionStateError
-	recordAcceptance := (origin == core.LifecycleOriginPerson || invocation == suspendInvocationIdleParked) &&
+	offline := record.State == core.SessionStateParked || record.State == core.SessionStateError || record.State == core.SessionStateLost
+	inventoryOrigins := (origin == core.LifecycleOriginPerson || invocation == suspendInvocationIdleParked) &&
 		!consent.WithoutCheckpoint && ownsEnvironment && record.Target != nil &&
 		(offline || !consent.HistoryOnly && (record.State == core.SessionStateRunning ||
 			record.State == core.SessionStateDisconnected || record.State == core.SessionStateCheckpointing))
-	if recordAcceptance {
+	if inventoryOrigins {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		// Both the inventory and the acceptance record
 		// read and write the target, so both run with
@@ -998,12 +998,12 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	default:
 		closeKind = core.CloseKindSuspend
 	}
-	var acceptedRecord core.SessionRecord
+	var intent store.SuspensionIntent
 	var alreadyClosed bool
 	if invocation == suspendInvocationIdleParked || invocation == suspendInvocationPermanentClose {
 		type intentResult struct {
-			previous core.SessionRecord
-			already  bool
+			intent  store.SuspensionIntent
+			already bool
 		}
 		result, saveErr := blocking(ctx, func() (intentResult, error) {
 			if sessionruntime.MoveHasPendingQueue(sessionID) {
@@ -1024,8 +1024,8 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 				if !idleParkedPlacementEligible(rec, &config) {
 					return intentResult{}, store.ErrIdleParkedNotEligible
 				}
-				previous, e := store.SaveIdleParkedSuspensionIntentWithCommit(rec, &consent, acceptedOrigins, episode, commit)
-				return intentResult{previous: previous}, e
+				saved, e := store.SaveIdleParkedSuspensionIntentWithCommit(rec, &consent, acceptedOrigins, episode, commit)
+				return intentResult{intent: saved}, e
 			}
 			current, e := controller.ControllerLoad()
 			if e != nil {
@@ -1043,17 +1043,17 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			if hasMove {
 				ready = &move
 			}
-			previous, already, e := store.SaveSuspensionIntentWithOriginsWithCommitPromoted(rec, ready, &consent, acceptedOrigins, freshAdmission, resumeWithParent, closeKind, commit)
-			return intentResult{previous, already}, e
+			saved, already, e := store.SaveSuspensionIntentWithOriginsWithCommitPromoted(rec, ready, &consent, acceptedOrigins, freshAdmission, resumeWithParent, closeKind, commit)
+			return intentResult{saved, already}, e
 		})
 		err = saveErr
-		acceptedRecord, alreadyClosed = result.previous, result.already
+		intent, alreadyClosed = result.intent, result.already
 		if err == nil {
 			err = state.ReloadController(ctx)
 			state.publishRevision()
 		}
 	} else {
-		acceptedRecord, err = state.persistSuspensionIntent(ctx, sessionID, &consent, acceptedOrigins, freshAdmission, resumeWithParent, closeKind, &control)
+		intent, err = state.persistSuspensionIntent(ctx, sessionID, &consent, acceptedOrigins, freshAdmission, resumeWithParent, closeKind, &control)
 	}
 	if err != nil {
 		return nil, err
@@ -1073,12 +1073,14 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	defer releasePermanentCloseHold()
 	releaseStartupEnqueue()
 	runSuspendTestHook(ctx, &suspendAfterClosingTestHook)
-	if recordAcceptance {
+	acceptedRecord := intent.Previous
+	// Owners still in Error or Lost record acceptance during the close.
+	if inventoryOrigins && intent.EnteredClosing {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		// The accepted origins must survive a crash after the
 		// target records ACCEPTED, so the durable row comes first.
 		recorded := resumableOffWorker(&executor, "record managed clone suspend acceptance", func() error {
-			return loaded.RecordOriginDeltaSuspendAcceptance(sessionID, &consent, core.NewShutdownOnly(&executor))
+			return loaded.RecordOriginDeltaSuspendAcceptance(sessionID, acceptedRecord.State, &consent, core.NewShutdownOnly(&executor))
 		})
 		if recorded != nil {
 			if !executor.ShutdownInterrupted() {
