@@ -180,6 +180,46 @@ func TestPromptsAndUserMessagesWaitForLifecycleWorkToFinish(t *testing.T) {
 	})
 }
 
+// Hard-won: 403d7eaa31: a prompt sent right after Resume finished, before the
+// daemon's relay first read the worker, was refused as "cannot take a prompt
+// right now".
+func TestAPromptWaitsForTheRelayToReadAResumedWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connecting := RelayStateConnecting
+		view := liveView(t, "flash", []string{"high"})
+		backend := &FakeBackend{liveView: &view}
+		app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+			session := firstSession(snapshot)
+			session.State = core.SessionStateRunning.AsStr()
+			session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+			session.Operation = nil
+			session.Transitioning = false
+			session.HasError = false
+			session.RelayState = &connecting
+			session.Capabilities.Prompt = false
+		})
+		response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/prompt",
+			promptHeaders(), `{"text":"keep this input","command_id":"resumed-prompt"}`)
+		select {
+		case answered := <-response:
+			t.Fatalf("the prompt answered before the relay read the worker: %d %s", answered.Code, answered.Body.String())
+		case <-time.After(time.Second):
+		}
+		server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+			connected := RelayStateConnected
+			session := firstSession(snapshot)
+			session.RelayState = &connected
+			session.Capabilities.Prompt = true
+		})
+		if answered := <-response; answered.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202: %s", answered.Code, answered.Body.String())
+		}
+		if got := backend.submissions.Len(); got != 1 {
+			t.Fatalf("%d submissions, want 1", got)
+		}
+	})
+}
+
 func TestPublicPromptReturnsTheWorkerQueueRefusalAsConflict(t *testing.T) {
 	message := "The session queue is full. Wait for queued prompts to run or remove queued input, then try again."
 	refusal := core.RefusalPrecondition(message)

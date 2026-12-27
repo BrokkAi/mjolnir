@@ -650,7 +650,10 @@ func promptRefusal(session *ViewerSession) *ApiFailure {
 }
 
 // isComingUp reports whether a session is on its way to taking prompts:
-// provisioning, or provisioned and waiting for its worker to attach.
+// provisioning, or provisioned and waiting for its worker to attach. Resume
+// records a session running before the daemon's relay first reads its
+// worker, so a running session the relay has not read yet (no relay view, or
+// one still connecting) is coming up too.
 func isComingUp(session *ViewerSession) bool {
 	if !stillLive(session) {
 		return false
@@ -659,7 +662,13 @@ func isComingUp(session *ViewerSession) bool {
 		return true
 	}
 	stored, ok := core.SessionStateFromStored(session.State)
-	return ok && (stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected)
+	if !ok {
+		return false
+	}
+	if stored == core.SessionStateRunning {
+		return session.RelayState == nil || *session.RelayState == RelayStateConnecting
+	}
+	return stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected
 }
 
 // stillLive reports whether a session is starting or running without a

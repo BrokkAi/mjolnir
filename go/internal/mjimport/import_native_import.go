@@ -287,13 +287,22 @@ func ImportNativeSession(
 		projectDirectory = &directory
 		recordedTargetID = rawTargetID
 	}
+	// The session records the access settings of its target, as a session
+	// registered now does, so Resume knows the host it is placed on (for
+	// one, whether that host runs Windows) without waiting for the daemon's
+	// next start to backfill them.
+	var targetRuntime *core.TargetRuntimeSettings
+	if template, ok := config.Targets[recordedTargetID]; ok {
+		settings := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, config.Guardian)
+		targetRuntime = &settings
+	}
 	recordedNativeSessionID := nativeSessionID
 	state.Sessions.Insert(sessionID, core.SessionRecord{
 		PublishedMirrorAtMs:  nil,
 		OracleChoice:         nil,
 		NotificationsIgnored: false,
 		Project:              &project,
-		TargetRuntime:        nil,
+		TargetRuntime:        targetRuntime,
 		LaunchBase:           nil,
 		LaunchBranch:         nil,
 		Checkout:             nil,
