@@ -337,11 +337,26 @@ func spawnAsyncJob[T any](
 // HTTP clients retain the typed response status; in-process refusals retain
 // core.Refusal. Neither is an unconfirmed save.
 func isConfirmedRefusal(err error) bool {
-	if _, ok := core.RefusalOf(err); ok {
-		return true
+	_, refused := refusalText(err)
+	return refused
+}
+
+// refusalText is the sentence of the refusal err carries, written for the
+// person who asked: the daemon's answer without its HTTP status, already in
+// the client's language, or an in-process refusal in this process's language.
+// refused is false for any other failure, which the caller reports as its own.
+func refusalText(err error) (text string, refused bool) {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.MessageIn(l10n.Current()), true
 	}
 	var response *client.HttpApiError
-	return errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode)
+	if errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode) {
+		if strings.TrimSpace(response.Message) == "" {
+			return response.Error(), true
+		}
+		return response.Message, true
+	}
+	return "", false
 }
 
 func spawnCriticalAsync[T any](
