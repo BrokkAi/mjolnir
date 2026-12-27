@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -785,12 +786,19 @@ func (a *MicrovmAgent) spawnProcess(request MicrovmExecRequest, stdin, stdout, s
 	}
 	spawned, err := a.spawner.Spawn(command)
 	if err != nil {
+		// The program was resolved above, so a missing file here can also be
+		// the working directory; core tells the two apart. Only a missing
+		// program (or its interpreter) is 127.
+		err = core.ClassifyStartFailure(command, err)
 		var errno syscall.Errno
 		errors.As(err, &errno)
-		switch errno {
-		case syscall.ENOENT:
+		var directory *fs.PathError
+		switch {
+		case core.IsProgramNotFound(err):
 			return nil, microvmFailure(127, fmt.Sprintf("%s: %s", request.Argv[0], microvmIOError(err)))
-		case syscall.EACCES, syscall.EPERM:
+		case errors.As(err, &directory) && directory.Op == "chdir":
+			return nil, microvmFailure(126, fmt.Sprintf("change to the working directory %s: %s", directory.Path, microvmIOError(err)))
+		case errno == syscall.EACCES || errno == syscall.EPERM:
 			return nil, microvmFailure(126, fmt.Sprintf("%s: %s", request.Argv[0], microvmIOError(err)))
 		default:
 			return nil, microvmFailure(126, fmt.Sprintf("start %s: %s", request.Argv[0], microvmIOError(err)))
