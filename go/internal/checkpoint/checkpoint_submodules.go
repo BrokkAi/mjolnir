@@ -367,9 +367,10 @@ func gitStopsAtGitlink(runner GitCommandRunner, checkout string, env [][2]string
 // the comparison limited to it stops. Git can also stop at a setting, a
 // filter, a submodule or anything else, in an order that depends on the
 // command, so those repositories are named only when the comparison of
-// everything else finishes; otherwise Git's failure stands. A status runs
-// another status in each submodule, where no path can be left out, so a
-// repository in a submodule is named only by that submodule's own status.
+// everything else finishes. Otherwise, and wherever asking fails, Git's
+// failure stands. A status runs another status in each submodule, where no
+// path can be left out, so a repository in a submodule is named only by
+// that submodule's own status.
 func stoppedInPlaceOfFiles(runner GitCommandRunner, checkout string, env [][2]string, paths []string, comparison []string, action string, status int, failure error) error {
 	if status != 128 {
 		return failure
@@ -380,15 +381,12 @@ func stoppedInPlaceOfFiles(runner GitCommandRunner, checkout string, env [][2]st
 	}
 	listing = append(append(listing, "-c", "core.fsmonitor=false", "ls-files", "-v", "--stage", "-z", "--"), paths...)
 	listed, err := runner.Run(checkout, &GitCommand{Arguments: listing, Env: env})
-	if err != nil {
-		return err
-	}
-	if listed.Status != 0 {
+	if err != nil || listed.Status != 0 {
 		return failure
 	}
 	entries, err := scannedIndexEntries(listed.Stdout, action)
 	if err != nil {
-		return err
+		return failure
 	}
 	// Git looks up no entry marked skip-worktree or assume-unchanged.
 	entries = slices.DeleteFunc(entries, func(entry *indexEntry) bool { return entry.hidden || entry.gitlink })
@@ -403,7 +401,7 @@ func stoppedInPlaceOfFiles(runner GitCommandRunner, checkout string, env [][2]st
 		}
 	})
 	if err != nil {
-		return err
+		return failure
 	}
 	var unreadable *unreadableCheckoutError
 	var excluded []string
@@ -411,14 +409,14 @@ func stoppedInPlaceOfFiles(runner GitCommandRunner, checkout string, env [][2]st
 		arguments := slices.Concat([]string{"--literal-pathspecs", "-c", "core.fsmonitor=false"}, comparison, []string{"--", path})
 		output, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
 		if err != nil {
-			return err
+			return failure
 		}
 		if output.Status != 128 {
 			continue
 		}
 		found := &unreadableCheckoutError{Checkout: checkout, Folders: []string{path}, Problems: scanWarning(output.Stderr)}
 		if unreadable, err = unreadableTogether(checkout, unreadable, found); err != nil {
-			return err
+			return failure
 		}
 		excluded = append(excluded, ":(exclude,literal)"+path)
 	}
@@ -433,7 +431,7 @@ func stoppedInPlaceOfFiles(runner GitCommandRunner, checkout string, env [][2]st
 		}
 	}
 	// Pathspec magic leaves the repositories out, so this command reads no
-	// --literal-pathspecs. A command line too long to start is not proof.
+	// --literal-pathspecs.
 	arguments := slices.Concat([]string{"-c", "core.fsmonitor=false"}, comparison, []string{"--"}, selection, excluded)
 	if rest, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env}); err != nil || rest.Status != 0 {
 		return failure

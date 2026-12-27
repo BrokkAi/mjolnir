@@ -3416,3 +3416,18 @@ func TestStatusNamesARepositoryInPlaceOfAFileOnlyWhenNothingElseStopsIt(t *testi
 		})
 	}
 }
+
+// Asking where a comparison that stopped stops can fail on its own, here
+// at a tracked path too long to look up. Git's failure, from a setting it
+// refuses before it looks at any path, stands (#3170).
+func TestAComparisonThatStoppedKeepsGitsFailureWhenAskingWhereFails(t *testing.T) {
+	r := newSnapRepo(t)
+	blob := snapGit(r.checkout, "hash-object", "-w", "file")
+	long := strings.Repeat("n", 300)
+	snapGit(r.checkout, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+long)
+	snapGit(r.checkout, "config", "diff.renameLimit", "abc")
+	_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+	if err == nil || !strings.Contains(err.Error(), "diff.renamelimit") {
+		t.Errorf("scan: error %v, want Git's failure at the setting", err)
+	}
+}
