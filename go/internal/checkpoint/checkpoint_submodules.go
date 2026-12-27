@@ -54,8 +54,14 @@ func (i *SubmoduleInspection) DirtySummary() (string, bool) {
 // The gitlinks come from the index, not from `git submodule foreach`, which
 // fails outright when a gitlink has no URL in `.gitmodules`. A session's
 // project directory can be a subdirectory of its checkout, so the inspection
-// starts at the checkout's top level to see every gitlink. Every folder Git
-// cannot read, in any submodule at any depth, is named in one refusal.
+// starts at the checkout's top level to see every gitlink.
+//
+// One refusal names, in the submodules at every depth, each one whose .git,
+// or the Git directory it leads to, Git cannot read (submoduleCheckedOut),
+// and each folder that hides a tracked path Git looks up. Nothing below a
+// submodule whose .git Git cannot read is named, as Git cannot list what it
+// holds. A folder that hides only untracked files is not refused: where Git
+// can compare its submodule, it counts as a change there.
 func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleInspection, error) {
 	output, err := submoduleGit(runner, repository, []string{"rev-parse", "--show-toplevel"})
 	if err != nil {
@@ -94,8 +100,8 @@ func rejectDirtySubmodules(runner GitCommandRunner, repository string) error {
 // inspectCheckout inspects the gitlinks of one checkout, then of each
 // checked-out submodule in turn. prefix is the checkout's path from the
 // outermost top level. A refusal from Git does not end the walk, so the one
-// returned names every folder below checkout that Git cannot read; any
-// other error ends it.
+// returned names every folder below checkout that InspectSubmodules
+// describes; any other error ends it.
 func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, inspection *SubmoduleInspection) error {
 	links, err := gitlinks(runner, checkout)
 	if err != nil {
@@ -227,30 +233,43 @@ func submoduleCheckedOut(runner GitCommandRunner, checkout string, link string) 
 // A status that compares submodules runs another in each one it looks up, at
 // every level, and stops with its own error at any whose .git it cannot
 // read, as a file or as a repository (#3009). Before one, nested refuses
-// every such submodule below checkout, at every level, in one refusal.
-func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]string, action string, nested bool) error {
-	var visited map[string]bool
-	if nested {
-		visited = map[string]bool{}
+// every such submodule below checkout, at every level, in one refusal, and
+// walked lists, from checkout, checkout and each submodule below it whose
+// index was read, each once, so their tracked paths can be looked up where
+// Git cannot compare them.
+func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]string, action string, nested bool) (walked []string, err error) {
+	if !nested {
+		return nil, unreadableGitFilesVisited(runner, checkout, env, action, nil)
 	}
-	return unreadableGitFilesVisited(runner, checkout, env, action, visited)
+	walk := &gitFileWalk{visited: map[string]bool{}}
+	err = unreadableGitFilesVisited(runner, checkout, env, action, walk)
+	return walk.walked, err
 }
 
-// unreadableGitFilesVisited is unreadableGitFiles, nested when visited holds
-// the checkouts already walked, so a gitlink that leads back to one of them
-// ends the walk there. Each submodule present is walked even when another
-// is refused, so the refusal names every one below checkout.
-func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][2]string, action string, visited map[string]bool) error {
-	nested := visited != nil
+// gitFileWalk is what a nested walk for unreadable .git files has reached:
+// visited holds each checkout by canonical path, so a gitlink that leads
+// back to one ends the walk there, and walked holds them in the order
+// reached, by path from the first.
+type gitFileWalk struct {
+	visited map[string]bool
+	walked  []string
+}
+
+// unreadableGitFilesVisited is unreadableGitFiles, nested when walk is not
+// nil. Each submodule present is walked even when another is refused, so
+// the refusal names every one below checkout.
+func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][2]string, action string, walk *gitFileWalk) error {
+	nested := walk != nil
 	if nested {
 		canonical, err := core.Canonicalize(checkout)
 		if err != nil {
 			return err
 		}
-		if visited[canonical] {
+		if walk.visited[canonical] {
 			return nil
 		}
-		visited[canonical] = true
+		walk.visited[canonical] = true
+		walk.walked = append(walk.walked, checkout)
 	}
 	listed, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}, Env: env}, action)
 	if err != nil {
@@ -290,7 +309,7 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		unreadable = &unreadableCheckoutError{Checkout: checkout, Folders: slices.Compact(folders), Problems: strings.Join(problems, "\n")}
 	}
 	for _, link := range present {
-		err := unreadableGitFilesVisited(runner, gitJoin(checkout, link), nil, action, visited)
+		err := unreadableGitFilesVisited(runner, gitJoin(checkout, link), nil, action, walk)
 		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return err
 		}

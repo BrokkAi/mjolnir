@@ -1934,8 +1934,8 @@ func TestABareSSHWorkerAdoptedAfterAPrefixChangeClosesItsRealWorkspace(t *testin
 }
 
 // The environment row outlives a session this build cannot load. Destroying the
-// orphan retires that environment only when the scan names the same workspace;
-// otherwise it stops the worker and leaves the files.
+// orphan retires that environment only when the worker records the same
+// workspace; otherwise it stops the worker and leaves the files.
 func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -1983,6 +1983,55 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	ran := strings.Join(commands, "\n")
 	if !strings.Contains(ran, "rm -rf") || !strings.Contains(ran, "/old/"+sessionID) || strings.Contains(ran, "/srv/") {
 		t.Fatalf("the session's workspace was not removed: %s", ran)
+	}
+}
+
+// A bare SSH worker that records no usable workspace is found at one derived
+// from the prefix as configured now. That guess does not say whose files are
+// there, so an environment of the session at the same path is left alone: the
+// worker is stopped and nothing is removed.
+func TestDestroyingABareSSHOrphanAtAGuessedWorkspaceKeepsTheEnvironmentThere(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	config := core.DefaultConfig()
+	config.Targets["box"] = template
+	for sessionID, records := range map[string]func(marker string) string{
+		"0123456789abcdef0123456789abcdef": withoutPeer,
+		"fedcba9876543210fedcba9876543210": func(marker string) string { return marker + "\n\"unreadable\"\n" },
+	} {
+		record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
+			core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID})
+		settings := core.TargetRuntimeSettingsFromTemplate(template)
+		record.TargetRuntime = &settings
+		requireNoError(t, store.SaveSession(&record))
+		requireNoError(t, store.RetireTestHarness(sessionID))
+		controller := Controller{Config: config, State: core.NewStateState()}
+		var commands []string
+		host := bareMarkerHost(map[string]string{
+			sessionID: records(ownershipMarker(sessionID, "box", identity.String())),
+		}, &commands)
+
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err == nil && (outcome.Retained == nil || outcome.Retained.Workspace != "") {
+				t.Errorf("%s: retained %+v, want the worker stopped and no workspace named", sessionID, outcome.Retained)
+			}
+			return err
+		}))
+
+		environments, err := store.WorkerEnvironments(sessionID)
+		requireNoError(t, err)
+		if len(environments) != 1 || environments[0].Phase == store.EnvironmentPhaseReclaimed {
+			t.Errorf("%s: environments = %+v, want the environment kept", sessionID, environments)
+		}
+		if ran := strings.Join(commands, "\n"); strings.Contains(ran, "rm -rf") || strings.Contains(ran, "/srv/"+sessionID) {
+			t.Errorf("%s: destroy touched the guessed workspace: %s", sessionID, ran)
+		}
 	}
 }
 
