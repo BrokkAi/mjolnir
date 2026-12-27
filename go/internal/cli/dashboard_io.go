@@ -1450,9 +1450,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.F("Could not read notification message: %s", client.FailureText(update.err)))
 		}
 	case dashboardIoUpdateStoredSessionSummary:
-		// Logged before the generation check, so a failure that a newer read
-		// has already replaced is logged too.
-		logJobFailure(storedSummaryLabel, jobReads, update.err, slog.String("session_id", update.sessionID))
 		if !c.summaryReads.finish(update.sessionID, update.generation) {
 			return
 		}
@@ -1950,7 +1947,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err == nil {
 			return
 		}
-		slog.Warn("could not open the account verification page; copying its link instead", "error", update.err.Error())
 		if err := c.copyText(update.url, copiedVerificationLinkNotice()); err != nil {
 			slog.Warn("copying the account verification link failed", "error", err.Error())
 		}

@@ -851,7 +851,7 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 		}
 		poll.offset = (poll.offset + len(commandIDs)) % len(ids)
 		querySession := sessionID
-		task := spawnUnloggedRead(
+		task := spawnRetriedRead(
 			outcomeCheckLabel,
 			updates,
 			saveAckTimeout,
@@ -866,6 +866,7 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 			func(outcomes map[string]wiretypes.StartupPromptOutcome, err error) dashboardIoUpdate {
 				return dashboardIoUpdateStartupPromptOutcomes{sessionID: querySession, outcomes: outcomes, err: err}
 			},
+			slog.String("session_id", querySession),
 		)
 		poll.task = task.abort
 	}

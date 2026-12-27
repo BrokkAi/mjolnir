@@ -323,7 +323,7 @@ func (c *dashboardContext) refreshGoContext() {
 	c.goContextInFlight = true
 	c.goContextRefresh = &goContextRefresh{sessionID: sessionID, at: time.Now()}
 	reportID := sessionID
-	spawnUnloggedRead(
+	spawnRetriedRead(
 		goContextLabel,
 		c.dashboardIoTx,
 		0,
@@ -339,6 +339,7 @@ func (c *dashboardContext) refreshGoContext() {
 		func(working wiretypes.DaemonPair[string, string], err error) dashboardIoUpdate {
 			return dashboardIoUpdateGoContext{sessionID: reportID, working: working, err: err}
 		},
+		slog.String("session_id", reportID),
 	)
 }
 
@@ -360,7 +361,7 @@ func (c *dashboardContext) spawnGitProbe(sessionID string) {
 	}
 	c.gitProbesInFlight[sessionID] = struct{}{}
 	reportID := sessionID
-	spawnUnloggedRead(
+	spawnRetriedRead(
 		gitStatusLabel,
 		c.dashboardIoTx,
 		0,
@@ -372,6 +373,7 @@ func (c *dashboardContext) spawnGitProbe(sessionID string) {
 		func(status core.SessionGitStatus, err error) dashboardIoUpdate {
 			return dashboardIoUpdateGitStatus{sessionID: reportID, status: status, err: err}
 		},
+		slog.String("session_id", reportID),
 	)
 }
 

@@ -236,7 +236,8 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 // a DEBUG. Project source resolution runs again on each lifecycle change while
 // a session stays unresolved, so it follows the checkout reads' rule: a repeat
 // of the failure before it is a DEBUG, and a success or a cleared record makes
-// the next failure warn again.
+// the next failure warn again. A retried read whose answer arrives after the
+// dashboard has shut down is logged by its job at DEBUG, not lost.
 func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_DASHBOARD_ONE_SHOT") {
 		return
@@ -358,8 +359,14 @@ func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 		c.terminal = &terminalGuard{console: stubBatchConsole{}}
 		spawnOpenVerification("https://example.invalid", updates)
 		apply()
-		want = append(want, "WARN could not open the account verification page; copying its link instead")
+		want = append(want, "WARN open the account verification page")
 	}
+	// After the dashboard has shut down, a retried read's failure is still
+	// logged, by the job, since no handler takes it.
+	updates.Close()
+	succeed.Store(false)
+	check(t, spawnProjectSourceResolution(id, updates).join(t.Context()))
+	want = append(want, "DEBUG session-1 resolving project source dropped")
 	mu.Lock()
 	defer mu.Unlock()
 	var got []string
@@ -378,6 +385,9 @@ func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 		}
 		if record.Session != "" {
 			label = record.Session + " " + label
+		}
+		if strings.Contains(record.Msg, "dropped") {
+			label += " dropped"
 		}
 		got = append(got, record.Level+" "+label)
 	}

@@ -115,10 +115,7 @@ const (
 // name what the operation acts on, such as its session.
 func logJobFailure(operation string, effect jobEffect, err error, attrs ...slog.Attr) {
 	cancelled := errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
-	logger := slog.Default()
-	if len(attrs) > 0 {
-		logger = slog.New(logger.Handler().WithAttrs(attrs))
-	}
+	logger := attrLogger(attrs)
 	// A daemon handing off to its replacement says it did not admit the
 	// request, as a refusal does; any other 503 leaves the outcome unknown.
 	var answer *client.HttpApiError
@@ -141,6 +138,14 @@ func logJobFailure(operation string, effect jobEffect, err error, attrs ...slog.
 	default:
 		logger.Error("dashboard save was not confirmed", "operation", operation, "error", err.Error())
 	}
+}
+
+// attrLogger is the default logger with attrs on every line.
+func attrLogger(attrs []slog.Attr) *slog.Logger {
+	if len(attrs) == 0 {
+		return slog.Default()
+	}
+	return slog.New(slog.Default().Handler().WithAttrs(attrs))
 }
 
 // blockingResult turns a finished job into the answer the dashboard shows
@@ -566,35 +571,58 @@ func spawnWorkspaceRefresh(
 
 // spawnBoundedRead runs a job that saves nothing, a read or a request the
 // daemon may repeat, bounded by timeout. No quit waits for it, and a failure
-// is logged once at WARN before answer gets it; a job that saves uses
-// spawnAsyncSave, and a read whose caller logs its failure uses
-// spawnUnloggedRead.
+// is logged once at WARN, with attrs, before answer gets it; a job that
+// saves uses spawnAsyncSave, and a read that its caller tries again after a
+// failure uses spawnRetriedRead.
 func spawnBoundedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
+	attrs ...slog.Attr,
 ) *dashboardTask {
-	return spawnUnloggedRead(label, updates, timeout, work, func(value T, err error) dashboardIoUpdate {
-		logJobFailure(label, jobReads, err)
-		return answer(value, err)
+	return spawnRead(label, timeout, work, func(value T, err error) {
+		logJobFailure(label, jobReads, err, attrs...)
+		report(label, updates, answer(value, err))
 	})
 }
 
-// spawnUnloggedRead is spawnBoundedRead for a read whose caller logs its
-// failure, the one place that does, because the caller knows what the log
-// line needs: the session the read was for, what the dashboard does
-// instead, or, for a read it tries again after a failure, the failure of
-// the attempt before, which logAttemptFailure compares. answer gets the
-// failure unlogged. A zero timeout waits for work as long as it runs, for
-// a read whose daemon bounds its own commands.
-func spawnUnloggedRead[T any](
+// spawnRetriedRead is spawnBoundedRead for one attempt of a read that its
+// caller tries again after a failure. answer gets the failure unlogged: the
+// caller keeps the failure of the attempt before and logs it once, with
+// logAttemptFailure. An answer the dashboard no longer takes, because it
+// has shut down, is not lost: its failure is logged here at DEBUG, with
+// attrs. A zero timeout waits for work as long as it runs, for a read whose
+// daemon bounds its own commands.
+func spawnRetriedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
+	attrs ...slog.Attr,
+) *dashboardTask {
+	return spawnRead(label, timeout, work, func(value T, err error) {
+		if err == nil {
+			report(label, updates, answer(value, err))
+			return
+		}
+		if sendErr := updates.Send(answer(value, err)); sendErr != nil {
+			attrLogger(attrs).Debug("dashboard background result dropped after shutdown",
+				"operation", label, "error", err.Error(), "send_error", sendErr.Error())
+		}
+	})
+}
+
+// spawnRead runs one read bounded by timeout and gives deliver its answer,
+// or the failure its deadline or a panic in it leaves. An aborted read
+// delivers nothing.
+func spawnRead[T any](
+	label string,
+	timeout time.Duration,
+	work func(ctx context.Context) (T, error),
+	deliver func(T, error),
 ) *dashboardTask {
 	var deadline *time.Duration
 	if timeout > 0 {
@@ -615,7 +643,7 @@ func spawnUnloggedRead[T any](
 		default:
 			value, err = jobResult(label, outcome.value, outcome.err, outcome.joinErr)
 		}
-		report(label, updates, answer(value, err))
+		deliver(value, err)
 	})
 }
 
@@ -1177,7 +1205,7 @@ func spawnProjectSourceResolution(
 	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
 	reportedSessionID := sessionID
-	return spawnUnloggedRead(
+	return spawnRetriedRead(
 		projectSourceLabel,
 		updates,
 		0,
@@ -1189,6 +1217,7 @@ func spawnProjectSourceResolution(
 		func(source core.ProjectSourceIdentity, err error) dashboardIoUpdate {
 			return dashboardIoUpdateProjectSource{sessionID: reportedSessionID, source: source, err: err}
 		},
+		slog.String("session_id", reportedSessionID),
 	)
 }
 
@@ -1412,10 +1441,6 @@ func superviseSpawned(ctx context.Context, task *dashboardTask, failure string) 
 	}
 }
 
-// storedSummaryLabel is the operation a failed stored session summary read
-// is logged under, by the dashboard when it takes the answer.
-const storedSummaryLabel = "load stored session summary"
-
 func spawnStoredSessionSummary(
 	sessionID string,
 	viewedThroughEventOrdinal uint64,
@@ -1429,8 +1454,8 @@ func spawnStoredSessionSummary(
 			return
 		}
 		defer func() { <-permits }()
-		task := spawnUnloggedRead(
-			storedSummaryLabel,
+		task := spawnBoundedRead(
+			"load stored session summary",
 			updates,
 			saveAckTimeout,
 			func(ctx context.Context) (tui.PreparedMaterializedSessionSummary, error) {
@@ -1457,6 +1482,7 @@ func spawnStoredSessionSummary(
 			func(summary tui.PreparedMaterializedSessionSummary, err error) dashboardIoUpdate {
 				return dashboardIoUpdateStoredSessionSummary{sessionID: reportedSessionID, generation: generation, summary: summary, err: err}
 			},
+			slog.String("session_id", reportedSessionID),
 		)
 		superviseSpawned(ctx, task, "stored summary supervisor failed")
 	})
@@ -1814,12 +1840,10 @@ func spawnClipboardWrite(text string, updates *async.Unbounded[dashboardIoUpdate
 // spawnOpenVerification opens an account verification page off the render
 // loop: the launcher can wait on the browser process.
 func spawnOpenVerification(url string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	// The dashboard logs a failure, with the link copy it falls back to.
-	return spawnUnloggedRead(
+	return spawnIO(
 		"open the account verification page",
 		updates,
-		0,
-		func(context.Context) (struct{}, error) { return unit(browser.OpenURL(url)) },
+		func() (struct{}, error) { return unit(browser.OpenURL(url)) },
 		func(_ struct{}, err error) dashboardIoUpdate {
 			return dashboardIoUpdateVerificationOpened{url: url, err: err}
 		},
