@@ -24,7 +24,8 @@ func TestASubagentsDiskProblemIsTheSameOnTheDashboardAndInThePublishedSession(t 
 	state.Sessions.Insert(child.ID, child)
 	state.EnvironmentOwners.Insert(owner.ID, owner.ID)
 	state.EnvironmentOwners.Insert(child.ID, owner.ID)
-	dashboard := NewDashboardState(config(), state, map[string]wiretypes.ProfileQuota{})
+	configured := config()
+	dashboard := NewDashboardState(configured, state, map[string]wiretypes.ProfileQuota{})
 	// The project filesystem is full; the worker filesystem is not.
 	views := []core.TargetStorageView{precisionStorage(40<<30, 0)}
 	dashboard.SetTargetStorage(views)
@@ -32,7 +33,7 @@ func TestASubagentsDiskProblemIsTheSameOnTheDashboardAndInThePublishedSession(t 
 	for _, session := range []*core.SessionRecord{&owner, &child} {
 		shown, shownFull := dashboard.sessionStorageProblem(session.ID)
 		published, publishedFull := "", false
-		if paths, err := state.SessionStorage(session); err == nil {
+		if paths, err := state.SessionStorage(session, &configured); err == nil {
 			published, publishedFull = paths.ProblemIn(views)
 		}
 		if shownFull != publishedFull || shown != published {

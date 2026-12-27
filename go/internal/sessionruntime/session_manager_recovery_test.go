@@ -589,7 +589,7 @@ func TestWindowsRecoveryFullStorageSkipsPublication(t *testing.T) {
 	const host = "windows-full-recovery-host"
 	target := core.TargetLocatorSshBare{Host: host, Workspace: `workspace\test`}
 	paths := core.SessionStoragePathsOf(target, "", "", nil)
-	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	targets.ObserveNoSpaceOn(host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
 	var probes atomic.Int32
@@ -627,7 +627,7 @@ func TestWindowsRecoveryDeadPreflightAliveOnFullStorage(t *testing.T) {
 	const host = "preflight-dead-full-host"
 	target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
 	paths := core.SessionStoragePathsOf(target, "", "", nil)
-	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	targets.ObserveNoSpaceOn(host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: "cold-store"}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}}
@@ -668,7 +668,7 @@ func TestWindowsRecoveryUnknownLivenessOnFullStorage(t *testing.T) {
 			host := "unknown-full-" + answer
 			target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
 			paths := core.SessionStoragePathsOf(target, "", "", nil)
-			targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+			targets.ObserveNoSpaceOn(host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
 			fixture := &unknownFullStorageExecutor{answer: answer}

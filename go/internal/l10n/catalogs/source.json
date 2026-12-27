@@ -4531,6 +4531,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "A remote of the project's Git repository has a name that contains whitespace. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
       "in": [
         "internal/setup/doctor.go"
@@ -14315,7 +14320,7 @@
     },
     "Prerequisite check failed: %s": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Press %s ? for every key and %s : for every command.": {
