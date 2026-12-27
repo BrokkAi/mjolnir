@@ -260,27 +260,28 @@ func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 	if named != "" || !known {
 		// Read every item: an item upserted after it left the trimmed window
 		// is appended out of position order.
-		haveNewest, newest, newestText, drewLast := false, uint64(0), "", ""
+		// Choose by the items' metadata and decode at most two.
+		var drewLast, newest *core.TranscriptItem
 		for _, item := range snapshot.Materialized.Transcript {
 			if item.Position < start || item.Position >= turn.CompletedOrdinal {
 				continue
 			}
-			agent, ok := item.Body.(core.TranscriptBodyAgent)
-			if !ok || agent.Streaming {
+			if agent, ok := item.Body.(core.TranscriptBodyAgent); !ok || agent.Streaming {
 				continue
 			}
-			text := core.MaterializedChunksText(agent.Chunks)
 			// Its text after the turn ended cannot be told apart.
-			if item.StableID == named && item.Seq() < turn.CompletedOrdinal && !core.VisibleTextBlank(text) {
-				drewLast = text
+			if named != "" && item.StableID == named && item.Seq() < turn.CompletedOrdinal {
+				drewLast = item
 			}
-			if !haveNewest || item.Position > newest {
-				haveNewest, newest, newestText = true, item.Position, text
+			if newest == nil || item.Position > newest.Position {
+				newest = item
 			}
 		}
-		reply = newestText
-		if drewLast != "" {
-			reply = drewLast
+		if drewLast != nil {
+			reply = core.MaterializedChunksText(drewLast.Body.(core.TranscriptBodyAgent).Chunks)
+		}
+		if core.VisibleTextBlank(reply) && newest != nil && newest != drewLast {
+			reply = core.MaterializedChunksText(newest.Body.(core.TranscriptBodyAgent).Chunks)
 		}
 	}
 	text := reply
