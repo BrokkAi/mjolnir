@@ -260,6 +260,8 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 		name                   string
 		prepare                func(directory string)
 		existing, new, refused bool
+		// refusal is the words of a refusal that is not about HEAD.
+		refusal string
 	}{
 		{name: "branch with a commit", prepare: func(string) {}, existing: true, new: true},
 		{name: "branch with no commit", refused: true, existing: true, prepare: func(directory string) {
@@ -276,6 +278,9 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			requireNoError(t, os.RemoveAll(filepath.Join(directory, ".git")))
 		}},
 		{name: "missing directory", refused: true, prepare: func(directory string) { requireNoError(t, os.RemoveAll(directory)) }},
+		{name: "folder whose .git is bare", refused: true, prepare: func(directory string) {
+			store.TestGit(directory, []string{"config", "core.bare", "true"})
+		}, refusal: "the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := CommittedRepository(t)
@@ -290,7 +295,11 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			if refusal, ok := core.RefusalOf(err); ok != test.refused || ok && refusal.Kind() != core.RefusalKindUnusable {
 				t.Errorf("unexpected refusal classification: %v", err)
 			}
-			if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
+			if test.refusal != "" {
+				if refusal, _ := core.RefusalOf(err); refusal.Message() != test.refusal {
+					t.Errorf("refusal = %q, want %q", refusal.Message(), test.refusal)
+				}
+			} else if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
 				t.Errorf("lost HEAD diagnostic: %v", err)
 			}
 			if (err == nil) != test.new {
