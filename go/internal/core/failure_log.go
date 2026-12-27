@@ -1,8 +1,14 @@
 package core
 
 import (
+	"errors"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
+
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // FailureLog reports each distinct failure of one operation once until the
@@ -16,10 +22,11 @@ type FailureLog struct {
 }
 
 // Level is WARN for a failure not yet reported, and DEBUG for a repeat.
-func (l *FailureLog) Level(text string) slog.Level {
+func (l *FailureLog) Level(err error) slog.Level {
 	if l == nil {
 		return slog.LevelWarn
 	}
+	text := FailureCause(err)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, known := l.reported[text]; known {
@@ -39,4 +46,41 @@ func (l *FailureLog) Succeeded() bool {
 	failed := l.reported != nil
 	l.reported = nil
 	return failed
+}
+
+// FailureCause keeps the error chain's context while giving repeated failures
+// a stable log key. The AWS SDK includes a request ID in Error(), and EC2
+// may include a different encoded authorization message on each denial.
+func FailureCause(err error) string {
+	text := strings.Join(ErrorChain(err), ": ")
+	var carried interface {
+		error
+		FailureCause() string
+	}
+	if errors.As(err, &carried) {
+		// An empty text would match at the start of any chain.
+		if own := carried.Error(); own != "" {
+			return strings.Replace(text, own, carried.FailureCause(), 1)
+		}
+		if text == "" {
+			return carried.FailureCause()
+		}
+		return text
+	}
+	var op *smithy.OperationError
+	if !errors.As(err, &op) {
+		return text
+	}
+	stable := op.ServiceID + " " + op.OperationName + " "
+	var api smithy.APIError
+	var response *smithyhttp.ResponseError
+	switch {
+	case errors.As(op.Err, &api) && api.ErrorCode() != "":
+		stable += "api error " + api.ErrorCode()
+	case errors.As(op.Err, &response):
+		stable += "StatusCode " + strconv.Itoa(response.HTTPStatusCode())
+	default:
+		return text
+	}
+	return strings.Replace(text, op.Error(), stable, 1)
 }

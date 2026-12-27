@@ -36,7 +36,7 @@ func TestBorrowedRootRemovalFailurePreservesCloseAndStartupCleanupForRetry(t *te
 
 	finish := func(ctx context.Context, state core.SessionState, executor core.CommandExecutor) error {
 		if state == core.SessionStateStartupCleanup {
-			return controller.CleanupFailedStartupControlled(ctx, id, executor)
+			return controller.CleanupFailedStartupControlled(ctx, id, executor, nil)
 		}
 		previous := core.DeepClone(*controller.State.Sessions.Index(id))
 		_, err := controller.stopTargetAndSettle(ctx, id, &previous, executor, cloneRetirementPrerequisiteNone, store.SaveLifecycleSession)
