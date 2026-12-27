@@ -964,7 +964,8 @@ func (v *TargetStorageView) failedWriteDetail(filesystem *FilesystemView) *strin
 
 // Explanation reads "precision-3260 has 0 B free on /home (the filesystem
 // reserves 24.69 GB more for root)". A full filesystem with room left says a
-// write there failed for lack of space, without the write's raw error.
+// write there, or on the host when no measurement placed it, failed for lack
+// of space, without the write's raw error.
 func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
 	text := fmt.Sprintf("%s has %s free on %s", v.Host, FormatBytes(filesystem.AvailableBytes), filesystem.Mount)
 	if filesystem.QuotaLimited {
@@ -973,8 +974,14 @@ func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
 	if filesystem.ReservedBytes >= WriteReserveBytes {
 		text += fmt.Sprintf(" (the filesystem reserves %s more for root)", FormatBytes(filesystem.ReservedBytes))
 	}
-	if filesystem.Condition == StorageConditionFull && filesystem.AvailableBytes >= WriteReserveBytes && v.failedWriteDetail(filesystem) != nil {
-		text += "; a write there failed for lack of space"
+	if filesystem.Condition == StorageConditionFull && filesystem.AvailableBytes >= WriteReserveBytes {
+		switch {
+		case filesystem.NoSpaceDetail != nil:
+			text += "; a write there failed for lack of space"
+		case v.UnattributedNoSpace != nil:
+			// No measurement placed the failure, so it names the host, not this mount.
+			text += fmt.Sprintf("; a write on %s failed for lack of space", v.Host)
+		}
 	}
 	return text
 }
@@ -1156,8 +1163,9 @@ func StorageViewFor(views []TargetStorageView, host, connection string) *TargetS
 // decision asks StorageViewFor for one connection's view.
 //
 // Per mount the merge keeps the reading with the worst condition, then less
-// room, then the quota-limited one on a tie, and carries a connection's unattributed
-// hold into the filesystem it made full so Explanation can report the failure.
+// room, then the quota-limited one on a tie. The merged view keeps a
+// connection's unattributed hold as its own, so Explanation reports it on the
+// host rather than on a mount.
 func HostStorageViews(views []TargetStorageView, hosts []string) []*TargetStorageView {
 	var order []string
 	byHost := map[string][]*TargetStorageView{}
@@ -1200,10 +1208,6 @@ func mergeConnectionViews(connections []*TargetStorageView) TargetStorageView {
 		}
 		for _, filesystem := range view.Filesystems {
 			filesystem.Paths = slices.Clone(filesystem.Paths)
-			if filesystem.Condition == StorageConditionFull && filesystem.NoSpaceDetail == nil &&
-				filesystem.AvailableBytes >= WriteReserveBytes {
-				filesystem.NoSpaceDetail = view.UnattributedNoSpace
-			}
 			index := slices.IndexFunc(merged.Filesystems, func(known FilesystemView) bool { return known.Mount == filesystem.Mount })
 			if index < 0 {
 				merged.Filesystems = append(merged.Filesystems, filesystem)
