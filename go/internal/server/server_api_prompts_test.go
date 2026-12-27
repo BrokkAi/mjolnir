@@ -202,8 +202,10 @@ func TestAPromptWaitsForTheRelayToReadAResumedWorker(t *testing.T) {
 		// waits through the failure and reaches the worker once it reports.
 		{"recovers", RelayStateConnecting, []RelayState{RelayStateUnreachable, RelayStateConnected}, 0, http.StatusAccepted, nil},
 		{"stays unreachable", RelayStateUnreachable, nil, promptReadinessWait, http.StatusConflict,
-			[]string{"did not report within 60 seconds", "relay state unreachable", "mj sessions --session session-1"}},
+			[]string{"did not report within 60 seconds", "relay state unreachable", "mj --instance=prompt-test sessions --session session-1"}},
 	}
+	// The refusal names the daemon's instance in the command it suggests.
+	t.Setenv(core.InstanceEnv, "prompt-test")
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
