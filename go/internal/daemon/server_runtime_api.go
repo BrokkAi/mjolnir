@@ -5450,12 +5450,12 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		if err == nil {
 			return server.InnerOk[core.CreatedProject, core.Refusal](created)
 		}
-		slog.Warn("project creation failed", "error", err)
-		refusal, ok := core.RefusalOf(err)
-		if !ok {
-			refusal = core.RefusalPreconditionf("The project could not be created: %s", err)
+		if refusal, ok := core.RefusalOf(err); ok {
+			slog.Debug("project creation was refused", "error", errorChainText(err))
+			return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
 		}
-		return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
+		slog.Warn("project creation failed", "error", err.Error())
+		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
@@ -5472,8 +5472,19 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	// relative path as `owner/name`.
 	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
 	if err != nil {
-		return core.CreatedProject{}, core.RefusalPreconditionf("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, err).
-			WithCode(core.GithubRepositoryExistsCode).Wrap(err)
+		// bundleFailure logs the save's own error, which can name host paths.
+		var words l10n.Message
+		switch failure := bundleFailure(err).(type) {
+		case server.BundleFailureRefused:
+			// The refusal itself, not its words: one made without words
+			// reads as its English text.
+			words = l10n.Msg("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, failure.Refusal)
+		case server.BundleFailureController:
+			words = l10n.Msg("%s is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.", created.Repository)
+		default:
+			panic(fmt.Sprintf("unclassified bundle failure %T", failure))
+		}
+		return core.CreatedProject{}, core.RefusalPreconditionMsg(words).WithCode(core.GithubRepositoryExistsCode)
 	}
 	project := mjimport.ShownProject(bundle.BundleID, bundle.Project)
 	created.Project = &project

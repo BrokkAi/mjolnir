@@ -5308,3 +5308,49 @@ func TestRestoringASnapshotWithNoCommitAndNoBranchIsRefusedBeforeItChangesTheChe
 		t.Fatalf("HEAD = %s, want %s", after, before)
 	}
 }
+
+// A checkpoint records HEAD's branch by its name under refs/heads/. Git's
+// short name for a branch that shares its name with a tag is heads/<name>,
+// which a restore took for the branch refs/heads/heads/<name> (#3419).
+func TestACheckpointRestoresHEADsBranchBesideATagOfTheSameName(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		prepare func(t *testing.T, source string)
+	}{
+		{"branch with commits", func(t *testing.T, source string) {
+			git(source, "switch", "-q", "-c", "topic")
+			git(source, "tag", "topic")
+			commitFile(t, source, "topic.txt", []byte("topic\n"), "topic")
+		}},
+		{"branch with no commit", func(t *testing.T, source string) {
+			git(source, "tag", "topic")
+			git(source, "switch", "-q", "--orphan", "topic")
+			archiveWriteFile(t, filepath.Join(source, "topic.txt"), []byte("topic\n"))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			origin := filepath.Join(directory, "origin")
+			initializeRepository(t, origin)
+			commitFile(t, origin, "base.txt", []byte("base\n"), "base")
+			source := cloneRepository(t, directory, origin, "source")
+			base := gitLine(source, "rev-parse", "HEAD")
+			test.prepare(t, source)
+			snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeDeltaFrom(base),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			destination := cloneRepository(t, directory, origin, "destination")
+			if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if head := gitLine(destination, "symbolic-ref", "HEAD"); head != "refs/heads/topic" {
+				t.Fatalf("restored HEAD is %s, want refs/heads/topic", head)
+			}
+		})
+	}
+}
