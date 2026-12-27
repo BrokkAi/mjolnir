@@ -2965,7 +2965,7 @@ func forgetMissingWorktrees(runner GitCommandRunner, repository string, session 
 		if err != nil || !slices.ContainsFunc(paths, func(path string) bool { return core.HostPathEqual(path, checkout) }) {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(checkout, ".git")); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(checkout, ".git")); !missingWorktreePath(err) {
 			if err != nil {
 				return err
 			}
@@ -4434,7 +4434,7 @@ func restoreGitSnapshotForSessionWithOptions(
 	}
 	if restoreContents {
 		// Before any branch is checked for another worktree holding it.
-		if err := forgetMissingLinkedWorktrees(runner, repository, session, snapshot.LinkedWorktrees); err != nil {
+		if err := forgetMissingLinkedWorktrees(runner, repository, session, snapshot.LinkedWorktrees, false); err != nil {
 			return nil, err
 		}
 	}
@@ -4755,7 +4755,7 @@ func importCommittedBundle(runner GitCommandRunner, repository string, data []by
 // before children, each with the HEAD, index, files, operation and lock it
 // was captured with.
 func restoreLinkedWorktrees(runner GitCommandRunner, repository string, session *string, worktrees []LinkedWorktreeSnapshot) ([]string, error) {
-	if err := forgetMissingLinkedWorktrees(runner, repository, session, worktrees); err != nil {
+	if err := forgetMissingLinkedWorktrees(runner, repository, session, worktrees, true); err != nil {
 		return nil, err
 	}
 	notices := []string{}
@@ -4782,48 +4782,51 @@ func restoreLinkedWorktrees(runner GitCommandRunner, repository string, session 
 	return notices, nil
 }
 
-// forgetMissingLinkedWorktrees removes, in one pass, the registrations at
-// the paths of the worktrees whose directories are gone
-// (forgetMissingWorktrees): a refusal for one leaves them all, and none still
-// holds a branch the restore checks out.
-func forgetMissingLinkedWorktrees(runner GitCommandRunner, repository string, session *string, worktrees []LinkedWorktreeSnapshot) error {
+// forgetMissingLinkedWorktrees is forgetMissingNestedWorktrees for a legacy
+// snapshot's linked worktrees.
+func forgetMissingLinkedWorktrees(runner GitCommandRunner, repository string, session *string, worktrees []LinkedWorktreeSnapshot, checkedOut bool) error {
 	relatives := make([]string, 0, len(worktrees))
 	for index := range worktrees {
 		metadata := &worktrees[index].Metadata
 		if err := validateLinkedWorktreeMetadata(metadata); err != nil {
 			return err
 		}
-		if err := ensureNoSymlinkAncestors(repository, metadata.Path); err != nil {
-			return err
-		}
 		relatives = append(relatives, metadata.Path)
 	}
-	missing, err := missingWorktreePaths(repository, relatives)
-	if err != nil {
-		return err
-	}
-	return forgetMissingWorktrees(runner, repository, session, missing)
+	return forgetMissingNestedWorktrees(runner, repository, session, relatives, checkedOut)
 }
 
-// missingWorktreePaths returns the physical paths of the worktrees at
-// relatives in checkout whose directories are gone. A directory that is
-// there, a live worktree or anything else, is not one.
-func missingWorktreePaths(checkout string, relatives []string) ([]string, error) {
+// forgetMissingNestedWorktrees removes, in one pass, the registrations at
+// the paths in checkout of the nested worktrees at relatives whose
+// directories are gone (forgetMissingWorktrees): a refusal for one leaves
+// them all, and none still holds a branch the restore checks out. A
+// directory that is there, a live worktree or anything else, is not one.
+//
+// Before the checkout is restored, which can put a folder where a link or a
+// file is, a path below a link is left for the pass after it; after it, one
+// is refused. A link must not lead to another worktree's registration.
+func forgetMissingNestedWorktrees(runner GitCommandRunner, checkout string, session *string, relatives []string, checkedOut bool) error {
 	var missing []string
 	for _, relative := range relatives {
+		if err := ensureNoSymlinkAncestors(checkout, relative); err != nil {
+			if !checkedOut && errors.Is(err, errTraversesSymlink) {
+				continue
+			}
+			return err
+		}
 		path := gitJoin(checkout, relative)
 		if _, err := os.Lstat(path); err == nil {
 			continue
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("inspect %s: %w", path, err)
+		} else if !missingWorktreePath(err) {
+			return fmt.Errorf("inspect %s: %w", path, err)
 		}
 		physical, err := physicalPath(path)
 		if err != nil {
-			return nil, fmt.Errorf("resolve %s: %w", path, err)
+			return fmt.Errorf("resolve %s: %w", path, err)
 		}
 		missing = append(missing, physical)
 	}
-	return missing, nil
+	return forgetMissingWorktrees(runner, checkout, session, missing)
 }
 
 // listedWorktree is one entry of `git worktree list --porcelain`.
@@ -6861,9 +6864,14 @@ func walkWorktree(root string, relative string, throughJunctions bool) (fs.FileI
 	return nil, fmt.Errorf("unsafe path '%s'", relative)
 }
 
+// errTraversesSymlink is the error of ensureNoSymlinkAncestors for a path
+// below a symlink.
+var errTraversesSymlink = errors.New("traverses a symlink")
+
 // ensureNoSymlinkAncestors refuses a path whose already-existing
 // intermediate directories include a symlink or a Windows junction, so a
-// restore can never be redirected out of `root`.
+// restore can never be redirected out of `root`. Nothing below a missing
+// directory or a file can be a link.
 func ensureNoSymlinkAncestors(root string, relative string) error {
 	current := root
 	components := archivePathComponents(relative)
@@ -6877,9 +6885,12 @@ func ensureNoSymlinkAncestors(root string, relative string) error {
 		switch {
 		case err == nil:
 			if core.ModeIsLink(metadata.Mode()) {
-				return fmt.Errorf("path '%s' traverses a symlink", relative)
+				return fmt.Errorf("path '%s' %w", relative, errTraversesSymlink)
 			}
-		case errors.Is(err, fs.ErrNotExist):
+			if !metadata.IsDir() {
+				return nil
+			}
+		case missingWorktreePath(err):
 			return nil
 		default:
 			return fmt.Errorf("inspect %s: %w", current, err)
