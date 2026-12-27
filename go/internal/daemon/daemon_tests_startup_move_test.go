@@ -1169,7 +1169,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			}
 		}
 	})
-	for _, path := range []string{"wake", "wake diagnostic", "Move", "saved failure"} {
+	for _, path := range []string{"wake", "wake diagnostic", "wake English refusal", "Move", "saved failure"} {
 		t.Run(path, func(t *testing.T) {
 			if !startupPromptTestStore(t) {
 				return
@@ -1195,16 +1195,22 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 				t.Fatal(err)
 			}
 			refusal := core.RefusalPreconditionf("session %s is closing; its worker was not started", id)
-			// told is the refusal as the person is told it.
+			// told is the refusal as the conversation is told it: only words
+			// written for people, which a refusal made from an English sentence
+			// alone is not known to be.
 			told := refusal.Words()
+			undelivered := l10n.Msg("the prompt could not be delivered")
 			var reason string
 			switch path {
-			case "wake", "wake diagnostic":
-				// Join a wake whose result carries diagnostic context and, unless
-				// it is only a diagnostic, a refusal.
+			case "wake", "wake diagnostic", "wake English refusal":
+				// Join a wake whose result carries diagnostic context and a
+				// refusal, a bare diagnostic, or a refusal with English only.
 				cause := error(refusal)
-				if path == "wake diagnostic" {
-					cause, told = errors.New(raw), startupPromptUndelivered
+				switch path {
+				case "wake diagnostic":
+					cause, told = errors.New(raw), undelivered
+				case "wake English refusal":
+					cause, told = core.RefusalPrecondition("worker-host has 0 B free on /var; a write failed: scp: write remote \"/var/lib/mjolnir/workers/x\": No space left on device"), undelivered
 				}
 				failure := lifecycleFailureOf(fmt.Errorf("wake: %w", cause))
 				reason = errorChainText(&startupWakeFailure{cause: lifecycleResultError(&failure)})
@@ -1297,26 +1303,19 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			if !ok || refused.Reason != reason {
 				t.Fatalf("outcome = %#v, want reason %q", decoded, reason)
 			}
+			// Words written for people reach that terminal in its language.
+			// Without them it reads the full reason, as the terminal may.
+			if path != "wake" && refused.Words != nil {
+				t.Errorf("outcome words = %#v, want none", refused.Words)
+			}
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
-				got := refused.ReasonIn(l)
-				switch path {
-				case "Move":
-					// The Move's published sentence, which names its reference.
-					if !strings.HasPrefix(got, l.F("%s: %s", lifecycleKindMove.failurePrefixWords().In(l), "")) || !strings.Contains(got, told.In(l)) {
-						t.Errorf("%s outcome reason = %q, want the Move's published sentence", lang, got)
-					}
-				case "saved failure":
-					if want := l.F("Move failed: %s", l.T("the destination was not ready")); got != want {
-						t.Errorf("%s outcome reason = %q, want %q", lang, got, want)
-					}
-				default:
-					if got != told.In(l) {
-						t.Errorf("%s outcome reason = %q, want %q", lang, got, told.In(l))
-					}
+				want := reason
+				if path == "wake" {
+					want = told.In(l)
 				}
-				if strings.Contains(got, "/var/lib/mjolnir") || strings.Contains(got, "prepare destination") || strings.Contains(got, refusal.Message()) {
-					t.Errorf("%s outcome reason %q shows the raw diagnostic", lang, got)
+				if got := refused.ReasonIn(l); got != want {
+					t.Errorf("%s outcome reason = %q, want %q", lang, got, want)
 				}
 			}
 		})
@@ -1361,7 +1360,7 @@ func TestStartupStepsThatGiveUpNameTheirFailure(t *testing.T) {
 				want = l.F("Session startup failed: %s", want)
 			}
 			got := noticeTextsIn(state, l)
-			if !slices.Contains(got, want) || slices.ContainsFunc(got, func(text string) bool { return strings.Contains(text, startupPromptUndelivered.In(l)) }) {
+			if !slices.Contains(got, want) || slices.ContainsFunc(got, func(text string) bool { return strings.Contains(text, l.T("the prompt could not be delivered")) }) {
 				t.Errorf("notices = %q, want %q", got, want)
 			}
 		})

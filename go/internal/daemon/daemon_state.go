@@ -1907,20 +1907,6 @@ func startupRefusalFrom(err error) startupRefusal {
 	return startupRefusal{reason: errorChainText(err), words: errorChainWords(err), public: public}
 }
 
-// startupPromptUndelivered is what the person is told about a prompt refused
-// for a reason nobody wrote for them.
-var startupPromptUndelivered = l10n.Msg("the prompt could not be delivered")
-
-// promptWords is the refusal of a prompt returned to the draft. The store
-// shows it to every reader of the conversation, so it is only ever the
-// public words.
-func (r startupRefusal) promptWords() l10n.Message {
-	if !r.public.IsZero() {
-		return r.public
-	}
-	return startupPromptUndelivered
-}
-
 // settleRefusedStartupStep ends a step that will not be delivered: an API
 // group fails so its client's wait answers, a user's prompt goes back to
 // them, a peer message is reported to its sender, and anything else is marked
@@ -1934,7 +1920,9 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 	switch decoded.(type) {
 	case nil, store.StartupStepPrompt:
 		refusal, err := blocking(ctx, func() (*store.StartupRefusal, error) {
-			return store.RefuseStartupPrompt(step.CommandID, reason, refusal.promptWords())
+			// The store shows a prompt's words to every reader of the
+			// conversation, so it is given only the public ones.
+			return store.RefuseStartupPrompt(step.CommandID, reason, refusal.public)
 		})
 		if err != nil || refusal == nil {
 			return err == nil, err

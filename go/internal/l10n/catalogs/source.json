@@ -12329,11 +12329,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Move failed: %s": {
-      "in": [
-        "internal/store/database_startup.go"
-      ]
-    },
     "Move for %s will continue after daemon upgrade. (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12452,12 +12447,6 @@
     "Move was cancelled at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Move was cancelled before destination delivery": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go",
-        "internal/store/database_startup.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {
@@ -29348,11 +29337,6 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "the destination was not ready": {
-      "in": [
-        "internal/store/database_startup.go"
-      ]
-    },
     "the destination's folder could not be opened or created; part of its path may be a file, a symbolic link or a folder the session cannot write": {
       "in": [
         "internal/checkpoint/archive_file_input.go"
@@ -29510,7 +29494,7 @@
     },
     "the prompt could not be delivered": {
       "in": [
-        "internal/daemon/daemon_state.go"
+        "internal/store/database_startup.go"
       ]
     },
     "the provider could not stop this background task": {

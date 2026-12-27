@@ -1555,18 +1555,14 @@ func (t *lifecycleTask) run() {
 	})
 	if restoreFailedMove && t.moveOperationID != nil {
 		moveOrigin := *t.moveOperationID
-		words := l10n.Msg("Move was cancelled before destination delivery")
-		reason := words.English()
+		reason := "Move was cancelled before destination delivery"
 		if failed {
-			// The detail is the raw diagnostic; the person is told the
-			// Move's published sentence instead.
 			reason = "Move failed before destination delivery: " + failure.detail
-			words = failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		}
 		// The store tells the conversation in the same transaction; the
 		// completion below publishes the draft and delivers that notice.
 		_, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
+			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason)
 		})
 		switch {
 		case err == nil:
