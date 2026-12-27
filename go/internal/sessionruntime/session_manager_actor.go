@@ -473,16 +473,18 @@ type sessionActor struct {
 	// did not outlive, and sets how long after the last one (restartedAt)
 	// the next may launch. The actor owns it: recoverWorker raises it, and
 	// tickSucceeded clears it once the worker has stayed reachable for that
-	// whole wait (reachableSince). failures counts connect failures and is a
-	// separate fact.
+	// whole wait. failures counts connect failures and is a separate fact.
 	restartStreak uint32
 	restartedAt   time.Time
-	// reachableSince is when the worker last became reachable with no failed
-	// sync since; zero while it is not.
-	reachableSince time.Time
+	// reachableSince is when the first sync on the connection with
+	// generation reachableGeneration succeeded. Only tickSucceeded writes
+	// them: a connection with another generation is another contact, however
+	// the last one was lost, so it starts the clock again.
+	reachableGeneration uint64
+	reachableSince      time.Time
 	// lastExit is the client-safe cause a probe read for the worker that
-	// stopped after the latest restart. Nil until a probe has read one; ""
-	// when that worker left no exit record.
+	// stopped after the latest restart. Nil while no probe has found the
+	// current launch stopped; "" when it left no exit record.
 	lastExit                *string
 	recoverAfterParkRefusal bool
 	lifecycle               ActorLifecycle
@@ -1573,15 +1575,16 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 	a.recoverAfterParkRefusal = false
 	a.failures = 0
 	a.recoveryWaiting = nil
-	// The worker has stayed reachable, sync after sync, for the whole wait
-	// its last restart earned, so it stays up. A sync inside that wait, or
-	// the first one after an outage, proves nothing: a worker that connects
-	// and then dies again must keep backing off.
+	// The worker has answered on one connection for the whole wait its last
+	// restart earned, so it stays up. The first sync on a connection, or one
+	// inside that wait, proves nothing: a worker that connects and then dies
+	// again must keep backing off.
 	now := time.Now()
-	if a.reachableSince.IsZero() {
-		a.reachableSince = now
-	}
-	if a.restartStreak > 0 && now.Sub(a.reachableSince) >= a.restartCooldown() {
+	switch generation := a.connectionGeneration(); {
+	case generation == 0:
+	case generation != a.reachableGeneration:
+		a.reachableGeneration, a.reachableSince = generation, now
+	case a.restartStreak > 0 && now.Sub(a.reachableSince) >= a.restartCooldown():
 		a.clearRestartStreak()
 	}
 	var cause string
@@ -1757,7 +1760,6 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	a.dropConnection()
 	a.updates.PublishCPU(id, nil)
 	a.failures = saturatingAddU32(a.failures, 1)
-	a.reachableSince = time.Time{}
 	// A projection integrity failure repeats on every retry, so report it at
 	// once rather than waiting for the unreachable threshold. A verification
 	// failure is deterministic the same way, but it is not an integrity
@@ -1804,9 +1806,9 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		switch {
 		case storageFull:
 			detail = storageWaitDetail(problem)
-		case a.restartStreak > 0:
-			// Probes during the wait only update the cause; the sentence
-			// stays.
+		case a.restartStreak > 0 && a.lastExit != nil:
+			// A probe found the current launch stopped. Later probes only
+			// update the cause; the sentence stays.
 			detail += "; " + a.restartHistory()
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
@@ -1896,23 +1898,16 @@ func (a *sessionActor) clearRestartStreak() {
 }
 
 // restartHistory is the sentence that says the worker keeps stopping after
-// automatic restarts, and why once a probe has read it, while the actor waits
-// to restart it again ("" before the first restart). The text changes only
-// when the cause or the streak does, so repeating the view changes nothing.
+// automatic restarts, and why, once a probe has found the current launch
+// stopped (restartStreak > 0 and lastExit set). The text changes only when
+// the cause or the streak does, so repeating the view changes nothing.
 func (a *sessionActor) restartHistory() string {
-	if a.restartStreak == 0 {
-		return ""
-	}
 	times := "an automatic restart"
 	if a.restartStreak > 1 {
 		times = fmt.Sprintf("%d automatic restarts in a row", a.restartStreak)
 	}
-	cause := ""
-	if a.lastExit != nil {
-		cause = " (" + restartCause(*a.lastExit) + ")"
-	}
-	return fmt.Sprintf("it stopped after %s without staying up%s, so the next automatic restart comes %s after the last one",
-		times, cause, restartWaitText(a.restartCooldown()))
+	return fmt.Sprintf("it stopped after %s without staying up (%s), so the next automatic restart comes %s after the last one",
+		times, restartCause(*a.lastExit), restartWaitText(a.restartCooldown()))
 }
 
 // restartCause words a cause a probe read for a stopped worker.
@@ -2018,7 +2013,7 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.failures = 0
 		a.restartStreak = saturatingAddU32(a.restartStreak, 1)
 		// The replacement has not stopped yet: nothing is known about it.
-		a.restartedAt, a.reachableSince, a.lastExit = time.Now(), time.Time{}, nil
+		a.restartedAt, a.lastExit = time.Now(), nil
 		recovery := "confirmed the relay worker was dead and restarted it"
 		if outcome.Kind == WorkerRecoveryOutcomeKindRestartedUnresponsive {
 			recovery = "the relay worker was alive but not serving handshakes, so it was restarted"
@@ -2046,14 +2041,17 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.storageWait = &host
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindAlive:
+		a.lastExit = nil
 		slog.Debug("relay transport failed but the worker is alive; leaving it running", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still alive, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindStarting:
+		a.lastExit = nil
 		slog.Debug("relay worker is still starting; leaving it running", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still recovering its durable state, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindMoveOwnsBoot:
+		a.lastExit = nil
 		slog.Debug("Move recovery owns the pending worker start; leaving it", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; the session's Move is still starting the worker, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))

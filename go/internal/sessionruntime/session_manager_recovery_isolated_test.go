@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -486,11 +487,11 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	if text, restarted := crash("restart 1"); !restarted || text != "relay proxy exited; confirmed the relay worker was dead and restarted it" {
 		t.Errorf("the first restart changed: restarted = %v, %q", restarted, text)
 	}
-	// Before a probe has read why the replacement stopped, the view names no
-	// cause: not its predecessor's, and not a missing record.
+	// Until a probe finds the replacement stopped, a failed connect is only
+	// that: the view claims no stop and names no cause.
 	stops("cause-1")
 	clock(30*time.Second, 30*time.Second)
-	expect("before the probe", false, []string{"it stopped after an automatic restart without staying up, so the next automatic restart comes 1 minute after the last one"}, "cause-0", "exit record")
+	expect("before the probe", false, []string{"relay proxy exited"}, "it stopped", "cause-0", "exit record")
 	// The probe runs on its own cadence and reads the replacement's exit
 	// even though its restart is not due yet.
 	clock(59*time.Second, workerRestartCooldown)
@@ -501,25 +502,48 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	stops("cause-2")
 	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
 	expect("probe in the second wait", false, []string{"it stopped after 2 automatic restarts in a row without staying up (last cause: worker exited: cause-2), so the next automatic restart comes 2 minutes"}, "cause-1")
+	// A probe that finds the worker alive withdraws the claim that it stopped.
+	dead := plan.LivenessProbe
+	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
+	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
+	expect("probe finds the worker alive", false, []string{"still alive"}, "it stopped")
+	clock(2*workerRestartCooldown-time.Second, time.Second)
+	expect("failed connect after an alive probe", false, []string{"relay proxy exited"}, "it stopped", "cause-2")
+	plan.LivenessProbe = dead
 	clock(2*workerRestartCooldown, time.Second)
 	expect("restart 3", true, []string{"automatic restart 3 in a row (last cause: worker exited: cause-2)", "comes 4 minutes after this one"})
 
-	// Reachable for less than the wait, or reachable again after an outage
-	// long after the restart, keeps the streak.
-	a.tickSucceeded(tickSync{})
-	a.reachableSince = a.reachableSince.Add(-(4*workerRestartCooldown - time.Second))
-	a.tickSucceeded(tickSync{})
-	if a.restartStreak != 3 {
-		t.Fatalf("a worker reachable for less than its wait cleared the streak: %d", a.restartStreak)
+	// Uptime counts on one connection: its first sync starts the clock, and
+	// only a sync on the same connection a whole wait later ends the streak.
+	// A connection lost without a failed tick (an event sync that fails
+	// drops it through dropConnectionAfter) takes its clock with it.
+	connect := func() {
+		a.connection = minimalConnection(&RelayClient{protocolVersion: core.RelayProtocolVersion}, core.RelayOperationalState{})
+		a.connection.connectionGeneration = nextConnectionGeneration()
 	}
-	clock(time.Hour, time.Second)
-	expect("an outage", false, []string{"3 automatic restarts in a row"})
-	a.tickSucceeded(tickSync{})
-	if a.restartStreak != 3 {
-		t.Fatalf("one sync after an outage cleared the streak: %d", a.restartStreak)
+	keeps := func(what string) {
+		t.Helper()
+		if a.restartStreak != 3 {
+			t.Fatalf("%s cleared the streak: %d", what, a.restartStreak)
+		}
 	}
-	// Reachable, sync after sync, for the whole wait: a new start.
-	a.reachableSince = a.reachableSince.Add(-4 * workerRestartCooldown)
+	wait := 4 * workerRestartCooldown
+	connect()
+	a.tickSucceeded(tickSync{})
+	a.reachableSince = a.reachableSince.Add(-(wait - time.Second))
+	a.tickSucceeded(tickSync{})
+	keeps("a connection reachable for less than its wait")
+	dropConnectionAfter(errors.New("event sync failed"), &a.connection)
+	a.reachableSince = a.reachableSince.Add(-time.Hour)
+	a.tickSucceeded(tickSync{})
+	keeps("a sync with no connection")
+	connect()
+	a.tickSucceeded(tickSync{})
+	keeps("the first sync on a new connection")
+	a.reachableSince = a.reachableSince.Add(-(wait - time.Second))
+	a.tickSucceeded(tickSync{})
+	keeps("a new connection reachable for less than its wait")
+	a.reachableSince = a.reachableSince.Add(-time.Second)
 	a.tickSucceeded(tickSync{})
 	if a.restartStreak != 0 || a.lastExit != nil {
 		t.Fatalf("a worker that stayed up kept its streak: %d, %v", a.restartStreak, a.lastExit)
