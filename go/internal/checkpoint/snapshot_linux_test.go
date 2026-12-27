@@ -266,23 +266,28 @@ func TestCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 		t.Parallel()
 		r := newSnapRepo(t)
 		snapGit(r.checkout, "worktree", "add", "-b", "feat-\xff", filepath.Join(r.checkout, ".mj", "lanes", "l"))
-		captures := map[string]func() error{
-			"managed": func() error {
+		// A session capture also names the repository; a live capture is of
+		// one checkout.
+		captures := map[string]struct {
+			checkout string
+			capture  func() error
+		}{
+			"managed": {".mj/lanes/l of repository workspace", func() error {
 				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "managed"), anyConsent(), nil)
 				return err
-			},
-			"raw": func() error {
+			}},
+			"raw": {".mj/lanes/l of repository workspace", func() error {
 				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw"), anyConsent(), nil)
 				return err
-			},
-			"live": func() error {
+			}},
+			"live": {".mj/lanes/l", func() error {
 				_, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
 				return err
-			},
+			}},
 		}
-		for name, capture := range captures {
-			err := capture()
-			if err == nil || !strings.Contains(err.Error(), "in checkout .mj/lanes/l, HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
+		for name, test := range captures {
+			err := test.capture()
+			if err == nil || !strings.Contains(err.Error(), "in checkout "+test.checkout+", HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
 				t.Errorf("%s capture error %v", name, err)
 			}
 		}
