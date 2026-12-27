@@ -544,6 +544,16 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 // one whose environment a Move keeps, is not told to resume; one that is
 // starting or resuming is told to wait for that.
 func restartRefusal(session *ViewerSession) error {
+	// A teardown that began under a kept container upgrade leaves only Destroy,
+	// whether the session is still marked as closing or already failed with a
+	// resume source.
+	held, err := store.HeldContainerUpgrade(session.ID)
+	if err != nil {
+		return fmt.Errorf("check the session for a held container upgrade: %w", err)
+	}
+	if held {
+		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+	}
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition
 	starting := state == core.SessionStateProvisioning && transition != nil &&
@@ -551,15 +561,6 @@ func restartRefusal(session *ViewerSession) error {
 	retained := session.MoveRecovery != nil && session.MoveRecovery.EnvironmentRetained
 	if session.Verdict.Restart != wiretypes.SessionOfferHidden || (session.Transitioning && !starting) || retained {
 		return apiErrorBadRequestf("this session cannot be restarted now")
-	}
-	// A teardown that began under a kept container upgrade leaves only Destroy,
-	// although the session still has a resume source.
-	held, err := store.HeldContainerUpgrade(session.ID)
-	if err != nil {
-		return fmt.Errorf("check the session for a held container upgrade: %w", err)
-	}
-	if held {
-		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
 	}
 	if session.State == "suspended" {
 		state = core.SessionStateStopped

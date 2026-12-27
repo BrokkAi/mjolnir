@@ -601,7 +601,8 @@ func TestACommittedContainerUpgradeRefusesStopsAfterItsLifecycleIsForgotten(t *t
 		t.Helper()
 		refused := func(operation string, err error) {
 			t.Helper()
-			if err == nil || !strings.Contains(err.Error(), "retains its source and storage") {
+			refusal, refused := core.RefusalOf(err)
+			if !refused || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "its source and storage are kept") || !strings.Contains(refusal.Message(), "Retry the upgrade") {
 				t.Errorf("%s over a committed replacement = %v, want the retained-upgrade refusal", operation, err)
 			}
 		}

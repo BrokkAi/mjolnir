@@ -166,9 +166,10 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	}
 }
 
-// A teardown that began under a kept container upgrade leaves only Destroy. The
-// session still has a resume source, so the capability alone would send the
-// person to Resume, which refuses them.
+// A teardown that began under a kept container upgrade leaves only Destroy.
+// While the record still says it is closing, the session looks like it is
+// changing state; once it failed, it still has a resume source. Neither may
+// send the person to wait or to Resume.
 func TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy(t *testing.T) {
 	if !inIsolatedStore(t, "TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy") {
 		return
@@ -181,6 +182,7 @@ func TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy(t *tes
 	}()
 	const id = "session-1"
 	plan := targets.ContainerUpgradeTestPlan(id)
+	plan.ImagePinReserved = true
 	session := store.CheckpointTestSession(id)
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	if err := store.SaveSession(&session); err != nil {
@@ -189,23 +191,43 @@ func TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy(t *tes
 	if _, err := store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil); err != nil {
 		t.Fatal(err)
 	}
+	if outcome, err := store.TryCommitContainerUpgrade(id, plan.OperationID, nil); err != nil {
+		t.Fatal(err)
+	} else if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+		t.Fatalf("commit = %#v", outcome)
+	}
 	if _, err := store.BeginSessionDestroy(id); err != nil {
 		t.Fatal(err)
 	}
+
+	refusesWithDestroy := func(view string, transitioning bool) {
+		t.Helper()
+		snapshot := sampleSnapshot()
+		row := snapshot.Sessions.Rows.GetMut(id)
+		row.State, row.HasCheckpoint, row.ResumeSource, row.Transitioning, row.MoveRecovery = view, false, true, transitioning, nil
+		row.Verdict.Restart = wiretypes.SessionOfferHidden
+		row.Capabilities.Restart = false
+		actions := map[string]ControllerAction{
+			"restart": ControllerActionRestart{SessionID: id},
+			"upgrade": ControllerActionUpgradeContainer{Request: core.ContainerUpgradeRequest{
+				Selection:                    core.ContainerUpgradePreview{SessionID: id, Available: true},
+				AcknowledgeWritableLayerLoss: true,
+			}},
+		}
+		for name, action := range actions {
+			refusal := validationRefusal(t, validateAction(action, &snapshot))
+			if refusal.status != http.StatusBadRequest || strings.Contains(refusal.message, "mj resume") ||
+				!strings.Contains(refusal.message, "`mj destroy --session session-1`") {
+				t.Errorf("%s of a held %s session = %d %q, want 400 naming Destroy", name, view, refusal.status, refusal.message)
+			}
+		}
+	}
+	refusesWithDestroy("destroying", true)
 	session.State = core.SessionStateError
 	if err := store.SaveLifecycleSession(&session); err != nil {
 		t.Fatal(err)
 	}
-
-	snapshot := sampleSnapshot()
-	row := snapshot.Sessions.Rows.GetMut(id)
-	row.State, row.HasCheckpoint, row.ResumeSource, row.Transitioning, row.MoveRecovery = "error", false, true, false, nil
-	row.Verdict.Restart = wiretypes.SessionOfferHidden
-	refusal := validationRefusal(t, validateAction(ControllerActionRestart{SessionID: id}, &snapshot))
-	if refusal.status != http.StatusBadRequest || strings.Contains(refusal.message, "mj resume") ||
-		!strings.Contains(refusal.message, "`mj destroy --session session-1`") {
-		t.Fatalf("restart of a held session = %d %q, want 400 naming Destroy and not Resume", refusal.status, refusal.message)
-	}
+	refusesWithDestroy("error", false)
 }
 
 func TestShellActionValidationReservesBangPromptsAndChecksCancellationIds(t *testing.T) {

@@ -525,14 +525,12 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 				Selection:                    core.ContainerUpgradePreview{SessionID: tc.id, Available: true},
 				AcknowledgeWritableLayerLoss: true,
 			})
-			if tc.id != "targetless" {
-				// A session without a target is a failed first launch. Resume
-				// retries it as a create and checks the target template
-				// before it asks for admission, where the refusal is made.
-				held["resume"] = state.ResumeSession(t.Context(), client.ResumeSessionRequest{
-					SessionID: tc.id, WorkspaceID: before.WorkspaceID, ProfileID: before.LastProfile, TargetTemplateID: before.TargetTemplateID,
-				})
-			}
+			// A session without a target is a failed first launch, which
+			// Resume retries as a create; it is refused before its hosts are
+			// checked.
+			held["resume"] = state.ResumeSession(t.Context(), client.ResumeSessionRequest{
+				SessionID: tc.id, WorkspaceID: before.WorkspaceID, ProfileID: before.LastProfile, TargetTemplateID: before.TargetTemplateID,
+			})
 			held["restart"] = state.RestartSession(t.Context(), tc.id, false)
 			_, held["move"] = state.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: tc.id})
 			for operation, err := range held {
