@@ -181,6 +181,9 @@ func (f *agreementFixture) holdAccount(profileID string) string {
 	return refusal.Message()
 }
 
+// web is the daemon's answer to the web server's resume preflight
+// (ApiBackend.PreflightResume). The web server asks it only after its own
+// check of the Resume action's placement passes.
 func (f *agreementFixture) web(sessionID string, profile *string, target string) preflightAnswer {
 	f.t.Helper()
 	result, err := f.backend.PreflightResume(f.t.Context(), sessionID, profile, target)
@@ -453,10 +456,13 @@ func TestResumePreflightsAgreeWithResumeForAHeldAccount(t *testing.T) {
 	})
 }
 
-// A parked session's wake restores nothing and checks neither the target's
-// enablement nor the checkout's compatibility with it before it accepts
-// (unparkWork in daemon_subagent_park.go), so the preflight must not refuse
-// for either.
+// The daemon's wake of a parked session restores nothing and checks neither
+// the target's enablement nor the checkout's compatibility with it before it
+// accepts (unparkWork in daemon_subagent_park.go), so the daemon's preflights
+// must not refuse for either. The web Resume action refuses both before it
+// reaches the daemon, and the web server's preflight answers that refusal
+// first (ValidateResumePreflight;
+// TestAResumePreflightAnswersTheResumeActionsRefusalWithoutTheController).
 func TestResumePreflightsOfAParkedWakeDoNotGateTheTarget(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -479,8 +485,8 @@ func TestResumePreflightsOfAParkedWakeDoNotGateTheTarget(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f.t = t
 			profile := session.LastProfile
-			web := f.web(session.ID, &profile, session.TargetTemplateID)
-			wantReady(t, "web preflight", web)
+			daemon := f.web(session.ID, &profile, session.TargetTemplateID)
+			wantReady(t, "daemon preflight for the web", daemon)
 			tui := f.tui(session.ID, &profile, session.TargetTemplateID)
 			wantReady(t, "terminal preflight", tui)
 			wantAdvisoryReceipt(t, "terminal preflight", tui, session.ID)

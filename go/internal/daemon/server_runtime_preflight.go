@@ -72,9 +72,13 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // person to change anything.
 //
 // restoresNothing is ResumeWithoutRestore's answer: Resume restores nothing,
-// so the answer is Ready. No checkout compatibility or target gate applies,
-// because the wake of a parked session and the retry of a failed first launch
-// check neither before they accept.
+// so the answer is Ready. Each preflight agrees with Resume on its own
+// surface. The daemon's wake of a parked session and retry of a failed first
+// launch check neither checkout compatibility nor the target before they
+// accept, so this preflight checks neither. The web Resume action refuses
+// both before it reaches the daemon (validateActionAgainst), and the web
+// server's preflight answers that refusal before it asks this one
+// (server.ValidateResumePreflight).
 func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
 	return runResumePreflightWithExecutor(config, state, sessionID, profileID, targetID, restoresNothing, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
 }

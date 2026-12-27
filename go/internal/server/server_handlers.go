@@ -1549,6 +1549,20 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 	if _, known := snapshot.Sessions.Get(request.SessionID); !known {
 		return nil, apiErrorNotFoundf("unknown session")
 	}
+	// The Resume action refuses its placement before the daemon decides
+	// anything (validateActionLive), so the preflight answers that refusal
+	// first. The daemon's preflight then answers for what the daemon does.
+	if err := ValidateResumePreflight(request.SessionID, request.ProfileID, request.TargetID, &snapshot); err != nil {
+		var refused *apiError
+		if !errors.As(err, &refused) || refused.status >= http.StatusInternalServerError {
+			return nil, err
+		}
+		detail := refused.message
+		if !refused.words.IsZero() {
+			detail = refused.words.In(requestLocalizer(ctx))
+		}
+		return JSONResponse(http.StatusOK, PreflightResumeUnavailable{Detail: detail, Words: refused.words}), nil
+	}
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return nil, err
@@ -2087,6 +2101,23 @@ func askSuspendPreflight(ctx context.Context, state *serverState, sessionID stri
 		return core.SuspendPreflight{}, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this session")
 	}
 	return result.Value, nil
+}
+
+// ValidateResumePreflight validates a resume preflight request against a
+// snapshot, as the Resume action itself would (validateResumeOnto), with the
+// session's recorded workspace and, when the request names none, its recorded
+// profile. The preflight carries no workspace, mounts or size, so only the
+// placement is checked.
+func ValidateResumePreflight(sessionID string, profileID *string, targetID string, snapshot *ViewerSnapshot) error {
+	session, err := requireSessionRecord(snapshot, sessionID)
+	if err != nil {
+		return err
+	}
+	profile := session.ProfileID
+	if profileID != nil && strings.TrimSpace(*profileID) != "" {
+		profile = *profileID
+	}
+	return validateResumeOnto(snapshot, session, session.WorkspaceID, profile, targetID)
 }
 
 // ValidateNewPreflight validates a new-session preflight request against a
