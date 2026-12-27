@@ -355,8 +355,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// probe belongs to the best-effort inventory below, not a refusal.
 	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
 	if captureSource && !retry {
-		if missing := c.missingCheckout(source.ID, executor); missing != "" {
-			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", missing)
+		if missing := c.missingCheckout(source.ID, executor); missing != nil {
+			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", missing.path)
 		}
 	}
 	var plannedConversion *rawToWorkspaceConversion

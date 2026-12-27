@@ -111,14 +111,22 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 						t.Fatalf("wrong advice for %s: %v", source, err)
 					}
 				}
+				// The refusal's words reach every client, so they name no
+				// path; its wrapped cause carries it to the daemon log, which
+				// `mj trace` shows.
 				refusal, ok := core.RefusalOf(err)
-				if !ok || !strings.Contains(refusal.Error(), path) || record.LastError == nil || !strings.Contains(*record.LastError, path) {
+				if !ok || strings.Contains(refusal.Error(), path) || record.LastError == nil || strings.Contains(*record.LastError, path) || !strings.Contains(alternateErrorText(err), path) {
 					t.Fatalf("failure=%v, last error=%v", err, record.LastError)
 				}
-				// The refusal names every way on, so the published failure
-				// must not add advice to retry Suspend.
-				if !refusal.IsFinal() {
-					t.Fatalf("refusal invites a retry: %v", refusal)
+				if trace := core.MjCommand("trace --session " + id); strings.Contains(refusal.Error(), trace) == (source == "archive") {
+					t.Fatalf("wrong pointer to %s: %v", trace, refusal)
+				}
+				// Recreating an attached directory lets the same Suspend go
+				// ahead, so that refusal leaves the retry advice to the
+				// caller. A lost managed checkout's refusal names each way
+				// on and is final.
+				if refusal.IsFinal() != (record.ManagedWorktree != nil) {
+					t.Fatalf("finality %v for %s: %v", refusal.IsFinal(), source, refusal)
 				}
 			}
 			for _, name := range []string{core.WorkerSuspendAccepted, core.WorkerSuspendRestart, core.WorkerSuspendReceipt, core.WorkerLaunchStateFile} {
@@ -189,13 +197,11 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		record := ctl.State.Sessions.IndexMut(id)
 		record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar"}
 		defer func() { record.Checkpoint = nil }()
-		prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{})
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "earlier checkpoint") || strings.Contains(err.Error(), "source repository") {
 			t.Fatalf("want refusal preserving the older archive, got %v, %v", prior, err)
 		}
-		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
-			t.Fatalf("refusal invites a retry: %v", err)
-		}
+		requireSavedGitRefusal(t, err, source)
 	}
 	t.Run("older archive and no mirror", checkArchive)
 	// An ordinary sync already past its last cancellation point can still
@@ -212,7 +218,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			var selectErr error
 			go func() {
 				defer close(done)
-				choice, selectErr = ctl.selectSuspendGit(t.Context(), &manager, id, source, repos, core.ProcessExecutor{})
+				choice, selectErr = ctl.selectSuspendGit(t.Context(), &manager, id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
 			}()
 			select {
 			case <-turn.Done():
@@ -253,7 +259,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}()
-		choice, err := ctl.selectSuspendGit(ctx, &manager, id, source, repos, core.NewCancellableProcessExecutor(&cancel))
+		choice, err := ctl.selectSuspendGit(ctx, &manager, id, &missingDirectory{path: source}, repos, core.NewCancellableProcessExecutor(&cancel))
 		defer choice.Exclusion.Release()
 		if !errors.Is(err, core.ErrOperationCancelled) {
 			t.Fatalf("expected cancellation while waiting, got %v", err)
@@ -261,13 +267,11 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	})
 	checkRefusal := func(t *testing.T) error {
 		t.Helper()
-		prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{})
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") {
 			t.Fatalf("want refusal preserving saved Git, got %v, %v", prior, err)
 		}
-		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
-			t.Fatalf("refusal invites a retry: %v", err)
-		}
+		requireSavedGitRefusal(t, err, source)
 		cause := err
 		record, err := store.LoadPublishedGeneration(id)
 		requireNoError(t, err)
@@ -305,7 +309,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		manifest.RetainedCheckouts[HostCheckoutRepository] = source
 		manifest.GitOrdinal = nil
 		publishTestGeneration(t, id, 3, "three", mustMarshalManifest(t, &manifest))
-		prior, err := ctl.loadSuspendPriorGit(id, source, repos, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 			t.Fatalf("checked retained source: %s", cmd.Purpose)
 			return core.CommandOutput{}, nil
 		}})
@@ -314,6 +318,55 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		}
 		checkArchive(t)
 	})
+}
+
+// requireSavedGitRefusal checks a refusal of Suspend that keeps saved Git
+// changes. Recreating the directory lets the same Suspend go ahead, so the
+// refusal is not final and leaves the retry advice to the caller. Its words
+// name no path; the wrapped cause carries it to the daemon log.
+func requireSavedGitRefusal(t *testing.T, err error, path string) {
+	t.Helper()
+	refusal, ok := core.RefusalOf(err)
+	code, _ := refusal.Code()
+	if !ok || refusal.IsFinal() || code != savedGitRefusal {
+		t.Fatalf("want a non-final saved-Git refusal, got %v", err)
+	}
+	if strings.Contains(refusal.Error(), path) || !strings.Contains(alternateErrorText(err), path) || strings.Contains(refusal.Error(), "suspend again") {
+		t.Fatalf("refusal words name the path or ask to retry: %v", alternateErrorText(err))
+	}
+}
+
+// A saved-Git refusal already says the working directory is missing and how
+// to keep the saved changes. The rollback must publish it rather than the
+// generic missing-directory refusal, whatever its finality.
+func TestSuspendRollbackKeepsSavedGitRefusal(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "rollback-saved-git"
+	ctl, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	session.ProjectDirectory = ctlStr(filepath.Join(root, "missing"))
+	PersistControllerFixture(&ctl)
+	executor := core.ProcessExecutor{}
+	attempt, err := originDeltaSuspendLoad(&ctl, id, executor)
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(executor, false, true))
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
+	saved := core.RefusalPreconditionf("saved Git refusal").WithCode(savedGitRefusal).Wrap(errors.New("mirror unreadable"))
+	admission := store.SessionAdmission(id)
+	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, nil, &attempt, session, saved)
+	})
+	refusal, ok := core.RefusalOf(err)
+	if code, _ := refusal.Code(); !ok || code != savedGitRefusal {
+		t.Fatalf("rollback replaced the saved-Git refusal: %v", err)
+	}
+	record := lifecycleCRequireDurableState(t, id, core.SessionStateError, err.Error())
+	if record.LastError == nil || *record.LastError != "saved Git refusal" {
+		t.Fatalf("last error = %v", record.LastError)
+	}
 }
 
 func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {
@@ -469,8 +522,9 @@ func requireMissingMoveSourceSettled(t *testing.T, pass int, op *core.MoveOperat
 	if session.LastError != nil {
 		text = *session.LastError
 	}
-	if !strings.Contains(text, path) || !strings.Contains(text, advice) {
-		t.Fatalf("last error does not name %s and %q: %s", path, advice, text)
+	// The words reach every client, so they name no path.
+	if strings.Contains(text, path) || !strings.Contains(text, advice) {
+		t.Fatalf("last error names %s or lacks %q: %s", path, advice, text)
 	}
 }
 

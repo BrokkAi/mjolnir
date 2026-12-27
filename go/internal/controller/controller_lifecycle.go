@@ -898,7 +898,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	}
 	// Select the capture only after writers have drained. The target,
 	// local mirror and any recorded source can all block.
-	var missing string
+	var missing *missingDirectory
 	var operationInProgress bool
 	var selection sessionruntime.FinalSyncSelection
 	// The origins a passing preflight observed for repositories labelled
@@ -916,10 +916,10 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		var policy checkpointExportPolicy
 		// Suspend never removes an attached directory. For managed
 		// checkouts a mistaken absence would authorize destructive teardown.
-		if missing != "" && !attempt.attached {
-			return c.missingManagedCheckoutRefusal(sessionID, missing)
+		if missing != nil && !attempt.attached {
+			return c.missingManagedCheckoutRefusal(sessionID, missing, nil)
 		}
-		if missing == "" {
+		if missing == nil {
 			policy, err = c.exportPolicyWithDirectory(sessionID, executor)
 			if err != nil {
 				return err
@@ -939,7 +939,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			return err
 		}
 		repositories = &live
-		if missing != "" {
+		if missing != nil {
 			selection, err = c.selectSuspendGit(ctx, manager, sessionID, missing, live, executor)
 			if err == nil && selection.Prior == nil {
 				historyOnly = true
@@ -1042,13 +1042,16 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		*heldRelay = relay
 	}
-	if missing != "" {
-		words := l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation without it.", missing)
+	if missing != nil {
+		// The notice is stored for every client, so it names no path; this
+		// line keeps it in the daemon log.
+		slog.Info("Suspend is saving a session whose working directory is missing", "session_id", sessionID, "path", missing.path, "ssh_host", missing.sshHost)
+		words := l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation without it.")
 		if prior := selection.Prior; prior != nil {
 			if prior.Oldest.IsZero() {
-				words = l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.", missing)
+				words = l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.")
 			} else {
-				words = l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.", missing, core.FormatChronoRFC3339(prior.Oldest))
+				words = l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.", core.FormatChronoRFC3339(prior.Oldest))
 			}
 			words = l10n.Msg("%s %s", words, attachedGitGuidance(sessionID))
 		}
@@ -1210,7 +1213,7 @@ func (c *Controller) SuspendWaitIsWorkerOwned(sessionID string) bool {
 }
 
 func (c *Controller) explicitSuspendExportPolicyWithExecutor(sessionID string, executor core.CommandExecutor) (checkpointExportPolicy, error) {
-	if c.missingCheckout(sessionID, executor) != "" {
+	if c.missingCheckout(sessionID, executor) != nil {
 		return checkpointExportPolicyMissingCheckout, nil
 	}
 	return c.exportPolicyWithDirectory(sessionID, executor)
@@ -1700,7 +1703,7 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	if consent.WithoutCheckpoint || consent.HistoryOnly {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
-	if moveKeep == nil && c.missingCheckout(sessionID, executor) != "" {
+	if moveKeep == nil && c.missingCheckout(sessionID, executor) != nil {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
 	policy, err := c.exportPolicyWithDirectory(sessionID, executor)
@@ -2366,8 +2369,11 @@ func controllerClearSuspendRecords(attempt *originDeltaSuspend, executor core.Co
 	return cleared
 }
 
-// A retained checkout alone cannot rebuild a missing working directory.
-func (c *Controller) missingManagedCheckoutRefusal(sessionID, path string) core.Refusal {
+// A retained checkout alone cannot rebuild a missing working directory. The
+// refusal names each way on, so it is final. Its words reach every client,
+// so they name the SSH host but no path; the wrapped cause carries the path
+// to the daemon log, which `mj trace` shows.
+func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *missingDirectory, next error) error {
 	saved := c.State.Sessions.Index(sessionID).Checkpoint != nil
 	if !saved {
 		mirror, err := store.LoadPublishedGeneration(sessionID)
@@ -2380,19 +2386,29 @@ func (c *Controller) missingManagedCheckoutRefusal(sessionID, path string) core.
 			slog.Warn("cannot check saved Git for Resume", "session_id", sessionID, "failure", err)
 		}
 	}
+	cause := missing.cause(next)
 	if saved {
-		return core.RefusalPreconditionf("The working directory %s is missing. Run `mj resume --session %s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.", path, sessionID).Final()
+		return core.RefusalPreconditionf("This session's working directory is missing. Run `%s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.", core.MjCommand("resume --session "+sessionID)).Final().Wrap(cause)
 	}
-	return core.RefusalPreconditionf("The working directory %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost.", path).Final()
+	trace := core.MjCommand("trace --session " + sessionID)
+	if missing.sshHost != "" {
+		return core.RefusalPreconditionf("This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Final().Wrap(cause)
+	}
+	return core.RefusalPreconditionf("This session's working directory is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Final().Wrap(cause)
 }
 
-// The refusal names each way on, so it is final: the published failure must
-// not add advice to retry the refused action.
-func (c *Controller) missingCheckoutRefusal(sessionID, path string, attached bool) core.Refusal {
+// missingCheckoutRefusal wraps next, the failure that needed the directory.
+// Recreating an attached directory lets the same request go ahead, so that
+// refusal is not final and the published failure adds the retry advice.
+func (c *Controller) missingCheckoutRefusal(sessionID string, missing *missingDirectory, attached bool, next error) error {
 	if !attached {
-		return c.missingManagedCheckoutRefusal(sessionID, path)
+		return c.missingManagedCheckoutRefusal(sessionID, missing, next)
 	}
-	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", path).Final()
+	trace := core.MjCommand("trace --session " + sessionID)
+	if missing.sshHost != "" {
+		return core.RefusalPreconditionf("This session's working directory on %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Wrap(missing.cause(next))
+	}
+	return core.RefusalPreconditionf("This session's working directory no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Wrap(missing.cause(next))
 }
 
 // missingMoveSource is the failure of a Move whose retained source cannot
@@ -2402,7 +2418,8 @@ func (c *Controller) missingCheckoutRefusal(sessionID, path string, attached boo
 // Until that write, the session stays closing and the next recovery reaches
 // the same decision.
 type missingMoveSource struct {
-	refusal core.Refusal
+	// refusal is the missing-checkout refusal over the directory's cause.
+	refusal error
 	attempt *originDeltaSuspend
 }
 
@@ -2450,16 +2467,20 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		var refusal error
 		err := suspendResumableWork(executor, "decide suspend rollback", func() error {
 			missing := c.missingCheckout(sessionID, cleanup)
-			if missing == "" {
+			if missing == nil {
 				return nil
 			}
 			if err := checkWorker(); err != nil || reattachOnly {
 				return err
 			}
-			if reason, _ := core.RefusalOf(errorArg); reason.IsFinal() {
+			// A final refusal names its own way on. A saved-Git refusal
+			// already says the directory is missing and how to keep the
+			// saved changes, final or not.
+			reason, _ := core.RefusalOf(errorArg)
+			if code, _ := reason.Code(); reason.IsFinal() || code == savedGitRefusal {
 				refusal = errorArg
 			} else {
-				refusal = c.missingCheckoutRefusal(sessionID, missing, attempt.attached).Wrap(errorArg)
+				refusal = c.missingCheckoutRefusal(sessionID, missing, attempt.attached, errorArg)
 			}
 			return nil
 		})
@@ -2505,7 +2526,9 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		if reattachOnly || executor.ShutdownInterrupted() {
 			return failure
 		}
-		return settle(core.RefusalPreconditionf("Suspend failed and the agent could not restart. Run `mj resume --session %s` to retry, or run Suspend with --history-only to save the conversation alone, without its Git changes.", sessionID).Final().Wrap(failure))
+		// Resume and --history-only replace retrying this Suspend, so the
+		// refusal is final.
+		return settle(core.RefusalPreconditionf("Suspend failed and the agent could not restart. Run `%s` to restart it, or run Suspend with --history-only to save the conversation alone, without its Git changes.", core.MjCommand("resume --session "+sessionID)).Final().Wrap(failure))
 	}
 	controllerRelayLeaseRelease(relay)
 	closing := *c.State.Sessions.Index(sessionID)
@@ -2541,7 +2564,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 	}
 	handedOff := errors.New("retained Move source restart was handed off")
 	cleanup := core.NewShutdownOnly(executor)
-	var missing string
+	var missing *missingDirectory
 	var attempt *originDeltaSuspend
 	probed := func() error {
 		if executor.ShutdownInterrupted() {
@@ -2573,13 +2596,13 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 			return err
 		}
 		if generation == nil && (!attempt.alreadyQuiescent() || !attempt.attached) {
-			if path := c.missingCheckout(sessionID, cleanup); path != "" {
+			if gone := c.missingCheckout(sessionID, cleanup); gone != nil {
 				mode, present, err := attempt.liveWorkerMode(cleanup)
 				if err != nil {
 					return err
 				}
 				if !present || mode != core.WorkerRunModeHarness {
-					missing = path
+					missing = gone
 				}
 			}
 		}
@@ -2601,12 +2624,15 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 	if attempt == nil {
 		return false, nil
 	}
-	if missing != "" {
+	if missing != nil {
 		if err := c.stopQuiescentWorker(ctx, sessionID, executor, cleanup); err != nil {
 			return false, err
 		}
 		core.MoveMachineStep(operation, released)
-		return false, &missingMoveSource{refusal: c.missingCheckoutRefusal(sessionID, missing, attempt.attached), attempt: attempt}
+		// The Move's log line ends at the refusal's words, which name no
+		// path, so this line gives `mj trace` the directory.
+		slog.Info("retained Move source cannot restart: its working directory is missing", "session_id", sessionID, "path", missing.path, "ssh_host", missing.sshHost)
+		return false, &missingMoveSource{refusal: c.missingCheckoutRefusal(sessionID, missing, attempt.attached, nil), attempt: attempt}
 	}
 	if attempt.alreadyQuiescent() {
 		// The source was Parked before the Move: return it to Parked
@@ -4656,7 +4682,7 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 
 // Drain any publish already in progress before deciding whether it is safe
 // to replace the mirror. The caller releases the slot or sends it to the actor.
-func (c *Controller) selectSuspendGit(ctx context.Context, manager *sessionruntime.SessionManagerControl, sessionID, missing string, repos []core.SyncRepository, executor core.CommandExecutor) (sessionruntime.FinalSyncSelection, error) {
+func (c *Controller) selectSuspendGit(ctx context.Context, manager *sessionruntime.SessionManagerControl, sessionID string, missing *missingDirectory, repos []core.SyncRepository, executor core.CommandExecutor) (sessionruntime.FinalSyncSelection, error) {
 	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync")
 	guard, err := manager.HoldLiveSync(wait, sessionID)
 	finish(&err)
@@ -4667,18 +4693,35 @@ func (c *Controller) selectSuspendGit(ctx context.Context, manager *sessionrunti
 	return selection, err
 }
 
+// Suspend notices stored before #3290 named the missing directory. Their
+// keys stay in the catalogs so stored notices keep their translations.
+var _ = []l10n.Message{
+	l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation without it.", ""),
+	l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.", ""),
+	l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.", "", ""),
+}
+
 const savedGitRefusal = "suspend_saved_git"
 
 // Automatic conversation-only suspension needs both an empty Git inventory
 // and no older archive: Resume would prefer the new copy over either.
 // The caller excludes live publication through the final sync request.
-func (c *Controller) loadSuspendPriorGit(sessionID, missing string, repos []core.SyncRepository, executor core.CommandExecutor) (*sessionruntime.PriorGit, error) {
+//
+// Recreating the directory lets the same Suspend go ahead, so neither
+// refusal is final and the published failure adds the retry advice. Their
+// words name the SSH host but no path; the wrapped cause has the path.
+func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirectory, repos []core.SyncRepository, executor core.CommandExecutor) (*sessionruntime.PriorGit, error) {
 	mirror, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil {
 		return nil, err
 	}
+	trace := core.MjCommand("trace --session " + sessionID)
 	unusable := func(cause error) error {
-		return core.RefusalPreconditionf("The working directory %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory and suspend again. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes.", missing).WithCode(savedGitRefusal).Final().Wrap(cause)
+		words := l10n.Msg("This session's working directory no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
+		if missing.sshHost != "" {
+			words = l10n.Msg("This session's working directory on %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
+		}
+		return core.RefusalPreconditionMsg(words).WithCode(savedGitRefusal).Wrap(missing.cause(cause))
 	}
 	// The archive is not read here, so one without Git is refused too.
 	archived := func() error {
@@ -4691,7 +4734,11 @@ func (c *Controller) loadSuspendPriorGit(sessionID, missing string, repos []core
 		return nil, archived()
 	}
 	refuse := func(cause error) error {
-		return core.RefusalPreconditionf("The working directory %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete, then suspend again. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone.", missing).WithCode(savedGitRefusal).Final().Wrap(cause)
+		words := l10n.Msg("This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
+		if missing.sshHost != "" {
+			words = l10n.Msg("This session's working directory on %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
+		}
+		return core.RefusalPreconditionMsg(words).WithCode(savedGitRefusal).Wrap(missing.cause(cause))
 	}
 	manifest, digest, err := readPublishedManifest(mirror)
 	if err != nil {

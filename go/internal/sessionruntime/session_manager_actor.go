@@ -1964,7 +1964,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 	case WorkerRecoveryOutcomeKindTargetMissing, WorkerRecoveryOutcomeKindWorkspaceMissing:
 		detail := outcome.TargetMissing
 		if outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing {
-			detail = fmt.Sprintf("the worker working directory %s is missing; resume this session from its recovery archive to restore it", outcome.WorkspaceMissing)
+			// Every viewer reads the detail, and the daemon stores it as the
+			// session's error, so it names no path; this line keeps the path
+			// in the daemon log.
+			slog.Warn("worker working directory is missing; the session waits for Resume from its recovery archive", "session_id", id, "path", outcome.WorkspaceMissing)
+			detail = "the worker working directory is missing; resume this session from its recovery archive to restore it"
 		}
 		for _, pending := range a.finalPending {
 			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})

@@ -225,13 +225,17 @@ func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 				t.Fatalf("missing workspace was not reported: %v", err)
 			}
 			if current := view.BorrowAndUpdate(); current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
+				// Every viewer reads the message, so it names no path.
+				if strings.Contains(current.Error.Message, missing) {
+					t.Fatalf("missing workspace notice names its path: %s", current.Error.Message)
+				}
 				break
 			}
 		}
 		cancel()
 		err = handle.SyncNow(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "working directory") {
-			t.Fatalf("a parked actor must reject new relay work with its definitive cause: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "working directory") || strings.Contains(err.Error(), missing) {
+			t.Fatalf("a parked actor must reject new relay work with its definitive cause and no path: %v", err)
 		}
 		time.Sleep(35 * time.Second)
 		if changed, _ := view.HasChanged(); changed {

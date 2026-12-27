@@ -170,8 +170,8 @@ func TestRecoverSuspendMissingCheckout(t *testing.T) {
 			}
 			recoverMissingCheckout(t, l, phase)
 			history := string(l.succeed("transcript", "--session", l.session, "--json"))
-			if !strings.Contains(history, "before interruption") || !strings.Contains(history, l.project) {
-				t.Fatalf("missing conversation or notice: %s", history)
+			if !strings.Contains(history, "before interruption") || !strings.Contains(history, "no longer exists, so Suspend is saving the conversation") || strings.Contains(history, l.project) {
+				t.Fatalf("missing conversation or notice, or the notice names the path: %s", history)
 			}
 		})
 	}
@@ -328,8 +328,11 @@ func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
 				t.Fatal(err)
 			}
 			if view.State != "suspending" || time.Now().After(deadline) {
-				if view.State != "error" || !strings.Contains(view.Error, l.project) || filesystem && !strings.Contains(view.Error, "--history-only") {
-					t.Fatalf("expected error naming missing directory: %s", data)
+				// The published failure names no path and points to the
+				// trace. Recreating the directory lets the same Suspend go
+				// ahead, so the saved-Git refusal ends with the retry advice.
+				if view.State != "error" || strings.Contains(view.Error, l.project) || !strings.Contains(view.Error, "trace --session "+l.session) || filesystem && (!strings.Contains(view.Error, "--history-only") || strings.Count(view.Error, "retry the action") != 1) {
+					t.Fatalf("expected path-free error pointing to the trace: %s", data)
 				}
 				break
 			}
