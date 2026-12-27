@@ -1034,7 +1034,8 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 // unless the daemon refused it; an attempt its caller tries again, and a
 // failed read, which saved nothing, are logged at WARN; a cancellation is
 // neither, and only a cancelled save, which may still have been applied, is
-// logged at INFO.
+// logged at INFO. A daemon handoff is expected, so no job logs it above
+// DEBUG.
 func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	unconfirmed := client.DeliveryUnconfirmedCode
 	handoff := "daemon_handoff"
@@ -1044,6 +1045,7 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 		refused outcome = iota
 		lost
 		cancelled
+		handedOff
 	)
 	for _, test := range []struct {
 		failure error
@@ -1054,7 +1056,8 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, refused},
 		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, lost},
 		// The daemon is handing off to its replacement and did not admit it.
-		{&client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"}, refused},
+		{&client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"}, handedOff},
+		{fmt.Errorf("listing sessions: %w", &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"}), handedOff},
 		{&client.HttpApiError{Status: http.StatusServiceUnavailable, Message: "503 Service Unavailable"}, lost},
 		{internal, lost},
 		// The SSH proxy lost the daemon after it sent the request.
@@ -1135,7 +1138,7 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 			switch {
 			case test.outcome == cancelled && spawner.logged == save:
 				want = cancelledSave
-			case test.outcome == cancelled, test.outcome == refused && spawner.logged == save:
+			case test.outcome == cancelled, test.outcome == handedOff, test.outcome == refused && spawner.logged == save:
 				want = ""
 			}
 			var got []string

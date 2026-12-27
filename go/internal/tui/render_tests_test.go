@@ -1823,7 +1823,7 @@ func TestTargetsRowCollapsesWhenEveryTargetIsUnavailable(t *testing.T) {
 	if !strings.Contains(before, "Disks ▾") {
 		t.Fatal(before)
 	}
-	if !slices.ContainsFunc(dashboard.capacityDisksAreas, func(area *uv.Rectangle) bool { return area != nil }) {
+	if !dashboard.surfaceForm.IsEnabled(SurfaceControlCapacityDisks(target.ID)) {
 		t.Fatal("a Disks hitbox while a target is available")
 	}
 
@@ -1862,7 +1862,7 @@ func TestTargetsRowCollapsesWhenEveryTargetIsUnavailable(t *testing.T) {
 	if strings.Contains(rendered, "Disks") || strings.Contains(rendered, "podman (unavailable)") {
 		t.Fatal(rendered)
 	}
-	if slices.ContainsFunc(dashboard.capacityDisksAreas, func(area *uv.Rectangle) bool { return area != nil }) {
+	if dashboard.surfaceForm.IsEnabled(SurfaceControlCapacityDisks(target.ID)) {
 		t.Fatal("no Disks hitbox on a collapsed row")
 	}
 }
@@ -2036,7 +2036,7 @@ func TestCapacityDisksWarningOpensWithoutFilesystems(t *testing.T) {
 	if !strings.Contains(rendered, "Disks ! ▾") {
 		t.Fatal(rendered)
 	}
-	dashboard.beginCapacityDisksMenu(0)
+	dashboard.beginCapacityDisksMenu(target.ID)
 	if dashboard.paneMenu == nil {
 		t.Fatal("warning dropdown did not open")
 	}
@@ -4306,8 +4306,8 @@ func TestALongDisksDropdownKeepsTheTargetRowOneLineAndScrolls(t *testing.T) {
 			dashboard.handleSurfaceMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, position))
 			dashboard.handleSurfaceMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, position))
 			if !dashboard.capacityDisksMenuOpen("ssh:precision-3260") {
-				t.Fatalf("Disks character %d at pane width %d: %q, position %v, regions %v",
-					character, width, lines[cell.Y], position, dashboard.capacityDisksAreas)
+				t.Fatalf("Disks character %d at pane width %d: %q, position %v",
+					character, width, lines[cell.Y], position)
 			}
 			dashboard.HandleKey(key(tea.KeyEscape))
 		}

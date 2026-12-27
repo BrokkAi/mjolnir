@@ -238,8 +238,8 @@ func (f *Form[K]) RegisterDismiss(area uv.Rectangle, enabled bool) {
 // inside area, such as the bars of a chart. A click anywhere in area over a
 // column's [start, end) screen span selects it, and the left and right
 // arrows move the selection, the way they move a tab strip's.
-func (f *Form[K]) RegisterColumns(id K, area uv.Rectangle, selected int, columns [][2]int, enabled bool) {
-	f.core.RegisterColumns(id, area, selected, columns, enabled)
+func (f *Form[K]) RegisterColumns(id K, area uv.Rectangle, selected int, identity ListIdentity, columns [][2]int, enabled bool) {
+	f.core.RegisterColumns(id, area, selected, identity, columns, enabled)
 }
 
 // Declare declares a control for event handling before its first render.

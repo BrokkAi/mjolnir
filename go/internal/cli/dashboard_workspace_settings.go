@@ -11,7 +11,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -38,6 +37,18 @@ type settingSnapshot[T any] struct {
 	baseline  map[string]T
 }
 
+// workspaceSettingSaveError is a failed save of one workspace's setting.
+// It reads as the save's error, so the log keeps the HTTP status, and names
+// the workspace for finishShutdownSave's report.
+type workspaceSettingSaveError struct {
+	workspaceID string
+	err         error
+}
+
+func (e *workspaceSettingSaveError) Error() string { return e.err.Error() }
+
+func (e *workspaceSettingSaveError) Unwrap() error { return e.err }
+
 // workspaceSettingPersistence saves the latest requested value of each
 // workspace in order, one save at a time.
 //
@@ -52,8 +63,10 @@ type workspaceSettingPersistence[T any] struct {
 	sender *async.WatchSender[settingSnapshot[T]]
 	task   *core.JoinHandle[error]
 	// abort ends the save task's context (JoinHandle::abort on Drop).
-	abort   context.CancelFunc
-	failure *string
+	abort context.CancelFunc
+	// failure is what the last save returned, HTTP status included, for
+	// finish to return; nil once it was taken.
+	failure error
 	notices chat.Notices
 	clone   func(T) T
 	zero    func() T
@@ -80,6 +93,7 @@ func copyByValue[T any](value T) T { return value }
 func startSidebarSizePersistence(initial core.PaneSize, notices chat.Notices) *workspaceSettingPersistence[core.PaneSize] {
 	return newWorkspaceSettingPersistence(
 		"sidebar size",
+		false,
 		map[string]core.PaneSize{"global": initial},
 		notices,
 		copyByValue[core.PaneSize],
@@ -100,6 +114,7 @@ func startSidebarSizePersistence(initial core.PaneSize, notices chat.Notices) *w
 func startPaneSizesPersistence(initial map[string]core.PaneSizes, notices chat.Notices) *workspaceSettingPersistence[core.PaneSizes] {
 	return newWorkspaceSettingPersistence(
 		workspaceSettingsPaneSizes,
+		true,
 		initial,
 		notices,
 		copyByValue[core.PaneSizes],
@@ -120,6 +135,7 @@ func startPaneSizesPersistence(initial map[string]core.PaneSizes, notices chat.N
 func startLayoutsPersistence(initial map[string]core.ConversationLayout, notices chat.Notices) *workspaceSettingPersistence[core.ConversationLayout] {
 	return newWorkspaceSettingPersistence(
 		workspaceSettingsLayout,
+		true,
 		initial,
 		notices,
 		cloneConversationLayout,
@@ -148,9 +164,12 @@ func cloneSettingMap[T any](source map[string]T, clone func(T) T) map[string]T {
 // save task, which calls save for each workspace whose latest requested
 // value differs from what was last saved, or whose last save failed. save
 // runs under the task's context, which ends when the task is aborted, so a
-// stalled save is dropped as Rust drops its future.
+// stalled save is dropped as Rust drops its future. perWorkspace says
+// whether the keys are workspaces, so a failure at exit names its
+// workspace; the sidebar size has one shared key.
 func newWorkspaceSettingPersistence[T any](
 	settingName l10n.Text,
+	perWorkspace bool,
 	initial map[string]T,
 	notices chat.Notices,
 	clone func(T) T,
@@ -173,7 +192,7 @@ func newWorkspaceSettingPersistence[T any](
 		// Dropping the receiver is what makes a later publish fail.
 		defer receiver.Close()
 		persisted := map[string]T{}
-		failures := map[string]string{}
+		failures := map[string]error{}
 		// The initial snapshot is the database baseline. Newly remembered
 		// workspaces add their own baseline before their first update.
 		for receiver.Changed(ctx) == nil {
@@ -185,7 +204,7 @@ func newWorkspaceSettingPersistence[T any](
 				_, kept := snapshot.requested[id]
 				return !kept
 			})
-			maps.DeleteFunc(failures, func(id string, _ string) bool {
+			maps.DeleteFunc(failures, func(id string, _ error) bool {
 				_, kept := snapshot.requested[id]
 				return !kept
 			})
@@ -217,12 +236,12 @@ func newWorkspaceSettingPersistence[T any](
 				}
 				// The workspace may have been deleted while the save was in
 				// flight. Do not report that expected failure or make
-				// shutdown fail in that case.
+				// shutdown fail in that case. The log keeps the HTTP status;
+				// the notice reads a refusal in the daemon's words.
 				if _, present := receiver.Borrow().requested[workspaceID]; present {
-					message := l10n.F("Could not save %s for %s: %v", settingName.T(), workspaceID, client.FailureText(err))
-					slog.Warn("workspace setting save failed", "detail", message)
-					reports.SetFailure(message)
-					failures[workspaceID] = message
+					slog.Warn("workspace setting save failed", "setting", string(settingName), "workspace_id", workspaceID, "error", err)
+					reports.SetFailure(l10n.F("Could not save %s for %s: %v", settingName.T(), workspaceID, client.FailureText(err)))
+					failures[workspaceID] = err
 				} else {
 					delete(failures, workspaceID)
 				}
@@ -231,8 +250,14 @@ func newWorkspaceSettingPersistence[T any](
 		if len(failures) == 0 {
 			return nil
 		}
-		// Rust's into_values().next(): the failure of the first workspace.
-		return errors.New(failures[slices.Sorted(maps.Keys(failures))[0]])
+		// Rust's into_values().next(): the failure of the first workspace,
+		// as the save returned it. It was reported above; the caller words
+		// it for the person.
+		workspaceID := slices.Sorted(maps.Keys(failures))[0]
+		if !perWorkspace {
+			return failures[workspaceID]
+		}
+		return &workspaceSettingSaveError{workspaceID: workspaceID, err: failures[workspaceID]}
 	})
 	return &workspaceSettingPersistence[T]{
 		settingName: settingName,
@@ -304,9 +329,10 @@ func (w *workspaceSettingPersistence[T]) isRunning() bool {
 }
 
 // wait supervises the save task: it returns once the task ended (after a
-// panic or a failed final save, reported to the notices) or ctx ended, and
-// blocks until ctx ends when no task runs. Ending early leaves the task for
-// a later wait, as dropping Rust's wait future does.
+// panic, reported to the notices, or a failed final save, which the task
+// reported) or ctx ended, and blocks until ctx ends when no task runs.
+// Ending early leaves the task for a later wait, as dropping Rust's wait
+// future does.
 func (w *workspaceSettingPersistence[T]) wait(ctx context.Context) {
 	task := w.task
 	if task == nil {
@@ -325,21 +351,19 @@ func (w *workspaceSettingPersistence[T]) wait(ctx context.Context) {
 	}
 	result, joinErr := task.Join(context.Background())
 	if joinErr != nil {
-		result = l10n.Errorf("%s save task failed: %w", w.settingName.T(), joinErr)
+		// The task logged its panic; the notice names the setting, and
+		// finish returns the bare cause for its caller to word.
+		w.notices.SetFailure(l10n.Errorf("%s save task failed: %w", w.settingName.T(), joinErr).Error())
+		result = joinErr
 	}
 	w.task = nil
-	w.failure = nil
-	if result != nil {
-		message := result.Error()
-		w.failure = &message
-		slog.Warn("workspace setting save failed", "detail", message)
-		w.notices.SetFailure(message)
-	}
+	w.failure = result
 }
 
 // finish is called after handing back the terminal. Retry unsuccessful
 // latest choices, drain every workspace's pending change, and bound the
-// flush by workspaceSettingsFlushTimeout.
+// flush by workspaceSettingsFlushTimeout. Its error is the cause alone,
+// without the setting's name: finishShutdownSave words the sentence.
 func (w *workspaceSettingPersistence[T]) finish() error {
 	// Rust's finish consumes self, so every exit drops it, which aborts a
 	// save task still running.
@@ -356,16 +380,13 @@ func (w *workspaceSettingPersistence[T]) finish() error {
 		w.wait(ctx)
 		if w.isRunning() {
 			return l10n.Errorf(
-				"Timed out saving %s after %d seconds; the latest choice may not have been saved",
-				w.settingName.T(), int(workspaceSettingsFlushTimeout/time.Second))
+				"timed out after %d seconds; the latest choice may not have been saved",
+				int(workspaceSettingsFlushTimeout/time.Second))
 		}
 	}
 	failure := w.failure
 	w.failure = nil
-	if failure == nil {
-		return nil
-	}
-	return errors.New(*failure)
+	return failure
 }
 
 // drop is Rust's Drop: abort a save task still running.

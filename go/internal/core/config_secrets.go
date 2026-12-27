@@ -367,27 +367,109 @@ func (e Environment) EnsureResolved(target SshHostOs) error {
 // target reads: this table's values and, over them, any other layer's. A value
 // that layer holds settles a name Mjolnir found no value of its own for.
 func (e Environment) ensureResolved(target SshHostOs, effective map[string]string) error {
-	missing := map[string]error{}
+	missing := e.missingValues(target, effective)
+	if len(missing) == 0 {
+		return nil
+	}
+	return missingValueReasons(missing)
+}
+
+// missingValue is a key ensureResolved finds no value for, why, and the facts
+// that say what the person can do about it.
+type missingValue struct {
+	key string
+	// reason names hosts, files and secrets stores, so it is only a cause.
+	reason error
+	// refused: a value Mjolnir found itself cannot be used (refuse), which no
+	// other source can settle.
+	refused bool
+	// source is the entry that did not resolve, nil when the key has no
+	// unresolved entry.
+	source EnvironmentValue
+}
+
+// missingValues is the keys ensureResolved finds no value for, in key order.
+// A key can be missing for more than one reason, such as an entry that did
+// not resolve and a harness store that holds no key: it keeps every reason
+// and every fact.
+func (e Environment) missingValues(target SshHostOs, effective map[string]string) []missingValue {
+	missing := map[string]*missingValue{}
+	note := func(key string, reason error) *missingValue {
+		value, ok := missing[key]
+		if !ok {
+			value = &missingValue{key: key, reason: reason}
+			missing[key] = value
+		} else {
+			value.reason = joinedReasons([]error{value.reason, reason})
+		}
+		return value
+	}
 	for key, reason := range e.unresolved {
 		if _, _, settled := LookupEnvironmentKeyForTarget(e.supplied, key, target); !settled {
-			missing[key] = reason
+			note(key, reason).source = e.sources[key]
 		}
 	}
 	for key, reason := range e.unsupplied {
 		if value, _ := LookupEnvironmentForTarget(effective, key, target); strings.TrimSpace(value) == "" {
-			missing[key] = reason
+			note(key, reason)
 		}
 	}
-	maps.Copy(missing, e.refused)
-	if len(missing) == 0 {
-		return nil
+	for key, reason := range e.refused {
+		note(key, reason).refused = true
 	}
-	keys := sortedKeys(missing)
-	reasons := make([]error, len(keys))
-	for i, key := range keys {
-		reasons[i] = missing[key]
+	values := make([]missingValue, 0, len(missing))
+	for _, key := range sortedKeys(missing) {
+		values = append(values, *missing[key])
+	}
+	return values
+}
+
+// missingValueReasons is the reasons of missing, of which there is at least
+// one, as one error.
+func missingValueReasons(missing []missingValue) error {
+	reasons := make([]error, len(missing))
+	for i, value := range missing {
+		reasons[i] = value.reason
 	}
 	return joinedReasons(reasons)
+}
+
+// missingValuesRefusal is the reason a launch is refused for the values
+// missingValues found. A lifecycle failure notice publishes the words to
+// every reader of the conversation, so they name each key and what to do, and
+// the cause keeps the reasons, which name files and secrets stores.
+func missingValuesRefusal(missing []missingValue) Refusal {
+	clauses := make([]any, len(missing))
+	for i, value := range missing {
+		clauses[i] = missingValueWords(value)
+	}
+	return RefusalPreconditionf("%s", listWords("%s; %s", clauses)).withCause(missingValueReasons(missing))
+}
+
+// missingValueWords is what to do about value: a step that settles every case
+// that reaches it, or what is wrong and `mj doctor`, which prints the cause.
+func missingValueWords(value missingValue) l10n.Message {
+	doctor := MjCommand("doctor")
+	if value.refused {
+		// A stored key that cannot be used can be a file that is unreadable,
+		// not a regular file or not a key, and signing in again does not
+		// replace some of them.
+		return l10n.Msg("the stored value for %s cannot be used; run `%s` to see why", value.key, doctor)
+	}
+	// A reference names a variable or a secret in text the person typed,
+	// which can be anything, a key pasted in the wrong place included, and
+	// these words reach every reader: they name only the entry, and the
+	// cause names the reference for doctor and the daemon log.
+	switch value.source.(type) {
+	case EnvironmentValueFromEnv:
+		// Doctor reads its own environment, not the daemon's, so these words
+		// cannot send the person there.
+		return l10n.Msg("%s needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `%s`", value.key, MjCommand("daemon restart"))
+	case EnvironmentValueFromSecret:
+		return l10n.Msg("%s needs the secret its entry names, which secrets.toml does not supply; run `%s` to see why", value.key, doctor)
+	case EnvironmentValueLiteral, nil:
+	}
+	return l10n.Msg("no value is available for %s; run `%s` to see why", value.key, doctor)
 }
 
 // joinedReasons is reasons, of which there is at least one, as one error

@@ -597,3 +597,136 @@ func TestRepublishingAnUnknownPlanKeepsEachKeyOnce(t *testing.T) {
 		}
 	}
 }
+
+// A Podman session whose workspace storage is a host directory bind-mounts
+// that directory at its container workspace, so a write there lands on the
+// host directory's filesystem and every other write lands in the engine's
+// storage. The board's two owners must agree: the paths the capacity poller
+// measures (core.SessionStoragePathsOf) and the place each write is judged
+// (EnsureRoomFor), as a checkpoint restore checks its worker root, workspace
+// and harness home before it unpacks.
+func TestAPodmanHostDirectoryWorkspaceIsJudgedByThatDirectorysFilesystem(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const sessionID = "podman-3348"
+	const hostDirectory = "/srv/mj-workspaces/podman-3348"
+	hostPath := core.TargetsPodmanWorkspaceLocator{
+		Kind:     core.TargetsPodmanWorkspaceLocatorHostPath,
+		Path:     hostDirectory,
+		Helper:   []string{"mj-workspace-helper"},
+		Resource: sessionID,
+	}
+	volume := core.TargetsPodmanWorkspaceLocator{Kind: core.TargetsPodmanWorkspaceLocatorVolume, Name: "mj-" + sessionID}
+	ssh := core.SshTarget{Destination: "jonathan@podman-host-3348"}
+	localHome, ok := core.UserHome()
+	if !ok {
+		t.Fatal("this machine has no home")
+	}
+	container, err := core.ResourceName(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		locator func(core.TargetsPodmanWorkspaceLocator) core.TargetsTargetLocator
+		session core.TargetLocator
+		home    string
+	}{
+		{
+			name: "local",
+			locator: func(storage core.TargetsPodmanWorkspaceLocator) core.TargetsTargetLocator {
+				return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: container, WorkspaceStorage: storage}
+			},
+			session: core.TargetLocatorLocalPodman{
+				ContainerID:      container,
+				WorkspaceStorage: core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(hostPath),
+			},
+			home: localHome,
+		},
+		{
+			name: "ssh",
+			locator: func(storage core.TargetsPodmanWorkspaceLocator) core.TargetsTargetLocator {
+				return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshPodman, SSH: &ssh, ContainerID: container, WorkspaceStorage: storage}
+			},
+			session: core.TargetLocatorSshPodman{
+				Host:             "podman-host-3348",
+				ContainerID:      container,
+				WorkspaceStorage: core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(hostPath),
+			},
+			home: "/home/jonathan",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			locator := c.locator(hostPath)
+			host, connection := StorageHost(&locator), StorageConnection(&locator)
+			measured := core.SessionStoragePathsOf(c.session, sessionID, core.HarnessKindClaude, nil)
+			if measured.Host != host {
+				t.Fatalf("the session is measured on %q but writes to %q", measured.Host, host)
+			}
+			if !slices.Equal(measured.Others, []string{hostDirectory}) {
+				t.Fatalf("the capacity poller measures %q, not the host directory", measured.Others)
+			}
+			sample := func(engineFree, workspaceFree uint64) []core.HostStorageSample {
+				return []core.HostStorageSample{{
+					Host:       host,
+					Connection: connection,
+					Home:       &c.home,
+					Filesystems: []core.FilesystemSpace{
+						{
+							Mount: "/", AvailableBytes: engineFree, TotalBytes: 500 << 30,
+							Paths: []string{core.NormalizeTargetPath(measured.WorkerRoot, &c.home), "/tmp"},
+						},
+						{
+							Mount: "/srv", AvailableBytes: workspaceFree, TotalBytes: 500 << 30,
+							Paths: []string{hostDirectory},
+						},
+					},
+				}}
+			}
+			recorded := core.ContainerWorkspace + "/" + sessionID
+			workspace := WorkspaceRoot(&locator, &recorded, sessionID)
+			workerRoot, err := core.WorkerRoot(&locator, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restore := []string{workerRoot, workspace, TargetProfileHomeForKind(&locator, sessionID, core.HarnessKindClaude)}
+			ensure := func(paths ...string) error {
+				return EnsureRoomFor(&locator, paths, func() (uint64, error) { return 100 << 20, nil }, "restore the checkpoint")
+			}
+
+			// The engine's filesystem has room; the host directory's is full.
+			RecordSamples(sample(40<<30, 0), nowEpochSeconds())
+			if ensure(restore...) == nil {
+				t.Error("a restore into a full host-directory workspace was allowed")
+			}
+			for _, path := range []string{workspace, workspace + "/", workspace + "/app/.git/objects/pack", WorkspaceRoot(&locator, nil, sessionID)} {
+				if ensure(path) == nil {
+					t.Errorf("a write to %s on a full host directory was allowed", path)
+				}
+			}
+			for _, path := range []string{workerRoot, "/workspace2/x", workspace + "/../../var/lib/hel/x", ".cache/mjolnir/harnesses", "/tmp/x"} {
+				storageMustHaveRoom(t, ensure(path))
+			}
+			// A volume holds the workspace in the engine's storage.
+			volumeLocator := c.locator(volume)
+			storageMustHaveRoom(t, EnsureRoomFor(&volumeLocator, []string{workspace}, func() (uint64, error) { return 100 << 20, nil }, "restore the checkpoint"))
+
+			// The engine's filesystem is full; the host directory's has room.
+			RecordSamples(sample(0, 40<<30), nowEpochSeconds())
+			storageMustHaveRoom(t, ensure(workspace))
+			storageMustHaveRoom(t, ensure(workspace+"/app"))
+			if ensure(workerRoot) == nil {
+				t.Error("a write to the worker root on the engine's full filesystem was allowed")
+			}
+			if ensure("/workspace2/x") == nil {
+				t.Error("a write beside the workspace, in the engine's full storage, was allowed")
+			}
+			if ensure(restore...) == nil {
+				t.Error("a restore whose worker root is on a full filesystem was allowed")
+			}
+			if EnsureRoomFor(&volumeLocator, []string{workspace}, func() (uint64, error) { return 100 << 20, nil }, "restore the checkpoint") == nil {
+				t.Error("a write to a volume workspace in the engine's full storage was allowed")
+			}
+		})
+	}
+}

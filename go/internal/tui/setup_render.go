@@ -290,6 +290,7 @@ func renderCombo(frame *chat.Frame, bounds uv.Rectangle, field uv.Rectangle, con
 		value,
 		rows,
 		selected,
+		choices.identity(control.path),
 		expanded,
 		!open || openID == control.id,
 		l10n.T(" values · ↑/↓ select · Tab/Enter accept "),
