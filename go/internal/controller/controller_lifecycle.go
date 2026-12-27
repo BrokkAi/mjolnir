@@ -2371,8 +2371,8 @@ func controllerClearSuspendRecords(attempt *originDeltaSuspend, executor core.Co
 
 // A retained checkout alone cannot rebuild a missing working directory. The
 // refusal names each way on, so it is final. Its words reach every client,
-// so they name the SSH host but no path; the wrapped cause carries the path
-// to the daemon log, which `mj trace` shows.
+// so they name the SSH host but no path; the trace they point to has it.
+// next is the failure that needed the directory, if any.
 func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *missingDirectory, next error) error {
 	saved := c.State.Sessions.Index(sessionID).Checkpoint != nil
 	if !saved {
@@ -2386,29 +2386,29 @@ func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *mi
 			slog.Warn("cannot check saved Git for Resume", "session_id", sessionID, "failure", err)
 		}
 	}
-	cause := missing.cause(next)
 	if saved {
-		return core.RefusalPreconditionf("This session's working directory is missing. Run `%s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.", core.MjCommand("resume --session "+sessionID)).Final().Wrap(cause)
+		return core.RefusalPreconditionf("This session's working directory is missing. Run `%s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.", core.MjCommand("resume --session "+sessionID)).Final().Wrap(next)
 	}
-	trace := core.MjCommand("trace --session " + sessionID)
+	trace := missing.traceCommand(sessionID)
 	if missing.sshHost != "" {
-		return core.RefusalPreconditionf("This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Final().Wrap(cause)
+		return core.RefusalPreconditionf("This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Final().Wrap(next)
 	}
-	return core.RefusalPreconditionf("This session's working directory is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Final().Wrap(cause)
+	return core.RefusalPreconditionf("This session's working directory is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Final().Wrap(next)
 }
 
-// missingCheckoutRefusal wraps next, the failure that needed the directory.
-// Recreating an attached directory lets the same request go ahead, so that
-// refusal is not final and the published failure adds the retry advice.
+// missingCheckoutRefusal wraps next, the failure that needed the directory,
+// if any. Recreating an attached directory lets the same request go ahead,
+// so that refusal is not final and the published failure adds the retry
+// advice.
 func (c *Controller) missingCheckoutRefusal(sessionID string, missing *missingDirectory, attached bool, next error) error {
 	if !attached {
 		return c.missingManagedCheckoutRefusal(sessionID, missing, next)
 	}
-	trace := core.MjCommand("trace --session " + sessionID)
+	trace := missing.traceCommand(sessionID)
 	if missing.sshHost != "" {
-		return core.RefusalPreconditionf("This session's working directory on %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Wrap(missing.cause(next))
+		return core.RefusalPreconditionf("This session's working directory on %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Wrap(next)
 	}
-	return core.RefusalPreconditionf("This session's working directory no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Wrap(missing.cause(next))
+	return core.RefusalPreconditionf("This session's working directory no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Wrap(next)
 }
 
 // missingMoveSource is the failure of a Move whose retained source cannot
@@ -2418,7 +2418,7 @@ func (c *Controller) missingCheckoutRefusal(sessionID string, missing *missingDi
 // Until that write, the session stays closing and the next recovery reaches
 // the same decision.
 type missingMoveSource struct {
-	// refusal is the missing-checkout refusal over the directory's cause.
+	// refusal is the missing-checkout refusal.
 	refusal error
 	attempt *originDeltaSuspend
 }
@@ -2629,9 +2629,6 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 			return false, err
 		}
 		core.MoveMachineStep(operation, released)
-		// The Move's log line ends at the refusal's words, which name no
-		// path, so this line gives `mj trace` the directory.
-		slog.Info("retained Move source cannot restart: its working directory is missing", "session_id", sessionID, "path", missing.path, "ssh_host", missing.sshHost)
 		return false, &missingMoveSource{refusal: c.missingCheckoutRefusal(sessionID, missing, attempt.attached, nil), attempt: attempt}
 	}
 	if attempt.alreadyQuiescent() {
@@ -4709,19 +4706,19 @@ const savedGitRefusal = "suspend_saved_git"
 //
 // Recreating the directory lets the same Suspend go ahead, so neither
 // refusal is final and the published failure adds the retry advice. Their
-// words name the SSH host but no path; the wrapped cause has the path.
+// words name the SSH host but no path; the trace they point to has it.
 func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirectory, repos []core.SyncRepository, executor core.CommandExecutor) (*sessionruntime.PriorGit, error) {
 	mirror, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	trace := core.MjCommand("trace --session " + sessionID)
 	unusable := func(cause error) error {
+		trace := missing.traceCommand(sessionID)
 		words := l10n.Msg("This session's working directory no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		if missing.sshHost != "" {
 			words = l10n.Msg("This session's working directory on %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
 		}
-		return core.RefusalPreconditionMsg(words).WithCode(savedGitRefusal).Wrap(missing.cause(cause))
+		return core.RefusalPreconditionMsg(words).WithCode(savedGitRefusal).Wrap(cause)
 	}
 	// The archive is not read here, so one without Git is refused too.
 	archived := func() error {
@@ -4734,11 +4731,12 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 		return nil, archived()
 	}
 	refuse := func(cause error) error {
+		trace := missing.traceCommand(sessionID)
 		words := l10n.Msg("This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		if missing.sshHost != "" {
 			words = l10n.Msg("This session's working directory on %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
 		}
-		return core.RefusalPreconditionMsg(words).WithCode(savedGitRefusal).Wrap(missing.cause(cause))
+		return core.RefusalPreconditionMsg(words).WithCode(savedGitRefusal).Wrap(cause)
 	}
 	manifest, digest, err := readPublishedManifest(mirror)
 	if err != nil {

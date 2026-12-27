@@ -1882,18 +1882,18 @@ type missingDirectory struct {
 	sshHost string
 }
 
-// cause is the error a refusal about the directory wraps. The refusal's
-// words reach every client, so they name no path; the daemon log records
-// this cause, and `mj trace --session` shows it.
-func (m *missingDirectory) cause(next error) error {
-	place := m.path
+// traceCommand is the command a refusal about the directory names so the
+// reader can find it. The refusal's words reach every client, so they name
+// no path; this writes the one daemon log line, scoped to the session, that
+// `mj trace --session` shows with the path. Call it only for a refusal that
+// is returned, once per refusal.
+func (m *missingDirectory) traceCommand(sessionID string) string {
+	attributes := []any{"session_id", sessionID, "path", m.path}
 	if m.sshHost != "" {
-		place += " on " + m.sshHost
+		attributes = append(attributes, "ssh_host", m.sshHost)
 	}
-	if next == nil {
-		return fmt.Errorf("working directory %s is missing", place)
-	}
-	return fmt.Errorf("working directory %s is missing: %w", place, next)
+	slog.Info("refused: the session's working directory is missing", attributes...)
+	return core.MjCommand("trace --session " + sessionID)
 }
 
 // missingCheckout changes the normal lifecycle only on proven absence. It is

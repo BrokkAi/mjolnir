@@ -3,12 +3,15 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -29,8 +32,10 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 	ctx := t.Context()
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
+	logs := captureSessionLog(t)
 	for _, source := range []string{"running", "parked", "managed", "archive", "subdirectory", "recorded", "pinned", "receipt"} {
 		t.Run(source, func(t *testing.T) {
+			logs.reset()
 			id := "missing-" + source
 			dir := t.TempDir()
 			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
@@ -103,8 +108,8 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 					}
 				}
 				if source == "receipt" {
-					if detail := record.LastCheckpointError; detail == nil || !strings.Contains(*detail, failure) || !strings.Contains(*detail, path) {
-						t.Fatalf("missing worker failure or path in %v: %v", detail, err)
+					if detail := record.LastCheckpointError; detail == nil || !strings.Contains(*detail, failure) || strings.Contains(*detail, path) {
+						t.Fatalf("missing worker failure, or the path, in %v: %v", detail, err)
 					}
 				}
 				if record.ManagedWorktree != nil {
@@ -112,15 +117,19 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 						t.Fatalf("wrong advice for %s: %v", source, err)
 					}
 				}
-				// The refusal's words reach every client, so they name no
-				// path; its wrapped cause carries it to the daemon log, which
-				// `mj trace` shows.
+				// The refusal and what is stored of it reach every client, so
+				// they name no path. A refusal that points to `mj trace` logs
+				// the path once in a line the trace shows.
 				refusal, ok := core.RefusalOf(err)
-				if !ok || strings.Contains(refusal.Error(), path) || record.LastError == nil || strings.Contains(*record.LastError, path) || !strings.Contains(alternateErrorText(err), path) {
+				if !ok || strings.Contains(refusal.Error(), path) || record.LastError == nil || strings.Contains(*record.LastError, path) || strings.Contains(alternateErrorText(err), path) {
 					t.Fatalf("failure=%v, last error=%v", err, record.LastError)
 				}
-				if trace := core.MjCommand("trace --session " + id); strings.Contains(refusal.Error(), trace) == (source == "archive") {
+				pointed := source != "archive"
+				if trace := core.MjCommand("trace --session " + id); strings.Contains(refusal.Error(), trace) != pointed {
 					t.Fatalf("wrong pointer to %s: %v", trace, refusal)
+				}
+				if want, got := map[bool]int{true: 1, false: 0}[pointed], logs.traced(id, path); got != want {
+					t.Fatalf("%d session log lines name %s, want %d:\n%s", got, path, want, logs.text())
 				}
 				// Recreating an attached directory lets the same Suspend go
 				// ahead, so that refusal leaves the retry advice to the
@@ -192,6 +201,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	repos := []core.SyncRepository{{ID: HostCheckoutRepository, Primary: true}}
 	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
 	slot := manager.SessionGate.ProjectMemorySyncSlot(id)
+	logs := captureSessionLog(t)
 	// Resume would prefer a new conversation-only copy to the older archive.
 	checkArchive := func(t *testing.T) {
 		t.Helper()
@@ -202,7 +212,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "earlier checkpoint") || strings.Contains(err.Error(), "source repository") {
 			t.Fatalf("want refusal preserving the older archive, got %v, %v", prior, err)
 		}
-		requireSavedGitRefusal(t, err, source)
+		requireSavedGitRefusal(t, logs, id, err, source)
 	}
 	t.Run("older archive and no mirror", checkArchive)
 	// An ordinary sync already past its last cancellation point can still
@@ -272,7 +282,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") {
 			t.Fatalf("want refusal preserving saved Git, got %v, %v", prior, err)
 		}
-		requireSavedGitRefusal(t, err, source)
+		requireSavedGitRefusal(t, logs, id, err, source)
 		cause := err
 		record, err := store.LoadPublishedGeneration(id)
 		requireNoError(t, err)
@@ -310,12 +320,17 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		manifest.RetainedCheckouts[HostCheckoutRepository] = source
 		manifest.GitOrdinal = nil
 		publishTestGeneration(t, id, 3, "three", mustMarshalManifest(t, &manifest))
+		logs.reset()
 		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 			t.Fatalf("checked retained source: %s", cmd.Purpose)
 			return core.CommandOutput{}, nil
 		}})
 		if prior != nil || err != nil {
 			t.Fatalf("retained only: %v, %v", prior, err)
+		}
+		// Nothing was refused, so nothing points to the trace.
+		if got := logs.traced(id, source); got != 0 {
+			t.Fatalf("a Suspend that goes ahead logged %d refusal lines:\n%s", got, logs.text())
 		}
 		checkArchive(t)
 	})
@@ -324,15 +339,20 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 // requireSavedGitRefusal checks a refusal of Suspend that keeps saved Git
 // changes. Recreating the directory lets the same Suspend go ahead, so the
 // refusal is not final and leaves the retry advice to the caller. Its words
-// name no path; the wrapped cause carries it to the daemon log.
-func requireSavedGitRefusal(t *testing.T, err error, path string) {
+// and error chain name no path; one session log line, which `mj trace`
+// shows, does.
+func requireSavedGitRefusal(t *testing.T, logs *sessionLog, id string, err error, path string) {
 	t.Helper()
+	defer logs.reset()
+	if got := logs.traced(id, path); got != 1 {
+		t.Fatalf("%d session log lines name %s, want 1:\n%s", got, path, logs.text())
+	}
 	refusal, ok := core.RefusalOf(err)
 	code, _ := refusal.Code()
 	if !ok || refusal.IsFinal() || code != savedGitRefusal {
 		t.Fatalf("want a non-final saved-Git refusal, got %v", err)
 	}
-	if strings.Contains(refusal.Error(), path) || !strings.Contains(alternateErrorText(err), path) || strings.Contains(refusal.Error(), "suspend again") {
+	if strings.Contains(refusal.Error(), path) || strings.Contains(alternateErrorText(err), path) || strings.Contains(refusal.Error(), "suspend again") {
 		t.Fatalf("refusal words name the path or ask to retry: %v", alternateErrorText(err))
 	}
 }
@@ -356,6 +376,7 @@ func TestSuspendRollbackKeepsSavedGitRefusal(t *testing.T) {
 	requireNoError(t, attempt.accept(executor, false, true))
 	requireNoError(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
 	saved := core.RefusalPreconditionf("saved Git refusal").WithCode(savedGitRefusal).Wrap(errors.New("mirror unreadable"))
+	logs := captureSessionLog(t)
 	admission := store.SessionAdmission(id)
 	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, nil, &attempt, session, saved)
@@ -368,6 +389,56 @@ func TestSuspendRollbackKeepsSavedGitRefusal(t *testing.T) {
 	if record.LastError == nil || *record.LastError != "saved Git refusal" {
 		t.Fatalf("last error = %v", record.LastError)
 	}
+	// Reusing the refusal builds no second one, so nothing logs the path again.
+	if got := logs.traced(id, *session.ProjectDirectory); got != 0 {
+		t.Fatalf("the rollback logged %d more refusal lines:\n%s", got, logs.text())
+	}
+}
+
+// sessionLog holds the slog lines a test writes. A refusal that points to
+// `mj trace --session` must log the missing path once, in a line that carries
+// the session's ID, which is what the trace keeps.
+type sessionLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func captureSessionLog(t *testing.T) *sessionLog {
+	t.Helper()
+	logs := &sessionLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+func (l *sessionLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *sessionLog) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *sessionLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.Reset()
+}
+
+// traced counts the lines `mj trace --session id` would show that name path.
+func (l *sessionLog) traced(id, path string) int {
+	count := 0
+	for _, line := range strings.Split(l.text(), "\n") {
+		if strings.Contains(line, "session_id="+id+" ") && strings.Contains(line, path) {
+			count++
+		}
+	}
+	return count
 }
 
 func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {
@@ -772,19 +843,22 @@ func TestMoveReportsFailedSourceInventory(t *testing.T) {
 		t.Fatalf("local inventory failed: %+v", checked.SuspendPreflightFailure)
 	}
 	// A missing checkout refuses the Move. The words reach the client, so
-	// they name no path and point to the trace; the wrapped cause carries the
-	// path to the daemon log.
+	// they name no path and point to the trace, which has it.
 	removed := filepath.Join(dir, "removed")
 	session.ProjectDirectory = &removed
 	controller.State.Sessions.Insert(session.ID, session)
+	logs := captureSessionLog(t)
 	_, err = prepare(nil)
 	refusal, ok := core.RefusalOf(err)
 	trace := core.MjCommand("trace --session " + session.ID)
-	if !ok || refusal.IsFinal() || strings.Contains(refusal.Error(), removed) || !strings.Contains(refusal.Error(), trace) || !strings.Contains(alternateErrorText(err), removed) {
+	if !ok || refusal.IsFinal() || strings.Contains(refusal.Error(), removed) || !strings.Contains(refusal.Error(), trace) || strings.Contains(alternateErrorText(err), removed) {
 		t.Fatalf("missing checkout refusal: %v", alternateErrorText(err))
 	}
 	if french := refusal.MessageIn(l10n.For("fr")); french == refusal.Error() || strings.Contains(french, removed) {
 		t.Fatalf("refusal is not worded in French without the path: %s", french)
+	}
+	if got := logs.traced(session.ID, removed); got != 1 {
+		t.Fatalf("%d session log lines name %s, want 1:\n%s", got, removed, logs.text())
 	}
 }
 

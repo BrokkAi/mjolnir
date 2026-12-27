@@ -334,6 +334,10 @@ func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
 				if view.State != "error" || strings.Contains(view.Error, l.project) || !strings.Contains(view.Error, "trace --session "+l.session) || filesystem && (!strings.Contains(view.Error, "--history-only") || strings.Count(view.Error, "retry the action") != 1) {
 					t.Fatalf("expected path-free error pointing to the trace: %s", data)
 				}
+				// The session's trace, which reads the daemon log, has it.
+				if traced := string(l.succeed("trace", "--session", l.session)); !strings.Contains(traced, l.project) {
+					t.Fatalf("the session's trace does not name %s:\n%s", l.project, traced)
+				}
 				break
 			}
 			time.Sleep(100 * time.Millisecond)

@@ -356,13 +356,13 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
 	if captureSource && !retry {
 		// The words reach the client, so they name the SSH host but no path;
-		// the wrapped cause carries the path to the daemon log.
+		// the trace they point to has it.
 		if missing := c.missingCheckout(source.ID, executor); missing != nil {
-			trace := core.MjCommand("trace --session " + source.ID)
+			trace := missing.traceCommand(source.ID)
 			if missing.sshHost != "" {
-				return none, core.RefusalPreconditionf("Cannot move the session because its working directory on %s no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Wrap(missing.cause(nil))
+				return none, core.RefusalPreconditionf("Cannot move the session because its working directory on %s no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
 			}
-			return none, core.RefusalPreconditionf("Cannot move the session because its working directory no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Wrap(missing.cause(nil))
+			return none, core.RefusalPreconditionf("Cannot move the session because its working directory no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		}
 	}
 	var plannedConversion *rawToWorkspaceConversion
