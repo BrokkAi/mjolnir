@@ -611,7 +611,7 @@ func inNestedCheckout(path string, err error) error {
 	}
 	path = filepath.ToSlash(path)
 	if inner, ok := err.(*nestedCheckoutError); ok {
-		return &nestedCheckoutError{checkout: gitJoin(path, inner.checkout), err: inner.err}
+		return &nestedCheckoutError{checkout: nestedCheckoutKey(CheckoutKey{CheckoutPath: path}, inner.checkout).CheckoutPath, err: inner.err}
 	}
 	return &nestedCheckoutError{checkout: path, err: err}
 }
