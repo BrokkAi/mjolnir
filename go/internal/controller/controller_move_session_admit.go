@@ -466,13 +466,14 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 		}
 		return selected, &mailbox, nil
 	}
-	loaded, _, queued, err := loadMirrorCut(id, fields)
+	cut, err := loadMirrorCut(id, fields)
 	if err != nil {
 		return nil, nil, err
 	}
+	queued := cut.queue
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
-	if loaded != nil {
-		dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
+	if cut.projection != nil {
+		dedupeMirrorReplayQueuedPrompts(cut.projection, queued, &mailbox)
 	}
 	return queued, &mailbox, nil
 }

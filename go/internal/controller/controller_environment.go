@@ -1334,6 +1334,36 @@ func SessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
 	return terminated, err
 }
 
+// ConfirmedTargetMissing reports whether the managed target of a session is
+// confirmed gone, read without starting, entering, changing or locking it:
+// its EC2 host is recorded terminated, or the container engine answered that
+// no container exists for it (or one whose removal was interrupted). An
+// unreachable host or engine is an error, never a missing target. A bare
+// placement has nothing that can prove its loss, and a borrowed container
+// belongs to the session that owns it, whose own lifecycle can remove and
+// recreate it.
+func (c *Controller) ConfirmedTargetMissing(ctx context.Context, sessionID string, executor core.CommandExecutor) (bool, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.Target == nil {
+		return false, nil
+	}
+	terminated, err := SessionConfirmedTerminatedEc2(session)
+	if err != nil || terminated {
+		return terminated, err
+	}
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil || core.IsBorrowed(&backend) {
+		return false, err
+	}
+	if container, err := targets.ParkedContainerOf(&backend, sessionID); err != nil || container == nil {
+		return false, err
+	}
+	// Only the engine's existence answer: no inspection, and none of the
+	// recovery lock a Resume of the same container takes.
+	availability, err := targetAvailabilityForRecord(c, session, executor, false)
+	return err == nil && availability == targets.TargetAvailabilityMissing, err
+}
+
 func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
 	if runtime == nil {
 		return "", false

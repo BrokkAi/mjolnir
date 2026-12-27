@@ -76,9 +76,9 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 	}
 
 	executor := ProcessExecutor{}
-	run := func(args ...string) CommandOutput {
+	run := func(command CommandSpec) CommandOutput {
 		t.Helper()
-		command, err := UnattendedRemoteGit(accepted, args, executor)
+		command, err := UnattendedRemoteGit(accepted, command, executor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,11 +94,11 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := treeDigest(t, main)
-			read, err := ReadCheckoutSource(executor, tc.path, accepted)
+			read, err := ReadCheckoutSource(executor, tc.path, accepted, t.TempDir())
 			if err != nil || read.Address != "origin" {
 				t.Fatalf("ReadCheckoutSource = %+v, %v; want the remote origin", read, err)
 			}
-			if output := run(slices.Concat(read.Args, []string{"ls-remote", "--", read.Address, "refs/heads/main"})...); output.Status != 0 || !strings.HasPrefix(string(output.Stdout), head) {
+			if output := run(read.Git("ls-remote", "--", read.Address, "refs/heads/main")); output.Status != 0 || !strings.HasPrefix(string(output.Stdout), head) {
 				t.Fatalf("ls-remote exited with %d: %s%s", output.Status, output.Stdout, output.Stderr)
 			}
 			scratch := filepath.Join(t.TempDir(), "scratch.git")
@@ -107,7 +107,7 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 			if err != nil || write.Address != "origin" {
 				t.Fatalf("ScratchCheckoutSource = %+v, %v; want the remote origin", write, err)
 			}
-			if output := run(slices.Concat(write.Args, []string{"fetch", "--no-tags", "--depth=1", "--filter=blob:none", "--refmap=", "--", write.Address, head})...); output.Status != 0 {
+			if output := run(write.Git("fetch", "--no-tags", "--depth=1", "--filter=blob:none", "--refmap=", "--", write.Address, head)); output.Status != 0 {
 				t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
 			}
 			git(scratch, "cat-file", "-e", head+"^{commit}")
@@ -126,7 +126,7 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 		if want == "alpha" {
 			git(main, "config", "branch."+git(main, "branch", "--show-current")+".remote", "alpha")
 		}
-		if source, err := ReadCheckoutSource(executor, main, accepted); err != nil || source.Address != want {
+		if source, err := ReadCheckoutSource(executor, main, accepted, t.TempDir()); err != nil || source.Address != want {
 			t.Errorf("ReadCheckoutSource with remotes alpha and origin = %+v, %v; want %s", source, err, want)
 		}
 	}
@@ -137,7 +137,8 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 		t.Fatal(err)
 	}
 	for _, path := range []string{bare, plain, filepath.Join(root, "missing"), ""} {
-		if source, err := ReadCheckoutSource(executor, path, accepted); err != nil || source.Checkout != "" || source.Args != nil || source.Address != accepted {
+		dir := t.TempDir()
+		if source, err := ReadCheckoutSource(executor, path, accepted, dir); err != nil || source.Checkout != "" || !slices.Equal(source.Args, []string{"--git-dir=" + dir}) || source.Address != accepted {
 			t.Errorf("ReadCheckoutSource(%q) = %+v, %v; want no checkout", path, source, err)
 		}
 	}

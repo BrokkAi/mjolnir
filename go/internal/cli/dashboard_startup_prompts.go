@@ -91,6 +91,45 @@ func retryAdmission(settlement context.Context, attempt func(ctx context.Context
 	}
 }
 
+// admitStartupPrompt sends prompt with queue until the daemon answers it for
+// good or settlement ends, and reports each attempt's answer. A failure that
+// is not a definite answer is tried again, so it is logged as a retried
+// attempt, and once only while it repeats.
+func admitStartupPrompt(
+	settlement context.Context,
+	label string,
+	updates *async.Unbounded[dashboardIoUpdate],
+	sessionID string,
+	prompt chat.StartupPrompt,
+	queue func(ctx context.Context) error,
+) {
+	var lastFailure string
+	retryAdmission(settlement, func(ctx context.Context) bool {
+		definite, aborted, err := awaitSaveAttempt(ctx, label, saveAckTimeout, &lastFailure,
+			func(ctx context.Context) (error, error) {
+				err := queue(ctx)
+				if err != nil && admissionFailureIsDefinite(err) {
+					return err, nil
+				}
+				return nil, err
+			})
+		if aborted {
+			return false
+		}
+		result, definitelyUnaccepted, terminal := definite, true, true
+		if err != nil {
+			result, definitelyUnaccepted, terminal = err, false, false
+		}
+		report(label, updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+			sessionID:            sessionID,
+			prompt:               prompt,
+			err:                  result,
+			definitelyUnaccepted: definitelyUnaccepted,
+		}))
+		return terminal
+	})
+}
+
 // admissionFailureIsDefinite reports whether err proves the request was
 // not accepted. A conflict describes another immutable request under the
 // original ID; it cannot establish that the original request was
@@ -641,69 +680,23 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 		defer guard.Release()
 		attempts, unlink := settledWith(settlement, worker)
 		defer unlink()
-		retryAdmission(attempts, func(ctx context.Context) bool {
-			// One slot, so the toUpdate below never blocks (Rust's oneshot).
-			completed := make(chan bool, 1)
-			task := spawnBackgroundAsync(
-				label,
-				updates,
-				saveAckTimeout,
-				func(ctx context.Context) (error, error) {
-					daemonClient, err := ConnectOrStart(ctx)
-					if err != nil {
-						return nil, err
-					}
-					defer daemonClient.Close()
-					err = daemonClient.QueueStartupPrompt(
-						ctx,
-						sessionID,
-						prompt.CommandID,
-						prompt.Payload.Text,
-						prompt.Payload.ContentBlocks(),
-						inheritedDraft,
-						encodedDraft,
-						prompt.MoveOperationID,
-						prompt.DismissPriorityItem,
-					)
-					switch {
-					case err == nil:
-						return nil, nil
-					case admissionFailureIsDefinite(err):
-						return err, nil
-					default:
-						return nil, err
-					}
-				},
-				func(definite error, err error) dashboardIoUpdate {
-					result, definitelyUnaccepted, terminal := definite, true, true
-					if err != nil {
-						result, definitelyUnaccepted, terminal = err, false, false
-					}
-					completed <- terminal
-					return dashboardIoUpdateStartupPromptQueued{
-						sessionID:            sessionID,
-						prompt:               prompt,
-						err:                  result,
-						definitelyUnaccepted: definitelyUnaccepted,
-					}
-				},
+		admitStartupPrompt(attempts, label, updates, sessionID, prompt, func(ctx context.Context) error {
+			daemonClient, err := ConnectOrStart(ctx)
+			if err != nil {
+				return err
+			}
+			defer daemonClient.Close()
+			return daemonClient.QueueStartupPrompt(
+				ctx,
+				sessionID,
+				prompt.CommandID,
+				prompt.Payload.Text,
+				prompt.Payload.ContentBlocks(),
+				inheritedDraft,
+				encodedDraft,
+				prompt.MoveOperationID,
+				prompt.DismissPriorityItem,
 			)
-			select {
-			case <-task.done():
-			case <-ctx.Done():
-				// Dropping the attempt aborts its task (AbortOnDropHandle).
-				task.abort()
-				return false
-			}
-			if err := task.join(context.Background()); err != nil {
-				slog.Error("startup admission supervisor failed", "error", err)
-			}
-			select {
-			case terminal := <-completed:
-				return terminal
-			default:
-				return false
-			}
 		})
 	})
 	if admitted != nil {
@@ -756,7 +749,8 @@ func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPromp
 	mailbox := p.mailbox(sessionID)
 	if err := mailbox.admit(func(worker context.Context) {
 		defer guard.Release()
-		job := spawnBackgroundAsync(
+		job := spawnAsyncSave(
+			nil,
 			label,
 			updates,
 			saveAckTimeout,
@@ -851,7 +845,7 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 		}
 		poll.offset = (poll.offset + len(commandIDs)) % len(ids)
 		querySession := sessionID
-		task := spawnBackgroundAsync(
+		task := spawnBoundedRead(
 			"checking queued prompt outcomes",
 			updates,
 			saveAckTimeout,

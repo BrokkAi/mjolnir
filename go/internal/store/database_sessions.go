@@ -3336,7 +3336,7 @@ func MarkParkedTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpda
 // watcher calls this, under the configuration lock.
 func MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
 	return submitMarkedTarget("mark_removed_host_session_missing", func(connection *Connection) (core.SessionState, bool, error) {
-		return markSessionMissingWith(connection, sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionFailureHostRemoved, core.RemovedHostOutcome)
+		return markSessionMissingWith(connection, sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionFailureHostRemoved, core.RemovedHostOutcome, false)
 	})
 }
 
@@ -3348,6 +3348,26 @@ func MarkResumeTargetMissingIfCurrent(session *core.SessionRecord, detail, updat
 		extraState = core.SessionStateError
 	}
 	return submitTargetMissing("mark_resume_target_missing_if_current", session.ID, detail, updatedAt, &session.UpdatedAt, extraState, kind)
+}
+
+// MarkErrorTargetMissingIfCurrent records that the managed target of a
+// session that had already failed was looked for and not found, while the
+// observed record is still current. It records only the placement loss, once:
+// the session keeps its state, its failure, its target and every recovery
+// copy, so Resume can still repair what survives. The bool is false when
+// nothing changed.
+func MarkErrorTargetMissingIfCurrent(sessionID, updatedAt, observedUpdatedAt string) (bool, error) {
+	_, changed, err := submitMarkedTarget("mark_error_target_missing", func(connection *Connection) (core.SessionState, bool, error) {
+		return markErrorTargetMissingWith(connection, sessionID, updatedAt, observedUpdatedAt)
+	})
+	return changed, err
+}
+
+func markErrorTargetMissingWith(connection *Connection, sessionID, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
+	return markSessionMissingWith(connection, sessionID, "", updatedAt, &observedUpdatedAt, core.SessionFailureTargetMissing,
+		func(state core.SessionState, _, _ bool) (core.SessionState, bool) {
+			return state, state == core.SessionStateError
+		}, true)
 }
 
 func submitTargetMissing(label, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, bool, error) {
@@ -3380,10 +3400,15 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 				return core.SessionStateError, true
 			}
 			return core.SessionStateLost, true
-		})
+		}, false)
 }
 
-func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool)) (core.SessionState, bool, error) {
+// markSessionMissingWith records a placement found gone, as outcome decides.
+// onlyPlacement records just the loss of a session that already failed:
+// rewriting its failure would announce it again (#1444) and lose why it
+// failed, so its state, failure, fault history and the parent's report stay
+// as they are, and a loss already recorded is not recorded again.
+func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return "", false, err
@@ -3400,10 +3425,15 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 	// transition.
 	var stored string
 	var previousError *string
-	found, err := valuesOptional(tx.QueryRow(`SELECT state, last_error FROM sessions
-		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError))
+	var placementLost, hasTarget bool
+	found, err := valuesOptional(tx.QueryRow(`SELECT state, last_error, placement_loss IS NOT NULL,
+		EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id=sessions.session_id) FROM sessions
+		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError, &placementLost, &hasTarget))
 	if err != nil || !found {
 		return "", false, err
+	}
+	if onlyPlacement && (placementLost || !hasTarget) {
+		return "", false, nil
 	}
 	previous := storedSessionState(stored)
 	relation, err := loadSubagentWith(tx, sessionID)
@@ -3423,6 +3453,16 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 		if err != nil || (move != nil && !move.IsResolved()) {
 			return "", false, err
 		}
+	}
+	if onlyPlacement {
+		if err := updateOneSession(tx, sessionID, "UPDATE sessions SET placement_loss=?2, updated_at=?3 WHERE session_id=?1",
+			sessionID, string(kind), updatedAt); err != nil {
+			return "", false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return "", false, err
+		}
+		return state, true, nil
 	}
 	// A parked child already reported its finish. An Error child did when its
 	// report names this failure.
@@ -3806,10 +3846,7 @@ type ValidatedContainerSettings struct {
 // change once the write is submitted.
 func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
 	s.Change.Mounts = slices.Clone(s.Change.Mounts)
-	if s.Change.MountHistory != nil {
-		history := slices.Clone(*s.Change.MountHistory)
-		s.Change.MountHistory = &history
-	}
+	s.Change.ForgottenMountSources = slices.Clone(s.Change.ForgottenMountSources)
 	s.Baseline.Mounts = slices.Clone(s.Baseline.Mounts)
 	return s
 }
@@ -3818,32 +3855,22 @@ func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
 // suggestions within tx when record still matches the baseline they were
 // validated against. It is the one write of validated settings, for a save
 // and for an upgrade that applies them.
-func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord, settings *ValidatedContainerSettings, updatedAt string) error {
+func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	if err := requireContainerSettingsBaseline(record, settings.Baseline); err != nil {
-		return err
+		return nil, err
 	}
 	if err := writeContainerSettings(tx, record.ID, settings.Change.ResourceAllocation, settings.Change.Mounts, updatedAt); err != nil {
-		return err
+		return nil, err
 	}
-	if settings.MountHistoryHost == nil {
-		return nil
+	if settings.MountHistoryHost == nil || (len(settings.Change.Mounts) == 0 && len(settings.Change.ForgottenMountSources) == 0) {
+		return nil, nil
 	}
 	host := *settings.MountHistoryHost
-	// The dialog owns the suggestion list, so forgetting a directory there
-	// has to survive the mounts being remembered right after.
-	if settings.Change.MountHistory != nil {
-		if err := writeMountHistory(tx, host, *settings.Change.MountHistory); err != nil {
-			return err
-		}
-	}
-	if len(settings.Change.Mounts) == 0 {
-		return nil
-	}
 	sources := make([]string, 0, len(settings.Change.Mounts))
 	for _, mount := range settings.Change.Mounts {
 		sources = append(sources, mount.Source)
 	}
-	return rememberSourcesIn(tx, host, sources)
+	return rememberSourcesIn(tx, host, sources, settings.Change.ForgottenMountSources)
 }
 
 // requireContainerSettingsBaseline refuses a write whose validation read a
@@ -3864,46 +3891,47 @@ func requireContainerSettingsBaseline(record *core.SessionRecord, baseline Conta
 // row owns is left to its own writer. A nil allocation clears the size
 // override. It refuses when the record no longer matches the baseline the
 // settings were validated against.
-func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSettings, updatedAt string) error {
+// It returns the written mount history, or nil when history was untouched.
+func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	settings = settings.clone()
-	_, err := submitDatabaseWrite("set_session_container_settings", func(*Connection) (unitResult, error) {
-		return unitResult{}, setSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, updatedAt)
+	return submitDatabaseWrite("set_session_container_settings", func(*Connection) ([]string, error) {
+		return setSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, updatedAt)
 	})
-	return err
 }
 
-func setSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt string) error {
+func setSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	if isRustBlank(updatedAt) {
-		return errors.New("session update timestamp is empty")
+		return nil, errors.New("session update timestamp is empty")
 	}
 	connection, err := open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	var restarting bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_restart_intents WHERE session_id = ?1)", sessionID).Scan(&restarting); err != nil {
-		return err
+		return nil, err
 	}
 	if restarting {
-		return core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
+		return nil, core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
 	}
 	record, err := loadSessionWith(tx, sessionID, sessionsRootFor(path))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if record == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
-	if err := writeValidatedContainerSettings(tx, record, settings, updatedAt); err != nil {
-		return err
+	history, err := writeValidatedContainerSettings(tx, record, settings, updatedAt)
+	if err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	return history, tx.Commit()
 }
 
 func writeContainerSettings(tx *Transaction, sessionID string, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {

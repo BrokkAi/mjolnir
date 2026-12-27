@@ -2857,6 +2857,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < acceptedCommandKindRevision {
+		schemaTestExecWhenColumn(t, connection, "materialized_accepted_commands", "command_kind", "ALTER TABLE materialized_accepted_commands DROP COLUMN command_kind")
+	}
 	if version < unplacedWorkersIndexRevision {
 		schemaTestExec(t, connection, "DROP INDEX IF EXISTS environment_workers_unplaced")
 	}
@@ -6240,7 +6243,7 @@ func TestLostPlacementLossForwardMigration(t *testing.T) {
 		}
 	}
 	schemaTestExec(t, db, "UPDATE sessions SET last_error='the destruction did not finish' WHERE session_id='replaced'")
-	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, core.RemovedHostOutcome); err != nil || !changed || state != core.SessionStateLost {
+	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, core.RemovedHostOutcome, false); err != nil || !changed || state != core.SessionStateLost {
 		t.Fatalf("retiring the removed host = %v (changed %v): %v", state, changed, err)
 	}
 	// What a build before revision 236 stored.
@@ -6260,6 +6263,94 @@ func TestLostPlacementLossForwardMigration(t *testing.T) {
 		if record == nil || record.State != core.SessionStateLost || record.PlacementLoss != want[id] {
 			t.Fatalf("%s after the upgrade = %+v, want Lost with placement loss %q", id, record, want[id])
 		}
+	}
+}
+
+// Revision 238 records the kind of each accepted command. A row written
+// before it keeps no kind, and a mirror restore leaves such a row alone: only
+// a row whose kind is known can be settled as interrupted. The migration gives
+// the kind to the shell commands and /clears still open at the upgrade, which
+// a keyed transcript row proves, and to nothing else.
+func TestAcceptedCommandKindForwardMigration(t *testing.T) {
+	const child = "MJ_TEST_ACCEPTED_COMMAND_KIND_MIGRATION"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestAcceptedCommandKindForwardMigration")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	schemaTestSaveSession(t, path, session("other", "project"))
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES ('kept'), ('other')")
+	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=10, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(10))
+	schemaTestExec(t, db, "ALTER TABLE materialized_accepted_commands DROP COLUMN command_kind")
+	// What a build before revision 238 wrote: the columns it names, no kind.
+	schemaTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES
+ ('kept', 'open-shell', 3, 'digest', NULL, 0),
+ ('kept', 'open-clear', 4, 'digest', NULL, 0),
+ ('kept', 'settled-shell', 5, 'digest', 8, 0),
+ ('kept', 'discarded-clear', 6, 'digest', NULL, 1),
+ ('kept', 'open-steer', 7, 'digest', NULL, 0),
+ ('kept', 'foreign-shell', 7, 'digest', NULL, 0)`)
+	schemaTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json) VALUES
+ ('kept', 'shell:open-shell', 3, 1, 1, '{"kind":"system","text":"x"}'),
+ ('kept', 'clear-queued:open-clear', 4, 1, 1, '{"kind":"system","text":"x"}'),
+ ('kept', 'shell:settled-shell', 5, 1, 1, '{"kind":"system","text":"x"}'),
+ ('kept', 'clear-queued:discarded-clear', 6, 1, 1, '{"kind":"system","text":"x"}'),
+ ('other', 'shell:foreign-shell', 7, 1, 1, '{"kind":"system","text":"x"}')`)
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, acceptedCommandKindRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	want := map[string]*core.RelayCommandKind{
+		"open-shell":      ptrTo(core.RelayCommandKindRunUserShell),
+		"open-clear":      ptrTo(core.RelayCommandKindClearContext),
+		"settled-shell":   nil,
+		"discarded-clear": nil,
+		"open-steer":      nil,
+		"foreign-shell":   nil,
+	}
+	for commandID, wantKind := range want {
+		var kind *string
+		schemaTestRow(t, db, "SELECT command_kind FROM materialized_accepted_commands WHERE session_id='kept' AND command_id=?1", []any{commandID}, &kind)
+		if (kind == nil) != (wantKind == nil) || (kind != nil && core.RelayCommandKind(*kind) != *wantKind) {
+			t.Fatalf("%s: kind %v, want %v", commandID, kind, wantKind)
+		}
+	}
+	cut, err := LoadMaterializedCut("kept", nil)
+	schemaTestMust(t, err)
+	wantUnfinished := []UnfinishedCommand{
+		{CommandID: "open-shell", Kind: core.RelayCommandKindRunUserShell},
+		{CommandID: "open-clear", Kind: core.RelayCommandKindClearContext},
+	}
+	if !reflect.DeepEqual(cut.Unfinished, wantUnfinished) {
+		t.Fatalf("unfinished = %v, want %v", cut.Unfinished, wantUnfinished)
+	}
+	// The lookup of each open row must seek the transcript by its primary key:
+	// the table can hold many gigabytes, and a scan per row would stall startup.
+	plan, err := db.Query("EXPLAIN QUERY PLAN "+backfillOpenAcceptedCommandKindSQL, "run_user_shell", core.UserShellItemPrefix)
+	schemaTestMust(t, err)
+	defer plan.Close()
+	seek := false
+	for plan.Next() {
+		var id, parent, unused int
+		var detail string
+		schemaTestMust(t, plan.Scan(&id, &parent, &unused, &detail))
+		if strings.Contains(detail, "materialized_transcript_items") {
+			if !strings.HasPrefix(detail, "SEARCH") || !strings.Contains(detail, "stable_id=?") {
+				t.Fatalf("the transcript lookup is %q, want a SEARCH on its primary key (session_id, stable_id)", detail)
+			}
+			seek = true
+		}
+	}
+	schemaTestMust(t, plan.Err())
+	if !seek {
+		t.Fatal("the plan of the backfill never reads the transcript")
 	}
 }
 

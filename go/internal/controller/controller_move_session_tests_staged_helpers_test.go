@@ -64,6 +64,8 @@ func stagedIsolated(t *testing.T) bool {
 	case "TestRepairFindsCommittedLegacyMoveDuringCutover",
 		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
+		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
+		"TestRepairOfACommittedMoveRefusesAHeldDestinationAccount",
 		"TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart":
 		workerDirectory := t.TempDir()
 		core.InstallFakeWorker(workerDirectory, "mj-worker", "#!/bin/sh\nexit 0\n")

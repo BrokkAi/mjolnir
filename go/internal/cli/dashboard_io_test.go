@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -261,13 +263,14 @@ func TestEveryProjectAnswerNamesItsRequest(t *testing.T) {
 		}
 	}
 	// The feed may never confirm a saved change; the wizard is unlocked then too.
-	created, ok := runtimeWaitExpired(dashboardIoUpdateCreatedBundle{requestID: asked}).(dashboardIoUpdateCreatedBundle)
-	if !ok || created.requestID != asked || created.err == nil {
-		t.Errorf("expired creation: %#v", created)
-	}
-	removed, ok := runtimeWaitExpired(dashboardIoUpdateRemovedBundle{requestID: asked, bundleID: "fresh"}).(dashboardIoUpdateRemovedBundle)
-	if !ok || removed.requestID != asked || removed.err == nil {
-		t.Errorf("expired removal: %#v", removed)
+	for name, update := range map[string]dashboardIoUpdate{
+		"creation": dashboardIoUpdateCreatedBundle{requestID: asked},
+		"removal":  dashboardIoUpdateRemovedBundle{requestID: asked, bundleID: "fresh"},
+	} {
+		expired, ok := runtimeWaitExpired(update).(dashboardIoUpdateRuntimeConfirmationMissing)
+		if !ok || expired.projectRequestID != asked || expired.message == "" {
+			t.Errorf("expired %s: %#v", name, expired)
+		}
 	}
 }
 
@@ -905,6 +908,7 @@ func TestAPanickingCriticalJobReportsItsFailureAndReleasesQuit(t *testing.T) {
 	tracker, _ := client.NewCriticalOperationTracker()
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnCriticalIO(
+		jobSaves,
 		tracker,
 		"writing the clipboard",
 		updates,
@@ -926,6 +930,7 @@ func TestAPanickingCancellableJobReportsItsFailureAndReleasesQuit(t *testing.T) 
 	tracker, _ := client.NewCriticalOperationTracker()
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnCancellableIO(
+		jobSaves,
 		tracker,
 		"writing the clipboard",
 		updates,
@@ -1026,44 +1031,254 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 	}
 }
 
-func TestWorkspaceRefusalThroughCriticalSaveDoesNotLogError(t *testing.T) {
+// Every spawner logs a failure by one rule. A failed save is logged at ERROR
+// unless the daemon refused it; an attempt its caller tries again, and a
+// failed read, which saved nothing, are logged at WARN; a cancellation is
+// neither, and only a cancelled save, which may still have been applied, is
+// logged at INFO.
+func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	unconfirmed := client.DeliveryUnconfirmedCode
+	handoff := "daemon_handoff"
 	internal := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "internal failure"}
+	type outcome uint8
+	const (
+		refused outcome = iota
+		lost
+		cancelled
+	)
 	for _, test := range []struct {
-		failure   error
-		wantError bool
+		failure error
+		outcome outcome
 	}{
-		{core.RefusalPrecondition("open sessions"), false},
-		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, false},
-		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, false},
-		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, true},
-		{internal, true},
+		{core.RefusalPrecondition("open sessions"), refused},
+		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, refused},
+		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, refused},
+		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, lost},
+		// The daemon is handing off to its replacement and did not admit it.
+		{&client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"}, refused},
+		{&client.HttpApiError{Status: http.StatusServiceUnavailable, Message: "503 Service Unavailable"}, lost},
+		{internal, lost},
 		// The SSH proxy lost the daemon after it sent the request.
-		{&client.HttpApiError{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, true},
-		{client.DaemonRefusal{Message: internal.Message}, true},
-		{fmt.Errorf("connection lost"), true},
+		{&client.HttpApiError{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, lost},
+		{client.DaemonRefusal{Message: internal.Message}, lost},
+		{fmt.Errorf("connection lost"), lost},
+		// No answer before the deadline.
+		{nil, lost},
+		{core.OperationCancelled("machine request cancelled"), cancelled},
+		{fmt.Errorf("checking the directory: %w", context.Canceled), cancelled},
 	} {
 		failure := test.failure
+		work := func(ctx context.Context) (struct{}, error) {
+			if failure == nil {
+				<-ctx.Done()
+				return struct{}{}, ctx.Err()
+			}
+			return struct{}{}, failure
+		}
+		blocking := func() (struct{}, error) { return struct{}{}, failure }
+		answer := func(_ struct{}, err error) dashboardIoUpdate { return dashboardIoUpdateWorkspaceManagement{err: err} }
+		tracker, _ := client.NewCriticalOperationTracker()
+		const (
+			save          = `level=ERROR msg="dashboard save was not confirmed"`
+			retried       = `level=WARN msg="dashboard save was not confirmed; retrying"`
+			read          = `level=WARN msg="dashboard background operation failed"`
+			cancelledSave = `level=INFO msg="dashboard save was cancelled before it was confirmed"`
+		)
+		for _, spawner := range []struct {
+			name string
+			// logged is the one line at INFO or above a failure that is not
+			// a cancellation leaves; a refusal of a save leaves none.
+			logged string
+			// timed is whether the spawner has a deadline.
+			timed bool
+			spawn func(*async.Unbounded[dashboardIoUpdate]) *dashboardTask
+		}{
+			{"async save", save, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCriticalAsync(tracker, "workspace", updates, 50*time.Millisecond, work, answer)
+			}},
+			{"save attempt", retried, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnDashboardTask(func(ctx context.Context) {
+					var lastFailure string
+					value, _, err := awaitSaveAttempt(ctx, "workspace", 50*time.Millisecond, &lastFailure, work)
+					report("workspace", updates, answer(value, err))
+				})
+			}},
+			{"bounded read", read, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnBoundedRead("workspace", updates, 50*time.Millisecond, work, answer)
+			}},
+			{"critical save", save, false, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCriticalIO(jobSaves, tracker, "workspace", updates, blocking, answer)
+			}},
+			{"cancellable save", save, false, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCancellableIO(jobSaves, tracker, "workspace", updates, func(*atomic.Bool) (struct{}, error) { return blocking() }, answer)
+			}},
+			{"cancellable read", read, false, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCancellableIO(jobReads, tracker, "workspace", updates, func(*atomic.Bool) (struct{}, error) { return blocking() }, answer)
+			}},
+		} {
+			if failure == nil && !spawner.timed {
+				continue
+			}
+			var output bytes.Buffer
+			original := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+			updates := async.NewUnbounded[dashboardIoUpdate]()
+			err := spawner.spawn(updates).join(context.Background())
+			slog.SetDefault(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			update, ok, _ := updates.TryRecv()
+			if !ok || update.(dashboardIoUpdateWorkspaceManagement).err == nil {
+				t.Fatalf("%s: failure %v missing: %#v", spawner.name, failure, update)
+			}
+			want := spawner.logged
+			switch {
+			case test.outcome == cancelled && spawner.logged == save:
+				want = cancelledSave
+			case test.outcome == cancelled, test.outcome == refused && spawner.logged == save:
+				want = ""
+			}
+			var got []string
+			for line := range strings.Lines(output.String()) {
+				if !strings.Contains(line, "level=DEBUG") {
+					got = append(got, line)
+				}
+			}
+			if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || !strings.Contains(got[0], want)) {
+				t.Fatalf("%s of %v logged %q, want only %q", spawner.name, failure, got, want)
+			}
+		}
+	}
+}
+
+// Installing mbx reports a failed install in its answer, not as the job's
+// failure, so that the preview after it still runs. The install is a save
+// that nothing retries: unconfirmed, it is logged at ERROR, as the rule for
+// every other save has it.
+func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.T) {
+	const (
+		save      = `level=ERROR msg="dashboard save was not confirmed" operation="installing mbx"`
+		read      = `level=WARN msg="dashboard background operation failed" operation="previewing the build cache"`
+		cancelled = `level=INFO msg="dashboard save was cancelled before it was confirmed" operation="installing mbx"`
+	)
+	lost := fmt.Errorf("connection lost")
+	preview := &core.BuildCachePreview{}
+	for _, test := range []struct {
+		install, preview error
+		logged           []string
+	}{
+		{install: lost, logged: []string{save}},
+		{install: &client.HttpApiError{Status: http.StatusConflict, Message: "mbx is busy"}},
+		{install: core.OperationCancelled("machine request cancelled"), logged: []string{cancelled}},
+		{preview: lost, logged: []string{read}},
+		{install: lost, preview: lost, logged: []string{save, read}},
+	} {
 		var output bytes.Buffer
 		original := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-		tracker, _ := client.NewCriticalOperationTracker()
-		updates := async.NewUnbounded[dashboardIoUpdate]()
-		task := spawnCriticalAsync(tracker, "workspace", updates, time.Second,
-			func(context.Context) (struct{}, error) { return struct{}{}, failure },
-			func(_ struct{}, err error) dashboardIoUpdate { return dashboardIoUpdateWorkspaceManagement{err: err} })
-		err := task.join(context.Background())
+		completion := installMbxThenPreview(
+			func() (string, error) { return "installed", test.install },
+			func() (client.BuildCacheAvailability, error) {
+				return client.BuildCacheAvailability{First: preview, Second: true}, test.preview
+			},
+		)
 		slog.SetDefault(original)
-		if err != nil {
-			t.Fatal(err)
+		if (completion.installError != nil) != (test.install != nil) || (completion.previewError != nil) != (test.preview != nil) {
+			t.Fatalf("install %v, preview %v: answer %+v", test.install, test.preview, completion)
 		}
-		update, ok, _ := updates.TryRecv()
-		if !ok || update.(dashboardIoUpdateWorkspaceManagement).err == nil {
-			t.Fatalf("refusal missing: %#v", update)
+		if test.preview == nil && completion.preview != preview {
+			t.Fatalf("install %v: the preview after it was not delivered: %+v", test.install, completion)
 		}
-		if got := strings.Contains(output.String(), "level=ERROR"); got != test.wantError {
-			t.Fatalf("error log = %v, want %v: %s", got, test.wantError, output.String())
+		var got []string
+		for line := range strings.Lines(output.String()) {
+			if !strings.Contains(line, "level=DEBUG") {
+				got = append(got, line)
+			}
 		}
+		if len(got) != len(test.logged) {
+			t.Fatalf("install %v, preview %v logged %q, want %q", test.install, test.preview, got, test.logged)
+		}
+		for i, want := range test.logged {
+			if !strings.Contains(got[i], want) {
+				t.Fatalf("install %v, preview %v logged %q, want %q", test.install, test.preview, got, test.logged)
+			}
+		}
+	}
+}
+
+// Only a request that the cancellation flag ended is a cancellation. A reply
+// that arrives as the flag is set is the daemon's answer, so a save it
+// leaves unconfirmed is still logged at ERROR; a request the flag ended is
+// logged at INFO for a save, which may still have been applied, and below
+// INFO for a read.
+func TestAMachineRequestIsCancelledOnlyWhenTheFlagEndedIt(t *testing.T) {
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var hold atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hold.Load() {
+			http.Error(w, "internal failure", http.StatusInternalServerError)
+			return
+		}
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	// Closing the server waits for its handlers, so release them first.
+	defer server.Close()
+	defer close(release)
+	api, err := client.NewHttpDaemonClient(server.URL, "machine-request-test")
+	check(t, err)
+	logged := func(effect jobEffect, err error) []string {
+		var output bytes.Buffer
+		original := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+		logJobFailure("installing mbx", effect, err)
+		slog.SetDefault(original)
+		return slices.Collect(strings.Lines(output.String()))
+	}
+
+	// The daemon's reply arrives, then the flag is set before the request
+	// returns.
+	cancelled := new(atomic.Bool)
+	_, err = cancellableRequest(context.Background(), cancelled, func(ctx context.Context) (string, error) {
+		value, err := api.InstallMbx(ctx, core.MachineLocal{})
+		cancelled.Store(true)
+		<-ctx.Done()
+		return value, err
+	})
+	var reply *client.HttpApiError
+	if !errors.As(err, &reply) || reply.Status != http.StatusInternalServerError || errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("the daemon's reply became %v", err)
+	}
+	if lines := logged(jobSaves, err); len(lines) != 1 || !strings.Contains(lines[0], `level=ERROR msg="dashboard save was not confirmed"`) {
+		t.Fatalf("an unconfirmed install logged %q", lines)
+	}
+
+	// The flag ends a request the daemon has not answered.
+	cancelled = new(atomic.Bool)
+	hold.Store(true)
+	go func() {
+		<-reached
+		cancelled.Store(true)
+	}()
+	_, err = cancellableRequest(context.Background(), cancelled, func(ctx context.Context) (string, error) {
+		return api.InstallMbx(ctx, core.MachineLocal{})
+	})
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("a cancelled request answered %v", err)
+	}
+	if lines := logged(jobSaves, err); len(lines) != 1 || !strings.Contains(lines[0], `level=INFO msg="dashboard save was cancelled before it was confirmed"`) {
+		t.Fatalf("a cancelled install logged %q", lines)
+	}
+	if lines := logged(jobReads, err); len(lines) != 0 {
+		t.Fatalf("a cancelled read logged %q", lines)
 	}
 }
 
@@ -1072,5 +1287,156 @@ func TestMoveProviderChangedRefusalRetainsCode(t *testing.T) {
 	failure := dashboardLifecycleFailureFrom(fmt.Errorf("submit: %w", refusal))
 	if failure.code != core.MoveProviderChangedCode || failure.kind != dashboardLifecycleFailed {
 		t.Fatalf("failure %#v", failure)
+	}
+}
+
+// A project the daemon created or removed is not reported as a failure when
+// the runtime feed has not shown the change by the deadline (#3268): the
+// wizard is unlocked with its draft, the notice says the change was saved,
+// and the feed's later config shows the change. A failed request still says
+// it failed.
+func TestAProjectChangeTheFeedConfirmsLateIsNotReportedAsFailed(t *testing.T) {
+	for _, operation := range []string{"create", "remove"} {
+		t.Run(operation, func(t *testing.T) {
+			c := noticeOperations()
+			cfg := &c.controller.Config
+			cfg.Profiles = c.dashboard.Config().Profiles
+			repo := "owner/fresh"
+			bundle := core.ProjectBundle{PrimaryRepo: "fresh", Repositories: []core.ProjectRepository{{ID: "fresh", Github: &repo, Destination: "fresh"}}}
+			clear(cfg.Bundles)
+			if operation == "remove" {
+				cfg.Bundles["fresh"] = bundle
+			}
+			d := tui.NewDashboardState(*cfg, c.controller.State, nil)
+			c.dashboard = d
+			terminal := newDashboardTerminal(160, 45)
+			draw := func() string {
+				terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, d, nil, nil, false) })
+				return strings.Join(terminal.rows(), "\n")
+			}
+			click := func(label string) tui.DashboardAction {
+				for y, line := range strings.Split(draw(), "\n") {
+					if i := strings.Index(line, label); i >= 0 {
+						pos := tea.Mouse{X: len([]rune(line[:i])), Y: y, Button: tea.MouseLeft}
+						action := d.HandleMouse(tea.MouseClickMsg(pos))
+						draw()
+						release := d.HandleMouse(tea.MouseReleaseMsg(pos))
+						if _, ok := action.(tui.DashboardActionNone); ok {
+							return release
+						}
+						return action
+					}
+				}
+				t.Fatalf("missing %s:\n%s", label, draw())
+				return nil
+			}
+			d.DispatchCommand(tui.CommandIdNewSessionWizard)
+			enter := func() tui.DashboardAction { return d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}) }
+			d.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+			enter()
+			enter()
+			var saved, failed dashboardIoUpdate
+			var want string
+			if operation == "create" {
+				click("URL or Path")
+				for _, r := range repo {
+					d.HandleKey(tea.KeyPressMsg{Code: r, Text: string(r)})
+				}
+				action := enter()
+				a, ok := action.(tui.DashboardActionCreateBundle)
+				if !ok || a.RequestID == 0 {
+					t.Fatalf("%#v\n%s", action, draw())
+				}
+				saved = dashboardIoUpdateCreatedBundle{requestID: a.RequestID, created: createdBundleUpdate{bundleID: "fresh", bundle: bundle}}
+				failed = dashboardIoUpdateCreatedBundle{requestID: a.RequestID, err: errors.New("denied")}
+				want = "Could not use project: denied"
+			} else {
+				action := click("Remove")
+				a, ok := action.(tui.DashboardActionRemoveBundle)
+				if !ok || a.RequestID == 0 {
+					t.Fatalf("%#v\n%s", action, draw())
+				}
+				saved = dashboardIoUpdateRemovedBundle{requestID: a.RequestID, bundleID: a.BundleID}
+				failed = dashboardIoUpdateRemovedBundle{requestID: a.RequestID, bundleID: a.BundleID, err: errors.New("denied")}
+				want = "Could not remove project: denied"
+			}
+			c.applyDashboardIoUpdate(saved)
+			if n, _ := d.Notice(); n != "Saved; waiting for the runtime view…" || len(c.pendingRuntimeUpdates) != 1 {
+				t.Fatalf("pending: %q", n)
+			}
+			c.pendingRuntimeUpdates[0].deadline = time.Now().Add(-time.Second)
+			c.drainDashboardIo()
+			if n, _ := d.Notice(); n != runtimeConfirmationMissing {
+				t.Errorf("expired: %q", n)
+			}
+			emptyBar(d)
+			if s := draw(); strings.Contains(s, "Could not") || strings.Contains(s, "operation was saved") || !strings.Contains(s, repo) {
+				t.Errorf("draft:\n%s", s)
+			}
+			// Both requests should now allow navigation in the same draft.
+			if operation == "remove" {
+				click("Add…")
+			} else {
+				click("Recent")
+			}
+			if s := draw(); !strings.Contains(s, "●Recent") {
+				t.Fatalf("wizard still locked:\n%s", s)
+			}
+			if operation == "remove" {
+				click("Back")
+			}
+			cfg.Bundles = maps.Clone(cfg.Bundles)
+			if operation == "create" {
+				cfg.Bundles["fresh"] = bundle
+			} else {
+				delete(cfg.Bundles, "fresh")
+			}
+			d.SetConfig(*cfg)
+			c.drainDashboardIo()
+			// Navigate back to the project picker to verify input is unlocked.
+			click("Back")
+			if operation == "remove" {
+				enter()
+			}
+			if s := draw(); len(c.pendingRuntimeUpdates) != 0 || strings.Contains(s, "Could not") || strings.Contains(s, repo) != (operation == "create") {
+				t.Errorf("after refresh:\n%s", s)
+			}
+			c.applyDashboardIoUpdate(failed)
+			if n, _ := d.Notice(); n != want {
+				t.Errorf("RPC failure: %q", n)
+			}
+		})
+	}
+}
+
+// A saved change the runtime feed has not confirmed in time is not a failure
+// (#3268): Recent messages logs it as a plain notice, and a failure still in
+// its protected display time stays on the bar without counting it.
+func TestAnExpiredRuntimeWaitIsNotCountedAsAFailure(t *testing.T) {
+	launch := dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+		retryLaunch: tui.DashboardActionNone{},
+		session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
+		cancelled:   new(atomic.Bool),
+	}}}
+	for name, update := range map[string]dashboardIoUpdate{
+		"session launch":  launch,
+		"project created": dashboardIoUpdateCreatedBundle{requestID: 7, created: createdBundleUpdate{bundleID: "fresh"}},
+		"project removed": dashboardIoUpdateRemovedBundle{requestID: 7, bundleID: "hel"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := noticeOperations()
+			notices := chat.NewNotices()
+			c.dashboard.ShareNotices(notices)
+			const failure = "Could not save the layout."
+			c.dashboard.SetFailureNotice(failure)
+			c.applyDashboardIoUpdate(runtimeWaitExpired(update))
+			if notice, _ := c.dashboard.Notice(); notice != failure {
+				t.Errorf("bar %q, want the earlier failure %q", notice, failure)
+			}
+			history := notices.History()
+			if len(history) == 0 || history[0].Text != runtimeConfirmationMissing || history[0].Failure {
+				t.Errorf("Recent messages %+v, want the expiry newest and not a failure", history)
+			}
+		})
 	}
 }

@@ -120,7 +120,8 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
 		defer executor.CancelOnDrop().Cancel()
 		replacement, err := blockingTask(ctx, "plan Move container replacement", func() (*core.ContainerUpgradePreview, error) {
-			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor)
+			// Preparation alone refuses a held account (#3078).
+			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor, nil)
 		})
 		if err != nil {
 			return "", err
@@ -498,11 +499,10 @@ func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string
 
 // Rust: `DashboardBackend::set_session_container_settings`.
 func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	mountHistory := settings.MountHistory
 	preview, found, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
-		ResourceAllocation: settings.ResourceAllocation,
-		Mounts:             settings.Mounts,
-		MountHistory:       &mountHistory,
+		ResourceAllocation:    settings.ResourceAllocation,
+		Mounts:                settings.Mounts,
+		ForgottenMountSources: settings.ForgottenMountSources,
 	})
 	if err != nil {
 		return client.ContainerSettingsResponse{}, err

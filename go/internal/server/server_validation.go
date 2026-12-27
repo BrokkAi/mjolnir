@@ -1194,11 +1194,18 @@ func requireNamedProfile(snapshot *ViewerSnapshot, id string) error {
 	return err
 }
 
+// requireTarget is a target that takes new work. A configured runtime that is
+// turned off, or whose kind takes no new sessions, is refused with the
+// controller's reason, status and finality; only an id nothing configures is
+// an unknown target.
 func requireTarget(snapshot *ViewerSnapshot, id string) (*ViewerTarget, error) {
 	for i := range snapshot.Targets {
 		if snapshot.Targets[i].ID == id {
 			return &snapshot.Targets[i], nil
 		}
+	}
+	if refusal, configured := snapshot.TargetRefusals[id]; configured {
+		return nil, apiErrorFromCallerRefusal(refusal)
 	}
 	return nil, apiErrorBadRequestf("unknown target")
 }

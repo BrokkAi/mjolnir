@@ -1915,7 +1915,7 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 // Record the per-session container size overrides and attached
 // directories. Nothing is applied to a running container: the values are
 // read the next time the session's container is created.
-func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string, executor core.CommandExecutor) error {
+func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string, executor core.CommandExecutor) error {
 	baseline, err := c.ValidateSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, executor)
 	if err != nil {
 		return err
@@ -1925,18 +1925,18 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 		return err
 	}
 	defer admission.Release()
-	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, mountHistory)
+	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, forgottenSources)
 }
 
 // Persist settings after validation. The caller holds upgrade admission.
 // baseline is what validation read; the save is refused if the stored record
 // has changed since.
-func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string) error {
+func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string) error {
 	if c.State.Sessions.GetShared(sessionID) == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
 	settings := store.ValidatedContainerSettings{
-		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, MountHistory: mountHistory},
+		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},
 		Baseline: baseline,
 	}
 	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
@@ -1945,14 +1945,17 @@ func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, bas
 		}
 	}
 	updatedAt := now()
-	if err := store.SetSessionContainerSettings(sessionID, settings, updatedAt); err != nil {
+	history, err := store.SetSessionContainerSettings(sessionID, settings, updatedAt)
+	if err != nil {
 		return err
 	}
-	if host := settings.MountHistoryHost; host != nil {
-		if mountHistory != nil {
-			c.State.MountHistory.Insert(*host, slices.Clone(*mountHistory))
+	if history != nil {
+		host := *settings.MountHistoryHost
+		if len(history) == 0 {
+			c.State.MountHistory.Remove(host)
+		} else {
+			c.State.MountHistory.Insert(host, history)
 		}
-		c.State.RememberMountSources(*host, additionalMounts)
 	}
 	updated := c.State.Sessions.GetMut(sessionID)
 	updated.ResourceAllocation = resourceAllocation

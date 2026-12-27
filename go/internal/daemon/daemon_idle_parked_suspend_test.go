@@ -692,6 +692,8 @@ func (e autoSuspendTargetExports) ChildParkSnapshot(id string) (core.SessionReco
 	return record, core.ChildLifeAutoSuspended, false, found
 }
 
+func (autoSuspendTargetExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
+
 func (e autoSuspendTargetExports) CheckoutRecord(sessionID string) (core.SessionRecord, bool, bool) {
 	return fakeCheckoutRecord(e.SessionRecord(sessionID))
 }

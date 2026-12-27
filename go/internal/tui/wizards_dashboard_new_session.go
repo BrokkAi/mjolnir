@@ -204,7 +204,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			message := l10n.F("Could not select profile: %s", err)
+			message, refused := client.RefusalText(err)
+			if !refused {
+				message = l10n.F("Could not select profile: %s", err.Error())
+			}
 			// Advance only when removing directories on Review can resolve the refusal.
 			_, fixed, _ := d.reviewAttachments(wizard)
 			canRemove := stamp.Request.HasAdditionalMounts && !fixed && client.IsWorkspaceLaunchRefusal(err)
@@ -252,7 +255,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 	}
 	if err != nil {
-		message := l10n.F("Could not select profile: %s", err)
+		message, refused := client.RefusalText(err)
+		if !refused {
+			message = l10n.F("Could not select profile: %s", err.Error())
+		}
 		if wizard.step == WizardStepReview {
 			wizard.setProviderRefusal(&providerRefusal{providerDraw{asked, d.config.Revision()}, message})
 		} else {
@@ -902,6 +908,14 @@ func (d *DashboardState) FailBundleRemoval(requestID uint64, reason string) {
 	outcome := l10n.F("Could not remove project: %s", reason)
 	d.answerProject(requestID, func(wizard *NewWizard) { wizard.bundleRemovalOutcome = &outcome })
 	d.notices.Set(outcome)
+}
+
+// ReleaseProjectRequest unlocks the draft that waits for project request
+// requestID and leaves it as it is: the daemon saved the change, but the
+// runtime feed has not shown it yet. The change appears when a config from
+// the feed reaches SetConfig.
+func (d *DashboardState) ReleaseProjectRequest(requestID uint64) {
+	d.answerProject(requestID, func(*NewWizard) {})
 }
 
 // FailBundleCreation reopens the new-bundle editor after its asynchronous

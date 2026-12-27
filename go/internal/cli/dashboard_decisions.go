@@ -74,6 +74,6 @@ func applyDecisionResponse(dashboard *tui.DashboardState, update dashboardIoUpda
 	if !dashboard.DecisionResponseFinished(update.decisionID, update.commandID, update.err) && update.err != nil {
 		// The card is gone or was answered again; the failure still belongs
 		// to someone.
-		dashboard.SetNotice(l10n.F("Could not answer a decision card: %s", update.err.Error()))
+		dashboard.SetNotice(l10n.F("Could not answer a decision card: %s", client.FailureText(update.err)))
 	}
 }

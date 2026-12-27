@@ -1579,6 +1579,7 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 	runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["fleet"])
 	instance.TargetRuntime = &runtime
 	state.Sessions.Insert(instance.ID, instance)
+	state.EnvironmentOwners.Insert(instance.ID, instance.ID)
 	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
 	if len(probed) != len(locators) {
 		t.Fatalf("probed targets = %+v", probed)
@@ -2287,13 +2288,14 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 				}
 				answer := twoLoginRunner(nil)
 				f.run = func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
-					kind := "capacity"
-					if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
+					storage := strings.Contains(strings.Join(command.Args, " "), "df -Pk")
+					kind := "capacity " + *command.SSHDestination
+					if storage {
 						kind = "storage " + *command.SSHDestination
 					}
 					f.mu.Lock()
 					f.starts[kind] = append(f.starts[kind], int(time.Since(f.began)/time.Second))
-					hangs := kind != "capacity" && hung[*command.SSHDestination]
+					hangs := storage && hung[*command.SSHDestination]
 					f.mu.Unlock()
 					if hangs {
 						<-ctx.Done()
@@ -2303,8 +2305,8 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 				}
 				f.publish(0, host)
 				f.at(450)
-				f.expectStarts("hung", "capacity", everyRound(0, 450)...)
 				for _, destination := range []string{alice, bob} {
+					f.expectStarts("hung", "capacity "+destination, everyRound(0, 450)...)
 					want := everyRound(0, 450)
 					if hung[destination] {
 						want = []int{0, 30, 90, 210, 450}
@@ -2391,4 +2393,161 @@ func TestAFullDiskReportDuringARoundThatSkipsALoginMeasuresEveryLogin(t *testing
 		f.expectStarts("the report", "storage "+alice, 0, 30, 60, 65)
 		f.expectStarts("the report", "storage "+bob, 65)
 	})
+}
+
+// connectionAnswer is how one login of twoConnectionHost answers its CPU and
+// memory probe: "hang" until the probe is stopped, "fail" or "panic" at
+// once, or "answer" with a reading, or "garble" it, after delay. A Nitro probe's answer reports the
+// engine's pool unless noEngine says the login has none installed.
+type connectionAnswer struct {
+	how      string
+	delay    time.Duration
+	noEngine bool
+}
+
+// twoConnectionHost is cap.example reached by alice's target "a" and bob's
+// target "b", in that order, each Nitro or not.
+func twoConnectionHost(t *testing.T, aliceNitro, bobNitro bool) core.DeploymentCapacityTarget {
+	t.Helper()
+	template := func(user string, nitro bool) core.TargetTemplate {
+		ssh := core.SshConnection{Host: "cap.example", User: new(user)}
+		if nitro {
+			return core.TargetTemplateSshNitro{SSH: ssh}
+		}
+		return core.TargetTemplateSshBare{SSH: ssh}
+	}
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{"a": template("alice", aliceNitro), "b": template("bob", bobNitro)}
+	state := core.NewStateState()
+	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool {
+		return target.ID == core.SSHCapacityHostID("cap.example")
+	})
+	if index < 0 || len(probed[index].Probes) != 2 {
+		t.Fatalf("no host with two capacity probes among %+v", probed)
+	}
+	return probed[index]
+}
+
+// An SSH host's CPU and memory come from its earliest connection, in order,
+// that answers. A connection that hangs or fails costs the host nothing when
+// another answers, a Nitro connection's pool keeps its place ahead of a later
+// connection's physical memory, a panic in any connection holds the host, and
+// nothing the probe started outlives it.
+func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testing.T) {
+	const pool = `microvm.info={"engine_version":"2.70.0","state_format":1,"firecracker_version":"1.18.0","kernel_version":"6.18.56","memory_pool_total_mib":4,"memory_pool_free_mib":3,"slots_in_use":1,"slots_total":80,"cpus":16}` + "\n"
+	cpu := map[string]string{"alice": "10", "bob": "20"}
+	for _, test := range []struct {
+		name                 string
+		aliceNitro, bobNitro bool
+		alice, bob           connectionAnswer
+		cancelAt             time.Duration
+		// wantFrom is the login whose reading wins, "" for none; wantPool
+		// says it is a Nitro pool; wantErr is in the failure.
+		wantFrom string
+		wantPool bool
+		wantErr  string
+		wantHold bool
+		wantAt   time.Duration
+	}{
+		{name: "the first connection hangs", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantAt: resourcePollTimeout},
+		{name: "a later connection hangs", alice: connectionAnswer{how: "answer"}, bob: connectionAnswer{how: "hang"}, wantFrom: "alice"},
+		{name: "the first connection fails", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob"},
+		{name: "both answer", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "the first connection garbles its reading", alice: connectionAnswer{how: "garble"}, bob: connectionAnswer{how: "answer"}, wantErr: "memory.max"},
+		{name: "the first connection panics", alice: connectionAnswer{how: "panic"}, bob: connectionAnswer{how: "answer"}, wantErr: "alice panicked", wantHold: true},
+		{name: "a later connection panics", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "panic"}, wantErr: "bob panicked", wantHold: true, wantAt: time.Second},
+		{name: "both fail", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "fail"}, wantErr: "bob refused"},
+		{name: "both hang", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, wantErr: "timed out", wantAt: resourcePollTimeout},
+		{name: "the caller stops", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, cancelAt: time.Second, wantErr: context.Canceled.Error(), wantAt: time.Second},
+		{name: "a slower Nitro pool comes first", aliceNitro: true, alice: connectionAnswer{how: "answer", delay: 5 * time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantPool: true, wantAt: 5 * time.Second},
+		{name: "an earlier physical reading comes before a Nitro pool", bobNitro: true, alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a failed Nitro connection yields to physical memory", aliceNitro: true, alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob"},
+		{name: "a hung Nitro connection yields at the deadline", aliceNitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantAt: resourcePollTimeout},
+		{name: "a hung Nitro connection yields to another pool at the deadline", aliceNitro: true, bobNitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
+		{name: "a Nitro login with no engine gives physical memory in its place", aliceNitro: true, bobNitro: true, alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolateTestStore(t)
+			host := twoConnectionHost(t, test.aliceNitro, test.bobNitro)
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				running := map[string]bool{}
+				run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+					if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
+						return core.CommandOutput{}, nil
+					}
+					login, _, _ := strings.Cut(*command.SSHDestination, "@")
+					answer := map[string]connectionAnswer{"alice": test.alice, "bob": test.bob}[login]
+					mu.Lock()
+					running[login] = true
+					mu.Unlock()
+					defer func() {
+						mu.Lock()
+						running[login] = false
+						mu.Unlock()
+					}()
+					switch answer.how {
+					case "hang":
+						<-ctx.Done()
+						return core.CommandOutput{}, fmt.Errorf("wait for %s: deadline has elapsed", command.Purpose)
+					case "fail":
+						return core.CommandOutput{}, errors.New(login + " refused")
+					case "panic":
+						panic(login + " panicked")
+					}
+					timer := time.NewTimer(answer.delay)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-ctx.Done():
+						return core.CommandOutput{}, ctx.Err()
+					}
+					if answer.how == "garble" {
+						return core.CommandOutput{Stdout: []byte("cpu.percent=10\n")}, nil
+					}
+					output := "cpu.percent=" + cpu[login] + "\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n"
+					if strings.Contains(command.Args[len(command.Args)-1], "microvm.info=") && !answer.noEngine {
+						output += pool
+					}
+					return core.CommandOutput{Stdout: []byte(output)}, nil
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if test.cancelAt != 0 {
+					time.AfterFunc(test.cancelAt, cancel)
+				}
+				started := time.Now()
+				usage, found, err := newCapacityProbeState().sampleTargetWith(ctx, host, run)
+				if elapsed := time.Since(started); elapsed != test.wantAt {
+					t.Errorf("the sample took %v, want %v", elapsed, test.wantAt)
+				}
+				mu.Lock()
+				for login, live := range running {
+					if live {
+						t.Errorf("%s's probe outlived the sample", login)
+					}
+				}
+				mu.Unlock()
+				if test.wantFrom == "" {
+					if err == nil || found || !strings.Contains(err.Error(), test.wantErr) {
+						t.Fatalf("found=%t err=%v, want a failure naming %q", found, err, test.wantErr)
+					}
+					if _, held := capacityProbePanicOf(err); held != test.wantHold {
+						t.Fatalf("the failure %v holds the target: %t, want %t", err, held, test.wantHold)
+					}
+					return
+				}
+				if err != nil || !found || usage.CPUPercent == nil {
+					t.Fatalf("found=%t err=%v usage=%+v", found, err, usage)
+				}
+				if got := fmt.Sprint(*usage.CPUPercent); got != cpu[test.wantFrom] {
+					t.Errorf("the reading came from the login with cpu %s, want %s's", got, test.wantFrom)
+				}
+				if pooled := usage.PhysicalMemory != nil; pooled != test.wantPool || pooled && usage.MemoryTotalBytes != 4*1024*1024 {
+					t.Errorf("pool=%t total=%d, want pool=%t", pooled, usage.MemoryTotalBytes, test.wantPool)
+				}
+			})
+		})
+	}
 }

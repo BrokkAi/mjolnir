@@ -60,9 +60,22 @@ left container-mj-018f9dd2a3b4-d0f791
 == absent with a volume left ==
 -- confirm exact Docker session resources are absent: status 1
 left volume-mj-018f9dd2a3b4-d0f791-tmp
+== absent with a container left when inspection is refused ==
+-- confirm exact Docker session resources are absent: status 1
+left container-mj-018f9dd2a3b4-d0f791
+== absence unknown ==
+-- confirm exact Docker session resources are absent: status 2
+== absence unknown when volumes cannot be listed ==
+-- confirm exact Docker session resources are absent: status 2
 == exists ==
+-- check for Mjolnir Docker session container: status 0
+left container-mj-018f9dd2a3b4-d0f791
+left volume-mj-018f9dd2a3b4-d0f791-tmp
+== exists when inspection is refused ==
 -- check for Mjolnir Docker session container: status 0
 left container-mj-018f9dd2a3b4-d0f791
 left volume-mj-018f9dd2a3b4-d0f791-tmp
 == does not exist ==
 -- check for Mjolnir Docker session container: status 1
+== existence unknown ==
+-- check for Mjolnir Docker session container: status 125

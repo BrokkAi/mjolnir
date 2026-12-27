@@ -5,6 +5,7 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -163,5 +164,96 @@ func TestWorkspacePublicationWalksABareLocalRepository(t *testing.T) {
 		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: url}},
 	}
 	evidence := map[string][]publicationEvidence{"app": {{origin: url, heads: []string{saved}}}}
+	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}
+
+type publicationConfigEditor struct {
+	core.ProcessExecutor
+	edit func()
+}
+
+func (e *publicationConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if e.edit != nil && slices.Contains(cmd.Args, "ls-remote") && slices.Contains(cmd.Args, "--refs") {
+		e.edit()
+		e.edit = nil
+	}
+	return e.ProcessExecutor.Execute(cmd)
+}
+
+// Editing the checkout after Git verifies the URL must never let another
+// repository's refs count as proof of publication (#3190).
+func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing.T) {
+	for _, mode := range []string{"remote-url", "insteadof"} {
+		t.Run(mode, func(t *testing.T) {
+			checkout, accepted, _, _ := transportOnlyCheckout(t, "local")
+			evil := filepath.Join(filepath.Dir(checkout), "evil.git")
+			store.TestGit(checkout, []string{"init", "-q", "--bare", evil})
+			store.TestGit(checkout, []string{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "only on evil"})
+			head := strings.TrimSpace(store.TestGit(checkout, []string{"rev-parse", "HEAD"}))
+			store.TestGit(checkout, []string{"push", "-q", evil, "HEAD:refs/heads/main"})
+
+			project := core.ProjectBundleSnapshot{
+				Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+				NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+			}
+			evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
+			executor := &publicationConfigEditor{edit: func() {
+				if mode == "remote-url" {
+					store.TestGit(checkout, []string{"config", "remote.origin.url", "fakehost:evil.git"})
+				} else {
+					store.TestGit(checkout, []string{"config", "url.fakehost:" + evil + ".insteadOf", "fakehost:remote.git"})
+				}
+				if got := strings.TrimSpace(store.TestGit(checkout, []string{"remote", "get-url", "origin"})); got != "fakehost:"+evil {
+					t.Fatalf("edited origin resolves to %q, want fakehost:%s", got, evil)
+				}
+			}}
+			err := checkWorkspacePublication(executor, &project, evidence)
+			if executor.edit != nil {
+				t.Fatal("publication check never read the advertisement")
+			}
+			if err == nil {
+				t.Fatal("publication check accepted a commit pushed only to evil.git")
+			}
+		})
+	}
+}
+
+// An upload-pack that the checkout's SSH command runs on this machine reads
+// its own repository's settings and the user's, as without the copy of the
+// checkout's configuration the check reads (#3190), and not the
+// checkout's: a rule there that hides every branch from clients must not
+// hide the published commit.
+func TestWorkspacePublicationLeavesTheCheckoutsSettingsOutOfALocalUploadPack(t *testing.T) {
+	checkout, accepted, head, _ := transportOnlyCheckout(t, "local")
+	store.TestGit(checkout, []string{"config", "uploadpack.hideRefs", "refs/heads"})
+	project := core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+	}
+	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
+	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}
+
+// A remote whose URL only a file under .git/remotes gives, with a fetch
+// refspec in the checkout's configuration, is not in the copy of the
+// configuration the publication check reads (#3190). The check then
+// contacts the accepted URL itself, as it does when no remote leads to it.
+func TestWorkspacePublicationReachesALegacyRemoteByItsURL(t *testing.T) {
+	checkout, _, head, _ := transportOnlyCheckout(t, "local")
+	root := filepath.Dir(checkout)
+	store.TestGit(checkout, []string{"config", "--unset", "url.fakehost:" + root + "/.insteadOf"})
+	store.TestGit(checkout, []string{"config", "--unset", "remote.origin.url"})
+	accepted := "fakehost:" + root + "/remote.git"
+	remotes := filepath.Join(checkout, ".git", "remotes")
+	requireNoError(t, os.MkdirAll(remotes, 0o755))
+	requireNoError(t, os.WriteFile(filepath.Join(remotes, "origin"), []byte("URL: "+accepted+"\n"), 0o644))
+	if got := strings.TrimSpace(store.TestGit(checkout, []string{"remote", "get-url", "origin"})); got != accepted {
+		t.Fatalf("the legacy origin resolves to %q, want %s", got, accepted)
+	}
+	project := core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+	}
+	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
 }

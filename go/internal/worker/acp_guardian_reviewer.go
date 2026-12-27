@@ -163,8 +163,12 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 	type collected struct {
 		instructions *string
 		failed       bool
+		cancelled    bool
 	}
 	result := make(chan collected, 1)
+	// Ending the collection also stops the Git it runs to find the scope.
+	collecting, stopCollecting := context.WithDeadline(ctx, deadline)
+	defer stopCollecting()
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -173,27 +177,34 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 				result <- collected{failed: true}
 			}
 		}()
-		if instructions, ok := core.CollectProjectInstructions(cwd); ok {
+		instructions, ok, err := core.CollectProjectInstructions(collecting, cwd)
+		switch {
+		case err != nil:
+			result <- collected{cancelled: true}
+		case ok:
 			result <- collected{instructions: &instructions}
-		} else {
+		default:
 			result <- collected{}
 		}
 	}()
+	ended := func() GuardianDecision {
+		if ctx.Err() == nil {
+			slog.Warn("collecting project instructions timed out", "target", "mj_guardian", "tool_call_id", toolCallID)
+		}
+		return GuardianDecisionAskPerson{Reason: "collecting project instructions timed out"}
+	}
 	var projectInstructions *string
-	timer := time.NewTimer(time.Until(deadline))
 	select {
 	case outcome := <-result:
-		timer.Stop()
+		if outcome.cancelled {
+			return ended()
+		}
 		if outcome.failed {
 			return GuardianDecisionAskPerson{Reason: "it could not collect project instructions"}
 		}
 		projectInstructions = outcome.instructions
-	case <-timer.C:
-		slog.Warn("collecting project instructions timed out", "target", "mj_guardian", "tool_call_id", toolCallID)
-		return GuardianDecisionAskPerson{Reason: "collecting project instructions timed out"}
-	case <-ctx.Done():
-		timer.Stop()
-		return GuardianDecisionAskPerson{Reason: "collecting project instructions timed out"}
+	case <-collecting.Done():
+		return ended()
 	}
 	if g.endpoint != nil {
 		outcome, err := g.reviewRemotely(ctx, g.endpoint, toolCallID, action, projectInstructions, deadline)

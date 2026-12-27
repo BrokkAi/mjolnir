@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -80,7 +81,7 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 			webErr := c.PreflightResumeRepair(ctx, id, &tc.profile, tc.target, executor)
 			result, previewErr := c.PreflightResumeRepositorySources(ctx, id, &tc.profile, tc.target, executor)
 			_, err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
-				materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, tc.profile, tc.target, store.SessionResumeOptions{}, nil, reachable, executor, func() { admitted.Store(true) }, nil, LifecycleWorker{})
+				materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, tc.profile, tc.target, store.SessionResumeOptions{}, nil, reachable, executor, func() { admitted.Store(true) }, nil, LifecycleWorker{}, nil)
 				return preflightResumeOutcome{materialized: materialized, err: err}
 			}).unpack()
 			if tc.absent {
@@ -102,6 +103,48 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 			}
 		})
 	}
+
+	// A repair that starts a worker is refused for a held account before it
+	// is accepted, and a reattach to a live worker, which launches nothing,
+	// is not.
+	t.Run("held account", func(t *testing.T) {
+		requireNoError(t, store.SaveSession(&original))
+		c.State.Sessions.Insert(id, original)
+		held := AccountHolds(func(profileID string) (l10n.Message, bool) {
+			return l10n.Msg("run `mj quota --profile %s`", profileID), true
+		})
+		for _, liveness := range []string{"alive", "dead"} {
+			var admitted atomic.Bool
+			git := preflightStopAfterAdmission(&admitted, remote)
+			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				if cmd.Program == "git" || admitted.Load() {
+					return git.Execute(cmd)
+				}
+				answer := "present"
+				switch cmd.Purpose {
+				case "probe Mjolnir worker daemon liveness":
+					answer = liveness
+				case "probe Mjolnir worker root":
+					answer = "recoverable"
+				}
+				return core.CommandOutput{Stdout: []byte(answer)}, nil
+			}}
+			// The test ends a Resume once it is accepted.
+			ctx, cancel := context.WithCancel(context.Background())
+			_, err := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+				materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, original.LastProfile, original.TargetTemplateID, store.SessionResumeOptions{}, nil, reachable, executor, func() { admitted.Store(true); cancel() }, nil, LifecycleWorker{}, held)
+				return preflightResumeOutcome{materialized: materialized, err: err}
+			}).unpack()
+			cancel()
+			refused := err != nil && strings.Contains(err.Error(), "mj quota --profile "+original.LastProfile)
+			if liveness == "alive" && (refused || !admitted.Load()) {
+				t.Errorf("a reattach to a live worker with a held account: admitted %v, %v", admitted.Load(), err)
+			}
+			if liveness == "dead" && (!refused || admitted.Load()) {
+				t.Errorf("a repair that starts a worker with a held account: admitted %v, %v", admitted.Load(), err)
+			}
+		}
+	})
 
 	t.Run("removed machine still answers", func(t *testing.T) {
 		delete(c.Config.Machines, *managed.MachineID)
