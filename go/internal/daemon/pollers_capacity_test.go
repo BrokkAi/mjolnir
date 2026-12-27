@@ -2454,13 +2454,17 @@ type connectionAnswer struct {
 }
 
 // twoConnectionHost is cap.example reached by alice's target "a" and bob's
-// target "b", in that order, both Nitro or neither.
-func twoConnectionHost(t *testing.T, nitro bool) core.DeploymentCapacityTarget {
+// target "b": both bare (kinds ""), both Nitro ("nitro"), or alice's Podman
+// beside bob's Nitro ("mixed"), whose probe then comes first.
+func twoConnectionHost(t *testing.T, kinds string) core.DeploymentCapacityTarget {
 	t.Helper()
 	template := func(user string) core.TargetTemplate {
 		ssh := core.SshConnection{Host: "cap.example", User: new(user)}
-		if nitro {
+		switch {
+		case kinds == "nitro", kinds == "mixed" && user == "bob":
 			return core.TargetTemplateSshNitro{SSH: ssh}
+		case kinds == "mixed":
+			return core.TargetTemplateSshPodman{SSH: ssh}
 		}
 		return core.TargetTemplateSshBare{SSH: ssh}
 	}
@@ -2479,15 +2483,16 @@ func twoConnectionHost(t *testing.T, nitro bool) core.DeploymentCapacityTarget {
 
 // An SSH host's CPU and memory come from its earliest connection, in order,
 // that answers. A connection that hangs or fails costs the host nothing when
-// another answers, a Nitro connection's pool keeps its place ahead of a later
-// login's physical memory (a login with no engine installed), a panic in any connection holds the host, and
-// nothing the probe started outlives it.
+// another answers, on a host with Nitro targets an answer with the engine's
+// pool wins over physical memory alone (a login with no engine installed, or
+// one that runs Podman) wherever it comes in order, a panic in any connection
+// holds the host, and nothing the probe started outlives it.
 func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testing.T) {
 	const pool = `microvm.info={"engine_version":"2.70.0","state_format":1,"firecracker_version":"1.18.0","kernel_version":"6.18.56","memory_pool_total_mib":4,"memory_pool_free_mib":3,"slots_in_use":1,"slots_total":80,"cpus":16}` + "\n"
 	cpu := map[string]string{"alice": "10", "bob": "20"}
 	for _, test := range []struct {
 		name       string
-		nitro      bool
+		kinds      string
 		alice, bob connectionAnswer
 		cancelAt   time.Duration
 		// wantFrom is the login whose reading wins, "" for none; wantPool
@@ -2508,15 +2513,20 @@ func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testi
 		{name: "both fail", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "fail"}, wantErr: "bob refused"},
 		{name: "both hang", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, wantErr: "timed out", wantAt: resourcePollTimeout},
 		{name: "the caller stops", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, cancelAt: time.Second, wantErr: context.Canceled.Error(), wantAt: time.Second},
-		{name: "a slower Nitro pool comes first", nitro: true, alice: connectionAnswer{how: "answer", delay: 5 * time.Second}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "alice", wantPool: true, wantAt: 5 * time.Second},
-		{name: "a failed Nitro connection yields to physical memory", nitro: true, alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob"},
-		{name: "a hung Nitro connection yields to physical memory at the deadline", nitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob", wantAt: resourcePollTimeout},
-		{name: "a hung Nitro connection yields to another pool at the deadline", nitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
-		{name: "a Nitro login with no engine gives physical memory in its place", nitro: true, alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a slower Nitro pool comes first", kinds: "nitro", alice: connectionAnswer{how: "answer", delay: 5 * time.Second}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "alice", wantPool: true, wantAt: 5 * time.Second},
+		{name: "a failed Nitro connection yields to physical memory", kinds: "nitro", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob"},
+		{name: "a hung Nitro connection yields to physical memory at the deadline", kinds: "nitro", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob", wantAt: resourcePollTimeout},
+		{name: "a hung Nitro connection yields to another pool at the deadline", kinds: "nitro", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
+		{name: "a later pool wins over a Nitro login with no engine", kinds: "nitro", alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: time.Second},
+		{name: "a Nitro login with no engine waits for a slower pool", kinds: "nitro", alice: connectionAnswer{how: "answer", noEngine: true}, bob: connectionAnswer{how: "answer", delay: 5 * time.Second}, wantFrom: "bob", wantPool: true, wantAt: 5 * time.Second},
+		{name: "no login has an engine", kinds: "nitro", alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a mixed host waits for its Nitro login's pool", kinds: "mixed", alice: connectionAnswer{how: "answer", noEngine: true}, bob: connectionAnswer{how: "answer", delay: 5 * time.Second}, wantFrom: "bob", wantPool: true, wantAt: 5 * time.Second},
+		{name: "a mixed host whose Nitro login fails takes the Podman login's physical memory", kinds: "mixed", alice: connectionAnswer{how: "answer", noEngine: true}, bob: connectionAnswer{how: "fail"}, wantFrom: "alice"},
+		{name: "a mixed host whose Nitro login hangs takes the Podman login's physical memory at the deadline", kinds: "mixed", alice: connectionAnswer{how: "answer", noEngine: true}, bob: connectionAnswer{how: "hang"}, wantFrom: "alice", wantAt: resourcePollTimeout},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			isolateTestStore(t)
-			host := twoConnectionHost(t, test.nitro)
+			host := twoConnectionHost(t, test.kinds)
 			synctest.Test(t, func(t *testing.T) {
 				var mu sync.Mutex
 				running := map[string]bool{}
