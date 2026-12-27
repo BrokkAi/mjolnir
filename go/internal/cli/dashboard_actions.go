@@ -39,6 +39,33 @@ type mbxInstallCompletion struct {
 	installMbxAvailable bool
 }
 
+// installMbxThenPreview installs mbx, then refreshes the build cache
+// preview. A failed install goes into the completion rather than failing
+// the job, so the preview still runs and the dashboard shows both answers;
+// each failure is logged here instead, the install as a save and the
+// preview as a read.
+func installMbxThenPreview(install func() (string, error), preview func() (client.BuildCacheAvailability, error)) mbxInstallCompletion {
+	var completion mbxInstallCompletion
+	installed, err := install()
+	if err != nil {
+		logJobFailure(l10n.T("installing mbx"), jobSaves, err)
+		failure := l10n.F("mbx installation interrupted — run Install again: %s", client.FailureText(err))
+		completion.installError = &failure
+	} else {
+		completion.install = installed
+	}
+	availability, err := preview()
+	if err != nil {
+		logJobFailure(l10n.T("previewing the build cache"), jobReads, err)
+		failure := client.FailureText(err)
+		completion.previewError = &failure
+	} else {
+		completion.preview = availability.First
+		completion.installMbxAvailable = availability.Second
+	}
+	return completion
+}
+
 // chatToggle is a chat-scoped toggle the host's keys can run.
 type chatToggle uint8
 
@@ -397,27 +424,18 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		generation, key, machineID, machine := action.Generation, action.Key, action.MachineID, action.Machine
 		spawnCancellableIOWithToken(jobSaves, c.criticalOperations, l10n.T("installing mbx"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (mbxInstallCompletion, error) {
-				var completion mbxInstallCompletion
-				installed, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
-					return api.InstallMbx(ctx, machine)
-				})
-				if err != nil {
-					failure := l10n.F("mbx installation interrupted — run Install again: %s", client.FailureText(err))
-					completion.installError = &failure
-				} else {
-					completion.install = installed
-				}
-				availability, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.BuildCacheAvailability, error) {
-					return api.PreviewBuildCache(ctx, machine)
-				})
-				if err != nil {
-					failure := client.FailureText(err)
-					completion.previewError = &failure
-				} else {
-					completion.preview = availability.First
-					completion.installMbxAvailable = availability.Second
-				}
-				return completion, nil
+				return installMbxThenPreview(
+					func() (string, error) {
+						return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
+							return api.InstallMbx(ctx, machine)
+						})
+					},
+					func() (client.BuildCacheAvailability, error) {
+						return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.BuildCacheAvailability, error) {
+							return api.PreviewBuildCache(ctx, machine)
+						})
+					},
+				), nil
 			},
 			func(completion mbxInstallCompletion, err error) dashboardIoUpdate {
 				if err != nil {

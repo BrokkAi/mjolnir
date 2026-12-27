@@ -1138,6 +1138,60 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	}
 }
 
+// Installing mbx reports a failed install in its answer, not as the job's
+// failure, so that the preview after it still runs. The install is a save
+// that nothing retries: unconfirmed, it is logged at ERROR, as the rule for
+// every other save has it.
+func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.T) {
+	const (
+		save = `level=ERROR msg="dashboard save was not confirmed" operation="installing mbx"`
+		read = `level=WARN msg="dashboard background operation failed" operation="previewing the build cache"`
+	)
+	lost := fmt.Errorf("connection lost")
+	preview := &core.BuildCachePreview{}
+	for _, test := range []struct {
+		install, preview error
+		logged           []string
+	}{
+		{install: lost, logged: []string{save}},
+		{install: &client.HttpApiError{Status: http.StatusConflict, Message: "mbx is busy"}},
+		{install: core.OperationCancelled("machine request cancelled")},
+		{preview: lost, logged: []string{read}},
+		{install: lost, preview: lost, logged: []string{save, read}},
+	} {
+		var output bytes.Buffer
+		original := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+		completion := installMbxThenPreview(
+			func() (string, error) { return "installed", test.install },
+			func() (client.BuildCacheAvailability, error) {
+				return client.BuildCacheAvailability{First: preview, Second: true}, test.preview
+			},
+		)
+		slog.SetDefault(original)
+		if (completion.installError != nil) != (test.install != nil) || (completion.previewError != nil) != (test.preview != nil) {
+			t.Fatalf("install %v, preview %v: answer %+v", test.install, test.preview, completion)
+		}
+		if test.preview == nil && completion.preview != preview {
+			t.Fatalf("install %v: the preview after it was not delivered: %+v", test.install, completion)
+		}
+		var got []string
+		for line := range strings.Lines(output.String()) {
+			if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
+				got = append(got, line)
+			}
+		}
+		if len(got) != len(test.logged) {
+			t.Fatalf("install %v, preview %v logged %q, want %q", test.install, test.preview, got, test.logged)
+		}
+		for i, want := range test.logged {
+			if !strings.Contains(got[i], want) {
+				t.Fatalf("install %v, preview %v logged %q, want %q", test.install, test.preview, got, test.logged)
+			}
+		}
+	}
+}
+
 func TestMoveProviderChangedRefusalRetainsCode(t *testing.T) {
 	refusal := client.DaemonRefusal{Code: core.MoveProviderChangedCode, Message: "destination changed"}
 	failure := dashboardLifecycleFailureFrom(fmt.Errorf("submit: %w", refusal))
