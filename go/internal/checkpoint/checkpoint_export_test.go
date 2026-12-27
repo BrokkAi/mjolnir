@@ -104,12 +104,6 @@ func checkpointFixture(t testing.TB, temp string) (CheckpointExportSpec, string)
 	}, output
 }
 
-// cloneRepositorySpecs copies a spec's repository list so a test can change
-// one entry without changing another spec that shares it.
-func cloneRepositorySpecs(specs []CheckpointRepositorySpec) []CheckpointRepositorySpec {
-	return slices.Clone(specs)
-}
-
 // noGit is a runner for a plain project folder, where any Git use is a bug,
 // so it refuses to answer.
 type noGit struct{ t testing.TB }
@@ -261,27 +255,10 @@ func (g *appendDuringGit) Run(repository string, command *GitCommand) (GitOutput
 
 // captureSpecFromExport is the capture spec for the same session, target and
 // repositories as an export spec.
-func captureSpecFromExport(spec *CheckpointExportSpec, stagePath string) CheckpointCaptureSpec {
-	return CheckpointCaptureSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		Session:          spec.Session,
-		Target:           spec.Target,
-		Bundle:           spec.Bundle,
-		RelayRoot:        spec.RelayRoot,
-		HarnessHome:      spec.HarnessHome,
-		WorkspaceRoot:    spec.WorkspaceRoot,
-		Repositories:     cloneRepositorySpecs(spec.Repositories),
-		AllowEmptyNative: false,
-		StagePath:        stagePath,
-		RefreshExisting:  false,
-	}
-}
-
-// Hard-won: 7d68f8bde: the staged copy must own its size when the live source changes at EOF.
-func TestStagedCheckpointPreservesExportContentsAndDefersCanonicalHistory(t *testing.T) {
+func TestCheckpointSealsNativeContentsBeforeGit(t *testing.T) {
 	t.Parallel()
 	temp := t.TempDir()
-	exportSpec, legacyPath := checkpointFixture(t, temp)
+	exportSpec, _ := checkpointFixture(t, temp)
 	largeNative := filepath.Join(exportSpec.HarnessHome, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl")
 	checkpointWriteFile(t, largeNative, []byte(strings.Repeat("n", 128*1024)))
 	// The same stream used by capture can reach EOF just before the harness
@@ -310,75 +287,6 @@ func TestStagedCheckpointPreservesExportContentsAndDefersCanonicalHistory(t *tes
 	}
 	if info := checkpointMust(os.Stat(largeNative))(t); info.Size() <= int64(len(captured)) {
 		t.Fatal("the source did not grow during Git")
-	}
-	checkpointWriteFile(t, largeNative, captured)
-
-	reports := filepath.Join(exportSpec.WorkspaceRoot, core.ReportRootDir, "large-child")
-	checkpointMkdirAll(t, reports)
-	artifact := checkpointMust(os.Create(filepath.Join(reports, "build-artifact")))(t)
-	checkpointNoError(t, artifact.Truncate(int64(core.MaxCheckpointReportBytes+1)))
-	checkpointNoError(t, artifact.Close())
-
-	stagePath := filepath.Join(exportSpec.RelayRoot, "checkpoint-stage-test")
-	captureSpec := captureSpecFromExport(&exportSpec, stagePath)
-	captureJSON := checkpointMust(json.Marshal(captureSpec))(t)
-	if strings.Contains(string(captureJSON), "queued-1") {
-		t.Fatal("canonical history crossed the barrier in the capture request")
-	}
-	capturedStage := checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	if capturedStage.ReusedNative {
-		t.Fatal("a fresh capture reused native history")
-	}
-	if capturedStage.OmittedReports.Files != 1 || capturedStage.OmittedReports.Bytes != core.MaxCheckpointReportBytes+1 {
-		t.Fatalf("omitted reports = %+v", capturedStage.OmittedReports)
-	}
-	if capturedStage.NativeBytes < 128*1024 {
-		t.Fatalf("native bytes = %d", capturedStage.NativeBytes)
-	}
-	if info, err := os.Stat(filepath.Join(stagePath, captureCheckpointStageManifest)); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("stage manifest: %v", err)
-	}
-	nativeStage := filepath.Join(stagePath, "native/00000000")
-	nativeStageModified := checkpointMust(os.Stat(nativeStage))(t).ModTime()
-	refreshSpec := captureSpec
-	refreshSpec.RefreshExisting = true
-	refreshed := checkpointMust(CaptureCheckpoint(&refreshSpec, SystemGit{}))(t)
-	if !refreshed.ReusedNative {
-		t.Fatal("an unchanged prestage was recaptured")
-	}
-	if !reflect.DeepEqual(refreshed.OmittedReports, capturedStage.OmittedReports) {
-		t.Fatalf("omitted reports = %+v, want %+v", refreshed.OmittedReports, capturedStage.OmittedReports)
-	}
-	if refreshed.NativeBytes != capturedStage.NativeBytes {
-		t.Fatalf("native bytes = %d, want %d", refreshed.NativeBytes, capturedStage.NativeBytes)
-	}
-	if modified := checkpointMust(os.Stat(nativeStage))(t).ModTime(); !modified.Equal(nativeStageModified) {
-		t.Fatal("barrier catch-up rewrote unchanged native history")
-	}
-
-	stagedPath := filepath.Join(exportSpec.RelayRoot, "staged.hel.zip")
-	packSpec := CheckpointPackSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		RelayRoot:        exportSpec.RelayRoot,
-		StagePath:        stagePath,
-		CanonicalSession: exportSpec.CanonicalSession,
-		OutputPath:       stagedPath,
-	}
-	packed := checkpointMust(PackCheckpoint(&packSpec))(t)
-	if packed.EventFrontier != exportSpec.CanonicalSession.EventFrontier {
-		t.Fatalf("event frontier = %d", packed.EventFrontier)
-	}
-	if checkpointExists(stagePath) {
-		t.Fatal("consumed stage was not removed")
-	}
-
-	legacy = checkpointMust(ReadArchiveVerified(legacyPath))(t)
-	staged := checkpointMust(ReadArchiveVerified(stagedPath))(t)
-	if !reflect.DeepEqual(staged.Manifest, legacy.Manifest) {
-		t.Fatalf("staged manifest = %+v, want %+v", staged.Manifest, legacy.Manifest)
-	}
-	if !reflect.DeepEqual(staged.Payloads, legacy.Payloads) {
-		t.Fatal("staged payloads differ from the export's")
 	}
 }
 
@@ -423,84 +331,8 @@ func TestLegacyCheckpointStreamsLargeRepositoryAndLinkedWorktreePayloads(t *test
 		dirty = append(dirty, state)
 	}
 
-	stagePath := filepath.Join(spec.RelayRoot, "checkpoint-stage-stream")
-	captured := checkpointMust(CaptureCheckpoint(&CheckpointCaptureSpec{
-		ProtocolVersion:   CheckpointStagingProtocolVersion,
-		Session:           spec.Session,
-		Target:            spec.Target,
-		Bundle:            spec.Bundle,
-		RelayRoot:         spec.RelayRoot,
-		HarnessHome:       spec.HarnessHome,
-		WorkspaceRoot:     spec.WorkspaceRoot,
-		Repositories:      cloneRepositorySpecs(spec.Repositories),
-		ReportDirectories: nil,
-		AllowEmptyNative:  false,
-		StagePath:         stagePath,
-		RefreshExisting:   false,
-	}, SystemGit{}))(t)
-	var stagedManifest checkpointStageManifest
-	checkpointNoError(t, json.Unmarshal(checkpointReadFile(t, filepath.Join(stagePath, captureCheckpointStageManifest)), &stagedManifest))
-	repositories := checkpointMust(readSealedCheckpointRepositories(stagePath, stagedManifest.Repositories))(t)
-	snapshot := &repositories[0]
-	worktree := &snapshot.LinkedWorktrees[0]
-	var payloadBytes uint64
-	for _, payload := range []stagedPayload{
-		snapshot.CommittedBundle,
-		snapshot.StagedPatch,
-		snapshot.UnstagedPatch,
-		snapshot.UntrackedTar,
-		worktree.StagedPatch,
-		worktree.UnstagedPatch,
-		worktree.UntrackedTar,
-	} {
-		if payload.file == nil {
-			t.Fatal("repository payload was buffered in memory")
-		}
-		path := *payload.file
-		if !checkpointPathStartsWith(path, stagePath) {
-			t.Fatalf("%s is outside the stage %s", path, stagePath)
-		}
-		payloadSize := checkpointMust(repositoryPayloadSize(payload))(t)
-		if payloadSize < size {
-			t.Fatalf("%s contains only %d bytes", path, payloadSize)
-		}
-		payloadBytes += payloadSize
-	}
-	if captured.RepositoryBytes != payloadBytes {
-		t.Fatalf("repository bytes = %d, want %d", captured.RepositoryBytes, payloadBytes)
-	}
-
-	atomicPath := filepath.Join(spec.RelayRoot, "atomic.hel.zip")
-	nativeArtifacts := make([]core.NativeArtifact, 0, len(stagedManifest.NativeArtifacts))
-	for _, artifact := range stagedManifest.NativeArtifacts {
-		nativeArtifacts = append(nativeArtifacts, core.NativeArtifact{
-			RelativePath: artifact.RelativePath,
-			Data:         core.NativeArtifactDataFile(filepath.Join(stagePath, artifact.BodyPath)),
-			Mode:         artifact.Mode,
-		})
-	}
-	atomic := checkpointMust(writeArchiveAtomicWithPayloads(atomicPath, &ArchiveInputOf[stagedPayload]{
-		Session:          stagedManifest.Session,
-		Target:           stagedManifest.Target,
-		Bundle:           stagedManifest.Bundle,
-		CanonicalSession: spec.CanonicalSession,
-		NativeArtifacts:  nativeArtifacts,
-		Repositories:     repositories,
-	}))(t)
-	checkpointMust(PackCheckpoint(&CheckpointPackSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		RelayRoot:        spec.RelayRoot,
-		StagePath:        stagePath,
-		CanonicalSession: spec.CanonicalSession,
-		OutputPath:       spec.OutputPath,
-	}))(t)
-	if checkpointExists(stagePath) {
-		t.Fatal("consumed stage was not removed")
-	}
-	verified := checkpointMust(VerifyArchiveStreaming(spec.OutputPath))(t)
-	if !reflect.DeepEqual(verified.Manifest, atomic.Manifest) {
-		t.Fatalf("packed manifest = %+v, want %+v", verified.Manifest, atomic.Manifest)
-	}
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	checkpointMust(VerifyArchiveStreaming(spec.OutputPath))(t)
 
 	restoredRoot := filepath.Join(temp, "restored")
 	checkpointNoError(t, os.Mkdir(restoredRoot, 0o777))
@@ -540,28 +372,6 @@ func TestLegacyCheckpointStreamsLargeRepositoryAndLinkedWorktreePayloads(t *test
 	}
 }
 
-func TestPrestageCatchUpRecapturesNativeHistoryThatChangedBeforeTheBarrier(t *testing.T) {
-	t.Parallel()
-	temp := t.TempDir()
-	exportSpec, _ := checkpointFixture(t, temp)
-	captureSpec := captureSpecFromExport(&exportSpec, filepath.Join(exportSpec.RelayRoot, "checkpoint-stage-test"))
-	first := checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	if first.ReusedNative {
-		t.Fatal("a fresh capture reused native history")
-	}
-	rollout := filepath.Join(captureSpec.HarnessHome, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl")
-	checkpointWriteFile(t, rollout, []byte("native changed before barrier"))
-
-	captureSpec.RefreshExisting = true
-	refreshed := checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	if refreshed.ReusedNative {
-		t.Fatal("a changed prestage was reused")
-	}
-	if refreshed.NativeBytes <= first.NativeBytes {
-		t.Fatalf("native bytes = %d, first = %d", refreshed.NativeBytes, first.NativeBytes)
-	}
-}
-
 func TestCheckpointPackagingThroughput(t *testing.T) {
 	t.Parallel()
 	source := os.Getenv("MJ_CHECKPOINT_BENCH_ARCHIVE")
@@ -597,50 +407,6 @@ func TestCheckpointPackagingThroughput(t *testing.T) {
 	}
 	payloadBytes += uint64(len(checkpointMust(json.Marshal(canonicalSession))(t)))
 	readElapsed := time.Since(readStarted)
-	stageFixture := t.TempDir()
-	relayRoot := filepath.Join(stageFixture, "worker")
-	harnessHome := filepath.Join(stageFixture, "harness")
-	workspaceRoot := filepath.Join(stageFixture, "workspace")
-	repositoryRoot := filepath.Join(workspaceRoot, "app")
-	checkpointMkdirAll(t, relayRoot)
-	checkpointMkdirAll(t, harnessHome)
-	checkpointMkdirAll(t, repositoryRoot)
-	for i := range nativeArtifacts {
-		artifact := &nativeArtifacts[i]
-		checkpointNoError(t, writePrivateFile(harnessHome, artifact.RelativePath,
-			checkpointMust(core.NativeArtifactDataBytesOf(artifact.Data))(t), artifact.Mode))
-	}
-	gitLine(repositoryRoot, "init")
-	gitLine(repositoryRoot, "config", "user.email", "hel@example.test")
-	gitLine(repositoryRoot, "config", "user.name", "Hel Test")
-	checkpointWriteFile(t, filepath.Join(repositoryRoot, "README.md"), []byte("benchmark"))
-	gitLine(repositoryRoot, "add", ".")
-	gitLine(repositoryRoot, "commit", "-m", "benchmark")
-	captureSpec := CheckpointCaptureSpec{
-		ProtocolVersion: CheckpointStagingProtocolVersion,
-		Session:         archive.Manifest.Session,
-		Target:          archive.Manifest.Target,
-		Bundle:          archive.Manifest.Bundle,
-		RelayRoot:       relayRoot,
-		HarnessHome:     harnessHome,
-		WorkspaceRoot:   workspaceRoot,
-		Repositories: []CheckpointRepositorySpec{{
-			ID:                  "app",
-			RelativeDestination: "app",
-			Capture:             CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureMetadataOnly},
-		}},
-		AllowEmptyNative: false,
-		StagePath:        filepath.Join(stageFixture, "worker/checkpoint-stage"),
-		RefreshExisting:  false,
-	}
-	prestageStarted := time.Now()
-	checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	prestageElapsed := time.Since(prestageStarted)
-	catchUpStarted := time.Now()
-	catchUp := captureSpec
-	catchUp.RefreshExisting = true
-	checkpointMust(CaptureCheckpoint(&catchUp, SystemGit{}))(t)
-	catchUpElapsed := time.Since(catchUpStarted)
 	output := filepath.Join(t.TempDir(), "benchmark.hel.zip")
 	packStarted := time.Now()
 	checkpointMust(WriteArchiveHashed(output, &ArchiveInput{
@@ -651,8 +417,8 @@ func TestCheckpointPackagingThroughput(t *testing.T) {
 		NativeArtifacts:  nativeArtifacts,
 		Repositories:     repositories,
 	}))(t)
-	fmt.Fprintf(os.Stderr, "checkpoint benchmark: payload_bytes=%d read_ms=%d prestage_ms=%d catch_up_ms=%d pack_ms=%d\n",
-		payloadBytes, readElapsed.Milliseconds(), prestageElapsed.Milliseconds(), catchUpElapsed.Milliseconds(), time.Since(packStarted).Milliseconds())
+	fmt.Fprintf(os.Stderr, "checkpoint benchmark: payload_bytes=%d read_ms=%d pack_ms=%d\n",
+		payloadBytes, readElapsed.Milliseconds(), time.Since(packStarted).Milliseconds())
 }
 
 func TestCodexRootArchiveThroughput(t *testing.T) {
@@ -1010,22 +776,6 @@ func TestCheckpointsCollectMemoryThroughALegacyWorkerProfileLink(t *testing.T) {
 				string(checkpointMust(legacy.Payload(&descriptor))(t)) == body
 		}) {
 			t.Fatalf("states home %v: the memory is missing from the archive", statesHome)
-		}
-
-		stagePath := filepath.Join(spec.RelayRoot, "checkpoint-stage")
-		captureSpec := captureSpecFromExport(&spec, stagePath)
-		checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-		packedPath := filepath.Join(spec.RelayRoot, "packed.zip")
-		checkpointMust(PackCheckpoint(&CheckpointPackSpec{
-			ProtocolVersion:  CheckpointStagingProtocolVersion,
-			RelayRoot:        spec.RelayRoot,
-			StagePath:        stagePath,
-			CanonicalSession: spec.CanonicalSession,
-			OutputPath:       packedPath,
-		}))(t)
-		packed := checkpointMust(ReadArchiveVerified(packedPath))(t)
-		if !reflect.DeepEqual(packed.Manifest, legacy.Manifest) || !reflect.DeepEqual(packed.Payloads, legacy.Payloads) {
-			t.Fatalf("states home %v: the packed archive differs from the export", statesHome)
 		}
 
 		// Accepting the home alias must not relax the memory containment

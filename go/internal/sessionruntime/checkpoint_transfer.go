@@ -17,64 +17,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// ExportStdinCommand exports by streaming the spec to the worker's standard
-// input.
-//
-// Every wrapper this builds keeps the target's stdin attached: the container
-// engines are invoked with `exec -i` and `ssh` forwards stdin by default.
-//
-// The spec crosses SSH gzipped. The decompression runs in the SSH shell, so it
-// works with any worker version.
-func ExportStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
-	command, err := ExportCommand(locator, sessionID, checkpoint.ExportSpecStdin)
-	if err != nil {
-		return core.CommandSpec{}, err
-	}
-	return command.GzipSSHStdin(), nil
-}
-
-func CaptureStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
-	return checkpointStdinCommand(locator, sessionID, "capture-checkpoint", "capture target checkpoint")
-}
-
-// PackStdinCommand packs a captured checkpoint by streaming
-// `CheckpointPackSpec` (which carries `canonical_session`) over stdin, gzipped
-// across SSH.
-func PackStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
-	command, err := checkpointStdinCommand(locator, sessionID, "pack-checkpoint", "pack target checkpoint")
-	if err != nil {
-		return core.CommandSpec{}, err
-	}
-	return command.GzipSSHStdin(), nil
-}
-
-func checkpointStdinCommand(locator *core.TargetsTargetLocator, sessionID string, subcommand string, purpose string) (core.CommandSpec, error) {
-	root, err := core.WorkerRoot(locator, sessionID)
-	if err != nil {
-		return core.CommandSpec{}, err
-	}
-	args := []string{root + "/hel", "worker", subcommand}
-	return core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, args, purpose)
-}
-
-func ExportCommand(locator *core.TargetsTargetLocator, sessionID string, specPath string) (core.CommandSpec, error) {
-	if err := validateCheckpointPath(locator, specPath); err != nil {
-		return core.CommandSpec{}, err
-	}
-	root, err := core.WorkerRoot(locator, sessionID)
-	if err != nil {
-		return core.CommandSpec{}, err
-	}
-	args := []string{
-		root + "/hel",
-		"worker",
-		"export-checkpoint",
-		"--spec",
-		specPath,
-	}
-	return core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, args, "export target checkpoint")
-}
-
 type CheckpointTransfer struct {
 	Locator                     *core.TargetsTargetLocator
 	SessionID                   string

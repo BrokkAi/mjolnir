@@ -984,11 +984,6 @@ type WorkspaceInventory struct {
 	Raw                   bool                        `json:"raw"`
 	RemoteRefsStale       bool                        `json:"remote_refs_stale"`
 	Worktrees             []NestedInventory           `json:"worktrees"`
-
-	// canAbortOperation is whether Git can abort Operation, from the marker
-	// operation matched. Not serialized: only CaptureSessionSnapshot reads it,
-	// from inventories it collected itself.
-	canAbortOperation bool
 }
 
 func (w WorkspaceInventory) MarshalJSON() ([]byte, error) {
@@ -1688,8 +1683,8 @@ func emptyCommit(runner GitCommandRunner, checkout string) (string, error) {
 	return trimOutput(output, "decode the empty commit id")
 }
 
-// operation reports the Git operation in progress in checkout and whether Git can abort it.
-func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, bool, error) {
+// operation reports the Git operation in progress in checkout.
+func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
 	candidates := []struct {
 		name string
 		kind GitOperationKind
@@ -1713,18 +1708,18 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 	// One Git process locates every candidate.
 	located, err := gitPaths(runner, checkout, append(names, "reftable"))
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	reftable := located[len(candidates)][1]
 	for index, candidate := range candidates {
 		path := located[index][1]
 		exists, err := checkpointTryExists(path)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD" || candidate.name == "MERGE_AUTOSTASH") {
 			if exists, err = reftableHolds(runner, checkout, reftable, candidate.name); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 		}
 		if !exists {
@@ -1733,7 +1728,7 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 		if candidate.name == "rebase-apply" {
 			applying, err := checkpointTryExists(gitJoin(path, "applying"))
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if applying {
 				candidate.kind = core.GitOperationKindAm
@@ -1742,11 +1737,11 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 		if candidate.name == "sequencer" {
 			todo, err := os.ReadFile(gitJoin(path, "todo"))
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			todoText, err := gitDecodeUTF8(todo)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			for _, line := range gitLines(todoText) {
 				if strings.HasPrefix(line, "revert ") {
@@ -1755,9 +1750,9 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 				}
 			}
 		}
-		return &GitOperation{Checkout: key, Kind: candidate.kind}, candidate.name != "MERGE_AUTOSTASH", nil
+		return &GitOperation{Checkout: key, Kind: candidate.kind}, nil
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 // reftableHolds is whether checkout keeps name, such as REVERT_HEAD, as a ref in
@@ -1796,23 +1791,6 @@ func abortOperationArguments(kind GitOperationKind) [2]string {
 		return [2]string{"bisect", "reset"}
 	}
 	panic(fmt.Sprintf("unclassified Git operation kind %v", kind))
-}
-
-// prepareOperation aborts a managed checkout's operation. Managed callers
-// must stop every writer and hold exclusive checkout ownership from
-// inventory/consent through capture completion. External Git writers are
-// outside this contract; raw checkouts are never aborted.
-func prepareOperation(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, kind *GitOperationKind) (bool, error) {
-	if kind != nil {
-		if ownership.Raw {
-			return true, nil
-		}
-		arguments := abortOperationArguments(*kind)
-		if _, err := gitText(runner, checkout, arguments[:]); err != nil {
-			return false, err
-		}
-	}
-	return false, nil
 }
 
 func submoduleUncommittedState(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory) (bool, error) {
@@ -3861,7 +3839,7 @@ func inPlaceOnlyMode(runner GitCommandRunner, checkout string, ownership Checkou
 }
 
 func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key CheckoutKey) (WorkspaceInventory, error) {
-	operation, canAbort, err := operation(runner, checkout, key)
+	operation, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -3881,7 +3859,6 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 		OriginMissing:      true,
 		ObservedOrigin:     nil,
 		Operation:          operation,
-		canAbortOperation:  canAbort,
 		Raw:                true,
 		HiddenTrackedEdits: hiddenEdits,
 	}, nil
@@ -3894,11 +3871,7 @@ type captureMode struct {
 	inventory *WorkspaceInventory
 }
 
-// CaptureSessionSnapshot inventories every repository and decides consent
-// for the complete session before the first abort or other mutation.
-// The caller must have stopped all writers to managed checkouts and hold
-// their exclusive ownership until
-// capture returns. Raw checkouts are never aborted.
+// CaptureSessionSnapshot checks all repositories before capturing any.
 func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInput, consent SessionCaptureConsent) (SessionSnapshot, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
 	none := CaptureConsent{}
@@ -3955,86 +3928,33 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 	}); err != nil {
 		return SessionSnapshot{}, err
 	}
-	validate := func() error {
-		type pendingCheck struct {
-			repository RepositoryInput
-			raw        bool
-			inputs     core.SuspendPreflight
-		}
-		var pending []pendingCheck
-		if err := eachRepository(repositories, func(repository RepositoryInput) error {
-			if inventory := inventories[repository.ID].inventory; inventory != nil {
-				inputs, err := checkUnconditionalBlockers(inventory)
-				if err != nil {
-					return err
-				}
-				pending = append(pending, pendingCheck{repository, inventory.Raw, inputs})
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		for _, check := range pending {
-			repoConsent := consentFor(check.repository.ID)
-			if err := checkConsentInputs(check.raw, check.inputs, repoConsent); err != nil {
-				return sessionError(check.repository.ID, err)
-			}
-			if !check.raw && check.repository.KeepDir != nil {
-				if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, inventories[check.repository.ID].moveKeep); err != nil {
-					return sessionError(check.repository.ID, err)
-				}
-			}
-		}
-		return nil
+	type pendingCheck struct {
+		repository RepositoryInput
+		raw        bool
+		inputs     core.SuspendPreflight
 	}
-	if err := validate(); err != nil {
-		return SessionSnapshot{}, err
-	}
-	aborted := false
+	var pending []pendingCheck
 	if err := eachRepository(repositories, func(repository RepositoryInput) error {
-		inventory := inventories[repository.ID].inventory
-		if inventory == nil || inventory.Raw {
-			return nil
-		}
-		for _, entry := range snapshotTreesWithPaths(inventory) {
-			if entry.tree.canAbortOperation {
-				kind := entry.tree.Operation.Kind
-				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
-					return inNestedCheckout(entry.path, err)
-				}
-				aborted = true
+		if inventory := inventories[repository.ID].inventory; inventory != nil {
+			inputs, err := checkUnconditionalBlockers(inventory)
+			if err != nil {
+				return err
 			}
+			pending = append(pending, pendingCheck{repository, inventory.Raw, inputs})
 		}
 		return nil
 	}); err != nil {
 		return SessionSnapshot{}, err
 	}
-	if aborted {
-		// One session owner aborts first, then inventories the final state
-		// against every teardown root. No abort prediction or stability
-		// retry.
-		if err := eachRepository(repositories, func(repository RepositoryInput) error {
-			mode, ok := inventories[repository.ID]
-			if !ok {
-				return errors.New("missing capture inventory")
-			}
-			if mode.inventory == nil {
-				return nil
-			}
-			current, err := repositoryInventory(runner, repository, false)
-			if err != nil {
-				return err
-			}
-			if err := finishSessionInventory(runner, repository, &current, deletionRoots); err != nil {
-				return err
-			}
-			mode.inventory = &current
-			return nil
-		}); err != nil {
-			return SessionSnapshot{}, err
+	for _, check := range pending {
+		repoConsent := consentFor(check.repository.ID)
+		if err := checkConsentInputs(check.raw, check.inputs, repoConsent); err != nil {
+			return SessionSnapshot{}, sessionError(check.repository.ID, err)
 		}
-		if err := validate(); err != nil {
-			return SessionSnapshot{}, err
+		if !check.raw && check.repository.KeepDir != nil {
+			if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, inventories[check.repository.ID].moveKeep); err != nil {
+				return SessionSnapshot{}, sessionError(check.repository.ID, err)
+			}
 		}
 	}
 	snapshots := map[string]WorkspaceSnapshot{}
@@ -4300,7 +4220,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	var operations savedOperations
-	inProgress, _, err := operation(runner, checkout, CheckoutKey{})
+	inProgress, err := operation(runner, checkout, CheckoutKey{})
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4315,7 +4235,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	worktrees := []SnapshotWorktree{}
 	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
-		treeOperation, _, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		treeOperation, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
 			return err
 		}
@@ -5872,7 +5792,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		observedOrigin = &recorded
 	}
-	operation, canAbort, err := operation(runner, checkout, key)
+	operation, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5894,7 +5814,6 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		IntentToAdd:                    intent,
 		HiddenTrackedEdits:             hiddenEdits,
 		Operation:                      operation,
-		canAbortOperation:              canAbort,
 		Raw:                            raw,
 		RemoteRefsStale:                submodules.remoteRefsStale,
 	}, nil
