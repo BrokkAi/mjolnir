@@ -3461,6 +3461,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	}
 	var originURL, objectFormat string
 	var hasOrigin, fromOrigin bool
+	var recorded checkpoint.RecordedOrigin
 	if seedFromSource {
 		if originURL, hasOrigin, err = configuredOriginURL(executor, checkout.Target, checkout.SourceRepository); err != nil {
 			return nil, err
@@ -3469,14 +3470,27 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		if shallow, partial, objectFormat, err = sourceHistoryIsIncomplete(executor, checkout.Target, checkout.SourceRepository); err != nil {
 			return nil, err
 		}
-		if partial && !hasOrigin {
+		if origin, ok := cloneSeedModeSnapshotOriginURL(mode); ok {
+			if recorded, err = checkpoint.ResolveRecordedOrigin(origin, checkout.WorktreeRoot); err != nil {
+				return nil, err
+			}
+		}
+		if partial && !hasOrigin && recorded == nil {
 			// The words reach every reader of the session; the path stays in
 			// the cause.
 			return nil, core.RefusalPreconditionf("This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly").Wrap(fmt.Errorf("partial clone at %s has no origin remote", checkout.SourceRepository))
 		}
-		// The rest of a shallow checkout's history comes only from origin
-		// (#3393), so without origin its clone is as shallow as it is.
-		fromOrigin = (shallow || partial) && hasOrigin
+		// The rest of an incomplete checkout's history comes only from an
+		// origin (#3393): a snapshot's clone takes it from the origin the
+		// snapshot recorded, which the restore gives the clone, whatever the
+		// checkout's own is now. A snapshot with a history cutoff records
+		// none and must not get later history (core.HistoryCutoff), so its
+		// clone, like one without any origin, is as shallow as the checkout.
+		if _, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
+			fromOrigin = (shallow || partial) && recorded != nil
+		} else {
+			fromOrigin = (shallow || partial) && hasOrigin
+		}
 	}
 	create := func() ([]string, error) {
 		if seedFromSource {
@@ -3501,13 +3515,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				start = *checkout.BaseCommit
 			}
 			if fromOrigin {
-				var recorded checkpoint.RecordedOrigin
-				if origin, ok := cloneSeedModeSnapshotOriginURL(mode); ok {
-					if recorded, err = checkpoint.ResolveRecordedOrigin(origin, checkout.WorktreeRoot); err != nil {
-						return nil, err
-					}
-				}
-				if err := seedCloneFromOrigin(executor, checkout, staging, objectFormat, originURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
+				if err := seedCloneFromOrigin(executor, checkout, staging, objectFormat, hasOrigin, originURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
 					return nil, err
 				}
 			} else {
@@ -3681,7 +3689,9 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 // what it does not hold fails, so staging starts empty, with the checkout's
 // origin and local preferences, and takes origin's branches and tags from
 // origin. For a snapshot that recorded an origin, that origin replaces a
-// different one of the checkout's first (recorded). The checkout lends start, when given, and the snapshot's
+// different one of the checkout's first (recorded); a checkout without
+// origin (hasOrigin false) gives the clone only the recorded one. The
+// checkout lends start, when given, and the snapshot's
 // prerequisites that origin lacks and the checkout holds, which can be its
 // own: fetched after origin, they bring only what origin lacks, which the
 // checkout holds because it made it. The clone fails when neither held all
@@ -3691,7 +3701,7 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 // them. The preferences apply to the fetch from the checkout too, which asks
 // for commits by their IDs, so a rule that redirects it still returns those
 // commits or fails.
-func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat, originURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
+func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, hasOrigin bool, originURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
 	if githubToken == nil {
 		githubToken = core.FixedGithubToken(nil)
 	}
@@ -3705,7 +3715,17 @@ func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWo
 	if _, err := targets.ExecuteChecked(executor, initialize); err != nil {
 		return err
 	}
-	if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
+	// Without an origin of the checkout's, the clone has only the one the
+	// snapshot recorded: the checkout's leftover push URLs are not its.
+	replaced := !hasOrigin
+	if hasOrigin {
+		if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
+			return err
+		}
+	} else if err := appendCloneGitConfig(executor, checkout.Target, staging, []gitConfigEntry{
+		{key: "remote.origin.url", value: recorded.URL()},
+		{key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"},
+	}); err != nil {
 		return err
 	}
 	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
@@ -3713,8 +3733,7 @@ func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWo
 	}
 	// A snapshot's clone fetches the origin the snapshot recorded, which the
 	// restore would give it anyway, rather than the checkout's current one.
-	replaced := false
-	if recorded != nil {
+	if hasOrigin && recorded != nil {
 		var err error
 		if replaced, err = checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: checkout.Target}, staging, recorded); err != nil {
 			return err
