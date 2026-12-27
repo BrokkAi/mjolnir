@@ -2901,12 +2901,14 @@ func TestEverySessionStateIsWordedInEveryLanguage(t *testing.T) {
 }
 
 // A removed SSH machine stays removed when another configured machine shares
-// its host name but logs in as another user or on another port: the session's
-// recorded access settings, not the locator's host alone, say where it runs.
-// A machine that reaches the same host, user and port is the machine renamed,
-// whatever its other SSH options. Without recorded access settings only the
-// host is known, which cannot prove removal.
+// its host name but certainly logs in as another user, on another port or
+// through another EC2 operation: the session's recorded access settings, not
+// the locator's host alone, say where it runs. A user or port that only one
+// side states may be what ~/.ssh/config gives the other, so such a machine
+// may be the removed one renamed and does not prove removal. Without recorded
+// access settings only the host is known, which cannot prove removal either.
 func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T) {
+	t.Setenv("MJOLNIR_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
 	removedID, err := NewMachineID("box")
 	if err != nil {
 		t.Fatal(err)
@@ -2915,44 +2917,49 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, otherUser := "alice", "bob"
-	recorded := SshConnection{Host: "box.example.test", User: &user, ExtraArgs: []string{"-p", "2222"}}
-	session := SessionRecord{
-		State:         SessionStateRunning,
-		MachineID:     &removedID,
-		Target:        TargetLocatorSshBare{Host: recorded.Host, Workspace: "/workspace/s1"},
-		TargetRuntime: &TargetRuntimeSettings{Kind: TargetTemplateSshBare{}.KindName(), Connection: TargetConnectionSsh{SSH: recorded}},
-	}
-	withOther := func(ssh SshConnection) *Config {
-		config := DefaultConfig()
-		config.Machines[otherID] = MachineSsh{SSH: ssh}
-		return &config
-	}
-	removed := func(config *Config) bool {
-		return PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, config)
+	const host = "box.example.test"
+	alice, bob := "alice", "bob"
+	keyOld := filepath.Join(Ec2RecordsDir(), "11111111111111111111111111111111", "id_ed25519")
+	keyNew := filepath.Join(Ec2RecordsDir(), "22222222222222222222222222222222", "id_ed25519")
+	ssh := func(user *string, key *string, args ...string) SshConnection {
+		return SshConnection{Host: host, User: user, IdentityFile: key, ExtraArgs: args}
 	}
 	for _, c := range []struct {
-		name    string
-		other   SshConnection
-		removed bool
+		name            string
+		recorded, other SshConnection
+		removed         bool
 	}{
-		{"another user", SshConnection{Host: recorded.Host, User: &otherUser, ExtraArgs: []string{"-p", "2222"}}, true},
-		{"the default port", SshConnection{Host: recorded.Host, User: &user}, true},
-		{"another port", SshConnection{Host: recorded.Host, User: &user, ExtraArgs: []string{"-p", "22"}}, true},
-		{"no user", SshConnection{Host: recorded.Host, ExtraArgs: []string{"-p", "2222"}}, true},
-		{"renamed with other options", SshConnection{Host: recorded.Host, User: &user, ExtraArgs: []string{"-o", "ServerAliveInterval=30", "-p2222"}}, false},
+		{"another user", ssh(&alice, nil), ssh(&bob, nil), true},
+		{"another user by -l", ssh(&alice, nil), ssh(nil, nil, "-l", "bob"), true},
+		{"another port", ssh(nil, nil, "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
+		{"another port by -o", ssh(nil, nil, "-o", "Port=2222"), ssh(nil, nil, "-p", "22"), true},
+		{"another EC2 operation", ssh(&alice, &keyOld), ssh(&alice, &keyNew), true},
+		{"an EC2 key on a plain machine", ssh(&alice, &keyOld), ssh(&alice, nil), true},
+		{"renamed with the port written out", ssh(nil, nil), ssh(nil, nil, "-p", "22"), false},
+		{"renamed with another port only the machine states", ssh(nil, nil), ssh(nil, nil, "-p2222"), false},
+		{"renamed with the user written out", ssh(nil, nil), ssh(&alice, nil), false},
+		{"renamed with the user given by -l", ssh(&alice, nil), ssh(nil, nil, "-l", "alice"), false},
+		{"renamed with the user given by -o", ssh(&alice, nil), ssh(nil, nil, "-o", "User=alice"), false},
+		{"renamed with other options", ssh(&alice, &keyOld, "-p", "2222"), ssh(&alice, &keyOld, "-o", "ServerAliveInterval=30", "-p2222"), false},
 	} {
-		config := withOther(c.other)
-		if got := removed(config); got != c.removed {
+		session := SessionRecord{
+			State:         SessionStateRunning,
+			MachineID:     &removedID,
+			Target:        TargetLocatorSshBare{Host: host, Workspace: "/workspace/s1"},
+			TargetRuntime: &TargetRuntimeSettings{Kind: TargetTemplateSshBare{}.KindName(), Connection: TargetConnectionSsh{SSH: c.recorded}},
+		}
+		config := DefaultConfig()
+		config.Machines[otherID] = MachineSsh{SSH: c.other}
+		if got := PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, &config); got != c.removed {
 			t.Errorf("%s: PlacementNoLongerConfigured = %v, want %v", c.name, got, c.removed)
 		}
-		if got := session.HasLiveCheckout(config); got == c.removed {
+		if got := session.HasLiveCheckout(&config); got == c.removed {
 			t.Errorf("%s: HasLiveCheckout = %v, want %v", c.name, got, !c.removed)
 		}
-	}
-
-	session.TargetRuntime = nil
-	if removed(withOther(SshConnection{Host: recorded.Host, User: &otherUser})) {
-		t.Error("a placement without recorded access settings proved removal from its host name")
+		if c.name == "another user" {
+			if PlacementNoLongerConfigured(session.Target, session.MachineID, nil, &config) {
+				t.Error("a placement without recorded access settings proved removal from its host name")
+			}
+		}
 	}
 }

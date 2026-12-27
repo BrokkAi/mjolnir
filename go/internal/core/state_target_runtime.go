@@ -346,6 +346,41 @@ func sameSSHPlace(recorded, now SshConnection) bool {
 	return location(&recorded).SameLocation(location(&now))
 }
 
+// sshPlacesDiffer reports whether two SSH connections certainly reach
+// different places: another host or EC2 operation, or a login user or port
+// that both state and that differ. It is sameSSHPlace with the opposite
+// doubt: an omitted user or port may be what the other states, since
+// ~/.ssh/config can supply it, so only a conflict between stated values
+// counts. Use it to prove a placement left a machine; use sameSSHPlace to
+// decide that a machine answers for one.
+func sshPlacesDiffer(recorded, now SshConnection) bool {
+	recOp, recOK := Ec2OperationOf(recorded)
+	nowOp, nowOK := Ec2OperationOf(now)
+	if recOK != nowOK || recOp != nowOp || recorded.Host != now.Host {
+		return true
+	}
+	differ := func(a, b string, aOK, bOK bool) bool { return aOK && bOK && a != b }
+	recUser, recUserOK := statedSSHUser(recorded)
+	nowUser, nowUserOK := statedSSHUser(now)
+	recPort, recPortOK := sshLocationOption(recorded.ExtraArgs, 'p', "port")
+	nowPort, nowPortOK := sshLocationOption(now.ExtraArgs, 'p', "port")
+	return differ(recUser, nowUser, recUserOK, nowUserOK) ||
+		differ(recPort, nowPort, recPortOK && recPort != "", nowPortOK && nowPort != "")
+}
+
+// statedSSHUser is the login user a connection states, if any. OpenSSH
+// takes -l or -o User= ahead of the destination's user@, and the extra
+// arguments precede the destination.
+func statedSSHUser(ssh SshConnection) (string, bool) {
+	if user, ok := sshLocationOption(ssh.ExtraArgs, 'l', "user"); ok && user != "" {
+		return user, true
+	}
+	if ssh.User != nil && *ssh.User != "" {
+		return *ssh.User, true
+	}
+	return "", false
+}
+
 // WithCurrentSSHOptions is these recorded settings with the SSH options
 // current now gives the same target, or nil when there is nothing to take
 // from it.
