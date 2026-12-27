@@ -13,13 +13,16 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// The launch options, the new-session preflight and the New action's
-// validation answer from the daemon's current view (BrowserSource.Views), not
-// from the cached snapshot watch that a writer must have refreshed (#3333).
+// The launch options, the new-session preflight, the New action's
+// validation and the session list answer from the daemon's current view
+// (BrowserSource.Views), not from the cached snapshot watch that a writer
+// must have refreshed (#3333): a list right after a create shows the new
+// session (#3367).
 // When that view cannot be read, they answer 503 with a fixed text and log
 // the cause.
 func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 	const bundle = "fresh-bundle"
+	const session = "fresh-session"
 	const failure = "viewer-state-secret-failure"
 	var logs bytes.Buffer
 	previous := slog.Default()
@@ -45,6 +48,16 @@ func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 			},
 		},
 		{
+			name:    "session list",
+			method:  http.MethodGet,
+			target:  "/api/v1/sessions",
+			headers: apiBearer,
+			listsNew: func(t *testing.T, body string) bool {
+				t.Helper()
+				return strings.Contains(body, `"id":"`+session+`"`)
+			},
+		},
+		{
 			name:    "phone preflight",
 			method:  http.MethodPost,
 			target:  "/api/v1/preflight/new",
@@ -60,13 +73,16 @@ func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// The cached snapshot lacks the bundle; the current view has it,
-			// or cannot be read.
+			// The cached snapshot lacks the bundle and the session; the
+			// current view has them, or cannot be read.
 			stale := sampleSnapshot()
 			fresh := sampleSnapshot()
 			added := fresh.Bundles[0]
 			added.ID = bundle
 			fresh.Bundles = append(slices.Clone(fresh.Bundles), added)
+			created := *firstSession(&fresh)
+			created.ID = session
+			fresh.Sessions.Push(created)
 			var viewErr error
 			app := newPlainViewerApp(t)
 			options := app.server.options

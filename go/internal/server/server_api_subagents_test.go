@@ -15,9 +15,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1316,91 +1316,46 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 }
 
-// A spawn answers 201 with its child once the child is registered, even when
-// the watch has not caught up: from the daemon's newest view when that lists
-// the child, and otherwise, when that view cannot be read or does not list the
-// child yet, from what the spawn knows of it. An error there would not tell
-// the caller the child's ID, and a retry would start a second child.
-func TestASpawnAnswersItsChildBeforeTheWatchCatchesUp(t *testing.T) {
-	for _, test := range []struct {
-		name     string
-		listed   bool
-		viewErr  error
-		starting bool
-	}{
-		{name: "newest view lists the child", listed: true},
-		{name: "newest view cannot be read", viewErr: errors.New("private capture failure"), starting: true},
-		{name: "newest view does not list the child", starting: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			_, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
-				session := firstSession(snapshot)
-				session.HarnessKind = "codex"
-				session.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-			})
-			cached := server.snapshotTx.Borrow()
-			parent := *firstSession(&cached)
-			newest := cached
-			if test.listed {
-				child := parent
-				child.ID = spawnedChild
-				child.Title = "spawned child"
-				newest.Sessions.Push(child)
-			}
-			reads := 0
-			server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
-				reads++
-				if test.viewErr != nil {
-					return BrowserViews{}, test.viewErr
-				}
-				return BrowserViews{Current: &newest}, nil
-			}
-			app := serve(server.options)
-			response := postJSON(app, fmt.Sprintf("/api/v1/sessions/%s/subagents", parent.ID), apiBearer,
-				`{"task_name":"probe","instructions":"say ready"}`)
+func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		session := firstSession(snapshot)
+		session.HarnessKind = "codex"
+		session.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	})
+	snapshot := server.snapshotTx.Borrow()
+	parent := firstSession(&snapshot).ID
 
-			if response.Code != http.StatusCreated {
-				t.Fatalf("status = %d, want 201: %s", response.Code, response.Body.String())
-			}
-			if reads != 1 {
-				t.Errorf("the newest view was read %d times, want once, for the child", reads)
-			}
-			if strings.Contains(response.Body.String(), "private capture failure") || strings.Contains(response.Body.String(), "request_key") {
-				t.Fatalf("the answer carries the capture failure or the request key: %s", response.Body.String())
-			}
-			var view SubagentView
-			if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil {
-				t.Fatalf("the answer does not decode as a SubagentView: %v: %s", err, response.Body.String())
-			}
-			if view.ParentSessionID != parent.ID || view.TaskName != "probe" || view.Session.ID != spawnedChild {
-				t.Fatalf("parent %q, task %q, child %q: %s", view.ParentSessionID, view.TaskName, view.Session.ID, response.Body.String())
-			}
-			if !test.starting {
-				if view.Session.Title != "spawned child" {
-					t.Fatalf("the child is not the newest view's row: %s", response.Body.String())
-				}
-				return
-			}
-			want := ApiSession{
-				Attention:       core.SessionAttentionUnknown,
-				BackgroundTasks: []ViewerBackgroundTask{},
-				Subagents:       core.SubagentPolicy{Mode: core.SubagentPolicyNative},
-				ID:              spawnedChild,
-				WorkspaceID:     parent.WorkspaceID,
-				Title:           "probe",
-				HarnessKind:     "codex",
-				ProfileID:       parent.ProfileID,
-				TargetID:        parent.TargetID,
-				BundleID:        parent.BundleID,
-				State:           core.SessionStateProvisioning.AsStr(),
-				Lifecycle:       sessionruntime.ViewerLifecycleCategoryStarting,
-				ChatPhase:       ViewerChatPhaseIdle,
-				ConfigOptions:   []ViewerConfigOption{},
-			}
-			if !reflect.DeepEqual(view.Session, want) {
-				t.Fatalf("starting child = %+v\nwant %+v", view.Session, want)
-			}
+	// The child reaches the snapshot a moment after the spawn returns from the
+	// controller, which is what happens in a live daemon.
+	var publisher sync.WaitGroup
+	publisher.Add(1)
+	go func() {
+		defer publisher.Done()
+		time.Sleep(150 * time.Millisecond)
+		server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+			child := *firstSession(snapshot)
+			child.ID = spawnedChild
+			child.Title = "spawned child"
+			snapshot.Sessions.Push(child)
 		})
+	}()
+
+	response := postJSON(app, fmt.Sprintf("/api/v1/sessions/%s/subagents", parent), apiBearer,
+		`{"task_name":"probe","instructions":"say ready"}`)
+	publisher.Wait()
+
+	if response.Code != 201 {
+		t.Fatalf("status = %d, want 201: %s", response.Code, response.Body.String())
+	}
+	body := jsonBody(t, response)
+	if got := body["session"].(map[string]any)["id"]; got != spawnedChild {
+		t.Fatalf("session id = %v, want %s: %v", got, spawnedChild, body)
+	}
+	if body["task_name"] != "probe" {
+		t.Fatalf("task_name = %v", body["task_name"])
+	}
+	if _, present := body["request_key"]; present {
+		t.Fatalf("the response carries a request_key: %v", body)
 	}
 }
 

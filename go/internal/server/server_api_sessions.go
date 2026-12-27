@@ -137,7 +137,12 @@ func listSessions(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
-	snapshot := state.snapshotRx.Borrow()
+	// A list has no session to miss, so it reads the daemon's newest view: a
+	// session created a moment ago is listed before the watch catches up.
+	snapshot, err := currentViewerSnapshot(state)
+	if err != nil {
+		return nil, err
+	}
 	sessions := make([]ApiSession, 0, snapshot.Sessions.Len())
 	for record := range snapshot.Sessions.Iter() {
 		if !query.All && record.isSubagentSession {

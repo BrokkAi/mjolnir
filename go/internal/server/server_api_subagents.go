@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -26,9 +25,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -51,16 +50,20 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if err != nil {
 		return nil, err
 	}
-	var parent ViewerSession
+	var (
+		parentHarnessKind string
+		parentProfileID   string
+		parentPolicy      core.SubagentPolicy
+	)
 	{
 		snapshot := state.snapshotRx.Borrow()
-		_, row, err := sessionView(state, &snapshot, parentSessionID)
+		_, parent, err := sessionView(state, &snapshot, parentSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
-		parent = *row
+		parentHarnessKind, parentProfileID, parentPolicy = parent.HarnessKind, parent.ProfileID, parent.Subagents
 	}
-	parentHarness, err := core.ParseHarnessKind(parent.HarnessKind)
+	parentHarness, err := core.ParseHarnessKind(parentHarnessKind)
 	if err != nil {
 		return nil, ApiFailureConflict(err.Error())
 	}
@@ -78,7 +81,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if request.TaskType != nil && *request.TaskType != "" {
 		taskType = *request.TaskType
 	}
-	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID}, backend, parent.ProfileID, &parent.Subagents, taskType)
+	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID}, backend, parentProfileID, &parentPolicy, taskType)
 	if err != nil {
 		return nil, err
 	}
@@ -119,44 +122,15 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, ApiFailureConflictf("sub-agent creation failed: %v", err)
 	}
 	selection.Reservation.CommitSession(&relation.ChildSessionID)
-	// The child is registered and starting, so the answer is a success
-	// whatever the view says: a failure here would not tell the caller the
-	// child's ID, and a retry would start a second child. When the view
-	// cannot show the child, the answer is what this spawn knows of it.
-	session := startingSubagentSession(&parent, &relation, selection.SelectedHarness)
-	snapshot := state.snapshotRx.Borrow()
-	if _, child, err := sessionView(state, &snapshot, relation.ChildSessionID); err != nil {
-		slog.Warn("answering a started sub-agent without its session view", "parent_session_id", parentSessionID, "child_session_id", relation.ChildSessionID, "error", err)
-	} else {
-		session = ApiSessionFromViewer(child, requestLocalizer(ctx))
+	session, err := awaitSessionRecord(ctx, state, relation.ChildSessionID)
+	if err != nil {
+		return nil, err
 	}
 	return JSONResponse(http.StatusCreated, SubagentView{
 		ParentSessionID: parentSessionID,
 		TaskName:        relation.TaskName,
 		Session:         session,
 	}), nil
-}
-
-// startingSubagentSession is a just-started child as its spawn knows it: in
-// the parent's workspace, on its target and bundle, with the spawn's profile
-// and harness, still starting.
-func startingSubagentSession(parent *ViewerSession, relation *core.SubagentRecord, harness core.HarnessKind) ApiSession {
-	return ApiSession{
-		Attention:       core.SessionAttentionUnknown,
-		BackgroundTasks: []ViewerBackgroundTask{},
-		Subagents:       core.SubagentPolicy{Mode: core.SubagentPolicyNative},
-		ID:              relation.ChildSessionID,
-		WorkspaceID:     parent.WorkspaceID,
-		Title:           relation.TaskName,
-		HarnessKind:     harness.ID(),
-		ProfileID:       relation.ProfileID,
-		TargetID:        parent.TargetID,
-		BundleID:        parent.BundleID,
-		State:           core.SessionStateProvisioning.AsStr(),
-		Lifecycle:       sessionruntime.ViewerLifecycleCategoryStarting,
-		ChatPhase:       ViewerChatPhaseIdle,
-		ConfigOptions:   []ViewerConfigOption{},
-	}
 }
 
 // ReservationSlot is a shared handle for an in-flight quota placement
@@ -1540,6 +1514,51 @@ func noProfileOffers(model string, offered []accounts.SubagentCandidate, unavail
 		message = l10n.Msg("%s Offered: %s.", message, strings.Join(offers, "; "))
 	}
 	return &candidateRefusal{base: message, status: http.StatusBadRequest, unchecked: slices.Clone(unavailable)}
+}
+
+// snapshotCatchUp is how long a just-created session is waited for in the
+// viewer snapshot.
+//
+// The snapshot is republished on a tick, so a child registered a moment ago is
+// usually not in it yet. Answering "unknown session" for a spawn that
+// succeeded tells the caller its child does not exist while that child is
+// starting, and invites it to spawn a second one.
+const snapshotCatchUp = 10 * time.Second
+
+func awaitSessionRecord(ctx context.Context, state *serverState, sessionID string) (ApiSession, error) {
+	snapshotRx := state.snapshotRx.Clone()
+	defer snapshotRx.Close()
+	deadline := time.NewTimer(snapshotCatchUp)
+	defer deadline.Stop()
+	for {
+		// The borrow ends before the wait: a reader that holds the snapshot
+		// across it would block every other reader.
+		snapshot := snapshotRx.Borrow()
+		if session, found := snapshot.Sessions.Get(sessionID); found {
+			return ApiSessionFromViewer(session, requestLocalizer(ctx)), nil
+		}
+		select {
+		case <-snapshotRx.ChangedReady():
+			if err := snapshotRx.Changed(ctx); err != nil {
+				if errors.Is(err, async.ErrChannelClosed) {
+					// The publisher is gone: nothing more will arrive.
+					return ApiSession{}, apiFailureShutdown(state)
+				}
+				return ApiSession{}, ApiFailureFromError(ctx, err)
+			}
+		case <-deadline.C:
+			snapshot := snapshotRx.Borrow()
+			_, record, err := sessionView(state, &snapshot, sessionID)
+			if err != nil {
+				return ApiSession{}, ApiFailureFromError(ctx, err)
+			}
+			return ApiSessionFromViewer(record, requestLocalizer(ctx)), nil
+		case <-state.shutdown.Done():
+			return ApiSession{}, apiFailureShutdown(state)
+		case <-ctx.Done():
+			return ApiSession{}, ApiFailureFromError(ctx, ctx.Err())
+		}
+	}
 }
 
 // listSubagents is `GET /api/v1/sessions/{session_id}/subagents`: a
