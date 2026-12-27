@@ -5758,7 +5758,7 @@ func problemLines(problems string) []string {
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
-	paths, err := untrackedPaths(runner, checkout)
+	paths, err := untrackedPaths(runner, checkout, nil)
 	unreadable, err := keepUnreadable(checkout, nil, err)
 	if err != nil {
 		return WorkspaceInventory{}, err

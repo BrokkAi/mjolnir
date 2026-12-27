@@ -341,21 +341,16 @@ func GitlinkPaths(listed []byte) ([]string, error) {
 // submodule that cannot be listed is logged and left out, so previewing the
 // retained files cannot block a suspend on a stale submodule Git directory.
 func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
-	paths, err := untrackedPaths(runner, checkout)
-	// The scan names each folder it could not search and each submodule
-	// whose .git file Git cannot open. A submodule at or below one of them
-	// is not looked up again: the lookup would fail on the same folder and
-	// name it a second time.
+	paths, err := untrackedPaths(runner, checkout, notices)
+	// The scan names each folder it could not search. A submodule at or
+	// below one of them is not looked up again: the lookup would fail on
+	// the same folder and name it a second time.
 	var named []string
 	if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
 		*notices = append(*notices, problem.Error())
 		named = problem.Folders
 	} else if err != nil {
-		// The checkout stays in place and this listing is only shown, so
-		// Git's failure, such as a submodule whose .git file it cannot
-		// open, is reported with what was listed rather than ending the
-		// preview.
-		*notices = append(*notices, err.Error())
+		return nil, err
 	}
 	links, err := gitlinks(runner, checkout)
 	if err != nil {
@@ -746,7 +741,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			continue
 		}
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
-		files, err := untrackedPaths(runner, directory)
+		files, err := untrackedPaths(runner, directory, nil)
 		if err := inspection.recordUnreadable(err); err != nil {
 			return err
 		}

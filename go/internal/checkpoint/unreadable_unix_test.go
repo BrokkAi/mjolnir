@@ -3038,30 +3038,34 @@ func TestAFolderOfHiddenIndexEntriesThatCannotBeSearchedIsUnreadable(t *testing.
 				}
 				slices.Sort(want)
 
+				// Git cannot compare past the unreadable .git file, so a
+				// captured checkout stops on Git's failure; the preview of
+				// the kept checkout below still names every folder.
 				inventory, inventoryErr := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+				_, captureErr := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw.pack"), anyConsent(), nil)
 				if other == "with git file" {
 					requireGitFailure(t, inventoryErr)
-					return
-				}
-				if inventoryErr != nil {
-					t.Fatal(inventoryErr)
-				}
-				var refused []string
-				for _, blocker := range inventory.Blockers {
-					if problem, ok := blocker.Kind.(SnapshotRefusedUnreadableCheckout); ok {
-						refused = append(refused, problem.Folders...)
-						lines := strings.Split(problem.Problems, "\n")
-						if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
-							t.Errorf("inventory problems %q repeat a line", problem.Problems)
+					requireGitFailure(t, captureErr)
+				} else {
+					if inventoryErr != nil {
+						t.Fatal(inventoryErr)
+					}
+					var refused []string
+					for _, blocker := range inventory.Blockers {
+						if problem, ok := blocker.Kind.(SnapshotRefusedUnreadableCheckout); ok {
+							refused = append(refused, problem.Folders...)
+							lines := strings.Split(problem.Problems, "\n")
+							if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
+								t.Errorf("inventory problems %q repeat a line", problem.Problems)
+							}
 						}
 					}
-				}
-				if !slices.Equal(refused, want) {
-					t.Errorf("inventory refuses folders %q, want %q", refused, want)
-				}
-				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw.pack"), anyConsent(), nil)
-				if problem, ok := refusedAs[SnapshotRefusedUnreadableCheckout](err); !ok || !slices.Equal(problem.Folders, want) {
-					t.Errorf("raw capture error %v, want folders %q unreadable", err, want)
+					if !slices.Equal(refused, want) {
+						t.Errorf("inventory refuses folders %q, want %q", refused, want)
+					}
+					if problem, ok := refusedAs[SnapshotRefusedUnreadableCheckout](captureErr); !ok || !slices.Equal(problem.Folders, want) {
+						t.Errorf("raw capture error %v, want folders %q unreadable", captureErr, want)
+					}
 				}
 
 				snapGit(r.checkout, "remote", "rename", "origin", "kept")

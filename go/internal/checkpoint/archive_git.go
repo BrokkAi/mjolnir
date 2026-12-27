@@ -6067,8 +6067,10 @@ func walkUntracked(runner GitCommandRunner, checkout string, global []string, op
 	return output, scanWarning(output.Stderr), nil
 }
 
-// untrackedPaths lists the untracked files and repositories replacing tracked files.
-func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
+// untrackedPaths lists the untracked files and repositories replacing tracked
+// files. notices is the retained-files preview's, or nil for a checkout that
+// is captured (repositoriesInPlaceOfFiles).
+func untrackedPaths(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	listed, err := scanUntracked(runner, checkout, nil)
 	if err != nil {
 		return nil, err
@@ -6077,7 +6079,7 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	nested, err := repositoriesInPlaceOfFiles(runner, checkout)
+	nested, err := repositoriesInPlaceOfFiles(runner, checkout, notices)
 	return append(paths, nested...), err
 }
 
@@ -6091,12 +6093,18 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // Check the paths Git reports and the ones it skips because they are
 // marked skip-worktree or assume-unchanged. If Git cannot compare the
 // index with the disk, check every indexed file. The repositories found
-// are returned with Git's failure, or with Git's refusal and the folders
-// that refused a lookup, which Git's scans do not name when they skip every
-// path behind one.
-func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
+// are returned with Git's refusal and the folders that refused a lookup,
+// which Git's scans do not name when they skip every path behind one.
+//
+// Git's failure to compare is returned at once, unless notices, the
+// retained-files preview's, is given: that checkout stays in place and the
+// list is only shown, so the failure is noted there and every indexed file
+// is checked instead.
+func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	action := "list the tracked files that are gone"
 	scan, scanErr := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
+	// Every indexed file is checked when Git could not compare.
+	everyFile := scanErr != nil
 	changed := map[string]bool{}
 	if scanErr == nil {
 		records, err := diffRecords(scan.Stdout)
@@ -6111,6 +6119,12 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 				changed[string(change.path)] = true
 			}
 		}
+	} else if _, refused := errors.AsType[*unreadableCheckoutError](scanErr); !refused {
+		if notices == nil || scan.Status == 0 {
+			return nil, scanErr
+		}
+		*notices = append(*notices, scanErr.Error())
+		scanErr = nil
 	}
 	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}}, action)
 	if err != nil {
@@ -6121,7 +6135,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 	var candidates []*indexEntry
 	var entry indexEntry
 	keep := func() {
-		if entry.raw != nil && !entry.gitlink && (scanErr != nil || entry.hidden || changed[string(entry.raw)]) {
+		if entry.raw != nil && !entry.gitlink && (everyFile || entry.hidden || changed[string(entry.raw)]) {
 			candidates = append(candidates, &indexEntry{raw: entry.raw})
 		}
 	}
@@ -6146,10 +6160,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 	if err != nil {
 		return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
 	}
-	refusal, refused := errors.AsType[*unreadableCheckoutError](scanErr)
-	if scanErr != nil && !refused {
-		return found, scanErr
-	}
+	refusal, _ := errors.AsType[*unreadableCheckoutError](scanErr)
 	if refusal != nil {
 		for _, folder := range refusal.Folders {
 			delete(denied, folder)
