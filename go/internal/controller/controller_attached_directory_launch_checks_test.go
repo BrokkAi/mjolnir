@@ -98,7 +98,7 @@ func TestMoveAndResumeOntoNitroKeepASavedDirectoryTheLaunchChecksRefuse(t *testi
 						AdditionalMounts:        requested,
 						SkipKeepPaths:           []string{},
 					}
-					_, err = controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil)
+					_, err = controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil, nil)
 				case "resume":
 					metadata := WriteNetworkCheckpointArchive(archiveDirectory, sessionID, 7)
 					archive, archiveErr := checkpoint.VerifyArchiveStreaming(metadata.ArchivePath)

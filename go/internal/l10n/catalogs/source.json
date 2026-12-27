@@ -26888,6 +26888,7 @@
     },
     "profile %s is unavailable: %s": {
       "in": [
+        "internal/controller/controller_move_session_prepare.go",
         "internal/server/server_api_subagents.go"
       ]
     },
