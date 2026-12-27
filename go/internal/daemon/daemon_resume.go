@@ -1436,11 +1436,18 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 	return err
 }
 
-func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string) error {
+// recoverDestruction finishes a destroy an earlier daemon began. startupHold
+// is the startup admission the caller holds, or nil. It is given up once the
+// destroy has registered: the destroy took its own "session destroy" hold
+// before that, and a handoff waits for that hold only up to
+// core.DestroyWaitBound, so a startup hold kept for the rest of the destroy
+// would make the handoff wait for all of it (#3374).
+func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) error {
 	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
 	if err != nil {
 		return err
 	}
+	startupHold.Release()
 	_, err = waitStartedLifecycle(ctx, started)
 	return err
 }

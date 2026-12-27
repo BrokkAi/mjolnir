@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -285,5 +286,95 @@ func TestStartupSuspendRecoverySkipsSessionResumedBeforeAdmission(t *testing.T) 
 	parkedMust(t, err)
 	if snapshot.State == nil || *snapshot.State != core.SessionStateRunning || snapshot.CloseKind != nil || consent != nil {
 		t.Fatalf("resumed session = %+v, consent = %+v", snapshot, consent)
+	}
+}
+
+// A recovered destroy holds its own "session destroy" admission, which a
+// handoff waits for only up to DestroyWaitBound. Once that destroy has
+// registered, the startup recovery that started it must stop holding the
+// gate, or the handoff waits for the whole destroy (#3374).
+func TestStartupDestroyRecoveryLeavesTheHandoffToTheDestroyHold(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	state, recovery, upgrades := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	// The coordinator stays reachable for the whole test: dropping it closes
+	// the session gate.
+	defer func() { _ = upgrades }()
+	workspace, err := store.CreateWorkspace("Destroy recovery")
+	parkedMust(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	session := runtimeTestSession(sessionID, workspace.ID, core.SessionStateError)
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(sessionID)}
+	resumeSaveSession(t, &session)
+	// The registered destroy waits for this slot before its work runs, as a
+	// destroy of a slow target is still running when a handoff asks.
+	sessionHold, refusal := recovery.TryEnterForeground(sessionID, "test session reservation", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatalf("the session slot was refused: %+v", refusal)
+	}
+	// As runDaemonRuntime does: the recovery task holds a clone of the
+	// startup admission, and the daemon gives up its own once it serves.
+	startup, err := core.UpgradeStartupRecovery()
+	parkedMust(t, err)
+	hold := startup.Clone()
+	startup.Release()
+	gate := core.UpgradeGate()
+	// The last point before the destroy registers: the startup hold must
+	// still be held there, and the destroy's own hold already taken, so the
+	// gate is never left without either.
+	beforeRegistration := make(chan []string, 1)
+	lifecycleCommitDecided = func(id string) {
+		if id == sessionID {
+			beforeRegistration <- gate.ActiveLabels()
+		}
+	}
+	t.Cleanup(func() { lifecycleCommitDecided = nil })
+	recovered := make(chan error, 1)
+	go func() {
+		defer hold.Release()
+		recovered <- state.recoverDestruction(ctx, sessionID, hold)
+	}()
+	pollDaemonTest(t, daemonTestWait, "recovered destroy registration", func() bool {
+		return withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[sessionID] != nil })
+	})
+	if labels := <-beforeRegistration; !slices.Contains(labels, "daemon startup recovery") ||
+		!slices.ContainsFunc(labels, func(label string) bool { return strings.HasPrefix(label, core.DestroyLabel) }) {
+		t.Fatalf("blockers just before the recovered destroy registered = %v, want the startup hold and the destroy hold", labels)
+	}
+	defer gate.ExpireDrainForTest()
+	onlyDestroys := func() bool {
+		labels := gate.ActiveLabels()
+		return len(labels) != 0 && !slices.ContainsFunc(labels, func(label string) bool { return !strings.HasPrefix(label, core.DestroyLabel) })
+	}
+	for deadline := time.Now().Add(daemonTestWait); !onlyDestroys(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("blockers while the recovered destroy runs = %v, want only %q", gate.ActiveLabels(), core.DestroyLabel)
+		}
+	}
+	// Only destroys hold the gate, so the handoff waits for them up to the
+	// destroy bound and no longer.
+	if gate.TryClose() {
+		t.Fatal("the gate closed while the recovered destroy ran")
+	}
+	if !gate.DestroysHoldTheStop() {
+		t.Fatal("the recovered destroy does not hold the stop")
+	}
+	sessionHold.Release()
+	select {
+	case err := <-recovered:
+		parkedMust(t, err)
+	case <-ctx.Done():
+		t.Fatal("the recovered destroy never finished")
+	}
+	if record := resumeDurableRecord(t, sessionID); record != nil {
+		t.Fatalf("the recovered destroy left the session: %+v", record)
+	}
+	// The destroy's own writes can still be settling, as each holds admission.
+	pollDaemonTest(t, daemonTestWait, "admission released after the destroy", func() bool { return len(gate.ActiveLabels()) == 0 })
+	if !gate.TryClose() {
+		t.Fatal("nothing holds admission, but the handoff is refused")
 	}
 }
