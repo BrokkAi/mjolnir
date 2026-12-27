@@ -233,3 +233,27 @@ func TestWorkspacePublicationLeavesTheCheckoutsSettingsOutOfALocalUploadPack(t *
 	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
 }
+
+// A remote whose URL only a file under .git/remotes gives, with a fetch
+// refspec in the checkout's configuration, is not in the copy of the
+// configuration the publication check reads (#3190). The check then
+// contacts the accepted URL itself, as it does when no remote leads to it.
+func TestWorkspacePublicationReachesALegacyRemoteByItsURL(t *testing.T) {
+	checkout, _, head, _ := transportOnlyCheckout(t, "local")
+	root := filepath.Dir(checkout)
+	store.TestGit(checkout, []string{"config", "--unset", "url.fakehost:" + root + "/.insteadOf"})
+	store.TestGit(checkout, []string{"config", "--unset", "remote.origin.url"})
+	accepted := "fakehost:" + root + "/remote.git"
+	remotes := filepath.Join(checkout, ".git", "remotes")
+	requireNoError(t, os.MkdirAll(remotes, 0o755))
+	requireNoError(t, os.WriteFile(filepath.Join(remotes, "origin"), []byte("URL: "+accepted+"\n"), 0o644))
+	if got := strings.TrimSpace(store.TestGit(checkout, []string{"remote", "get-url", "origin"})); got != accepted {
+		t.Fatalf("the legacy origin resolves to %q, want %s", got, accepted)
+	}
+	project := core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+	}
+	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
+	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}

@@ -71,6 +71,8 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 	appendTo(local, "[remote \"origin\"]\n\turl = fakehost:remote.git\n"+
 		"[includeIf \"onbranch:**\"]\n\tpath = "+slash+"/branch.inc\n"+
 		"[mj]\n\tprecedence = checkout\n"+
+		"[remote \"dotted.name\"]\n\turl = fakehost:elsewhere.git\n"+
+		"[remote \"fetch-only\"]\n\tfetch = +refs/heads/*:refs/remotes/fetch-only/*\n"+
 		"[trace2]\n\teventTarget = "+slash+"/trace\n"+
 		"[safe]\n\tdirectory = *\n"+
 		"[x \"sub \\\"q\\\" \\\\ .dots\"]\n\tvalue = \"line\\none\\ttab\r cr \xff  end \"\n")
@@ -111,6 +113,11 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 		if !slices.Contains(want, setting) {
 			t.Fatalf("the fixture's configuration lacks %q: %q", setting, want)
 		}
+	}
+	// The remotes chosen among are those `git remote` lists.
+	listed := strings.Fields(git(main, "remote"))
+	if got := configuredRemotes(live); !slices.Equal(got, listed) || len(listed) != 3 {
+		t.Fatalf("configured remotes %q, git remote lists %q", got, listed)
 	}
 	dir := t.TempDir()
 	source, err := ReadCheckoutSource(ProcessExecutor{}, main, "fakehost:"+slash+"/remote.git", dir)
@@ -166,8 +173,10 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 		t.Fatalf("frozen origin resolves to %q", got)
 	}
 	// Edits of the checkout's remote, a file it includes and the
-	// environment change nothing a frozen command reads.
+	// environment change nothing a frozen command reads, even with the
+	// checkout's Git directory as GIT_COMMON_DIR.
 	git(main, "config", "remote.origin.url", "fakehost:evil.git")
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(main, ".git"))
 	appendTo(filepath.Join(root, "global.inc"), "[url \"fakehost:"+slash+"/evil/\"]\n\tinsteadOf = fakehost:\n")
 	t.Setenv("GIT_CONFIG_VALUE_0", "edited")
 	if got := frozen(); !slices.Equal(got, want) {
