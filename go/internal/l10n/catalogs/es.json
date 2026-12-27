@@ -525,6 +525,7 @@
     "%.1fT": "%.1fT",
     "%3d%% share": "%3d %% de proporción",
     "%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]": "%[1]s se autentica con %[2]s, que no está definido ni en el entorno con el que se inició Mjolnir ni en [profiles.%[3]s.environment]; exporta %[2]s y ejecuta `%[4]s`, o ponlo en secrets.toml y agrega `%[2]s = { from_secret = \"%[2]s\" }` en [profiles.%[3]s.environment]",
+    "%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the key under that name in [profiles.%[3]s.environment], for example `PROVIDER_API_KEY = { from_env = \"%[2]s\" }`": "%[1]s usa %[2]s como clave del proveedor de modelos, pero Mjolnir nunca entrega %[2]s a un harness porque contiene credenciales de GitHub. Cambia `env_key` en %[1]s a otro nombre y proporciona la clave con ese nombre en [profiles.%[3]s.environment], por ejemplo `PROVIDER_API_KEY = { from_env = \"%[2]s\" }`",
     "%d (default)": "%d (predeterminado)",
     "%d (disabled)": "%d (desactivado)",
     "%d CPU": {

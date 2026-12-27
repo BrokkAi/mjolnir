@@ -1955,6 +1955,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the key under that name in [profiles.%[3]s.environment], for example `PROVIDER_API_KEY = { from_env = \"%[2]s\" }`": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%d (default)": {
       "in": [
         "internal/client/settings_schema.go"
