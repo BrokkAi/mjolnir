@@ -29557,6 +29557,11 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "the daemon cannot reach this session's worker (relay state %s), so the prompt was not submitted; check `mj sessions --session %s`": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
       "in": [
         "internal/cli/main.go"
@@ -30448,6 +30453,11 @@
     "this session's project is a directory without a committed Git checkout, so its checkpoint holds no Git work to export": {
       "in": [
         "internal/controller/controller_checkpoint_export.go"
+      ]
+    },
+    "this session's worker did not report within %d seconds (relay state %s), so the prompt was not submitted; check `mj sessions --session %s` before trying again": {
+      "in": [
+        "internal/server/server_api_turns.go"
       ]
     },
     "this session's worker predates file attachments; restart the session to attach files": {
