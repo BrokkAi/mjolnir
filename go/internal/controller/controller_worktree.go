@@ -3537,7 +3537,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		}
 		published = true
 		if local {
-			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, checkout.WorktreeRoot); err != nil {
+			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, staging, checkout.WorktreeRoot); err != nil {
 				return nil, err
 			}
 		}
@@ -4124,21 +4124,12 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 			return nil, err
 		}
 		movedToDestination = true
-		if len(repository.LinkedWorktrees) != 0 {
-			args := []string{"worktree", "repair"}
-			for _, nested := range repository.LinkedWorktrees {
-				args = append(args, core.Join(checkout.WorktreeRoot, nested.Metadata.Path))
-			}
-			repair := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.WorktreeRoot,
-				args,
-				"repair nested linked worktrees after publishing legacy managed clone",
-			)
-			if _, err := targets.ExecuteChecked(executor, repair); err != nil {
-				return nil, err
-			}
+		var paths []string
+		for _, nested := range repository.LinkedWorktrees {
+			paths = append(paths, nested.Metadata.Path)
+		}
+		if err := checkpoint.RelinkWorktrees(&git, checkout.WorktreeRoot, staging, checkout.WorktreeRoot, paths); err != nil {
+			return nil, err
 		}
 		return notices, nil
 	}

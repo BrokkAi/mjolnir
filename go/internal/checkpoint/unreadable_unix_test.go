@@ -2291,6 +2291,10 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 		{name: "folders in nested and sibling submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"a"}, locked: []string{"a/nested/secret", "b/secret"}}},
 		{name: "git files at two depths", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"b"}, gitFiles: []string{"a", "b/nested"}}},
 		{name: "git files below sibling submodules", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"a", "b"}, gitFiles: []string{"a/nested", "b/nested"}}},
+		// Git cannot compare the trees that hold these folders (#3181).
+		{name: "folder beside a nested git file", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}, locked: []string{"a/secret"}}},
+		{name: "git file and folder in a sibling submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, gitFiles: []string{"a"}, locked: []string{"b/secret"}}},
+		{name: "folders in a submodule and its nested submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/secret", "a/nested/secret"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, want := tc.build(t)
@@ -2324,25 +2328,67 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 	}
 }
 
+// Where Git cannot compare a submodule, the paths it would not look up,
+// those marked skip-worktree or assume-unchanged, are not looked up in its
+// place, so a folder that hides only those is not refused (#3181).
+func TestTheSubmoduleChecksSkipHiddenPathsWhereGitCannotCompare(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, flag := range []string{"--skip-worktree", "--assume-unchanged"} {
+		t.Run(flag, func(t *testing.T) {
+			r, _ := unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}, locked: []string{"a/secret"}}.build(t)
+			secret := filepath.Join(r.checkout, "a", "secret")
+			snapMustDo(os.Chmod(secret, 0o755))
+			snapGit(filepath.Join(r.checkout, "a"), "update-index", flag, "secret/file")
+			snapMustDo(os.Chmod(secret, 0))
+			want := []string{"a/nested"}
+			root := snapMust(filepath.EvalSymlinks(r.checkout))
+			named := func(what string, err error) {
+				t.Helper()
+				problem, ok := errors.AsType[*unreadableCheckoutError](err)
+				if !ok {
+					t.Errorf("%s: error %v, want %q named unreadable", what, err, want)
+					return
+				}
+				if problem, err = problem.from(root); err != nil || !slices.Equal(problem.Folders, want) {
+					t.Errorf("%s: unreadable %v (%v), want %q", what, problem, err, want)
+				}
+			}
+			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			named("submodule inspection", err)
+			_, err = statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
+			named("status", err)
+		})
+	}
+}
+
 // A change in one submodule does not hide a folder Git cannot read in
 // another, whether the checkout's own status lists the change or only the
-// check of each submodule finds it (#3150).
+// check of each submodule finds it (#3150), nor in a submodule below it
+// (#3181). The status and the inventory report both at once.
 func TestStatusNamesAnUnreadableFolderBesideAChangedSubmodule(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
 	for _, tc := range []struct {
 		name string
+		unreadableSubmodules
+		// changed is the submodule whose tracked file changes.
+		changed string
 		// hidden is whether the submodule's own configuration hides the
-		// change, an untracked file, from the status Git runs in it.
+		// change, an untracked file, from the status Git runs in it, and
+		// so from the inventory's status of it.
 		hidden bool
 	}{
-		{name: "change the status lists"},
-		{name: "change hidden from the status", hidden: true},
+		{name: "change the status lists", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}, changed: "sub-a"},
+		{name: "change hidden from the status", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}, changed: "sub-a", hidden: true},
+		{name: "change above a folder in a nested submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/nested/secret"}}, changed: "a"},
+		{name: "change beside a folder in the same submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, locked: []string{"a/secret"}}, changed: "a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, want := unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}.build(t)
-			sub := filepath.Join(r.checkout, "sub-a")
+			r, want := tc.build(t)
+			sub := filepath.Join(r.checkout, tc.changed)
 			if tc.hidden {
 				snapMustDo(os.WriteFile(filepath.Join(sub, "new"), []byte("untracked\n"), 0o644))
 				snapGit(sub, "config", "status.showUntrackedFiles", "no")
@@ -2357,6 +2403,30 @@ func TestStatusNamesAnUnreadableFolderBesideAChangedSubmodule(t *testing.T) {
 			}
 			if problem, err = problem.from(snapMust(filepath.EvalSymlinks(r.checkout))); err != nil || !slices.Equal(problem.Folders, want) {
 				t.Errorf("unreadable %v (%v), want %q", problem, err, want)
+			}
+			if !dirty {
+				t.Errorf("status found no change beside %q", want)
+			}
+			if tc.hidden {
+				return
+			}
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Fatalf("inventory: %v", err)
+			}
+			var dirtyModules, unreadable []string
+			for _, blocker := range inv.Blockers {
+				for _, path := range blocker.Paths {
+					switch blocker.Kind.refusedKind() {
+					case "dirty_submodule":
+						dirtyModules = append(dirtyModules, gitJoin(path.Checkout.CheckoutPath, path.Value))
+					case "unreadable_checkout":
+						unreadable = append(unreadable, gitJoin(path.Checkout.CheckoutPath, path.Value))
+					}
+				}
+			}
+			if !slices.Equal(dirtyModules, []string{tc.changed}) || !slices.Equal(unreadable, want) {
+				t.Errorf("inventory dirty submodules %q and unreadable folders %q, want %q and %q", dirtyModules, unreadable, []string{tc.changed}, want)
 			}
 		})
 	}

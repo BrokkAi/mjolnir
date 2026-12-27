@@ -4663,3 +4663,84 @@ func TestElicitationPreviewFindsDeferredDraft(t *testing.T) {
 		t.Fatal("preview changed the stored draft")
 	}
 }
+
+// The chat seeds its Plan state from the relay fold's operational state, which
+// drops the mode when the catalogue drops its selector or a fresh open forgets
+// it. The legacy mode list still says Plan then; it must not bring Plan back
+// when the chat opens, when a view arrives, or when the session context is
+// refreshed. A legacy session-mode harness whose fold holds Plan keeps it
+// (#3201).
+func TestChatTakesPlanFromTheRelayFoldNotTheLegacyModeList(t *testing.T) {
+	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindGrok} {
+		withMode := func(config map[string]string) client.ManagedSessionView {
+			view := managedView(core.MaterializedSessionEmpty("plan-" + string(harness)))
+			activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+				operational.Config = config
+				operational.Modes = &schema.SessionModeState{
+					CurrentModeID: "plan",
+					AvailableModes: []schema.SessionMode{
+						{ID: "default", Name: "Default"},
+						{ID: "plan", Name: "Plan"},
+					},
+				}
+			})
+			return view
+		}
+		stale := withMode(map[string]string{})
+		fixture := client.NewReplacementSessionTestFixture("plan-"+string(harness), 12)
+		fixture.ReplacementView.SendReplace(activeCloneView(stale))
+		session, err := fixture.Control.Session(context.Background(), "plan-"+string(harness))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind := harness
+		chat := activeOpenChat(t, session, nil, fixture.Control, SessionHeaderIdentity{HarnessKind: &kind}, "").ChatState
+		if !chat.supportsPlanMode() {
+			t.Fatalf("%s: the legacy modes offer no Plan", harness)
+		}
+		if chat.planModeActive() {
+			t.Errorf("%s: opening the chat brought a forgotten Plan back", harness)
+		}
+		applySessionView(chat, preparedView{view: activeCloneView(stale)})
+		if chat.planModeActive() {
+			t.Errorf("%s: a view brought a forgotten Plan back", harness)
+		}
+		chat.SetHarnessKind(harness)
+		if chat.planModeActive() {
+			t.Errorf("%s: refreshing the context brought a forgotten Plan back", harness)
+		}
+
+		applySessionView(chat, preparedView{view: withMode(map[string]string{"mode": "plan"})})
+		if !chat.planModeActive() {
+			t.Errorf("%s: the fold's Plan is not active", harness)
+		}
+		chat.SetHarnessKind(harness)
+		if !chat.planModeActive() {
+			t.Errorf("%s: refreshing the context lost the fold's Plan", harness)
+		}
+	}
+
+	// A selector keeps deciding over a Config value that disagrees with it,
+	// on a view and after a context refresh alike.
+	claude := core.HarnessKindClaude
+	view := managedView(core.MaterializedSessionEmpty("plan-selector"))
+	activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+		operational.Config = map[string]string{"mode": "bypassPermissions"}
+		operational.ConfigOptions = []schema.SessionConfigOption{selectConfigOption("mode", "plan", []string{"default", "plan", "bypassPermissions"})}
+	})
+	fixture := client.NewReplacementSessionTestFixture("plan-selector", 12)
+	fixture.ReplacementView.SendReplace(activeCloneView(view))
+	session, err := fixture.Control.Session(context.Background(), "plan-selector")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := activeOpenChat(t, session, nil, fixture.Control, SessionHeaderIdentity{HarnessKind: &claude}, "").ChatState
+	applySessionView(chat, preparedView{view: activeCloneView(view)})
+	if !chat.planModeActive() {
+		t.Error("a Config value overrode the selector's Plan on a view")
+	}
+	chat.SetHarnessKind(claude)
+	if !chat.planModeActive() {
+		t.Error("a Config value overrode the selector's Plan after a refresh")
+	}
+}

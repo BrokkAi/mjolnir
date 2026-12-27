@@ -496,7 +496,8 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 //
 // The notices and the questions in Priority are worded in language, the language
 // of the browser it is for. The browser draws Priority's text as it is, so it is
-// drawn as the terminal draws it (PriorityItem.Drawn).
+// drawn as the terminal draws it (PriorityItem.Drawn), and the launch failures'
+// errors have their controls escaped as Priority's launch errors do.
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
 		PriorityNotifications:   snapshot.PriorityNotifications.In(language).Drawn(),
@@ -525,7 +526,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 		Bundles:                 snapshot.Bundles,
 		ReviewConfig:            snapshot.ReviewConfig,
 		Capacity:                snapshot.Capacity,
-		LaunchFailures:          snapshot.LaunchFailures,
+		LaunchFailures:          launchFailuresDrawn(snapshot.LaunchFailures),
 		Notices:                 wiretypes.NoticesIn(snapshot.Notices, language),
 	}, "viewer metadata")
 }
