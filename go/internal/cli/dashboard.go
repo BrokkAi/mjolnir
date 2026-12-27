@@ -333,6 +333,9 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 // shutdownSaveFailure is a final save that was not confirmed.
 type shutdownSaveFailure struct {
 	label string
+	// workspaceID names the workspace whose setting was not saved; empty
+	// for a save that is not per workspace.
+	workspaceID string
 	// err is for the log: what the save returned, HTTP status included.
 	err error
 	// report is for the person: a refusal in the daemon's words.
@@ -345,7 +348,11 @@ var errShutdownSaveUnacknowledged = errors.New("the daemon did not acknowledge t
 
 // tell logs the failure and reports it on stderr.
 func (f *shutdownSaveFailure) tell(stderr io.Writer) {
-	slog.Warn("dashboard final persistence was not confirmed", "save", f.label, "error", f.err)
+	if f.workspaceID != "" {
+		slog.Warn("dashboard final persistence was not confirmed", "save", f.label, "workspace_id", f.workspaceID, "error", f.err)
+	} else {
+		slog.Warn("dashboard final persistence was not confirmed", "save", f.label, "error", f.err)
+	}
 	_, _ = fmt.Fprintln(stderr, core.VisibleReport(f.report))
 }
 
@@ -378,6 +385,14 @@ func finishShutdownSave(label string, deadline time.Time, save func(ctx context.
 				err:    errShutdownSaveUnacknowledged,
 				report: l10n.F("The daemon did not acknowledge %s before exit; the save may still complete", label),
 			}
+		}
+	}
+	if scoped := (*workspaceSettingSaveError)(nil); errors.As(result, &scoped) {
+		return &shutdownSaveFailure{
+			label:       label,
+			workspaceID: scoped.workspaceID,
+			err:         scoped.err,
+			report:      l10n.F("Could not save %s for %s before exit: %s", label, scoped.workspaceID, client.FailureText(scoped.err)),
 		}
 	}
 	if result != nil {
