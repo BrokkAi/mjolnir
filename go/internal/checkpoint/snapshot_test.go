@@ -1779,6 +1779,114 @@ func itemStash(commit string, message string) UntrackedItem {
 	return core.UntrackedItem{Kind: core.UntrackedItemStash, Checkout: core.DefaultCheckoutKey(), Commit: commit, Message: message}
 }
 
+// snapCommitWithMessage writes a commit of HEAD's tree and parents with
+// message, given on standard input so it reaches Git as bytes on every
+// platform.
+func snapCommitWithMessage(checkout string, message string) string {
+	raw := snapMust(fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"cat-file", "commit", "HEAD"}})).Stdout
+	header, _, _ := bytes.Cut(raw, []byte("\n\n"))
+	object := append(append(slices.Clone(header), "\n\n"...), message...)
+	output := snapMust(fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"hash-object", "-t", "commit", "-w", "--stdin"}, Stdin: object}))
+	return strings.TrimSpace(string(output.Stdout))
+}
+
+// A snapshot records stash messages as JSON text, which cannot hold one that
+// is not UTF-8, so capture refuses such an entry by name with the commands
+// that keep it, and leaves it out of a launch record. A refs/stash that Git
+// does not list has no message of its own and is saved under its commit's
+// subject (#3396).
+func TestCaptureRefusesStashMessagesThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	// `git stash` names an entry after HEAD's subject, which an old commit
+	// can hold in Latin-1 with no encoding header.
+	latin1Stash := func(r *snapRepo, text string) string {
+		base := snapGit(r.checkout, "rev-parse", "HEAD")
+		snapGit(r.checkout, "reset", "--soft", snapCommitWithMessage(r.checkout, "caf\xe9 "+text+"\n"))
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte(text+"\n"), 0o644))
+		snapGit(r.checkout, "stash", "push")
+		snapGit(r.checkout, "reset", "--hard", base)
+		return snapGit(r.checkout, "rev-parse", "refs/stash")
+	}
+	t.Run("listed", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("kept\n"), 0o644))
+		snapGit(r.checkout, "stash", "push", "-m", "kept")
+		older := latin1Stash(r, "older")
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("valid\n"), 0o644))
+		snapGit(r.checkout, "stash", "push", "-m", "valid café")
+		newer := latin1Stash(r, "newer")
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		repairs := []struct{ selector, commit string }{{"stash@{0}", newer}, {"stash@{2}", older}}
+		for _, repair := range repairs {
+			command := fmt.Sprintf("`git stash drop %s` and `git update-ref --create-reflog -m <message> refs/stash %s`", repair.selector, repair.commit)
+			if err == nil || !strings.Contains(err.Error(), command) {
+				t.Fatalf("capture error %v", err)
+			}
+		}
+		if strings.Contains(err.Error(), "stash@{1}") || strings.Contains(err.Error(), "stash@{3}") {
+			t.Fatalf("capture error names a UTF-8 entry: %v", err)
+		}
+		// The commands, newest first, keep every entry.
+		for index, repair := range repairs {
+			snapGit(r.checkout, "stash", "drop", repair.selector)
+			snapGit(r.checkout, "update-ref", "--create-reflog", "-m", fmt.Sprintf("renamed %d", index), "refs/stash", repair.commit)
+		}
+		before := snapMust(readStash(fileGit{}, r.checkout))
+		if len(before) != 4 || before[0].Commit != older || before[1].Commit != newer {
+			t.Fatalf("repaired stash %+v", before)
+		}
+		if got := snapMust(readStash(fileGit{}, r.restore(r.capture(CheckoutOwnershipManaged())))); !reflect.DeepEqual(got, before) {
+			t.Fatalf("restored stash %+v != %+v", got, before)
+		}
+	})
+	t.Run("raw launch", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		commit := latin1Stash(r, "before launch")
+		snapMustDo(RecordLaunchIfAbsent(fileGit{}, r.checkout, "session-a"))
+		launch := snapMust(ReadLaunchRecord(fileGit{}, r.checkout, "session-a"))
+		if len(launch.Stash) != 0 {
+			t.Fatalf("launch record holds %+v", launch.Stash)
+		}
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(launch), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), "refs/stash "+commit) {
+			t.Fatalf("capture error %v", err)
+		}
+	})
+	t.Run("refs/stash without reflog", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		commit := snapCommitWithMessage(r.checkout, "caf\xe9\n")
+		snapGit(r.checkout, "update-ref", "refs/stash", commit)
+		snapshot := r.capture(CheckoutOwnershipManaged())
+		want := []SnapshotStashEntry{{Commit: commit, Message: "caf\uFFFD"}}
+		if !reflect.DeepEqual(snapshot.Metadata.Stash, want) {
+			t.Fatalf("saved stash %+v", snapshot.Metadata.Stash)
+		}
+		if got := snapMust(readStash(fileGit{}, r.restore(snapshot))); !reflect.DeepEqual(got, want) {
+			t.Fatalf("restored stash %+v", got)
+		}
+	})
+	// Git would print a UTF-8 message in the configured log encoding.
+	t.Run("log output encoding", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("listed\n"), 0o644))
+		snapGit(r.checkout, "stash", "push", "-m", "café")
+		want := []SnapshotStashEntry{{Commit: snapGit(r.checkout, "rev-parse", "refs/stash"), Message: "On main: café"}}
+		if got := r.capture(CheckoutOwnershipManaged()).Metadata.Stash; !reflect.DeepEqual(got, want) {
+			t.Fatalf("saved stash %+v", got)
+		}
+		snapGit(r.checkout, "reflog", "expire", "--expire=all", "refs/stash")
+		want[0].Message = snapGit(r.checkout, "show", "-s", "--encoding=UTF-8", "--format=%s", want[0].Commit)
+		if got := snapMust(CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "unlisted"), anyConsent(), nil)).Metadata.Stash; !reflect.DeepEqual(got, want) || !strings.Contains(want[0].Message, "café") {
+			t.Fatalf("saved stash %+v", got)
+		}
+	})
+}
+
 // Hard-won: ffd652c27: reflog expiration hid the still-applicable root stash ref.
 func TestExpiredRootStashRefSurvivesWithoutReflogEntries(t *testing.T) {
 	t.Parallel()
