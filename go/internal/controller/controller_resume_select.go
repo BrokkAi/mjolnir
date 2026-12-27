@@ -864,11 +864,11 @@ func restoreOriginRewriteRules(executor core.CommandExecutor, target core.Manage
 	// Git groups insteadOf values by the URL they stand for, in the order
 	// each URL first appears, and takes the first group with the longest
 	// value that starts url (make_rewrite and alias_url in Git's remote.c).
-	// Leaving out a whole group with no such value keeps the answer and the
-	// order of the rest, and keeps its URL, which can hold credentials, off
-	// the command line.
+	// Only values that start url can be chosen, so passing just those, with
+	// their groups in first-appearance order, keeps the answer and keeps
+	// every other URL, which can hold credentials, off the command line.
 	var bases []string
-	matching := map[string]bool{}
+	seen := map[string]bool{}
 	values := map[string][]string{}
 	for _, entry := range preferences {
 		base, ok := strings.CutPrefix(entry.key, "url.")
@@ -878,17 +878,17 @@ func restoreOriginRewriteRules(executor core.CommandExecutor, target core.Manage
 		if base, ok = strings.CutSuffix(base, ".insteadof"); !ok {
 			continue
 		}
-		if _, seen := values[base]; !seen {
+		if !seen[base] {
+			seen[base] = true
 			bases = append(bases, base)
 		}
-		values[base] = append(values[base], entry.value)
 		if strings.HasPrefix(url, entry.value) {
-			matching[base] = true
+			values[base] = append(values[base], entry.value)
 		}
 	}
 	var rules []string
 	for _, base := range bases {
-		if !matching[base] {
+		if len(values[base]) == 0 {
 			continue
 		}
 		// `git -c` ends the name at the first `=`. A URL with credentials

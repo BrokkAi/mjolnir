@@ -304,6 +304,26 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			resumeRefusal: "missing required Git objects",
 		},
 		{
+			// The same order picks `real` when its first value is the
+			// one that does not match.
+			name: "two checkout rules for the same path, the first reaches the base",
+			arrange: func(t *testing.T, w *world) {
+				bad := filepath.Join(filepath.Dir(w.real), "bad.git")
+				w.baseOnly(t, bad)
+				store.TestGit(w.project, []string{"config", "--local", "--unset-all", "url." + w.real + ".insteadof"})
+				config := filepath.Join(w.project, ".git", "config")
+				file, err := os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0)
+				requireNoError(t, err)
+				_, err = file.WriteString("[url \"" + w.real + "\"]\n\tinsteadOf = /unrelated/\n" +
+					"[url \"" + bad + "\"]\n\tinsteadOf = " + w.alias + "\n" +
+					"[url \"" + w.real + "\"]\n\tinsteadOf = " + w.alias + "\n")
+				requireNoError(t, err)
+				requireNoError(t, file.Close())
+			},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
 			// The restore never reads the configuration of a repository
 			// around the daemon's working directory.
 			name: "rule only in a repository around the working directory",
@@ -368,6 +388,17 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			wantPreflight: false,
 			skipRestore:   true,
 			refusal:       "credentials",
+			secret:        "mj-secret-token",
+		},
+		{
+			// A value with credentials beside the matching one, for the
+			// same URL, never reaches a command line either.
+			name: "checkout rule with a credentialed value beside the matching one",
+			arrange: func(t *testing.T, w *world) {
+				store.TestGit(w.project, []string{"config", "--local", "--add", "url." + w.real + ".insteadOf", "https://user:mj-secret-token@example.invalid/"})
+			},
+			wantPreflight: true,
+			wantRestore:   true,
 			secret:        "mj-secret-token",
 		},
 		{
