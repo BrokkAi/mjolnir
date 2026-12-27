@@ -271,9 +271,9 @@ type GitHistoryMode interface {
 	isGitHistoryMode()
 }
 
-// GitHistoryModeSessionDelta bundles commits reachable from HEAD but from no
-// `refs/remotes/origin/*` ref. Errors when the repository has no origin refs
-// at all.
+// GitHistoryModeSessionDelta bundles commits reachable from HEAD but not
+// from what origin has (originObjects). Errors when the repository has no
+// origin refs at all.
 type GitHistoryModeSessionDelta struct{}
 
 // GitHistoryModeCloneFrom preserves every local ref and stash entry beyond a
@@ -978,15 +978,30 @@ func MergeBase(runner GitCommandRunner, repository string, baseRevision string) 
 	}
 }
 
-// HasOriginRefs is true when the repository has at least one
-// `refs/remotes/origin/*` ref, the exclusion set every session delta is
-// measured against.
+// HasOriginRefs is true when the repository has at least one of origin's
+// remote-tracking refs (originObjects), the exclusion set every session
+// delta is measured against.
 func HasOriginRefs(runner GitCommandRunner, repository string) (bool, error) {
-	refs, err := gitText(runner, repository, []string{"for-each-ref", "--format=%(objectname)", "refs/remotes/origin"})
+	objects, err := originObjects(runner, repository)
+	return len(objects) > 0, err
+}
+
+// originObjects are what origin has, as last fetched: the objects of the
+// remote-tracking refs that origin's fetch refspecs write from its branches
+// and tags and that no other mapping can fill (TrackingRefFilter.Classify).
+// The refspecs decide, not the path `refs/remotes/origin/`: a checkout can
+// fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
+// path, and a remote named, for example, origin/fork writes under it (#3013).
+func originObjects(runner GitCommandRunner, repository string) ([]string, error) {
+	refs, err := readAllRefs(runner, repository)
 	if err != nil {
-		return false, fmt.Errorf("list origin refs: %w", err)
+		return nil, fmt.Errorf("list origin refs: %w", err)
 	}
-	return refs != "", nil
+	tracking, err := originTrackingObjects(runner, repository, refs)
+	if err != nil {
+		return nil, fmt.Errorf("list origin refs: %w", err)
+	}
+	return tracking.objects, nil
 }
 
 // worktreeReviewScopes is where linked worktrees scoped their review state,
@@ -1606,6 +1621,9 @@ type gitHistorySelection struct {
 	// bundle is what the committed bundle holds. Without tips, nothing has
 	// to be sent.
 	bundle gitRevisions
+	// originExclusions are what origin has (originObjects) for a session
+	// delta, which bound the linked worktrees' history too.
+	originExclusions []string
 }
 
 // gitRevisions are the commits and objects reachable from tips and from no
@@ -1617,10 +1635,8 @@ type gitRevisions struct {
 	tips []string
 	// branchesAndTags adds every local branch and tag to the tips.
 	branchesAndTags bool
-	// exclusions are commits.
+	// exclusions are commits, or tags that point at them.
 	exclusions []string
-	// beyondOrigin also excludes what origin's remote-tracking refs reach.
-	beyondOrigin bool
 }
 
 // command is the Git command `verb` over the revisions.
@@ -1628,9 +1644,6 @@ func (r gitRevisions) command(verb ...string) GitCommand {
 	arguments := append(slices.Clone(verb), "--stdin")
 	if r.branchesAndTags {
 		arguments = append(arguments, "--branches", "--tags")
-	}
-	if r.beyondOrigin {
-		arguments = append(arguments, "--not", "--remotes=origin")
 	}
 	return GitCommand{Arguments: arguments, Stdin: revisionInput(r.tips, r.exclusions)}
 }
@@ -1833,22 +1846,22 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 	case GitHistoryModeSessionDelta:
 		// Collection stays side-effect free; callers repair missing origin
 		// refs before asking for a session delta.
-		hasOrigin, err := HasOriginRefs(runner, repository)
+		origin, err := originObjects(runner, repository)
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		if !hasOrigin {
+		if len(origin) == 0 {
 			return gitHistorySelection{}, errors.New("repository has no origin refs to delta against")
 		}
-		revisions := gitRevisions{tips: []string{"HEAD"}, beyondOrigin: true}
+		revisions := gitRevisions{tips: []string{"HEAD"}, exclusions: origin}
 		count, err := revisions.count(runner, repository, "count committed delta")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
 		if count == 0 {
-			return gitHistorySelection{}, nil
+			return gitHistorySelection{originExclusions: origin}, nil
 		}
-		return gitHistorySelection{bundle: revisions}, nil
+		return gitHistorySelection{bundle: revisions, originExclusions: origin}, nil
 	case GitHistoryModeDeltaFrom:
 		if headCommit == "" {
 			// The branch has no commit to save, and none to have merged the base.
@@ -4265,7 +4278,7 @@ func includeWorktreeHistory[B repositoryPayloadBody](
 	revisions := gitRevisions{tips: tips}
 	switch mode.(type) {
 	case GitHistoryModeSessionDelta:
-		revisions.beyondOrigin = true
+		revisions.exclusions = history.originExclusions
 	case GitHistoryModeCloneFrom, GitHistoryModeDeltaFrom:
 		revisions.exclusions = []string{history.baseCommit}
 	case GitHistoryModeNoBundle:
@@ -7344,15 +7357,15 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		revisions.exclusions = []string{resolved}
 		noneMessage = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
 	case fallbackOrigin:
-		hasOrigin, err := HasOriginRefs(runner, topLevel)
+		origin, err := originObjects(runner, topLevel)
 		if err != nil {
 			return failed(err)
 		}
-		if !hasOrigin {
+		if len(origin) == 0 {
 			return nil, sessionRefused(
 				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
 		}
-		revisions.beyondOrigin = true
+		revisions.exclusions = origin
 		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
 	default:
 		return nil, sessionRefused("no session base recorded")
