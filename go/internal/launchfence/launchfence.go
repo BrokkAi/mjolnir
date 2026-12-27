@@ -3,7 +3,6 @@ package launchfence
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,15 +77,15 @@ func InstalledWorker(locator *core.TargetsTargetLocator, root string) string {
 // InstalledUnavailable is whether the worker installed in root could not run
 // a command, given that command's result: no worker is installed, or an
 // older one rejected the command line with clap's usage error because it
-// does not know the subcommand or one of its options. A local start reports
-// a missing executable as ENOENT. On other targets the executor starts SSH or
-// a container engine, so its own failure says nothing about the worker; a
-// failed command is followed by a check that the worker is absent, because
-// the shell, SSH server or engine that reports a failed start words it, and
-// chooses its status, in its own way (#2814).
+// does not know the subcommand or one of its options. A local start marks a
+// missing executable (core.IsProgramNotFound). On other targets the executor
+// starts SSH or a container engine, so its own failure says nothing about the
+// worker; a failed command is followed by a check that the worker is absent,
+// because the shell, SSH server or engine that reports a failed start words
+// it, and chooses its status, in its own way (#2814).
 func InstalledUnavailable(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, output core.CommandOutput, err error) (bool, error) {
 	local := locator.Kind == core.TargetsTargetLocatorLocalBare
-	if local && errors.Is(err, os.ErrNotExist) {
+	if local && core.IsProgramNotFound(err) {
 		return true, nil
 	}
 	if err != nil {
