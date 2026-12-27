@@ -81,8 +81,16 @@ type GitIdentityResumeLaunch struct {
 	Launch DashboardAction
 }
 
-func (GitIdentityResumeBeginNew) isGitIdentityResume() {}
-func (GitIdentityResumeLaunch) isGitIdentityResume()   {}
+// GitIdentityResumeNewSessionLike is "New session with these settings" on
+// SourceID, held when the copy could not be built and the wizard it opens
+// instead waits for the check.
+type GitIdentityResumeNewSessionLike struct {
+	SourceID string
+}
+
+func (GitIdentityResumeBeginNew) isGitIdentityResume()       {}
+func (GitIdentityResumeLaunch) isGitIdentityResume()         {}
+func (GitIdentityResumeNewSessionLike) isGitIdentityResume() {}
 
 // GitIdentityControl is a control of the Git identity dialog.
 type GitIdentityControl int
@@ -291,21 +299,34 @@ func (d *DashboardState) resumeAfterGitIdentity(resume GitIdentityResume) {
 	var action DashboardAction
 	switch resume := resume.(type) {
 	case GitIdentityResumeBeginNew:
-		// The new-session flow opens over the dashboard only; a user who
-		// opened something else meanwhile is told how to continue.
-		if _, dashboard := d.mode.(ModeDashboard); !dashboard {
-			if d.gitIdentityGate.Kind == GitIdentityGateSettled {
-				d.SetNotice(l10n.T("Git identity checked; start the new session again."))
-			}
+		if !d.newSessionFlowCanResume() {
 			return
 		}
 		action = d.beginNew()
+	case GitIdentityResumeNewSessionLike:
+		if !d.newSessionFlowCanResume() {
+			return
+		}
+		action = d.beginNewSessionLike(resume.SourceID)
 	case GitIdentityResumeLaunch:
 		action = resume.Launch
 	}
 	if _, none := action.(DashboardActionNone); action != nil && !none {
 		d.gitIdentityFollowup = action
 	}
+}
+
+// newSessionFlowCanResume says whether a held new-session request can open
+// now: the new-session flow opens over the dashboard only, and a user who
+// opened something else meanwhile is told how to continue.
+func (d *DashboardState) newSessionFlowCanResume() bool {
+	if _, dashboard := d.mode.(ModeDashboard); dashboard {
+		return true
+	}
+	if d.gitIdentityGate.Kind == GitIdentityGateSettled {
+		d.SetNotice(l10n.T("Git identity checked; start the new session again."))
+	}
+	return false
 }
 
 func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentityDialog) DashboardAction {

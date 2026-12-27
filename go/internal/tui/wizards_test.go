@@ -11413,3 +11413,68 @@ func TestWizardDaemonFailureText(t *testing.T) {
 		wzContains(t, strings.Join(capturedDrawn(d, 140, 40), "\n"), "Error: "+tc.want)
 	}
 }
+
+// "New session with these settings" opens the new-session wizard when the
+// copy cannot be built. The wizard has no step for the settings the copy
+// carries, so it must keep them: its account draw and its launch withhold
+// GitHub credentials as the copied session did, and the notice says what
+// carries over. Holding the wizard for the Git identity check must not lose
+// them, and the next plain wizard starts without them.
+func TestNewSessionLikeWizardFallbackKeepsCarriedSettings(t *testing.T) {
+	for _, gitCheck := range []bool{false, true} {
+		source := runningSession()
+		source.BundleID = "retired-project"
+		source.NoProjectMemory = true
+		source.NoGithubEvents = true
+		source.NoGithubCredentials = true
+		dashboard := dashboardWithSession(source)
+		if gitCheck {
+			dashboard.RequireGitIdentityCheck()
+			wzAction(t, dashboard.beginNewSessionLike(source.ID), DashboardActionCheckGitIdentity{})
+			dashboard.ApplyGitIdentityCheck(client.GitIdentity{Name: wzPtr("Ada"), Email: wzPtr("ada@example.test")}, nil)
+			dashboard.TakeGitIdentityFollowup()
+		} else {
+			dashboard.beginNewSessionLike(source.ID)
+		}
+		if _, ok := dashboard.mode.(ModeNew); !ok {
+			t.Fatalf("git check %v: mode %T, want the new-session wizard", gitCheck, dashboard.mode)
+		}
+		notice, _ := dashboard.notices.Current()
+		for _, sentence := range []string{
+			"Project retired-project is no longer configured.",
+			"Like the copied session, the new session starts with no project memory.",
+			"Like the copied session, the new session receives no GitHub events.",
+			"Like the copied session, the new session gets no GitHub credentials.",
+		} {
+			if !strings.Contains(notice, sentence) {
+				t.Errorf("git check %v: notice %q does not say %q", gitCheck, notice, sentence)
+			}
+		}
+
+		wizard := newWizard(dashboard)
+		wizard.step = WizardStepTarget
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: source.LastProfile, provider: core.QuotaProviderOther{Value: "provider"}}
+		if request := wizard.providerSelectionRequest(dashboard); request == nil || !request.NoGithubCredentials {
+			t.Errorf("git check %v: account draw %+v, want it to withhold GitHub credentials", gitCheck, request)
+		}
+		create, ok := dashboard.createSessionActionWithoutClosing(wizard).(DashboardActionCreateSession)
+		if !ok {
+			t.Fatal("create")
+		}
+		carried := create.Carried
+		if !carried.NoProjectMemory || !carried.NoGithubEvents || !carried.NoGithubCredentials {
+			t.Errorf("git check %v: launch carries %+v, want all three settings", gitCheck, carried)
+		}
+		if launch := DashboardActionAnnotateLaunchNotice(create, "Launching…"); !strings.Contains(launch,
+			"Launching… Like the copied session, the new session starts with no project memory.") {
+			t.Errorf("git check %v: launch notice %q", gitCheck, launch)
+		}
+
+		dashboard.mode = ModeDashboard{}
+		dashboard.beginNewWizard()
+		plain, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession)
+		if !ok || plain.Carried != (CarriedLaunchSettings{}) {
+			t.Fatalf("git check %v: a plain wizard carries %+v", gitCheck, plain.Carried)
+		}
+	}
+}

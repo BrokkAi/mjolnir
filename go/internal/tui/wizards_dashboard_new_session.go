@@ -679,6 +679,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 		TargetTemplateID:      targetTemplateID,
 		AdditionalMounts:      mounts,
 		ResourceAllocation:    wizard.resourceAllocation,
+		Carried:               wizard.carried,
 	}
 }
 
@@ -693,7 +694,9 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 //
 // A choice that cannot apply now is replaced and the launch notice says so.
 // When the runtime or the project cannot apply, nothing sensible replaces
-// it, so the ordinary new-session wizard opens instead.
+// it, so the new-session wizard opens instead. That wizard keeps the
+// settings it has no step for (CarriedLaunchSettings), and its notices say
+// which.
 func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 	record := d.state.Get().Sessions.GetShared(sourceID)
 	if record == nil {
@@ -710,7 +713,9 @@ func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 		return d.GateLaunchOnGitIdentity(action)
 	}
 	reason := err.Error()
-	if held := d.gitIdentityGateAction(); held != nil {
+	// The check holds this request, not a plain new-session one, so the
+	// wizard that opens after it still keeps the copied settings.
+	if held := d.holdForGitIdentity(GitIdentityResumeNewSessionLike{SourceID: sourceID}); held != nil {
 		if d.gitIdentityGate.Kind == GitIdentityGateChecking {
 			d.SetNotice(l10n.F(
 				"%s Checking the Git identity on this host before choosing new settings…",
@@ -719,11 +724,16 @@ func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 		}
 		return held
 	}
-	action = d.beginNewWizard()
+	carried := carriedLaunchSettingsOf(&source)
+	if kept := carried.keptSentences(); len(kept) > 0 {
+		joined := strings.Join(kept, " ")
+		carried.Note = &joined
+	}
+	action = d.beginNewWizardCarrying(carried)
 	// With no profile or runtime to offer, the wizard has already said why
 	// in its own notice.
 	if _, ok := d.mode.(ModeNew); ok {
-		d.notices.Set(l10n.F("%s Choose the settings for the new session.", reason))
+		d.notices.Set(carried.Annotate(l10n.F("%s Choose the settings for the new session.", reason)))
 	}
 	return action
 }
@@ -808,10 +818,10 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 	if !rawProject {
 		mounts = slices.Clone(source.AdditionalMounts)
 	}
-	var note *string
+	carried := carriedLaunchSettingsOf(source)
 	if len(changes) > 0 {
 		joined := strings.Join(changes, " ")
-		note = &joined
+		carried.Note = &joined
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
@@ -828,12 +838,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		// A sub-agent runs in its owner's container, whose size lives on the
 		// owner's record.
 		ResourceAllocation: chooser.ResourceAllocation,
-		Carried: CarriedLaunchSettings{
-			NoProjectMemory:     source.NoProjectMemory,
-			NoGithubEvents:      source.NoGithubEvents,
-			NoGithubCredentials: source.NoGithubCredentials,
-			Note:                note,
-		},
+		Carried:            carried,
 	}, nil
 }
 
