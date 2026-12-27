@@ -97,6 +97,10 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if !bare && request.MoveSessionID == nil {
 		host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
 	}
+	apiBackend := r.quotaReportBackend()
+	if apiBackend == nil {
+		return "", errors.New("session selection backend is unavailable")
+	}
 	// A Move is decided from the selection preparation seals, by the
 	// functions preparation uses: whether it keeps the session's
 	// environment, replaces its container, and which attached directories it
@@ -177,6 +181,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
+			if err := apiBackend.moveAccountRefusal(*request.ProfileID); err != nil {
+				return "", err
+			}
 			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
 				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
 			}
@@ -185,10 +192,6 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			}
 			return *request.ProfileID, nil
 		}
-	}
-	apiBackend := r.quotaReportBackend()
-	if apiBackend == nil {
-		return "", errors.New("session selection backend is unavailable")
 	}
 	if request.ProfileID != nil {
 		if profile, enabled := config.EnabledProfile(*request.ProfileID); enabled {
