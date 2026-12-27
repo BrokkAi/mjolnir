@@ -4582,7 +4582,6 @@
       "one": "Ce répertoire accessible en écriture n'est pas disponible sur la machine de la session et n'a donc pas été donné à l'agent : %s",
       "other": "Ces répertoires accessibles en écriture ne sont pas disponibles sur la machine de la session et n'ont donc pas été donnés à l'agent : %s"
     },
-    "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Délai dépassé pour l'enregistrement (%s) après %d secondes ; le dernier choix n'a peut-être pas été enregistré",
     "Title displayed in Mjolnir's dashboard": "Titre affiché dans le tableau de bord de Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Titre affiché dans les listes de sessions. Par défaut, le projet et le profil",
     "To give a container a directory, attach it to the session.": "Pour donner un répertoire à un conteneur, attachez-le à la session.",
@@ -6445,6 +6444,7 @@
     "thought %d": "réflexion %d",
     "tight · safe 7d": "serré · sûr 7 j",
     "time out reading the legacy container daemon's identity: deadline has elapsed": "délai dépassé pour lire l'identité du démon de conteneur hérité",
+    "timed out after %d seconds; the latest choice may not have been saved": "délai dépassé après %d secondes ; le dernier choix n'a peut-être pas été enregistré",
     "timeout_secs must be between 1 and %d": "timeout_secs doit être compris entre 1 et %d",
     "tip:": "astuce :",
     "title must contain 1-120 characters": "le titre doit contenir de 1 à 120 caractères",

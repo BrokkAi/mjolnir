@@ -258,7 +258,7 @@ func TestAStalledSaveBoundsExitAndIsCancelled(t *testing.T) {
 		if elapsed := time.Since(before); elapsed != workspaceSettingsFlushTimeout {
 			t.Fatalf("finish took %v", elapsed)
 		}
-		if err == nil || !strings.Contains(err.Error(), "Timed out") {
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("finish = %v", err)
 		}
 		// The save future must be dropped.

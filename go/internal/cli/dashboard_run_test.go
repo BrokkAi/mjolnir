@@ -464,42 +464,90 @@ func TestShutdownPersistenceBoundsASilentAcknowledgement(t *testing.T) {
 
 // A refused final save reads on stderr in the daemon's words, while the log
 // keeps the HTTP status; a daemon failure that is not a refusal keeps it on
-// both.
+// both. A workspace setting's save reads the same way, in one sentence.
 func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
+	lastWorkspace := func(answer error) func(context.Context) error {
+		return func(context.Context) error { return answer }
+	}
+	sidebarSize := func(answer error) func(context.Context) error {
+		persistence := newWorkspaceSettingPersistence(
+			"sidebar size",
+			map[string]core.PaneSize{"global": core.PaneSizeStandard},
+			chat.NewNotices(),
+			copyByValue[core.PaneSize],
+			func() core.PaneSize { return core.PaneSizeStandard },
+			func(a, b core.PaneSize) bool { return a == b },
+			func(context.Context, string, core.PaneSize) error { return answer },
+		)
+		persistence.update("global", core.PaneSizeMinimized)
+		return func(context.Context) error { return persistence.finish() }
+	}
+	refusal := &client.HttpApiError{Status: http.StatusConflict, Message: "workspace ws-1 no longer exists"}
+	failure := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "database is locked"}
 	for _, test := range []struct {
 		name   string
-		answer *client.HttpApiError
+		label  string
+		save   func(answer error) func(context.Context) error
+		answer error
 		stderr string
-		logged string
+		status string
 	}{
 		{
 			name:   "refusal",
-			answer: &client.HttpApiError{Status: http.StatusConflict, Message: "workspace ws-1 no longer exists"},
+			label:  "last workspace",
+			save:   lastWorkspace,
+			answer: refusal,
 			stderr: "Could not save last workspace before exit: workspace ws-1 no longer exists\n",
-			logged: `error="HTTP 409 Conflict: workspace ws-1 no longer exists"`,
+			status: "HTTP 409 Conflict: workspace ws-1 no longer exists",
 		},
 		{
 			name:   "daemon failure",
-			answer: &client.HttpApiError{Status: http.StatusInternalServerError, Message: "database is locked"},
+			label:  "last workspace",
+			save:   lastWorkspace,
+			answer: failure,
 			stderr: "Could not save last workspace before exit: HTTP 500 Internal Server Error: database is locked\n",
-			logged: `error="HTTP 500 Internal Server Error: database is locked"`,
+			status: "HTTP 500 Internal Server Error: database is locked",
+		},
+		{
+			name:   "workspace setting refusal",
+			label:  "sidebar size",
+			save:   sidebarSize,
+			answer: refusal,
+			stderr: "Could not save sidebar size before exit: workspace ws-1 no longer exists\n",
+			status: "HTTP 409 Conflict: workspace ws-1 no longer exists",
+		},
+		{
+			name:   "workspace setting daemon failure",
+			label:  "sidebar size",
+			save:   sidebarSize,
+			answer: failure,
+			stderr: "Could not save sidebar size before exit: HTTP 500 Internal Server Error: database is locked\n",
+			status: "HTTP 500 Internal Server Error: database is locked",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// The save is started once the logs are captured, so a line its
+			// task logs is checked too.
 			logs := captureLogs(t)
-			failure := finishShutdownSave("last workspace", time.Now().Add(time.Minute), func(context.Context) error {
-				return test.answer
-			})
+			failure := finishShutdownSave(test.label, time.Now().Add(time.Minute), test.save(test.answer))
 			if failure == nil {
 				t.Fatal("a failed save must be reported")
 			}
 			var stderr strings.Builder
 			failure.tell(&stderr)
 			if stderr.String() != test.stderr {
-				t.Fatalf("stderr = %q, want %q", stderr.String(), test.stderr)
+				t.Errorf("stderr = %q, want %q", stderr.String(), test.stderr)
 			}
-			if logged := logs(); !strings.Contains(logged, test.logged) || !strings.Contains(logged, `save="last workspace"`) {
-				t.Fatalf("log = %q, want %s", logged, test.logged)
+			logged := logs()
+			if want := fmt.Sprintf("save=%q error=%q", test.label, test.status); !strings.Contains(logged, want) {
+				t.Errorf("log = %q, want %s", logged, want)
+			}
+			// Every line that reports the failure keeps the HTTP status.
+			message := test.status[strings.Index(test.status, ": ")+2:]
+			for line := range strings.Lines(logged) {
+				if strings.Contains(line, message) && !strings.Contains(line, test.status) {
+					t.Errorf("log line %q drops the HTTP status", line)
+				}
 			}
 		})
 	}

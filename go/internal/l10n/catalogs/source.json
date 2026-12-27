@@ -21075,11 +21075,6 @@
       ],
       "other": "These writable directories are not available on the session's machine, so the agent was not given them: %s"
     },
-    "Timed out saving %s after %d seconds; the latest choice may not have been saved": {
-      "in": [
-        "internal/cli/dashboard_workspace_settings.go"
-      ]
-    },
     "Title displayed in Mjolnir's dashboard": {
       "in": [
         "internal/cli/import.go"
@@ -30371,6 +30366,11 @@
     "time out reading the legacy container daemon's identity: deadline has elapsed": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "timed out after %d seconds; the latest choice may not have been saved": {
+      "in": [
+        "internal/cli/dashboard_workspace_settings.go"
       ]
     },
     "timeout_secs must be between 1 and %d": {

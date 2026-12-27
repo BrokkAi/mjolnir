@@ -4582,7 +4582,6 @@
       "one": "Este directorio con escritura no está disponible en la máquina de la sesión, así que no se le dio al agente: %s",
       "other": "Estos directorios con escritura no están disponibles en la máquina de la sesión, así que no se le dieron al agente: %s"
     },
-    "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Se agotó el tiempo al guardar (%s) tras %d segundos; es posible que la última elección no se haya guardado",
     "Title displayed in Mjolnir's dashboard": "Título que se muestra en el tablero de Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Título que se muestra en las listas de sesiones. Si se omite, usa el proyecto y el perfil",
     "To give a container a directory, attach it to the session.": "Para dar un directorio a un contenedor, adjúntalo a la sesión.",
@@ -6445,6 +6444,7 @@
     "thought %d": "razonamiento %d",
     "tight · safe 7d": "justo · seguro 7 d",
     "time out reading the legacy container daemon's identity: deadline has elapsed": "tiempo de espera agotado al leer la identidad del daemon de contenedor heredado",
+    "timed out after %d seconds; the latest choice may not have been saved": "se agotó el tiempo tras %d segundos; es posible que la última elección no se haya guardado",
     "timeout_secs must be between 1 and %d": "timeout_secs debe estar entre 1 y %d",
     "tip:": "consejo:",
     "title must contain 1-120 characters": "el título debe tener de 1 a 120 caracteres",
