@@ -87,20 +87,6 @@ func (p NitroPreflight) Summary() string {
 		p.Info.FirecrackerVersion, p.Info.MemoryPoolTotalMib, p.Info.MemoryPoolFreeMib, p.Info.KernelVersion)
 }
 
-// nitroPoolMemory is the sandbox memory pool as (used, total) bytes, from the
-// engine's report.
-func nitroPoolMemory(info string) (used uint64, total uint64, err error) {
-	const mib = 1024 * 1024
-	var report NitroEngineInfo
-	if err := json.Unmarshal([]byte(info), &report); err != nil {
-		return 0, 0, fmt.Errorf("decode the Nitro sandbox engine report: %w", err)
-	}
-	if report.MemoryPoolFreeMib > report.MemoryPoolTotalMib {
-		return 0, 0, errors.New("the Nitro sandbox engine reports more free memory than its pool holds")
-	}
-	return (report.MemoryPoolTotalMib - report.MemoryPoolFreeMib) * mib, report.MemoryPoolTotalMib * mib, nil
-}
-
 // NitroInfoCommand reads the Nitro sandbox engine's host report.
 func NitroInfoCommand(ssh *core.SshTarget) core.CommandSpec {
 	return core.SSHEngineCommand(core.SshTrafficClassControl, ssh, core.MicrovmEngine, []string{"info", "--format", "json"}).

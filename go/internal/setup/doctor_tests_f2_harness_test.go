@@ -762,7 +762,12 @@ func TestSettingsMjLoginAndDoctorAgreeWhetherASignInHelps(t *testing.T) {
 		{"a token the Windows target reads beside the standard containers", core.HarnessKindCopilot, copilotWindowsOnly, []string{windows}, true, true, false},
 		{"Bedrock only the Windows target reads", core.HarnessKindClaude, bedrockWindowsOnly, []string{windows}, false, false, false},
 		{"Bedrock only Windows reads on a POSIX target", core.HarnessKindClaude, bedrockWindowsOnly, []string{posix}, false, true, true},
-		{"Bedrock the Windows target reads beside a POSIX one", core.HarnessKindClaude, bedrockWindowsOnly, []string{windows, posix}, false, true, true},
+		// Both runtimes fail. SessionSites puts this machine's system first,
+		// and doctor's main check reports the first failure: the missing
+		// login where that system needs it, else the AWS chain. The mirrored
+		// rows check both orders on every host.
+		{"Bedrock the Windows target reads beside a POSIX one", core.HarnessKindClaude, bedrockWindowsOnly, []string{windows, posix}, false, true, !core.ThisMachineOS().IsWindows()},
+		{"Bedrock the POSIX target reads beside a Windows one", core.HarnessKindClaude, bedrockPosixOnly, []string{windows, posix}, false, true, core.ThisMachineOS().IsWindows()},
 		{"Bedrock only POSIX reads on a Windows target", core.HarnessKindClaude, bedrockPosixOnly, []string{windows}, false, true, true},
 		{"Bedrock only the POSIX target reads", core.HarnessKindClaude, bedrockPosixOnly, []string{posix}, false, false, false},
 		// Every runtime fails its check: the standard containers' engine is

@@ -194,22 +194,6 @@ func HostGitArguments(arguments []string) []string {
 	return append([]string{"-c", HostGitLongPathsConfig}, arguments...)
 }
 
-// hostGitEnvironment is the process environment with what every Git started
-// on this host needs. Git for Windows runs its shell scripts, such as
-// `git submodule`, and hooks through MSYS sh, and quotes an argument for it
-// only around whitespace and \ " { ' ? * ~ (compat/mingw.c,
-// quote_arg_msys2). The MSYS2 runtime expands an unquoted argument started
-// by a native program as a glob, so `[` in a path made a pattern:
-// `git submodule update -- 'sub[0]'` initialized the module at sub0. Its
-// noglob option turns the expansion off.
-func hostGitEnvironment() []string {
-	environment := os.Environ()
-	if runtime.GOOS != "windows" {
-		return environment
-	}
-	return append(environment, "MSYS="+strings.TrimSpace(os.Getenv("MSYS")+" noglob"))
-}
-
 // prepareGitCommand is command run in repository; an empty repository is this
 // process's own directory.
 //
@@ -225,7 +209,7 @@ func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	}
 	process := exec.Command("git", HostGitArguments(arguments)...)
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
-	process.Env = hostGitEnvironment()
+	process.Env = os.Environ()
 	for _, pair := range RunnerGitEnv {
 		process.Env = append(process.Env, pair[0]+"="+pair[1])
 	}
@@ -999,10 +983,8 @@ func HasOriginRefs(runner GitCommandRunner, repository string) (bool, error) {
 
 // originObjects are what origin has, as last fetched: the objects of the
 // remote-tracking refs that origin's fetch refspecs write from its branches
-// and tags and that no other mapping can fill (TrackingRefFilter.Classify).
-// The refspecs decide, not the path `refs/remotes/origin/`: a checkout can
-// fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
-// path, and a remote named, for example, origin/fork writes under it (#3013).
+// and tags alone (TrackingRefFilter.Classify). Origin can fetch elsewhere
+// under refs/remotes/, leaving stale refs at refs/remotes/origin/ (#3013).
 // Ref names, remote names and refspecs stay the bytes Git printed: none
 // needs to be UTF-8, and one that is not origin's must not stop the listing.
 func originObjects(runner GitCommandRunner, repository string) ([]string, error) {

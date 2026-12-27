@@ -110,17 +110,15 @@ type targetContainerSizing struct {
 	source   core.ContainerSizeSource
 }
 
-// snapshotTargetContainerSizing resolves a target's default container size
-// from the bundle default (nil when there is no session or bundle), the
-// target's configured size, the host's remembered size and the host's
-// latest totals, through the one resolver.
-func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity, bundle *core.HostContainerSize) (targetContainerSizing, bool) {
+// snapshotTargetContainerSizing resolves the default container size of
+// targetID, whose template is template, from the bundle default (nil when
+// there is no session or bundle), the target's configured size, the host's
+// remembered size and the totals of the target's budget on its host, through
+// the one resolver.
+func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, targetID string, bundle *core.HostContainerSize) (targetContainerSizing, bool) {
 	var capacity *core.HostContainerCapacity
-	if host != nil {
-		if found, ok := (*metadata.ContainerCapacities.Get())[host.Reading.ID]; ok {
-			value := found.Capacity
-			capacity = &value
-		}
+	if found, ok := wiretypes.ContainerCapacityOf(*metadata.ContainerCapacities.Get(), targetID); ok {
+		capacity = &found
 	}
 	var limits *core.HostContainerSize
 	if capacity != nil {
@@ -210,16 +208,17 @@ func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOp
 			!session.Transitioning &&
 			session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive,
 		// Settled by the caller, which holds the state that defines it.
-		ReadHistory:         false,
-		Prompt:              acceptsInput,
-		RunShell:            acceptsInput,
-		InterruptTurn:       verdict.Interrupt,
-		CancelOperation:     operation != nil && operation.Cancellable,
-		Suspend:             verdict.Stop.Offered(),
-		Destroy:             destroy,
-		DismissNotification: session.NotificationDismissal != nil,
-		Rename:              !session.Transitioning,
-		Resume:              !parked && verdict.Resume.Offered(),
+		ReadHistory:           false,
+		Prompt:                acceptsInput,
+		RunShell:              acceptsInput,
+		InterruptTurn:         verdict.Interrupt,
+		CancelOperation:       operation != nil && operation.Cancellable,
+		Suspend:               verdict.Stop.Offered(),
+		Destroy:               destroy,
+		DismissNotification:   session.NotificationDismissal != nil,
+		Rename:                !session.Transitioning,
+		RetryContainerUpgrade: !parked && verdict.ContainerUpgradeRetry.Offered(),
+		Resume:                !parked && verdict.Resume.Offered(),
 		// A retry finishes the Move that a new one would be refused for.
 		MoveSession: verdict.MoveSession.Offered() || verdict.MoveRetry,
 		SetConfig:   live && attached && facts != nil && !mutationBusy,
@@ -401,8 +400,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			continue
 		}
 		target.ResourceAllocationKind = core.ResourceAllocationKindFrom(template)
-		host := hostCapacityForTarget(metadata, target.ID)
-		sizing, ok := snapshotTargetContainerSizing(template, metadata, host, nil)
+		sizing, ok := snapshotTargetContainerSizing(template, metadata, target.ID, nil)
 		if !ok {
 			continue
 		}
@@ -610,6 +608,10 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		session.Verdict = wiretypes.SessionVerdict{}
 		if verdict := verdicts.GetShared(session.ID); verdict != nil {
 			session.Verdict = *verdict
+			session.ResumeSource = verdict.RecoveryAvailable
+			if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+				session.FailedLaunchRetry = false
+			}
 		}
 		session.Transitioning = session.Verdict.Transition != nil
 		if session.State == string(core.SessionStateDisconnected) && session.Operation != nil &&

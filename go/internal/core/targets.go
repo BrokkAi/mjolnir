@@ -1021,8 +1021,15 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 // periodic, manual and disk-full samples.
 type HostCapacityIdentity struct {
 	Connections []HostCapacityConnection
-	// NitroPool is whether the host's memory total is its Nitro engine's
-	// pool, so every connection samples it (targets.CapacityHosts decides).
+	// NitroTargetIDs are the host's targets that run Nitro sandboxes, sorted.
+	// A host with any reads the Nitro sandbox pool through every
+	// connection, besides its physical memory.
+	NitroTargetIDs []string
+	// NitroPool is whether the Nitro pool is the host's only memory budget:
+	// every target on it that draws on memory, through any login, is a Nitro
+	// sandbox (targets.CapacityHosts decides). Otherwise the host's physical
+	// memory is its budget for its other containers, and a sandbox must fit
+	// both.
 	NitroPool bool
 	// StorageConnections are the connections (StorageConnectionOf) the host's
 	// storage probes measure through, configured ones then those only a live
@@ -1038,15 +1045,23 @@ type HostCapacityIdentity struct {
 // another connection joined and prune what that connection measured.
 func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
 	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
+		slices.Equal(i.NitroTargetIDs, other.NitroTargetIDs) &&
 		i.NitroPool == other.NitroPool &&
 		slices.Equal(i.StorageConnections, other.StorageConnections) &&
 		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
 }
 
+// SamplesNitroPool is whether the host's probes read the Nitro sandbox pool.
+func (i *HostCapacityIdentity) SamplesNitroPool() bool {
+	return i != nil && len(i.NitroTargetIDs) > 0
+}
+
 // SameSource reports whether a reading taken for one identity describes the
-// other: the same connections, measuring the same kind of memory. Storage
-// paths do not count, because CPU and memory do not depend on them. nil is a
-// host or fleet reached without SSH.
+// other: the same connections, running the same probe. Storage paths do not
+// count, because CPU and memory do not depend on them, and neither do which
+// targets run Nitro sandboxes or whether the pool is the only budget, which
+// decide how a reading is charged, not what it measures. nil is a host or
+// fleet reached without SSH.
 func (i *HostCapacityIdentity) SameSource(other *HostCapacityIdentity) bool {
 	source := func(identity *HostCapacityIdentity) HostCapacityIdentity {
 		if identity == nil {
@@ -1055,7 +1070,7 @@ func (i *HostCapacityIdentity) SameSource(other *HostCapacityIdentity) bool {
 		return *identity
 	}
 	a, b := source(i), source(other)
-	return a.NitroPool == b.NitroPool && slices.EqualFunc(a.Connections, b.Connections, HostCapacityConnection.sameSource)
+	return i.SamplesNitroPool() == other.SamplesNitroPool() && slices.EqualFunc(a.Connections, b.Connections, HostCapacityConnection.sameSource)
 }
 
 // DeploymentCapacityTarget is one host or AWS fleet whose capacity is
@@ -1132,7 +1147,9 @@ type DeploymentCapacityUsage struct {
 	// MemoryPool reports whether MemoryTotalBytes is a pool set aside for
 	// sessions at boot (a Nitro host's sandbox memory) rather than the
 	// host's RAM. A pool is already net of the host's own needs, so
-	// admission applies no reserve to it.
+	// admission applies no reserve to it. On a host that also runs other
+	// containers, PhysicalMemory is their budget (HostCapacityIdentity's
+	// NitroPool).
 	MemoryPool       bool    `json:"memory_pool"`
 	CPUPercent       *uint8  `json:"cpu_percent"`
 	MemoryUsedBytes  uint64  `json:"memory_used_bytes"`
@@ -4434,6 +4451,12 @@ type ImageHost struct {
 // output formats that Mjolnir drives over SSH, so most call sites treat it
 // like `podman`.
 const MicrovmEngine = "microvm"
+
+// NitroEnclavesSysfs is the Nitro Enclaves driver's sysfs directory. Its
+// mem_pool/total and mem_pool/free hold the sandbox memory pool in decimal
+// bytes, readable by every user (mode 0444); the engine admits launches
+// against them and the capacity probe reports them.
+const NitroEnclavesSysfs = "/sys/class/misc/nitro_enclaves"
 
 // MicrovmEngineWorker is where the host engine's worker binary lives on an
 // SSH host, relative to the login home. The daemon installs it there before

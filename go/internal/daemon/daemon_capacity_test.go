@@ -29,7 +29,7 @@ const capacityTestModule = "mj_daemon::daemon::capacity::tests"
 
 // capacityWithReservations is the Rust test helper `capacity_with_reservations`.
 func capacityWithReservations(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation) core.HostContainerCapacity {
-	return capacityWithReservationsAfter(input, sessions, reservations, map[string]struct{}{}, store.RetiredContainerAllocations{})
+	return capacityWithReservationsAfter(input, false, sessions, reservations, map[string]struct{}{}, store.RetiredContainerAllocations{})
 }
 
 // containerCapacityReservations is a copy of the reservations held now.
@@ -667,7 +667,7 @@ func TestSameHostMoveAdmissionDoesNotDoubleCountTheSource(t *testing.T) {
 	}
 	replaced := map[string]struct{}{source.ID: {}}
 
-	capacity := capacityWithReservationsAfter(&input, []*core.SessionRecord{&source}, map[string]containerCapacityReservation{}, replaced, store.RetiredContainerAllocations{})
+	capacity := capacityWithReservationsAfter(&input, false, []*core.SessionRecord{&source}, map[string]containerCapacityReservation{}, replaced, store.RetiredContainerAllocations{})
 
 	if capacity.Refuses(container(9, 18<<30), true) {
 		t.Fatalf("the replaced source still counts: %+v", capacity)
@@ -915,7 +915,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 			t.Fatalf("committed state: %v, %v", committed, err)
 		}
 		return capacityWithReservationsAfter(
-			&input,
+			&input, false,
 			slices.Collect(committed.State.Sessions.Values()),
 			map[string]containerCapacityReservation{},
 			map[string]struct{}{},
@@ -1215,7 +1215,16 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	}
 
 	// The RAM limit becomes enforced between admission and registration: the
-	// launch is admitted again under the new rule and refused.
+	// launch is admitted again under the new rule and refused. The local
+	// host's RAM is its own now, which the Podman target's session draws on
+	// (a Nitro pool is charged to sandboxes only).
+	statesTx.SendReplace(capacityReadings{"local": func() capacityReading {
+		reading := defaultCapacityReading()
+		reading.latest.Usage = &core.DeploymentCapacityUsage{
+			CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 40 << 30, LogicalCores: 4, Storage: []core.HostStorageSample{},
+		}
+		return reading
+	}()})
 	busy := runtimeTestSession("busy", workspace.ID, core.SessionStateProvisioning)
 	busy.TargetTemplateID = "podman"
 	busy.Target = nil
@@ -1326,7 +1335,7 @@ func TestContainersStayChargedToTheHostTheyWereCreatedOn(t *testing.T) {
 		cpus := func(host string, targetIDs ...string) uint64 {
 			return capacityWithReservationsAfter(&containerCapacityInput{
 				hostID: "ssh:" + host, targetIDs: targetIDs, total: core.HostContainerSize{Cpus: 64, MemoryBytes: 256 << 30},
-			}, entry.sessions, entry.reservations, nil, entry.retired).Committed.Cpus
+			}, false, entry.sessions, entry.reservations, nil, entry.retired).Committed.Cpus
 		}
 		if got := fmt.Sprintf("a=%d b=%d", cpus("a"), cpus("b", "podman")); got != entry.want {
 			t.Errorf("%s: %s, want %s", entry.name, got, entry.want)
@@ -1350,7 +1359,7 @@ func TestAnOwnerViewKeepsAReservationWhoseRecordItHasNotSeen(t *testing.T) {
 	lease := state.reserveContainerCapacity(t, record.ID, &input, record.ResourceAllocation)
 	released := make(chan struct{})
 	committed := func(owner *runtimeStateOwner) uint64 {
-		return capacityWithReservationsAfter(&input, slices.Collect(owner.activeRecords()), owner.containerReservations, nil, store.RetiredContainerAllocations{}).Committed.Cpus
+		return capacityWithReservationsAfter(&input, false, slices.Collect(owner.activeRecords()), owner.containerReservations, nil, store.RetiredContainerAllocations{}).Committed.Cpus
 	}
 	during := withOwner(state, func(owner *runtimeStateOwner) uint64 {
 		if err := store.SaveSession(&record); err != nil {

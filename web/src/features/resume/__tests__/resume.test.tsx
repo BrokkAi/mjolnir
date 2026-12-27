@@ -14,6 +14,7 @@ import type {
 import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
+import { useLifecycleModal } from '../../lifecycle/useLifecycleModal';
 import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
 import ResumeView from '../ResumeView';
 import { SuspendedSessions } from '../SuspendedSessions';
@@ -296,6 +297,51 @@ describe('resume and session history', () => {
     fireEvent.change(picker, { target: { value: 'p1' } });
     expect(await screen.findByText(ready)).toBeInTheDocument();
     expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['held', /Only Destroy can go on/, false, undefined],
+    ['committed', /Retry the upgrade or destroy the session/, true, null],
+    ['committed', /A container upgrade is in progress/, false, 'moving'],
+  ] as const)('says why a %s container upgrade cannot be resumed and offers only what can go on', async (disposition, text, retry, transition) => {
+    const held = (): ViewerSession => {
+      const row = suspendedDetail();
+      return {
+        ...row,
+        state: 'error',
+        lifecycle: 'failed',
+        capabilities: { ...row.capabilities, resume: false, retry_container_upgrade: retry || undefined },
+        verdict: { ...row.verdict, container_upgrade: disposition, transition },
+      };
+    };
+    seedStore([held()]);
+    const fetchMock = mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [held()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: held() } as SessionRowResponse),
+    });
+    useLifecycleModal.setState({ modal: null });
+
+    render(<SuspendedSessions workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Paused work/ }));
+
+    const notice = await screen.findByTestId('container-upgrade-hold');
+    expect(notice).toHaveTextContent(text);
+    expect(fetchMock.calls.some(call => call.url.includes('/preflight/resume'))).toBe(false);
+    expect(screen.queryByText(/Use the terminal to finish recovery/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume session' })).toBeNull();
+    const retryButton = screen.queryByRole('button', { name: 'Retry container upgrade…' });
+    expect(Boolean(retryButton)).toBe(retry);
+    if (retryButton) {
+      fireEvent.click(retryButton);
+      expect(useLifecycleModal.getState().modal).toEqual({ kind: 'retry-container-upgrade', sessionId: 's1' });
+    }
+    if (transition) {
+      expect(screen.queryByRole('button', { name: 'Destroy…' })).toBeNull();
+      return;
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Destroy…' }));
+    expect(useLifecycleModal.getState().modal).toEqual({ kind: 'destroy', sessionId: 's1' });
+    useLifecycleModal.setState({ modal: null });
   });
 
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {

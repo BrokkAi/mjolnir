@@ -534,13 +534,7 @@ func TestCacheGcEvictsTheOldestMirrorToMeetItsSoftCap(t *testing.T) {
 		t.Fatal("the trash lost the mirror")
 	}
 	for _, name := range []string{"recent", "gc"} {
-		lock, held, err := tryCacheLock(core.ProcessExecutor{}, filepath.Join(cacheRoot, "locks", name))
-		if err != nil || !held {
-			t.Fatalf("the %s lock remains: %v", name, err)
-		}
-		if err := lock.release(); err != nil {
-			t.Fatal(err)
-		}
+		assertCacheLockAvailable(t, cacheRoot, name)
 	}
 
 	// The next preparation must not wait for the eviction's lock.
@@ -1159,8 +1153,20 @@ func assertNoCacheLocks(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(locks) != 0 {
-		t.Fatalf("the helper kept the lock %s", locks[0].Name())
+	// Windows keeps the file after releasing the OS lock.
+	for _, entry := range locks {
+		assertCacheLockAvailable(t, root, entry.Name())
+	}
+}
+
+func assertCacheLockAvailable(t *testing.T, root, name string) {
+	t.Helper()
+	lock, held, err := tryCacheLock(core.ProcessExecutor{}, filepath.Join(root, "locks", name))
+	if err != nil || !held {
+		t.Fatalf("the %s lock remains: %v", name, err)
+	}
+	if err := lock.release(); err != nil {
+		t.Fatal(err)
 	}
 }
 

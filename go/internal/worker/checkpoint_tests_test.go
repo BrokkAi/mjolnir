@@ -541,7 +541,7 @@ func checkpointTestsRegistrationOf(t *testing.T, repository string, directory st
 func TestCheckoutRecoveryOfAMissingLinkedRootReplacesTheRegistrationsOfItsNestedWorktrees(t *testing.T) {
 	for _, name := range []string{"plain", "locked", "relative backlink", "origin delta", "submodules"} {
 		t.Run(name, func(t *testing.T) {
-			temp := t.TempDir()
+			temp := core.ShortTempDir(t)
 			source, archivePath := checkpointTestsFixture(t, temp)
 			repo := filepath.Join(source.WorkspaceRoot, "app")
 			worktrees := filepath.Join(repo, ".mj", "worktrees")
@@ -722,7 +722,7 @@ func TestCheckoutRecoveryRegistersNestedLinkedWorktreesAtThePublishedPath(t *tes
 // share the source repository's registrations, at the published path
 // (#2732).
 func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPublication(t *testing.T) {
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	source := filepath.Join(temp, "source")
 	checkpointTestsMust(t, os.Mkdir(source, 0o755))
 	testSupportGit(source, "init", "--quiet")
@@ -772,7 +772,7 @@ func TestCheckoutRecoveryRetryRegistersNestedLinkedWorktreesAfterAnInterruptedPu
 // every worktree it can still find, and a retry after an interruption there
 // must still register everything at the published path (#2804).
 func TestCheckoutRecoveryRegistersALinkedWorktreeWithRelativeLinksAfterAnInterruptedPublication(t *testing.T) {
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	source := filepath.Join(temp, "source")
 	checkpointTestsMust(t, os.Mkdir(source, 0o755))
 	testSupportGit(source, "init", "--quiet")
@@ -843,7 +843,7 @@ func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeL
 		{name: "backlink already relinked", halfRelinked: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			temp, err := filepath.EvalSymlinks(t.TempDir())
+			temp, err := filepath.EvalSymlinks(core.ShortTempDir(t))
 			checkpointTestsMust(t, err)
 			commit := []string{"-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "--quiet", "--allow-empty", "-m", "base"}
 			outer := filepath.Join(temp, "outer")

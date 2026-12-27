@@ -55,7 +55,7 @@ const microvmMaxVCPUs uint32 = 32
 // Podman's default `stop` timeout.
 const MicrovmDefaultStopSeconds uint64 = 25
 
-const microvmNitroSysfs = "/sys/class/misc/nitro_enclaves"
+const microvmNitroSysfs = core.NitroEnclavesSysfs
 const microvmRuntimeRoot = "/run/mj-microvm"
 
 // microvmJailIDBase: each jailed VM runs Firecracker as its own user and

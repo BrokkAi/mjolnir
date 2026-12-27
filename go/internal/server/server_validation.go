@@ -590,12 +590,18 @@ func restartRefusal(session *ViewerSession) error {
 	// A teardown that began under a kept container upgrade leaves only Destroy,
 	// whether the session is still marked as closing or already failed with a
 	// resume source.
-	held, err := store.HeldContainerUpgrade(session.ID)
+	intent, held, err := store.ContainerUpgradeHold(session.ID)
 	if err != nil {
-		return fmt.Errorf("check the session for a held container upgrade: %w", err)
+		return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
 	}
+	upgrade := core.ContainerUpgradeDispositionNone
 	if held {
-		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+		upgrade = core.ContainerUpgradeDispositionHeld
+	} else if intent.IsCommittedContainerUpgrade() {
+		upgrade = core.ContainerUpgradeDispositionCommitted
+	}
+	if refusal, ok := upgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+		return apiErrorWording(http.StatusBadRequest, refusal)
 	}
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition

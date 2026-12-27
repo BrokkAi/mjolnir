@@ -502,8 +502,11 @@ func (d *DashboardState) priorityCanSuspend(entry *NotificationEntry) bool {
 }
 
 func (d *DashboardState) priorityCanResume(entry *NotificationEntry) bool {
-	return entry != nil && entry.item.Kind == core.PriorityKindElicitation &&
-		d.PaneSessionIsSuspended(d.notificationFormDestination(entry))
+	if entry == nil || entry.item.Kind != core.PriorityKindElicitation {
+		return false
+	}
+	id := d.notificationFormDestination(entry)
+	return d.PaneSessionIsSuspended(id) && d.verdict(id).Resume.Offered()
 }
 
 // --- Single-owner Priority action flights ---

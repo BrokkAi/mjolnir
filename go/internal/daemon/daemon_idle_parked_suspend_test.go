@@ -1728,6 +1728,46 @@ func TestIdleParkedRecoveryRefusesChangedWakeTargetFromAdmittedRecheck(t *testin
 	requireIdleParkedRecoveryRollback(t, childID, episode)
 }
 
+// A refused recovery puts the child back in Parked only under session
+// admission: while another lifecycle holds the child, the rollback must not
+// write the record that lifecycle owns.
+func TestIdleParkedRecoveryRollbackWaitsForSessionAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state, childID, episode := parkedPosixChildForWakeRecovery(t)
+	switchWakeTargetToWindows(t)
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	release := make(chan struct{})
+	holder, err := state.startAutomaticLifecycle(ctx, childID, lifecycleKindPark, func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return daemonLifecycleResultDone{}, nil
+	})
+	resumeMust(t, err)
+	defer holder.Close()
+	if _, err := state.recoverSuspension(ctx, childID, nil); err == nil {
+		t.Fatal("recovery succeeded while another lifecycle held the child")
+	}
+	snapshot, err := store.ActorSubmissionCheck(childID, nil)
+	resumeMust(t, err)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateClosing || !snapshot.AutoSuspended {
+		t.Fatalf("recovery rolled the child back while another lifecycle held its admission: %+v", snapshot)
+	}
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	// Once the child is free, the next recovery rolls it back.
+	if _, err := state.recoverSuspension(ctx, childID, nil); err == nil || !strings.Contains(errorChainText(err), "#1957") {
+		t.Fatalf("recovery refusal = %v, want cross-OS wake refusal", err)
+	}
+	requireIdleParkedRecoveryRollback(t, childID, episode)
+}
+
 func TestIdleParkedChecksWakeDestination(t *testing.T) {
 	const id = "22222222222222222222222222222222"
 	original := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
