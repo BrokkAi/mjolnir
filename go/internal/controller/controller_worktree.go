@@ -1745,6 +1745,9 @@ func rawConversionProject(session *core.SessionRecord, checkout core.Checkout, c
 	return project, err
 }
 
+// rawWorkingDirectoryGone refuses a raw session whose own checkout is gone.
+const rawWorkingDirectoryGone = "This session's working directory is missing or is no longer a Git repository. Restore it"
+
 // rawCheckoutRepository is the canonical repository behind a raw checkout:
 // the source repository of a managed checkout, or the repository of an
 // attached or borrowed directory. A repository that is missing, or a
@@ -1764,7 +1767,7 @@ func rawCheckoutRepository(checkout core.Checkout) (string, error) {
 			return "", errors.New("a raw session has no project directory")
 		}
 		path = directory
-		missing = core.RefusalPreconditionf("This session's working directory is missing or is no longer a Git repository. Restore it")
+		missing = core.RefusalPreconditionf(rawWorkingDirectoryGone)
 	default:
 		return "", nil
 	}
@@ -1823,6 +1826,27 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		repository, err := rawCheckoutRepository(checkout)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
+		}
+		// Git run in a folder that has replaced the checkout answers for the
+		// source repository around it (#3369). A missing checkout still
+		// plans: Resume of an older session plans after its checkout was
+		// retired, and Move refuses a missing one before planning. A recovery
+		// copy without Git reads nothing from the checkout.
+		if !historyOnly {
+			exists, err := managedWorktreeCheckoutExists(executor, worktree)
+			if err != nil {
+				return rawToWorkspaceConversion{}, err
+			}
+			if exists {
+				holdsGit, err := holdsOwnGitCheckout(executor, worktree.Target, worktree.WorktreeRoot)
+				if err != nil {
+					return rawToWorkspaceConversion{}, err
+				}
+				if !holdsGit {
+					return rawToWorkspaceConversion{}, core.RefusalPreconditionf(rawWorkingDirectoryGone).
+						Wrap(fmt.Errorf("managed checkout %s is not the top level of its own Git working tree", worktree.WorktreeRoot))
+				}
+			}
 		}
 		checkoutPath = worktree.WorktreeRoot
 		sourceRepository = repository
@@ -4335,27 +4359,33 @@ func cloneLocalPreference(key string) bool {
 // sourceRepositoryHoldsGit is whether `source_repository` exists on the
 // target and is the top level of a Git working tree: the question that
 // decides whether the clone exclusion can still be written there, with
-// `git -C <source>` commands that need a working tree. `--git-dir` alone also
-// answers for a repository in a parent directory (#3331);
-// `--resolve-git-dir .git` accepts only a Git directory or a gitfile in the
-// source repository itself, and `--is-inside-work-tree` prints false when
-// that repository is configured bare. A failing probe command answers no, as
-// Rust's `is_ok_and` does.
+// `git -C <source>` commands that need a working tree.
 func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
 	if err != nil || !exists {
 		return false, err
 	}
+	return holdsOwnGitCheckout(executor, worktree.Target, worktree.SourceRepository)
+}
+
+// holdsOwnGitCheckout is whether `directory`, which exists on the target, is
+// the top level of its own Git working tree. `--git-dir` alone also answers
+// for a repository in a parent directory (#3331), and a managed checkout sits
+// inside its source repository (#3369); `--resolve-git-dir .git` accepts only
+// a Git directory or a gitfile in `directory` itself, and
+// `--is-inside-work-tree` prints false when that repository is configured
+// bare, so Git that fails there answers no.
+func holdsOwnGitCheckout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string) (bool, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
+		target,
+		directory,
 		[]string{"rev-parse", "--resolve-git-dir", ".git", "--is-inside-work-tree"},
-		"check whether source repository is a Git repository",
+		"check whether a directory is its own Git checkout",
 	)
 	output, err := executor.Execute(&command)
 	if err != nil || output.Status != 0 {
-		return false, nil
+		return false, err
 	}
 	// The last line answers `--is-inside-work-tree`; the Git directory
 	// printed before it may itself contain a newline.
