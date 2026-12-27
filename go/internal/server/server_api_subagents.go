@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -49,20 +51,16 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if err != nil {
 		return nil, err
 	}
-	var (
-		parentHarnessKind string
-		parentProfileID   string
-		parentPolicy      core.SubagentPolicy
-	)
+	var parent ViewerSession
 	{
 		snapshot := state.snapshotRx.Borrow()
-		_, parent, err := sessionView(state, &snapshot, parentSessionID)
+		_, row, err := sessionView(state, &snapshot, parentSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
-		parentHarnessKind, parentProfileID, parentPolicy = parent.HarnessKind, parent.ProfileID, parent.Subagents
+		parent = *row
 	}
-	parentHarness, err := core.ParseHarnessKind(parentHarnessKind)
+	parentHarness, err := core.ParseHarnessKind(parent.HarnessKind)
 	if err != nil {
 		return nil, ApiFailureConflict(err.Error())
 	}
@@ -80,7 +78,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if request.TaskType != nil && *request.TaskType != "" {
 		taskType = *request.TaskType
 	}
-	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID}, backend, parentProfileID, &parentPolicy, taskType)
+	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID}, backend, parent.ProfileID, &parent.Subagents, taskType)
 	if err != nil {
 		return nil, err
 	}
@@ -121,16 +119,44 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, ApiFailureConflictf("sub-agent creation failed: %v", err)
 	}
 	selection.Reservation.CommitSession(&relation.ChildSessionID)
+	// The child is registered and starting, so the answer is a success
+	// whatever the view says: a failure here would not tell the caller the
+	// child's ID, and a retry would start a second child. When the view
+	// cannot show the child, the answer is what this spawn knows of it.
+	session := startingSubagentSession(&parent, &relation, selection.SelectedHarness)
 	snapshot := state.snapshotRx.Borrow()
-	_, child, err := sessionView(state, &snapshot, relation.ChildSessionID)
-	if err != nil {
-		return nil, ApiFailureFromError(ctx, err)
+	if _, child, err := sessionView(state, &snapshot, relation.ChildSessionID); err != nil {
+		slog.Warn("answering a started sub-agent without its session view", "parent_session_id", parentSessionID, "child_session_id", relation.ChildSessionID, "error", err)
+	} else {
+		session = ApiSessionFromViewer(child, requestLocalizer(ctx))
 	}
 	return JSONResponse(http.StatusCreated, SubagentView{
 		ParentSessionID: parentSessionID,
 		TaskName:        relation.TaskName,
-		Session:         ApiSessionFromViewer(child, requestLocalizer(ctx)),
+		Session:         session,
 	}), nil
+}
+
+// startingSubagentSession is a just-started child as its spawn knows it: in
+// the parent's workspace, on its target and bundle, with the spawn's profile
+// and harness, still starting.
+func startingSubagentSession(parent *ViewerSession, relation *core.SubagentRecord, harness core.HarnessKind) ApiSession {
+	return ApiSession{
+		Attention:       core.SessionAttentionUnknown,
+		BackgroundTasks: []ViewerBackgroundTask{},
+		Subagents:       core.SubagentPolicy{Mode: core.SubagentPolicyNative},
+		ID:              relation.ChildSessionID,
+		WorkspaceID:     parent.WorkspaceID,
+		Title:           relation.TaskName,
+		HarnessKind:     harness.ID(),
+		ProfileID:       relation.ProfileID,
+		TargetID:        parent.TargetID,
+		BundleID:        parent.BundleID,
+		State:           core.SessionStateProvisioning.AsStr(),
+		Lifecycle:       sessionruntime.ViewerLifecycleCategoryStarting,
+		ChatPhase:       ViewerChatPhaseIdle,
+		ConfigOptions:   []ViewerConfigOption{},
+	}
 }
 
 // ReservationSlot is a shared handle for an in-flight quota placement
