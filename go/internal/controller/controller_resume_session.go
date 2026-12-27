@@ -236,7 +236,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	if storedMove != nil && !transferringWorkspace && storedMove.HoldsSourceEnvironment() {
-		return none, errors.New("an unfinished Move retains this environment; retry Move instead of recreating it with Resume")
+		return none, UnfinishedMoveResumeRefusal()
 	}
 	additionalMounts := options.AdditionalMounts
 	resourceAllocation := options.ResourceAllocation

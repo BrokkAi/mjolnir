@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -26,8 +27,7 @@ import (
 //   - parked, changed placement: startResumeSession (daemon_resume.go);
 //   - failed first launch, changed placement: validateFailedLaunchRequest;
 //   - an unfinished Move holding the source environment: the controller's
-//     "an unfinished Move retains this environment" refusal
-//     (controller_resume_session.go), whose wording a person reads is
+//     UnfinishedMoveResumeRefusal (controller_resume_session.go), worded
 //     "Retry Move to recover this session." as the dashboard draws it
 //     (tui/wizards_dashboard_begin.go).
 const (
@@ -445,6 +445,22 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 			t.Run(fmt.Sprintf("%s, %s", session.State, placement.name), func(t *testing.T) {
 				f.t = t
 				profile := placement.profile
+				// Resume refuses under the session's permit, after admission,
+				// so wait for the lifecycle's answer. A stopped session's
+				// Resume first runs its target's deferred cleanup, which
+				// answers for this fixture; a Move leaves its source Closing
+				// or Parked, not Stopped with a target.
+				if session.State == core.SessionStateError {
+					err := f.state.ResumeSession(t.Context(), request(session, placement.profile, placement.target))
+					resume := resumeAnswer(err)
+					wantRefusal(t, "Resume", resume, moveRetainedResumeRefusal)
+					if !resume.final {
+						t.Errorf("Resume refusal is not final: retrying cannot help while the Move holds the environment")
+					}
+					if refusal, ok := core.RefusalOf(err); ok && refusal.MessageIn(l10n.For("es")) != l10n.For("es").T(moveRetainedResumeRefusal) {
+						t.Errorf("Resume refusal is not worded in the reader's language: %q", refusal.MessageIn(l10n.For("es")))
+					}
+				}
 				web := f.web(session.ID, &profile, placement.target)
 				wantRefusal(t, "web preflight", web, moveRetainedResumeRefusal)
 				tui := f.tui(session.ID, &profile, placement.target)
