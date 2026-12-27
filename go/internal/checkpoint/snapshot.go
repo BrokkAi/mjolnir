@@ -583,37 +583,74 @@ func (q *remedyQuoter) snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	return " -C " + q.arg(checkout.CheckoutPath)
 }
 
-// nestedCheckoutError is an error from a checkout nested in the one being
-// captured: a linked worktree or a submodule, at a slash path relative to it.
-// Its text names the checkout in the same layer as the cause, because a
-// remedy such as `git update-ref -d refs/stash` acts on whichever repository
-// it runs in, and readers that keep one layer of a chain
-// (core.ErrorChain(err)[0], targets.CommandErrorDetail) still show both.
-type nestedCheckoutError struct {
-	checkout string
+// checkoutError is an error from one checkout of a session: a repository's
+// root, or a checkout nested in it (a linked worktree or a submodule, at a
+// slash path relative to the root). Its text names the checkout in the same
+// layer as the cause, because a remedy such as `git update-ref -d refs/stash`
+// acts on whichever repository it runs in, and readers that keep one layer of
+// a chain (core.ErrorChain(err)[0], targets.CommandErrorDetail) still show
+// both. An empty RepositoryID is a checkout whose repository its caller names.
+type checkoutError struct {
+	checkout CheckoutKey
 	err      error
 }
 
-func (e *nestedCheckoutError) Error() string {
-	return fmt.Sprintf("in checkout %s, %s", core.VisiblePath(e.checkout), e.err)
+func (e *checkoutError) Error() string {
+	repository, checkout := core.VisiblePath(e.checkout.RepositoryID), core.VisiblePath(e.checkout.CheckoutPath)
+	switch {
+	case e.checkout.RepositoryID == "":
+		return fmt.Sprintf("in checkout %s, %s", checkout, e.err)
+	case e.checkout.CheckoutPath == "":
+		return fmt.Sprintf("in repository %s, %s", repository, e.err)
+	default:
+		return fmt.Sprintf("in checkout %s of repository %s, %s", checkout, repository, e.err)
+	}
 }
 
-func (e *nestedCheckoutError) Unwrap() error { return e.err }
+func (e *checkoutError) Unwrap() error { return e.err }
 
 // inNestedCheckout names the nested checkout at path, relative to the
 // checkout being captured, in an error that came from inside it. The
-// repository root (path "") is named by its caller, and a typed refusal
+// repository root (path "") is named by sessionError, and a typed refusal
 // already names its checkout; both are returned as they are. An error from a
 // checkout nested inside this one is named by the joined path.
 func inNestedCheckout(path string, err error) error {
 	if err == nil || path == "" || isSnapshotRefused(err) {
 		return err
 	}
-	path = filepath.ToSlash(path)
-	if inner, ok := err.(*nestedCheckoutError); ok {
-		return &nestedCheckoutError{checkout: nestedCheckoutKey(CheckoutKey{CheckoutPath: path}, inner.checkout).CheckoutPath, err: inner.err}
+	outer := CheckoutKey{CheckoutPath: filepath.ToSlash(path)}
+	if inner, ok := err.(*checkoutError); ok {
+		return &checkoutError{checkout: nestedCheckoutKey(outer, inner.checkout.CheckoutPath), err: inner.err}
 	}
-	return &nestedCheckoutError{checkout: path, err: err}
+	return &checkoutError{checkout: outer, err: err}
+}
+
+// sessionError names the session's repository id in an error that came from
+// it, together with the checkout in it that inNestedCheckout named. A typed
+// refusal already names its checkout, and an error that names its repository
+// keeps that name; both are returned as they are.
+func sessionError(id string, err error) error {
+	if err == nil || isSnapshotRefused(err) {
+		return err
+	}
+	if inner, ok := err.(*checkoutError); ok {
+		if inner.checkout.RepositoryID != "" {
+			return err
+		}
+		return &checkoutError{checkout: CheckoutKey{RepositoryID: id, CheckoutPath: inner.checkout.CheckoutPath}, err: inner.err}
+	}
+	return &checkoutError{checkout: repositoryKey(id), err: err}
+}
+
+// eachRepository visits a session's repositories in order, stopping at the
+// first error, which names the repository it came from.
+func eachRepository(repositories []RepositoryInput, visit func(repository RepositoryInput) error) error {
+	for _, repository := range repositories {
+		if err := visit(repository); err != nil {
+			return sessionError(repository.ID, err)
+		}
+	}
+	return nil
 }
 
 func isSnapshotRefused(err error) bool {
@@ -1610,12 +1647,16 @@ func headOID(runner GitCommandRunner, checkout string) (string, error) {
 		return trimOutput(output.Stdout, "decode the HEAD commit id")
 	case 1:
 		// Git answers the same for a branch whose ref is damaged, but refuses
-		// to name that branch.
-		name, err := gitText(runner, checkout, []string{"symbolic-ref", "HEAD"})
-		if err == nil && !strings.HasPrefix(name, "refs/heads/") {
-			err = fmt.Errorf("HEAD names %s, which does not exist and is not a branch", name)
+		// to name that branch. The name stays bytes: it need not be UTF-8,
+		// and a caller that records it refuses it by name (#3418).
+		output, err := gitBytesOwned(runner, checkout, []string{"symbolic-ref", "HEAD"}, "read symbolic HEAD")
+		if err != nil {
+			return "", err
 		}
-		return "", err
+		if name := core.GitOutputLine(string(output)); !strings.HasPrefix(name, "refs/heads/") {
+			return "", fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
+		}
+		return "", nil
 	}
 	return "", gitFailure("read HEAD", &output)
 }
@@ -3804,13 +3845,6 @@ func (s *SessionSnapshot) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(s), false)
 }
 
-func sessionError(id string, err error) error {
-	if isSnapshotRefused(err) {
-		return err
-	}
-	return fmt.Errorf("snapshot repository %s: %w", id, err)
-}
-
 func repositoryKey(id string) CheckoutKey {
 	return CheckoutKey{RepositoryID: id, CheckoutPath: ""}
 }
@@ -3874,56 +3908,52 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 		}
 		return none
 	}
+	if err := rejectDuplicateRepositoryIDs(repositories); err != nil {
+		return SessionSnapshot{}, err
+	}
 	inventories := map[string]*captureMode{}
-	for _, repository := range repositories {
-		if _, ok := inventories[repository.ID]; ok {
-			return SessionSnapshot{}, fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
-		}
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
 		inPlace := false
 		if !historyCutoff {
 			mode, err := inPlaceOnlyMode(runner, repository.Checkout, repository.Ownership, repository.OriginOverride)
 			if err != nil {
-				return SessionSnapshot{}, err
+				return err
 			}
 			inPlace = mode
 		}
 		keep, err := consentFor(repository.ID).MoveKeep.OnSource()
 		if err != nil {
-			return SessionSnapshot{}, sessionError(repository.ID, err)
+			return err
 		}
 		mode := &captureMode{moveKeep: keep}
 		if !inPlace {
 			inventory, err := repositoryInventory(runner, repository, false)
 			if err != nil {
-				return SessionSnapshot{}, sessionError(repository.ID, err)
+				return err
 			}
 			mode.inventory = &inventory
 		}
 		inventories[repository.ID] = mode
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	deletionRoots, err := sessionTeardownRoots(runner, repositories)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		mode, ok := inventories[repository.ID]
 		if !ok {
-			return SessionSnapshot{}, errors.New("missing capture inventory")
+			return errors.New("missing capture inventory")
 		}
 		if mode.inventory == nil {
-			continue
+			return nil
 		}
-		if repository.Exclusions.Kind != ExclusionSourceCommits {
-			if err := inventoryOriginDependencies(runner, repository.Checkout, mode.inventory, repository.OriginOverride, deletionRoots); err != nil {
-				return SessionSnapshot{}, err
-			}
-		}
-		blockers, err := inventoryBlockers(mode.inventory)
-		if err != nil {
-			return SessionSnapshot{}, err
-		}
-		mode.inventory.Blockers = blockers
+		return finishSessionInventory(runner, repository, mode.inventory, deletionRoots)
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	validate := func() error {
 		type pendingCheck struct {
@@ -3932,14 +3962,17 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			inputs     core.SuspendPreflight
 		}
 		var pending []pendingCheck
-		for _, repository := range repositories {
+		if err := eachRepository(repositories, func(repository RepositoryInput) error {
 			if inventory := inventories[repository.ID].inventory; inventory != nil {
 				inputs, err := checkUnconditionalBlockers(inventory)
 				if err != nil {
-					return sessionError(repository.ID, err)
+					return err
 				}
 				pending = append(pending, pendingCheck{repository, inventory.Raw, inputs})
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		for _, check := range pending {
 			repoConsent := consentFor(check.repository.ID)
@@ -3958,48 +3991,47 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 		return SessionSnapshot{}, err
 	}
 	aborted := false
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inventory := inventories[repository.ID].inventory
 		if inventory == nil || inventory.Raw {
-			continue
+			return nil
 		}
 		for _, entry := range snapshotTreesWithPaths(inventory) {
 			if entry.tree.canAbortOperation {
 				kind := entry.tree.Operation.Kind
 				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
-					return SessionSnapshot{}, inNestedCheckout(entry.path, err)
+					return inNestedCheckout(entry.path, err)
 				}
 				aborted = true
 			}
 		}
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	if aborted {
 		// One session owner aborts first, then inventories the final state
 		// against every teardown root. No abort prediction or stability
 		// retry.
-		for _, repository := range repositories {
+		if err := eachRepository(repositories, func(repository RepositoryInput) error {
 			mode, ok := inventories[repository.ID]
 			if !ok {
-				return SessionSnapshot{}, errors.New("missing capture inventory")
+				return errors.New("missing capture inventory")
 			}
 			if mode.inventory == nil {
-				continue
+				return nil
 			}
 			current, err := repositoryInventory(runner, repository, false)
 			if err != nil {
-				return SessionSnapshot{}, sessionError(repository.ID, err)
+				return err
 			}
-			if repository.Exclusions.Kind != ExclusionSourceCommits {
-				if err := inventoryOriginDependencies(runner, repository.Checkout, &current, repository.OriginOverride, deletionRoots); err != nil {
-					return SessionSnapshot{}, err
-				}
+			if err := finishSessionInventory(runner, repository, &current, deletionRoots); err != nil {
+				return err
 			}
-			blockers, err := inventoryBlockers(&current)
-			if err != nil {
-				return SessionSnapshot{}, err
-			}
-			current.Blockers = blockers
 			mode.inventory = &current
+			return nil
+		}); err != nil {
+			return SessionSnapshot{}, err
 		}
 		if err := validate(); err != nil {
 			return SessionSnapshot{}, err
@@ -4015,28 +4047,42 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			}
 		}
 	}()
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		mode, ok := inventories[repository.ID]
 		if !ok {
-			return SessionSnapshot{}, errors.New("missing prepared inventory")
+			return errors.New("missing prepared inventory")
 		}
 		delete(inventories, repository.ID)
+		var snapshot WorkspaceSnapshot
+		var err error
 		if mode.inventory == nil {
-			snapshot, err := captureInPlaceMetadata(runner, repository)
-			if err != nil {
-				return SessionSnapshot{}, err
-			}
-			snapshots[repository.ID] = snapshot
-			continue
+			snapshot, err = captureInPlaceMetadata(runner, repository)
+		} else {
+			snapshot, err = capturePreparedWorkspace(runner, repository, consentFor(repository.ID), mode.moveKeep, repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
 		}
-		snapshot, err := capturePreparedWorkspace(runner, repository, consentFor(repository.ID), mode.moveKeep, repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
 		if err != nil {
-			return SessionSnapshot{}, sessionError(repository.ID, err)
+			return err
 		}
 		snapshots[repository.ID] = snapshot
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	succeeded = true
 	return SessionSnapshot{Repositories: snapshots}, nil
+}
+
+// rejectDuplicateRepositoryIDs refuses a session that names one repository
+// ID twice, since every per-repository fact is keyed by it.
+func rejectDuplicateRepositoryIDs(repositories []RepositoryInput) error {
+	seen := make(map[string]bool, len(repositories))
+	for _, repository := range repositories {
+		if seen[repository.ID] {
+			return fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
+		}
+		seen[repository.ID] = true
+	}
+	return nil
 }
 
 // CaptureWorkspaceSnapshot captures a one-repository session, retaining
@@ -5011,19 +5057,19 @@ func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (m
 // over the configured origin.
 func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []RepositoryInput, preferOverride bool) (map[string]WorkspaceInventory, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
+	if err := rejectDuplicateRepositoryIDs(repositories); err != nil {
+		return nil, err
+	}
 	result := map[string]*WorkspaceInventory{}
-	for _, repository := range repositories {
-		if _, ok := result[repository.ID]; ok {
-			return nil, fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
-		}
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inventory, err := repositoryInventory(runner, repository, preferOverride)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if inventory.InPlaceOnly {
 			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout, &inventory.Notices)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			inventory.Untracked = make([]UntrackedPath, 0, len(paths))
 			for _, path := range paths {
@@ -5045,32 +5091,45 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 			}
 		}
 		result[repository.ID] = &inventory
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	deletionRoots, err := sessionTeardownRoots(runner, repositories)
 	if err != nil {
 		return nil, err
 	}
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inventory, ok := result[repository.ID]
 		if !ok {
-			return nil, errors.New("missing session inventory")
+			return errors.New("missing session inventory")
 		}
-		if repository.Exclusions.Kind != ExclusionSourceCommits {
-			if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, repository.OriginOverride, deletionRoots); err != nil {
-				return nil, err
-			}
-		}
-		blockers, err := inventoryBlockers(inventory)
-		if err != nil {
-			return nil, err
-		}
-		inventory.Blockers = blockers
+		return finishSessionInventory(runner, repository, inventory, deletionRoots)
+	}); err != nil {
+		return nil, err
 	}
 	inventories := make(map[string]WorkspaceInventory, len(result))
 	for id, inventory := range result {
 		inventories[id] = *inventory
 	}
 	return inventories, nil
+}
+
+// finishSessionInventory adds to a repository's inventory what only the whole
+// session decides: the origins that the session's teardown, under
+// deletionRoots, removes, and the blockers.
+func finishSessionInventory(runner GitCommandRunner, repository RepositoryInput, inventory *WorkspaceInventory, deletionRoots []string) error {
+	if repository.Exclusions.Kind != ExclusionSourceCommits {
+		if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, repository.OriginOverride, deletionRoots); err != nil {
+			return err
+		}
+	}
+	blockers, err := inventoryBlockers(inventory)
+	if err != nil {
+		return err
+	}
+	inventory.Blockers = blockers
+	return nil
 }
 
 // RequireManagedSnapshotWithoutConsent is a read-only suspend preflight.
@@ -5110,16 +5169,15 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 
 func sessionTeardownRoots(runner GitCommandRunner, repositories []RepositoryInput) ([]string, error) {
 	roots := []string{}
-	for _, repository := range repositories {
-		if !repository.Ownership.Raw {
-			repositoryRoots, err := teardownRoots(runner, repository.Checkout)
-			if err != nil {
-				return nil, err
-			}
-			roots = append(roots, repositoryRoots...)
+	err := eachRepository(repositories, func(repository RepositoryInput) error {
+		if repository.Ownership.Raw {
+			return nil
 		}
-	}
-	return roots, nil
+		repositoryRoots, err := teardownRoots(runner, repository.Checkout)
+		roots = append(roots, repositoryRoots...)
+		return err
+	})
+	return roots, err
 }
 
 func localFileOriginRoute(address string) (string, error) {
@@ -7004,11 +7062,11 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		return SafeBlockerResolution{}, err
 	}
 	var result SafeBlockerResolution
-	for _, input := range repositories {
+	if err := eachRepository(repositories, func(input RepositoryInput) error {
 		inventory := inventories[input.ID]
 		root, err := core.Canonicalize(input.Checkout)
 		if err != nil {
-			return SafeBlockerResolution{}, err
+			return err
 		}
 		type checkoutInventory struct {
 			path      string
@@ -7022,65 +7080,22 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		for _, checkout := range checkouts {
 			modules, err := inspectSnapshotSubmodules(runner, checkout.path, checkout.inventory.Checkout, nil, false)
 			if err != nil {
-				return SafeBlockerResolution{}, inNestedCheckout(checkout.relative, err)
+				return inNestedCheckout(checkout.relative, err)
 			}
-			indexes := []string{checkout.path}
+			indexes := []checkoutInventory{checkout}
 			for _, module := range modules.initialized {
-				indexes = append(indexes, core.Join(checkout.path, module.Path))
+				indexes = append(indexes, checkoutInventory{path: core.Join(checkout.path, module.Path), relative: nestedCheckoutKey(CheckoutKey{CheckoutPath: checkout.relative}, module.Path).CheckoutPath})
 			}
 			for _, index := range indexes {
-				sparse, err := sparseCheckoutEnabled(runner, index)
+				cleared, err := clearHiddenIndexFlags(runner, index.path)
 				if err != nil {
-					return SafeBlockerResolution{}, err
+					return inNestedCheckout(index.relative, err)
 				}
-				if sparse {
-					continue
-				}
-				hidden, err := HiddenTrackedPaths(runner, index)
-				if err != nil {
-					return SafeBlockerResolution{}, err
-				}
-				var paths []string
-				for _, path := range hidden {
-					if _, err := os.Lstat(core.Join(index, path)); err == nil {
-						paths = append(paths, path)
-					}
-				}
-				// NUL stdin avoids command-line size limits and preserves
-				// arbitrary Git paths.
-				var stdin []byte
-				for _, path := range paths {
-					if runtime.GOOS != "windows" {
-						// Unix paths go to Git as their raw bytes.
-						stdin = append(stdin, path...)
-					} else {
-						slashed, err := slashPath(path)
-						if err != nil {
-							return SafeBlockerResolution{}, err
-						}
-						stdin = append(stdin, slashed...)
-					}
-					stdin = append(stdin, 0)
-				}
-				if len(paths) == 0 {
-					continue
-				}
-				for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
-					output, err := runner.Run(index, &GitCommand{Arguments: []string{"update-index", flag, "-z", "--stdin"}, Stdin: slices.Clone(stdin)})
-					if err != nil {
-						return SafeBlockerResolution{}, err
-					}
-					if output.Status != 0 {
-						return SafeBlockerResolution{}, gitFailure("clear hidden index flags", &output)
-					}
-				}
-				for _, path := range paths {
-					result.ClearedHiddenPaths = append(result.ClearedHiddenPaths, core.Join(index, path))
-				}
+				result.ClearedHiddenPaths = append(result.ClearedHiddenPaths, cleared...)
 			}
 		}
 		if inventory.Raw {
-			continue
+			return nil
 		}
 		for _, entry := range inventory.UnrepresentedWorktrees {
 			tree := entry.Value
@@ -7090,8 +7105,67 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 			}
 			result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, reason))
 		}
+		return nil
+	}); err != nil {
+		return SafeBlockerResolution{}, err
 	}
 	return result, nil
+}
+
+// clearHiddenIndexFlags clears the skip-worktree and assume-unchanged flags
+// of the hidden tracked files present in the checkout at index, unless it is
+// sparse, and returns their paths.
+func clearHiddenIndexFlags(runner GitCommandRunner, index string) ([]string, error) {
+	sparse, err := sparseCheckoutEnabled(runner, index)
+	if err != nil {
+		return nil, err
+	}
+	if sparse {
+		return nil, nil
+	}
+	hidden, err := HiddenTrackedPaths(runner, index)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, path := range hidden {
+		if _, err := os.Lstat(core.Join(index, path)); err == nil {
+			paths = append(paths, path)
+		}
+	}
+	// NUL stdin avoids command-line size limits and preserves
+	// arbitrary Git paths.
+	var stdin []byte
+	for _, path := range paths {
+		if runtime.GOOS != "windows" {
+			// Unix paths go to Git as their raw bytes.
+			stdin = append(stdin, path...)
+		} else {
+			slashed, err := slashPath(path)
+			if err != nil {
+				return nil, err
+			}
+			stdin = append(stdin, slashed...)
+		}
+		stdin = append(stdin, 0)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
+		output, err := runner.Run(index, &GitCommand{Arguments: []string{"update-index", flag, "-z", "--stdin"}, Stdin: slices.Clone(stdin)})
+		if err != nil {
+			return nil, err
+		}
+		if output.Status != 0 {
+			return nil, gitFailure("clear hidden index flags", &output)
+		}
+	}
+	cleared := make([]string, 0, len(paths))
+	for _, path := range paths {
+		cleared = append(cleared, core.Join(index, path))
+	}
+	return cleared, nil
 }
 
 // ResolveWorkerSuspendBlockers runs ResolveSafeSuspendBlockers for the

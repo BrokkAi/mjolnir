@@ -76,11 +76,11 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 		want bool
 	}{{"old", false}, {"new", true}, {"", false}} {
 		launchID = tc.id
-		failure, err := deadWorkerStartupFailure(&plan, &id, executor)
+		exit, err := deadWorkerExit(&plan, &id, executor)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if (failure != nil) != tc.want {
+		if failure := exit.HarnessFailedToOpen(); (failure != nil) != tc.want {
 			t.Fatalf("launch %q: failure = %v", tc.id, failure)
 		}
 	}
@@ -96,7 +96,7 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 		}
 	}
 	launchID, reason = "old", "no space left on device"
-	if _, err := deadWorkerStartupFailure(&plan, &id, executor); err != nil {
+	if _, err := deadWorkerExit(&plan, &id, executor); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); blocked {
@@ -109,12 +109,12 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	launchID, reason = "new", "crash"
-	failure, err := deadWorkerStartupFailure(&plan, &id, executor)
-	if err != nil || failure == nil {
+	exit, err := deadWorkerExit(&plan, &id, executor)
+	if failure := exit.HarnessFailedToOpen(); err != nil || failure == nil {
 		t.Fatalf("accepted evidence = %v, %v", failure, err)
 	}
 	reason = "no space left on device"
-	if _, err := deadWorkerStartupFailure(&plan, &id, executor); err != nil {
+	if _, err := deadWorkerExit(&plan, &id, executor); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); !blocked {
@@ -142,8 +142,8 @@ func TestRecoveryLegacyExitEvidence(t *testing.T) {
 		}
 		return (core.ProcessExecutor{}).Execute(cmd)
 	}
-	failure, err := deadWorkerStartupFailure(&plan, &id, executor)
-	if err != nil || failure == nil || failure.Message != "legacy startup failed" {
+	exit, err := deadWorkerExit(&plan, &id, executor)
+	if failure := exit.HarnessFailedToOpen(); err != nil || failure == nil || failure.Message != "legacy startup failed" {
 		t.Fatalf("failure = %+v, error = %v", failure, err)
 	}
 }

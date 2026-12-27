@@ -286,6 +286,7 @@ test('resume confirms a raw-checkout conversion and wiki restores an archive', a
     await expect(resumeButton).toBeEnabled();
     expect(lastRequest('POST', '/api/v1/preflight/resume').body).toEqual({
       session_id: 'r1',
+      profile_id: 'p1',
       target_id: 'localhost',
     });
     await resumeButton.click();

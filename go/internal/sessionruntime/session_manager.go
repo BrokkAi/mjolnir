@@ -45,6 +45,13 @@ const reconnectBackoffCeiling = 30 * time.Second
 const unreachableFailureThreshold uint32 = 2
 const workerRestartTimeout = 60 * time.Second
 const workerRestartCooldown = 60 * time.Second
+
+// workerRestartBackoffCeiling is the longest wait between automatic restarts
+// of a worker that never stays up. It bounds how long a cause that cleared by
+// itself (memory freed, or a disk freed on a connection no storage probe
+// measures, #3232) goes unnoticed, at a cost of at most two automatic
+// launches an hour. The user's Restart does not wait for it.
+const workerRestartBackoffCeiling = 30 * time.Minute
 const sessionManagerShutdownGrace = 750 * time.Millisecond
 
 // NotificationsRead builds the same idempotent read consequence on receipt
