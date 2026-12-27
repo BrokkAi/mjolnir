@@ -183,7 +183,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	}
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), c)
 	defer func() { s.stop() }()
-	s.ensureImdsWatcher("spot", oldOp)
+	s.ensureImdsWatcher(oldOp)
 	f.waitProbe(t)
 	f.responses <- 0
 	load := func() *core.Ec2HostReplacementRecord {
@@ -312,7 +312,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		n := fake.confirmAttempts
 		fake.mu.Unlock()
 		expired.Store(true)
-		s.wakes.wake("spot", true)
+		s.wakes.wake(oldOp, true)
 		pollDaemonTest(t, 5*time.Second, "AWS recheck", func() bool { return checks() > n })
 		if mode == "manual" {
 			waitPhase(core.Ec2ReplacementPhaseCancelled)
@@ -340,7 +340,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			fake.verdict = ""
 			fake.mu.Unlock()
 			restart()
-			s.wakes.wake("spot", true)
+			s.wakes.wake(oldOp, true)
 			waitPhase(core.Ec2ReplacementPhaseCompleted)
 			if final := load(); final.ResumedSessions["session"] != "resumed" || launches.Load() != 2 {
 				t.Fatalf("auth recovery after restart failed: launches=%d final=%+v", launches.Load(), final)
@@ -367,7 +367,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		} else {
 			expired.Store(true)
 		}
-		s.wakes.wake("spot", true)
+		s.wakes.wake(oldOp, true)
 		if mode == "cleanup-before-cas" {
 			select {
 			case <-blocked:
@@ -426,7 +426,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			fake.verdict = "shutting"
 			previous := fake.confirmAttempts
 			fake.mu.Unlock()
-			s.wakes.wake("spot", true)
+			s.wakes.wake(oldOp, true)
 			pollDaemonTest(t, 5*time.Second, "shutting down recheck", func() bool { return checks() > previous })
 			break
 		}
@@ -511,7 +511,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			}
 		}
 	} else if !cleanupFailure {
-		s.wakes.wake("spot", true)
+		s.wakes.wake(oldOp, true)
 	}
 	if mode == "uncertain" || cleanupFailure {
 		pollDaemonTest(t, 8*time.Second, "fenced pause", func() bool {
@@ -1374,8 +1374,8 @@ func TestEc2PreprovisionConfigChangePreservesRecordedSpotTermination(t *testing.
 	}
 	select {
 	case target := <-wakes:
-		if target != "spot" {
-			t.Fatalf("startup woke %q, want spot", target)
+		if target != oldOp {
+			t.Fatalf("startup woke %q, want %s", target, oldOp)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("startup did not wake paused replacement with recorded Spot loss after config change")

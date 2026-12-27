@@ -54,6 +54,12 @@ func TestEc2ReplacementResumeOriginGuardsAndPostStartFailure(t *testing.T) {
 			c.State.Sessions.Insert(session.ID, session)
 		})
 	}
+	// A machine renamed after creation still hosts the lineage's template.
+	delete(c.Config.Machines, "box")
+	c.Config.Machines["renamed"] = core.MachineSsh{SSH: ssh}
+	check(true)
+	delete(c.Config.Machines, "renamed")
+	c.Config.Machines["box"] = core.MachineSsh{SSH: ssh}
 	delete(c.Config.Targets, "box")
 	check(false)
 	c.Config.Targets["box"] = core.TargetTemplateLocalBare{}

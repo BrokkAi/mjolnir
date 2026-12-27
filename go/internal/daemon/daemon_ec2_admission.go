@@ -266,7 +266,7 @@ func (r *RuntimeState) ec2OperationTerminated(selected, targetID string, unreada
 	if act {
 		if machine, changed := r.settleUnreadableEc2Operation(selected, *unreadable, true); changed && machine != "" {
 			if svc := r.ec2Replacement.Load(); svc != nil {
-				svc.wakes.wake(machine, false)
+				svc.wakes.wake(op, false)
 			}
 		}
 	}
@@ -455,7 +455,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 			continue
 		}
 		operation := filepath.Base(filepath.Dir(identity))
-		row, err := store.LoadEc2HostReplacement(string(name))
+		row, err := store.LoadEc2HostReplacementForOperation(operation)
 		if err != nil {
 			return err
 		}
@@ -468,7 +468,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 			continue
 		}
 		record, _, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
-		if row != nil && row.OldOperation == operation && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row, record)) {
+		if row != nil && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row, record)) {
 			r.markEc2OperationDead(identity, string(name), operation, "replacement in progress")
 		}
 		if err != nil {

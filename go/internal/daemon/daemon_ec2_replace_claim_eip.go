@@ -33,7 +33,10 @@ type ec2ClaimEIPDeps struct {
 }
 type ec2ClaimResult struct {
 	Claimed bool
-	Row     core.Ec2HostReplacementRecord
+	// Busy: the lineage's replacement of another operation is still in
+	// flight, so this operation's claim must be retried, not dropped.
+	Busy bool
+	Row  core.Ec2HostReplacementRecord
 }
 
 func ec2ClaimEIPDefaults(r *RuntimeState, d ec2ClaimEIPDeps) ec2ClaimEIPDeps {
@@ -88,20 +91,12 @@ func ec2ClaimEIPAuth(d ec2ClaimEIPDeps, op, target, region string, profile *stri
 	}
 	ec2ClaimEIPNotice(d, l10n.F("Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).", target, region, ec2ClaimEIPProfile(profile), code))
 }
-func ec2ClaimEIPConfig(cfg core.Config, target, key string) bool {
-	if _, disabled := cfg.DisabledTargets[target]; disabled {
-		return false
-	}
-	machine, ok := cfg.Machines[core.MachineID(target)].(core.MachineSsh)
-	if !ok || machine.SSH.IdentityFile == nil || !core.HostPathEqual(*machine.SSH.IdentityFile, key) {
-		return false
-	}
-	template, ok := cfg.Targets[target].(core.TargetTemplateSshPodman)
-	if !ok || template.SSH.IdentityFile == nil || !core.HostPathEqual(*template.SSH.IdentityFile, key) {
-		return false
-	}
-	id, ok := cfg.TemplateMachineID(target)
-	return ok && id == core.MachineID(target)
+
+// ec2BoundToOperation is whether the lineage's managed template is configured
+// on operation's host.
+func ec2BoundToOperation(cfg core.Config, recordsRoot, lineage, operation string) bool {
+	binding, ok := cfg.Ec2ManagedBinding(lineage, recordsRoot)
+	return ok && binding.Operation == operation
 }
 func ec2ImdsTargetConfig(cfg core.Config, machineName, key string) bool {
 	machineID := core.MachineID(machineName)
@@ -133,51 +128,73 @@ func ec2ImdsRecordEligible(rec *controller.Ec2Record) bool {
 	return rec != nil && rec.State == controller.Ec2RecordStateActive && rec.Spot && !rec.DestroyRequested && !rec.InstanceTerminated && rec.LaunchSpec != nil && (rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") || rec.LaunchSpec.Runtime == controller.Ec2Runtime("nitro")) && rec.InstanceID != nil
 }
 
-func ec2ClaimEIPActive(d ec2ClaimEIPDeps, target string) (*controller.Ec2Record, bool, error) {
+// ec2ClaimEIPActive reloads operation's record and reports it only while the
+// lineage still owns it: the record names the lineage, is an armed Spot host
+// and is the host the lineage's template is configured on.
+func ec2ClaimEIPActive(d ec2ClaimEIPDeps, lineage, operation string) (*controller.Ec2Record, bool, error) {
 	cfg, err := core.ConfigLoadFrom(d.configPath)
 	if err != nil {
 		return nil, false, err
 	}
-	machine, ok := cfg.Machines[core.MachineID(target)].(core.MachineSsh)
-	if !ok || machine.SSH.IdentityFile == nil {
-		return nil, false, nil
-	}
-	rec, found, err := controller.LoadActiveEc2RecordForTarget(d.recordsRoot, target, *machine.SSH.IdentityFile)
+	rec, found, err := controller.LoadEc2Record(d.recordsRoot, operation)
 	if err != nil || !found {
 		return nil, false, err
 	}
-	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
-	return rec, ec2ClaimEIPConfig(cfg, target, key) && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceID != nil && *rec.InstanceID != "", nil
+	return rec, rec.Target == lineage && ec2BoundToOperation(cfg, d.recordsRoot, lineage, operation) && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceID != nil && *rec.InstanceID != "", nil
 }
 
-func claimEc2HostReplacement(ctx context.Context, r *RuntimeState, targetName string, spotHint bool, d ec2ClaimEIPDeps) (ec2ClaimResult, error) {
+// ec2ClaimEIPLockActive takes the lineage's lock and revalidates operation's
+// record under it. A nil record means the lineage no longer owns the
+// operation; the lock is released then. Otherwise the caller drops the lock.
+func ec2ClaimEIPLockActive(ctx context.Context, d ec2ClaimEIPDeps, lineage, operation string) (*controller.Ec2Record, *core.FileLock, error) {
+	lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, lineage)
+	if err != nil {
+		return nil, nil, err
+	}
+	rec, eligible, err := ec2ClaimEIPActive(d, lineage, operation)
+	if err != nil || !eligible {
+		lock.Drop()
+		return nil, nil, err
+	}
+	return rec, lock, nil
+}
+
+// claimEc2HostReplacement claims the replacement of operation's host for the
+// lineage its record names, once AWS confirms the Spot interruption.
+func claimEc2HostReplacement(ctx context.Context, r *RuntimeState, operation string, spotHint bool, d ec2ClaimEIPDeps) (ec2ClaimResult, error) {
 	d = ec2ClaimEIPDefaults(r, d)
 	ctx, cancel := ec2ClaimEIPDrainContext(ctx)
 	defer cancel()
-	result, err := ec2ClaimEIPClaim(ctx, r, targetName, spotHint, d)
+	result, err := ec2ClaimEIPClaim(ctx, r, operation, spotHint, d)
 	if ec2ClaimEIPCancelled(ctx, err) {
 		return ec2ClaimResult{}, nil
 	}
 	return result, err
 }
-func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint bool, d ec2ClaimEIPDeps) (ec2ClaimResult, error) {
+func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, operation string, hint bool, d ec2ClaimEIPDeps) (ec2ClaimResult, error) {
 	var empty ec2ClaimResult
+	named, found, err := controller.LoadEc2Record(d.recordsRoot, operation)
+	if err != nil || !found {
+		return empty, err
+	}
+	// The record names the lineage for good. A configured machine's name is
+	// never compared with it, so a renamed machine keeps its lineage.
+	target := named.Target
+	rec, lock, err := ec2ClaimEIPLockActive(ctx, d, target, operation)
+	if err != nil || rec == nil {
+		return empty, err
+	}
+	lock.Drop()
 	prev, err := store.LoadEc2HostReplacement(target)
 	if err != nil {
 		return empty, err
 	}
-	lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, target)
-	if err != nil {
-		return empty, err
-	}
-	rec, eligible, err := ec2ClaimEIPActive(d, target)
-	lock.Drop()
-	if err != nil || !eligible {
-		return empty, err
-	}
 	now := d.nowFunc().UTC().Format(time.RFC3339Nano)
 	lineage := core.Ec2ClaimLineageDecision(prev, rec.Operation, "probe", now)
-	if !lineage.Allowed || (d.isSuppressed != nil && d.isSuppressed(rec.Operation)) {
+	if !lineage.Allowed {
+		return ec2ClaimResult{Busy: lineage.Busy}, nil
+	}
+	if d.isSuppressed != nil && d.isSuppressed(rec.Operation) {
 		return empty, nil
 	}
 	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
@@ -237,12 +254,12 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		case controller.NotTerminated:
 			_, stillPre := d.activePreprovisionNotice(rec.Operation)
 			if pre && stillPre && active && d.scheduleRecheck != nil {
-				d.scheduleRecheck(target, 15*time.Second)
+				d.scheduleRecheck(rec.Operation, 15*time.Second)
 			}
 			return empty, nil
 		case controller.ShuttingDown:
 			if d.scheduleRecheck != nil {
-				d.scheduleRecheck(target, 15*time.Second)
+				d.scheduleRecheck(rec.Operation, 15*time.Second)
 			}
 			return empty, nil
 		case controller.UserOrOtherTermination:
@@ -258,21 +275,16 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		case controller.ConfirmedSpot:
 		}
 	}
-	lock, err = controller.Ec2LockTargetContext(ctx, d.recordsRoot, target)
-	if err != nil {
+	current, lock, err := ec2ClaimEIPLockActive(ctx, d, target, rec.Operation)
+	if err != nil || current == nil {
 		return empty, err
 	}
-	current, eligible, err := ec2ClaimEIPActive(d, target)
-	if err == nil && eligible && current.Operation == rec.Operation {
-		terminated, err = store.IsEc2OperationTerminated(current.Operation)
-		if err == nil && !terminated {
-			err = recordSpotHostTerminatedLocked(current, d.recordsRoot)
-		}
-	} else {
-		eligible = false
+	terminated, err = store.IsEc2OperationTerminated(current.Operation)
+	if err == nil && !terminated {
+		err = recordSpotHostTerminatedLocked(current, d.recordsRoot)
 	}
 	lock.Drop()
-	if err != nil || !eligible {
+	if err != nil {
 		return empty, err
 	}
 	r.markEc2OperationDead(key, target, rec.Operation, "spot interruption confirmed")
@@ -293,7 +305,12 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		}
 		lastErr = &message
 	}
-	return ec2SaveClaim(d, rec, target, now, core.Ec2ReplacementPhaseFencing, placements, lastErr)
+	current, lock, err = ec2ClaimEIPLockActive(ctx, d, target, rec.Operation)
+	if err != nil || current == nil {
+		return empty, err
+	}
+	defer lock.Drop()
+	return ec2SaveClaim(d, current, now, core.Ec2ReplacementPhaseFencing, placements, lastErr)
 }
 
 func (d ec2ClaimEIPDeps) activePreprovisionNotice(op string) (time.Time, bool) {
@@ -311,14 +328,13 @@ func claimEc2HostPreprovision(ctx context.Context, d ec2ClaimEIPDeps, rec *contr
 	if err != nil {
 		return ec2ClaimResult{}, err
 	}
-	lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, rec.Target)
-	if err != nil {
+	current, lock, err := ec2ClaimEIPLockActive(ctx, d, rec.Target, rec.Operation)
+	if err != nil || current == nil {
 		return ec2ClaimResult{}, err
 	}
 	defer lock.Drop()
-	current, eligible, err := ec2ClaimEIPActive(d, rec.Target)
-	if err != nil || !eligible || current.Operation != rec.Operation || current.InstanceTerminated {
-		return ec2ClaimResult{}, err
+	if current.InstanceTerminated {
+		return ec2ClaimResult{}, nil
 	}
 	noticeAt, fresh := d.activePreprovisionNotice(rec.Operation)
 	if !fresh {
@@ -326,21 +342,25 @@ func claimEc2HostPreprovision(ctx context.Context, d ec2ClaimEIPDeps, rec *contr
 	}
 	startedAt := noticeAt.UTC().Format(time.RFC3339Nano)
 	updatedAt := d.nowFunc().UTC().Format(time.RFC3339Nano)
-	return ec2SaveClaimWithStart(d, current, rec.Target, startedAt, updatedAt, core.Ec2ReplacementPhasePreprovisioning, placements, nil)
+	return ec2SaveClaimWithStart(d, current, startedAt, updatedAt, core.Ec2ReplacementPhasePreprovisioning, placements, nil)
 }
 
-func ec2SaveClaim(d ec2ClaimEIPDeps, rec *controller.Ec2Record, target, now string, phase core.Ec2HostReplacementPhase, placements []core.Ec2PlacementAttempt, lastErr *string) (ec2ClaimResult, error) {
-	return ec2SaveClaimWithStart(d, rec, target, now, now, phase, placements, lastErr)
+func ec2SaveClaim(d ec2ClaimEIPDeps, rec *controller.Ec2Record, now string, phase core.Ec2HostReplacementPhase, placements []core.Ec2PlacementAttempt, lastErr *string) (ec2ClaimResult, error) {
+	return ec2SaveClaimWithStart(d, rec, now, now, phase, placements, lastErr)
 }
 
-func ec2SaveClaimWithStart(d ec2ClaimEIPDeps, rec *controller.Ec2Record, target, startedAt, updatedAt string, phase core.Ec2HostReplacementPhase, placements []core.Ec2PlacementAttempt, lastErr *string) (ec2ClaimResult, error) {
+func ec2SaveClaimWithStart(d ec2ClaimEIPDeps, rec *controller.Ec2Record, startedAt, updatedAt string, phase core.Ec2HostReplacementPhase, placements []core.Ec2PlacementAttempt, lastErr *string) (ec2ClaimResult, error) {
 	id, err := d.newID()
 	if err != nil {
 		return ec2ClaimResult{}, err
 	}
-	row := core.Ec2HostReplacementRecord{TargetName: target, ReplacementID: id, OldOperation: rec.Operation, OldInstanceID: *rec.InstanceID, Region: rec.Region, Account: rec.Account, AwsProfile: rec.AwsProfile, Phase: phase, Placements: placements, LastError: lastErr, StartedAt: startedAt, UpdatedAt: updatedAt}
+	row := core.Ec2HostReplacementRecord{TargetName: rec.Target, ReplacementID: id, OldOperation: rec.Operation, OldInstanceID: *rec.InstanceID, Region: rec.Region, Account: rec.Account, AwsProfile: rec.AwsProfile, Phase: phase, Placements: placements, LastError: lastErr, StartedAt: startedAt, UpdatedAt: updatedAt}
 	got, claimed, err := store.ClaimEc2HostReplacement(row)
-	return ec2ClaimResult{Claimed: claimed, Row: got}, err
+	busy := false
+	if !claimed && got.TargetName != "" {
+		busy = core.Ec2ClaimLineageDecision(&got, rec.Operation, id, startedAt).Busy
+	}
+	return ec2ClaimResult{Claimed: claimed, Busy: busy, Row: got}, err
 }
 
 func runEc2ReplacementReleaseEIPPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2ClaimEIPDeps) (core.Ec2HostReplacementRecord, bool, error) {
@@ -398,7 +418,7 @@ func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostRe
 		if err != nil {
 			return "", "", err
 		}
-		if !found || rec.DestroyRequested || rec.State != controller.Ec2RecordStateActive || !ec2ClaimEIPConfig(cfg, row.TargetName, filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519")) {
+		if !found || rec.DestroyRequested || rec.State != controller.Ec2RecordStateActive || !ec2BoundToOperation(cfg, d.recordsRoot, row.TargetName, row.OldOperation) {
 			return core.Ec2ReplacementPhaseCancelled, "", nil
 		}
 		cloud := d.cloudFactory(ctx, row.Region, row.AwsProfile)

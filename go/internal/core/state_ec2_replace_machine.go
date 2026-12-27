@@ -140,9 +140,11 @@ func (r *Ec2HostReplacementRecord) PauseAfterFencing() {
 	}
 }
 
-// Ec2ClaimDecision describes whether a replacement can claim a target.
+// Ec2ClaimDecision describes whether a replacement can claim a target. Busy
+// marks a refusal because the lineage's replacement of a different operation
+// is still in flight: the claim can succeed once that one finishes.
 type Ec2ClaimDecision struct {
-	Allowed                                bool
+	Allowed, Busy                          bool
 	ReplacementID, OldOperation, StartedAt string
 	ReapTimestamps                         []string
 }
@@ -160,7 +162,7 @@ func Ec2ClaimLineageDecision(prev *Ec2HostReplacementRecord, oldOp, newReplaceme
 			return d
 		}
 		if prev.Phase.IsInFlight() {
-			d.Allowed = false
+			d.Allowed, d.Busy = false, true
 			return d
 		}
 		if prev.Phase == Ec2ReplacementPhaseCompleted && prev.CompletedNewOperation != nil && *prev.CompletedNewOperation == oldOp {

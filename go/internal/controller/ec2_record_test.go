@@ -59,10 +59,6 @@ func TestEc2RecordsTolerantCorruptSibling(t *testing.T) {
 	if _, err := Ec2Records(root); err == nil {
 		t.Fatal("strict scan accepted corruption")
 	}
-	got, ok, err := LoadActiveEc2RecordForTarget(root, "healthy", filepath.Join(root, good.Operation, "id_ed25519"))
-	if err != nil || !ok || got.Operation != good.Operation {
-		t.Fatalf("selected %+v %v %v", got, ok, err)
-	}
 }
 
 func TestEc2RecordsOwner(t *testing.T) {

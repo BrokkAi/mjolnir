@@ -34,22 +34,18 @@ func Ec2SwapTargetConfigLockedWithAdmission(ctx context.Context, root, configPat
 	newKey := filepath.Join(dir, "id_ed25519")
 	oldKnown := filepath.Join(filepath.Dir(expectedOldIdentity), "known_hosts")
 	newKnown := filepath.Join(dir, "known_hosts")
-	machineID := core.MachineID(targetName)
 	_, _, err = core.ConfigUpdateToCancellable(configPath, func() bool { return release == nil && ctx.Err() != nil }, func(config *core.Config) (struct{}, error) {
-		machine, ok := config.Machines[machineID].(core.MachineSsh)
-		target, targetOK := config.Targets[targetName].(core.TargetTemplateSshPodman)
-		_, disabled := config.DisabledTargets[targetName]
-		if !ok || !targetOK || disabled || machine.SSH.IdentityFile == nil || target.SSH.IdentityFile == nil {
+		// The lineage names the template; the machine is whichever one it
+		// reaches now, so a renamed machine is swapped under its new name.
+		binding, ok := config.Ec2ManagedBinding(targetName, root)
+		if !ok {
 			return struct{}{}, ErrEc2SwapTargetChanged
 		}
-		resolved, resolvedOK := core.TargetMachineID(target, config.Machines)
-		if !resolvedOK || resolved != machineID {
-			return struct{}{}, ErrEc2SwapTargetChanged
-		}
-		if core.HostPathEqual(*machine.SSH.IdentityFile, newKey) && core.HostPathEqual(*target.SSH.IdentityFile, newKey) {
+		machineID, machine := binding.MachineID, binding.Machine
+		if core.HostPathEqual(*machine.SSH.IdentityFile, newKey) {
 			return struct{}{}, nil
 		}
-		if !core.HostPathEqual(*machine.SSH.IdentityFile, expectedOldIdentity) || !core.HostPathEqual(*target.SSH.IdentityFile, expectedOldIdentity) {
+		if !core.HostPathEqual(*machine.SSH.IdentityFile, expectedOldIdentity) {
 			return struct{}{}, ErrEc2SwapTargetChanged
 		}
 		if admit != nil {

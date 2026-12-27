@@ -115,7 +115,7 @@ func TestDeadHostRetirementContestedGroup(t *testing.T) {
 				first, second = second, first
 			}
 			releaseTestFence(t, tc.name, state)
-			s.runTarget(ctx, tc.name, false)
+			s.runOperation(ctx, tc.name, false)
 			lifecycleRegistryWait(t, "contested group discovery", func() bool {
 				s.mu.Lock()
 				defer s.mu.Unlock()

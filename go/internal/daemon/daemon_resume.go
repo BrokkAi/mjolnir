@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -40,7 +39,7 @@ type hostReplacementResume struct {
 
 // replacementResumeEligible runs on the controller snapshot held by the lifecycle.
 // Mirror verification is enforced by the controller's pinned selection before provisioning.
-func replacementResumeEligible(c *controller.Controller, sessionID, targetName string, origin *hostReplacementResume) (bool, error) {
+func replacementResumeEligible(c *controller.Controller, sessionID, lineage string, origin *hostReplacementResume) (bool, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return false, nil
@@ -54,17 +53,7 @@ func replacementResumeEligible(c *controller.Controller, sessionID, targetName s
 	}
 	_, borrowed := checkout.(core.CheckoutBorrowed)
 	owner, known := c.State.EnvironmentOwnerID(sessionID)
-	machineID := core.MachineID(targetName)
-	machine, machineOK := c.Config.Machines[machineID].(core.MachineSsh)
-	target, targetOK := c.Config.Targets[targetName].(core.TargetTemplateSshPodman)
-	_, disabled := c.Config.DisabledTargets[targetName]
-	var resolved core.MachineID
-	var resolvedOK bool
-	if targetOK {
-		resolved, resolvedOK = core.TargetMachineID(target, c.Config.Machines)
-	}
-	key := filepath.Join(core.Ec2RecordsDir(), origin.expectedNewOperation, "id_ed25519")
-	matches := machineOK && targetOK && !disabled && resolvedOK && resolved == machineID && machine.SSH.IdentityFile != nil && target.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, key) && core.HostPathEqual(*target.SSH.IdentityFile, key)
+	matches := ec2BoundToOperation(c.Config, core.Ec2RecordsDir(), lineage, origin.expectedNewOperation)
 	d := core.Ec2ResumeOriginDecision(core.Ec2ResumeOriginInput{State: session.State, HasTarget: session.Target != nil, UpdatedAt: session.UpdatedAt, ExpectedUpdatedAt: origin.expectedUpdatedAt, PublishedMirrorAtMs: session.PublishedMirrorAtMs, OwnedCheckout: !borrowed && (!known || owner == sessionID), AdditionalMounts: len(session.AdditionalMounts), DestinationMatches: matches, MirrorVerified: true})
 	return d == core.Ec2ResumeStart, nil
 }

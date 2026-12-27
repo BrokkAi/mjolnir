@@ -321,7 +321,7 @@ func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
 	expectRefusal("terminated", "terminated or replaced")
 	select {
 	case name := <-woken:
-		if name != "terminated" {
+		if name != ops["terminated"] {
 			t.Fatalf("wake %s", name)
 		}
 	case <-time.After(time.Second):
@@ -740,7 +740,7 @@ func (d *unreadableEc2Destination) unreadable() bool {
 func (d *unreadableEc2Destination) wakeScheduled() bool {
 	d.s.wakes.mu.Lock()
 	defer d.s.wakes.mu.Unlock()
-	return d.s.wakes.targets["ec2"] != nil
+	return d.s.wakes.operations[d.operation] != nil
 }
 
 func (d *unreadableEc2Destination) recorded(t *testing.T) bool {
@@ -764,17 +764,18 @@ func (d *unreadableEc2Destination) expectAdmissionActsOnTermination(t *testing.T
 	if d.unreadable() {
 		t.Error("admission did not mark the operation dead")
 	}
-	d.expectOneRecoveryWake(t, "ec2")
+	d.expectOneRecoveryWake(t)
 }
 
-// expectOneRecoveryWake waits for the replacement wake that follows recorded
-// termination evidence: a recovery wake, not a Spot hint, and only one.
-func (d *unreadableEc2Destination) expectOneRecoveryWake(t *testing.T, machine string) {
+// expectOneRecoveryWake waits for the replacement wake of the host's operation
+// that follows recorded termination evidence: a recovery wake, not a Spot
+// hint, and only one.
+func (d *unreadableEc2Destination) expectOneRecoveryWake(t *testing.T) {
 	t.Helper()
 	select {
 	case wake := <-d.woken:
-		if wake != (ec2TestWake{name: machine}) {
-			t.Fatalf("wake %+v, want a recovery wake of %s", wake, machine)
+		if wake != (ec2TestWake{name: d.operation}) {
+			t.Fatalf("wake %+v, want a recovery wake of %s", wake, d.operation)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("EC2 replacement was not woken")
@@ -875,7 +876,7 @@ func TestRepairedTerminatedEc2RecordIsReadAgainWithoutAnAdmission(t *testing.T) 
 		})
 		return dead && d.recorded(t)
 	})
-	d.expectOneRecoveryWake(t, "ec2")
+	d.expectOneRecoveryWake(t)
 }
 
 // setMachines replaces the daemon's machines, as a configuration reload
@@ -909,7 +910,7 @@ func (d *unreadableEc2Destination) deadMark() (deadEc2OperationInfo, bool) {
 // A machine renamed while its record is unreadable still names the same
 // host: the target stays blocked, and the repaired termination, whether the
 // background recheck or a real admission finds it first, wakes the
-// replacement of the machine under its new name.
+// replacement of its host by operation.
 func TestRenamedMachineKeepsItsUnreadableEc2RecordBlocked(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -917,7 +918,7 @@ func TestRenamedMachineKeepsItsUnreadableEc2RecordBlocked(t *testing.T) {
 	expectRenamedMachineWoken(t, true)
 }
 
-func TestAdmissionOfARenamedMachineWakesItUnderItsNewName(t *testing.T) {
+func TestAdmissionOfARenamedMachineWakesItsHostByOperation(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -946,7 +947,7 @@ func expectRenamedMachineWoken(t *testing.T, byRecheck bool) {
 	if mark, dead := d.deadMark(); !dead || mark.TargetName != "renamed" {
 		t.Errorf("dead mark %+v (dead %v), want one for the renamed machine", mark, dead)
 	}
-	d.expectOneRecoveryWake(t, "renamed")
+	d.expectOneRecoveryWake(t)
 }
 
 // A host no machine names any more still has sessions recorded on it, so
@@ -1038,7 +1039,7 @@ func expectTerminationAfterLiveRead(t *testing.T, swapped bool) {
 	if !dead {
 		t.Error("the terminated host is not marked dead")
 	}
-	d.expectOneRecoveryWake(t, "ec2")
+	d.expectOneRecoveryWake(t)
 }
 
 // A record that is still broken, then missing, keeps the target blocked;

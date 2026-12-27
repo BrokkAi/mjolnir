@@ -342,22 +342,6 @@ func LoadEc2Record(root, operation string) (*Ec2Record, bool, error) {
 	return &record, true, nil
 }
 
-// LoadActiveEc2RecordForTarget finds the active operation owning an identity.
-func LoadActiveEc2RecordForTarget(root, targetName, identityPath string) (*Ec2Record, bool, error) {
-	operation, ok := core.Ec2IdentityOperation(identityPath, root)
-	if !ok {
-		return nil, false, nil
-	}
-	record, found, err := LoadEc2Record(root, operation)
-	if err != nil {
-		return nil, false, err
-	}
-	if found && record.Target == targetName && record.State == Ec2RecordStateActive {
-		return record, true, nil
-	}
-	return nil, false, nil
-}
-
 // Ec2NewRecord is a record for a create about to try a placement.
 func Ec2NewRecord(target, region string, profile *string, attempts []Ec2Attempt) (Ec2Record, error) {
 	var random [16]byte

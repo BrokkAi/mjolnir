@@ -71,7 +71,7 @@ func TestEc2ReplacementUnreachableActorAndSpotHintTrigger(t *testing.T) {
 		t.Fatal("missing unreachable wake")
 	}
 	r.NotifySessionUnreachable("session")
-	r.NotifySpotInterruptionHint("spot")
+	s.wakeImdsReplacement(operation)
 	select {
 	case hint := <-ch:
 		if !hint {
@@ -101,7 +101,9 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
 	attentionOp := "ffffffffffffffffffffffffffffffff"
 	attentionKey := filepath.Join(root, attentionOp, "id_ed25519")
-	config.Machines["attention"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &attentionKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	attentionSSH := core.SshConnection{Host: "attention.example", IdentityFile: &attentionKey}
+	config.Machines["attention"] = core.MachineSsh{SSH: attentionSSH, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	config.Targets["attention"] = core.TargetTemplateSshPodman{SSH: attentionSSH, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
 	staleKey := filepath.Join(root, "22222222222222222222222222222222", "id_ed25519")
 	config.Machines["stale"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &staleKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
 	for name, op := range map[string]string{"destroyed": strings.Repeat("5", 32), "missing": strings.Repeat("6", 32)} {
@@ -156,7 +158,9 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	completedOld := "33333333333333333333333333333333"
 	completedNew := "44444444444444444444444444444444"
 	completedKey := filepath.Join(root, completedNew, "id_ed25519")
-	config.Machines["completed"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &completedKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	completedSSH := core.SshConnection{Host: "completed.example", IdentityFile: &completedKey}
+	config.Machines["completed"] = core.MachineSsh{SSH: completedSSH, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	config.Targets["completed"] = core.TargetTemplateSshPodman{SSH: completedSSH, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
 	if err := config.SaveTo(configPath); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +196,7 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	for len(woken) > 0 {
 		got[<-woken] = true
 	}
-	if len(got) != 2 || !got["spot"] || !got["other"] {
+	if len(got) != 2 || !got[configuredOp] || !got[oldOp] {
 		t.Fatalf("wakes: %v", got)
 	}
 	joined := strings.Join(notices, "\n")
@@ -227,7 +231,7 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	}
 	select {
 	case name := <-woken:
-		if name != "other" {
+		if name != oldOp {
 			t.Fatalf("unexpected error-path wake %s", name)
 		}
 	case <-time.After(time.Second):
@@ -324,17 +328,24 @@ func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 }
 
 func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) {
-	testEc2ReplacementEndToEnd(t, false, "")
+	testEc2ReplacementEndToEnd(t, false, "", "spot")
 }
 func TestEc2ReplacementRetriesRecoverablePhaseErrorAfterFencing(t *testing.T) {
-	testEc2ReplacementEndToEnd(t, true, "")
+	testEc2ReplacementEndToEnd(t, true, "", "spot")
 }
 func TestEc2ReplacementServiceRetriesTransientClaim(t *testing.T) {
 	for _, mode := range []string{"unreachable", "hint"} {
-		t.Run(mode, func(t *testing.T) { testEc2ReplacementEndToEnd(t, false, mode) })
+		t.Run(mode, func(t *testing.T) { testEc2ReplacementEndToEnd(t, false, mode, "spot") })
 	}
 }
-func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
+
+// The configured machine was renamed after the host was created: the record,
+// the replacement row and the template keep the lineage name "spot", and the
+// replacement still claims, provisions and swaps the host.
+func TestEc2ReplacementCompletesForAHostWhoseMachineWasRenamed(t *testing.T) {
+	testEc2ReplacementEndToEnd(t, false, "unreachable", "renamed")
+}
+func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode, machineName string) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -348,8 +359,9 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 	id := "i-old"
 	ssh := core.SshConnection{Host: "old.example", IdentityFile: &key}
 	cfg := core.DefaultConfig()
-	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	cfg.Machines[core.MachineID(machineName)] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
 	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "custom/my-image:v2", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	cfg.Targets["spot-bare"] = core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeYolo, WorkspacePrefix: "bare-work"}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +456,7 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 					sReady := r.ec2Replacement.Load()
 					if sReady != nil {
 						sReady.wakes.mu.Lock()
-						target := sReady.wakes.targets["spot"]
+						target := sReady.wakes.operations[oldOp]
 						scheduled := target != nil && target.retryTimer != nil
 						sReady.wakes.mu.Unlock()
 						if scheduled {
@@ -452,7 +464,7 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 								t.Errorf("restore config: %v", err)
 							}
 							r.NotifySessionReconnected("mirrored")
-							sReady.notifyTargetReconnected("spot")
+							sReady.wakes.reconnected(oldOp)
 							return
 						}
 					}
@@ -471,7 +483,7 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 	if claimMode == "unreachable" {
 		r.NotifySessionUnreachable("mirrored")
 	} else {
-		r.NotifySpotInterruptionHint("spot")
+		r.ec2Replacement.Load().wakeImdsReplacement(oldOp)
 	}
 	var row *core.Ec2HostReplacementRecord
 	pollDaemonTest(t, 10*time.Second, "replacement completion", func() bool {
@@ -493,10 +505,18 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine := updated.Machines["spot"].(core.MachineSsh)
+	machine := updated.Machines[core.MachineID(machineName)].(core.MachineSsh)
 	target := updated.Targets["spot"].(core.TargetTemplateSshPodman)
-	if machine.SSH.IdentityFile == nil || *machine.SSH.IdentityFile != filepath.Join(root, newOp, "id_ed25519") || machine.SSH.Host != "203.0.113.10" || target.ContainerTemplate.Image != "custom/my-image:v2" {
-		t.Fatalf("swap: %+v %+v", machine, target)
+	bare := updated.Targets["spot-bare"].(core.TargetTemplateSshBare)
+	newKey := filepath.Join(root, newOp, "id_ed25519")
+	if machine.SSH.IdentityFile == nil || *machine.SSH.IdentityFile != newKey || machine.SSH.Host != "203.0.113.10" || target.ContainerTemplate.Image != "custom/my-image:v2" || *target.SSH.IdentityFile != newKey || *bare.SSH.IdentityFile != newKey {
+		t.Fatalf("swap: %+v %+v %+v", machine, target, bare)
+	}
+	if _, ok := updated.Machines["spot"]; machineName != "spot" && ok {
+		t.Fatal("the swap added a machine under the lineage name")
+	}
+	if row.TargetName != "spot" {
+		t.Fatalf("replacement row names %q, want the lineage spot", row.TargetName)
 	}
 	withOwner(r, func(o *runtimeStateOwner) struct{} {
 		if _, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(key)]; ok {
@@ -594,13 +614,13 @@ func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
 	ec2ReplacementAWSFixture(t, fake)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 20 * time.Millisecond, retryMaxBackoff: 20 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
 	defer s.stop()
-	s.notifySpotHint("spot")
+	s.wakeImdsReplacement(op)
 	pollDaemonTest(t, 5*time.Second, "healthy verdict after retry", func() bool {
 		if fake.attempts.Load() != 2 {
 			return false
 		}
 		s.wakes.mu.Lock()
-		target := s.wakes.targets["spot"]
+		target := s.wakes.operations[op]
 		idle := target != nil && !target.running && target.retryTimer == nil
 		s.wakes.mu.Unlock()
 		return idle
@@ -623,7 +643,7 @@ func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
 
 // A retried replacement that keeps failing the same way logs its failure and
 // its retry once per episode; each new error, and each new episode after the
-// target's retry state resets, is reported again.
+// operation's retry state resets, is reported again.
 func TestEc2ReplacementRetryLogsUnchangedFailureOnce(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -637,8 +657,10 @@ func TestEc2ReplacementRetryLogsUnchangedFailureOnce(t *testing.T) {
 	root := core.Ec2RecordsDir()
 	cfg := core.DefaultConfig()
 	records := map[string]controller.Ec2Record{}
+	ops := map[string]string{}
 	for i, name := range []string{"spot", "other"} {
 		op := strings.Repeat(string(rune('a'+i)), 32)
+		ops[name] = op
 		key := filepath.Join(root, op, "id_ed25519")
 		id := "i-" + name
 		ssh := core.SshConnection{Host: name, IdentityFile: &key}
@@ -657,27 +679,27 @@ func TestEc2ReplacementRetryLogsUnchangedFailureOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	corrupt := func(path string) {
-		if err := os.WriteFile(path, []byte("{not valid"), 0o600); err != nil {
+	corruptWith := func(path, body string) {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	corruptRecord := func(name string) {
+	corruptRecord := func(name, body string) {
 		save(name)
-		corrupt(filepath.Join(root, records[name].Operation, "resources.json"))
+		corruptWith(filepath.Join(root, records[name].Operation, "resources.json"), body)
 	}
-	corruptRecord("spot")
+	corruptRecord("spot", "{not valid")
 	save("other")
 	r := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: time.Hour, retryMaxBackoff: time.Hour, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
 	defer s.stop()
-	line := regexp.MustCompile(`level=(\w+) msg="EC2 replacement (failed|retry scheduled)" target_id=(\w+)`)
+	line := regexp.MustCompile(`level=(\w+) msg="EC2 replacement (failed|retry scheduled)" operation=(\w+)`)
 	run := func(ctx context.Context, name string) string {
 		start := len(logs.String())
-		s.runTarget(ctx, name, false)
+		s.runOperation(ctx, ops[name], false)
 		var got []string
 		for _, m := range line.FindAllStringSubmatch(logs.String()[start:], -1) {
-			if m[3] == name {
+			if m[3] == ops[name] {
 				got = append(got, m[1]+" "+m[2])
 			}
 		}
@@ -692,17 +714,16 @@ func TestEc2ReplacementRetryLogsUnchangedFailureOnce(t *testing.T) {
 	}
 	step("first failure", t.Context(), "spot", loud)
 	step("same failure", t.Context(), "spot", quiet)
-	corrupt(core.ConfigPath())
+	corruptRecord("spot", "[1]")
 	step("changed failure", t.Context(), "spot", loud)
+	corruptRecord("other", "[1]")
 	step("same failure on another target", t.Context(), "other", loud)
 	step("changed failure repeated", t.Context(), "spot", quiet)
-	if err := cfg.Save(); err != nil {
-		t.Fatal(err)
-	}
+	corruptRecord("spot", "{not valid")
 	step("earlier failure again", t.Context(), "spot", loud)
 	save("spot")
 	step("claim settles", t.Context(), "spot", "")
-	corruptRecord("spot")
+	corruptRecord("spot", "{not valid")
 	step("failure after the retry state reset", t.Context(), "spot", loud)
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -744,15 +765,16 @@ func TestEc2ReplacementSpotProbeLogsEachOutageOnce(t *testing.T) {
 			return controller.NewEc2Cloud(&region, profile, nil)
 		},
 	}}
+	const probeOp = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	runnerFailure := errors.New("runner step failed")
-	s.logError(t.Context(), "spot", runnerFailure)
+	s.logError(t.Context(), probeOp, runnerFailure)
 	id := "i-old"
 	ctx, cancel := context.WithCancel(t.Context())
 	signals := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.monitorSpotLoss(ctx, core.Ec2HostReplacementRecord{TargetName: "spot", Region: "us-east-1"}, controller.Ec2Record{InstanceID: &id}, signals, new(atomic.Bool))
+		s.monitorSpotLoss(ctx, core.Ec2HostReplacementRecord{TargetName: "spot", OldOperation: probeOp, Region: "us-east-1"}, controller.Ec2Record{InstanceID: &id}, signals, new(atomic.Bool))
 	}()
 	// The channel is unbuffered, so each send after the first returns only
 	// once the previous probe has been logged.
@@ -761,8 +783,8 @@ func TestEc2ReplacementSpotProbeLogsEachOutageOnce(t *testing.T) {
 	}
 	cancel()
 	<-done
-	s.logError(t.Context(), "spot", runnerFailure)
-	line := regexp.MustCompile(`level=(\w+) msg="EC2 replacement failed" target_id=spot error="([^"\\]|\\.)*?(req-\d|runner step failed)`)
+	s.logError(t.Context(), probeOp, runnerFailure)
+	line := regexp.MustCompile(`level=(\w+) msg="EC2 replacement failed" operation=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa error="([^"\\]|\\.)*?(req-\d|runner step failed)`)
 	var got []string
 	for _, m := range line.FindAllStringSubmatch(logs.String(), -1) {
 		got = append(got, m[1]+" "+m[3])

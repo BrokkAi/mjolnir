@@ -226,6 +226,42 @@ func Ec2OperationOf(ssh SshConnection) (string, bool) {
 	return Ec2IdentityOperation(*ssh.IdentityFile, Ec2RecordsDir())
 }
 
+// Ec2ManagedBinding is the configured host of a managed EC2 lineage: the
+// enabled Podman template of that name and the machine it resolves to, which
+// both use the managed key of Operation.
+type Ec2ManagedBinding struct {
+	MachineID MachineID
+	Machine   MachineSsh
+	Template  TargetTemplateSshPodman
+	Operation string
+}
+
+// Ec2ManagedBinding resolves the host a lineage is configured on. The
+// lineage names the template; the machine is whichever one the template
+// reaches, so a renamed machine is followed. It reports false when the
+// template is missing, disabled or not an SSH Podman template, when no SSH
+// machine holds its connection, or when the machine and the template do not
+// share one managed key under recordsRoot. It performs no I/O.
+func (c Config) Ec2ManagedBinding(lineage, recordsRoot string) (Ec2ManagedBinding, bool) {
+	template, ok := c.Targets[lineage].(TargetTemplateSshPodman)
+	if _, disabled := c.DisabledTargets[lineage]; !ok || disabled {
+		return Ec2ManagedBinding{}, false
+	}
+	machineID, ok := c.TemplateMachineID(lineage)
+	if !ok {
+		return Ec2ManagedBinding{}, false
+	}
+	machine, ok := c.Machines[machineID].(MachineSsh)
+	if !ok || machine.SSH.IdentityFile == nil || template.SSH.IdentityFile == nil || !HostPathEqual(*machine.SSH.IdentityFile, *template.SSH.IdentityFile) {
+		return Ec2ManagedBinding{}, false
+	}
+	operation, ok := Ec2IdentityOperation(*machine.SSH.IdentityFile, recordsRoot)
+	if !ok {
+		return Ec2ManagedBinding{}, false
+	}
+	return Ec2ManagedBinding{MachineID: machineID, Machine: machine, Template: template, Operation: operation}, true
+}
+
 func IsEc2ManagedIdentityPath(identity, recordsRoot string) bool {
 	_, _, ok := ec2IdentityOperation(identity, recordsRoot)
 	return ok

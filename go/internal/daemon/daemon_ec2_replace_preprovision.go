@@ -36,7 +36,7 @@ func (s *ec2ReplacementService) monitorSpotLoss(ctx context.Context, row core.Ec
 		case <-signals:
 		}
 		verdict, err := controller.ConfirmSpotInterruption(ctx, &old, cloud)
-		s.logProbeError(ctx, row.TargetName, err)
+		s.logProbeError(ctx, row.OldOperation, err)
 		if err != nil {
 			continue
 		}
@@ -46,9 +46,9 @@ func (s *ec2ReplacementService) monitorSpotLoss(ctx context.Context, row core.Ec
 		confirmed.Store(true)
 		key := filepath.Join(s.cfg.recordsRoot, row.OldOperation, "id_ed25519")
 		s.state.markEc2OperationDead(key, row.TargetName, row.OldOperation, "spot interruption confirmed")
-		s.stopImdsWatcherForOperation(row.TargetName, row.OldOperation)
+		s.stopImdsWatcher(row.OldOperation)
 		_, err = s.state.fenceConfirmedDeadEc2Host(ctx, row, key)
-		s.logProbeError(ctx, row.TargetName, err)
+		s.logProbeError(ctx, row.OldOperation, err)
 		return
 	}
 }
@@ -104,10 +104,10 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 			if decision == core.Ec2PreprovisionFence {
 				confirmed = true
 				s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
-				s.stopImdsWatcherForOperation(row.TargetName, row.OldOperation)
+				s.stopImdsWatcher(row.OldOperation)
 			}
 			if decision == core.Ec2PreprovisionWait {
-				signals, unsubscribe := s.wakes.monitorWakes(row.TargetName)
+				signals, unsubscribe := s.wakes.monitorWakes(row.OldOperation)
 				monitorCtx, stop := ec2DrainContext(ctx)
 				var observed atomic.Bool
 				var wg sync.WaitGroup
@@ -138,7 +138,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 					if !confirmed {
 						return row, false, provErr
 					}
-					s.logError(ctx, row.TargetName, provErr)
+					s.logError(ctx, row.OldOperation, provErr)
 				} else if !confirmed && !cont {
 					return row, false, nil
 				}
@@ -206,7 +206,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 			}
 		}
 		s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
-		s.stopImdsWatcherForOperation(row.TargetName, row.OldOperation)
+		s.stopImdsWatcher(row.OldOperation)
 		phase = core.Ec2ReplacementPhaseFencing
 		msg = ""
 	}
@@ -313,7 +313,7 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 		}
 		switch verdict.(type) {
 		case controller.ShuttingDown:
-			s.wakes.scheduleRetry(row.TargetName, s.cfg.preprovisionConfirmPollInterval, false)
+			s.wakes.scheduleRetry(row.OldOperation, s.cfg.preprovisionConfirmPollInterval, false)
 			return row, true, nil
 		case controller.AuthFailed, controller.UserOrOtherTermination, controller.NotTerminated:
 			return row, true, nil
@@ -324,7 +324,7 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 		}
 	}
 	s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
-	s.stopImdsWatcherForOperation(row.TargetName, row.OldOperation)
+	s.stopImdsWatcher(row.OldOperation)
 	return store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(next *core.Ec2HostReplacementRecord) error {
 		next.Phase = core.Ec2ReplacementPhaseFencing
 		next.UpdatedAt = d.nowFunc().UTC().Format(time.RFC3339Nano)
