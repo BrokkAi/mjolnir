@@ -281,22 +281,6 @@ func CheckpointBundlePrerequisites(repository *CheckpointRepositoryBundle) ([]st
 	return prerequisites, nil
 }
 
-// LegacyCloneRequiredCommits are the commits from outside a legacy archive
-// that restoring its repository needs: the bundle's prerequisites, or its
-// HEAD when there is no bundle, and the session's base. ok is false when the
-// archive does not say, as when its bundle advertises no HEAD for a saved
-// commit, or names none.
-func LegacyCloneRequiredCommits(metadata *core.RepositoryMetadata, bundle []byte) ([]string, bool) {
-	required, err := CheckpointBundlePrerequisites(&CheckpointRepositoryBundle{Metadata: *metadata, CommittedBundle: bundle})
-	if err != nil {
-		return nil, false
-	}
-	if base := strings.TrimSpace(metadata.BaseCommit); base != "" && !slices.Contains(required, base) {
-		required = append(required, base)
-	}
-	return required, len(required) > 0
-}
-
 func bundleHeaderObjectID(line []byte, kind string) (string, error) {
 	// The first field: Rust's split on ASCII whitespace always yields one,
 	// empty when the line starts with whitespace.

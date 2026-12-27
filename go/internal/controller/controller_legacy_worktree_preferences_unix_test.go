@@ -13,14 +13,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// argvRecordingExecutor runs commands on this machine and keeps each one it ran.
+type argvRecordingExecutor struct {
+	core.ProcessExecutor
+	commands []core.CommandSpec
+}
+
+func (r *argvRecordingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	r.commands = append(r.commands, command.Clone())
+	return r.ProcessExecutor.Execute(command)
+}
+
 // A legacy worktree shared its project checkout's configuration, so the clone
-// that resumes it reaches origin under the checkout's local preferences
-// (#3279): here a url.*.insteadOf rule that turns the recorded path-shaped
-// alias into an SSH URL, and a core.sshCommand that alone can reach that
-// host. Without a checkout that git clone can read, that is not a partial
-// clone and that holds the base commit, the clone comes from the recorded
-// origin. Unix only: the SSH
-// command is a shell script.
+// that resumes it reaches origin under the checkout's local preferences and
+// keeps them (#3279): here a url.*.insteadOf rule that turns the recorded
+// path-shaped alias into an SSH URL, and a core.sshCommand that alone can
+// reach that host. Objects still come from origin, as before, whatever the
+// checkout's object store is like, and the checkout lends a base commit and
+// its descendants that origin lacks. Without a checkout Git can read, the
+// clone comes from origin without preferences. Unix only: the SSH command is
+// a shell script.
 func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
@@ -32,55 +44,70 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	alias := filepath.Join(temp, "alias", "project.git")
+	rewritten := "ssh://example.invalid" + origin
 	source := filepath.Join(temp, "source")
 	// The only way to the SSH host: run the requested Git command here.
 	ssh := filepath.Join(temp, "fake-ssh")
 	requireNoError(t, os.WriteFile(ssh, []byte("#!/bin/sh\n[ \"$1\" = -G ] && exit 1\nfor a; do last=$a; done\nexec sh -c \"$last\"\n"), 0o755))
 	store.TestGit(temp, []string{"init", "--bare", "-b", "main", origin})
-	store.TestGit(temp, []string{"init", "-b", "main", source})
-	for _, setting := range [][]string{
+	store.TestGit(origin, []string{"config", "uploadpack.allowFilter", "true"})
+	settings := [][]string{
 		{"user.name", "Test"},
 		{"user.email", "test@example.com"},
-		{"url.ssh://example.invalid" + origin + ".insteadOf", alias},
+		{"url." + rewritten + ".insteadOf", alias},
+		{"url.https://user:SECRET@unused.invalid/.insteadOf", "https://unused.example/"},
 		{"core.sshCommand", ssh},
 		{"credential.helper", "store --file=" + filepath.Join(temp, "credentials")},
-	} {
-		store.TestGit(source, []string{"config", setting[0], setting[1]})
 	}
+	configure := func(checkout string) {
+		for _, setting := range settings {
+			store.TestGit(checkout, []string{"config", setting[0], setting[1]})
+		}
+	}
+	store.TestGit(temp, []string{"init", "-b", "main", source})
+	configure(source)
 	store.TestGit(source, []string{"remote", "add", "origin", alias})
+	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "initial"})
 	requireNoError(t, os.WriteFile(filepath.Join(source, "file.txt"), []byte("base\n"), 0o666))
 	store.TestGit(source, []string{"add", "file.txt"})
-	store.TestGit(source, []string{"commit", "-m", "initial"})
+	store.TestGit(source, []string{"commit", "-m", "base"})
 	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
 	store.TestGit(source, []string{"push", "-u", "origin", "HEAD:main"})
 
-	legacyWT := filepath.Join(source, ".mj/worktrees/legacy-sess")
-	store.TestGit(source, []string{"worktree", "add", "-b", "mj/legacy-sess", legacyWT, base})
-	requireNoError(t, os.WriteFile(filepath.Join(legacyWT, "session.txt"), []byte("session\n"), 0o666))
-	store.TestGit(legacyWT, []string{"add", "session.txt"})
-	store.TestGit(legacyWT, []string{"commit", "-m", "session work"})
-	sessionHead := store.TestGit(legacyWT, []string{"rev-parse", "HEAD"})
-	snapshot, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, legacyWT, &checkpoint.GitCollectionSpec{
-		ID:                  "repo",
-		RelativeDestination: "repo",
-		History:             checkpoint.GitHistoryModeDeltaFrom(base),
-		OriginOverride:      &alias,
-	})
-	requireNoError(t, err)
-	snapshot.Metadata.BaseCommit = base
-	// A session delta names no base; its bundle needs origin's history.
-	sessionDelta, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, legacyWT, &checkpoint.GitCollectionSpec{
-		ID:                  "repo",
-		RelativeDestination: "repo",
-		History:             checkpoint.GitHistoryModeSessionDelta{},
-		OriginOverride:      &alias,
-	})
-	requireNoError(t, err)
-	if sessionDelta.Metadata.BaseCommit != "" {
-		t.Fatalf("session delta base = %q, want none", sessionDelta.Metadata.BaseCommit)
+	// session is a legacy worktree of source at start, with one commit of
+	// session work, and its archive's snapshot, based on start.
+	session := func(name string, start string) (core.ManagedWorktree, string, checkpoint.RepositorySnapshot) {
+		branch := "mj/" + name
+		worktree := filepath.Join(source, ".mj/worktrees", name)
+		store.TestGit(source, []string{"worktree", "add", "-b", branch, worktree, start})
+		requireNoError(t, os.WriteFile(filepath.Join(worktree, "session.txt"), []byte(name+"\n"), 0o666))
+		store.TestGit(worktree, []string{"add", "session.txt"})
+		store.TestGit(worktree, []string{"commit", "-m", "session work"})
+		head := store.TestGit(worktree, []string{"rev-parse", "HEAD"})
+		snapshot, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, worktree, &checkpoint.GitCollectionSpec{
+			ID:                  "repo",
+			RelativeDestination: "repo",
+			History:             checkpoint.GitHistoryModeDeltaFrom(start),
+			OriginOverride:      &alias,
+		})
+		requireNoError(t, err)
+		snapshot.Metadata.BaseCommit = start
+		return core.ManagedWorktree{
+			SourceRepository:       source,
+			WorktreeRoot:           worktree,
+			Branch:                 branch,
+			BaseCommit:             &start,
+			SourceProjectDirectory: source,
+			Kind:                   core.ManagedCheckoutKindWorktree,
+			Target:                 core.ManagedWorktreeTargetLocal{},
+		}, head, snapshot
 	}
-	archive := func(name string, origin string, snapshot checkpoint.RepositorySnapshot) (string, *core.ArchiveManifest) {
-		snapshot.Metadata.Origin = origin
+	legacy, sessionHead, snapshot := session("legacy-sess", base)
+	// resume restores an archive of snapshot that records origin as recorded
+	// into a fresh clone whose checkout is the given one.
+	resume := func(t *testing.T, name string, worktree core.ManagedWorktree, checkout string, recorded string, snapshot checkpoint.RepositorySnapshot) (string, *argvRecordingExecutor) {
+		t.Helper()
+		snapshot.Metadata.Origin = recorded
 		path := filepath.Join(temp, name+".hel.zip")
 		input := worktreeTestsArchiveInput(
 			core.SessionManifest{
@@ -101,165 +128,127 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		requireNoError(t, err)
 		verified, err := checkpoint.ReadArchiveVerified(path)
 		requireNoError(t, err)
-		return path, &verified.Manifest
-	}
-	legacy := core.ManagedWorktree{
-		SourceRepository:       source,
-		WorktreeRoot:           legacyWT,
-		Branch:                 "mj/legacy-sess",
-		BaseCommit:             &base,
-		SourceProjectDirectory: source,
-		Kind:                   core.ManagedCheckoutKindWorktree,
-		Target:                 core.ManagedWorktreeTargetLocal{},
-	}
-	restored := func(t *testing.T, clone string) {
-		t.Helper()
-		if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != sessionHead {
-			t.Fatalf("HEAD = %q, want %q", got, sessionHead)
+		clone := upgradeLegacyWorktreeToClone(&worktree, "legacy-"+name)
+		clone.SourceRepository = checkout
+		clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones", name)
+		executor := &argvRecordingExecutor{}
+		_, err = restoreLegacyWorktreeAsManagedClone(executor, &clone, path, &verified.Manifest, nil)
+		requireNoError(t, err)
+		if got := store.TestGit(clone.WorktreeRoot, []string{"branch", "--show-current"}); got != worktree.Branch {
+			t.Fatalf("branch = %q, want %q", got, worktree.Branch)
 		}
-		if got := store.TestGit(clone, []string{"branch", "--show-current"}); got != "mj/legacy-sess" {
-			t.Fatalf("branch = %q, want mj/legacy-sess", got)
+		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != recorded {
+			t.Fatalf("origin = %q, want %q", got, recorded)
 		}
+		// Origin's whole history, with every object.
+		if got := store.TestGit(clone.WorktreeRoot, []string{"rev-parse", "--is-shallow-repository"}); got != "false" {
+			t.Fatalf("shallow = %s, want false", got)
+		}
+		store.TestGit(clone.WorktreeRoot, []string{"fsck", "--no-progress", "--no-dangling"})
+		if got := store.TestGit(clone.WorktreeRoot, []string{"rev-list", "--count", base}); got != "2" {
+			t.Fatalf("commits reaching the base = %s, want 2", got)
+		}
+		return clone.WorktreeRoot, executor
 	}
 
+	shallow := filepath.Join(temp, "shallow")
+	store.TestGit(temp, []string{"clone", "--depth", "1", "file://" + origin, shallow})
+	partial := filepath.Join(temp, "partial")
+	store.TestGit(temp, []string{"clone", "--filter=blob:none", "--no-checkout", "file://" + origin, partial})
+	alternate := filepath.Join(temp, "alternate")
+	store.TestGit(temp, []string{"clone", "--shared", origin, alternate})
+	for _, checkout := range []string{shallow, partial, alternate} {
+		configure(checkout)
+		store.TestGit(checkout, []string{"remote", "set-url", "origin", alias})
+	}
 	// `git remote get-url` records the URL the rule makes; an older build
-	// recorded the alias.
-	for name, seed := range map[string]struct {
+	// recorded the alias, which git clone alone would take for a path.
+	for name, reach := range map[string]struct {
+		checkout string
 		recorded string
-		snapshot checkpoint.RepositorySnapshot
 	}{
-		"alias":         {alias, snapshot},
-		"rewritten":     {"ssh://example.invalid" + origin, snapshot},
-		"session delta": {alias, sessionDelta},
+		"alias":               {source, alias},
+		"rewritten":           {source, rewritten},
+		"shallow checkout":    {shallow, alias},
+		"partial checkout":    {partial, alias},
+		"alternated checkout": {alternate, alias},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path, manifest := archive(strings.ReplaceAll(name, " ", "-"), seed.recorded, seed.snapshot)
-			clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-"+strings.ReplaceAll(name, " ", "-"))
-			_, err := restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
-			requireNoError(t, err)
-			restored(t, clone.WorktreeRoot)
-			for _, key := range []string{"user.email", "url.ssh://example.invalid" + origin + ".insteadof", "core.sshcommand", "credential.helper"} {
-				if got, want := store.TestGit(clone.WorktreeRoot, []string{"config", "--local", "--get", key}), store.TestGit(source, []string{"config", "--local", "--get", key}); got != want {
+			id := strings.ReplaceAll(name, " ", "-")
+			clone, executor := resume(t, id, legacy, reach.checkout, reach.recorded, snapshot)
+			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != sessionHead {
+				t.Fatalf("HEAD = %q, want %q", got, sessionHead)
+			}
+			for _, key := range []string{"user.email", "url." + rewritten + ".insteadof", "core.sshcommand", "credential.helper"} {
+				if got, want := store.TestGit(clone, []string{"config", "--local", "--get", key}), store.TestGit(reach.checkout, []string{"config", "--local", "--get", key}); got != want {
 					t.Errorf("%s = %q, want the checkout's %q", key, got, want)
 				}
 			}
-			if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != alias {
-				t.Fatalf("origin = %q, want %q", got, alias)
+			// The rules reach Git outside its command line, which copying
+			// the preferences into the clone still uses.
+			for _, command := range executor.commands {
+				if command.Purpose == "preserve Git identity and local preferences" {
+					continue
+				}
+				if line := strings.Join(command.Args, " "); strings.Contains(line, "SECRET") || (reach.recorded == alias && strings.Contains(line, rewritten)) {
+					t.Errorf("%s ran with a rule on its command line: %s", command.Purpose, line)
+				}
 			}
 			// Later fetches reach origin under the same preferences.
-			store.TestGit(source, []string{"commit", "--allow-empty", "-m", "later"})
+			store.TestGit(source, []string{"commit", "--allow-empty", "-m", "later " + name})
 			later := store.TestGit(source, []string{"rev-parse", "HEAD"})
 			store.TestGit(source, []string{"push", "origin", "HEAD:main"})
-			store.TestGit(clone.WorktreeRoot, []string{"fetch", "origin"})
-			if got := store.TestGit(clone.WorktreeRoot, []string{"rev-parse", "refs/remotes/origin/main"}); got != later {
+			store.TestGit(clone, []string{"fetch", "origin"})
+			if got := store.TestGit(clone, []string{"rev-parse", "refs/remotes/origin/main"}); got != later {
 				t.Fatalf("origin/main = %q, want %q", got, later)
 			}
 		})
 	}
 
-	// A checkout that is gone, that lacks a commit the archive needs, that is
-	// now a plain directory inside a repository holding them, or that this
-	// Git cannot open leaves the clone to the recorded origin.
-	other := filepath.Join(temp, "other")
-	store.TestGit(temp, []string{"init", "-b", "main", other})
-	store.TestGit(other, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unrelated"})
-	// A base only the checkout holds still comes from it.
-	baseOnlyThere := snapshot
-	baseOnlyThere.Metadata.BaseCommit = store.TestGit(other, []string{"rev-parse", "HEAD"})
+	// A base that origin lacks comes from the checkout's branches with its
+	// descendants, here the start of the session's archive.
+	t.Run("base only in the checkout", func(t *testing.T) {
+		store.TestGit(source, []string{"branch", "local", base})
+		local := filepath.Join(temp, "local")
+		store.TestGit(source, []string{"worktree", "add", local, "local"})
+		store.TestGit(local, []string{"commit", "--allow-empty", "-m", "local base"})
+		localBase := store.TestGit(local, []string{"rev-parse", "HEAD"})
+		store.TestGit(local, []string{"commit", "--allow-empty", "-m", "local start"})
+		start := store.TestGit(local, []string{"rev-parse", "HEAD"})
+		worktree, head, snapshot := session("legacy-local", start)
+		snapshot.Metadata.BaseCommit = localBase
+		clone, _ := resume(t, "base-only-in-the-checkout", worktree, source, alias, snapshot)
+		if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != head {
+			t.Fatalf("HEAD = %q, want %q", got, head)
+		}
+		if got := store.TestGit(clone, []string{"for-each-ref", "refs/mj-legacy-source/"}); got != "" {
+			t.Fatalf("temporary refs left: %q", got)
+		}
+	})
+
+	// A checkout that is gone, that is now a plain directory inside a
+	// repository, or that this Git cannot open gives no preferences.
 	plain := filepath.Join(source, "plain")
 	requireNoError(t, os.Mkdir(plain, 0o777))
 	unopenable := filepath.Join(temp, "unopenable")
 	store.TestGit(temp, []string{"clone", "--no-local", source, unopenable})
 	store.TestGit(unopenable, []string{"config", "core.repositoryformatversion", "1"})
 	store.TestGit(unopenable, []string{"config", "extensions.mjUnknown", "true"})
-	for name, fallback := range map[string]struct {
-		checkout string
-		snapshot checkpoint.RepositorySnapshot
-	}{
-		"no checkout":                   {filepath.Join(temp, "moved"), snapshot},
-		"checkout without base":         {other, snapshot},
-		"session delta without history": {other, sessionDelta},
-		"base only in the checkout":     {other, baseOnlyThere},
-		"plain directory":               {plain, snapshot},
-		"unopenable checkout":           {unopenable, snapshot},
+	for name, checkout := range map[string]string{
+		"no checkout":         filepath.Join(temp, "moved"),
+		"plain directory":     plain,
+		"unopenable checkout": unopenable,
 	} {
 		t.Run(name, func(t *testing.T) {
-			id := strings.ReplaceAll(name, " ", "-")
-			path, manifest := archive(id, origin, fallback.snapshot)
-			clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-"+id)
-			clone.SourceRepository = fallback.checkout
-			clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones", id)
-			_, err := restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
-			requireNoError(t, err)
-			restored(t, clone.WorktreeRoot)
-			if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != origin {
-				t.Fatalf("origin = %q, want %q", got, origin)
+			clone, _ := resume(t, strings.ReplaceAll(name, " ", "-"), legacy, checkout, origin, snapshot)
+			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != sessionHead {
+				t.Fatalf("HEAD = %q, want %q", got, sessionHead)
+			}
+			for _, entry := range strings.Split(store.TestGit(clone, []string{"config", "--local", "--list"}), "\n") {
+				if cloneLocalPreference(strings.SplitN(entry, "=", 2)[0]) {
+					t.Errorf("preference copied without a readable checkout: %q", entry)
+				}
 			}
 		})
 	}
-
-	// A required commit that the checkout holds only in an alternate object
-	// store, with no ref of its own reaching it, still reaches the clone. The
-	// recorded origin is gone, so only the checkout can supply it.
-	t.Run("required commit only in an alternate", func(t *testing.T) {
-		alternate := filepath.Join(temp, "alternate.git")
-		shared := filepath.Join(temp, "shared")
-		store.TestGit(temp, []string{"clone", "--bare", "--no-local", source, alternate})
-		store.TestGit(temp, []string{"clone", "--shared", alternate, shared})
-		store.TestGit(shared, []string{"checkout", "--orphan", "unrelated"})
-		store.TestGit(shared, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unrelated"})
-		store.TestGit(shared, []string{"branch", "-D", "main"})
-		store.TestGit(shared, []string{"remote", "remove", "origin"})
-		store.TestGit(shared, []string{"remote", "add", "origin", "file://" + origin})
-		if got := store.TestGit(shared, []string{"for-each-ref", "--contains", base}); got != "" {
-			t.Fatalf("refs reaching the base: %q, want none", got)
-		}
-		path, manifest := archive("alternate", filepath.Join(temp, "gone.git"), sessionDelta)
-		clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-alternate")
-		clone.SourceRepository = shared
-		clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones/alternate")
-		_, err := restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
-		requireNoError(t, err)
-		restored(t, clone.WorktreeRoot)
-		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != "file://"+origin {
-			t.Fatalf("origin = %q, want the checkout's", got)
-		}
-	})
-
-	// A partial clone holds the archive's commits but not every blob, and a
-	// seed from it could not fetch them, so the clone comes from the recorded
-	// origin. Asking it for a commit it lacks fetches nothing from its
-	// promisor remote, which here records any connection.
-	t.Run("partial clone checkout", func(t *testing.T) {
-		partial := filepath.Join(temp, "partial")
-		store.TestGit(origin, []string{"config", "uploadpack.allowFilter", "true"})
-		store.TestGit(temp, []string{"clone", "--no-checkout", "--filter=blob:none", "file://" + origin, partial})
-		contacted := filepath.Join(temp, "promisor-contacted")
-		trap := filepath.Join(temp, "promisor-ssh")
-		requireNoError(t, os.WriteFile(trap, []byte("#!/bin/sh\n: > \""+contacted+"\"\nexit 1\n"), 0o755))
-		store.TestGit(partial, []string{"remote", "set-url", "origin", "ssh://promisor.invalid/project.git"})
-		store.TestGit(partial, []string{"config", "core.sshCommand", trap})
-		path, manifest := archive("partial", origin, snapshot)
-		clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-partial")
-		clone.SourceRepository = partial
-		clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones/partial")
-		holds, err := sourceHoldsCommits(core.ProcessExecutor{}, &clone, []string{sessionHead})
-		requireNoError(t, err)
-		if holds {
-			t.Fatal("partial clone holds the session commit, want it missing")
-		}
-		_, err = restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
-		requireNoError(t, err)
-		if _, err := os.Stat(contacted); !os.IsNotExist(err) {
-			t.Fatalf("promisor remote contacted: %v", err)
-		}
-		restored(t, clone.WorktreeRoot)
-		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != origin {
-			t.Fatalf("origin = %q, want %q", got, origin)
-		}
-		store.TestGit(clone.WorktreeRoot, []string{"fsck", "--no-progress"})
-		if got, err := os.ReadFile(filepath.Join(clone.WorktreeRoot, "file.txt")); err != nil || string(got) != "base\n" {
-			t.Fatalf("file.txt = %q, %v; want the base content", got, err)
-		}
-	})
 }

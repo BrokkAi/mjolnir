@@ -288,6 +288,7 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 	requireNoError(t, os.WriteFile(filepath.Join(source, "file.txt"), []byte("base\n"), 0o666))
 	store.TestGit(source, []string{"add", "file.txt"})
 	store.TestGit(source, []string{"commit", "-m", "initial"})
+	originMain := store.TestGit(source, []string{"rev-parse", "HEAD"})
 	store.TestGit(source, []string{"push", "-u", "origin", "HEAD:main"})
 
 	// Create a local-only base commit in source_repository that is NOT on origin.
@@ -397,13 +398,12 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 		t.Fatalf("HEAD = %q, want %q", got, sessionHead)
 	}
 	// Detached HEAD on branch collision with a clear resume notice, and the
-	// clone's existing `main` branch, seeded from the source checkout's, must
-	// NOT be overwritten by saved_refs.
+	// clone's existing `main` branch must NOT be overwritten by saved_refs.
 	if got := store.TestGit(upgradedClone.WorktreeRoot, []string{"branch", "--show-current"}); got != "" {
 		t.Fatalf("branch = %q, want a detached HEAD", got)
 	}
-	if got := store.TestGit(upgradedClone.WorktreeRoot, []string{"rev-parse", "refs/heads/main"}); got != localBase {
-		t.Fatalf("refs/heads/main = %q, want %q", got, localBase)
+	if got := store.TestGit(upgradedClone.WorktreeRoot, []string{"rev-parse", "refs/heads/main"}); got != originMain {
+		t.Fatalf("refs/heads/main = %q, want %q", got, originMain)
 	}
 	collision := false
 	for _, notice := range notices {
@@ -802,7 +802,7 @@ type staleRegistrationExecutor struct {
 
 func (e *staleRegistrationExecutor) Execute(c *core.CommandSpec) (core.CommandOutput, error) {
 	out, err := e.ProcessExecutor.Execute(c)
-	if err == nil && out.Status == 0 && c.Purpose == "seed independent managed clone" {
+	if err == nil && out.Status == 0 && c.Purpose == "clone origin for legacy worktree resume" {
 		e.afterClone(c.Args[len(c.Args)-1])
 	}
 	return out, err
