@@ -338,3 +338,18 @@ func TestSharedSessionValidationRefusalsAnswerInTheCallersWords(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeRecoveryRefusal(t *testing.T) {
+	s := &ViewerSession{ID: "session-1", Lifecycle: sessionruntime.ViewerLifecycleCategoryFailed, Capabilities: ViewerSessionCapabilities{Destroy: true}}
+	for d, want := range map[core.ContainerUpgradeDisposition]core.Refusal{
+		core.ContainerUpgradeDispositionCommitted: core.CommittedContainerUpgradeRefusal(s.ID),
+		core.ContainerUpgradeDispositionHeld:      core.HeldContainerUpgradeRefusal(s.ID),
+	} {
+		s.Verdict.ContainerUpgrade = d
+		for _, got := range []*ApiFailure{promptRefusal(s), missingResumeSource(s)} {
+			if got.Message != want.Error() {
+				t.Errorf("%s: got %q, want %q", d, got.Message, want)
+			}
+		}
+	}
+}

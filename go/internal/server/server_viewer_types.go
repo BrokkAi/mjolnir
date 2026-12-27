@@ -1540,7 +1540,8 @@ type ViewerSessionCapabilities struct {
 	SetPlanMode bool `json:"set_plan_mode"`
 	// ChangeWorkspace moves the session, and the sub-agents under it, to
 	// another workspace.
-	ChangeWorkspace bool `json:"change_workspace" serde:"default"`
+	ChangeWorkspace       bool `json:"change_workspace" serde:"default"`
+	RetryContainerUpgrade bool `json:"retry_container_upgrade,omitempty" serde:"default"`
 	// ContainerSettings records the session's container size overrides and
 	// attached directories. Only a session whose target runs in a container
 	// has these, and they apply the next time its container is created.

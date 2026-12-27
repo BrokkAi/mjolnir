@@ -3592,6 +3592,7 @@
     "Retry move keeps the failed destination and queue choice.": "Réessayer le déplacement conserve la destination en échec et le choix de file d'attente.",
     "Retry queued prompt": "Réessayer le prompt en file d'attente",
     "Retry suspension": "Réessayer la suspension",
+    "Retry upgrade": "Réessayer la mise à niveau",
     "Retrying move for %s…": "Nouvelle tentative de déplacement pour %s…",
     "Return entries after this sequence number (one session only)": "Renvoyer les entrées postérieures à ce numéro de séquence (une session uniquement)",
     "Return finished agent messages only, with a cursor held before open messages": "Ne renvoyer que les messages d'agent terminés, avec un curseur arrêté avant les messages ouverts",

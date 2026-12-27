@@ -84,7 +84,7 @@ const preview: ContainerUpgradePreview = {
   },
 };
 
-function openModal(kind: 'suspend' | 'container-settings' | 'destroy') {
+function openModal(kind: 'suspend' | 'container-settings' | 'retry-container-upgrade' | 'destroy') {
   act(() => {
     useLifecycleModal.getState().openModal({ kind, sessionId: 's1' });
   });
@@ -631,6 +631,92 @@ describe('Session lifecycle dialogs', () => {
       action: 'upgrade-container',
       request: { selection: preview, acknowledge_writable_layer_loss: true },
     });
+  });
+
+  it('retries a committed container upgrade by loading the retained preview and sending it back unchanged', async () => {
+    useSessionStore.setState({
+      sessionsById: {
+        s1: session({
+          lifecycle: 'failed',
+          capabilities: { ...session().capabilities, resume: false, retry_container_upgrade: true },
+          verdict: { ...session().verdict, container_upgrade: 'committed', container_upgrade_retry: 'ready' },
+        }),
+      },
+    });
+    const retained: ContainerUpgradePreview = {
+      ...preview,
+      settings: { resource_allocation: null, mounts: [], forgotten_mount_sources: ['/old'] },
+    };
+    const actions: ControllerAction[] = [];
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/container-upgrade': () => jsonResponse(retained),
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)) as ControllerAction);
+        return new Response('', { status: 202 });
+      },
+    });
+
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+
+    expect(screen.getByRole('status')).toHaveTextContent('Loading the container upgrade…');
+    expect(await screen.findByText('mjolnir:two')).toBeInTheDocument();
+    expect(fetchMock.calls[0]?.url).toBe('/api/v1/sessions/s1/container-upgrade');
+    expect(fetchMock.calls[0]?.init?.method ?? 'GET').toBe('GET');
+
+    const submit = screen.getByRole('button', { name: 'Retry upgrade' });
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(actions).toHaveLength(0);
+
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /I understand that state in the container's writable layer/ }),
+    );
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toEqual({
+      action: 'upgrade-container',
+      request: { selection: retained, acknowledge_writable_layer_loss: true },
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('shows a refused preview load and loads it again on Retry', async () => {
+    let attempts = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/container-upgrade': () =>
+        ++attempts === 1
+          ? jsonResponse({ error: 'Cleanup of this session has begun' }, { status: 409 })
+          : jsonResponse(preview),
+    });
+
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the container upgrade/);
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('mjolnir:two')).toBeInTheDocument();
+    expect(attempts).toBe(2);
+  });
+
+  it('shows a refused upgrade in the dialog and keeps it open', async () => {
+    mockFetch({
+      '/api/v1/sessions/s1/container-upgrade': () => jsonResponse(preview),
+      '/api/v1/actions': () => jsonResponse({ error: 'The upgrade cannot start now.' }, { status: 409 }),
+    });
+
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+    await screen.findByText('mjolnir:two');
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry upgrade' }));
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeEnabled();
   });
 
   it('keeps the spaces of the location in the destroy dialog and shows every character', async () => {

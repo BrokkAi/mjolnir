@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #2499: ending an upgrade outside its own lifecycle left its
@@ -1135,4 +1135,53 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		}
 		ended(t, state, id)
 	})
+}
+
+func TestUpgradeRecoveryOffers(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const id = "session-1"
+	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateError)
+	plan := targets.ContainerUpgradeTestPlan(id)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeMust(t, store.SaveSession(&session))
+	state := testRuntimeState(t)
+	var err error
+	state.committed, err = store.SubscribeCommittedState()
+	resumeMust(t, err)
+	var capture, previous wiretypes.RuntimeProjection
+	capture.Records.Insert(id, session)
+	var prior *store.CommittedState
+	read := func() wiretypes.SessionVerdict {
+		current := state.committed.Borrow().State
+		projectActivity(&capture, &previous, current, prior)
+		previous, prior = capture, current
+		return verdictOf(t, &capture, id)
+	}
+	if !read().Resume.Offered() {
+		t.Fatal("expected initial resume")
+	}
+	plan.ImagePinReserved = true
+	_, err = store.BeginContainerUpgrade(id, "upgrade-test", new(atomic.Bool), plan, nil)
+	resumeMust(t, err)
+	_, err = store.TryCommitContainerUpgrade(id, "upgrade-test", nil)
+	resumeMust(t, err)
+	check := func(label core.ContainerUpgradeDisposition) {
+		t.Helper()
+		v := read()
+		caps := viewerCapabilities(&server.ViewerSession{Verdict: v}, nil, nil, nil)
+		if v.ContainerUpgrade != label || caps.RetryContainerUpgrade != (label == core.ContainerUpgradeDispositionCommitted) || !caps.Destroy || caps.Restart || caps.MoveSession || caps.Suspend || caps.ContainerSettings {
+			t.Errorf("%s: got disposition %s, capabilities %+v", label, v.ContainerUpgrade, caps)
+		}
+		if v.Resume.Offered() || v.RecoveryAvailable {
+			t.Errorf("%s: Resume=%v RecoveryAvailable=%v", label, v.Resume, v.RecoveryAvailable)
+		}
+	}
+	check("committed")
+	env, err := store.SessionEnvironment(id)
+	resumeMust(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(env.ID)
+	resumeMust(t, err)
+	check("held")
 }

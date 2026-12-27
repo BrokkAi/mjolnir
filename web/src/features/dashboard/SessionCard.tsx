@@ -13,6 +13,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { isParkedRoot, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
+import { ContainerUpgradeHoldNotice } from '../lifecycle/ContainerUpgradeHold';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { serverNow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
@@ -325,6 +326,17 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
           }),
       });
     }
+    if (can.retry_container_upgrade === true) {
+      list.push({
+        id: 'retry_container_upgrade',
+        label: t('Retry container upgrade…'),
+        run: () =>
+          useLifecycleModal.getState().openModal({
+            kind: 'retry-container-upgrade',
+            sessionId: session.id,
+          }),
+      });
+    }
     if (can.suspend === true) {
       list.push({
         id: 'suspend',
@@ -372,7 +384,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
         navigate({ name: 'conversation', sessionId: session.id });
       }
     }
-  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.verdict.move_retry, session.workspace_id, workers]);
+  }, [can.change_workspace, can.container_settings, can.retry_container_upgrade, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.verdict.move_retry, session.workspace_id, workers]);
 
   const open = () => {
     if (openDestination === 'resume') {
@@ -456,6 +468,8 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
           </span>
         )}
       </div>
+
+      <ContainerUpgradeHoldNotice session={session} />
 
       {(questions > 0 || queued > 0 || workers > 0 || activeReviewers > 0 || reviewWorking || notificationsIgnored(session)) && (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">

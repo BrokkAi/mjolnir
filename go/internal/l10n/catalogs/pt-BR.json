@@ -3592,6 +3592,7 @@
     "Retry move keeps the failed destination and queue choice.": "Tentar mover novamente mantém o destino que falhou e a escolha da fila.",
     "Retry queued prompt": "Tentar novamente o prompt na fila",
     "Retry suspension": "Tentar suspender novamente",
+    "Retry upgrade": "Tentar atualizar novamente",
     "Retrying move for %s…": "Tentando a movimentação de %s novamente…",
     "Return entries after this sequence number (one session only)": "Retornar as entradas posteriores a este número de sequência (somente uma sessão)",
     "Return finished agent messages only, with a cursor held before open messages": "Retornar apenas as mensagens do agente concluídas, com um cursor mantido antes das mensagens abertas",

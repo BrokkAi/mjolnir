@@ -1613,10 +1613,15 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 			}
 		default:
 		}
-		if id, ok := row.sessionID(); operation != nil && !(ok && b.verdict(id).MoveRetry) {
-			operation = nil
+		if id, ok := row.sessionID(); ok {
+			verdict := b.verdict(id)
+			if refusal := upgradeRecoveryRefusal(id, verdict.ContainerUpgrade); dialog.tab == ResumeTabHel && refusal != "" {
+				row.unavailableReason = &refusal
+			}
+			if verdict.MoveRetry {
+				row.moveRecovery = operation
+			}
 		}
-		row.moveRecovery = operation
 	}
 	// The list control's identity is computed here, off the loop, and shared
 	// with the control, so a keystroke does not format every row key.

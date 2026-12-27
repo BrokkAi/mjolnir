@@ -23,6 +23,7 @@ import {
   badgeTone,
   decisionSessionStatusLabel,
   openRouteFor,
+  resumeRouteLabel,
   priorityDestination,
   priorityTargetSessionId,
   relativeTime,
@@ -607,7 +608,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                 <button type="button" onClick={() => {
                   for (const item of group.items) acknowledgeWorkOnOpen(item);
                   navigate(suspended && row.workspace_id ? { name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' } : { name: 'conversation', sessionId: row.id, from: 'priority' });
-                }} className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium">{suspended ? t('Resume') : t('Open Session ↗')}</button>
+                }} className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium">{suspended ? resumeRouteLabel(row) : t('Open Session ↗')}</button>
               </header>
               <ul role="list" className="flex min-w-0 flex-col gap-3">
                 {group.items.map(item => {

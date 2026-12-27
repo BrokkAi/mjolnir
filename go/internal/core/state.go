@@ -1548,6 +1548,30 @@ func HeldContainerUpgradeRefusal(sessionID string) Refusal {
 	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
 }
 
+// CommittedContainerUpgradeRefusal is the answer to every action other than
+// the upgrade's retry and Destroy on a session whose container upgrade
+// committed and that no teardown holds.
+func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
+}
+
+// ContainerUpgradeDisposition is what a session's recorded container upgrade
+// leaves a person able to do, as store.ContainerUpgradeHold decides it. The
+// zero value is none: no upgrade, or one that has not committed and no
+// teardown holds. A plain string, so a decoder never fails on a later value.
+type ContainerUpgradeDisposition string
+
+const (
+	ContainerUpgradeDispositionNone ContainerUpgradeDisposition = ""
+	// ContainerUpgradeDispositionCommitted is an upgrade that began to
+	// replace the source and that no teardown holds: only its retry or
+	// Destroy can go on.
+	ContainerUpgradeDispositionCommitted ContainerUpgradeDisposition = "committed"
+	// ContainerUpgradeDispositionHeld is an upgrade under which a teardown
+	// began: only Destroy can go on.
+	ContainerUpgradeDispositionHeld ContainerUpgradeDisposition = "held"
+)
+
 // RestartRefusal is why a session whose state does not admit a Restart cannot
 // take one, and what to do instead. failedLaunch is whether the session is a
 // failed first launch, which Resume runs again; hasResumeSource is

@@ -422,7 +422,7 @@ func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record
 	return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 }
 
-func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool) wiretypes.SessionVerdict {
+func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool, upgrade core.ContainerUpgradeDisposition) wiretypes.SessionVerdict {
 	moveOp := runtimeArg.Moves.GetShared(id)
 	var transition *core.SessionTransitionKind
 	if kind, ok := transitionKind(record, lifecycle, moveOp); ok {
@@ -499,13 +499,16 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	if _, failed := runtimeArg.Metadata.FailedLaunchRetries[id]; failed {
 		failedFirstLaunch = true
 	}
-	recoveryAvailable := record.HasResumeSource(runtimeArg.EnvironmentOwners.GetShared(id))
+	blocked := upgrade != core.ContainerUpgradeDispositionNone
+	recoveryAvailable := !blocked && record.HasResumeSource(runtimeArg.EnvironmentOwners.GetShared(id))
 	var resume wiretypes.SessionOffer
 	switch {
-	case failedFirstLaunch && operation == wiretypes.SessionOfferReady:
-		resume = wiretypes.SessionOfferReady
 	case operation != wiretypes.SessionOfferReady:
 		resume = operation
+	case blocked:
+		resume = wiretypes.SessionOfferHidden
+	case failedFirstLaunch:
+		resume = wiretypes.SessionOfferReady
 	case state.IsActive() && state != core.SessionStateError:
 		resume = wiretypes.SessionOfferActive
 	case moveOp != nil && moveOp.HoldsSourceEnvironment():
@@ -517,7 +520,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	}
 	reviewIsWorking := reviewWorking(runtimeArg, id)
 
-	moveRetry := transition == nil && moveOp != nil && moveOp.CanRetry(record.LifecycleGenerationPinned)
+	moveRetry := !blocked && transition == nil && moveOp != nil && moveOp.CanRetry(record.LifecycleGenerationPinned)
 	neededBackgroundHiddenByInference := false
 	if live != nil {
 		facts := live.Facts()
@@ -525,18 +528,18 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	}
 	working := (connectedWorker && live != nil && (seen.IsComputing(form) || neededBackgroundHiddenByInference)) || held || launching || reviewIsWorking
 	stop := wiretypes.SessionOfferHidden
-	if state.IsActive() {
+	if !blocked && state.IsActive() {
 		stop = operation
 		if operation == wiretypes.SessionOfferTransitionFailed {
 			stop = wiretypes.SessionOfferReady
 		}
 	}
 	restart := wiretypes.SessionOfferHidden
-	if state.AdmitsRestart() {
+	if !blocked && state.AdmitsRestart() {
 		restart = operation
 	}
 	moveSession := wiretypes.SessionOfferHidden
-	if state.IsActive() {
+	if !blocked && state.IsActive() {
 		moveSession = operation
 	}
 	var changeWorkspace wiretypes.SessionOffer
@@ -549,35 +552,41 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		changeWorkspace = wiretypes.SessionOfferReady
 	}
 	containerSettings := wiretypes.SessionOfferHidden
-	if template, ok := runtimeArg.Metadata.Config.Get().Targets[record.TargetTemplateID]; ok && core.IsContainerTarget(template) {
+	if template, ok := runtimeArg.Metadata.Config.Get().Targets[record.TargetTemplateID]; !blocked && ok && core.IsContainerTarget(template) {
 		containerSettings = wiretypes.SessionOfferReady
 		if queueHeld {
 			containerSettings = wiretypes.SessionOfferMoveQueueHeld
 		}
 	}
+	retry := wiretypes.SessionOfferHidden
+	if upgrade == core.ContainerUpgradeDispositionCommitted && !state.HasLiveWorker() {
+		retry = operation
+	}
 	return wiretypes.SessionVerdict{
-		Transition:          transition,
-		TransitionFailure:   transitionFailure,
-		RecoveryAvailable:   recoveryAvailable,
-		LiveCheckout:        record.HasLiveCheckout(runtimeArg.Metadata.Config.Get()),
-		PublishedMirrorAtMs: record.PublishedMirrorAtMs,
-		MoveRetry:           moveRetry,
-		LiveDashboard:       !record.Archived && (state.IsActive() || transition != nil),
-		MoveQueueHeld:       queueHeld,
-		OwnIdle:             dashboard.State == core.DashboardIdleIdle,
-		Working:             working,
-		ReviewWorking:       reviewIsWorking,
-		ActiveWork:          activeWork,
-		Unfinished:          unfinishedTurn || activeWork || held || launching,
-		Interrupt:           turnTargetable,
-		InterruptShell:      canInterrupt && live != nil && len(live.ActiveUserShells) > 0,
-		InterruptMember:     turnTargetable || (!queueHeld && unfinishedTurn && question),
-		Stop:                stop,
-		Restart:             restart,
-		MoveSession:         moveSession,
-		ChangeWorkspace:     changeWorkspace,
-		ContainerSettings:   containerSettings,
-		Resume:              resume,
+		ContainerUpgrade:      upgrade,
+		ContainerUpgradeRetry: retry,
+		Transition:            transition,
+		TransitionFailure:     transitionFailure,
+		RecoveryAvailable:     recoveryAvailable,
+		LiveCheckout:          record.HasLiveCheckout(runtimeArg.Metadata.Config.Get()),
+		PublishedMirrorAtMs:   record.PublishedMirrorAtMs,
+		MoveRetry:             moveRetry,
+		LiveDashboard:         !record.Archived && (state.IsActive() || transition != nil),
+		MoveQueueHeld:         queueHeld,
+		OwnIdle:               dashboard.State == core.DashboardIdleIdle,
+		Working:               working,
+		ReviewWorking:         reviewIsWorking,
+		ActiveWork:            activeWork,
+		Unfinished:            unfinishedTurn || activeWork || held || launching,
+		Interrupt:             turnTargetable,
+		InterruptShell:        canInterrupt && live != nil && len(live.ActiveUserShells) > 0,
+		InterruptMember:       turnTargetable || (!queueHeld && unfinishedTurn && question),
+		Stop:                  stop,
+		Restart:               restart,
+		MoveSession:           moveSession,
+		ChangeWorkspace:       changeWorkspace,
+		ContainerSettings:     containerSettings,
+		Resume:                resume,
 	}
 }
 
@@ -653,6 +662,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			changed[id] = struct{}{}
 		}
 	}
+	addChanged(changedKeys(previous.EnvironmentOwners.Changes(runtimeArg.EnvironmentOwners, deepEqualValues[string])))
 	addChanged(changedKeys(previous.Records.Changes(runtimeArg.Records, deepEqualValues[core.SessionRecord])))
 	addChanged(changedKeys(previous.Sessions.Changes(runtimeArg.Sessions, wiretypes.RuntimeSessionViewEqual)))
 	addChanged(changedKeys(previous.Moves.Changes(runtimeArg.Moves, deepEqualValues[core.MoveOperation])))
@@ -700,9 +710,15 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 	}
 	switch {
 	case previousCommitted != nil && committed != nil:
+		addChanged(changedKeys(previousCommitted.ContainerUpgrades.Changes(committed.ContainerUpgrades, deepEqualValues[core.ContainerUpgradeDisposition])))
 		addChanged(changedKeys(previousCommitted.SubagentReports.Changes(committed.SubagentReports, deepEqualValues[core.SubagentReport])))
 		addChanged(changedKeys(previousCommitted.Turns.Changes(committed.Turns, (*store.CommittedTurn).Equal)))
 	case previousCommitted != nil || committed != nil:
+		source := previousCommitted
+		if source == nil {
+			source = committed
+		}
+		addChanged(source.ContainerUpgrades.Keys())
 		for id := range runtimeArg.Subagents.Keys() {
 			changed[id] = struct{}{}
 		}
@@ -745,7 +761,11 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			}
 			held := record.State == core.SessionStateRunning && view != nil && view.Connected && subagentWaitingForBackground(runtimeArg, committed, id, live, nowMs)
 			_, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id))
-			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held), dashboard: dashboard, held: held, present: true,
+			var upgrade core.ContainerUpgradeDisposition
+			if committed != nil {
+				upgrade, _ = committed.ContainerUpgrades.Get(id)
+			}
+			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held, upgrade), dashboard: dashboard, held: held, present: true,
 				unreachable: sessionUnreachable(record, view, transitioning)}
 		} else if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
 			running := native.Agent.State == core.NativeAgentStateRunning

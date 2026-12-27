@@ -887,11 +887,26 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}
 	}
-	if _, ok := d.failedLaunchRetries[session.ID]; ok {
+	verdict := d.verdict(session.ID)
+	if _, ok := d.failedLaunchRetries[session.ID]; ok && verdict.ContainerUpgrade == core.ContainerUpgradeDispositionNone {
 		return recoverFailed(true, true)
 	}
 	if transition := d.TransitionKind(session.ID); transition != nil {
 		d.notices.Set(l10n.F("%s is in progress; select another session while it completes.", transition.Label()))
+		return DashboardActionNone{}
+	}
+	if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone && (!session.State.HasLiveWorker() || verdict.TransitionFailure != nil) {
+		if d.resumeInProgress(verdict) {
+			return DashboardActionNone{}
+		}
+		dialog := d.confirmDialog(ConfirmationRecoverFailed{
+			SessionID:    session.ID,
+			Error:        session.LastError,
+			Refusal:      upgradeRecoveryRefusal(session.ID, verdict.ContainerUpgrade),
+			DestroyOnly:  verdict.ContainerUpgrade == core.ContainerUpgradeDispositionHeld,
+			RetryUpgrade: verdict.ContainerUpgradeRetry.Offered(),
+		})
+		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}
 	}
 	if d.TransitionFailureKind(session.ID) != nil {
