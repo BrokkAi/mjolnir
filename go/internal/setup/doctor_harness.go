@@ -83,16 +83,10 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		}
 		return *checked[index]
 	}
-	usesLogin := func(index int) bool {
-		return accounts.UsesStoredLogin(id, profile, sites[index].LaunchSite)
-	}
 	main, mainIndex := checkAt(0), 0
 	for index := 1; index < len(sites) && main.Status != CheckStatusReady; index++ {
 		check := checkAt(index)
-		// Prefer a failed stored login over another failure so the main
-		// check offers the same sign-in as Settings and mj login.
-		preferFailure := check.Status == CheckStatusFixable && (main.Status == CheckStatusWarning || !usesLogin(mainIndex) && usesLogin(index))
-		if check.Status == CheckStatusReady || preferFailure {
+		if check.Status == CheckStatusReady || check.Status == CheckStatusFixable && main.Status == CheckStatusWarning {
 			main, mainIndex = check, index
 		}
 	}
@@ -108,7 +102,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 	// (accounts.UsesStoredLogin), so the check at one of them answers for
 	// all: the main site's when it uses it, else the first one below (#2743).
 	loginAt := -1
-	if usesLogin(mainIndex) {
+	if accounts.UsesStoredLogin(id, profile, sites[mainIndex].LaunchSite) {
 		loginAt = mainIndex
 	}
 	for index, site := range sites {
@@ -121,22 +115,6 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		// A site gets one check at most, and a target is at one site, so its
 		// first target names the check (#2772).
 		checkID := doctorCheckID("harness.profile.target", id, site.TargetIDs[0])
-		warnIfNotReady := func() {
-			check := checkAt(index)
-			if check.Status != CheckStatusReady {
-				check.ID = checkID
-				check.Title = l10n.F("Harness profile %s on target %s", id, names)
-				check.Status = CheckStatusWarning
-				checks = append(checks, check)
-			}
-		}
-		// Signing in cannot fix failures at sites that authenticate another way.
-		if failed && loginAt == mainIndex {
-			if !usesLogin(index) {
-				warnIfNotReady()
-			}
-			continue
-		}
 		if err := profile.EnsureReadyAt(id, site.LaunchSite); err != nil {
 			if failed {
 				// The main check already reports why sessions are refused.
@@ -166,11 +144,17 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 			_, chain := scheme.(core.AuthSchemeAwsCredentialChain)
 			cloud, isCloud := scheme.(core.AuthSchemeCloudProvider)
 			if chain || (isCloud && !mainCoversProfileCloudProvider(profile, sites[mainIndex], main.Status, cloud.Provider)) {
-				warnIfNotReady()
+				check := checkAt(index)
+				if check.Status != CheckStatusReady {
+					check.ID = checkID
+					check.Title = l10n.F("Harness profile %s on target %s", id, names)
+					check.Status = CheckStatusWarning
+					checks = append(checks, check)
+				}
 				continue
 			}
 		}
-		if failed || !usesLogin(index) {
+		if failed || !accounts.UsesStoredLogin(id, profile, site.LaunchSite) {
 			continue
 		}
 		if loginAt < 0 {
