@@ -1523,7 +1523,6 @@ func (c *dashboardContext) beginLifecycleOperation(sessionID string, kind tui.Se
 		retirement:     &retirement,
 		cancelled:      cancelled,
 		kind:           kind,
-		retryLaunch:    nil,
 		suspendConsent: nil,
 		noticeName:     noticeName,
 	}

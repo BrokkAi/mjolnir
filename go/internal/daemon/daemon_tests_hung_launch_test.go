@@ -249,6 +249,11 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	if !errors.As(waitErr, &refusal) {
 		t.Fatalf("a cancelled launch answers with a refusal, got %T: %v", waitErr, waitErr)
 	}
+	// The dashboard learns over HTTP that the cancelled launch kept its
+	// failed session, so it advises retrying or removing it.
+	if refusal.Code != core.CreateRecordKeptCode {
+		t.Fatalf("a cancelled launch answers the code %q, want %q", refusal.Code, core.CreateRecordKeptCode)
+	}
 	// The stored create outcome can precede the lifecycle outcome log.
 	if _, err := runtimeStateWaitLifecycleResult(guard, result); err == nil || guard.Err() != nil {
 		t.Fatalf("lifecycle result error = %v, guard error = %v", err, guard.Err())

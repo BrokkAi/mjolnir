@@ -2173,10 +2173,8 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			return err
 		}
 		// A carried Plan must survive a stop before the catalogue arrives.
-		if !event.Resumed && !event.PlanCarried && hasSavedSessionMode(&relay.snapshot) {
-			next := relay.snapshot.Clone()
-			forgetSessionModes(&next)
-			if err := relay.commitSnapshot(next); err != nil {
+		if !event.Resumed && !event.PlanCarried {
+			if err := relay.commitWithRetirement(core.SessionModeKeys[:], nil); err != nil {
 				return err
 			}
 		}

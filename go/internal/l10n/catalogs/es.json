@@ -1752,6 +1752,7 @@
     "Could not clear: %s": "No se pudo limpiar: %s",
     "Could not complete the web viewer request: %s": "No se pudo completar la solicitud del visor web: %s",
     "Could not confirm daemon acceptance for %s; check session status before retrying": "No se pudo confirmar que el daemon aceptó la operación de %s; comprueba el estado de la sesión antes de reintentar",
+    "Could not confirm how the launch of %s ended: %s": "No se pudo confirmar cómo terminó el inicio de %s: %s",
     "Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.": "No se pudieron confirmar los esfuerzos de los revisores para %s (el descubrimiento falló o agotó el tiempo); se usan los predeterminados.",
     "Could not confirm saved draft for %s: %s": "No se pudo confirmar el borrador guardado de %s: %s",
     "Could not confirm the reply: %s; checking its status.": "No se pudo confirmar la respuesta: %s; comprobando su estado.",

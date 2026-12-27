@@ -46,7 +46,6 @@ func TestSuspendInterruptFailureRoutesAndPreservesConsent(t *testing.T) {
 			retirement:     nil,
 			cancelled:      new(atomic.Bool),
 			kind:           tui.SessionOperationKindSuspending,
-			retryLaunch:    nil,
 			suspendConsent: &consent,
 			noticeName:     "session",
 		}

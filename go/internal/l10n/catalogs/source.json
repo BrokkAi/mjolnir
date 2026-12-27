@@ -7236,6 +7236,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not confirm how the launch of %s ended: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.": {
       "in": [
         "internal/server/server_settings.go"

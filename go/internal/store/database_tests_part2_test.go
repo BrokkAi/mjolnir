@@ -274,6 +274,10 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 	recoverable := dtSessionOf(loaded, "session-1")
 	dtEqual(t, recoverable.State, core.SessionStateError)
 	dtEqual(t, recoverable.LastError, dtPtr("managed container is missing"))
+	// It keeps the locator of the missing container, and with it the fact that
+	// the container is gone, so it has no live checkout to read (#3152).
+	dtEqual(t, recoverable.PlacementLoss, core.SessionFailureTargetMissing)
+	dtEqual(t, recoverable.Target != nil && !recoverable.HasLiveCheckout(), true)
 
 	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, "session-1", "late duplicate", "2026-08-25T16:01:00Z")),
 		(*core.SessionState)(nil))
@@ -292,6 +296,65 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 
 	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, "session-2", "late duplicate", "2026-08-25T16:03:00Z")),
 		(*core.SessionState)(nil))
+
+	// A failed close replaces the message but cannot restore the checkout.
+	recoverable.LastError = dtPtr("close failed")
+	dtOK(t, saveLifecycleSessionTo(database, &recoverable))
+	read := func() core.SessionRecord { return dtSessionOf(dtMust(LoadStateFrom(database)), live.ID) }
+	saved := read()
+	dtEqual(t, saved.LastError, recoverable.LastError)
+	dtEqual(t, saved.PlacementLoss, core.SessionFailureTargetMissing)
+
+	for next, want := range map[core.SessionState]core.SessionFailureKind{
+		core.SessionStateClosing:        core.SessionFailureTargetMissing,
+		core.SessionStateDestroying:     core.SessionFailureTargetMissing,
+		core.SessionStateStopped:        core.SessionFailureTargetMissing,
+		core.SessionStateProvisioning:   core.SessionFailureTargetMissing,
+		core.SessionStateStartupCleanup: core.SessionFailureTargetMissing,
+		core.SessionStateLost:           core.SessionFailureTargetMissing,
+		core.SessionStateRunning:        "",
+		core.SessionStateDisconnected:   "",
+		core.SessionStateCheckpointing:  "",
+		core.SessionStateParked:         "",
+	} {
+		dtOK(t, SaveSessionTo(database, &live))
+		dtEqual(t, dtMarked(markSessionTargetMissingTo(database, live.ID, "missing", live.UpdatedAt)), dtPtr(core.SessionStateError))
+		record := read()
+		record.State = next
+		if next == core.SessionStateRunning {
+			_, err := markSessionWorkerConnectedTo(database, live.ID, nil, live.UpdatedAt, true)
+			dtOK(t, err)
+		} else {
+			dtOK(t, saveLifecycleSessionTo(database, &record))
+		}
+		saved := read()
+		dtEqual(t, saved.State, next)
+		dtEqual(t, saved.PlacementLoss, want, next.AsStr())
+		dtEqual(t, saved.HasLiveCheckout(), want == "", next.AsStr())
+	}
+
+	// A full-restore Resume releases the lost target before it reserves a
+	// replacement, and a failed attempt can keep that replacement in Error.
+	// The loss described the released target, so the replacement is not
+	// known to be lost, even under the same locator.
+	dtOK(t, SaveSessionTo(database, &live))
+	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, live.ID, "missing", live.UpdatedAt)), dtPtr(core.SessionStateError))
+	resumed := read()
+	replacement := resumed.Target
+	resumed.State = core.SessionStateProvisioning
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	dtEqual(t, read().PlacementLoss, core.SessionFailureTargetMissing)
+	resumed.Target = nil
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	dtEqual(t, read().PlacementLoss, core.SessionFailureKind(""))
+	resumed.Target = replacement
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	resumed.State = core.SessionStateError
+	resumed.LastError = dtPtr("resume failed and kept its new target")
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	failedResume := read()
+	dtEqual(t, failedResume.PlacementLoss, core.SessionFailureKind(""))
+	dtEqual(t, failedResume.Target != nil && failedResume.HasLiveCheckout(), true)
 }
 
 func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) {

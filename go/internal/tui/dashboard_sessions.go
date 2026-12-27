@@ -1421,9 +1421,10 @@ func (d *DashboardState) requestGitProbe(sessionID string) DashboardAction {
 	return DashboardActionProbeGitStatus{SessionID: sessionID}
 }
 
-// GitProbeCandidates is the visible live sessions whose checkout has not
-// been read in the last minute, oldest reading first, at most limit of
-// them: the host reads every one returned, and each is recorded as read.
+// GitProbeCandidates is the visible sessions whose checkout the daemon says
+// is live (SessionVerdict.LiveCheckout) and has not been read in the last
+// minute, oldest reading first, at most limit of them: the host reads every
+// one returned, and each is recorded as read.
 func (d *DashboardState) GitProbeCandidates(now time.Time, limit int) []string {
 	const refresh = 60 * time.Second
 	type probe struct {
@@ -1433,7 +1434,7 @@ func (d *DashboardState) GitProbeCandidates(now time.Time, limit int) []string {
 	due := []probe{}
 	operations := d.sessionOperations.Get()
 	for _, session := range d.orderedSessions() {
-		if !session.HasLiveCheckout() {
+		if !d.verdict(session.ID).LiveCheckout {
 			continue
 		}
 		if operations.ContainsKey(session.ID) {
