@@ -8,6 +8,7 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
+import { blockedByContainerUpgrade, containerUpgradeHoldText, containerUpgradeInProgress } from '../lifecycle/ContainerUpgradeHold';
 
 // A question can appear under a different session from the one that holds it.
 export function priorityTargetSessionId(item: PriorityItem): string {
@@ -74,6 +75,8 @@ export function badgeTone(badge: InboxBadge): string {
 
 /** Live status label for Decisions session headers and card metadata. */
 export function decisionSessionStatusLabel(row: SessionRow, suspended: boolean | undefined, suspendedLabel: string): string {
+  if (containerUpgradeInProgress(row)) return containerUpgradeHoldText(row)!;
+  if (blockedByContainerUpgrade(row)) return t('Failed');
   return suspended ? suspendedLabel : liveSessionStatusLabel(row);
 }
 
@@ -104,13 +107,25 @@ export function relativeTime(timestamp: number | undefined | null, now: number):
   return new Date(timestamp).toLocaleDateString(activeLocale());
 }
 
-/** Open live history or the resume screen for a stopped session. */
+/**
+ * Open live history or the resume screen for a stopped session. A session held
+ * or committed by a container upgrade opens its read-only history when it has
+ * one (the header menu offers Retry container upgrade and Destroy), and the
+ * resume screen otherwise, which says why it cannot resume and offers the same
+ * controls.
+ */
 export function openRouteFor(row: SessionRow): 'conversation' | 'resume' {
   if (row.capabilities.open) return 'conversation';
   if (row.capabilities.read_history && !row.capabilities.resume) return 'conversation';
   if (row.lifecycle === 'suspended') return 'resume';
   if (!row.capabilities.open && row.lifecycle !== 'live') return 'resume';
   return 'conversation';
+}
+
+/** The label of the button that opens the resume screen for `row`. */
+export function resumeRouteLabel(row: SessionRow): string {
+  if (containerUpgradeInProgress(row)) return t('Details');
+  return blockedByContainerUpgrade(row) ? t('Recovery options') : t('Resume');
 }
 
 export function priorityDestination(row: SessionRow) {

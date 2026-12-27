@@ -295,14 +295,6 @@ type workerCommandAcpSupervisor struct {
 	spec string
 }
 
-// workerCommandExportCheckpoint builds a target-side archive for verified
-// controller transfer.
-type workerCommandExportCheckpoint struct {
-	// spec is the export specification path, or `-` to read it from
-	// standard input.
-	spec string
-}
-
 // workerCommandResolveSuspendBlockers clears hidden index flags and moves
 // eligible external worktrees inside the clone.
 type workerCommandResolveSuspendBlockers struct {
@@ -316,14 +308,6 @@ type workerCommandSuspendPreflight struct {
 	// standard input.
 	spec string
 }
-
-// workerCommandCaptureCheckpoint seals target-owned checkpoint inputs while
-// ACP dispatch is frozen (hidden).
-type workerCommandCaptureCheckpoint struct{}
-
-// workerCommandPackCheckpoint packages a sealed checkpoint after ACP
-// dispatch has resumed (hidden).
-type workerCommandPackCheckpoint struct{}
 
 // workerCommandWindowsCleanup stops a worker and removes its owned paths.
 type workerCommandWindowsCleanup struct {
@@ -581,11 +565,8 @@ func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
 func (workerCommandProxy) isWorkerCommand()                  {}
 func (workerCommandAcpSupervisor) isWorkerCommand()          {}
-func (workerCommandExportCheckpoint) isWorkerCommand()       {}
 func (workerCommandResolveSuspendBlockers) isWorkerCommand() {}
 func (workerCommandSuspendPreflight) isWorkerCommand()       {}
-func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
-func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreKeepS3) isWorkerCommand()          {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
 func (workerCommandWindowsCleanup) isWorkerCommand()         {}
@@ -1460,28 +1441,6 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return printJSONLine(result)
-	case workerCommandExportCheckpoint:
-		exported, err := worker.ExportFromSpecFile(command.spec)
-		if err != nil {
-			var refused checkpoint.SnapshotRefused
-			if errors.As(err, &refused) {
-				return exportRefused{message: refused.Error()}
-			}
-			return err
-		}
-		return printJSONLine(exported)
-	case workerCommandCaptureCheckpoint:
-		captured, err := worker.CaptureFromSpecReader(bufio.NewReader(os.Stdin))
-		if err != nil {
-			return err
-		}
-		return printJSONLine(captured)
-	case workerCommandPackCheckpoint:
-		packed, err := worker.PackFromSpecReader(bufio.NewReader(os.Stdin))
-		if err != nil {
-			return err
-		}
-		return printJSONLine(packed)
 	case workerCommandWindowsCleanup:
 		return worker.WindowsCleanup(command.root, command.stop, command.paths)
 	case workerCommandRemoveRawLaunchRecord:

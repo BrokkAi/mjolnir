@@ -69,6 +69,11 @@ func IsAbsoluteOnHostOrTarget(path string) bool {
 // POSIX one; a drive root has none.
 func ProjectFileName(path string) (string, bool) {
 	if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, path) {
+		// Absolute POSIX project paths keep literal backslashes even on
+		// Windows. Relative input (such as a draft) follows host rules.
+		if strings.HasPrefix(path, "/") {
+			return lastFileName(pathComponentsForOS(path, false))
+		}
 		return pathFileName(path)
 	}
 	trimmed := strings.TrimRight(path, `/\`)
@@ -778,7 +783,10 @@ func pathParent(path string) (string, bool) {
 // pathFileName is Rust's `Path::file_name`: the last component when it is a
 // normal name.
 func pathFileName(path string) (string, bool) {
-	components := pathComponents(path)
+	return lastFileName(pathComponents(path))
+}
+
+func lastFileName(components []pathComponent) (string, bool) {
 	if len(components) == 0 || components[len(components)-1].kind != pathComponentNormal {
 		return "", false
 	}

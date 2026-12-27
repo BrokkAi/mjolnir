@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -64,24 +62,20 @@ func checkpointTestsInCloseCutChild(t *testing.T, lateWrite string) bool {
 	return false
 }
 
-// restartCheckpointExecutor answers the streamed export by writing a real
-// archive, and every other command as the host would run it.
 type restartCheckpointExecutor struct {
 	checkpointTestsExecutor
-	mutex                 sync.Mutex
-	purposesSeen          []string
-	endResumableSeen      []string
-	succeedHarnessPrepare bool
-	archiveDirectory      string
+	mutex            sync.Mutex
+	purposesSeen     []string
+	endResumableSeen []string
 }
 
-func newRestartCheckpointExecutor(t *testing.T, succeedHarnessPrepare bool, archiveDirectory string) *restartCheckpointExecutor {
-	executor := &restartCheckpointExecutor{succeedHarnessPrepare: succeedHarnessPrepare, archiveDirectory: archiveDirectory}
+func newRestartCheckpointExecutor() *restartCheckpointExecutor {
+	executor := &restartCheckpointExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		executor.mutex.Lock()
 		executor.purposesSeen = append(executor.purposesSeen, command.Purpose)
 		executor.mutex.Unlock()
-		if executor.succeedHarnessPrepare && command.Purpose == "prepare exact managed harness" {
+		if command.Purpose == "prepare exact managed harness" {
 			return core.CommandOutput{Status: 0}, nil
 		}
 		return core.ProcessExecutor{}.Execute(command)
@@ -91,47 +85,6 @@ func newRestartCheckpointExecutor(t *testing.T, succeedHarnessPrepare bool, arch
 		defer executor.mutex.Unlock()
 		executor.endResumableSeen = append(executor.endResumableSeen, label)
 		return nil
-	}
-	executor.executeWithStdin = func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
-		executor.mutex.Lock()
-		executor.purposesSeen = append(executor.purposesSeen, command.Purpose)
-		executor.mutex.Unlock()
-		if command.Purpose != "export target checkpoint" {
-			return core.CommandOutput{}, fmt.Errorf("unexpected streamed command %s", core.RustDebugString(command.Purpose))
-		}
-		var spec checkpoint.CheckpointExportSpec
-		if err := json.NewDecoder(input).Decode(&spec); err != nil {
-			return core.CommandOutput{}, err
-		}
-		canonicalSession := spec.CanonicalSession
-		archive := CheckpointArchiveInput(spec.Session.ID, canonicalSession.EventFrontier, nil, nil)
-		archive.Session = spec.Session
-		archive.Target = spec.Target
-		archive.Bundle = spec.Bundle
-		archive.CanonicalSession = canonicalSession
-		metadata := WriteCheckpointArchiveInput(executor.archiveDirectory, archive.Session.ID, archive)
-		parent, ok := core.HostPathParent(spec.OutputPath)
-		if !ok {
-			return core.CommandOutput{}, errors.New("archive output parent")
-		}
-		if err := os.MkdirAll(parent, 0o777); err != nil {
-			return core.CommandOutput{}, err
-		}
-		if err := copyFileWithPermissions(metadata.ArchivePath, spec.OutputPath); err != nil {
-			return core.CommandOutput{}, err
-		}
-		encoded, err := core.SerdeJSON(checkpoint.TargetCheckpoint{
-			Path:                spec.OutputPath,
-			Sha256:              metadata.Sha256,
-			EventFrontier:       canonicalSession.EventFrontier,
-			EventFrontierDigest: canonicalSession.EventFrontierDigest,
-			Timings:             nil,
-			Manifest:            nil,
-		})
-		if err != nil {
-			return core.CommandOutput{}, err
-		}
-		return core.CommandOutput{Status: 0, Stdout: encoded}, nil
 	}
 	return executor
 }
@@ -374,8 +327,6 @@ func TestRestartRetainsAnErrorSessionWhenWorkerIsUnavailable(t *testing.T) {
 		dataDirectory := os.Getenv("MJ_DATA_DIR")
 		relayRoot := filepath.Join(dataDirectory, "relay")
 		starts := filepath.Join(dataDirectory, "checkpoint-only-worker-starts")
-		archiveDirectory := filepath.Join(dataDirectory, "fresh-checkpoints")
-		requireNoError(t, os.MkdirAll(archiveDirectory, 0o777))
 		record := controller.State.Sessions.GetMut(core.LatchRelaySession)
 		lastError := "the previous suspend lost its worker"
 		record.LastError = &lastError
@@ -427,7 +378,7 @@ func TestRestartRetainsAnErrorSessionWhenWorkerIsUnavailable(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		executor := newRestartCheckpointExecutor(t, true, archiveDirectory)
+		executor := newRestartCheckpointExecutor()
 		if err := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false, func() {}, preparedRestart(t, ctx, &controller, executor), nil); err == nil {
 			t.Fatal("an unavailable worker must not be replaced")
 		}

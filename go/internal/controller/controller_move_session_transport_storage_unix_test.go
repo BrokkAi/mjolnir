@@ -76,7 +76,9 @@ var moveTransferRoutes = map[string]func(source, destination *core.TargetsTarget
 	},
 	"daemon-stream": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
 		pipe := NewProcessStreamPipe(core.ProcessExecutor{})
-		return TransferDaemonStreamWithWorker(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), peer, &pipe)
+		cfg := WorkerStreamConfig{SourceWorkerBin: peer.SourceWorkerBin, DestinationWorkerBin: peer.DestinationWorkerBin}
+		_, err := transferDaemonStreamWithConfig(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), &cfg, &pipe)
+		return err
 	},
 }
 

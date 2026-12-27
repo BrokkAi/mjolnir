@@ -17,7 +17,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,15 +106,6 @@ type KeepTransferOptions struct {
 	Skip []string
 }
 
-// clone is `KeepTransferOptions::clone`: a copy that shares nothing.
-func (k KeepTransferOptions) clone() KeepTransferOptions {
-	return KeepTransferOptions{
-		KeepDir:  copyOptionalString(k.KeepDir),
-		KeepDest: copyOptionalString(k.KeepDest),
-		Skip:     slices.Clone(k.Skip),
-	}
-}
-
 // Worker binaries and `.mj/keep/` options for framed Move streams
 // (`export-move-stream | receive-move-stream`). Used on `SameHost` and
 // `DaemonStream` routes even when direct host-to-host SSH is unavailable.
@@ -125,20 +115,11 @@ type WorkerStreamConfig struct {
 	Keep                 KeepTransferOptions
 }
 
-// workerStreamConfig is the stream configuration `peer` carries.
-func (d *DirectPeerConfig) workerStreamConfig() *WorkerStreamConfig {
-	return &WorkerStreamConfig{
-		SourceWorkerBin:      d.SourceWorkerBin,
-		DestinationWorkerBin: d.DestinationWorkerBin,
-		Keep:                 d.Keep.clone(),
-	}
-}
-
 // Verified outcome of a Move archive (+ optional `.mj/keep/`) transfer.
 type TransferReceipt struct {
 	Route core.TransferRoute
 	// `.mj/keep/` tar payload size in bytes reported by `receive-move-stream`
-	// (0 when no keep directory was streamed or a raw transfer ran).
+	// (0 when no keep directory was streamed).
 	KeepBytes uint64
 }
 
@@ -246,64 +227,13 @@ func (d *DirectCleanupTracker) IsClean() bool {
 	return d.dirty == nil || !d.dirty.Load()
 }
 
-// Transfer `source_path` on `source` to `destination_path` on `destination`
-// and verify its SHA-256 at the destination.
-//
-// Chooses `SameHost` when both targets share a machine, otherwise falls back
-// to `DaemonStream` (use [`transfer_archive_with_direct`] when direct SSH
-// peer metadata and optional EC2 grant manager are available).
-func TransferArchive(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, sha256Arg string, executor core.CommandExecutor) (core.TransferRoute, error) {
-	if TargetsShareHost(source, destination) {
-		if err := transferSameHost(source, sourcePath, destination, destinationPath, sha256Arg, executor); err != nil {
-			return "", err
-		}
-		return core.TransferRouteSameHost, nil
-	}
-
-	if err := transferDaemonStream(source, sourcePath, destination, destinationPath, sha256Arg, executor); err != nil {
-		return "", err
-	}
-	return core.TransferRouteDaemonStream, nil
-}
-
-// Full route-ordered transfer supporting `SameHost` -> `DirectPush` ->
-// `DirectPull` -> `DaemonStream`, with automatic cleanup of temporary keys,
-// `known_hosts`, `authorized_keys` entries, and EC2 security-group grants on
-// every exit path.
-func TransferArchiveWithDirect(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, sha256Arg string, executor core.CommandExecutor, direct *DirectPeerConfig, ec2Grants *Ec2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient]) (core.TransferRoute, error) {
-	var stream *WorkerStreamConfig
-	if direct != nil {
-		stream = direct.workerStreamConfig()
-	}
-	receipt, err := TransferMoveStreamWithDirect(source, sourcePath, destination, destinationPath, sha256Arg, executor, stream, direct, ec2Grants)
-	if err != nil {
-		return "", err
-	}
-	return receipt.Route, nil
-}
-
 // Full route-ordered Move transfer carrying both archive and `.mj/keep/`
 // (honoring `--skip`) across `SameHost` -> `DirectPush` -> `DirectPull` ->
 // `DaemonStream`, returning both the chosen route and verified keep size.
-func TransferMoveStreamWithDirect(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, sha256Arg string, executor core.CommandExecutor, stream *WorkerStreamConfig, direct *DirectPeerConfig, ec2Grants *Ec2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient]) (TransferReceipt, error) {
-	var fallbackStream *WorkerStreamConfig
-	if direct != nil {
-		fallbackStream = direct.workerStreamConfig()
-	}
-	effectiveStream := stream
-	if effectiveStream == nil {
-		effectiveStream = fallbackStream
-	}
-
+func TransferMoveStreamWithDirect(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, sha256Arg string, executor core.CommandExecutor, stream WorkerStreamConfig, direct *DirectPeerConfig, ec2Grants *Ec2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient]) (TransferReceipt, error) {
 	if TargetsShareHost(source, destination) {
-		var keepBytes uint64
-		if effectiveStream != nil {
-			bytesKept, err := transferSameHostStreamConfig(source, sourcePath, destination, destinationPath, sha256Arg, executor, effectiveStream)
-			if err != nil {
-				return TransferReceipt{}, err
-			}
-			keepBytes = bytesKept
-		} else if err := transferSameHost(source, sourcePath, destination, destinationPath, sha256Arg, executor); err != nil {
+		keepBytes, err := transferSameHostStreamConfig(source, sourcePath, destination, destinationPath, sha256Arg, executor, &stream)
+		if err != nil {
 			return TransferReceipt{}, err
 		}
 		return TransferReceipt{Route: core.TransferRouteSameHost, KeepBytes: keepBytes}, nil
@@ -331,15 +261,9 @@ func TransferMoveStreamWithDirect(source *core.TargetsTargetLocator, sourcePath 
 		}
 	}
 
-	var keepBytes uint64
-	if effectiveStream != nil {
-		pipe := NewProcessStreamPipe(executor)
-		bytesKept, err := transferDaemonStreamWithConfig(source, sourcePath, destination, destinationPath, sha256Arg, effectiveStream, &pipe)
-		if err != nil {
-			return TransferReceipt{}, err
-		}
-		keepBytes = bytesKept
-	} else if err := transferDaemonStream(source, sourcePath, destination, destinationPath, sha256Arg, executor); err != nil {
+	pipe := NewProcessStreamPipe(executor)
+	keepBytes, err := transferDaemonStreamWithConfig(source, sourcePath, destination, destinationPath, sha256Arg, &stream, &pipe)
+	if err != nil {
 		return TransferReceipt{}, err
 	}
 	return TransferReceipt{Route: core.TransferRouteDaemonStream, KeepBytes: keepBytes}, nil
@@ -361,32 +285,6 @@ status=("$?" "${PIPESTATUS[@]}")
 [ "${status[1]}" -ne 125 ] || exit 125
 exit "${status[0]}"
 `
-}
-
-// Run one host-local pipeline piping source archive bytes directly into
-// destination archive verification and atomic installation. Zero bytes leave
-// the host.
-func transferSameHost(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, executor core.CommandExecutor) error {
-	if containerOnWindowsController(source) || containerOnWindowsController(destination) {
-		// This process pipes the two ends; no byte leaves the computer.
-		return transferDaemonStream(source, sourcePath, destination, destinationPath, expectedSHA256, executor)
-	}
-	readCmd := hostSideReadCommand(source, sourcePath)
-	writeCmd := hostSideWriteVerifyCommand(destination, destinationPath, expectedSHA256)
-	script := sameHostPipeline(readCmd, writeCmd)
-	hostLocator := hostShellLocator(source)
-	spec := core.LocatorCommand(core.SshTrafficClassBulk, &hostLocator,
-		[]string{"bash", "-c", script, "mj-same-host-transfer"}).
-		WithPurpose("same-host archive pipe transfer").
-		WithWriterAt(destination)
-	output, err := executor.ExecuteWithoutDeadline(&spec)
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
-		return transferScriptFailure("same-host archive transfer", &output)
-	}
-	return nil
 }
 
 // Same-host framed `export-move-stream | receive-move-stream` pipeline so
@@ -422,31 +320,14 @@ func transferSameHostStreamConfig(source *core.TargetsTargetLocator, sourcePath 
 
 // Bounded-memory concurrent pipe between a source export command and a
 // destination import command.
-//
-// When `expected_sha256` is `Some`, the piped bytes are raw archive bytes and
-// hashed on the fly; when `None`, the piped bytes are a framed
-// `export-move-stream` -> `receive-move-stream` stream whose receiver verifies
-// the archive SHA-256 and extracts `.mj/keep/`.
 type StreamPipe interface {
-	Pipe(source *core.CommandSpec, destination *core.CommandSpec, expectedSHA256 *string) error
-	// (Rust provides a default body: see defaultPipeCaptureStdout.)
-	PipeCaptureStdout(source *core.CommandSpec, destination *core.CommandSpec, expectedSHA256 *string) ([]byte, error)
-}
-
-// defaultPipeCaptureStdout is the default body of
-// `StreamPipe::pipe_capture_stdout`: pipe, and capture nothing. A pipe that
-// only implements `pipe` returns it from PipeCaptureStdout.
-func defaultPipeCaptureStdout(pipe StreamPipe, source *core.CommandSpec, destination *core.CommandSpec, expectedSHA256 *string) ([]byte, error) {
-	if err := pipe.Pipe(source, destination, expectedSHA256); err != nil {
-		return nil, err
-	}
-	return []byte{}, nil
+	PipeCaptureStdout(source *core.CommandSpec, destination *core.CommandSpec) ([]byte, error)
 }
 
 // Real bounded-memory (64 KiB buffer) concurrent subprocess pipe.
 //
 // Spawns both source and destination processes, drains stderr/stdout
-// concurrently to avoid >64 KiB pipe deadlocks, hashes bytes on the fly, and
+// concurrently to avoid >64 KiB pipe deadlocks, and
 // never buffers the full archive in memory or writes to daemon disk.
 //
 // Its SSH session leases run on the supervising `executor`'s shutdown-only
@@ -490,12 +371,6 @@ func buildStdCommand(spec *core.CommandSpec, cancelled func() bool) *exec.Cmd {
 	return cmd
 }
 
-// Rust: `StreamPipe::pipe`.
-func (p *ProcessStreamPipe) Pipe(source *core.CommandSpec, destination *core.CommandSpec, expectedSHA256 *string) error {
-	_, err := p.PipeCaptureStdout(source, destination, expectedSHA256)
-	return err
-}
-
 // transferPipes holds the parent's ends of the pipes of one stream pipe, and
 // closes whatever is still open when the pipe ends.
 type transferPipes struct {
@@ -531,9 +406,9 @@ func waitDaemonStreamChild(cmd *exec.Cmd, what string) (*os.ProcessState, error)
 }
 
 // Rust: `StreamPipe::pipe_capture_stdout`.
-func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destination *core.CommandSpec, expectedSHA256 *string) ([]byte, error) {
+func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destination *core.CommandSpec) ([]byte, error) {
 	// Lease any managed SSH sessions without stdout markers (stdout carries
-	// raw archive or framed Move stream bytes) and keep both lease guards
+	// framed Move stream bytes) and keep both lease guards
 	// alive until after both child processes have been reaped.
 	leases := core.NewShutdownOnly(p.executor)
 	var srcWalk core.SshWalk
@@ -621,14 +496,12 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	dstOutDone := drain(dstStdoutRead, "destination stdout")
 	dstErrDone := drain(dstStderrRead, "destination stderr")
 
-	hasher := sha256.New()
 	buf := make([]byte, pipeCaptureStdoutBufSize)
 	var copyErr error
 	destinationClosed := false
 	for {
 		n, readErr := srcStdoutRead.Read(buf)
 		if n > 0 {
-			hasher.Write(buf[:n])
 			if _, writeErr := dstStdinWrite.Write(buf[:n]); writeErr != nil {
 				copyErr, destinationClosed = writeErr, true
 				break
@@ -681,36 +554,10 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	if copyErr != nil {
 		return nil, fmt.Errorf("daemon-stream pipe copy failed: %w", copyErr)
 	}
-	if expectedSHA256 != nil {
-		actualSHA := core.LowerHex(hasher.Sum(nil))
-		if !equalFoldASCII(actualSHA, *expectedSHA256) {
-			return nil, fmt.Errorf("daemon-stream archive SHA-256 mismatch: expected %s, got %s", *expectedSHA256, actualSHA)
-		}
-	}
 	if !dstStatus.Success() {
 		return nil, destinationFailure()
 	}
 	return dstStdoutBytes, nil
-}
-
-// equalFoldASCII is `str::eq_ignore_ascii_case`.
-func equalFoldASCII(left string, right string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := 0; index < len(left); index++ {
-		a, b := left[index], right[index]
-		if 'A' <= a && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-		if 'A' <= b && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		if a != b {
-			return false
-		}
-	}
-	return true
 }
 
 // Nested in `pipe_capture_stdout` in Rust.
@@ -724,66 +571,9 @@ func drainToVec(reader io.Reader) ([]byte, error) {
 	return out, nil
 }
 
-// Stream source archive bytes through daemon memory in bounded 64 KiB chunks
-// directly into destination stdin without writing any temporary archive file
-// to daemon disk.
-func transferDaemonStream(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, executor core.CommandExecutor) error {
-	pipe := NewProcessStreamPipe(executor)
-	return TransferDaemonStreamWithPipe(source, sourcePath, destination, destinationPath, expectedSHA256, &pipe)
-}
-
-// archiveWriteScript is the shell that receives an archive on stdin, checks
-// its SHA-256 and moves it into place atomically. `separator` joins its
-// statements: a newline for a script, `; ` for a one-line command. The digest
-// tool reads the file on stdin, so its output names no file: given a name
-// with a backslash or newline (any Windows path), `sha256sum` escapes the
-// name and prefixes the digest with a backslash.
-func archiveWriteScript(separator string, destinationPath string, expectedSHA256 string) string {
-	parent, ok := core.HostPathParent(destinationPath)
-	if !ok {
-		parent = "."
-	}
-	quotedParent := shellQuote(parent)
-	dest := shellQuote(destinationPath)
-	sha := shellQuote(expectedSHA256)
-	statements := []string{
-		"export LC_ALL=C",
-		"set -euo pipefail",
-		"mkdir -p -- " + quotedParent,
-		"tmp=$(mktemp " + dest + ".tmp.XXXXXX)",
-		`trap 'rm -f -- "$tmp"' EXIT`,
-		`cat > "$tmp"`,
-		`actual=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$tmp"; else shasum -a 256 <"$tmp"; fi | awk '{print $1}')`,
-		`if [ "$actual" != ` + sha + ` ]; then echo "sha256 mismatch: expected ` + sha + `, got $actual" >&2; exit 1; fi`,
-		`mv -f -- "$tmp" ` + dest,
-		"trap - EXIT",
-	}
-	return strings.Join(statements, separator)
-}
-
-// [`transfer_daemon_stream`] parameterized by a [`StreamPipe`] for testing.
-func TransferDaemonStreamWithPipe(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, pipe StreamPipe) error {
-	exportSpec := core.LocatorCommand(core.SshTrafficClassBulk, source,
-		[]string{"cat", "--", sourcePath}).
-		WithPurpose("daemon-stream read source archive")
-
-	writeScript := archiveWriteScript("\n", destinationPath, expectedSHA256) + "\n"
-	importSpec := core.LocatorCommand(core.SshTrafficClassBulk, destination,
-		[]string{"bash", "-c", writeScript, "mj-daemon-stream-import"}).
-		WithPurpose("daemon-stream write destination archive").
-		WithWritesPathAt(destination, destinationPath)
-
-	return pipe.Pipe(&exportSpec, &importSpec, &expectedSHA256)
-}
-
 // Framed `DaemonStream` transfer piping `export-move-stream` (with `--keep-dir`
 // and `--skip`) into `receive-move-stream` (with `--keep-dir` from `keep_dest`)
 // through bounded daemon memory.
-func TransferDaemonStreamWithWorker(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, peer *DirectPeerConfig, pipe StreamPipe) error {
-	_, err := transferDaemonStreamWithConfig(source, sourcePath, destination, destinationPath, expectedSHA256, peer.workerStreamConfig(), pipe)
-	return err
-}
-
 func transferDaemonStreamWithConfig(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, cfg *WorkerStreamConfig, pipe StreamPipe) (uint64, error) {
 	exportSpec, err := moveStreamCommand(source, "mj-daemon-stream-export", func(at *core.TargetsTargetLocator) (string, error) {
 		return FormatShellExportCommand(at, cfg.SourceWorkerBin, sourcePath, cfg.Keep.KeepDir, cfg.Keep.Skip)
@@ -799,7 +589,7 @@ func transferDaemonStreamWithConfig(source *core.TargetsTargetLocator, sourcePat
 	}
 	exportSpec = exportSpec.WithPurpose("daemon-stream framed export")
 	importSpec = importSpec.WithPurpose("daemon-stream framed receive")
-	stdout, err := pipe.PipeCaptureStdout(&exportSpec, &importSpec, nil)
+	stdout, err := pipe.PipeCaptureStdout(&exportSpec, &importSpec)
 	if err != nil {
 		return 0, err
 	}
@@ -1321,43 +1111,6 @@ func moveStreamCommand(end *core.TargetsTargetLocator, name string, format func(
 		return core.CommandSpec{}, err
 	}
 	return core.LocatorCommand(core.SshTrafficClassBulk, &runAt, []string{"bash", "-c", script, name}).WithWriterAt(end), nil
-}
-
-func hostSideReadCommand(locator *core.TargetsTargetLocator, path string) string {
-	quotedPath := shellQuote(path)
-	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshBare,
-		core.TargetsTargetLocatorSshHostBare, core.TargetsTargetLocatorAwsEc2:
-		return "cat -- " + quotedPath
-	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorSshPodman:
-		return "podman exec " + shellQuote(locator.ContainerID) + " cat -- " + quotedPath
-	case core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshDocker:
-		return "docker exec " + shellQuote(locator.ContainerID) + " cat -- " + quotedPath
-	case core.TargetsTargetLocatorAppleContainer, core.TargetsTargetLocatorSshAppleContainer:
-		return "container exec " + shellQuote(locator.ContainerID) + " cat -- " + quotedPath
-	case core.TargetsTargetLocatorSshNitro:
-		return core.EngineShellWords(core.MicrovmEngine) + " exec " + shellQuote(locator.ContainerID) + " cat -- " + quotedPath
-	}
-	panic(fmt.Sprintf("unknown target locator kind %q", locator.Kind))
-}
-
-func hostSideWriteVerifyCommand(locator *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string) string {
-	inner := archiveWriteScript("; ", destinationPath, expectedSHA256)
-	bash := core.ContainerShellWords("bash")
-	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshBare,
-		core.TargetsTargetLocatorSshHostBare, core.TargetsTargetLocatorAwsEc2:
-		return "bash -c " + shellQuote(inner)
-	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorSshPodman:
-		return "podman exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
-	case core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshDocker:
-		return "docker exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
-	case core.TargetsTargetLocatorAppleContainer, core.TargetsTargetLocatorSshAppleContainer:
-		return "container exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
-	case core.TargetsTargetLocatorSshNitro:
-		return core.EngineShellWords(core.MicrovmEngine) + " exec -i " + shellQuote(locator.ContainerID) + " " + bash + " -c " + shellQuote(inner)
-	}
-	panic(fmt.Sprintf("unknown target locator kind %q", locator.Kind))
 }
 
 func shellQuote(value string) string {
