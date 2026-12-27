@@ -655,42 +655,34 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     const controller = new AbortController();
     activeRefresh.current = controller;
     const { signal } = controller;
-    catalogEpoch.current++;
     setCatalogError('');
     setCatalogRetrying(true);
-
-    // Request discovery once. If a bundle changed during either read,
-    // fetch a fresh pair without restarting discovery.
-    let start = true;
     try {
+      // The scan is requested once, here; everything after only reads. A
+      // bundle change decides whether a read's data is applied, but an error
+      // is never stale: it is this retry's result.
+      let epoch = catalogEpoch.current;
+      let catalog = await refreshProjects(true, signal);
       while (!signal.aborted) {
-        const epoch = catalogEpoch.current;
-        try {
-          const catalog = await (start ? refreshProjects(true, signal) : getProjects(signal));
-          // Discovery has started only once the daemon accepted the request.
-          start = false;
-          if (signal.aborted || epoch !== catalogEpoch.current) continue;
-          if (catalog.status.state === 'refreshing') {
-            // Match the terminal dashboard in go/internal/cli/dashboard_actions.go.
-            await sleep(250, signal);
-            continue;
-          }
+        if (epoch === catalogEpoch.current && catalog.status.state !== 'refreshing') {
           const launch = await getLaunchOptions(signal);
-          if (signal.aborted || epoch !== catalogEpoch.current) continue;
-          setOptions(launch);
-          setProjects(catalog);
-        } catch (error) {
-          if (signal.aborted || epoch !== catalogEpoch.current) continue;
-          setCatalogError(describe(error));
+          if (epoch === catalogEpoch.current) {
+            setOptions(launch);
+            setProjects(catalog);
+            return;
+          }
+        } else if (catalog.status.state === 'refreshing') {
+          // Match the terminal dashboard in go/internal/cli/dashboard_actions.go.
+          await sleep(250, signal);
         }
-        return;
+        epoch = catalogEpoch.current;
+        catalog = await getProjects(signal);
       }
+    } catch (error) {
+      if (!signal.aborted) setCatalogError(describe(error));
     } finally {
-      // Only the retry that is still current clears the busy state.
-      if (activeRefresh.current === controller) {
-        activeRefresh.current = null;
-        setCatalogRetrying(false);
-      }
+      activeRefresh.current = null;
+      setCatalogRetrying(false);
     }
   }, []);
 

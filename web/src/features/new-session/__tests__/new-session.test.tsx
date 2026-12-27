@@ -209,6 +209,29 @@ describe('new session wizard', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry project catalog' })).toBeNull());
   });
 
+  // A failed retry request was sent again when a bundle changed meanwhile.
+  it('sends a catalog retry once and shows its failure when a bundle changes meanwhile', async () => {
+    let release!: (response: Response) => void;
+    const retried = new Promise<Response>(resolve => { release = resolve; });
+    let reads = 0;
+    const { calls } = mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => reads++ ? retried : jsonResponse(failedCatalog),
+      '/api/v1/bundles/b1': () => new Response(null, { status: 204 }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    const retry = await screen.findByRole('button', { name: 'Retry project catalog' });
+    fireEvent.click(retry);
+    fireEvent.click(screen.getByRole('option', { name: /b1/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bundle b1' }));
+    await waitFor(() => expect(screen.queryByRole('option', { name: /b1/ })).toBeNull());
+    await act(async () => release(jsonResponse({ error: 'Retry failed' }, { status: 500 })));
+    await screen.findByText('Retry failed');
+    expect(calls.filter(call => call.url === '/api/v1/projects?retry=true')).toHaveLength(1);
+    expect(retry).toBeEnabled();
+  });
+
   // A late options read brought a deleted bundle back.
   it('discards launch options read before a bundle deletion', async () => {
     let release!: (response: Response) => void;
