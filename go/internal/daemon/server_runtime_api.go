@@ -5221,26 +5221,6 @@ func storedViewerWork[T any](ctx context.Context, label string, work func() (T, 
 	return server.InnerOk[T, string](value), nil
 }
 
-func savedProject(ctx context.Context, created *controller.QuickBundleCreation) (core.SavedProject, error) {
-	bundleID := created.BundleID
-	bundle, found := created.Config.Bundles[bundleID]
-	if !found {
-		return core.SavedProject{}, errors.New("created project is missing")
-	}
-	snapshotted, err := core.SpawnBlockingIn(ctx, func() async.Result[core.ProjectBundleSnapshot] {
-		project, err := mjimport.Snapshot(&bundle, core.CancellableProcessExecutorWithTimeout(15*time.Second), false)
-		return async.Result[core.ProjectBundleSnapshot]{Value: project, Err: err}
-	}).Join(ctx)
-	if err != nil {
-		return core.SavedProject{}, err
-	}
-	if snapshotted.Err != nil {
-		return core.SavedProject{}, snapshotted.Err
-	}
-	project := snapshotted.Value
-	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}, nil
-}
-
 // bundleFailure is what a browser learns of a failed bundle creation: a
 // refusal it can act on, or that the controller failed. The source
 // interpreter decides which; the detail of a controller failure stays here.
@@ -5388,12 +5368,8 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 		}
 		var project *core.SavedProject
 		if includeProject {
-			saved, err := savedProject(detached, &created)
-			if err != nil {
-				slog.Warn("created bundle snapshot failed", "error", err)
-				return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](server.BundleFailureController{})
-			}
-			project = &saved
+			shown := mjimport.ShownProject(created.BundleID, created.Project)
+			project = &shown
 		}
 		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices})
 	}).Join(ctx)
@@ -5440,19 +5416,14 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	if err != nil || created.Directory != nil {
 		return created, err
 	}
-	project, err := func() (core.SavedProject, error) {
-		// As a URL, because a folder on this computer can have the same
-		// relative path as `owner/name`.
-		bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
-		if err != nil {
-			return core.SavedProject{}, err
-		}
-		return savedProject(ctx, &bundle)
-	}()
+	// As a URL, because a folder on this computer can have the same
+	// relative path as `owner/name`.
+	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
 	if err != nil {
 		return core.CreatedProject{}, core.RefusalPreconditionf("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, err).
 			WithCode(core.GithubRepositoryExistsCode).Wrap(err)
 	}
+	project := mjimport.ShownProject(bundle.BundleID, bundle.Project)
 	created.Project = &project
 	return created, nil
 }
