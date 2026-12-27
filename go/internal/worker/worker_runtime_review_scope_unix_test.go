@@ -32,11 +32,15 @@ func TestScopedRepositoriesKeepTheCommonDirectoryOfABareRepositoryWithTrailingSp
 			t.Fatalf("git %s: %v\n%s", strings.Join(arguments, " "), err, output)
 		}
 	}
+	// A bare repository cannot commit, so it is cloned from one that has a
+	// commit for the linked worktree to start from.
+	seed := filepath.Join(base, "seed")
+	git(base, "init", "-q", "-b", "main", seed)
+	git(seed, "commit", "-q", "--allow-empty", "-m", "seed")
 	bare := filepath.Join(base, "bare\nrepo ")
-	git(base, "init", "-q", "--bare", "-b", "main", bare)
-	// A bare repository cannot commit, so the worktree starts on a new branch.
+	git(base, "clone", "-q", "--bare", seed, bare)
 	linked := filepath.Join(base, "side\n")
-	git(bare, "worktree", "add", "-q", "--orphan", "-b", "side", linked)
+	git(bare, "worktree", "add", "-q", "-b", "side", linked)
 
 	roots, _, err := scopedRepositories(checkpoint.SystemGit{}, base, []string{linked}, []string{linked})
 	if err != nil || !slices.Equal(roots, []string{linked}) {
