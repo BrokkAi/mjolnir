@@ -31,10 +31,6 @@ const archiveHandoffRefusal = "archive_handoff_yield"
 
 var resumeProvisioningTestHook atomic.Pointer[func(context.Context)]
 
-// destroyTeardownTestHook, when a test sets it, holds a destroy at the start
-// of its target teardown.
-var destroyTeardownTestHook atomic.Pointer[func(context.Context)]
-
 //nolint:unused // The replacement reconciler calls this API in the next slice.
 type ec2HostResumeOutcome string
 
@@ -1701,31 +1697,37 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 					}
 				}
 			}
-			return blockingDestroy(ctx, requestedSessionID, func() (daemonLifecycleResult, error) {
-				runSuspendTestHook(ctx, &destroyTeardownTestHook)
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return nil, err
+			// The teardown runs here, on the lifecycle's own goroutine, under
+			// the destroy admission this lifecycle already holds. A handoff
+			// waits for that admission only up to core.DestroyWaitBound, and
+			// shutdown then joins this goroutine, so the teardown must end
+			// when shutdown interrupts it: its waits that stop only for ctx
+			// (the live sync slot, the relay) stop with the lifecycle's
+			// shutdown as well as its commands (#3374).
+			teardownCtx, stopTeardown := contextEndedBy(ctx, control.shutdown)
+			defer stopTeardown()
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return nil, err
+			}
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			var outcome controller.DestroyOutcome
+			if kind == lifecycleKindStopSubagent {
+				outcome, err = loaded.StopSubagent(teardownCtx, sessionID, &executor)
+			} else {
+				outcome, err = loaded.ForceDestroySessionWithLoss(teardownCtx, sessionID, &executor, branch, loss)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, warning := range outcome.Warnings {
+				if requestedSessionID != sessionID {
+					state.pushPublicNotice(requestedSessionID, warning)
 				}
-				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				var outcome controller.DestroyOutcome
-				if kind == lifecycleKindStopSubagent {
-					outcome, err = loaded.StopSubagent(ctx, sessionID, &executor)
-				} else {
-					outcome, err = loaded.ForceDestroySessionWithLoss(ctx, sessionID, &executor, branch, loss)
-				}
-				if err != nil {
-					return nil, err
-				}
-				for _, warning := range outcome.Warnings {
-					if requestedSessionID != sessionID {
-						state.pushPublicNotice(requestedSessionID, warning)
-					}
-					state.pushPublicNotice(sessionID, warning)
-				}
-				sessionruntime.ReleaseMoveQueueHold(sessionID)
-				return daemonLifecycleResultDone{}, nil
-			})
+				state.pushPublicNotice(sessionID, warning)
+			}
+			sessionruntime.ReleaseMoveQueueHold(sessionID)
+			return daemonLifecycleResultDone{}, nil
 		})
 	if err != nil {
 		accepted.Close()
