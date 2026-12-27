@@ -115,15 +115,18 @@ func TestCheckpointCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 			}
 		}
 	})
-	t.Run("HEAD", func(t *testing.T) {
-		t.Parallel()
-		source, base := repository(t)
-		git(source, "switch", "-q", "-c", "feat-\xff")
-		_, err := clone(source, base)
-		if err == nil || !strings.Contains(err.Error(), "HEAD names branch "+core.RustOsStrDebug("feat-\xff")) {
-			t.Fatalf("capture error %v", err)
-		}
-	})
+	// Also when the branch has no commit yet (#3418).
+	for name, option := range map[string]string{"HEAD": "-c", "HEAD with no commit": "--orphan"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source, base := repository(t)
+			git(source, "switch", "-q", option, "feat-\xff")
+			_, err := clone(source, base)
+			if err == nil || !strings.Contains(err.Error(), "HEAD names branch "+core.RustOsStrDebug("feat-\xff")) {
+				t.Fatalf("capture error %v", err)
+			}
+		})
+	}
 	t.Run("not saved", func(t *testing.T) {
 		t.Parallel()
 		source, base := repository(t)
