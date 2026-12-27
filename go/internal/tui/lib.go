@@ -877,11 +877,11 @@ type DashboardActionSaveSpinnerStyle struct {
 type DashboardActionSaveContainerSettings struct {
 	// SaveID names this save, for its answer to find the editor that waits
 	// for it. No two saves have the same one.
-	SaveID             uint64
-	SessionID          string
-	ResourceAllocation core.SessionResourceAllocation
-	AdditionalMounts   []core.AdditionalMount
-	MountHistory       []string
+	SaveID                uint64
+	SessionID             string
+	ResourceAllocation    core.SessionResourceAllocation
+	AdditionalMounts      []core.AdditionalMount
+	ForgottenMountSources []string
 }
 
 // DashboardActionSelectWorkspace selects a workspace in the dashboard's local

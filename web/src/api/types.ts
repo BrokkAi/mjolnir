@@ -1599,7 +1599,7 @@ export interface SuspendPreflightQuery {
 export interface ContainerSettingsChange {
   resource_allocation: SessionResourceAllocation | null;
   mounts: AdditionalMountWire[];
-  mount_history?: string[] | null;
+  forgotten_mount_sources?: string[];
 }
 
 export interface ContainerUpgradePreview {

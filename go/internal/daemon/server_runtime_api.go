@@ -5762,9 +5762,9 @@ func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string,
 		allocation = *resourceAllocation
 	}
 	settings := core.ContainerSettingsChange{
-		ResourceAllocation: allocation,
-		Mounts:             mounts,
-		MountHistory:       nil,
+		ResourceAllocation:    allocation,
+		Mounts:                mounts,
+		ForgottenMountSources: nil,
 	}
 	preview, previewed, err := exports.SetContainerSettings(ctx, sessionID, settings)
 	if err == nil {

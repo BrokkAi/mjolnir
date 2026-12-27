@@ -39,6 +39,7 @@ type ContainerEditor struct {
 	offersDirectories bool
 	mounts            []core.AdditionalMount
 	suggestions       []string
+	forgotten         []string
 	source            chat.PathInput
 	destination       chat.PathInput
 	access            core.MountAccess
@@ -55,8 +56,8 @@ type ContainerEditor struct {
 	saving uint64
 	// pendingHistoryHost is the mount history host whose remembered
 	// directories the editor has not read yet, nil once they are read or
-	// when the target has none. A save replaces that host's whole list, so
-	// the editor cannot save until its own read answered.
+	// when the target has none. Save waits for this editor's read, because the
+	// editor can forget only directories it has listed.
 	pendingHistoryHost *string
 	// loading is the id of the read the editor waits for, 0 for none. A
 	// pending host with no read waiting means the last read failed, and Save
@@ -77,6 +78,7 @@ func (e *ContainerEditor) Clone() ContainerEditor {
 	clone := *e
 	clone.mounts = append([]core.AdditionalMount(nil), e.mounts...)
 	clone.suggestions = append([]string(nil), e.suggestions...)
+	clone.forgotten = slices.Clone(e.forgotten)
 	clone.form = e.form.Clone()
 	return clone
 }
@@ -462,6 +464,7 @@ func (e *ContainerEditor) removeSelected() {
 		if len(e.suggestions) == 0 {
 			return
 		}
+		e.forgotten = append(e.forgotten, e.suggestions[e.suggestionIndex])
 		e.suggestions = slices.Delete(e.suggestions, e.suggestionIndex, e.suggestionIndex+1)
 		e.suggestionIndex = min(e.suggestionIndex, max(len(e.suggestions)-1, 0))
 		if len(e.suggestions) == 0 {
@@ -487,10 +490,10 @@ func (e *ContainerEditor) save() (DashboardActionSaveContainerSettings, error) {
 		}
 	}
 	return DashboardActionSaveContainerSettings{
-		SessionID:          e.sessionID,
-		ResourceAllocation: allocation,
-		AdditionalMounts:   slices.Clone(e.mounts),
-		MountHistory:       slices.Clone(e.suggestions),
+		SessionID:             e.sessionID,
+		ResourceAllocation:    allocation,
+		AdditionalMounts:      slices.Clone(e.mounts),
+		ForgottenMountSources: slices.Clone(e.forgotten),
 	}, nil
 }
 
@@ -659,8 +662,7 @@ func (d *DashboardState) loadContainerHistory(editor *ContainerEditor) Dashboard
 // mount history, or the error that stopped it. Only the open editor that
 // waits for loadID takes it, and it fills its suggestions from this answer,
 // never from the dashboard's copy, which a failed read can leave stale. On a
-// failure the editor stays editable and Save reads again: a save replaces
-// the host's whole list, so an unknown list cannot stand for an empty one.
+// failure the editor stays editable and Save reads again.
 func (d *DashboardState) ContainerHistoryLoaded(loadID uint64, history core.SnapshotMap[string, []string], err error) {
 	d.underConfirmations(func() {
 		editor, ok := d.mode.(ModeEditContainer)

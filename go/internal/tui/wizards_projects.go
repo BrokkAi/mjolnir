@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -348,7 +349,7 @@ func (d *DashboardState) applyProjectDiscovery(context string, result core.Proje
 	picker := wizard.projectPicker
 	picker.loading = false
 	if err != nil {
-		text := err.Error()
+		text := client.FailureText(err)
 		picker.error = &text
 		return
 	}
