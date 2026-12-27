@@ -34,14 +34,77 @@ type CheckoutSource struct {
 	// Address is what Git is told to contact: the name of a remote that
 	// resolves to the accepted URL, or else that URL.
 	Address string
+	// Env and EnvRemove complete Args for a source that ReadCheckoutSource
+	// froze: they replace the files Git reads with Mjolnir's copy of them.
+	Env       map[string]string
+	EnvRemove []string
 }
 
-// ReadCheckoutSource is CheckoutSource for a command that writes nothing,
-// such as ls-remote, which runs in the checkout at path. path may be any
+// Git is `git args` in the source's configuration.
+func (source CheckoutSource) Git(args ...string) CommandSpec {
+	command := NewCommandSpec("git", slices.Concat(source.Args, args))
+	command.Env = maps.Clone(source.Env)
+	command.EnvRemove = slices.Clone(source.EnvRemove)
+	return command
+}
+
+// ReadCheckoutSource is CheckoutSource for commands that write nothing,
+// such as ls-remote, which run in the checkout at path. path may be any
 // directory in it; an empty or missing path, or one Git will not open as a
-// work tree, has no checkout, and the command reads only the user's and the
+// work tree, has no checkout, and the commands read only the user's and the
 // system's configuration.
-func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (CheckoutSource, error) {
+//
+// Each Git process reads the configuration again, so two commands that
+// have to agree, such as a check of where Git sends the source and the
+// listing that trusts that check, could read two versions of a file that
+// is edited in between (#3190). The source is therefore frozen: Git reads
+// the configuration once, into a file in dir, a private directory Mjolnir
+// owns and the caller removes, in place of any copy an earlier call left
+// there. Every Git process a command run with the source starts, and every
+// helper Git runs, reads that copy alone. The copy can hold credentials.
+//
+// The copy holds every setting `git config --list` reads, in Git's order,
+// without include directives: Git lists the settings of each file it
+// includes after it has tested the file's includeIf condition in the
+// checkout. The settings Git takes from its environment are in the copy
+// too, so the commands do not take them again. Git reads the copy as the
+// user's configuration and dir as its repository, which it is not, so Git
+// reads no repository's configuration and runs as it does outside a
+// repository, in the worktree root as before. Git never takes some
+// settings from a repository (protectedGitConfig: trace2.*, safe.* and
+// uploadpack.packObjectsHook), so the copy leaves the checkout's out. A
+// remote that only a file under .git/remotes or .git/branches defines is
+// not in the copy, so Git cannot reach it by name. The remote is chosen
+// before the configuration is read; a command that depends on where Git
+// sends the source asks Git with the frozen source.
+func ReadCheckoutSource(executor CommandExecutor, path, fetchURL, dir string) (CheckoutSource, error) {
+	source, err := liveCheckoutSource(executor, path, fetchURL)
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	frozen := []string{"--git-dir=" + dir}
+	args := frozen
+	if source.Checkout != "" {
+		frozen = slices.Concat(source.Args, frozen)
+		args = source.Args
+	}
+	entries, err := listCheckoutConfig(executor, source.Checkout, args)
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	file := filepath.Join(dir, "frozen.gitconfig")
+	if err := os.WriteFile(file, frozenGitConfig(entries), 0o600); err != nil {
+		return CheckoutSource{}, err
+	}
+	source.Args = frozen
+	source.Env = map[string]string{"GIT_CONFIG_GLOBAL": file, "GIT_CONFIG_NOSYSTEM": "1"}
+	source.EnvRemove = []string{"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
+	return source, nil
+}
+
+// liveCheckoutSource is ReadCheckoutSource before the configuration is
+// frozen.
+func liveCheckoutSource(executor CommandExecutor, path, fetchURL string) (CheckoutSource, error) {
 	root, err := findCheckout(executor, path)
 	if err != nil || root == "" {
 		return CheckoutSource{Address: fetchURL}, err
@@ -52,6 +115,43 @@ func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (Checko
 	}
 	source, _, err := checkoutSourceIn(executor, root, []string{"-C", root}, branch, fetchURL)
 	return source, err
+}
+
+// frozenGitConfig is a configuration file that gives Git entries, as
+// ReadCheckoutSource describes. Values are copied byte for byte; a setting
+// without a value, which Git reads as true, stays without one.
+func frozenGitConfig(entries []configEntry) []byte {
+	subsection := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	value := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
+	var text strings.Builder
+	for _, entry := range entries {
+		key, setting, valued := strings.Cut(entry.setting, "\n")
+		section, name, _ := strings.Cut(key, ".")
+		if section == "include" || section == "includeif" || protectedGitConfig(section, key) && (entry.scope == "local" || entry.scope == "worktree") {
+			continue
+		}
+		text.WriteString("[" + section)
+		if index := strings.LastIndex(name, "."); index >= 0 {
+			text.WriteString(` "` + subsection.Replace(name[:index]) + `"`)
+			name = name[index+1:]
+		}
+		text.WriteString("]\n\t" + name)
+		if valued {
+			text.WriteString(` = "` + value.Replace(setting) + `"`)
+		}
+		text.WriteString("\n")
+	}
+	return []byte(text.String())
+}
+
+// protectedGitConfig reports whether Git takes the setting key, in section,
+// only from protected configuration (the system's, the user's and the
+// command line's) and never from a repository's. A copy that gives Git the
+// checkout's settings as the user's leaves these out, so the checkout
+// cannot promote them: `safe.directory = *` there would otherwise turn off
+// Git's ownership check for a local upload-pack ls-remote starts.
+func protectedGitConfig(section, key string) bool {
+	return section == "trace2" || section == "safe" || key == "uploadpack.packobjectshook"
 }
 
 // detachedScratchHead is the HEAD of a scratch repository for a checkout

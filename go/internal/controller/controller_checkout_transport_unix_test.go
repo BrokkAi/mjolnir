@@ -5,6 +5,7 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,4 +165,55 @@ func TestWorkspacePublicationWalksABareLocalRepository(t *testing.T) {
 	}
 	evidence := map[string][]publicationEvidence{"app": {{origin: url, heads: []string{saved}}}}
 	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}
+
+type publicationConfigEditor struct {
+	core.ProcessExecutor
+	edit func()
+}
+
+func (e *publicationConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if e.edit != nil && slices.Contains(cmd.Args, "ls-remote") && slices.Contains(cmd.Args, "--refs") {
+		e.edit()
+		e.edit = nil
+	}
+	return e.ProcessExecutor.Execute(cmd)
+}
+
+// Editing the checkout after Git verifies the URL must never let another
+// repository's refs count as proof of publication (#3190).
+func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing.T) {
+	for _, mode := range []string{"remote-url", "insteadof"} {
+		t.Run(mode, func(t *testing.T) {
+			checkout, accepted, _, _ := transportOnlyCheckout(t, "local")
+			evil := filepath.Join(filepath.Dir(checkout), "evil.git")
+			store.TestGit(checkout, []string{"init", "-q", "--bare", evil})
+			store.TestGit(checkout, []string{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "only on evil"})
+			head := strings.TrimSpace(store.TestGit(checkout, []string{"rev-parse", "HEAD"}))
+			store.TestGit(checkout, []string{"push", "-q", evil, "HEAD:refs/heads/main"})
+
+			project := core.ProjectBundleSnapshot{
+				Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+				NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+			}
+			evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
+			executor := &publicationConfigEditor{edit: func() {
+				if mode == "remote-url" {
+					store.TestGit(checkout, []string{"config", "remote.origin.url", "fakehost:evil.git"})
+				} else {
+					store.TestGit(checkout, []string{"config", "url.fakehost:" + evil + ".insteadOf", "fakehost:remote.git"})
+				}
+				if got := strings.TrimSpace(store.TestGit(checkout, []string{"remote", "get-url", "origin"})); got != "fakehost:"+evil {
+					t.Fatalf("edited origin resolves to %q, want fakehost:%s", got, evil)
+				}
+			}}
+			err := checkWorkspacePublication(executor, &project, evidence)
+			if executor.edit != nil {
+				t.Fatal("publication check never read the advertisement")
+			}
+			if err == nil {
+				t.Fatal("publication check accepted a commit pushed only to evil.git")
+			}
+		})
+	}
 }

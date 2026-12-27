@@ -541,7 +541,12 @@ branch lookups and managed worktree checks run in the checkout, so the
 checkout's own setting applies there. So does the rest of the checkout's
 configuration for the source check of `mj import`, checkpoint base checks and
 workspace publication checks (#3131). The publication check runs in the
-checkout. The other two fetch into a temporary repository whose configuration
+checkout with a copy of the configuration Git reads there, taken once: the
+check of where Git sends the source and the listing of the source's branches
+both read that copy, so an edit of the checkout's remotes or `insteadOf` rules
+between the two cannot make the listing come from another repository (#3190).
+The copy is in a temporary directory only you can read, and is removed when the
+check ends. The other two fetch into a temporary repository whose configuration
 includes the checkout's, so that nothing is written into the checkout. The
 temporary repository's `HEAD` names the checkout's branch, so an `includeIf`
 rule that tests `onbranch:` holds as it does in the checkout, and each file
