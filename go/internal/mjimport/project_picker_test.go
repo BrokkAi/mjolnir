@@ -4,6 +4,7 @@ package mjimport
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +107,17 @@ func noCommands() *pickerExecutor {
 	}}
 }
 
+// gitCommands runs Git, which browsing asks about each `.git` directory, and
+// refuses anything else.
+func gitCommands() *pickerExecutor {
+	return &pickerExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "git" {
+			panic("directory discovery must not spawn " + command.Program)
+		}
+		return core.ProcessExecutor{}.Execute(command)
+	}}
+}
+
 func pickerPathText(t *testing.T, path string) string {
 	t.Helper()
 	text, err := pathText(path)
@@ -125,7 +138,7 @@ func pickerCanonical(t *testing.T, path string) string {
 
 func browse(t *testing.T, path string) core.ProjectDiscovery {
 	t.Helper()
-	answer, err := Discover(core.ProjectDiscoveryRequestDirectory{Path: pickerPathText(t, path)}, noCommands())
+	answer, err := Discover(core.ProjectDiscoveryRequestDirectory{Path: pickerPathText(t, path)}, gitCommands())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +233,7 @@ func TestFilteringReachesOmittedFoldersAndKeepsTheCurrentRepository(t *testing.T
 		t.Fatal("not truncated")
 	}
 	request := core.ProjectDiscoveryRequestDirectory{Path: pickerPathText(t, root), Filter: "MATCHING"}
-	answer, err := Discover(request, noCommands())
+	answer, err := Discover(request, gitCommands())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +275,42 @@ func TestDirectoryScanObservesTheCallersCancellation(t *testing.T) {
 	_, err := Discover(core.ProjectDiscoveryRequestDirectory{Path: pickerPathText(t, root)}, executor)
 	if err == nil || !strings.Contains(err.Error(), "cancelled or timed out") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// A Git probe that never answers must not outlive the discovery: the
+// executor's cancellation or deadline ends it and the browse is refused.
+func TestBrowsingStopsAStalledGitProbeWhenTheExecutorCancelsOrTimesOut(t *testing.T) {
+	root := t.TempDir()
+	mustMkdirAll(t, filepath.Join(root, "stalled", ".git"))
+	for _, ending := range []error{
+		fmt.Errorf("%w while checking a folder", core.ErrOperationCancelled),
+		errors.New("timed out after 15 s while checking a folder"),
+	} {
+		var stopped atomic.Bool
+		executor := &pickerExecutor{
+			execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				go stopped.Store(true)
+				for !stopped.Load() {
+					time.Sleep(time.Millisecond)
+				}
+				return core.CommandOutput{}, ending
+			},
+			cancelled: stopped.Load,
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := Discover(core.ProjectDiscoveryRequestDirectory{Path: pickerPathText(t, root)}, executor)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "cancelled or timed out") {
+				t.Fatalf("%v: error = %v", ending, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%v: discovery did not stop", ending)
+		}
 	}
 }
 

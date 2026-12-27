@@ -627,6 +627,14 @@ func runLocalGit(directory string, args []string) (string, error) {
 // Git cannot answer, the entry still marks a checkout, as an empty `.git`
 // made to end such a search does.
 func IsCheckoutTop(directory string) (bool, error) {
+	return IsCheckoutTopWith(directory, runLocalGit)
+}
+
+// IsCheckoutTopWith is IsCheckoutTop with git running Git in a directory on
+// this computer, such as through a caller's cancellable executor. A
+// cancelled or expired Git run is returned, not taken as Git failing to
+// answer.
+func IsCheckoutTopWith(directory string, git func(directory string, args []string) (string, error)) (bool, error) {
 	info, err := os.Stat(filepath.Join(directory, ".git"))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -637,7 +645,10 @@ func IsCheckoutTop(directory string) (bool, error) {
 	if !info.IsDir() {
 		return info.Mode().IsRegular(), nil
 	}
-	bare, err := gitDirectoryIsBare(directory, ".git", runLocalGit)
+	bare, err := gitDirectoryIsBare(directory, ".git", git)
+	if errors.Is(err, ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false, err
+	}
 	if err != nil {
 		slog.Debug("Keeping a .git directory as a checkout marker", "directory", directory, "error", err)
 		return true, nil

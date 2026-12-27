@@ -89,9 +89,13 @@ func Discover(request core.ProjectDiscoveryRequest, executor core.CommandExecuto
 
 func checkCancelled(executor core.CommandExecutor) error {
 	if executor.CancellationRequested() {
-		return core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
+		return discoveryCancelled()
 	}
 	return nil
+}
+
+func discoveryCancelled() error {
+	return core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
 }
 
 // directoryError picks the sentence for a filesystem error by its kind.
@@ -116,12 +120,22 @@ func pathText(path string) (string, error) {
 }
 
 // isRepository is whether path is the top of a checkout. The Git question
-// runs on this computer like the directory scan itself; cancellation is
-// checked after it, as between entries.
+// runs through executor, so cancellation and the discovery deadline stop it.
 func isRepository(path string, executor core.CommandExecutor) (bool, error) {
-	top, err := core.IsCheckoutTop(path)
-	if cancelled := checkCancelled(executor); cancelled != nil {
-		return false, cancelled
+	top, err := core.IsCheckoutTopWith(path, func(directory string, args []string) (string, error) {
+		command := core.NewCommandSpec("git", append([]string{"-C", directory}, args...)).
+			WithPurpose("check whether a folder holds a bare Git repository")
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return "", err
+		}
+		if output.Status != 0 {
+			return "", fmt.Errorf("git exited with status %d: %s", output.Status, strings.TrimSpace(string(output.Stderr)))
+		}
+		return string(output.Stdout), nil
+	})
+	if executor.CancellationRequested() || errors.Is(err, core.ErrOperationCancelled) {
+		return false, discoveryCancelled()
 	}
 	if err != nil {
 		return false, directoryError(err)
@@ -516,7 +530,7 @@ func executeGithubQuery(query *string, swallow422 bool, executor core.CommandExe
 	if err != nil {
 		switch {
 		case executor.CancellationRequested():
-			return githubSearchResult{}, core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
+			return githubSearchResult{}, discoveryCancelled()
 		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound):
 			return githubSearchResult{}, core.RefusalPreconditionf("GitHub CLI (gh) is not installed or is not on PATH. Install it on the machine running discovery and retry.")
 		}
