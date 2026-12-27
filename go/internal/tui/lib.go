@@ -1393,11 +1393,12 @@ type paneSizeControlArea struct {
 	area uv.Rectangle
 }
 
-// rowClick is the pane, row index, and time of a left click on a session row.
+// rowClick is the session and time of a left click on a Sessions-pane row.
 type rowClick struct {
-	focus Focus
-	index int
-	at    time.Time
+	// sessionID is the clicked row's session; empty for the Priority row,
+	// which is no session.
+	sessionID string
+	at        time.Time
 }
 
 // modalClickTransition is the cell and time of the click that opened or
@@ -1662,7 +1663,6 @@ type DashboardState struct {
 	// while the pane itself keeps the selected session anchored to the
 	// conversation.
 	sessionActionFocus *CommandId
-	sessionMenuIDs     []string
 	// sessionsFilter is the Sessions pane's search and state filter, when one
 	// is open.
 	sessionsFilter Tracked[*SessionsFilter]
@@ -1706,11 +1706,12 @@ type DashboardState struct {
 	// resumeRowsField, from the same merge, so the tabs a person is not
 	// looking at can still say where their hits are.
 	resumeHitCounts []int
-	// sessionRowAreas are row hitboxes for the Active pane, keyed by the
-	// row's index into the active session list. Each rect spans the summary
-	// line and every visible preview line beneath it, so a click anywhere on
-	// the row selects it.
-	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
+	// sessionRowAreas are the last frame's row hitboxes for the Sessions
+	// pane, keyed by the session each row drew, so a pointer event acts on
+	// that session even when the list has changed since. Each rect spans the
+	// summary line and every visible preview line beneath it, so a click
+	// anywhere on the row selects it.
+	sessionRowAreas     []wiretypes.DaemonPair[string, uv.Rectangle]
 	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
 	// priorityRowArea is the pinned Priority row's hitbox; nil when the
 	// Sessions list is not on screen.
@@ -1735,9 +1736,9 @@ type DashboardState struct {
 	// them.
 	decisionCards   Tracked[publishedDecisions]
 	inlineDecisions inlineDecisionPane
-	// lastRowClick is the pane, row index, and time of the most recent left
-	// click on a session row, so the next click can be recognized as a
-	// double click.
+	// lastRowClick is the session and time of the most recent left click on
+	// a Sessions-pane row, so the next click can be recognized as a double
+	// click.
 	lastRowClick           *rowClick
 	mode                   Mode
 	usageRequestGeneration uint64

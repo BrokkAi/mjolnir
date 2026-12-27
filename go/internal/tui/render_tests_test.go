@@ -1084,11 +1084,7 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	if !strings.Contains(lines, "⋯") {
 		t.Fatal(lines)
 	}
-	firstIndex := slices.IndexFunc(dashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })
-	if firstIndex < 0 {
-		t.Fatal("session-00 is not listed")
-	}
-	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlSession(firstIndex)); !ok {
+	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlSession("session-00")); !ok {
 		t.Fatal("the visible title has no session control")
 	}
 
@@ -1140,11 +1136,7 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	terminal = newRenderTerminal(50, 8)
 	var withSpacing SessionRowsRendered
 	terminal.draw(func(frame *chat.Frame) { withSpacing = render(frame, spacedDashboard) })
-	firstIndex = slices.IndexFunc(spacedDashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })
-	if firstIndex < 0 {
-		t.Fatal("session-00 is not listed")
-	}
-	if len(withSpacing.sessionRowAreas) != 1 || withSpacing.sessionRowAreas[0].First != firstIndex ||
+	if len(withSpacing.sessionRowAreas) != 1 || withSpacing.sessionRowAreas[0].First != "session-00" ||
 		withSpacing.sessionRowAreas[0].Second.Dy() != 2 {
 		t.Fatalf("%v", withSpacing.sessionRowAreas)
 	}
@@ -1161,7 +1153,7 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	spacedDashboard.beginSurfaceFrame()
 	terminal.draw(func(frame *chat.Frame) { renderSessionRowActions(frame, spacedDashboard) })
 	spacedDashboard.endSurfaceFrame()
-	if _, ok := spacedDashboard.surfaceForm.ControlArea(SurfaceControlSession(firstIndex)); !ok {
+	if _, ok := spacedDashboard.surfaceForm.ControlArea(SurfaceControlSession("session-00")); !ok {
 		t.Fatal("the fitting row has no session control")
 	}
 }
@@ -3592,7 +3584,7 @@ func TestSessionsWheelScrollKeepsClickAreasOnTheRowsDrawn(t *testing.T) {
 			dashboard.scrollSessionsView(-1)
 			lines := drawn(dashboard, 120, height)
 			for _, area := range dashboard.sessionRowAreas {
-				title := dashboard.orderedSessions()[area.First].Title
+				title := dashboard.state.Get().Sessions.GetShared(area.First).Title
 				if !strings.Contains(lines[area.Second.Min.Y], title) {
 					t.Fatalf("height %d: area for %s shows %q", height, title, lines[area.Second.Min.Y])
 				}
@@ -3618,7 +3610,7 @@ func TestSessionsWheelDrawsClippedRowsWithVisibleHitAreas(t *testing.T) {
 		})
 		return rendered
 	}
-	checkVisible := func(visible []wiretypes.DaemonPair[int, uv.Rectangle]) {
+	checkVisible := func(visible []wiretypes.DaemonPair[string, uv.Rectangle]) {
 		t.Helper()
 		if len(visible) == 0 {
 			t.Fatal("no session hit areas")
@@ -3628,7 +3620,7 @@ func TestSessionsWheelDrawsClippedRowsWithVisibleHitAreas(t *testing.T) {
 			if entry.Second.Dy() <= 0 {
 				t.Fatalf("%v", entry)
 			}
-			title := dashboard.orderedSessions()[entry.First].Title
+			title := dashboard.state.Get().Sessions.GetShared(entry.First).Title
 			if !strings.Contains(lines[entry.Second.Min.Y], title) {
 				t.Fatalf("%q is not on line %d:\n%s", title, entry.Second.Min.Y, strings.Join(lines, "\n"))
 			}
