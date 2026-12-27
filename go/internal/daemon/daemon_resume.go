@@ -986,6 +986,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return shouldKeepLostSession(&loaded, sessionID)
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not check removed host before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -994,6 +997,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect worker attachment before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -1036,6 +1042,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return ownedClone{}, nil
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect owned clone before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -1048,6 +1057,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
 		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainWords(err))
 		return
@@ -1057,6 +1069,24 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	} else {
 		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
 	}
+}
+
+// Shutdown and a daemon handoff stop a discard without failing it, so
+// neither is logged above DEBUG or reported. The row stays a tombstone.
+// A handoff refusal queues it again: the background tick holds the queue
+// while the drain lasts and retries it if the drain lapses, and if the
+// handoff closes the gate, the next daemon's startup sweep discards it.
+func (r *RuntimeState) lostDiscardYielded(ctx context.Context, sessionID string, err error) bool {
+	if isUpgradeHandoffRefusal(err) {
+		withOwner(r, func(owner *runtimeStateOwner) struct{} {
+			owner.queueLeafDiscard(sessionID)
+			return struct{}{}
+		})
+	} else if ctx.Err() == nil && !core.IsRuntimeShuttingDown(err) {
+		return false
+	}
+	slog.Debug("lost-session discard yielded to shutdown or daemon handoff", "session_id", sessionID, "error", errorChainText(err))
+	return true
 }
 
 // A pre-upgrade stopped session can have only a checkpoint. Verify
