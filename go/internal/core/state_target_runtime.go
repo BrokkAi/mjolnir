@@ -411,15 +411,17 @@ const (
 // where ssh connects: the login user and port they give.
 type sshArgsPlace struct {
 	user, port sshArgValue
-	// certain reports that every argument was read without doubt. An
-	// argument read with doubt may give the user or port, or name another
-	// host.
+	// certain reports that the walk read the structure of every argument:
+	// which argument each flag's operand is and that none names another
+	// host. A user or port it gives may still be unknown.
 	certain bool
 }
 
 // sshArgValue is an option as ssh arguments give it: stated reports that
 // they set the option or may set it, and known that value is exactly what
-// ssh stores for it.
+// ssh stores for it. An -o value ssh may unquote or unescape is stated but
+// unknown with its spelling as value, so it equals only the same spelling
+// of the same option, which ssh reads the same way.
 type sshArgValue struct {
 	value         string
 	stated, known bool
@@ -429,12 +431,14 @@ type sshArgValue struct {
 // ssh's getopt does. Flags may be clustered (-4p2222, -vl alice); a flag
 // that takes an operand takes the rest of its argument, or else the next
 // argument whatever it holds (-i -p); and an option keeps the first value
-// its flag or an -o line gives it. Reading stops at the first argument it
-// cannot read with certainty: an unknown flag, a missing operand, an
-// operand where ssh expects a flag (ssh takes it as the host), anything
-// after --, or an -o line ssh may read another way. An option not given
-// before that point is then stated but unknown, so a later argument is
-// never taken in its place.
+// its flag or an -o line gives it. An -o User or Port value that is not a
+// literal word gives its option an unknown value and reading continues,
+// since ssh either sets the option from that line or refuses to run.
+// Reading stops at the first argument whose structure it cannot read: an
+// unknown flag, a missing operand, an operand where ssh expects a flag
+// (ssh takes it as the host), anything after --, or an -o line whose
+// keyword it cannot read. An option not given before that point is then
+// stated but unknown, so a later argument is never taken in its place.
 //
 // Routing (SameLocation) and removal proof (sshPlacesDiffer) both read
 // arguments here and differ only in what they make of doubt.
@@ -493,11 +497,11 @@ func readSSHArgs(args []string) sshArgsPlace {
 				case strings.EqualFold(keyword, "port"):
 					option = &place.port
 				}
-				if !ok || option != nil && !sshLiteralWord(value) {
+				if !ok {
 					return doubt()
 				}
 				if option != nil {
-					give(option, value, true)
+					give(option, value, sshLiteralWord(value))
 				}
 			}
 			// The operand ends the argument.

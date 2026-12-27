@@ -74,6 +74,17 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{"-o", "User=bob", "-l", "alice"},
 		{"-o", `User="bob"`},
 		{"-l", `"bob"`},
+		{"-o", `User="bob"`, "-o", "ServerAliveInterval=30"},
+		{"-o", `User="bob"`, "-l", "alice"},
+		{"-o", `Port="2222"`},
+		{"-o", `Port="2222"`, "-o", "ServerAliveInterval=30"},
+		{"-o", `Port="2222"`, "-i", "k1"},
+		{"-o", `Port="2222"`, "-i", "k2"},
+		{"-o", `Port="2222"`, "-p", "22"},
+		{"-o", "Port=#x", "-p", "22"},
+		{"-o", "Port=#x", "-p", "2200"},
+		{"-o", `User=""`, "-l", "alice"},
+		{"-o", `User=""`, "-l", "bob"},
 		{"-o", "User=al@corp"},
 		{"-l", "al@corp"},
 		{"-l", "alice", "-p", "2222"},
@@ -102,6 +113,13 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 			{"-vlalice", "-l", "bob"}, {"-o", "User=alice"}, {"-4o", "User=alice"},
 		},
 		{{"-l", "bob"}, {"-i", "-l", "-l", "bob"}},
+		// A value ssh unquotes is read as its spelling, so it stays one place
+		// when only other options or the key change.
+		{
+			{"-o", `Port="2222"`}, {"-o", `Port="2222"`, "-o", "ServerAliveInterval=30"},
+			{"-o", `Port="2222"`, "-i", "k1"}, {"-o", `Port="2222"`, "-i", "k2"},
+		},
+		{{"-o", `User="bob"`}, {"-o", `User="bob"`, "-o", "ServerAliveInterval=30"}},
 		{{"-l", "al@corp"}, {"-o", "User=al@corp"}},
 		{{"-l", "alice", "-p", "2222"}, {"-o", "User=alice", "-p", "2222"}, {"-4p", "2222", "-lalice"}},
 	}
@@ -181,6 +199,21 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 					t.Errorf("routing reads %q and %q as different places; ssh reaches %s for both", a.args, b.args, resolve(a))
 				}
 			}
+		}
+	}
+	// A value ssh unquotes never equals a value read without doubt, even
+	// when ssh reaches the same port: the reader does not decode it. A
+	// checkout there may still be the same one.
+	for _, pair := range [][2][]string{
+		{{"-o", `Port="2222"`}, {"-p", "2222"}},
+		{{"-o", `User="bob"`}, {"-l", "bob"}},
+	} {
+		a, b := spelling{"dest", pair[0]}, spelling{"dest", pair[1]}
+		if location(a).SameLocation(location(b)) {
+			t.Errorf("routing reads %q and %q as one place", a.args, b.args)
+		}
+		if !location(a).MayShareLocation(location(b)) {
+			t.Errorf("MayShareLocation reads %q and %q as different places", a.args, b.args)
 		}
 	}
 }

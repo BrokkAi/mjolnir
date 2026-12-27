@@ -2404,8 +2404,10 @@ type ManagedWorktreeTarget interface {
 	isManagedWorktreeTarget()
 	// SameLocation reports whether other reaches the same checkout: the same
 	// kind and, over SSH, the same destination, port, and login user, as ssh
-	// reads them from the arguments. Arguments ssh may read another way
-	// reach another place unless they are the same arguments.
+	// reads them from the arguments. A user or port spelled in a way the
+	// reader does not decode matches only the same spelling; arguments whose
+	// structure it cannot read reach another place unless they are the same
+	// arguments.
 	//
 	// The other ssh options (keys, ControlPath, keepalives, host-key policy)
 	// say how to connect, not where the worktree lives, so they follow the
@@ -2442,8 +2444,9 @@ func (v ManagedWorktreeTargetSsh) SameLocation(other ManagedWorktreeTarget) bool
 		return false
 	}
 	// The same arguments reach the same place however ssh reads them.
-	// Otherwise both must be read without doubt (readSSHArgs): a spelling
-	// read with doubt may give another port or login, or name another host.
+	// Otherwise the structure of both must be read (readSSHArgs): an
+	// argument read with doubt may give another port or login, or name
+	// another host. An unknown user or port equals only the same spelling.
 	if slices.Equal(v.SSHArgs, o.SSHArgs) {
 		return true
 	}
