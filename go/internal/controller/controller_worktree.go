@@ -2012,6 +2012,9 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err := rejectDirtySubmodulesForMove(&git, checkoutPath); err != nil {
 		return core.RawConversionPreview{}, err
 	}
+	// A source read from the checkout is asked by remote name inside it. A
+	// configured GitHub source is no remote of the checkout and is asked by
+	// URL, as the new workspace clones it (#3191).
 	defaultBranch, err := conversion.source.DefaultBranch(executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err

@@ -337,11 +337,26 @@ func spawnAsyncJob[T any](
 // HTTP clients retain the typed response status; in-process refusals retain
 // core.Refusal. Neither is an unconfirmed save.
 func isConfirmedRefusal(err error) bool {
-	if _, ok := core.RefusalOf(err); ok {
-		return true
+	_, refused := refusalText(err)
+	return refused
+}
+
+// refusalText is the sentence of the refusal err carries, written for the
+// person who asked: the daemon's answer without its HTTP status, already in
+// the client's language, or an in-process refusal in this process's language.
+// refused is false for any other failure, which the caller reports as its own.
+func refusalText(err error) (text string, refused bool) {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.MessageIn(l10n.Current()), true
 	}
 	var response *client.HttpApiError
-	return errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode)
+	if errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode) {
+		if strings.TrimSpace(response.Message) == "" {
+			return response.Error(), true
+		}
+		return response.Message, true
+	}
+	return "", false
 }
 
 func spawnCriticalAsync[T any](
@@ -1802,19 +1817,13 @@ func spawnImportedSessionApply(
 	imported dashboardImportSuccess,
 	pending pendingDashboardImport,
 	updates *async.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
 ) {
-	spawnCriticalAsync(
-		tracker,
-		l10n.T("saving imported session"),
+	// The import is saved: this only reads the record the resume wizard
+	// opens on, and decides nothing about the import.
+	spawnBoundedRead(
+		"read imported session",
 		updates,
-		saveAckTimeout,
 		func(ctx context.Context) (importedDashboardSessionApply, error) {
-			// The staged archive lives until the apply ends (Rust: the
-			// success's TempDir drops with the async block).
-			if imported.archiveDirectory != "" {
-				defer core.RemoveAllLeftover(imported.archiveDirectory, core.LeftoverScratch)
-			}
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (importedDashboardSessionApply, error) {
 				published, err := api.SessionRecordWithVerdict(ctx, imported.sessionID)
 				if err != nil {
@@ -1829,16 +1838,17 @@ func spawnImportedSessionApply(
 				}
 				delete(imported.controller.Config.Bundles, published.Record.BundleID)
 				return importedDashboardSessionApply{
-					harness:           imported.harness,
-					unverifiedSources: imported.unverifiedSources,
-					nativeSessionID:   pending.nativeSessionID,
-					session:           published.Record,
-					verdict:           published.Verdict,
-					bundle:            bundle,
+					session: published.Record,
+					verdict: published.Verdict,
+					bundle:  bundle,
 				}, nil
 			})
 		},
 		func(applied importedDashboardSessionApply, err error) dashboardIoUpdate {
+			// A failed read still names the session that was imported.
+			applied.harness = imported.harness
+			applied.unverifiedSources = imported.unverifiedSources
+			applied.nativeSessionID = pending.nativeSessionID
 			return dashboardIoUpdateImportedSessionApplied{applied: applied, err: err}
 		},
 	)

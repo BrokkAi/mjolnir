@@ -754,10 +754,17 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		panic("network origins return before this point")
 	}
 	// Probe through the clone transport, from the same working directory the
-	// restore clone uses. This applies Git's insteadOf rules and resolves `..`
-	// and file URLs exactly as the clone will; `rev-parse` could instead
-	// discover an enclosing repository when the origin path became a plain
-	// directory.
+	// restore clone uses when no source checkout seeds it. This resolves `..`
+	// and file URLs as that clone will; `rev-parse` could instead discover an
+	// enclosing repository when the origin path became a plain directory.
+	//
+	// The probe asks whether the recorded origin alone can rebuild the
+	// checkout, with the user's and the system's Git configuration. The
+	// source checkout's configuration does not apply (#3191): the restore
+	// does not run in that checkout, and copies its url.* rules into the new
+	// clone only when the checkout seeds it, and the object check below reads
+	// the recorded path without any rewrite. A path-shaped origin that the
+	// checkout reaches only through such a rule is refused (#3259).
 	probe, err := unattendedOnManagedTarget(executor, destination, targets.ManagedTargetCommand(
 		core.SshTrafficClassControl,
 		destination,

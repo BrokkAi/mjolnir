@@ -17,6 +17,7 @@ import { useUiStore } from '../../stores/useUiStore';
 import { activeMounts, DirectoriesLeftOut, type MountDraft, mountDrafts, MountDraftEditor, omittedSources } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
 import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
+import { destinationOf, UnlistedDestination } from '../destinationTarget';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { visiblePath } from '../../visibleText';
 
@@ -209,13 +210,14 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
   useEffect(() => () => preflightController.current?.abort(), []);
 
-  const target = meta?.targets.find(item => item.id === targetId);
+  const destination = destinationOf(meta?.targets, targetId);
+  const target = destination.target;
   const profile = meta?.profiles.find(item => item.id === profileId);
-  // Only a bare target requires a project directory. It cannot attach others.
-  const bareTarget = !!target?.requires_project_directory;
-  const attachable = target ? target.offers_attached_directories : !bareTarget;
-  const canOverrideMounts = !bareTarget && (attachable || !!detail?.additional_mounts?.length);
-  const mounts = useMemo(() => activeMounts(drafts, !attachable), [drafts, attachable]);
+  const bareTarget = destination.directories === 'none';
+  const attachable = destination.directories === 'editable';
+  const removeOnly = destination.directories === 'remove-only';
+  const canOverrideMounts = attachable || (removeOnly && !!detail?.additional_mounts?.length);
+  const mounts = useMemo(() => activeMounts(drafts, removeOnly), [drafts, removeOnly]);
   const replacementMounts = canOverrideMounts && overrideMounts ? mounts : undefined;
   const targetBadge = availabilityOfTarget(target);
   const profileBadge = availabilityOfProfile(profile);
@@ -568,14 +570,15 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                           />
                           {t('Replace additional mounts')}
                         </label>
-                        {overrideMounts && <MountDraftEditor drafts={drafts} removeOnly={!attachable} mounts={mounts} onChange={setDrafts} />}
+                        {overrideMounts && <MountDraftEditor drafts={drafts} removeOnly={removeOnly} mounts={mounts} onChange={setDrafts} />}
                       </>
                     )}
                   </div>
                 </details>
               )}
 
-              {!bareTarget && !attachable && (
+              <UnlistedDestination destination={destination} targetId={targetId} />
+              {removeOnly && (
                 <DirectoriesLeftOut sources={omittedSources(replacementMounts ?? detail.additional_mounts ?? [], overrideMounts ? drafts : [])} />
               )}
               {bareTarget && !!detail.additional_mounts?.length && (

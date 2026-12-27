@@ -36,6 +36,7 @@ import {
   type SizeEdit,
 } from '../containerSize';
 import { displayGiB, displayGiBLimit } from '../gib';
+import { destinationOf, UnlistedDestination } from '../destinationTarget';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type MoveViewProps = { workspaceId: string; sessionId: string };
@@ -165,14 +166,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
     .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
   const [drafts, setDrafts] = useState<MountDraft[]>([]);
-  const destinationTarget = useMemo(
-    () => meta?.targets.find(target => target.id === targetId),
-    [meta, targetId],
-  );
-  // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
-  const bareDestination = !!destinationTarget?.requires_project_directory;
-  // A Nitro sandbox attaches none either, but the session keeps its saved ones for a later Move, so they can only be removed.
-  const removeOnly = !!destinationTarget && !bareDestination && !destinationTarget.offers_attached_directories;
+  const destination = useMemo(() => destinationOf(meta?.targets, targetId), [meta, targetId]);
+  const destinationTarget = destination.target;
+  const unresolved = destination.directories === 'unresolved';
+  const bareDestination = destination.directories === 'none';
+  const removeOnly = destination.directories === 'remove-only';
   const mounts = useMemo(
     () => kept ? (kept.additional_mounts ?? []).map(normalizeMountAccess) : activeMounts(drafts, removeOnly),
     [kept, drafts, removeOnly],
@@ -189,16 +187,18 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       : undefined),
     [sizeEdit, targetId, destinationKind, clearAllocation, destinationTarget],
   );
-  const containerSettings = useMemo<MoveContainerSettings>(() => (kept
+  const containerSettings = useMemo<MoveContainerSettings>(() => (kept || unresolved
     // A sub-agent names nothing: the daemon keeps the environment it runs in and leaves the settings saved for a later container.
+    // Nor does a Move to a target the snapshot does not list, which the form knows nothing about.
     ? { clear_resource_allocation: false, additional_mounts: null, resource_allocation: null }
     : {
       clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
       // Null keeps the session's saved directories, so an emptied list is sent as one.
       additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
       resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
-    }), [kept, bareDestination, destinationKind, clearAllocation, mounts, typedSize]);
-  const hasMounts = !bareDestination && mounts.length > 0;
+    }), [kept, unresolved, bareDestination, destinationKind, clearAllocation, mounts, typedSize]);
+  // A Move that names no directories to an unlisted target keeps the saved ones.
+  const hasMounts = unresolved && !kept ? !!detail?.additional_mounts?.length : !bareDestination && mounts.length > 0;
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision, containerSettings }, { hasMounts });
   const { profileOffered } = picker;
   const profileValid = retained ? !!profileId : picker.actionReady;
@@ -307,7 +307,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     invalidate();
   };
 
-  const mountsIncomplete = !retained && !kept && !bareDestination && !removeOnly && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  const mountsIncomplete = !retained && !kept && destination.directories === 'editable' && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
@@ -716,7 +716,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              {!bareDestination && (kept ? mounts.length > 0 : !removeOnly || mounts.length > 0 || omitted.length > 0) && (
+              {!kept && <UnlistedDestination destination={destination} targetId={targetId} />}
+
+              {!bareDestination && (kept ? mounts.length > 0 : !unresolved && (!removeOnly || mounts.length > 0 || omitted.length > 0)) && (
                 <details className="border-t border-line pt-3" open>
                   <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
                   {kept ? (

@@ -886,6 +886,11 @@
         "web/src/features/elicitation/elicitationLogic.ts"
       ]
     },
+    "%s is not among the enabled targets, so its container size and attached directories cannot be changed here.": {
+      "in": [
+        "web/src/features/destinationTarget.tsx"
+      ]
+    },
     "%s is not one of the offered options.": {
       "in": [
         "web/src/features/elicitation/elicitationLogic.ts"
@@ -5927,11 +5932,6 @@
     "Save a recovery copy and release the environment. You can resume this session later.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
-    "Save as a project in the catalog": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Save container settings": {
