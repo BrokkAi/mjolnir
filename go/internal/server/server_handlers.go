@@ -334,11 +334,10 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 			}
 		}
 	}
-	views, err := state.browser.Views(nil)
+	snapshot, err := currentViewerSnapshot(state)
 	if err != nil {
-		return nil, newApiError(http.StatusInternalServerError, "could not read viewer sessions") //l10n:ignore internal API query or server failure
+		return nil, err
 	}
-	snapshot := views.Current
 	language := requestLocalizer(ctx)
 	rows := []*ViewerSession{}
 	var feedScope browserFeedScope
@@ -494,12 +493,10 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	// The SSE stream may already have sent a newer view than the API
 	// waiter's watch has observed. Serve detail from the same history as SSE.
-	views, err := state.browser.Views(nil)
+	snapshot, err := currentViewerSnapshot(state)
 	if err != nil {
-		slog.Error("could not read browser view", "error", err.Error())
-		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
+		return nil, err
 	}
-	snapshot := views.Current
 	session, ok := snapshot.Sessions.Get(sessionID)
 	if !ok {
 		response := JSONResponse(http.StatusNotFound, map[string]string{"error": requestLocalizer(ctx).T("session not found")})
@@ -1301,8 +1298,11 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 	projectValidation := request.ProjectDirectory != nil
 	direct := loopbackAuthenticated(state, r.Header)
 	if !direct {
-		snapshot := state.snapshotRx.Borrow()
-		if err := ValidateNewPreflight(&request, &snapshot); err != nil {
+		snapshot, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		if err := ValidateNewPreflight(&request, snapshot); err != nil {
 			return nil, newActionHTTPError(err)
 		}
 	}
