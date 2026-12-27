@@ -10,6 +10,8 @@ import {
   getProjects,
   getSubagentOptions,
   preflightNew,
+  refreshProjects,
+  sleep,
 } from '../../api/client';
 import {
   GITHUB_REPOSITORY_EXISTS,
@@ -640,13 +642,43 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   /* Project actions                                                         */
   /* ---------------------------------------------------------------------- */
 
+  const [catalogError, setCatalogError] = useState('');
+  const catalogEpoch = useRef(0);
+  const activeRefresh = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRefresh.current?.abort(), []);
+
   const refreshCatalogs = useCallback(async () => {
-    try {
-      const [launch, catalog] = await Promise.all([getLaunchOptions(), getProjects()]);
-      setOptions(launch);
-      setProjects(catalog);
-    } catch (error) {
-      setProjectError(describe(error));
+    activeRefresh.current?.abort();
+    const controller = new AbortController();
+    activeRefresh.current = controller;
+    const { signal } = controller;
+    catalogEpoch.current++;
+    setCatalogError('');
+
+    // Request discovery once. If a bundle changed during either read,
+    // fetch a fresh pair without restarting discovery.
+    let start = true;
+    while (!signal.aborted) {
+      const epoch = catalogEpoch.current;
+      try {
+        const catalog = await (start ? refreshProjects(true, signal) : getProjects(signal));
+        // Discovery has started only once the daemon accepted the request.
+        start = false;
+        if (signal.aborted || epoch !== catalogEpoch.current) continue;
+        if (catalog.status.state === 'refreshing') {
+          // Match the terminal dashboard in go/internal/cli/dashboard_actions.go.
+          await sleep(250, signal);
+          continue;
+        }
+        const launch = await getLaunchOptions(signal);
+        if (signal.aborted || epoch !== catalogEpoch.current) continue;
+        setOptions(launch);
+        setProjects(catalog);
+      } catch (error) {
+        if (signal.aborted || epoch !== catalogEpoch.current) continue;
+        setCatalogError(describe(error));
+      }
+      return;
     }
   }, []);
 
@@ -655,6 +687,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       setProjectError('');
       try {
         await deleteBundle(id);
+        catalogEpoch.current++;
         setOptions(current =>
           current ? { ...current, bundles: current.bundles.filter(bundle => bundle.id !== id) } : current,
         );
@@ -675,6 +708,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // A create can save over a project the catalog already holds, under the
   // same ID, so the answer also replaces that catalog entry.
   const addCreatedProject = useCallback((created: SavedProject) => {
+    catalogEpoch.current++;
     setCreatedProjects(current => [...current.filter(project => project.bundle_id !== created.bundle_id), created]);
     setProjects(current =>
       current
@@ -990,6 +1024,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       {projectStatus?.state === 'failed' && (
         <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger" role="alert">
           <p>{projectStatus.errors.join('; ')}</p>
+          {catalogError && <p>{catalogError}</p>}
           <button
             type="button"
             onClick={() => void refreshCatalogs()}
