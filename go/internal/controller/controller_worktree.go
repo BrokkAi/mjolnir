@@ -2902,6 +2902,12 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 	// The repositories of the worktree's submodules are in the worktree's own
 	// Git directory, which goes with it (#2548). Its own commits and stashes are
 	// in the source repository, which stays.
+	//
+	// Git looks for these in parent directories too, and the checkout is inside
+	// the source repository. It finds none there: the status above names the
+	// checkout's own `.git` and fails without one, or when it is bare (#3360).
+	// Looking it up again here keeps Git's safe.directory check, which a named
+	// Git directory skips.
 	var gitDirs [2]string
 	for i, which := range []string{"--git-dir", "--git-common-dir"} {
 		gitDirs[i], err = managedGitStdout(
