@@ -222,12 +222,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	defer syncExclusion.Release()
 	transferringWorkspace := moveOperation != nil
-	if operation, err := store.LoadMoveOperation(sessionID); err != nil {
+	storedMove, err := store.LoadMoveOperation(sessionID)
+	if err != nil {
 		return none, err
-	} else if operation != nil {
-		if !transferringWorkspace && operation.HoldsSourceEnvironment() {
-			return none, errors.New("an unfinished Move retains this environment; retry Move instead of recreating it with Resume")
-		}
+	}
+	if storedMove != nil && !transferringWorkspace && storedMove.HoldsSourceEnvironment() {
+		return none, errors.New("an unfinished Move retains this environment; retry Move instead of recreating it with Resume")
 	}
 	additionalMounts := options.AdditionalMounts
 	resourceAllocation := options.ResourceAllocation
@@ -330,9 +330,16 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
 				return none, err
 			}
-			// Every repair but a reattach to a live worker launches the
-			// current profile, which resumeRepairRefusal made profileID.
-			if _, live := condition.(resumeEnvironmentLiveWorker); !live {
+			// A repair that starts a worker launches the current profile,
+			// which resumeRepairRefusal made profileID, so it is refused here,
+			// before it is accepted. Repair decides for a live worker, which
+			// it restarts only when its harness preparation failed, and for a
+			// missing one whose in-place Move it may first settle onto the
+			// destination profile (repairExistingEnvironment).
+			_, live := condition.(resumeEnvironmentLiveWorker)
+			_, missing := condition.(resumeEnvironmentWorkerMissing)
+			settlesMove := missing && storedMove != nil && storedMove.AwaitsWorkerReload()
+			if !live && !settlesMove {
 				if err := accountHolds.Refusal(profileID); err != nil {
 					return none, err
 				}
@@ -353,7 +360,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				prep = LifecycleWorker{}
 				worker = retainedWorkerLive{}
 			}
-			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID, prep)
+			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID, prep, accountHolds)
 		case resumeEnvironmentParentDataMissing:
 			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err

@@ -35,9 +35,23 @@ func (holds AccountHolds) Refusal(profileID string) error {
 		return nil
 	}
 	if reason, held := holds(profileID); held {
-		return core.RefusalPreconditionf("profile %s is unavailable: %s", profileID, reason)
+		return core.RefusalPreconditionf("profile %s is unavailable: %s", profileID, reason).WithCode(accountHeldCode)
 	}
 	return nil
+}
+
+// accountHeldCode marks the refusal of a launch on a held account.
+const accountHeldCode = "account-held"
+
+// isAccountHold is whether err is a refusal of a launch on a held account
+// (AccountHolds.Refusal).
+func isAccountHold(err error) bool {
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		return false
+	}
+	code, ok := refusal.Code()
+	return ok && code == accountHeldCode
 }
 
 // Limits are the destination host's latest totals when a reading is

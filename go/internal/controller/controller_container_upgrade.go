@@ -594,7 +594,7 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		return err
 	case resumeEnvironmentWorkerMissing:
 		if record.NativeSessionID == nil {
-			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{})
+			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
 			return err
 		}
 	case resumeEnvironmentUnknown:
