@@ -116,7 +116,14 @@ func (r *RuntimeState) hasPreSwapAdmissionsForEc2Identity(identityPath string) b
 	return withOwner(r, func(o *runtimeStateOwner) bool { return o.preSwapAdmissions[canonicalEc2Identity(identityPath)] > 0 })
 }
 func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID string) (func(), error) {
-	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false)
+	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false, false)
+}
+
+// A preview, such as Move prepare, holds the same swap exclusion and refuses
+// on the same evidence, but changes nothing: termination evidence found by
+// rechecking an unreadable record is left for a real admission to record.
+func (r *RuntimeState) acquireEc2PreviewGuard(cfg *core.Config, targetID string) (func(), error) {
+	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false, true)
 }
 
 func (r *RuntimeState) acquireRecordedEc2AdmissionGuard(identityPath, targetID string) (func(), error) {
@@ -124,10 +131,10 @@ func (r *RuntimeState) acquireRecordedEc2AdmissionGuard(identityPath, targetID s
 	if selected == "" {
 		return func() {}, nil
 	}
-	return r.acquireEc2IdentityGuard(selected, targetID, true)
+	return r.acquireEc2IdentityGuard(selected, targetID, true, false)
 }
 
-func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, recorded bool) (func(), error) {
+func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, recorded, preview bool) (func(), error) {
 	currentIdentity := func(o *runtimeStateOwner) string {
 		if recorded {
 			return selected
@@ -190,14 +197,16 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 				return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, info.OldOperation)}
 			}
 			if record.InstanceTerminated {
-				if err := controller.RecordEc2HostTermination(record); err != nil {
-					return nil, err
+				if !preview {
+					if err := controller.RecordEc2HostTermination(record); err != nil {
+						return nil, err
+					}
 				}
 				terminated = true
 			}
 		}
 		if terminated {
-			if info := result.recheck; info != nil {
+			if info := result.recheck; info != nil && !preview {
 				r.markEc2OperationDead(selected, info.TargetName, info.OldOperation, "confirmed terminated")
 				if svc := r.ec2Replacement.Load(); svc != nil {
 					svc.wakes.wake(info.TargetName, false)

@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -668,4 +669,87 @@ func TestEc2StartupOwnerWarningPushesNotice(t *testing.T) {
 			t.Fatalf("missing startup ownership notice for %q in %+v", firstDB, got)
 		}
 	})
+}
+
+// A Move preview must not act on termination evidence that only its own
+// recheck of an unreadable record found; the next real admission does.
+func TestMovePrepareRefusesRepairedTerminatedEc2RecordWithoutRecordingIt(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	ctx := t.Context()
+	root := core.Ec2RecordsDir()
+	operation := strings.Repeat("e", 32)
+	identity := filepath.Join(root, operation, "id_ed25519")
+	ssh := core.SshConnection{Host: "ec2.test", IdentityFile: &identity, ExtraArgs: []string{}}
+	cfg := core.DefaultConfig()
+	cfg.Machines["ec2"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["ec2"] = core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeYolo, WorkspacePrefix: "work"}
+	resumeMust(t, cfg.Save())
+	resumeMust(t, os.MkdirAll(filepath.Join(root, operation), 0700))
+	resumeMust(t, os.WriteFile(filepath.Join(root, operation, "resources.json"), []byte("bad json"), 0600))
+	session := runtimeTestSession(strings.Repeat("1", 32), core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&session))
+	r := testRuntimeStateLoadingTheStore(t)
+	if !r.profileCatalog.Set(profilecatalog.NewProfileCatalog(ctx)) {
+		t.Fatal("the profile catalog was already installed")
+	}
+	resumeMust(t, r.hydrateDeadConfiguredEc2Operations(ctx))
+	record := controller.Ec2Record{Operation: operation, Target: "ec2", Region: "region", State: controller.Ec2RecordStateActive, InstanceTerminated: true}
+	resumeMust(t, record.Save(root))
+	s := newEc2ReplacementServiceWithConfig(r, ctx, ec2ReplacementServiceConfig{})
+	s.wakes.stop()
+	woken := make(chan string, 1)
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Second, func(_ context.Context, name string, _ bool) { woken <- name })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	unreadable := func() bool {
+		return withOwner(r, func(o *runtimeStateOwner) bool {
+			info, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(identity)]
+			return ok && info.Unreadable
+		})
+	}
+	wakeScheduled := func() bool {
+		s.wakes.mu.Lock()
+		defer s.wakes.mu.Unlock()
+		return s.wakes.targets["ec2"] != nil
+	}
+
+	destination := "ec2"
+	_, err := r.PrepareMoveSession(ctx, core.MoveSelection{SessionID: session.ID, TargetTemplateID: &destination})
+	var refusal *ec2AdmissionError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("prepare error %v, want an EC2 admission refusal", err)
+	}
+	terminated, err := store.IsEc2OperationTerminated(operation)
+	resumeMust(t, err)
+	if terminated {
+		t.Error("prepare recorded the EC2 termination")
+	}
+	if !unreadable() {
+		t.Error("prepare marked the unreadable operation dead")
+	}
+	if wakeScheduled() {
+		t.Error("prepare woke EC2 replacement")
+	}
+
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "ec2"); !errors.As(err, &refusal) {
+		t.Fatalf("admission error %v, want an EC2 admission refusal", err)
+	}
+	terminated, err = store.IsEc2OperationTerminated(operation)
+	resumeMust(t, err)
+	if !terminated {
+		t.Error("admission did not record the EC2 termination")
+	}
+	if unreadable() {
+		t.Error("admission did not mark the operation dead")
+	}
+	select {
+	case name := <-woken:
+		if name != "ec2" {
+			t.Fatalf("wake %s", name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("admission did not wake EC2 replacement")
+	}
 }
