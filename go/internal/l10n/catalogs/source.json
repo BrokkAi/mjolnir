@@ -9721,6 +9721,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Fix the failed SSH access check for this host first.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -9874,6 +9879,11 @@
       ]
     },
     "Free space on %s before it fills up.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Free space through %s was not measured because its SSH access check failed": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]

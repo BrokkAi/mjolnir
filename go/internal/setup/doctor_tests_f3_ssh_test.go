@@ -425,24 +425,31 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 // Doctor decides once per run whether each SSH connection reaches its host,
 // and the storage check reads that answer instead of guessing it from the
 // storage probe's exit status 255 (#3240). The access checks of two targets
-// that share a connection ask `ssh true` once. A connection whose access
-// check failed is not probed for free space, so it is reported once and
-// costs no second probe deadline; a host no connection reaches gets no
-// storage check. A connection that passed its access check and then drops
-// during the storage probe is named, even when every connection to the host
-// drops. bob is a Podman target whose Podman check fails while SSH works,
-// which says nothing about whether the host answers.
+// that share a connection ask `ssh true` once. A target that configures the
+// same connection for Windows asks its own question, with its own probe. A
+// connection whose access check failed is not probed for free space, so its
+// error is not repeated and costs no second probe deadline, but the paths it
+// leaves unmeasured keep the check from passing; a host no connection
+// reaches gets no storage check. A connection that passed its access check
+// and then drops during the storage probe is named, even when every
+// connection to the host drops. bob is a Podman target whose Podman check
+// fails while SSH works, which says nothing about whether the host answers.
 func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 	const (
 		alice = "alice@example.test"
 		bob   = "bob@example.test"
+		// aliceWindows is the connection alice-windows configures for
+		// Windows, as the executor tells it apart.
+		aliceWindows = "alice@example.test (windows)"
 	)
 	timedOut := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: connect to host example.test port 22: Connection timed out")}
 	dropped := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("Connection closed by 192.0.2.7 port 22")}
 	roomy := output("home=/home/bob\nstorage=41943040\t100000000\t58056960\t/\t/tmp\n")
 	config := "[machines.a]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\n\n" +
 		"[machines.b]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"bob\"\n\n" +
+		"[machines.w]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nos = \"windows\"\n\n" +
 		"[targets.alice]\nmachine = \"a\"\nkind = \"bare\"\n\n" +
+		"[targets.alice-windows]\nmachine = \"w\"\nkind = \"bare\"\n\n" +
 		"[targets.alice-podman]\nmachine = \"a\"\nkind = \"podman\"\nimage = \"example.invalid/podman\"\n\n" +
 		"[targets.bob]\nmachine = \"b\"\nkind = \"podman\"\nimage = \"example.invalid/podman\"\n"
 	for _, c := range []struct {
@@ -458,8 +465,13 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 		detail      string
 		remediation string
 	}{
-		{"an unreachable connection is reported once", []string{alice},
+		{"an unreachable connection is not probed again", []string{alice},
 			map[string]core.CommandOutput{alice: timedOut, bob: roomy}, []string{bob},
+			CheckStatusWarning,
+			"/: 42.95 GB free. Free space through alice@example.test was not measured because its SSH access check failed",
+			"Fix the failed SSH access check for this host first."},
+		{"a Windows login's failure is its own", []string{aliceWindows},
+			map[string]core.CommandOutput{alice: roomy, bob: roomy}, []string{alice, bob},
 			CheckStatusReady, "/: 42.95 GB free.", ""},
 		{"every connection drops after its access check", nil,
 			map[string]core.CommandOutput{alice: dropped, bob: dropped}, []string{alice, bob},
@@ -486,6 +498,9 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 					return failed(""), nil
 				}
 				destination := *command.SSHDestination
+				if strings.Contains(command.Args[len(command.Args)-1], "hostname") {
+					destination = aliceWindows
+				}
 				lock.Lock()
 				defer lock.Unlock()
 				switch command.Purpose {
@@ -502,7 +517,7 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 				return failed(""), nil
 			}}
 			checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
-			if slices.Sort(accessed); !slices.Equal(accessed, []string{alice, bob}) {
+			if slices.Sort(accessed); !slices.Equal(accessed, []string{alice, aliceWindows, bob}) {
 				t.Errorf("access probes %v", accessed)
 			}
 			if slices.Sort(probed); !slices.Equal(probed, c.probed) {
@@ -513,8 +528,8 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 					continue
 				}
 				target := check.ID[strings.Index(check.ID, ":")+1:]
-				unreachable := slices.Contains(c.unreachable, map[string]string{"alice": alice, "alice-podman": alice, "bob": bob}[target])
-				if unreachable != strings.Contains(check.Detail, "Connection timed out") || check.Status == CheckStatusReady && target != "alice" {
+				unreachable := slices.Contains(c.unreachable, map[string]string{"alice": alice, "alice-podman": alice, "alice-windows": aliceWindows, "bob": bob}[target])
+				if unreachable != strings.Contains(check.Detail, "Connection timed out") || check.Status == CheckStatusReady && target != "alice" && target != "alice-windows" {
 					t.Errorf("%s: %s %s", check.ID, check.Status, check.Detail)
 				}
 			}
