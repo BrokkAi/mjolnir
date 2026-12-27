@@ -115,16 +115,18 @@ func pathText(path string) (string, error) {
 	return path, nil
 }
 
-// isRepository is whether path has a `.git` directory or file.
-func isRepository(path string) (bool, error) {
-	info, err := os.Stat(filepath.Join(path, ".git"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+// isRepository is whether path is the top of a checkout. The Git question
+// runs on this computer like the directory scan itself; cancellation is
+// checked after it, as between entries.
+func isRepository(path string, executor core.CommandExecutor) (bool, error) {
+	top, err := core.IsCheckoutTop(path)
+	if cancelled := checkCancelled(executor); cancelled != nil {
+		return false, cancelled
 	}
 	if err != nil {
 		return false, directoryError(err)
 	}
-	return info.IsDir() || info.Mode().IsRegular(), nil
+	return top, nil
 }
 
 // pickerParent is Rust's Path::parent: nil for a root.
@@ -182,7 +184,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 		return core.ProjectDiscovery{}, directoryError(readErr)
 	}
 	var entries []core.ProjectEntry
-	repository, err := isRepository(directory)
+	repository, err := isRepository(directory, executor)
 	if err != nil {
 		return core.ProjectDiscovery{}, err
 	}
@@ -259,7 +261,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 		if err := checkCancelled(executor); err != nil {
 			return core.ProjectDiscovery{}, err
 		}
-		repository, err := isRepository(entry.path)
+		repository, err := isRepository(entry.path, executor)
 		if err != nil {
 			return core.ProjectDiscovery{}, err
 		}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -593,17 +594,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
-	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
-		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
-		output, err := RunWithInput(command, nil)
-		if err != nil {
-			return "", err
-		}
-		if !output.Status.Success() {
-			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
-		}
-		return decodeUTF8(output.Stdout, "decode Git output")
-	})
+	main, err := MainWorkingTree(directory, canonicalCommon, runLocalGit)
 	if err != nil {
 		return "", err
 	}
@@ -611,6 +602,47 @@ func MainWorktreeRoot(root string) (string, error) {
 		return root, nil
 	}
 	return main, nil
+}
+
+// runLocalGit runs Git in directory and returns its standard output.
+func runLocalGit(directory string, args []string) (string, error) {
+	command := exec.Command("git", append([]string{"-C", directory}, args...)...)
+	output, err := RunWithInput(command, nil)
+	if err != nil {
+		return "", err
+	}
+	if !output.Status.Success() {
+		return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+	}
+	return decodeUTF8(output.Stdout, "decode Git output")
+}
+
+// IsCheckoutTop is whether directory on this computer is the top of a
+// checkout, judged by its `.git` entry as a search for project files does.
+// A `.git` file (a linked worktree or a submodule) marks a checkout even when
+// its repository is bare, since Git ignores the common `core.bare` there. A
+// `.git` directory marks one unless it holds a bare repository: `git clone
+// --bare <url> .git` keeps worktrees side by side, and the directory around
+// it is then an ordinary folder, like the one around a bare `app.git`. When
+// Git cannot answer, the entry still marks a checkout, as an empty `.git`
+// made to end such a search does.
+func IsCheckoutTop(directory string) (bool, error) {
+	info, err := os.Stat(filepath.Join(directory, ".git"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return info.Mode().IsRegular(), nil
+	}
+	bare, err := gitDirectoryIsBare(directory, ".git", runLocalGit)
+	if err != nil {
+		slog.Debug("Keeping a .git directory as a checkout marker", "directory", directory, "error", err)
+		return true, nil
+	}
+	return !bare, nil
 }
 
 // MainWorkingTree is the top level of the main working tree of the repository
@@ -636,22 +668,34 @@ func MainWorkingTree(checkoutRoot string, common string, git func(directory stri
 	if !ok || parent == checkoutRoot {
 		return checkoutRoot, nil
 	}
+	bare, err := gitDirectoryIsBare(checkoutRoot, common, git)
+	if err != nil {
+		return "", err
+	}
+	if bare {
+		return checkoutRoot, nil
+	}
+	return parent, nil
+}
+
+// gitDirectoryIsBare asks Git whether the repository at gitDir (relative to directory) is bare.
+func gitDirectoryIsBare(directory, gitDir string, git func(directory string, args []string) (string, error)) (bool, error) {
 	// The repository is named explicitly: inside a linked worktree Git
 	// reports that worktree, `core.bare` may sit in the main
 	// `config.worktree`, which a linked worktree does not read, and
 	// `safe.bareRepository=explicit` refuses to discover a repository from
 	// inside its Git directory.
-	output, err := git(checkoutRoot, []string{"--git-dir=" + common, "rev-parse", "--is-bare-repository"})
+	output, err := git(directory, []string{"--git-dir=" + gitDir, "rev-parse", "--is-bare-repository"})
 	if err != nil {
-		return "", fmt.Errorf("check whether the repository at %s is bare: %w", common, err)
+		return false, fmt.Errorf("check whether the repository at %s is bare: %w", gitDir, err)
 	}
 	switch strings.TrimSpace(output) {
 	case "true":
-		return checkoutRoot, nil
+		return true, nil
 	case "false":
-		return parent, nil
+		return false, nil
 	}
-	return "", fmt.Errorf("Git did not say whether the repository at %s is bare: %s", common, debugString(output))
+	return false, fmt.Errorf("Git did not say whether the repository at %s is bare: %s", gitDir, debugString(output))
 }
 
 // gitOutputLine is the one value, such as a path, that Git printed in

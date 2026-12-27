@@ -142,7 +142,7 @@ func collectImageRecipe(path *string) (string, map[string]string, error) {
 	}
 	root := ""
 	for ancestor := resolved; ; ancestor = filepath.Dir(ancestor) {
-		if _, err := os.Stat(filepath.Join(ancestor, ".git")); err == nil {
+		if top, err := core.IsCheckoutTop(ancestor); err == nil && top {
 			root = ancestor
 			break
 		}

@@ -304,7 +304,7 @@ func CollectProjectInstructions(cwd string) (string, bool) {
 	ancestors := guardianAncestors(canonical)
 	repoRoot := ""
 	for _, dir := range ancestors {
-		if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil && (info.Mode().IsRegular() || info.IsDir()) {
+		if top, err := IsCheckoutTop(dir); err == nil && top {
 			repoRoot = dir
 			break
 		}

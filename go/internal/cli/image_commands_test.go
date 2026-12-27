@@ -3,6 +3,9 @@
 package cli
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -55,4 +58,50 @@ func TestImageStatusGolden(t *testing.T) {
 		},
 	}
 	core.AssertGolden(t, "testdata", "image-status", renderImageStatus(status))
+}
+
+func TestImageRecipeUsesTheLinkedWorktreeButNotTheBareDotGitParent(t *testing.T) {
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		output, err := core.RunWithInput(cmd, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !output.Status.Success() {
+			t.Fatalf("git %v: %s", args, output.Stderr)
+		}
+	}
+
+	root := filepath.Join(t.TempDir(), "projects")
+	src := t.TempDir()
+	git(src, "init", "-b", "main")
+	git(src, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
+	bare := filepath.Join(root, ".git")
+	git(src, "clone", "--bare", src, bare)
+	git(bare, "worktree", "add", "-b", "feat", "../feat")
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, _, err := collectImageRecipe(&sub); err == nil || !strings.Contains(err.Error(), "--path must be inside a repository") {
+		t.Errorf("expected outside repository error, got root %q and error %v", got, err)
+	}
+	feat := filepath.Join(root, "feat")
+	nested := filepath.Join(feat, "x")
+	if err := os.Mkdir(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(feat, ".nvmrc"), []byte("24\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	want, err := core.Canonicalize(feat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, files, err := collectImageRecipe(&nested); err != nil || got != want || files[".nvmrc"] != "24\n" {
+		t.Errorf("linked recipe: root %q files %v error %v", got, files, err)
+	}
 }
