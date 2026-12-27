@@ -1883,15 +1883,16 @@ export interface PathCompletion {
   truncated: boolean;
 }
 
-export type CreateBundleRequest = (
+export type CreateBundleRequest =
   | { source: string; sources?: undefined }
-  | { sources: string[]; source?: undefined }
-) & { include_project?: boolean };
+  | { sources: string[]; source?: undefined };
 
+/** The answer to a request with `include_project: true`, which
+ * `createBundle` always sends. */
 export interface CreateBundleResponse {
   notice?: string;
   bundle_id: string;
-  project?: SavedProject;
+  project: SavedProject;
 }
 
 /** `go/internal/core/state.go` `ManagedWorktreeOptions`. */

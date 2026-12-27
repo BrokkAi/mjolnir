@@ -2295,10 +2295,32 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 		{name: "folder beside a nested git file", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}, locked: []string{"a/secret"}}},
 		{name: "git file and folder in a sibling submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, gitFiles: []string{"a"}, locked: []string{"b/secret"}}},
 		{name: "folders in a submodule and its nested submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/secret", "a/nested/secret"}}},
+		{name: "distinct folders at two depths", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/secret", "a/nested/other"}}},
+		{name: "untracked folder in nested submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/secret"}, untracked: []string{"a/nested/other"}}},
+		{name: "folders in checkout and submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, locked: []string{"secret", "a/other"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, want := tc.build(t)
 			root := snapMust(filepath.EvalSymlinks(r.checkout))
+			owners := make(map[string][]string)
+			rootFolder := false
+			for _, folder := range tc.locked {
+				if tc.isModule(folder) {
+					continue
+				}
+				base := filepath.Base(folder)
+				owner := filepath.Dir(folder)
+				rootFolder = rootFolder || owner == "."
+				owners[base] = append(owners[base], owner)
+			}
+			for _, folder := range tc.untracked {
+				owners[filepath.Base(folder)] = nil
+				dirty, err := statusDirty(fileGit{}, filepath.Join(r.checkout, filepath.Dir(folder)), submoduleStatus, true, "inspect untracked folder")
+				t.Logf("untracked %s: dirty = %t, err = %v", folder, dirty, err)
+				if !dirty || err != nil {
+					t.Errorf("untracked %s: want dirty without refusal", folder)
+				}
+			}
 			named := func(what string, err error) {
 				t.Helper()
 				problem, ok := errors.AsType[*unreadableCheckoutError](err)
@@ -2318,12 +2340,32 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 				if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
 					t.Errorf("%s: problems %q repeat a line", what, problem.Problems)
 				}
+				for _, line := range lines {
+					owner, rest, _ := strings.Cut(line, ": ")
+					if strings.HasPrefix(rest, "nested: ") {
+						owner += "/nested"
+					}
+					if !tc.isModule(owner) {
+						owner = "."
+					}
+					for base, allowed := range owners {
+						if strings.Contains(line, base+"/") && !slices.Contains(allowed, owner) {
+							t.Errorf("%s: wrong checkout for %s in %q", what, base, line)
+						}
+					}
+				}
 			}
-			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			_, err := statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
+			named("status", err)
+			if rootFolder {
+				arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
+				_, err = statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state")
+				named("tracked status", err)
+				return
+			}
+			_, err = InspectSubmodules(fileGit{}, r.checkout)
 			named("submodule inspection", err)
 			named("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
-			_, err = statusDirty(fileGit{}, r.checkout, submoduleStatus, true, "inspect submodules")
-			named("status", err)
 		})
 	}
 }
@@ -2438,24 +2480,32 @@ type unreadableSubmodules struct {
 	// modules are the checkout's submodules; nested are those among them
 	// that hold a submodule "nested".
 	modules, nested []string
-	// locked are folders Git cannot search, by path from the checkout. One
-	// named "secret" is committed in the repository that holds it.
-	locked []string
+	// locked names submodules or tracked folders that Git cannot search.
+	// untracked folders are also inaccessible but should not be refused.
+	locked, untracked []string
 	// gitFiles are submodules whose .git file Git cannot open.
 	gitFiles []string
 }
 
-// build makes the checkout, and returns it with every folder Git cannot read
-// in it, sorted.
+func (u unreadableSubmodules) isModule(folder string) bool {
+	parent, nested := strings.CutSuffix(folder, "/nested")
+	return slices.Contains(u.modules, folder) || nested && slices.Contains(u.nested, parent)
+}
+
+// build returns the checkout and the sorted folders the scans should refuse.
 func (u unreadableSubmodules) build(t *testing.T) (*snapRepo, []string) {
 	t.Helper()
 	repository := func(path string) *snapRepo {
 		repo := newSnapRepo(t)
-		if slices.Contains(u.locked, gitJoin(path, "secret")) {
-			snapMustDo(os.Mkdir(filepath.Join(repo.checkout, "secret"), 0o755))
-			snapMustDo(os.WriteFile(filepath.Join(repo.checkout, "secret", "file"), []byte("tracked\n"), 0o644))
-			snapGit(repo.checkout, "add", "secret")
-			snapGit(repo.checkout, "commit", "-m", "secret")
+		for _, folder := range u.locked {
+			name := filepath.Base(folder)
+			if u.isModule(folder) || folder != gitJoin(path, name) {
+				continue
+			}
+			snapMustDo(os.Mkdir(filepath.Join(repo.checkout, name), 0o755))
+			snapMustDo(os.WriteFile(filepath.Join(repo.checkout, name, "file"), []byte("tracked\n"), 0o644))
+			snapGit(repo.checkout, "add", name)
+			snapGit(repo.checkout, "commit", "-m", name)
 			snapGit(repo.checkout, "push", "origin", "main")
 		}
 		return repo
@@ -2478,7 +2528,12 @@ func (u unreadableSubmodules) build(t *testing.T) (*snapRepo, []string) {
 		t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
 		snapMustDo(os.Chmod(gitFile, 0))
 	}
-	for _, path := range u.locked {
+	for _, path := range u.untracked {
+		folder := filepath.Join(r.checkout, path)
+		snapMustDo(os.Mkdir(folder, 0o755))
+		snapMustDo(os.WriteFile(filepath.Join(folder, "file"), []byte("untracked\n"), 0o644))
+	}
+	for _, path := range slices.Concat(u.locked, u.untracked) {
 		folder := filepath.Join(r.checkout, path)
 		t.Cleanup(func() { snapMustDo(os.Chmod(folder, 0o755)) })
 		snapMustDo(os.Chmod(folder, 0))

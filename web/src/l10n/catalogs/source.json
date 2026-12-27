@@ -5929,11 +5929,6 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
-    "Save as a project in the catalog": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Save container settings": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
