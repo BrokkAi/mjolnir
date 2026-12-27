@@ -849,7 +849,12 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			return fmt.Errorf("failed to inspect submodule %s: %w", named, err)
 		}
 		if head == "" {
+			// Its index can stage a submodule of its own, which may be on a
+			// branch with no commit too; the refusal names that one as well.
 			inspection.unborn = append(inspection.unborn, named)
+			if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
+				return err
+			}
 			continue
 		}
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})

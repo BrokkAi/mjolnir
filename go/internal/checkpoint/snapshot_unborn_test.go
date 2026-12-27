@@ -278,6 +278,13 @@ func TestASubmoduleWhoseBranchHasNoCommitIsRefusedByName(t *testing.T) {
 				snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
 				orphan(filepath.Join(sub, "inner"))
 			}},
+		{name: "nested submodule staged on a branch with no commit", named: "submodules %[1]ssub, %[1]ssub/inner are",
+			prepare: func(_, _ *snapRepo, sub string) {
+				orphan(sub)
+				inner := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				snapGit(sub, "submodule", "add", inner.origin, "inner")
+				orphan(filepath.Join(sub, "inner"))
+			}},
 		{name: "linked worktree", named: "submodule %slane:sub is",
 			prepare: func(r, _ *snapRepo, _ string) {
 				snapGit(r.checkout, "worktree", "add", "--detach", "lane")
