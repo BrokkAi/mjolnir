@@ -1855,7 +1855,7 @@
     "Could not resume container storage cleanup: %s": "Impossible de reprendre le nettoyage du stockage du conteneur : %s",
     "Could not run `git --version`: %s": "Impossible d'exécuter `git --version` : %s",
     "Could not run `ssh %s true`: %s": "Impossible d'exécuter `ssh %s true` : %s",
-    "Could not save %s before exit: %w": "Impossible d'enregistrer avant la sortie (%s): %w",
+    "Could not save %s before exit: %s": "Impossible d'enregistrer avant la sortie (%s): %s",
     "Could not save %s for %s: %v": "Impossible d'enregistrer (%s) pour %s : %v",
     "Could not save %s: background saver stopped": "Impossible d'enregistrer (%s) : l'enregistrement en arrière-plan s'est arrêté",
     "Could not save Settings: %s": "Impossible d'enregistrer les paramètres : %s",
