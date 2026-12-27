@@ -277,6 +277,11 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 		// rule in the conditional file.
 		earlier, conditional, later [][2]string
 		rewrite                     bool
+		// onbranch, when set, puts the includes and the later settings in
+		// the checkout's own config, after an include under this
+		// condition of a file whose SSH command fails, which the
+		// conditional file overrides in the checkout.
+		onbranch string
 		// outcome is "all" when every file applies, "own" when only the
 		// checkout's own files do, "alone" when scratch runs alone.
 		outcome, absent string
@@ -287,6 +292,8 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 		{name: "credential username first", conditional: [][2]string{{"credential.username", secret}}, later: [][2]string{{helper, "!echo password=x"}}, outcome: "own", absent: "credential.username"},
 		{name: "credential username last", earlier: [][2]string{{helper, "!echo password=x"}}, conditional: [][2]string{{"credential.username", "alice"}}, outcome: "all"},
 		{name: "a file only scratch reads", conditional: [][2]string{{"diff.tool", secret}}, outcome: "alone"},
+		{name: "an overridden branch include", conditional: [][2]string{{"core.sshCommand", ".git/fake-ssh"}, {"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, onbranch: "onbranch:feature", outcome: "own", absent: "diff.tool"},
+		{name: "an overridden include for any branch", conditional: [][2]string{{"core.sshCommand", ".git/fake-ssh"}, {"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, onbranch: "onbranch:**", outcome: "own", absent: "diff.tool"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -316,6 +323,9 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 			git(checkout, "config", "core.sshCommand", ".git/fake-ssh")
 			git(checkout, "config", "ssh.variant", "simple")
 			git(checkout, "remote", "add", "origin", "alias:remote.git")
+			if test.onbranch == "onbranch:feature" {
+				git(checkout, "checkout", "-q", "-b", "feature")
+			}
 			included := filepath.Join(root, "conditional")
 			for _, setting := range test.conditional {
 				git(root, "config", "--file", included, "--add", setting[0], setting[1])
@@ -336,12 +346,23 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 			if test.outcome == "alone" {
 				condition = "gitdir:" + scratchDir + "/"
 			}
-			for _, setting := range test.earlier {
-				git(root, "config", "--file", global, "--add", setting[0], setting[1])
+			file := global
+			ran := filepath.Join(root, "bad-ssh-ran")
+			if test.onbranch != "" {
+				file = filepath.Join(checkout, ".git", "config")
+				if err := os.WriteFile(filepath.Join(checkout, ".git", "bad-ssh"), []byte("#!/bin/sh\n: > '"+ran+"'\nexit 1\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				branch := filepath.Join(root, "branch")
+				git(root, "config", "--file", branch, "core.sshCommand", ".git/bad-ssh")
+				git(root, "config", "--file", file, "includeIf."+test.onbranch+".path", branch)
 			}
-			git(root, "config", "--file", global, "includeIf."+condition+".path", included)
+			for _, setting := range test.earlier {
+				git(root, "config", "--file", file, "--add", setting[0], setting[1])
+			}
+			git(root, "config", "--file", file, "includeIf."+condition+".path", included)
 			for _, setting := range test.later {
-				git(root, "config", "--file", global, "--add", setting[0], setting[1])
+				git(root, "config", "--file", file, "--add", setting[0], setting[1])
 			}
 			accepted := git(checkout, "remote", "get-url", "origin")
 			if accepted != "fakehost:"+remote {
@@ -367,7 +388,7 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 			if strings.Contains(logs.String(), secret) {
 				t.Errorf("the log holds a configuration value:\n%s", logs.String())
 			}
-			warning := map[string]string{"own": "fetching with the checkout's own configuration files only", "alone": "fetching without the checkout's configuration"}[test.outcome]
+			warning := map[string]string{"own": "fetching with only the unconditional settings of the checkout's own configuration files", "alone": "fetching without the checkout's configuration"}[test.outcome]
 			if got, want := strings.Count(logs.String(), "level=WARN"), min(len(warning), 1); got != want || !strings.Contains(logs.String(), warning) {
 				t.Errorf("log = %q; want %d warning %q", logs.String(), want, warning)
 			}
@@ -388,6 +409,9 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 			}
 			if got := git(root, slices.Concat(source.Args, []string{"ls-remote", "--", source.Address, "refs/heads/main"})...); !strings.HasPrefix(got, head) {
 				t.Fatalf("ls-remote = %s; want %s", got, head)
+			}
+			if _, err := os.Stat(ran); !os.IsNotExist(err) {
+				t.Errorf("the SSH command that the checkout overrides ran: %v", err)
 			}
 			if test.absent != "" {
 				// Exits 1 when the variable is not set at all.

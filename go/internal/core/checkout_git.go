@@ -55,8 +55,9 @@ func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (Checko
 }
 
 // detachedScratchHead is the HEAD of a scratch repository for a checkout
-// whose HEAD is detached. Git applies an onbranch: rule only while HEAD
-// names a ref under refs/heads/, so, as in the checkout, none applies.
+// whose HEAD is detached, and for one that reads only the checkout's
+// unconditional settings. Git applies an onbranch: rule only while HEAD
+// names a ref under refs/heads/, so none applies.
 const detachedScratchHead = "refs/mjolnir/detached"
 
 // ScratchCheckoutSource is CheckoutSource for a command that writes, such as
@@ -79,8 +80,8 @@ const detachedScratchHead = "refs/mjolnir/detached"
 // (sameFetchConfiguration), and one of the checkout's remotes, read in
 // scratch, resolves to fetchURL. When the order differs, a setting a
 // conditional include supplies would decide differently, so scratch reads
-// only the checkout's own config and config.worktree, as it did in #3131,
-// and a warning says so; when scratch reads a file the checkout does not,
+// only the unconditional settings of the checkout's own config and
+// config.worktree, and a warning says so; when scratch reads a file the checkout does not,
 // nothing of the checkout's applies. Otherwise, as with no checkout,
 // scratch keeps its own configuration and HEAD and the command runs in
 // scratch alone, as it did before #3131: a rule that only the checkout's
@@ -160,8 +161,10 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 	baseline := false
 	if !same {
 		// Unless scratch reads a file the checkout does not, it reads
-		// only the checkout's own config and config.worktree, as in
-		// #3131: the first file Git reads in each of those scopes.
+		// only the unconditional settings of the checkout's own config
+		// and config.worktree: the first file Git reads in each of those
+		// scopes, with a HEAD no onbranch: rule matches, because a file
+		// the order check left out may override what such a rule adds.
 		others := slices.DeleteFunc(slices.Clone(got), func(entry configEntry) bool { return entry.file == ownFile })
 		if _, extra := firstUnreadConfigFile(others, want); !extra {
 			baseline = true
@@ -174,6 +177,9 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 			if err := writeScratchIncludes(config, own, files); err != nil {
 				return CheckoutSource{}, err
 			}
+			if _, err := checkoutGit(executor, pointScratchHead, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD", detachedScratchHead}); err != nil {
+				return CheckoutSource{}, err
+			}
 		}
 	}
 	if same || baseline {
@@ -183,7 +189,7 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 		}
 		if matched {
 			if baseline {
-				slog.Warn("a scratch fetch cannot read the checkout's conditional Git configuration in the checkout's order; fetching with the checkout's own configuration files only", "repository", root)
+				slog.Warn("a scratch fetch cannot read the checkout's conditional Git configuration in the checkout's order; fetching with only the unconditional settings of the checkout's own configuration files", "repository", root)
 			}
 			return source, nil
 		}
