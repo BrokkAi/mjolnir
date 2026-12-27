@@ -72,6 +72,9 @@ type OrphanScan struct {
 	Warnings             []l10n.Message
 	InstanceID           string
 	HiddenOtherInstances int
+	// unplaced is the bare SSH workers that settleBareWorkspaces left out
+	// because no usable workspace is known for them.
+	unplaced []core.RecoveryCandidate
 }
 
 // In is the scan as the daemon answers it, with its warnings and the reasons
@@ -128,23 +131,33 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 		return scan
 	}
 	c.finishOrphanScan(&scan, allInstances)
-	// Only the listing warns: a command for one worker reports its own
-	// unread marker when it chooses it. A row of a session that Mjolnir still
-	// tracks can only be destroyed, which needs no marker.
-	for _, candidate := range scan.Candidates {
-		if candidate.Unread == nil || candidate.TrackedSession != nil {
-			continue
-		}
-		switch candidate.Unread.Record {
-		case core.RecoveryRecordOwnership:
-			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
-		case core.RecoveryRecordWorkspace:
-			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
+	// Only the listing warns about every worker: a command for one worker
+	// reports its own unread records when it chooses it, and noManagedOrphan
+	// those of the left-out workers it was asked for.
+	for _, candidate := range slices.Concat(scan.Candidates, scan.unplaced) {
+		if warning, ok := unreadWarning(&candidate); ok {
+			scan.Warnings = append(scan.Warnings, warning)
 		}
 	}
 	return scan
+}
+
+// unreadWarning is the warning that the scan could not read a worker's
+// records, which its adoption needs. A row of a session that Mjolnir still
+// tracks can only be destroyed, which needs no marker, so it gets none.
+func unreadWarning(candidate *core.RecoveryCandidate) (l10n.Message, bool) {
+	if candidate.Unread == nil || candidate.TrackedSession != nil {
+		return l10n.Message{}, false
+	}
+	switch candidate.Unread.Record {
+	case core.RecoveryRecordOwnership:
+		return l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
+			candidate.TargetTemplateID, recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause), true
+	case core.RecoveryRecordWorkspace:
+		return l10n.Msg("target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s",
+			candidate.TargetTemplateID, recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause), true
+	}
+	panic(fmt.Sprintf("unknown recovery record %q", candidate.Unread.Record))
 }
 
 // recoveryScanGroups is the configured targets in sorted order, with the ones
@@ -548,12 +561,16 @@ func recoveryEC2Rank(row core.RecoveryCandidate) int {
 // settleBareWorkspaces reports what the scan could not learn about the
 // workspaces of bare SSH workers. It runs last, so that no warning is about a
 // worker a session still names or another instance's hidden worker.
+//
+// A worker without a usable workspace is left out, into scan.unplaced: no
+// command can choose it and report its unread records itself, so the listing
+// and noManagedOrphan report them beside the prefix's warning (#3113).
 func (c *Controller) settleBareWorkspaces(scan *OrphanScan) {
-	type unplaced struct {
+	type refusal struct {
 		reason  error
 		workers int
 	}
-	refused := map[string]unplaced{}
+	refused := map[string]refusal{}
 	kept := scan.Candidates[:0]
 	for _, candidate := range scan.Candidates {
 		bare, isBare := candidate.Locator.(core.TargetLocatorSshBare)
@@ -566,6 +583,7 @@ func (c *Controller) settleBareWorkspaces(scan *OrphanScan) {
 			_, target.reason = configuredBareWorkspace(template, candidate.SessionID)
 			target.workers++
 			refused[candidate.TargetTemplateID] = target
+			scan.unplaced = append(scan.unplaced, candidate)
 			continue
 		}
 		kept = append(kept, candidate)
@@ -618,7 +636,7 @@ func (c *Controller) stateRepresents(candidate *core.RecoveryCandidate) bool {
 // is, because its target may have been changed or removed since.
 //
 // This says whose worker it is, not whose files: deleting a workspace still
-// needs the exact path (DestroyOrphanWorker).
+// needs the exact path that the worker recorded (DestroyOrphanWorker).
 func (c *Controller) placementNames(candidate *core.RecoveryCandidate, sessionID string, placement *store.EnvironmentPlacement) bool {
 	if placement.Target == nil {
 		return false
@@ -1425,9 +1443,11 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		}
 		// A reclaimed record is a tombstone: its retirement already removed
 		// what it owned, so a live resource with the same name is not its own.
+		// A guessed workspace is only a path: the worker never said it uses
+		// it, so no environment there is taken as the worker's (#3162).
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
-			if environment.OwnerSessionID == sessionID &&
+			if candidate.GuessedWorkspace == "" && environment.OwnerSessionID == sessionID &&
 				environment.Placement.Target != nil &&
 				environment.Placement.Target.SameResource(candidate.Locator) {
 				owned = append(owned, environment)
@@ -2240,11 +2260,17 @@ type noOrphanError struct{ core.Refusal }
 func (e noOrphanError) Unwrap() error { return e.Refusal }
 
 // noManagedOrphan says that a scan of one target did not find the worker, with
-// the scan's warnings, which can be the reason.
+// the scan's warnings, which can be the reason. A requested worker that the
+// scan left out for its workspace also gets its unread records named.
 func noManagedOrphan(scan *OrphanScan, sessionID, targetID string, resource *string) error {
 	message := l10n.Msg("no managed orphan %s was found on target %q", sessionID, targetID)
 	if resource != nil {
 		message = l10n.Msg("no managed orphan %s with the resource %q was found on target %q", sessionID, *resource, targetID)
+	}
+	for _, candidate := range scan.unplaced {
+		if warning, ok := unreadWarning(&candidate); ok && requestedOrphan(&candidate, sessionID, resource) {
+			message = l10n.Msg("%s; %s", message, warning)
+		}
 	}
 	for _, warning := range scan.Warnings {
 		message = l10n.Msg("%s; %s", message, warning)

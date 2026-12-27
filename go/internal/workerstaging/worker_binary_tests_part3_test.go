@@ -979,3 +979,34 @@ func TestClaudeLoginDeliveryAtLaunchSite(t *testing.T) {
 		t.Run(provider+"/target", func(t *testing.T) { check(t, nil, env, false) })
 	}
 }
+
+func TestMuseNitroWorkspaceRoots(t *testing.T) {
+	session := store.CheckpointTestSession("00000000000000000000000000000abc")
+	session.TargetTemplateID = "nitro"
+	session.HarnessKind = core.HarnessKindMuse
+	session.LastProfile = "muse"
+	profile := core.NewHarnessProfile(session.HarnessKind, t.TempDir())
+	containerID, err := core.ResourceName(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshNitro, SSH: &core.SshTarget{Destination: "builder"}, ContainerID: containerID}
+	config := core.DefaultConfig()
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: core.ContainerTemplate{Image: "test"}}
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["nitro"])
+	settings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: []core.AdditionalMount{{Source: t.TempDir(), Destination: "/extra", Access: core.MountAccessRo}}}
+	session.TargetRuntime = &settings
+	first, second := "example/first", "example/second"
+	bundle := core.ProjectBundle{PrimaryRepo: "first", Repositories: []core.ProjectRepository{{ID: "first", Github: &first, Destination: "first"}}}
+	launch := func() (core.WorkerLaunchConfig, error) {
+		got, _, _, err := WorkerLaunchConfig(&session, &profile, &bundle, &backend, LaunchWorkspace{SessionID: session.ID}, &settings, &config)
+		return got, err
+	}
+	if got, err := launch(); err != nil || len(got.AdditionalDirectories) != 0 {
+		t.Errorf("single repository directories %v, %v", got.AdditionalDirectories, err)
+	}
+	bundle.Repositories = append(bundle.Repositories, core.ProjectRepository{ID: "second", Github: &second, Destination: "second"})
+	if _, err := launch(); err == nil || !strings.Contains(err.Error(), "multiple workspace roots") {
+		t.Errorf("second repository: %v", err)
+	}
+}

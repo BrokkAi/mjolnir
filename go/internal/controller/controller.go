@@ -258,14 +258,14 @@ func (QuickBundleFailurePersistence) isQuickBundleFailure()   {}
 // Error is `Display::fmt` for `QuickBundleFailure`.
 func (e QuickBundleFailureInvalidSource) Error() string { return QuickBundleFailureError(e) }
 
-// Unwrap is `Error::source` for `QuickBundleFailure`.
-func (e QuickBundleFailureInvalidSource) Unwrap() error { return QuickBundleFailureUnwrap(e) }
+// Unwrap is the error the stage failed with, so a refusal inside it is found.
+func (e QuickBundleFailureInvalidSource) Unwrap() error { return e.Value }
 
 // Error is `Display::fmt` for `QuickBundleFailure`.
 func (e QuickBundleFailurePersistence) Error() string { return QuickBundleFailureError(e) }
 
-// Unwrap is `Error::source` for `QuickBundleFailure`.
-func (e QuickBundleFailurePersistence) Unwrap() error { return QuickBundleFailureUnwrap(e) }
+// Unwrap is the error the stage failed with, so a refusal inside it is found.
+func (e QuickBundleFailurePersistence) Unwrap() error { return e.Value }
 
 // Rust: `Display::fmt` for `QuickBundleFailure`.
 func QuickBundleFailureError(self QuickBundleFailure) string {
@@ -276,29 +276,6 @@ func QuickBundleFailureError(self QuickBundleFailure) string {
 		return fmt.Sprintf("persist quick bundle: %v", self.Value)
 	}
 	panic(fmt.Sprintf("unknown quick bundle failure %T", self))
-}
-
-// Rust: `Error::source` for `QuickBundleFailure`: the root cause of the
-// wrapped error.
-func QuickBundleFailureUnwrap(self QuickBundleFailure) error {
-	switch self := self.(type) {
-	case QuickBundleFailureInvalidSource:
-		return rootCause(self.Value)
-	case QuickBundleFailurePersistence:
-		return rootCause(self.Value)
-	}
-	panic(fmt.Sprintf("unknown quick bundle failure %T", self))
-}
-
-// rootCause is `anyhow::Error::root_cause`: the innermost error of the chain.
-func rootCause(err error) error {
-	for {
-		inner := errors.Unwrap(err)
-		if inner == nil {
-			return err
-		}
-		err = inner
-	}
 }
 
 // Create a quick bundle from a local repository or GitHub source and persist
@@ -638,16 +615,26 @@ func (i *interpretedRepositorySource) intoProjectRepository(id string) core.Proj
 func interpretRepositorySource(source string) (interpretedRepositorySource, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
-		return interpretedRepositorySource{}, errors.New("repository source cannot be empty")
+		return interpretedRepositorySource{}, core.RefusalUnusablef("repository source cannot be empty")
 	}
 	expanded, err := core.ExpandLocal(source)
 	if err != nil {
 		return interpretedRepositorySource{}, err
 	}
-	if _, err := os.Stat(expanded); err == nil {
+	// Only what shows the source itself is wrong is refused; a failure to
+	// inspect it (Git cannot start, a directory cannot be read) stays an error.
+	_, statErr := os.Stat(expanded)
+	if statErr == nil {
 		// Local Git reads only; like `root_identity`, they get no deadline.
 		resolved, err := core.ResolveDirectory(expanded, nil, &core.ProcessExecutor{})
-		if err != nil {
+		var unavailable core.RepositoryUnavailable
+		switch {
+		case errors.As(err, &unavailable):
+			if _, missing := unavailable.(core.RepositoryUnavailableDirectory); missing {
+				return interpretedRepositorySource{}, core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(source)).Wrap(err)
+			}
+			return interpretedRepositorySource{}, core.RefusalUnusablef("%s is not a Git repository; choose another directory", core.RustDebugString(source)).Wrap(err)
+		case err != nil:
 			return interpretedRepositorySource{}, err
 		}
 		identity := resolved.Identity
@@ -659,7 +646,10 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 		}, nil
 	}
 	if filepath.IsAbs(expanded) || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~") {
-		return interpretedRepositorySource{}, fmt.Errorf("local repository path %s does not exist", core.RustDebugString(source))
+		if errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
+			return interpretedRepositorySource{}, core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(source)).Wrap(statErr)
+		}
+		return interpretedRepositorySource{}, fmt.Errorf("inspect local repository path %s: %w", core.RustDebugString(source), statErr)
 	}
 	return interpretNetworkSource(source, core.ShorthandAllowed)
 }
@@ -667,14 +657,17 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 func interpretNetworkSource(source string, shorthand core.Shorthand) (interpretedRepositorySource, error) {
 	accepted, stripped, err := core.ProjectSource(source, shorthand)
 	if err != nil {
-		return interpretedRepositorySource{}, fmt.Errorf("use a Git URL, GitHub owner/repository, or an existing local repository: %w", err)
+		if _, ok := core.RefusalOf(err); ok {
+			return interpretedRepositorySource{}, err
+		}
+		return interpretedRepositorySource{}, core.RefusalUnusablef("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host").Wrap(err)
 	}
 	if stripped {
-		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
+		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved().English())
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {
-		return interpretedRepositorySource{}, errors.New("Git source has no repository identity")
+		return interpretedRepositorySource{}, core.RefusalUnusablef("Git source has no repository identity")
 	}
 	name, ok := core.ProjectSourceName(accepted)
 	if !ok {
@@ -1389,7 +1382,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			launchBase = &lowered
 		}
 	}
-	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(options.AdditionalMounts) != 0); refused {
+	attached := core.AttachesDirectories(template, len(options.AdditionalMounts) != 0)
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
 		return SessionRegistration{}, core.RefusalUnusableMsg(words)
 	}
 	var plainDirectory core.PlainDirectoryReason

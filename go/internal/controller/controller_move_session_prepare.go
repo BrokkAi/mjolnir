@@ -140,8 +140,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		!source.LifecycleGenerationPinned {
 		return none, fmt.Errorf("this Move cannot be retried. %s", missingMoveCheckpointRecovery(&c.State, source.ID).English())
 	}
-	retry := previous != nil &&
-		(previous.RetryRetained() || (!previous.IsResolved() && source.LifecycleGenerationPinned))
+	retry := MoveRetries(previous, source)
 	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
 		source.State == core.SessionStateParked ||
 		retry) {
@@ -325,34 +324,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if _, hasHost := core.MountHistoryHost(target); len(requestedMounts) != 0 && !hasHost {
 		return none, errors.New("attached resources are unsupported for this target; select compatible resources explicitly")
 	}
-	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
+	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, resolved.AttachesDirectories); refused {
 		return none, core.RefusalUnusableMsg(reason)
 	}
 	if err := core.ValidateRequestedAdditionalMounts(target, c.State.MoveInheritedSettings(source).AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
-	var containerUpgrade *core.ContainerUpgradePreview
-	// A parked session moves as it is. A replacement would first wake it, with
-	// the profile that this Move may be leaving.
-	if !retry && targetID == source.TargetTemplateID && !inPlace && source.State != core.SessionStateParked {
-		settings := core.ContainerSettingsChange{
-			ResourceAllocation: MoveRequestedAllocation(&c.State, source, &selection),
-			Mounts:             slices.Clone(requestedMounts),
-			MountHistory:       nil,
-		}
-		plan, planned, err := c.PlanContainerSettingsReplacement(source.ID, "preview", &settings, executor)
-		if err != nil {
-			return none, err
-		}
-		if planned {
-			if !moveKeepsProfileAndPolicy(source, &selection) {
-				return none, core.RefusalPreconditionf(
-					"Apply the container size and mounts first, then Move to change the profile or policy.",
-				).WithCode("container-settings-with-profile-move")
-			}
-			preview := plan.SettingsPreview(source.ID, settings)
-			containerUpgrade = &preview
-		}
+	containerUpgrade, err := c.MoveContainerReplacement(source, resolved, retry, executor)
+	if err != nil {
+		return none, err
+	}
+	if containerUpgrade != nil && !moveKeepsProfileAndPolicy(source, &selection) {
+		return none, ContainerSettingsWithProfileMoveRefusal()
 	}
 	keepsWorkspace := inPlace || containerUpgrade != nil
 	// Move can recover an unavailable source separately. A failed directory
@@ -384,14 +367,15 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	sourceRecord := resolved.LaunchSource
 	// Refuse here, before anything is confirmed or stopped, a profile the
 	// launch this Move makes would refuse. Three preparations launch nothing:
-	// a container replacement preview (its own command relaunches the current
-	// profile), a Move that changes nothing, and a retry that only finishes
-	// admitting queued work on a destination that already runs.
+	// a container replacement preview (the replacement planner checks the
+	// relaunch of the current profile), a Move that changes nothing, and a
+	// retry that only finishes admitting queued work on a destination that
+	// already runs.
 	launches := containerUpgrade == nil &&
 		!(!retry && moveChangesNothing(&c.State, source, &selection)) &&
 		!(previous != nil && previous.QueueAdmissionIncomplete())
 	if launches {
-		if err := c.moveLaunchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
+		if err := c.launchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
 			return none, err
 		}
 	}
@@ -806,14 +790,52 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 	})
 }
 
-// MoveLaunchSite is where a Move of source to targetID launches: an
-// in-place Move keeps the session's recorded runtime, under the destination
-// template that settling records (workerlaunch reads it the same way); any
-// other Move records a new runtime from the destination template, as
-// provisioning does. Preparation and the draw of a Move's account both ask
-// it, so they check the same site.
-func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string, inPlace bool) (core.LaunchSite, error) {
-	if inPlace {
+// MoveRetries is whether a Move of source retries previous, its stored Move
+// operation. Preparation and the draw of a Move's account both ask it.
+func MoveRetries(previous *core.MoveOperation, source *core.SessionRecord) bool {
+	return previous != nil && !core.MoveNeedsFreshCapture(previous, source) &&
+		(previous.RetryRetained() || (!previous.IsResolved() && source.LifecycleGenerationPinned))
+}
+
+// MoveContainerReplacement is the replacement a Move resolved as environment
+// makes of the session's container, keeping its storage, or nil when the Move
+// keeps the environment or launches afresh. The replacement relaunches the
+// session's current profile in the recorded runtime. Preparation and the draw
+// of a Move's account both ask it, so they agree which launch the Move makes.
+// It queries the target, so callers run it outside the runtime owner.
+func (c *Controller) MoveContainerReplacement(source *core.SessionRecord, environment MoveEnvironment, retry bool, executor core.CommandExecutor) (*core.ContainerUpgradePreview, error) {
+	// Replacing a parked container would wake it with its old profile.
+	if retry || *environment.Selection.TargetTemplateID != source.TargetTemplateID || environment.InPlace || source.State == core.SessionStateParked {
+		return nil, nil
+	}
+	settings := core.ContainerSettingsChange{
+		ResourceAllocation: MoveRequestedAllocation(&c.State, source, &environment.Selection),
+		Mounts:             slices.Clone(environment.Mounts),
+	}
+	plan, planned, err := c.PlanContainerSettingsReplacement(source.ID, "preview", &settings, executor)
+	if err != nil || !planned {
+		return nil, err
+	}
+	preview := plan.SettingsPreview(source.ID, settings)
+	return &preview, nil
+}
+
+// ContainerSettingsWithProfileMoveRefusal refuses a Move that replaces the
+// container and also changes the profile or delegation policy.
+func ContainerSettingsWithProfileMoveRefusal() core.Refusal {
+	return core.RefusalPreconditionf(
+		"Apply the container size and mounts first, then Move to change the profile or policy.",
+	).WithCode("container-settings-with-profile-move")
+}
+
+// MoveLaunchSite is where a Move of source to targetID launches. A Move that
+// keeps the runtime (in place, or a container replacement) launches at the
+// session's recorded runtime, under the destination template that settling
+// records (workerlaunch reads it the same way); any other Move records a new
+// runtime from the destination template, as provisioning does. Preparation
+// and the draw of a Move's account both ask it, so they check the same site.
+func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string, keepsRuntime bool) (core.LaunchSite, error) {
+	if keepsRuntime {
 		runtime, err := core.TargetRuntimeSettingsFor(source.ID, targetID, source.MachineID, source.Target, source.TargetRuntime, &c.Config)
 		if err != nil {
 			return core.LaunchSite{}, err
@@ -824,9 +846,11 @@ func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string,
 	return runtime.LaunchSite()
 }
 
-// moveLaunchRefusal is why the Move's launch of profile would refuse it, as a
-// precondition refusal, or nil, asked at the site MoveLaunchSite names.
-func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
+// launchRefusal is why launching profile for source would refuse it, as a
+// precondition refusal, or nil, asked at the site MoveLaunchSite names. Move
+// preparation asks it for the launch a Move makes; the container replacement
+// planner asks it for the relaunch in the retained runtime.
+func (c *Controller) launchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
 	site, err := c.MoveLaunchSite(source, targetID, inPlace)
 	if err != nil {
 		return err

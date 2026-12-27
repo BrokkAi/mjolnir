@@ -973,7 +973,7 @@ func TestDeploymentCapacityTargetsIgnoreBareSessionChurn(t *testing.T) {
 					directory := *record.ProjectDirectory
 					projectDirectory = &directory
 				}
-				storage := core.SessionStoragePathsOf(record.Target, record.ID, projectDirectory)
+				storage := core.SessionStoragePathsOf(record.Target, record.ID, record.HarnessKind, projectDirectory)
 				for _, path := range storage.All() {
 					if local {
 						if !slices.Contains(active[0].LocalStoragePaths, path) {
@@ -981,7 +981,7 @@ func TestDeploymentCapacityTargetsIgnoreBareSessionChurn(t *testing.T) {
 						}
 					} else {
 						found := false
-						for _, argument := range active[0].Probes[0].Args {
+						for _, argument := range active[0].StorageProbes[0].Args {
 							if strings.Contains(argument, path) {
 								found = true
 							}
@@ -1080,13 +1080,24 @@ func TestTargetReturnsDockerPreflightWarning(t *testing.T) {
 
 // A session that left its target can keep the locator: a stopped one while
 // cleanup is deferred, a lost one naming a removed host whose name may now
-// belong to another machine. Git status, the working context and the export
-// layout ask core.SessionRecord.HasLiveCheckout like every other checkout
-// reader, so none of them runs a command on that target (#3120).
+// belong to another machine, and a failed one with a recovery copy whose
+// target was confirmed missing. Git status, the working
+// context and the export layout ask core.SessionRecord.HasLiveCheckout like
+// every other checkout reader, so none of them runs a command on that target
+// (#3120, #3152).
 func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
-	for _, state := range []core.SessionState{core.SessionStateStopped, core.SessionStateLost, core.SessionStateDestroyedWithDataLoss} {
+	type left struct {
+		state core.SessionState
+		kind  core.SessionFailureKind
+	}
+	for _, left := range []left{
+		{core.SessionStateStopped, ""}, {core.SessionStateLost, ""}, {core.SessionStateDestroyedWithDataLoss, ""},
+		{core.SessionStateError, core.SessionFailureTargetMissing},
+	} {
+		state := left.state
 		session := RawSessionOn("localhost", "/home/dev/project")
 		session.State = state
+		session.PlacementLoss = left.kind
 		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/.local/share/hel/workers/" + session.ID}
 		config := worktreeTestsLocalBareConfig()
 		config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
@@ -1101,11 +1112,11 @@ func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
 		_, layoutErr := controller.SessionExportLayout(session.ID, executor)
 		for name, err := range map[string]error{"git status": statusErr, "working context": workingErr, "export layout": layoutErr} {
 			if err == nil || !strings.Contains(err.Error(), "has no live target") {
-				t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", name, state, err)
+				t.Errorf("%s of a %s %s session that keeps its locator: got %v, want the no-live-target refusal", name, state, left.kind, err)
 			}
 		}
 		if commands != 0 {
-			t.Errorf("%d commands reached the %s session's target", commands, state)
+			t.Errorf("%d commands reached the %s %s session's target", commands, state, left.kind)
 		}
 	}
 }

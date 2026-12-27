@@ -6822,6 +6822,20 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older session writers name columns, preserving nullable
+	// placement_loss. Their worker state updates also fire the clearing trigger.
+	// An older daemon does not clear it when a save releases the target
+	// (replaceTargetsWithParent), so at worst the loss stays until the next
+	// Resume reaches a worker. Sessions that failed for a missing target
+	// before this revision stay NULL until Resume or a new observation
+	// (#3213): their fault history cannot tell a lost target from a worker's
+	// harness fault without reading their whole event history.
+	if version < placementLossRevision {
+		if err := migratePlacementLoss(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -6947,6 +6961,37 @@ func goneSessionRowsV188SQL(gone string) string {
 func goneSessionRowsV189SQL(gone string) string {
 	return goneSessionRowsV188SQL(gone) + ` DELETE FROM decision_card_appends WHERE session_id = ` + gone + `.session_id;
  DELETE FROM decision_cards WHERE session_id = ` + gone + `.session_id;`
+}
+
+// migratePlacementLoss is revision 236: sessions record a confirmed missing
+// target, and a worker state clears it.
+func migratePlacementLoss(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "sessions", "placement_loss")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN placement_loss TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS clear_placement_loss
+        AFTER UPDATE OF state ON sessions
+        WHEN NEW.placement_loss IS NOT NULL AND NEW.state IN ('running', 'disconnected', 'checkpointing', 'parked')
+        BEGIN
+            UPDATE sessions SET placement_loss=NULL WHERE session_id=NEW.session_id;
+        END;
+        INSERT INTO schema_migrations(version, applied_at)
+            VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, placementLossRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateAdoptedWorkspaceGuess is revision 228: sessions keep the workspace

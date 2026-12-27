@@ -483,6 +483,11 @@ type MoveEnvironment struct {
 	Mounts []core.AdditionalMount
 	// InPlace is whether the Move keeps the session's environment.
 	InPlace bool
+	// AttachesDirectories is whether the session's workspace after the Move
+	// opens attached directories, as core.WorkspaceLaunchRefusal reads it:
+	// the kept environment's own when InPlace, as the in-place restore
+	// reads them, otherwise those the destination attaches of Mounts.
+	AttachesDirectories bool
 	// ResolvedByDefault is whether the size applied is the destination's
 	// default.
 	ResolvedByDefault bool
@@ -492,9 +497,11 @@ type MoveEnvironment struct {
 // settings the destination holds and then whether the Move keeps the
 // session's environment. Preparation seals what it returns and the draw of
 // the Move's account asks it the same question, so no second reader can
-// disagree about which environment the Move launches in. Previous is the
-// session's stored Move operation. Limits are the destination host's latest
-// totals, as for PrepareMoveSessionControlled.
+// disagree about which environment the Move launches in. A Move that does not
+// keep the environment may still replace the container with its storage
+// kept; MoveContainerReplacement answers that. Previous is the session's
+// stored Move operation. Limits are the destination host's latest totals, as
+// for PrepareMoveSessionControlled.
 func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selection core.MoveSelection, previous *core.MoveOperation, limits *core.HostContainerSize) (MoveEnvironment, error) {
 	if selection.TargetTemplateID == nil {
 		return MoveEnvironment{}, errors.New("a Move's environment is decided for a named destination")
@@ -546,12 +553,23 @@ func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selectio
 	if previous != nil && !previous.QueueAdmissionStarted && !previous.IsResolved() && previous.RecoverySession != nil {
 		sourceRecord = previous.RecoverySession
 	}
+	// A target can be redefined under a running session, so a kept
+	// environment answers for itself rather than its target's definition.
+	attaches := core.AttachesDirectories(target, len(mounts) != 0)
+	if inPlace {
+		checkout, err := c.State.Checkout(source.ID)
+		if err != nil {
+			return MoveEnvironment{}, err
+		}
+		_, attaches = source.WorkspaceRoots(checkout, &c.Config)
+	}
 	return MoveEnvironment{
-		LaunchSource:      sourceRecord,
-		Selection:         selection,
-		Mounts:            mounts,
-		InPlace:           inPlace,
-		ResolvedByDefault: resolvedByDefault,
+		LaunchSource:        sourceRecord,
+		Selection:           selection,
+		Mounts:              mounts,
+		InPlace:             inPlace,
+		AttachesDirectories: attaches,
+		ResolvedByDefault:   resolvedByDefault,
 	}, nil
 }
 

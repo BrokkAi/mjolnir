@@ -896,7 +896,7 @@ Most behavior belongs in [configuration](/configuration/). These environment var
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | Muse configuration and external native session storage roots, respectively. |
 | `GH_TOKEN` / `GITHUB_TOKEN` | GitHub token synced into every live session that has GitHub credentials, when neither `[github] session_token_path` nor `[github.app]` is configured. |
 | `SLOPCOP_TOKEN` / `SLOPCOP_SERVICE` | slopcop login synced into every live target except a bare runtime on this machine. They outrank the login `slopcop login` stored, as they do for slopcop itself. |
-| `GIT_SSH_COMMAND` | SSH command for the Git the daemon runs to reach a remote: the clone cache (on this computer or the SSH machine that holds it), checkpoint base checks, managed worktree and publication checks on this computer, and a Move's read of its source. Unset, the checks on this computer use a `core.sshCommand` set in Git's configuration, and otherwise those commands use a non-interactive command that trusts a new host key on first use. Git that runs on a target follows that target's own SSH settings. |
+| `GIT_SSH_COMMAND` | SSH command for Git on the machine where it runs. For the clone cache and checks against a project's Git remote, Mjolnir uses that machine's `GIT_SSH_COMMAND`, then Git's `core.sshCommand`, then a non-interactive command that trusts a new host key on first use. Set the command on each SSH host that runs Git. Mjolnir does not forward the controller's setting. |
 | `RUST_LOG` | Controller logging filter. |
 
 Setting `MJ_WORKER_URL` requires `MJ_WORKER_SHA256`; an unverified downloaded worker is not accepted. A digest set without a URL is ignored.

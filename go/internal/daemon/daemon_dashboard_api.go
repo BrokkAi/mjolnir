@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -96,10 +97,10 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if !bare && request.MoveSessionID == nil {
 		host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
 	}
-	// A Move is decided from the selection preparation seals, by the one
-	// function preparation uses: whether it keeps the session's environment
-	// and which attached directories it opens depend on its size and mounts
-	// as much as on its target.
+	// A Move is decided from the selection preparation seals, by the
+	// functions preparation uses: whether it keeps the session's
+	// environment, replaces its container, and which attached directories it
+	// opens depend on its size and mounts as much as on its target.
 	if request.MoveSessionID != nil {
 		selection := core.MoveSelection{
 			SessionID:               *request.MoveSessionID,
@@ -116,16 +117,45 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
 			return "", err
 		}
-		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, resolved.InPlace)
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
+		defer executor.CancelOnDrop().Cancel()
+		replacement, err := blockingTask(ctx, "plan Move container replacement", func() (*core.ContainerUpgradePreview, error) {
+			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor)
+		})
+		if err != nil {
+			return "", err
+		}
+		providerOf := func(profile core.HarnessProfile) (core.QuotaProvider, error) {
+			return blocking(ctx, func() (core.QuotaProvider, error) {
+				return profile.QuotaProvider(), nil
+			})
+		}
+		// A replacement relaunches the session's current profile, and
+		// preparation refuses any other, so Auto resolves to it.
+		if replacement != nil {
+			id := current.source.LastProfile
+			if profile, ok := config.Profiles[id]; request.ProfileID == nil && ok {
+				provider, err := providerOf(profile)
+				if err != nil {
+					return "", err
+				}
+				if provider == request.Provider {
+					request.ProfileID = &id
+				}
+			}
+			if request.ProfileID == nil || *request.ProfileID != id {
+				return "", controller.ContainerSettingsWithProfileMoveRefusal()
+			}
+		}
+		keeps := resolved.InPlace || replacement != nil
+		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, keeps)
 		if err != nil {
 			return "", err
 		}
 		var bundle *core.ProjectBundle
-		if !bare {
-			host.HasAdditionalMounts = len(resolved.Mounts) != 0
-			if resolved.InPlace {
-				bundle = current.bundle
-			}
+		host.HasAdditionalMounts = resolved.AttachesDirectories
+		if !bare && keeps {
+			bundle = current.bundle
 		}
 		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)
@@ -140,9 +170,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if !ok {
 				return "", core.RefusalPreconditionf("profile %s is not eligible for this Move", *request.ProfileID)
 			}
-			provider, err := blocking(ctx, func() (core.QuotaProvider, error) {
-				return profile.QuotaProvider(), nil
-			})
+			provider, err := providerOf(profile)
 			if err != nil {
 				return "", err
 			}

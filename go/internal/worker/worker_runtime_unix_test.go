@@ -1668,7 +1668,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		t.Fatal("the restart reused the running harness's gitconfig")
 	}
 	exportEnvironment := map[string]string{}
-	if err := AttachSessionGitEnvironment(root, exportEnvironment, false); err != nil {
+	if _, err := AttachSessionGitEnvironment(root, exportEnvironment, false); err != nil {
 		t.Fatal(err)
 	}
 	if rejectOptOut {

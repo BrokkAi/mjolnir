@@ -771,6 +771,9 @@ func TestManagedChildrenCancelQuestionsAndKeepApprovalsForAPerson(t *testing.T) 
 				for found := false; !found; {
 					switch event := probe.event().(type) {
 					case core.RuntimeEventElicitationRequested:
+						if !event.DelegatedToParent {
+							t.Fatalf("%s: the question was not recorded as delegated to the parent: %+v", harness, event)
+						}
 						request, found = event.Request, true
 					case core.RuntimeEventWarning:
 						t.Fatalf("%s: %s", harness, event.Message)
@@ -783,14 +786,6 @@ func TestManagedChildrenCancelQuestionsAndKeepApprovalsForAPerson(t *testing.T) 
 				}
 				if jsonAt(answer, "result", "action") != "cancel" {
 					t.Fatalf("answer = %v", answer)
-				}
-				for {
-					if resolved, ok := probe.event().(core.RuntimeEventElicitationResolved); ok {
-						if resolved.ElicitationID != request.ID || resolved.Action != "cancel" || resolved.Reply != nil {
-							t.Fatalf("cancellation is not a parent answer: %+v", resolved)
-						}
-						break
-					}
 				}
 				if probe.resolve(request.ID, core.ElicitationResponse{Action: core.ElicitationResponseCancel}) == nil {
 					t.Fatal("the form must no longer be externally answerable")

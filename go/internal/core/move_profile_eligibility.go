@@ -57,7 +57,7 @@ func (r MoveProfileRestrictions) RejectsReviewerHarness(harness HarnessKind) boo
 }
 
 // WorkspaceRefusal is why harness cannot open this session's workspace after a
-// Move that keeps attached directories (keepsAttached) or keeps none. Move
+// Move whose destination opens attached directories (keepsAttached) or none. Move
 // preparation, the Move's automatic draw and its pinned check all decide by it.
 func (r MoveProfileRestrictions) WorkspaceRefusal(harness HarnessKind, keepsAttached bool) (l10n.Message, bool) {
 	return WorkspaceLaunchRefusal(harness, r.bundle, keepsAttached)

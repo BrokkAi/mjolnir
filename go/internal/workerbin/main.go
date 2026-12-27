@@ -541,6 +541,11 @@ type workerCommandPushBranch struct {
 	// a Windows worker from before #2639 did not, and refuses the unknown
 	// option, so the daemon runs the push on its current build instead.
 	sessionGitEnvironment bool
+	// githubCredential is the core.BranchPushGithubCredential the daemon
+	// resolved, or empty for the session's stored token. A worker from
+	// before #3156 refuses the option, so the daemon runs the push on its
+	// current build instead.
+	githubCredential string
 }
 
 func (workerCommandInspectRoot) isWorkerCommand()            {}
@@ -692,7 +697,7 @@ func bootstrapLoginEnvironment(ctx context.Context, parsed *cli, owner *worker.W
 		// session's Git setup in this process (adoptBranchPushEnvironment).
 		if args, ok := parsed.command.(commandWorker); ok {
 			if push, ok := args.command.(workerCommandPushBranch); ok {
-				return adoptBranchPushEnvironment(ctx, push.root)
+				return adoptBranchPushEnvironment(ctx, push)
 			}
 		}
 		return nil
@@ -728,12 +733,12 @@ func bootstrapLoginEnvironment(ctx context.Context, parsed *cli, owner *worker.W
 // branch push from root runs Git in, as the login re-exec does on Unix: the
 // account's, with the session's target settings and Git setup. Git, and the
 // session's launchers it finds first on PATH, inherit it.
-func adoptBranchPushEnvironment(ctx context.Context, root string) error {
+func adoptBranchPushEnvironment(ctx context.Context, push workerCommandPushBranch) error {
 	environment, err := harnessinstall.Discover(ctx)
 	if err != nil {
 		return err
 	}
-	if err := applyBranchPushSettings(environment, root); err != nil {
+	if err := applyBranchPushSettings(environment, push, os.Stdin); err != nil {
 		return err
 	}
 	removePrivateSettings(environment)
@@ -747,17 +752,38 @@ func adoptBranchPushEnvironment(ctx context.Context, root string) error {
 	return nil
 }
 
-// applyBranchPushSettings puts the target settings of the session at root and
-// its Git setup (worker.AttachSessionGitEnvironment) onto environment. A
-// session whose settings or setup cannot be read pushes nothing: Git with
-// the account's own settings could push as the account.
-func applyBranchPushSettings(environment harnessinstall.LoginEnvironmentEnvironment, root string) error {
-	launch, err := branchExportSettings(root)
+// applyBranchPushSettings puts the target settings of the session at
+// push.root, its Git setup (worker.AttachSessionGitEnvironment) and the GitHub
+// credential the daemon resolved (worker.ApplyBranchPushGithubCredential)
+// onto environment. A session whose settings or setup cannot be read pushes
+// nothing: Git with the account's own settings could push as the account.
+// It runs once per push, so it reads the token from input; a credential-free
+// session ignores the credential and never reads it.
+func applyBranchPushSettings(environment harnessinstall.LoginEnvironmentEnvironment, push workerCommandPushBranch, input io.Reader) error {
+	launch, err := branchExportSettings(push.root)
 	if err != nil {
 		return fmt.Errorf("load branch export target settings; %s: %w", worker.SessionSetupGuidance, err)
 	}
 	core.ApplyEnvironmentForTarget(environment, launch.TargetEnvironment, core.ThisMachineOS())
-	return worker.AttachSessionGitEnvironment(root, environment, launch.NoGithubCredentials)
+	setup, err := worker.AttachSessionGitEnvironment(push.root, environment, launch.NoGithubCredentials)
+	if err != nil {
+		return err
+	}
+	if push.githubCredential == "" || launch.NoGithubCredentials {
+		return nil
+	}
+	credential := core.BranchPushGithubCredential(push.githubCredential)
+	var token string
+	if credential == core.BranchPushGithubToken {
+		bytes, err := io.ReadAll(io.LimitReader(input, core.MaxGithubTokenBytes+1))
+		if err != nil {
+			return fmt.Errorf("read the branch push's GitHub token: %w", err)
+		}
+		if token, err = core.ValidateGithubToken(bytes); err != nil {
+			return fmt.Errorf("read the branch push's GitHub token: %w", err)
+		}
+	}
+	return worker.ApplyBranchPushGithubCredential(environment, setup, credential, token)
 }
 
 func branchExportSettings(root string) (core.WorkerLaunchConfig, error) {
@@ -1603,7 +1629,14 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 	case workerCommandPushBranch:
 		pushed, failure := checkpoint.PushBranch(checkpoint.SystemGit{}, command.repository, command.branch)
 		if failure != nil {
-			return pushError(failure)
+			var token string
+			// A hook's output in the error may hold the push's token. On Unix
+			// the parent read it from stdin before the re-exec, so it is here
+			// only as GH_TOKEN.
+			if command.githubCredential == string(core.BranchPushGithubToken) {
+				token = os.Getenv("GH_TOKEN")
+			}
+			return pushError(failure, token)
 		}
 		return printJSONLine(pushed)
 	}
@@ -1682,7 +1715,16 @@ func exportError(err error) error {
 // missing remote, an invalid branch, a folder in no repository and a remote
 // branch that has commits the session lacks are refusals; a push that ran
 // and failed otherwise stays an ordinary error.
-func pushError(err checkpoint.PushBranchError) error {
+func pushError(err checkpoint.PushBranchError, token string) error {
+	// Git's output, which holds the hooks' output, may hold token, the
+	// push's GitHub token: a hook can print its environment. The redacted
+	// error keeps no cause that Unwrap could still reach.
+	diagnostic := func(cause error) error {
+		if cause == nil || token == "" {
+			return cause
+		}
+		return errors.New(strings.ReplaceAll(cause.Error(), token, "[redacted]"))
+	}
 	switch err := err.(type) {
 	case nil:
 		return nil
@@ -1693,9 +1735,9 @@ func pushError(err checkpoint.PushBranchError) error {
 	case checkpoint.PushBranchErrorNotInRepository:
 		return wordedRefusal(err.Words(), nil)
 	case checkpoint.PushBranchErrorNonFastForward:
-		return wordedRefusal(err.Words(), err.Err)
+		return wordedRefusal(err.Words(), diagnostic(err.Err))
 	case checkpoint.PushBranchErrorFailed:
-		return err.Err
+		return diagnostic(err.Err)
 	default:
 		return err
 	}

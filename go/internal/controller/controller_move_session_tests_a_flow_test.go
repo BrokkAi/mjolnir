@@ -266,8 +266,11 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	profile := "muse"
 	controller.Config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
 	controller.Config.Targets["other"] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	controller.Config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
 	remote := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
+		case "detect target platform":
+			return core.CommandOutput{}, fmt.Errorf("stop at remote preflight")
 		case "verify SSH connectivity":
 			return core.CommandOutput{}, nil
 		case "verify control-state transfer support":
@@ -281,11 +284,11 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 		mounts  *[]core.AdditionalMount
 		refused bool
 	}{
-		{"other", nil, true}, {"other", &[]core.AdditionalMount{}, false}, {"bare", nil, false},
+		{"nitro", nil, false}, {"other", nil, true}, {"other", &[]core.AdditionalMount{}, false}, {"bare", nil, false},
 	} {
 		selection := core.MoveSelection{SessionID: session.ID, ProfileID: &profile, TargetTemplateID: &tc.target, AdditionalMounts: tc.mounts, ClearResourceAllocation: true}
 		var executor core.CommandExecutor = core.ProcessExecutor{}
-		if tc.target == "other" {
+		if tc.target != "bare" {
 			executor = remote
 		}
 		_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil)
@@ -294,10 +297,33 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 			if err == nil || err.Error() != reason.English() {
 				t.Errorf("inherited directories: %v", err)
 			}
+		} else if tc.target == "nitro" {
+			requireErrorContains(t, err, "stop at remote preflight")
 		} else if err != nil {
 			t.Errorf("without directories on %s: %v", tc.target, err)
 		}
 	}
+	t.Run("reconfigured-podman", func(t *testing.T) {
+		live := session
+		live.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		runtimeSettings := core.TargetRuntimeSettingsFromTemplate(controller.Config.Targets["podman"])
+		runtimeSettings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: live.AdditionalMounts}
+		live.TargetRuntime = &runtimeSettings
+		requireNoError(t, store.SaveSession(&live))
+		controller.State.Sessions.Insert(live.ID, live)
+		controller.Config.Targets["podman"] = controller.Config.Targets["nitro"]
+		selection := core.MoveSelection{SessionID: live.ID, TargetTemplateID: &live.TargetTemplateID, ProfileID: &profile}
+		resolved, err := controller.ResolveMoveEnvironment(&live, selection, nil, nil)
+		requireNoError(t, err)
+		if !resolved.InPlace {
+			t.Fatal("profile-only Move should keep the live Podman container")
+		}
+		_, err = controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, remote, nil)
+		reason, _ := core.WorkspaceLaunchRefusal(core.HarnessKindMuse, nil, true)
+		if err == nil || err.Error() != reason.English() {
+			t.Errorf("live directories: %v", err)
+		}
+	})
 }
 
 // A Move that only resizes a running session's container offers to replace the
@@ -344,6 +370,13 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		}
 		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
 	}}
+	// The replacement relaunches the current profile in the retained runtime,
+	// and the planner refuses it when that profile cannot log in there: its
+	// key is set in neither the retained runtime nor the host.
+	t.Setenv("RESIZE_KEY", "")
+	keylessHome := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(keylessHome, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'RESIZE_KEY'\n"), 0o600))
+	config.Profiles["keyless"] = core.NewHarnessProfile(core.HarnessKindCodex, keylessHome)
 	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
 		for _, profile := range []string{"source", "other"} {
 			session.State = state
@@ -371,6 +404,21 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 				t.Errorf("%s with profile %s: replaces its container %v, in place %v", state, profile, replaces, prepared.InPlace)
 			}
 		}
+	}
+	session.State, session.LastProfile = core.SessionStateRunning, "keyless"
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	keyless := "keyless"
+	_, err = controller.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{
+		SessionID:          session.ID,
+		ProfileID:          &keyless,
+		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+		SkipKeepPaths:      []string{},
+	}, executor, nil)
+	if err == nil || !strings.Contains(err.Error(), "RESIZE_KEY") {
+		t.Errorf("a running session resized with a current profile that cannot log in at the retained runtime: %v", err)
 	}
 }
 

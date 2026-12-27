@@ -180,3 +180,245 @@ func TestMjolnirLiveParity(t *testing.T) {
 		}
 	}
 }
+
+func sendMessageContent(text string) []acp.ToolCallContent {
+	return []acp.ToolCallContent{{
+		Kind:    acp.ToolCallContentKindContent,
+		Content: &acp.Content{Content: acp.ContentBlock{Kind: acp.ContentBlockKindText, Text: &acp.TextContent{Text: text}}},
+	}}
+}
+
+// A send_message summary names its recipients by session title, read from
+// the result wherever a harness delivers it, and falls back to the call's ids.
+func TestMjolnirSendMessageSummaryNamesRecipientsFromResult(t *testing.T) {
+	const input = `{"session_id":"0e37f2940123","message":"private"}`
+	const fixTitle = `{\"session_title\":\"Fix auth bug\",\"status\":\"accepted\"}`
+	batch := func(entries ...string) string { return `{"results":[` + strings.Join(entries, ",") + `]}` }
+	titled := func(id, title string) string {
+		return `{"session_id":"` + id + `","session_title":"` + title + `"}`
+	}
+	for _, tc := range []struct {
+		name, output, contentText string
+		failed                    bool
+		want                      string
+	}{
+		{name: "direct", output: `{"session_title":"Fix auth bug","status":"accepted"}`, want: "mj_send_message Fix auth bug"},
+		{name: "codex result envelope", output: `{"result":{"content":[{"type":"text","text":"` + fixTitle + `"}]}}`, want: "mj_send_message Fix auth bug"},
+		{name: "structuredContent", output: `{"structuredContent":{"session_title":"Fix auth bug"}}`, want: "mj_send_message Fix auth bug"},
+		{name: "content text", contentText: `{"session_title":"Fix auth bug"}`, want: "mj_send_message Fix auth bug"},
+		{name: "two recipients", output: batch(titled("a", "map-tests"), titled("b", "fix-bug")), want: "mj_send_message map-tests, fix-bug"},
+		{name: "three recipients", output: batch(titled("a", "map-tests"), titled("b", "fix-bug"), titled("c", "docs")), want: "mj_send_message map-tests, fix-bug +1"},
+		{name: "one recipient untitled", output: batch(`{"recipient":"fedcba9876543210"}`, titled("b", "fix-bug")), want: "mj_send_message fedcba98, fix-bug"},
+		{name: "no title", output: `{"status":"accepted","via":"mailbox"}`, want: "mj_send_message 0e37f294"},
+		{name: "batch without titles", output: batch(`{"session_id":"a"}`), want: "mj_send_message 0e37f294"},
+		{name: "secret title", output: `{"session_title":"ghp_123456789012345678901234567890123456"}`, want: "mj_send_message 0e37f294"},
+		{name: "failed call", output: `{"session_title":"Fix auth bug"}`, failed: true, want: "mj_send_message 0e37f294"},
+	} {
+		call := newTranscriptTestCall("id", "mj-agents.send_message").rawInput(input).build()
+		if tc.output != "" {
+			call.RawOutput = json.RawMessage(tc.output)
+		}
+		if tc.contentText != "" {
+			call.Content = sendMessageContent(tc.contentText)
+		}
+		if tc.failed {
+			status := acp.ToolCallStatusFailed
+			call.Status = &status
+		}
+		p := ToolCallPresentation(call)
+		wantKind := core.ToolSummarySourceKindRawOutput
+		if tc.want == "mj_send_message 0e37f294" {
+			wantKind = core.ToolSummarySourceKindRawInput
+		}
+		if p.Summary != tc.want || p.SourceKind != wantKind || strings.Contains(p.Source.Text(), "private") ||
+			strings.Contains(p.Source.Text(), "ghp_") || ToolCommandPreview(call) != nil {
+			t.Errorf("%s: got %q (%v) from %q, want %q", tc.name, p.Summary, p.SourceKind, p.Source.Text(), tc.want)
+		}
+	}
+	control := newTranscriptTestCall("id", "mj-agents.send_message").rawInput(input).rawOutput(map[string]any{"session_title": "Fix\x1b[31m auth\x07 bug"}).build()
+	if p := ToolCallPresentation(control); strings.ContainsAny(p.Summary, "\x1b\x07") || !strings.HasPrefix(p.Summary, "mj_send_message Fix") {
+		t.Errorf("control characters: %q", p.Summary)
+	}
+}
+
+func TestMjolnirSendMessageTitleSurvivesRetention(t *testing.T) {
+	body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{
+		"toolCallId": "x", "title": "send_message", "status": "completed",
+		"rawOutput": map[string]any{"status": "accepted", "session_title": "Fix auth bug"},
+		"rawInput":  map[string]any{"server": "mj_agents", "tool": "send_message", "arguments": map[string]any{"session_id": "0e37f2940123", "message": "private"}},
+	}))})
+	enrichSettledToolAt(&body, 0, 0)
+	const want = "mj_send_message Fix auth bug"
+	if got := body.(core.TranscriptBodyTool).Presentation; got.Summary != want || got.CommandPreview != nil || got.ErrorSnippet != nil {
+		t.Fatal(got)
+	}
+	if !CompactToolCallForRetention(&body) {
+		t.Fatal("not compacted")
+	}
+	tool := body.(core.TranscriptBodyTool)
+	call, err := tool.Call.Decode()
+	if err != nil || call.RawInput != nil || call.RawOutput != nil {
+		t.Fatalf("%+v %v", call, err)
+	}
+	tool.Presentation.SummaryVersion--
+	if p := MaterializedToolCallPresentation(tool.Presentation, &call); p.Summary != want || p.CommandPreview != nil || p.ErrorSnippet != nil {
+		t.Fatal(p)
+	}
+}
+
+// The live entry and the stored call give one summary at every step, the
+// result's names surviving the status and title updates that follow it.
+func TestMjolnirSendMessageLiveParity(t *testing.T) {
+	const fixTitle = `{"session_title":"Fix auth bug"}`
+	completed := acp.ToolCallStatusCompleted
+	for name, result := range map[string]acp.ToolCallUpdate{
+		"raw output": {RawOutput: json.RawMessage(fixTitle), Status: &completed},
+		"content":    {Content: sendMessageContent(fixTitle), Status: &completed},
+	} {
+		call := newTranscriptTestCall("id", "mj_agents: send_message").kind(acp.ToolKindFetch).status(acp.ToolCallStatusPending).build()
+		var entries []core.ChatEntry
+		ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
+		otherChannelNoise := acp.ToolCallUpdate{Content: sendMessageContent("delivered")}
+		if name == "content" {
+			otherChannelNoise = acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"status":"accepted"}`)}
+		}
+		steps := []struct {
+			update acp.ToolCallUpdate
+			want   string
+		}{
+			{acp.ToolCallUpdate{RawInput: json.RawMessage(`{"session_id":"0e37f2940123"}`)}, "mj_send_message 0e37f294"},
+			{result, "mj_send_message Fix auth bug"},
+			{otherChannelNoise, "mj_send_message Fix auth bug"},
+			{acp.ToolCallUpdate{Status: &completed}, "mj_send_message Fix auth bug"},
+			{acp.ToolCallUpdate{Title: new("mj-agents.send_message")}, "mj_send_message Fix auth bug"},
+			{acp.ToolCallUpdate{Status: new(acp.ToolCallStatusFailed)}, "mj_send_message 0e37f294"},
+			{acp.ToolCallUpdate{Status: &completed}, "mj_send_message Fix auth bug"},
+		}
+		for i, step := range steps {
+			u := step.update
+			u.ToolCallID = call.ToolCallID
+			UpdateToolCall(call, &u)
+			ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &u})
+			p := ToolCallPresentation(call)
+			if p.ToolKind != acp.ToolKindFetch || entries[0].ToolPresentation.ToolKind != acp.ToolKindFetch || p.Summary != step.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
+				t.Fatalf("%s step %d: live %+v vs stored %+v, want %q", name, i, entries[0].ToolPresentation, p, step.want)
+			}
+		}
+	}
+	// Replacing rawOutput with {} falls back to an earlier titled content block,
+	// and replacing content with plain text falls back to the input ID.
+	call := newTranscriptTestCall("id2", "mj-agents.send_message").kind(acp.ToolKindFetch).rawInput(`{"session_id":"0e37f2940123"}`).build()
+	var entries []core.ChatEntry
+	ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
+	for i, step := range []struct {
+		update acp.ToolCallUpdate
+		want   string
+	}{
+		{acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"session_title":"FromRaw"}`)}, "mj_send_message FromRaw"},
+		{acp.ToolCallUpdate{Content: sendMessageContent(`{"session_title":"FromContent"}`)}, "mj_send_message FromRaw"},
+		{acp.ToolCallUpdate{RawOutput: json.RawMessage(`{}`)}, "mj_send_message FromContent"},
+		{acp.ToolCallUpdate{Content: sendMessageContent("plain")}, "mj_send_message 0e37f294"},
+	} {
+		u := step.update
+		u.ToolCallID = call.ToolCallID
+		UpdateToolCall(call, &u)
+		ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &u})
+		p := ToolCallPresentation(call)
+		if p.Summary != step.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
+			t.Fatalf("fallback step %d: live %+v vs stored %+v, want %q", i, entries[0].ToolPresentation, p, step.want)
+		}
+	}
+}
+
+func TestMjolnirSubscribeSummary(t *testing.T) {
+	const result = `{"number":42,"title":"Fix crash"}`
+	const want = "mj_gh_subscribe #42 (Fix crash)"
+	for _, output := range []string{result, `{"structuredContent":` + result + `}`, `{"result":{"content":[{"type":"text","text":"{\"number\":42,\"title\":\"Fix crash\"}"}]}}`} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(`{"target":"42"}`).rawOutput(output).build()
+		if p := ToolCallPresentation(call); p.Summary != want || p.SourceKind != core.ToolSummarySourceKindRawOutput {
+			t.Errorf("%s: %+v", output, p)
+		}
+	}
+	for _, tc := range []struct{ input, output, want string }{
+		{`{"target":"42"}`, `{"owner":"BrokkAi","repo":"mjolnir","number":42,"title":"Fix crash"}`, "mj_gh_subscribe BrokkAi/mjolnir#42 (Fix crash)"},
+		{`{"target":"BrokkAi/other#42"}`, result, "mj_gh_subscribe BrokkAi/other#42 (Fix crash)"},
+		{`{"target":"https://github.com/BrokkAi/other/pull/42"}`, result, "mj_gh_subscribe BrokkAi/other#42 (Fix crash)"},
+		{`{"target":"BrokkAi/other#99"}`, result, "mj_gh_subscribe #42 (Fix crash)"},
+		{`{"target":"42"}`, `{"owner":"bad owner","repo":"mjolnir","number":42,"title":"Fix crash"}`, "mj_gh_subscribe #42 (Fix crash)"},
+	} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(tc.input).rawOutput(tc.output).build()
+		if p := ToolCallPresentation(call); p.Summary != tc.want || p.SourceKind != core.ToolSummarySourceKindRawOutput {
+			t.Errorf("%s / %s: got %+v, want %q", tc.input, tc.output, p, tc.want)
+		}
+	}
+	for _, output := range []string{`{"query":"open"}`, `{"number":42,"title":""}`, `{"number":42,"title":"ghp_123456789012345678901234567890123456"}`, `{"number":0,"title":"Bad"}`, `{"number":1.5,"title":"Bad"}`, `{"number":1e30,"title":"Bad"}`} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(`{"target":"42"}`).rawOutput(output).build()
+		if p := ToolCallPresentation(call); p.Summary != "mj_gh_subscribe #42" {
+			t.Errorf("%s: %+v", output, p)
+		}
+	}
+	completed := acp.ToolCallStatusCompleted
+	for name, update := range map[string]acp.ToolCallUpdate{
+		"content":    {Content: sendMessageContent(result), Status: &completed},
+		"raw output": {RawOutput: json.RawMessage(result), Status: &completed},
+	} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").kind(acp.ToolKindFetch).rawInput(`{"target":"42"}`).build()
+		var entries []core.ChatEntry
+		ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
+		steps := []struct {
+			update acp.ToolCallUpdate
+			want   string
+		}{
+			{update, want},
+			{acp.ToolCallUpdate{Status: &completed}, want},
+			{acp.ToolCallUpdate{Title: new("mj-util.gh_subscribe ")}, want},
+			{acp.ToolCallUpdate{Status: new(acp.ToolCallStatusFailed)}, "mj_gh_subscribe #42"},
+		}
+		for i, step := range steps {
+			u := step.update
+			u.ToolCallID = call.ToolCallID
+			if (i == 0 || i == 3) && !ToolCallUpdateChangesPresentation(call, &u) {
+				t.Fatalf("%s step %d: missed presentation change", name, i)
+			}
+			UpdateToolCall(call, &u)
+			ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &u})
+			p := ToolCallPresentation(call)
+			if p.ToolKind != acp.ToolKindFetch || entries[0].ToolPresentation.ToolKind != acp.ToolKindFetch || p.Summary != step.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
+				t.Fatalf("%s step %d: live %+v vs stored %+v, want %q", name, i, entries[0].ToolPresentation, p, step.want)
+			}
+		}
+	}
+}
+
+func TestMjolnirSubscribeRetention(t *testing.T) {
+	const result = `{"number":42,"title":"Fix crash"}`
+	for name, contentOnly := range map[string]bool{"raw output": false, "content only": true} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(`{"target":"42"}`).status(acp.ToolCallStatusCompleted).build()
+		if contentOnly {
+			call.Content = sendMessageContent(result)
+		} else {
+			call.RawOutput = json.RawMessage(result)
+		}
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+		enrichSettledToolAt(&body, 0, 0)
+		const want = "mj_gh_subscribe #42 (Fix crash)"
+		if p := body.(core.TranscriptBodyTool).Presentation; p.Summary != want || p.CommandPreview != nil || p.ErrorSnippet != nil {
+			t.Fatalf("%s: %+v", name, p)
+		}
+		if core.TranscriptBodyIsLegacyCompactedTool(body) {
+			t.Fatalf("%s: uncompacted call flagged as legacy compacted", name)
+		}
+		if !CompactToolCallForRetention(&body) {
+			t.Fatalf("%s: not compacted", name)
+		}
+		tool := body.(core.TranscriptBodyTool)
+		stored, err := tool.Call.Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tool.Presentation.SummaryVersion--
+		if p := MaterializedToolCallPresentation(tool.Presentation, &stored); p.Summary != want {
+			t.Fatalf("%s: %+v", name, p)
+		}
+	}
+}
