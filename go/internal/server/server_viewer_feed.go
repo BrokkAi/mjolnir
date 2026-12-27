@@ -55,14 +55,44 @@ type BrowserSource struct {
 // must see what the daemon has just committed (a saved or removed bundle, a
 // registered session) reads this, not state.snapshotRx: the watch follows
 // the daemon asynchronously, so a writer would otherwise have to refresh it
-// before answering. The caller gets a fixed message; the cause is logged.
+// before answering. A failed capture logs the cause and answers a fixed 503.
 func currentViewerSnapshot(state *serverState) (*ViewerSnapshot, error) {
 	views, err := state.browser.Views(nil)
 	if err != nil {
 		slog.Error("could not read browser view", "error", err.Error())
-		return nil, newApiError(http.StatusInternalServerError, "could not read viewer state") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
+		return nil, newApiError(http.StatusServiceUnavailable, "could not read viewer state") //l10n:ignore an internal failure that deliberately tells a browser only which step failed
 	}
 	return views.Current, nil
+}
+
+// decideOnView runs decide against snapshot, usually from state.snapshotRx.
+// The watch follows the daemon asynchronously and can miss a session just
+// registered. On that refusal alone, decide again on the daemon's newest
+// view. Reading it also advances the watch. Return the view that decided
+// so the caller reads the remaining facts from it. A failed read answers
+// that failure, never "unknown session".
+func decideOnView(state *serverState, snapshot *ViewerSnapshot, decide func(*ViewerSnapshot) error) (*ViewerSnapshot, error) {
+	err := decide(snapshot)
+	var unknown unknownSessionError
+	if !errors.As(err, &unknown) {
+		return snapshot, err
+	}
+	newest, readErr := currentViewerSnapshot(state)
+	if readErr != nil {
+		return nil, readErr
+	}
+	return newest, decide(newest)
+}
+
+// sessionView returns the view that lists id and its row.
+func sessionView(state *serverState, snapshot *ViewerSnapshot, id string) (*ViewerSnapshot, *ViewerSession, error) {
+	var row *ViewerSession
+	view, err := decideOnView(state, snapshot, func(view *ViewerSnapshot) error {
+		var err error
+		row, err = requireSessionRecord(view, id)
+		return err
+	})
+	return view, row, err
 }
 
 // encodedFrame is one server-sent event: its id and data.

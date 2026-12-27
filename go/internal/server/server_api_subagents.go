@@ -25,7 +25,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
-	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -57,7 +56,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	)
 	{
 		snapshot := state.snapshotRx.Borrow()
-		parent, err := requireSessionRecord(&snapshot, parentSessionID)
+		_, parent, err := sessionView(state, &snapshot, parentSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
@@ -122,14 +121,15 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, ApiFailureConflictf("sub-agent creation failed: %v", err)
 	}
 	selection.Reservation.CommitSession(&relation.ChildSessionID)
-	session, err := awaitSessionRecord(ctx, state, relation.ChildSessionID)
+	snapshot := state.snapshotRx.Borrow()
+	_, child, err := sessionView(state, &snapshot, relation.ChildSessionID)
 	if err != nil {
-		return nil, err
+		return nil, ApiFailureFromError(ctx, err)
 	}
 	return JSONResponse(http.StatusCreated, SubagentView{
 		ParentSessionID: parentSessionID,
 		TaskName:        relation.TaskName,
-		Session:         session,
+		Session:         ApiSessionFromViewer(child, requestLocalizer(ctx)),
 	}), nil
 }
 
@@ -1516,58 +1516,13 @@ func noProfileOffers(model string, offered []accounts.SubagentCandidate, unavail
 	return &candidateRefusal{base: message, status: http.StatusBadRequest, unchecked: slices.Clone(unavailable)}
 }
 
-// snapshotCatchUp is how long a just-created session is waited for in the
-// viewer snapshot.
-//
-// The snapshot is republished on a tick, so a child registered a moment ago is
-// usually not in it yet. Answering "unknown session" for a spawn that
-// succeeded tells the caller its child does not exist while that child is
-// starting, and invites it to spawn a second one.
-const snapshotCatchUp = 10 * time.Second
-
-func awaitSessionRecord(ctx context.Context, state *serverState, sessionID string) (ApiSession, error) {
-	snapshotRx := state.snapshotRx.Clone()
-	defer snapshotRx.Close()
-	deadline := time.NewTimer(snapshotCatchUp)
-	defer deadline.Stop()
-	for {
-		// The borrow ends before the wait: a reader that holds the snapshot
-		// across it would block every other reader.
-		snapshot := snapshotRx.Borrow()
-		if session, found := snapshot.Sessions.Get(sessionID); found {
-			return ApiSessionFromViewer(session, requestLocalizer(ctx)), nil
-		}
-		select {
-		case <-snapshotRx.ChangedReady():
-			if err := snapshotRx.Changed(ctx); err != nil {
-				if errors.Is(err, async.ErrChannelClosed) {
-					// The publisher is gone: nothing more will arrive.
-					return ApiSession{}, apiFailureShutdown(state)
-				}
-				return ApiSession{}, ApiFailureFromError(ctx, err)
-			}
-		case <-deadline.C:
-			snapshot := snapshotRx.Borrow()
-			record, err := requireSessionRecord(&snapshot, sessionID)
-			if err != nil {
-				return ApiSession{}, ApiFailureFromError(ctx, err)
-			}
-			return ApiSessionFromViewer(record, requestLocalizer(ctx)), nil
-		case <-state.shutdown.Done():
-			return ApiSession{}, apiFailureShutdown(state)
-		case <-ctx.Done():
-			return ApiSession{}, ApiFailureFromError(ctx, ctx.Err())
-		}
-	}
-}
-
 // listSubagents is `GET /api/v1/sessions/{session_id}/subagents`: a
 // SubagentListResponse. Extractors: Path<String>.
 func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	parentSessionID := r.PathValue("session_id")
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, parentSessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, parentSessionID); err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
@@ -1580,13 +1535,15 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, ApiFailureFromError(ctx, err)
 	}
 	snapshot := state.snapshotRx.Borrow()
+	view := &snapshot
 	subagents := make([]SubagentView, 0, len(records))
 	for index := range records {
 		record := &records[index]
 		if record.Kind == core.SubagentKindReviewer {
 			continue
 		}
-		session, err := requireSessionRecord(&snapshot, record.ChildSessionID)
+		var session *ViewerSession
+		view, session, err = sessionView(state, view, record.ChildSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}

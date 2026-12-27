@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1316,8 +1315,8 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 }
 
-func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
-	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+func TestASpawnReadsItsChildBeforeTheWatchCatchesUp(t *testing.T) {
+	_, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)
 		session.HarnessKind = "codex"
 		session.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
@@ -1325,24 +1324,13 @@ func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T)
 	snapshot := server.snapshotTx.Borrow()
 	parent := firstSession(&snapshot).ID
 
-	// The child reaches the snapshot a moment after the spawn returns from the
-	// controller, which is what happens in a live daemon.
-	var publisher sync.WaitGroup
-	publisher.Add(1)
-	go func() {
-		defer publisher.Done()
-		time.Sleep(150 * time.Millisecond)
-		server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
-			child := *firstSession(snapshot)
-			child.ID = spawnedChild
-			child.Title = "spawned child"
-			snapshot.Sessions.Push(child)
-		})
-	}()
-
+	child := *firstSession(&snapshot)
+	child.ID = spawnedChild
+	snapshot.Sessions.Push(child)
+	server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) { return BrowserViews{Current: &snapshot}, nil }
+	app := serve(server.options)
 	response := postJSON(app, fmt.Sprintf("/api/v1/sessions/%s/subagents", parent), apiBearer,
 		`{"task_name":"probe","instructions":"say ready"}`)
-	publisher.Wait()
 
 	if response.Code != 201 {
 		t.Fatalf("status = %d, want 201: %s", response.Code, response.Body.String())

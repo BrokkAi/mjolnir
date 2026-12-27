@@ -89,7 +89,7 @@ func stopBackgroundTask(ctx context.Context, state *serverState, r *http.Request
 	// the viewer's task list. The actor validates those and stale task IDs.
 	if !loopbackAuthenticated(state, r.Header) {
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		_, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -163,7 +163,7 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	var enforcement *core.ExecutionEnforcement
 	{
 		snapshot := state.snapshotRx.Borrow()
-		record, err := requireSessionRecord(&snapshot, sessionID)
+		_, record, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -684,7 +684,7 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 	var response ResumeSessionResponse
 	{
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		_, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}

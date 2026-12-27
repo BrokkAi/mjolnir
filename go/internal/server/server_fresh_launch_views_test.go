@@ -16,7 +16,7 @@ import (
 // The launch options, the new-session preflight and the New action's
 // validation answer from the daemon's current view (BrowserSource.Views), not
 // from the cached snapshot watch that a writer must have refreshed (#3333).
-// When that view cannot be read, they answer 500 with a fixed text and log
+// When that view cannot be read, they answer 503 with a fixed text and log
 // the cause.
 func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 	const bundle = "fresh-bundle"
@@ -116,8 +116,8 @@ func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 			viewErr = errors.New(failure)
 			logs.Reset()
 			response = request(handler, test.method, test.target, test.headers, test.body)
-			if response.Code != http.StatusInternalServerError {
-				t.Fatalf("with an unreadable view: status = %d %s, want 500", response.Code, response.Body)
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("with an unreadable view: status = %d %s, want 503", response.Code, response.Body)
 			}
 			if strings.Contains(response.Body.String(), failure) {
 				t.Errorf("the answer leaks the raw error: %s", response.Body)
