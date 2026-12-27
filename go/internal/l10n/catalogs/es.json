@@ -6276,7 +6276,7 @@
     "the process listing lacks the listing shell or PID 1": "a la lista de procesos le falta el shell que la genera o el PID 1",
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": "el repositorio Git del proyecto no tiene remoto; los destinos SSH y de contenedor clonan el proyecto desde un remoto de red. Agrega uno, por ejemplo `git remote add origin https://github.com/owner/repository.git`",
     "the provider could not stop this background task": "el proveedor no pudo detener esta tarea en segundo plano",
-    "the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again": "el proveedor rechazó este inicio de sesión (no es un error de la tarea); seguirá sin estar disponible hasta que lo repares con `%s` y vuelvas a iniciar el subagente",
+    "the provider refused this login; run `%s` to sign in again": "el proveedor rechazó este inicio de sesión; ejecuta `%s` para volver a iniciar sesión",
     "the provider requires account verification; run `mj quota --profile %s` for the link": "el proveedor exige verificar la cuenta; ejecuta `mj quota --profile %s` para obtener el enlace",
     "the release's update manifest has no checksum for %s": "el manifiesto de actualización de la versión no tiene suma de comprobación para %s",
     "the request body is larger than this request accepts (%d bytes)": "el cuerpo de la solicitud es mayor de lo que esta solicitud acepta (%d bytes)",

@@ -29524,7 +29524,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again": {
+    "the provider refused this login; run `%s` to sign in again": {
       "in": [
         "internal/core/subagent.go"
       ]
