@@ -1338,13 +1338,16 @@ func TestEc2ImdsNitroSpotFlushWithoutReplacement(t *testing.T) {
 	}
 }
 
+// The watcher talks to the machine that runs the key's runtime, even when a
+// machine sorting first holds the same key and runs nothing.
 func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		disable bool
+		name               string
+		disable, sharedKey bool
 	}{
 		{name: "removed", disable: false},
 		{name: "disabled", disable: true},
+		{name: "removed beside a machine sharing the key", sharedKey: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !inIsolatedParkedTest(t) {
@@ -1364,6 +1367,11 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 				cfg.DisabledTargets["spot"] = struct{}{}
 			} else {
 				delete(cfg.Targets, "spot")
+			}
+			if tc.sharedKey {
+				shared := cfg.Machines["spot"].(core.MachineSsh)
+				shared.SSH.Host = "shared.example"
+				cfg.Machines["aaa-shared"] = shared
 			}
 			if err := cfg.Save(); err != nil {
 				t.Fatal(err)

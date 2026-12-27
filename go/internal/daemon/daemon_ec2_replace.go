@@ -606,8 +606,8 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		name, configuredHere := configured[rec.Operation]
-		if configuredHere && ec2ImdsTargetConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, rec.Operation, "id_ed25519")) && ec2ImdsRecordEligible(&rec) {
+		_, configuredHere := configured[rec.Operation]
+		if _, watchable := ec2ImdsMachine(cfg, s.cfg.recordsRoot, rec.Operation); watchable && ec2ImdsRecordEligible(&rec) {
 			if _, replacing := replacingOldOps[rec.Operation]; !replacing {
 				s.ensureImdsWatcher(rec.Operation)
 			}

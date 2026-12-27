@@ -67,12 +67,11 @@ func (s *ec2ReplacementService) stopImdsWatcher(operation string) {
 }
 func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 	cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
-	for op, machine := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
+	for op := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
 		if ctx.Err() != nil {
 			return
 		}
-		identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-		if !ec2ImdsTargetConfig(cfg, machine, identity) {
+		if _, ok := ec2ImdsMachine(cfg, s.cfg.recordsRoot, op); !ok {
 			continue
 		}
 		rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
@@ -217,8 +216,8 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, op string) (ec
 		return empty, false, err
 	}
 	identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-	machineName, ok := ec2ConfiguredOperations(cfg, s.cfg.recordsRoot)[op]
-	if !ok || !ec2ImdsTargetConfig(cfg, machineName, identity) {
+	machine, ok := ec2ImdsMachine(cfg, s.cfg.recordsRoot, op)
+	if !ok {
 		return empty, false, nil
 	}
 	rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
@@ -262,7 +261,6 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, op string) (ec
 	if !active || ctx.Err() != nil {
 		return empty, false, nil
 	}
-	machine := cfg.Machines[core.MachineID(machineName)].(core.MachineSsh)
 	target.ssh = core.SshTargetFromSshConnection(&machine.SSH)
 	return target, true, nil
 }

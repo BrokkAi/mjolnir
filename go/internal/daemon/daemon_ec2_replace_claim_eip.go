@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -98,30 +100,37 @@ func ec2BoundToOperation(cfg core.Config, recordsRoot, lineage, operation string
 	binding, ok := cfg.Ec2ManagedBinding(lineage, recordsRoot)
 	return ok && binding.Operation == operation
 }
-func ec2ImdsTargetConfig(cfg core.Config, machineName, key string) bool {
-	machineID := core.MachineID(machineName)
-	machine, ok := cfg.Machines[machineID].(core.MachineSsh)
-	if !ok || machine.SSH.IdentityFile == nil || !core.HostPathEqual(*machine.SSH.IdentityFile, key) {
-		return false
-	}
-	for targetID, template := range cfg.MachineRuntimes(machineID) {
-		if _, disabled := cfg.DisabledTargets[targetID]; disabled {
+
+// ec2ImdsMachine is the machine a Spot watcher of operation talks to: the
+// first, in ID order, that holds the operation's key and has an enabled
+// Podman or Nitro runtime on that key. Machines that only share the key are
+// passed over.
+func ec2ImdsMachine(cfg core.Config, recordsRoot, operation string) (core.MachineSsh, bool) {
+	key := filepath.Join(recordsRoot, operation, "id_ed25519")
+	for _, machineID := range slices.Sorted(maps.Keys(cfg.Machines)) {
+		machine, ok := cfg.Machines[machineID].(core.MachineSsh)
+		if !ok || machine.SSH.IdentityFile == nil || !core.HostPathEqual(*machine.SSH.IdentityFile, key) {
 			continue
 		}
-		var ssh core.SshConnection
-		switch template := template.(type) {
-		case core.TargetTemplateSshPodman:
-			ssh = template.SSH
-		case core.TargetTemplateSshNitro:
-			ssh = template.SSH
-		default:
-			continue
-		}
-		if ssh.IdentityFile != nil && core.HostPathEqual(*ssh.IdentityFile, key) {
-			return true
+		for targetID, template := range cfg.MachineRuntimes(machineID) {
+			if _, disabled := cfg.DisabledTargets[targetID]; disabled {
+				continue
+			}
+			var ssh core.SshConnection
+			switch template := template.(type) {
+			case core.TargetTemplateSshPodman:
+				ssh = template.SSH
+			case core.TargetTemplateSshNitro:
+				ssh = template.SSH
+			default:
+				continue
+			}
+			if ssh.IdentityFile != nil && core.HostPathEqual(*ssh.IdentityFile, key) {
+				return machine, true
+			}
 		}
 	}
-	return false
+	return core.MachineSsh{}, false
 }
 
 func ec2ImdsRecordEligible(rec *controller.Ec2Record) bool {
