@@ -1794,6 +1794,7 @@
     "Could not load the transcript: %s": "Impossible de charger la transcription : %s",
     "Could not load workspace layouts: %s": "Impossible de charger les dispositions des espaces de travail : %s",
     "Could not load workspace pane sizes: %s": "Impossible de charger les tailles des volets des espaces de travail : %s",
+    "Could not measure free space through %s: %s": "Impossible de mesurer l'espace libre via %s : %s",
     "Could not measure free space: %s": "Impossible de mesurer l'espace libre : %s",
     "Could not measure what sessions use: %s": "Impossible de mesurer ce qu'utilisent les sessions : %s",
     "Could not merge recovered draft into %s: %v. Your composer and the detached draft were both kept.": "Impossible de fusionner le brouillon récupéré dans %s : %v. Votre zone de saisie et le brouillon détaché ont tous deux été conservés.",

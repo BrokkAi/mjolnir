@@ -576,8 +576,9 @@ func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandE
 
 // One check per host Mjolnir writes to: does the tightest filesystem it
 // writes to there have room? The measurement is the daemon capacity
-// service's own, and the verdict is the storage owner's rule, so doctor and
-// the daemon judge a disk the same way.
+// service's own, through every connection that reaches the host, merged the
+// way the daemon merges them, and the verdict is the storage owner's rule,
+// so doctor and the daemon judge a disk the same way.
 func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
@@ -589,75 +590,71 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 	measure := func(target core.DeploymentCapacityTarget) (DoctorCheck, bool) {
 		checkID := doctorCheckID("storage", target.ID)
 		title := l10n.F("Free space on %s", target.Host)
-		unmeasured := func(detail string, remediation string) (DoctorCheck, bool) {
-			return doctorCheckWarning(checkID, title, l10n.F("Could not measure free space: %s", detail), remediation), true
-		}
 		var home *string
-		var filesystems []core.FilesystemSpace
+		readings := [][]core.FilesystemSpace{}
+		// failures name each connection that could not measure its paths,
+		// and remediations say what to check.
+		var failures, remediations []string
+		fail := func(destination string, detail string, remediation string) {
+			failures = append(failures, l10n.F("Could not measure free space through %s: %s", destination, detail))
+			if !slices.Contains(remediations, remediation) {
+				remediations = append(remediations, remediation)
+			}
+		}
 		if target.Local {
 			measuredHome, measured, err := targets.MeasureLocalStorage(target.LocalStoragePaths, executor)
 			if err != nil {
-				return unmeasured(alternate(err), l10n.T("Check that `df` runs here."))
+				return doctorCheckWarning(checkID, title, l10n.F("Could not measure free space: %s", alternate(err)), l10n.T("Check that `df` runs here.")), true
 			}
-			home, filesystems = measuredHome, measured
+			home, readings = measuredHome, append(readings, measured)
 		} else {
-			if len(target.StorageProbes) == 0 {
-				return DoctorCheck{}, false
-			}
-			probe := target.StorageProbes[0]
-			output, err := executor.Execute(&probe)
-			switch {
-			case err != nil:
-				return unmeasured(alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
-			case output.Status == 0:
-				home, filesystems = core.ParseStorageLines(output.Stdout)
-			// An unreachable host is reported by its access check.
-			case probe.SSHDestination != nil && output.Status == 255:
-				return DoctorCheck{}, false
-			default:
-				return unmeasured(strings.TrimSpace(core.LossyUTF8(output.Stderr)), l10n.T("Check that `df` runs on the host."))
-			}
-		}
-		view := core.TargetStorageViewEvaluate(target.Host, home, filesystems, nil, func(*core.FilesystemSpace) *string { return nil }, nil)
-		// Every filesystem, with its free space and root reserve, one
-		// per line; the check takes the worst one's status.
-		lines := joinClauses(view.FilesystemLines())
-		flagged := func(condition core.StorageCondition) string {
-			var mounts []string
-			for _, filesystem := range view.Filesystems {
-				if filesystem.Condition == condition {
-					mounts = append(mounts, filesystem.Mount)
+			for index := range target.StorageProbes {
+				probe := &target.StorageProbes[index]
+				destination := target.Host
+				if probe.SSHDestination != nil {
+					destination = *probe.SSHDestination
+				}
+				output, err := executor.Execute(probe)
+				switch {
+				case err != nil:
+					fail(destination, alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
+				case output.Status == 0:
+					// The first login that names its home names the host's, as
+					// on the daemon's storage board.
+					measuredHome, measured := core.ParseStorageLines(output.Stdout)
+					if home == nil {
+						home = measuredHome
+					}
+					readings = append(readings, measured)
+				// A connection that does not answer is reported by its access
+				// check.
+				case probe.SSHDestination != nil && output.Status == 255:
+				default:
+					fail(destination, strings.TrimSpace(core.LossyUTF8(output.Stderr)), l10n.T("Check that `df` runs on the host."))
 				}
 			}
-			return strings.Join(mounts, ", ")
 		}
-		worst := view.Worst()
-		if worst == nil {
-			return doctorCheckWarning(
-				checkID,
-				title,
-				l10n.T("The probe reported no filesystem."),
-				l10n.T("Check that `df -Pk` runs on the host."),
-			), true
+		if len(readings) == 0 {
+			if len(failures) == 0 {
+				return DoctorCheck{}, false
+			}
+			return doctorCheckWarning(checkID, title, joinClauses(failures), strings.Join(remediations, " ")), true
 		}
-		switch worst.Condition {
-		case core.StorageConditionOk:
-			return doctorCheckReady(checkID, title, lines+"."), true
-		case core.StorageConditionLow:
-			return doctorCheckWarning(
-				checkID,
-				title,
-				l10n.F("Disk low on %s: %s.", flagged(core.StorageConditionLow), lines),
-				l10n.F("Free space on %s before it fills up.", target.Host),
-			), true
-		default:
-			return DoctorCheckFixable(
-				checkID,
-				title,
-				l10n.F("Disk full on %s: %s. Mjolnir refuses writes there, and sessions that write there wait instead of restarting.", flagged(core.StorageConditionFull), lines),
-				l10n.F("Free at least %s on %s of %s.", core.FormatBytes(core.WriteReserveBytes), flagged(core.StorageConditionFull), target.Host),
-			), true
+		check := storageVerdict(checkID, title, target.Host, core.TargetStorageViewEvaluate(target.Host, home, core.MergeFilesystems(readings), nil, func(*core.FilesystemSpace) *string { return nil }, nil))
+		// The paths the others measured still count, and the connections
+		// that failed are named beside them.
+		if len(failures) != 0 {
+			if check.Status == CheckStatusReady {
+				check.Status = CheckStatusWarning
+			}
+			check.Detail += " " + joinClauses(failures)
+			if check.Remediation != nil {
+				remediations = slices.Insert(remediations, 0, *check.Remediation)
+			}
+			remediation := strings.Join(remediations, " ")
+			check.Remediation = &remediation
 		}
+		return check, true
 	}
 	found := []DoctorCheck{}
 	for _, target := range targets.DeploymentCapacityTargets(loaded, &state, buildcache.LocalStoragePaths) {
@@ -672,6 +669,49 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		}
 	}
 	return found
+}
+
+// storageVerdict is the check for a host whose storage reads as view.
+func storageVerdict(checkID string, title string, host string, view core.TargetStorageView) DoctorCheck {
+	// Every filesystem, with its free space and root reserve, one
+	// per line; the check takes the worst one's status.
+	lines := joinClauses(view.FilesystemLines())
+	flagged := func(condition core.StorageCondition) string {
+		var mounts []string
+		for _, filesystem := range view.Filesystems {
+			if filesystem.Condition == condition {
+				mounts = append(mounts, filesystem.Mount)
+			}
+		}
+		return strings.Join(mounts, ", ")
+	}
+	worst := view.Worst()
+	if worst == nil {
+		return doctorCheckWarning(
+			checkID,
+			title,
+			l10n.T("The probe reported no filesystem."),
+			l10n.T("Check that `df -Pk` runs on the host."),
+		)
+	}
+	switch worst.Condition {
+	case core.StorageConditionOk:
+		return doctorCheckReady(checkID, title, lines+".")
+	case core.StorageConditionLow:
+		return doctorCheckWarning(
+			checkID,
+			title,
+			l10n.F("Disk low on %s: %s.", flagged(core.StorageConditionLow), lines),
+			l10n.F("Free space on %s before it fills up.", host),
+		)
+	default:
+		return DoctorCheckFixable(
+			checkID,
+			title,
+			l10n.F("Disk full on %s: %s. Mjolnir refuses writes there, and sessions that write there wait instead of restarting.", flagged(core.StorageConditionFull), lines),
+			l10n.F("Free at least %s on %s of %s.", core.FormatBytes(core.WriteReserveBytes), flagged(core.StorageConditionFull), host),
+		)
+	}
 }
 
 // One check per SSH or EC2 machine that no runtime runs on: no session can

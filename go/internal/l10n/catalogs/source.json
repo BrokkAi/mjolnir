@@ -7432,6 +7432,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not measure free space through %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Could not measure free space: %s": {
       "in": [
         "internal/setup/doctor_ssh.go"

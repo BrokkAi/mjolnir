@@ -284,6 +284,95 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 	}
 }
 
+// A host that two logins reach is measured through both, and the readings
+// merge as the daemon merges them (#3233): bob's Podman storage on /srv of
+// its own is checked beside alice's paths, and on `/`, which both measure,
+// the login with less room describes it. A connection that fails is named
+// beside what the others measured; one that does not answer is left to its
+// access check.
+func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
+	const (
+		alice = "alice@example.test"
+		bob   = "bob@example.test"
+	)
+	answers := map[string]core.CommandOutput{
+		alice: output("home=/home/alice\n" +
+			"storage=41943040\t100000000\t58056960\t/\t.local/share/hel/workers\n" +
+			"storage=41943040\t100000000\t58056960\t/\t/tmp\n"),
+		bob: output("home=/home/bob\n" +
+			"storage=40000000\t100000000\t60000000\t/\t/tmp\n" +
+			"storage=0\t976762584\t976762584\t/srv\t.local/share/containers\n"),
+	}
+	stale := failed("df: /srv: Stale file handle")
+	unreachable := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: connect to host example.test port 22: Connection refused")}
+	full := "Free at least " + core.FormatBytes(core.WriteReserveBytes) + " on /srv of example.test."
+	for _, c := range []struct {
+		name        string
+		replies     map[string]core.CommandOutput
+		status      CheckStatus
+		detail      string
+		remediation string
+	}{
+		{"every connection answers", map[string]core.CommandOutput{}, CheckStatusFixable,
+			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting.",
+			full},
+		{"one connection fails", map[string]core.CommandOutput{bob: stale}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through bob@example.test: df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"the first connection fails", map[string]core.CommandOutput{alice: stale}, CheckStatusFixable,
+			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting. " +
+				"Could not measure free space through alice@example.test: df: /srv: Stale file handle",
+			full + " Check that `df` runs on the host."},
+		{"one connection does not answer", map[string]core.CommandOutput{bob: unreachable}, CheckStatusReady,
+			"/: 42.95 GB free.", ""},
+		{"the first connection does not answer", map[string]core.CommandOutput{alice: unreachable}, CheckStatusFixable,
+			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting.",
+			full},
+		{"every connection fails", map[string]core.CommandOutput{alice: stale, bob: stale}, CheckStatusWarning,
+			"Could not measure free space through alice@example.test: df: /srv: Stale file handle; " +
+				"Could not measure free space through bob@example.test: df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"no connection answers", map[string]core.CommandOutput{alice: unreachable, bob: unreachable}, "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			config := configWith(
+				targetEntry{"alice", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{}}, Permissions: core.PermissionModeYolo}},
+				targetEntry{"bob", core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("bob"), ExtraArgs: []string{}}}},
+			)
+			var probed []string
+			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				destination := *command.SSHDestination
+				probed = append(probed, destination)
+				if reply, ok := c.replies[destination]; ok {
+					return reply, nil
+				}
+				return answers[destination], nil
+			}}
+			checks := storageChecks(configStatus{Value: &config}, executor)
+			if !slices.Equal(probed, []string{alice, bob}) {
+				t.Errorf("probed %v", probed)
+			}
+			if c.status == "" {
+				if len(checks) != 0 {
+					t.Fatalf("%+v", checks)
+				}
+				return
+			}
+			if len(checks) != 1 {
+				t.Fatalf("%+v", checks)
+			}
+			check := checks[0]
+			remediation := ""
+			if check.Remediation != nil {
+				remediation = *check.Remediation
+			}
+			if check.ID != "storage:ssh:example.test" || check.Status != c.status || check.Detail != c.detail || remediation != c.remediation {
+				t.Fatalf("got  %s %s %q %q\nwant %s %q %q", check.ID, check.Status, check.Detail, remediation, c.status, c.detail, c.remediation)
+			}
+		})
+	}
+}
+
 // Hard-won: 9ef0cd60: a timed-out SSH probe was wrongly diagnosed as a missing OpenSSH installation.
 func TestSSHBareCheckProbeTimeoutRecommendsCheckingTheHostIsReachable(t *testing.T) {
 	executor := newFakeExecutor(respondErr(&core.CommandTimedOut{

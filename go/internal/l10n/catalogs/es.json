@@ -1794,6 +1794,7 @@
     "Could not load the transcript: %s": "No se pudo cargar la transcripción: %s",
     "Could not load workspace layouts: %s": "No se pudieron cargar las distribuciones de los espacios de trabajo: %s",
     "Could not load workspace pane sizes: %s": "No se pudieron cargar los tamaños de los paneles de los espacios de trabajo: %s",
+    "Could not measure free space through %s: %s": "No se pudo medir el espacio libre a través de %s: %s",
     "Could not measure free space: %s": "No se pudo medir el espacio libre: %s",
     "Could not measure what sessions use: %s": "No se pudo medir lo que usan las sesiones: %s",
     "Could not merge recovered draft into %s: %v. Your composer and the detached draft were both kept.": "No se pudo combinar el borrador recuperado en %s: %v. Se conservaron tanto tu cuadro de redacción como el borrador desconectado.",
