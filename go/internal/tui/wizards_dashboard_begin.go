@@ -180,7 +180,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 		profilePicker:    profilePicker{profile: profile, expandedProviders: expandedProviders},
 		bundle:           bundle,
 		target:           target,
-		mounts:           newMountWizard(nil),
+		mounts:           newMountWizard(),
 		projectPicker:    &picker,
 		newBundleSource:  chat.NewPathInput(),
 		projectDirectory: chat.NewPathInput(),
@@ -289,7 +289,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		step:        WizardStepProfile,
 		picker:      profilePicker{profile: profileChoiceProfile(compatible[profile].ID)},
 		target:      target,
-		mounts:      mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
+		mounts:      mountWizardWithMounts(slices.Clone(session.AdditionalMounts)),
 		form:        chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
@@ -360,7 +360,7 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 		step:        WizardStepProfile,
 		picker:      profilePicker{profile: profileChoiceProfile(archiveProfiles[profile])},
 		target:      target,
-		mounts:      mountWizardWithMounts(nil, nil),
+		mounts:      mountWizardWithMounts(nil),
 		form:        chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
@@ -435,7 +435,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 		step:               WizardStepProfile,
 		picker:             picker,
 		target:             target,
-		mounts:             mountWizardWithMounts(nil, slices.Clone(settings.AdditionalMounts)),
+		mounts:             mountWizardWithMounts(slices.Clone(settings.AdditionalMounts)),
 		resourceAllocation: settings.ResourceAllocation,
 		// Move's safe default is to leave pending work idle. The review
 		// checkbox can explicitly opt into starting it after readiness.
@@ -531,11 +531,12 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	wizard.title = session.ListedTitle()
 	wizard.workspaceID = workspaceID
 	wizard.step = step
-	wizard.mounts = mountWizardWithMounts(nil, slices.Clone(mounts))
+	wizard.mounts = mountWizardWithMounts(slices.Clone(mounts))
 	wizard.resourceAllocation = allocation
 	wizard.form = chat.NewDialog[WizardControl]()
 	d.invalidateSessionPreflight()
 	d.mode = ModeResume{&wizard}
+	d.mountHistoryRefreshPending = true
 }
 
 // The recovery confirmation can retry directly. Use the same destination

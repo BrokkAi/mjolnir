@@ -2093,10 +2093,9 @@ func spawnDashboardCreateSession(
 				return nil, err
 			}
 			return &registeredDashboardSession{
-				retryLaunch:             retryLaunch,
-				session:                 registered.Session,
-				rememberedContainerSize: registered.RememberedContainerSize,
-				cancelled:               cancelled,
+				retryLaunch: retryLaunch,
+				session:     registered.Session,
+				cancelled:   cancelled,
 			}, nil
 		}()
 		if err != nil {
@@ -2509,10 +2508,9 @@ func spawnDashboardRestoreSession(
 			return struct{}{}
 		}
 		restored := &registeredDashboardSession{
-			retryLaunch:             retryLaunch,
-			session:                 registered.Session,
-			rememberedContainerSize: registered.RememberedContainerSize,
-			cancelled:               cancelled,
+			retryLaunch: retryLaunch,
+			session:     registered.Session,
+			cancelled:   cancelled,
 		}
 		report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{
 			update: dashboardCreateSessionUpdateRegistered{registered: restored},
