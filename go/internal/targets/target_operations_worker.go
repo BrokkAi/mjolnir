@@ -179,15 +179,19 @@ func (o Operations) WindowsCheckoutGit(executor core.CommandExecutor, args []str
 
 // WorkerBuildIDCommand identifies the installed worker's preflight protocol.
 func (o Operations) WorkerBuildIDCommand(sessionID string) (core.CommandSpec, error) {
+	return o.InstalledWorkerCommand(sessionID, []string{"build-id"}, "identify worker preflight protocol")
+}
+
+// InstalledWorkerCommand uses the session's worker in place without staging it.
+func (o Operations) InstalledWorkerCommand(sessionID string, args []string, purpose string) (core.CommandSpec, error) {
 	root, err := core.WorkerRoot(o.locator, sessionID)
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	const purpose = "identify worker preflight protocol"
 	if windows, ok := WindowsTargetOf(o.locator); ok {
-		return windows.WorkerCommand(core.SshTrafficClassControl, root, []string{"build-id"}).WithPurpose(purpose), nil
+		return windows.WorkerCommand(core.SshTrafficClassControl, root, args).WithPurpose(purpose), nil
 	}
-	return core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, []string{root + "/hel", "worker", "build-id"}, purpose)
+	return core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, append([]string{root + "/hel", "worker"}, args...), purpose)
 }
 
 // RestoreKeepS3ViaWorker streams credentials only on stdin.
