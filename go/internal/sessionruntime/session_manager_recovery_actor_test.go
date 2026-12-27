@@ -242,10 +242,17 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 			detail = view.Error.Detail()
 		}
 	}
-	for _, want := range []string{host, "No space left on device", "will not be restarted until space is freed"} {
+	if strings.Contains(detail, "No space left on device") {
+		t.Fatalf("raw write error in %q", detail)
+	}
+	for _, want := range []string{host, "ran out of disk space: a write failed for lack of space"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("detail %q does not mention %q", detail, want)
 		}
+	}
+	// The transport failure behind the wait stays in the daemon log.
+	if !strings.HasSuffix(detail, "; the relay worker will not be restarted until space is freed") {
+		t.Fatalf("detail %q says more than why recovery waits", detail)
 	}
 	if runtime.GOOS == "linux" {
 		trace, err := os.ReadFile(sshTrace)

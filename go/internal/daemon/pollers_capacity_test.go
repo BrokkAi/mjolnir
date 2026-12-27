@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math"
@@ -634,6 +635,53 @@ echo sampled
 	if got := attempts(counter); got != "1" {
 		t.Fatalf("attempts = %s, want 1", got)
 	}
+}
+
+// A probe stopped while its child runs returns only once that child has
+// ended. The child here outlives its kill: it goes on until the test lets it
+// end, as a process does that the kernel has yet to reap.
+func TestAStoppedResourceProbeReturnsAfterItsChildHasEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		serving, killed, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		registration := targets.RegisterInProcessProxy("held-resource-probe", func(_ func(string) (string, bool), _ io.Reader, _, _ io.Writer, kill <-chan struct{}) {
+			close(serving)
+			<-kill
+			close(killed)
+			<-release
+		})
+		defer registration.Unregister()
+		ended := false
+		defer func() {
+			if !ended {
+				close(release)
+			}
+		}()
+		command := core.NewCommandSpec("held-resource-probe", nil).WithPurpose("sample deployment host capacity")
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		returned := make(chan error, 1)
+		go func() {
+			_, _, err := runResourceCommand(ctx, &command, &core.SshWalk{})
+			returned <- err
+		}()
+		<-serving
+		stop()
+		<-killed
+		synctest.Wait()
+		select {
+		case err := <-returned:
+			t.Fatalf("a stopped probe returned (%v) while its child was still running", err)
+		default:
+		}
+		close(release)
+		ended = true
+		if err := <-returned; !errors.Is(err, context.Canceled) {
+			t.Fatalf("a stopped probe reports %v, want its context's cancellation", err)
+		}
+		if running := registration.Running(); running != 0 {
+			t.Fatalf("%d probe children still run after the probe returned", running)
+		}
+	})
 }
 
 func TestCapacityTimeoutRetainsBlockingSampleUntilItExits(t *testing.T) {

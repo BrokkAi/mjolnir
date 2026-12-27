@@ -778,14 +778,19 @@ const (
 	missingDirectorySentinel = "__mj_missing_dir__"
 	// sshTransportFailureStatus: OpenSSH reports its own failures, such as a
 	// refused connection or host key, with status 255.
-	sshTransportFailureStatus   = 255
+	sshTransportFailureStatus = 255
+	// Git finds a HEAD, but no work tree, in a folder whose .git is a bare
+	// repository, below it, and inside a Git directory; --show-toplevel
+	// refuses those as local registration does. LC_ALL=C keeps Git's words
+	// readable to gitCheckoutRefusal.
 	bareProjectValidationScript = `[ -d "$1" ] || { echo __mj_missing_dir__ >&2; exit 44; }
+LC_ALL=C git -C "$1" rev-parse --show-toplevel >/dev/null || exit
 exec git -C "$1" rev-parse --verify HEAD
 `
 )
 
 // ValidateBareProjectDirectory verifies that a bare-SSH project path exists
-// and has a committed Git HEAD.
+// and is a checkout with a committed Git HEAD.
 func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandExecutor) error {
 	if err := ValidateBareProjectPath(ssh.Os, path); err != nil {
 		return err
@@ -813,13 +818,16 @@ func (e ProjectWithoutGitHeadError) Error() string { return e.message }
 // ValidateBareProjectOutput interprets the host's project validation result.
 func ValidateBareProjectOutput(ssh *SshTarget, path string, output CommandOutput) error {
 	if output.Status == missingDirectoryStatus && strings.Contains(sshLossy(output.Stderr), missingDirectorySentinel) {
-		return RefusalUnusablef("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination)
+		return RefusalUnusablef("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination).Wrap(RepositoryUnavailableDirectory{Path: path})
 	}
 	if output.Status == sshTransportFailureStatus {
 		return remoteDirectoryCheckFailure(ssh, output.Status, output.Stderr)
 	}
 	if output.Status != 0 {
 		detail := strings.TrimSpace(sshLossy(output.Stderr))
+		if refusal, ok := gitCheckoutRefusal(output.Status, output.Stderr); ok {
+			return refusal.Wrap(fmt.Errorf("remote project directory %s is not a checkout: %s", path, detail))
+		}
 		if detail == "" {
 			return ProjectWithoutGitHeadError{fmt.Sprintf("remote project directory %s has no valid Git HEAD", path)}
 		}

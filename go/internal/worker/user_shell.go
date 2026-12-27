@@ -199,8 +199,7 @@ func (r *UserShellRegistry) Close() {
 // receiver).
 func runUserShell(cancelled context.Context, requestID string, spec UserShellSpec, events *RuntimeEventSender, stopped context.Context) {
 	environment := maps.Clone(spec.Environment)
-	removeEnvKey(environment, "GH_TOKEN")
-	removeEnvKey(environment, "GITHUB_TOKEN")
+	core.RemoveHarnessWithheldEnvironment(environment)
 	command, shell, err := userShellCommand(environment, spec.Command)
 	var stdout, stderr *os.File
 	var group userShellTree

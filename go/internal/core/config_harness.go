@@ -2832,6 +2832,12 @@ func (h HarnessProfile) DescribeCodexConfig() string {
 	return DescribeConfig(h.Home, h.CodexProfile)
 }
 
+// DescribeCodexConfigName is DescribeCodexConfig without the home, for words a
+// client reads.
+func (h HarnessProfile) DescribeCodexConfigName() string {
+	return DescribeConfigName(h.CodexProfile)
+}
+
 // AuthScheme is how this profile proves it may talk to its service.
 //
 // ApiKey means the key is supplied through the named environment variable
@@ -2926,8 +2932,9 @@ func (h HarnessProfile) optionalTokenKey(site LaunchSite) (string, bool) {
 // (`experimental_bearer_token`).
 //
 // False when the profile is not a Codex custom-provider profile, or when it
-// names an `env_key` whose variable has no value. EnsureReadyAt reports the
-// missing variable before anything stages the profile.
+// names an `env_key` whose variable has no value or is one the worker
+// withholds from every harness (HarnessWithholds). EnsureReadyAt reports
+// either before anything stages the profile.
 func (h HarnessProfile) CodexProviderAPIKey(site LaunchSite) (string, bool) {
 	provider, err := h.CodexProvider()
 	if err != nil || provider == nil {
@@ -3272,21 +3279,34 @@ func (h HarnessProfile) SuppliesAPIKey(envKey string, site LaunchSite) bool {
 // The failure is a precondition refusal: the person fixes it, so it travels
 // to the client as the reason rather than as an internal error.
 func (h HarnessProfile) EnsureReadyAt(id string, site LaunchSite) error {
-	if err := h.ready(id, site); err != nil {
-		return ProfileRefusal(id, err)
+	if reason, refused := h.ready(id, site); refused {
+		return ProfileRefusal(id, reason)
 	}
 	return nil
 }
 
-func (h HarnessProfile) ready(id string, site LaunchSite) error {
-	if err := h.Environment.ensureResolved(site.OS, h.EnvironmentAt(site)); err != nil {
-		return err
+// Refusals recorded before they stopped naming the file, its I/O error and
+// the YAML parser's text are still in session_notices and conversation
+// history with these formats, and each reader words them from the catalogs,
+// so their translations must stay.
+var (
+	_ = l10n.Msg("read DSH profile patch %s: %s; fix the file's permissions or contents", "", "")
+	_ = l10n.Msg("read %s: %s", "", "")
+	_ = l10n.Msg("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", "", 0, 0, "")
+)
+
+func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
+	if missing := h.Environment.missingValues(site.OS, h.EnvironmentAt(site)); len(missing) > 0 {
+		return missingValuesRefusal(missing), true
 	}
 	provider, err := h.CodexProvider()
 	if err != nil {
-		return err
+		// A syntax error quotes the line it stopped at, which can hold a key.
+		// The error can be a missing or unreadable file or a setting Codex
+		// cannot use; `mj doctor` prints which.
+		return RefusalPreconditionf("Codex configuration in %s cannot be used; run `%s` to see what to change", h.DescribeCodexConfigName(), MjCommand("doctor")).withCause(err), true
 	}
-	var source, envKey string
+	var source, sourceDetail, envKey string
 	needsKey := false
 	if key, ok := h.Kind.APIKeyVariable(); ok {
 		source, envKey, needsKey = h.Kind.DisplayName(), key, true
@@ -3294,8 +3314,16 @@ func (h HarnessProfile) ready(id string, site LaunchSite) error {
 		source, envKey, needsKey = h.Kind.DisplayName(), key, true
 	} else if provider != nil {
 		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {
-			source, envKey, needsKey = h.DescribeCodexConfig(), *custom.EnvKey, true
+			source, sourceDetail, envKey, needsKey = h.DescribeCodexConfigName(), h.DescribeCodexConfig(), *custom.EnvKey, true
 		}
+	}
+	if needsKey && HarnessWithholds(envKey, site.OS) {
+		// Only a custom provider's env_key can name one; the harnesses' own
+		// key variables never do.
+		return RefusalPreconditionf(
+			"%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]",
+			source, envKey, id).
+			withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from every harness", sourceDetail, envKey)), true
 	}
 	if needsKey && !h.SuppliesAPIKey(envKey, site) {
 		if !site.OS.IsWindows() {
@@ -3306,135 +3334,166 @@ func (h HarnessProfile) ready(id string, site LaunchSite) error {
 				}
 			}
 			if found != "" {
-				return l10n.NewError("In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it", id, found, envKey)
+				return RefusalPreconditionf("In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it", id, found, envKey), true
 			}
 		}
 		if h.Kind == HarnessKindVibe {
-			return l10n.NewError("Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id, MjCommand("login --profile "+id))
+			return RefusalPreconditionf("Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id, MjCommand("login --profile "+id)), true
 		}
 		if h.Kind == HarnessKindDsh {
-			return l10n.NewError(
+			credentials, dotenv := filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile)
+			return RefusalPreconditionf(
 				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
-				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id, MjCommand("daemon restart"))
+				envKey, dshCredentialsFile, dshDotenvFile, id, MjCommand("daemon restart")).
+				withCause(fmt.Errorf("no %s in DSH's credentials %s, or in %s", envKey, credentials, dotenv)), true
 		}
-		return l10n.NewError(
+		refusal := RefusalPreconditionf(
 			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
 			source, envKey, id, MjCommand("daemon restart"))
+		if sourceDetail != "" {
+			refusal = refusal.withCause(fmt.Errorf("%s names a custom model provider whose key %s has no value", sourceDetail, envKey))
+		}
+		return refusal, true
 	}
 	if h.GuardianReviewModel != nil && (provider == nil || provider.Custom() == nil) {
-		return l10n.NewError(
+		return RefusalPreconditionf(
 			"`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those",
-			h.DescribeCodexConfig())
+			h.DescribeCodexConfigName()).
+			withCause(fmt.Errorf("%s names no custom model provider", h.DescribeCodexConfig())), true
 	}
-	if err := h.ensureInstructionsDeliverable(nil); err != nil {
-		return err
+	if refusal, refused := h.ensureInstructionsDeliverable(nil); refused {
+		return refusal, true
 	}
 	return h.ensureDshProfilePatchValid()
 }
 
 // ensureDshProfilePatchValid: dsh-acp aborts startup on an SDK profile patch
 // that is malformed or not a list of entries, with an error only its stderr
-// carries. Parse it here so the person is told which file, line and column to
-// fix.
-func (h HarnessProfile) ensureDshProfilePatchValid() error {
+// carries. Parse it here so the person is told which line and column to fix.
+// The words name the file, not where it is: the path is in the cause.
+func (h HarnessProfile) ensureDshProfilePatchValid() (Refusal, bool) {
 	if h.Kind != HarnessKindDsh {
-		return nil
+		return Refusal{}, false
 	}
 	home := h.Home
 	if expanded, err := ExpandLocal(h.Home); err == nil {
 		home = expanded
 	}
-	path := DshSdkPatchSource(home)
-	unreadable := func(err error) error {
-		return l10n.NewError("read DSH profile patch %s: %s; fix the file's permissions or contents", path, ioErrorDisplay(err))
+	// The place in the profile home, not the file's name alone: there are two.
+	name := dshSdkPatchPlace(home)
+	path := filepath.Join(home, name)
+	unreadable := func(err error) (Refusal, bool) {
+		return RefusalPreconditionf("DSH profile patch %s cannot be read; fix the file's permissions or contents", name).
+			withCause(fmt.Errorf("read DSH profile patch %s: %s", path, ioErrorDisplay(err))), true
 	}
 	// Look before reading: opening a FIFO would wait for a writer.
 	info, err := os.Stat(path)
 	switch {
 	case err == nil && info.Mode().IsRegular():
 	case err == nil:
-		return l10n.NewError("DSH profile patch %s is not a regular file; replace it with a regular YAML file", path)
+		return RefusalPreconditionf("DSH profile patch %s is not a regular file; replace it with a regular YAML file", name).
+			withCause(fmt.Errorf("DSH profile patch %s is not a regular file", path)), true
 	case errors.Is(err, fs.ErrNotExist):
-		return nil
+		return Refusal{}, false
 	default:
 		return unreadable(err)
 	}
 	text, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return Refusal{}, false
 	}
 	if err != nil {
 		return unreadable(err)
 	}
 	_, err = dshPatchEntries(text)
 	if errors.Is(err, errDshPatchNotAList) {
-		return l10n.NewError("DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing", path)
+		return RefusalPreconditionf("DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing", name).
+			withCause(fmt.Errorf("DSH profile patch %s is not a YAML list", path)), true
 	}
 	if err != nil {
-		line, column, info := yamlErrorPosition(err)
-		return l10n.NewError("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
+		// The parser's text, in the cause, can quote the file, such as an
+		// alias's name.
+		line, column, _ := yamlErrorPosition(err)
+		return RefusalPreconditionf("DSH profile patch %s is not valid YAML at line %d, column %d; fix the profile configuration", name, line, column).
+			withCause(fmt.Errorf("DSH profile patch %s: %w", path, err)), true
 	}
-	return nil
+	return Refusal{}, false
 }
 
 // EnsureStagedInstructionsDeliverable checks the file after Mjolnir adds
 // its session notes. A size refusal names the source file the user can edit.
 func (h HarnessProfile) EnsureStagedInstructionsDeliverable(id, staged string) error {
-	if err := h.ensureInstructionsDeliverable(&staged); err != nil {
-		return ProfileRefusal(id, err)
+	if reason, refused := h.ensureInstructionsDeliverable(&staged); refused {
+		return ProfileRefusal(id, reason)
 	}
 	return nil
 }
 
 // ensureInstructionsDeliverable: dsh-acp limits each instruction file it reads
 // (UndeliverableDshInstructions); every other harness owns its
-// instruction-file validation.
-func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
+// instruction-file validation. The words name the file as the harness does
+// (AGENTS.md) and whose it is; where it is, and the staged copy checked, are
+// in the cause.
+func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) (Refusal, bool) {
 	if h.Kind != HarnessKindDsh {
-		return nil
+		return Refusal{}, false
 	}
 	name := h.Kind.AgentInstructionsFile()
 	own, _, err := h.Kind.InheritedProfileEntry(h.Home, name, CanonicalSkillSources(h.Kind).HarnessHome)
+	// The profile can inherit the file from DSH's default home, so the words
+	// say whose file it is; the cause says where it is.
+	file := l10n.Msg("the profile's %s", name)
+	if own != filepath.Join(h.Home, name) {
+		file = l10n.Msg("the %s inherited from the default DSH home", name)
+	}
 	if err != nil {
-		return err
+		return RefusalPreconditionf("%s cannot be read; fix the file's permissions or contents", file).
+			withCause(fmt.Errorf("read %s: %w", own, err)), true
 	}
 	checked := own
+	where := fmt.Sprintf("DSH instructions %s", own)
 	if staged != nil {
 		checked = filepath.Join(*staged, h.Kind.StagedUserPath(name))
+		where = fmt.Sprintf("DSH instructions %s, staged as %s", own, checked)
 	}
 	problem, err := FindUndeliverableDshInstructions(checked)
 	if err != nil {
-		return l10n.NewError("read %s: %s", checked, err)
+		return RefusalPreconditionf("%s cannot be read; fix the file's permissions or contents", file).
+			withCause(fmt.Errorf("read %s: %w", checked, err)), true
 	}
 	switch problem := problem.(type) {
 	case nil:
-		return nil
+		return Refusal{}, false
 	case UndeliverableDshInstructionsNotRegularFile:
-		return l10n.NewError("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", own)
+		return RefusalPreconditionf("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", file).
+			withCause(errors.New(where)), true
 	case UndeliverableDshInstructionsNotUtf8:
-		return l10n.NewError("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", own, problem.Line)
+		return RefusalPreconditionf("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", file, problem.Line).
+			withCause(errors.New(where)), true
 	case UndeliverableDshInstructionsTooLong:
 		limit := uint64(DshACPInstructionsLimit)
 		var ownBytes uint64
 		if info, err := os.Stat(own); err == nil {
 			ownBytes = uint64(info.Size())
 		}
-		size := l10n.Msg("%s is %d bytes", own, problem.Bytes)
+		size := l10n.Msg("%s is %d bytes", file, problem.Bytes)
 		if problem.Bytes > ownBytes {
 			size = l10n.Msg("%s is %d bytes, and with the %d bytes Mjolnir adds to describe this session's environment, DSH's instructions would be %d bytes",
-				own, ownBytes, problem.Bytes-ownBytes, problem.Bytes)
+				file, ownBytes, problem.Bytes-ownBytes, problem.Bytes)
 		}
 		over := int(problem.Bytes - limit)
 		excess := l10n.CountMsg(over, "%d byte", "%d bytes", over)
-		return l10n.NewError("%s, but dsh-acp loads at most %d bytes from each instruction file. Shorten the file by at least %s.", size, limit, excess)
+		return RefusalPreconditionf("%s, but dsh-acp loads at most %d bytes from each instruction file. Shorten the file by at least %s.", size, limit, excess).
+			withCause(errors.New(where)), true
 	}
 	panic(fmt.Sprintf("unknown undeliverable instructions %T", problem))
 }
 
 // ProfileRefusal is a profile that cannot start, as the reason its client is
-// given: err, from EnsureReadyAt's checks or RefusalAt, names no profile.
-func ProfileRefusal(id string, err error) error {
-	return RefusalPreconditionf("profile %s: %s", debugString(id), err)
+// given: reason, from EnsureReadyAt's checks or RefusalAt, names no profile.
+// Its cause stays the reason's own.
+func ProfileRefusal(id string, reason Refusal) error {
+	return RefusalPreconditionf("profile %s: %s", debugString(id), reason.Words()).Wrap(reason.Unwrap())
 }
 
 // ModelService is the service a profile's harness sends model requests to,
@@ -3768,13 +3827,13 @@ func (h HarnessProfile) ExcludeHarnessEnvironmentForTarget(environment map[strin
 
 // missingNativeLogin is why a launch at site would lack this profile's native
 // login: the login file is missing on disk and no key the site reads stands in
-// for it. Nil when nothing is missing.
+// for it. False when nothing is missing.
 //
 // Codex AuthSchemeNativeLogin profiles require `auth.json` at launch unless
 // an accepted API-key/token environment variable is supplied.
-func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) error {
+func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) (Refusal, bool) {
 	if h.Kind != HarnessKindCodex {
-		return nil
+		return Refusal{}, false
 	}
 	suppliesKey := false
 	for _, name := range [3]string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"} {
@@ -3787,7 +3846,7 @@ func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) error {
 	filePresent := err == nil && info.Mode().IsRegular()
 	custody := CopiedLoginCustody(h.Kind, LoginSchemeOf(h.AuthSchemeAt(nil, site)))
 	if !NativeLoginMissing(custody, filePresent, suppliesKey) {
-		return nil
+		return Refusal{}, false
 	}
-	return l10n.NewError("Codex login file auth.json is missing; run `%s`", MjCommand("login --profile "+id))
+	return RefusalPreconditionf("Codex login file auth.json is missing; run `%s`", MjCommand("login --profile "+id)), true
 }

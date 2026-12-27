@@ -49,6 +49,7 @@ func recordingPaneSizes(t *testing.T) (*workspaceSettingPersistence[core.PaneSiz
 	calls := async.NewUnbounded[workspaceSettingsSave]()
 	persistence := newWorkspaceSettingPersistence(
 		workspaceSettingsPaneSizes,
+		true,
 		workspaceSettingsInitial("workspace-a"),
 		chat.NewNotices(),
 		copyByValue[core.PaneSizes],
@@ -190,6 +191,7 @@ func TestFailedSavesAreReportedAndTheLatestChoiceIsRetriedOnExit(t *testing.T) {
 		first := true
 		persistence := newWorkspaceSettingPersistence(
 			workspaceSettingsPaneSizes,
+			true,
 			workspaceSettingsInitial("workspace-a"),
 			notices,
 			copyByValue[core.PaneSizes],
@@ -238,6 +240,7 @@ func TestAStalledSaveBoundsExitAndIsCancelled(t *testing.T) {
 		cancelled := make(chan struct{})
 		persistence := newWorkspaceSettingPersistence(
 			workspaceSettingsPaneSizes,
+			true,
 			workspaceSettingsInitial("workspace-a"),
 			chat.NewNotices(),
 			copyByValue[core.PaneSizes],
@@ -258,7 +261,7 @@ func TestAStalledSaveBoundsExitAndIsCancelled(t *testing.T) {
 		if elapsed := time.Since(before); elapsed != workspaceSettingsFlushTimeout {
 			t.Fatalf("finish took %v", elapsed)
 		}
-		if err == nil || !strings.Contains(err.Error(), "Timed out") {
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("finish = %v", err)
 		}
 		// The save future must be dropped.
@@ -271,6 +274,7 @@ func TestAnUnsuccessfulFinalSaveIsReturnedAfterReportingTheFailure(t *testing.T)
 		notices := chat.NewNotices()
 		persistence := newWorkspaceSettingPersistence(
 			workspaceSettingsPaneSizes,
+			true,
 			workspaceSettingsInitial("workspace-a"),
 			notices,
 			copyByValue[core.PaneSizes],
@@ -296,6 +300,7 @@ func TestAPanickingSaveIsSupervisedAndReportedOnExit(t *testing.T) {
 		notices := chat.NewNotices()
 		persistence := newWorkspaceSettingPersistence(
 			workspaceSettingsPaneSizes,
+			true,
 			workspaceSettingsInitial("workspace-a"),
 			notices,
 			copyByValue[core.PaneSizes],
@@ -326,6 +331,7 @@ func TestForgettingWorkspaceWhileSaveFailsDoesNotFailFinish(t *testing.T) {
 		released := make(chan struct{})
 		persistence := newWorkspaceSettingPersistence(
 			workspaceSettingsPaneSizes,
+			true,
 			workspaceSettingsInitial("workspace-a"),
 			notices,
 			copyByValue[core.PaneSizes],

@@ -71,6 +71,33 @@ func TestBareProjectValidationAsksOneQuestionAndTellsTheAnswersApart(t *testing.
 	if err := validate(project); err != nil {
 		t.Fatal(err)
 	}
+	// Git finds a repository with a HEAD, but no work tree, in a folder
+	// whose .git is a bare repository (`git clone --bare <url> .git`), below
+	// it, and inside a Git directory. None is a checkout.
+	layout := filepath.Join(root, "layout")
+	git(root, "clone", "-q", "--bare", project, filepath.Join(layout, ".git"))
+	for _, path := range []string{filepath.Join(layout, "sub"), filepath.Join(project, "sub")} {
+		if err := os.Mkdir(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{layout, filepath.Join(layout, "sub"), filepath.Join(layout, ".git"), filepath.Join(project, ".git", "refs")} {
+		err := validate(path)
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "not a checkout") {
+			t.Fatalf("%s: a refusal expected, got %v", path, err)
+		}
+	}
+	// A linked worktree, also one of that bare repository, and a submodule
+	// are checkouts.
+	git(project, "worktree", "add", "-q", filepath.Join(root, "linked"))
+	git(filepath.Join(layout, ".git"), "worktree", "add", "-q", filepath.Join(root, "bare-linked"))
+	git(project, "-c", "protocol.file.allow=always", "submodule", "add", "-q", filepath.Join(layout, ".git"), "module")
+	for _, path := range []string{filepath.Join(project, "sub"), filepath.Join(root, "linked"), filepath.Join(root, "bare-linked"), filepath.Join(project, "module")} {
+		if err := validate(path); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
 	// A plain directory exists but is not a repository.
 	plain := filepath.Join(root, "plain")
 	if err := os.Mkdir(plain, 0o777); err != nil {

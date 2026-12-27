@@ -232,7 +232,9 @@ func (s ContainerStorage) Path() string {
 // SessionStoragePaths are the filesystems one session writes to: its worker
 // root, workspace (the project directory or managed clone), staged profile
 // home and `/tmp`; a container session writes them all inside its engine's
-// storage.
+// storage, and also writes to the host directories it attaches read-write;
+// an EC2 session also writes to the copies of its attached directories on
+// the instance (attachedStorage).
 type SessionStoragePaths struct {
 	Host string
 	// Connection is the SSH connection (StorageConnectionOf) the session's
@@ -298,6 +300,10 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 	}
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
 	paths.Connection = sessionStorageConnection(session, config)
+	// A borrowing session writes to the directories its owner's environment
+	// attaches.
+	owner := cmp.Or(checkout.Owner(), session)
+	paths.Others = append(paths.Others, attachedStorage(session.Target, owner.AttachedDirectories(config))...)
 	if session.BuildCache != nil {
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
@@ -378,6 +384,31 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, kind Harness
 		// host.
 		paths.Host = SSHHostName(locator.Host)
 		paths.WorkerRoot = ContainerStorageMicrovm.Path()
+	}
+	return paths
+}
+
+// attachedStorage is where on the host of a session with the recorded target
+// the session writes to the directories it attaches. Destination is the path
+// inside the environment: an EC2 instance is the host, and gets a writable
+// copy of each attached directory there whatever its access. A container
+// writes to the host's Source only through a read-write bind; a read-only or
+// Apple copy-on-write mount is not written, and a Podman or Docker
+// copy-on-write one writes to the engine's storage.
+func attachedStorage(locator TargetLocator, attached []AdditionalMount) []string {
+	paths := []string{}
+	for _, mount := range attached {
+		switch locator.(type) {
+		case TargetLocatorAwsEc2:
+			paths = append(paths, mount.Destination)
+		case TargetLocatorLocalPodman, TargetLocatorLocalDocker, TargetLocatorAppleContainer,
+			TargetLocatorSshPodman, TargetLocatorSshDocker, TargetLocatorSshAppleContainer:
+			if mount.Access == MountAccessRw {
+				paths = append(paths, mount.Source)
+			}
+		case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorSshNitro:
+			// SessionRecord.AttachedDirectories gives these none.
+		}
 	}
 	return paths
 }
@@ -921,8 +952,20 @@ func (v *TargetStorageView) FullFor(paths []string) *FilesystemView {
 	return nil
 }
 
+// failedWriteDetail is the raw error of the write that failed for lack of space
+// on filesystem, or the connection's unattributed one. It is command output
+// with host paths, so only the daemon log and `mj trace` show it.
+func (v *TargetStorageView) failedWriteDetail(filesystem *FilesystemView) *string {
+	if filesystem != nil && filesystem.NoSpaceDetail != nil {
+		return filesystem.NoSpaceDetail
+	}
+	return v.UnattributedNoSpace
+}
+
 // Explanation reads "precision-3260 has 0 B free on /home (the filesystem
-// reserves 24.69 GB more for root)".
+// reserves 24.69 GB more for root)". A full filesystem with room left says a
+// write there, or on the host when no measurement placed it, failed for lack
+// of space, without the write's raw error.
 func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
 	text := fmt.Sprintf("%s has %s free on %s", v.Host, FormatBytes(filesystem.AvailableBytes), filesystem.Mount)
 	if filesystem.QuotaLimited {
@@ -932,12 +975,12 @@ func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
 		text += fmt.Sprintf(" (the filesystem reserves %s more for root)", FormatBytes(filesystem.ReservedBytes))
 	}
 	if filesystem.Condition == StorageConditionFull && filesystem.AvailableBytes >= WriteReserveBytes {
-		detail := filesystem.NoSpaceDetail
-		if detail == nil {
-			detail = v.UnattributedNoSpace
-		}
-		if detail != nil {
-			text += "; a write failed: " + *detail
+		switch {
+		case filesystem.NoSpaceDetail != nil:
+			text += "; a write there failed for lack of space"
+		case v.UnattributedNoSpace != nil:
+			// No measurement placed the failure, so it names the host, not this mount.
+			text += fmt.Sprintf("; a write on %s failed for lack of space", v.Host)
 		}
 	}
 	return text
@@ -1005,7 +1048,7 @@ func (v *TargetStorageView) unattributedExplanation() (string, bool) {
 	if v.UnattributedNoSpace == nil {
 		return "", false
 	}
-	return v.Host + " ran out of disk space: " + *v.UnattributedNoSpace, true
+	return v.Host + " ran out of disk space: a write failed for lack of space", true
 }
 
 // RefuseWrite is the refusal for a write of bytes (zero when the size is
@@ -1017,9 +1060,8 @@ func (v *TargetStorageView) unattributedExplanation() (string, bool) {
 // failed write, whose error is raw command output with host paths. They name no
 // amount to free: the check is an estimate (a write of unknown size counts as
 // none, an archive is checked without what it unpacks), so no amount it gives
-// is sure to be enough. The wrapped
-// cause says all of it (what, the mount, the root reserve, the failed write)
-// for the daemon log and `mj trace`.
+// is sure to be enough. The wrapped cause includes the operation, mount,
+// root reserve and raw failed write for the daemon log and `mj trace`.
 func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) (Refusal, bool) {
 	needed := bytes + WriteReserveBytes
 	if needed < bytes {
@@ -1028,7 +1070,8 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	var explanation string
 	var words l10n.Message
 	local := v.onDaemonHost()
-	if filesystem := v.FilesystemFor(path); filesystem != nil {
+	filesystem := v.FilesystemFor(path)
+	if filesystem != nil {
 		if filesystem.Condition != StorageConditionFull && filesystem.AvailableBytes >= needed {
 			return Refusal{}, false
 		}
@@ -1058,6 +1101,9 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	size := ""
 	if bytes > 0 {
 		size = fmt.Sprintf(" (%s)", FormatBytes(bytes))
+	}
+	if raw := v.failedWriteDetail(filesystem); raw != nil {
+		explanation += "; the write that failed: " + *raw
 	}
 	detail := fmt.Errorf("cannot %s%s: %s; Mjolnir keeps %s free for running sessions", what, size, explanation, FormatBytes(WriteReserveBytes))
 	refusal := RefusalPreconditionMsg(words)
@@ -1117,8 +1163,9 @@ func StorageViewFor(views []TargetStorageView, host, connection string) *TargetS
 // decision asks StorageViewFor for one connection's view.
 //
 // Per mount the merge keeps the reading with the worst condition, then less
-// room, then the quota-limited one on a tie, and carries a connection's unattributed
-// hold into the filesystem it made full so Explanation still names it.
+// room, then the quota-limited one on a tie. The merged view keeps a
+// connection's unattributed hold as its own, so Explanation reports it on the
+// host rather than on a mount.
 func HostStorageViews(views []TargetStorageView, hosts []string) []*TargetStorageView {
 	var order []string
 	byHost := map[string][]*TargetStorageView{}
@@ -1161,10 +1208,6 @@ func mergeConnectionViews(connections []*TargetStorageView) TargetStorageView {
 		}
 		for _, filesystem := range view.Filesystems {
 			filesystem.Paths = slices.Clone(filesystem.Paths)
-			if filesystem.Condition == StorageConditionFull && filesystem.NoSpaceDetail == nil &&
-				filesystem.AvailableBytes >= WriteReserveBytes {
-				filesystem.NoSpaceDetail = view.UnattributedNoSpace
-			}
 			index := slices.IndexFunc(merged.Filesystems, func(known FilesystemView) bool { return known.Mount == filesystem.Mount })
 			if index < 0 {
 				merged.Filesystems = append(merged.Filesystems, filesystem)

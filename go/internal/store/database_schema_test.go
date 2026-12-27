@@ -2857,6 +2857,11 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < harnessTouchRevision {
+		for _, column := range []string{"harness_touch_ordinal", "harness_touch_digest", "harness_touch_base_ordinal", "harness_touch_base_digest"} {
+			schemaTestExecWhenColumn(t, connection, "materialized_sessions", column, "ALTER TABLE materialized_sessions DROP COLUMN "+column)
+		}
+	}
 	if version < acceptedCommandKindRevision {
 		schemaTestExecWhenColumn(t, connection, "materialized_accepted_commands", "command_kind", "ALTER TABLE materialized_accepted_commands DROP COLUMN command_kind")
 	}
@@ -6437,4 +6442,97 @@ func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", query, got, want)
 		}
 	}
+}
+
+// The harness touch is trusted only at the frontier it was recorded at. A
+// store from before revision 239, or an older daemon that advanced the
+// frontier, recorded none there, so every event through it counts. Rolling a
+// projection back to the frontier it was installed at returns the value
+// pinned there, whatever later pages recorded. A command's start counts by
+// the kind the command was accepted with, in the same page or an earlier
+// one; a start whose kind is not known counts.
+func TestHarnessTouchFollowsTheFrontierItWasRecordedAt(t *testing.T) {
+	const child = "MJ_TEST_HARNESS_TOUCH_FRONTIER"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestHarnessTouchFollowsTheFrontierItWasRecordedAt")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES ('kept')")
+	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=10, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(10))
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, harnessTouchRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { schemaTestMust(t, writer.Shutdown()) }()
+	expect := func(step string, want uint64) {
+		t.Helper()
+		cut, err := LoadMaterializedCut("kept", nil)
+		schemaTestMust(t, err)
+		if cut.HarnessTouchOrdinal != want {
+			t.Fatalf("%s: harness touch %d, want %d", step, cut.HarnessTouchOrdinal, want)
+		}
+	}
+	outside := core.MaterializedSessionMutation{OutsideHarness: true}
+	touch := core.MaterializedSessionMutation{}
+	apply := func(mutations ...core.MaterializedSessionMutation) {
+		t.Helper()
+		projection, generation, err := LoadMaterializedSessionWithGeneration("kept")
+		schemaTestMust(t, err)
+		_, err = ApplyProjectionPage("kept", generation, func(page *ProjectionPage) (struct{}, error) {
+			for index, mutation := range mutations {
+				ordinal := projection.AppliedEventOrdinal + uint64(index) + 1
+				outcome, err := page.Apply(ordinal, "", EventDigest(ordinal), &mutation)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if outcome != core.ProjectionApplyOutcomeApplied {
+					return struct{}{}, fmt.Errorf("event %d: %v", ordinal, outcome)
+				}
+			}
+			return struct{}{}, nil
+		})
+		schemaTestMust(t, err)
+	}
+	expect("a row from before revision 239", 10)
+	apply(outside)
+	expect("an event outside the harness", 10)
+	apply(touch, outside)
+	expect("an event that may reach the harness", 12)
+	advanced, err := AdvanceProjectionGenerationIfFrontier("kept", 13, EventDigest(13), nil)
+	schemaTestMust(t, err)
+	if !advanced {
+		t.Fatal("the install at 13 did not match the frontier")
+	}
+	apply(touch, touch)
+	expect("events after the install", 15)
+	rolledBack, err := LoadMaterializedSession("kept")
+	schemaTestMust(t, err)
+	rolledBack.AppliedEventOrdinal, rolledBack.AppliedEventDigest = 13, EventDigest(13)
+	schemaTestMust(t, SaveRestoredMaterializedSession(rolledBack, false, nil))
+	expect("a rollback to the install's frontier", 12)
+	// An older daemon names its columns and leaves the touch behind.
+	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=14, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(14))
+	expect("a frontier an older daemon advanced", 14)
+	schemaTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded, command_kind) VALUES
+ ('kept', 'shell', 14, 'digest', NULL, 0, 'run_user_shell'),
+ ('kept', 'legacy-shell', 14, 'digest', NULL, 0, NULL)`)
+	apply(core.MaterializedSessionMutation{StartedCommandID: "shell"})
+	expect("a shell command's start", 14)
+	apply(core.MaterializedSessionMutation{StartedCommandID: "legacy-shell"})
+	expect("the start of a command accepted with no kind", 16)
+	apply(core.MaterializedSessionMutation{StartedCommandID: "unknown"})
+	expect("the start of a command never accepted", 17)
+	apply(core.MaterializedSessionMutation{OutsideHarness: true, AcceptedCommands: []core.MaterializedAcceptedCommand{
+		{CommandID: "cancel", AcceptedOrdinal: 18, CommandDigest: "digest", Kind: core.RelayCommandKindCancelUserShell},
+	}}, core.MaterializedSessionMutation{StartedCommandID: "cancel"})
+	expect("a shell cancellation accepted and started in one page", 17)
 }

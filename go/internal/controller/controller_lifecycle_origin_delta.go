@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -253,17 +252,15 @@ func managedOriginOverride(worktree *core.ManagedWorktree) (string, bool) {
 	if origin.Status == 0 && len(originTrimASCII(origin.Stdout)) != 0 {
 		return "", false
 	}
-	if _, err := os.Stat(worktree.SourceRepository); err != nil {
+	// The override is recorded as the origin that restore clones and
+	// fetches from, so ask what Git's local transport opens for the path:
+	// it accepts a bare repository and never looks in a parent directory,
+	// as `git -C <path> rev-parse` does (#3331).
+	repository, err := checkpoint.LocalTransportRepository(checkpoint.SystemGit{}, checkpoint.LocalRegularFile, "/", worktree.SourceRepository)
+	if err != nil || repository == "" {
 		return "", false
 	}
-	gitDir, err := checkpoint.SystemGit{}.Run(worktree.SourceRepository, &checkpoint.GitCommand{Arguments: []string{"rev-parse", "--git-dir"}})
-	if err != nil {
-		return "", false
-	}
-	if gitDir.Status == 0 {
-		return worktree.SourceRepository, true
-	}
-	return "", false
+	return worktree.SourceRepository, true
 }
 
 var allSuspendWireFiles = []string{core.WorkerSuspendAccepted, core.WorkerSuspendRequest, core.WorkerSuspendReceipt, core.WorkerSuspendProgress, core.WorkerSuspendRestart}

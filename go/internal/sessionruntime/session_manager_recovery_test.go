@@ -330,10 +330,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	if outcome.Host != host {
 		t.Fatalf("host = %q", outcome.Host)
 	}
-	if !strings.HasPrefix(outcome.Problem, "disk full: ") {
-		t.Fatal(outcome.Problem)
-	}
-	if !strings.Contains(outcome.Problem, "No space left on device") {
+	if outcome.Problem != "disk full: "+host+" ran out of disk space: a write failed for lack of space" {
 		t.Fatal(outcome.Problem)
 	}
 	mustNotExist(t, restarted, "a worker on a full disk was restarted")

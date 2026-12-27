@@ -43,8 +43,13 @@ func (h HarnessProfile) OriginAt(key string, site LaunchSite) ValueSource {
 	return ValueSource{}
 }
 
-// valueAt is the value the harness at site reads as key.
+// valueAt is the value the harness at site reads as key. It has none for a
+// variable the worker withholds from every harness (HarnessWithholds), so
+// readiness, the catalog fetch and the provider's other readers never use one.
 func (h HarnessProfile) valueAt(key string, site LaunchSite) (string, bool) {
+	if HarnessWithholds(key, site.OS) {
+		return "", false
+	}
 	return LookupEnvironmentForTarget(h.EnvironmentAt(site), key, site.OS)
 }
 
@@ -88,19 +93,20 @@ func TemplateSite(template TargetTemplate) LaunchSite {
 	return LaunchSite{OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
 }
 
-// RefusalAt is why a launch at site would refuse this profile itself, or nil:
-// it is not ready there (EnsureReadyAt), or it signs in with a login file it
-// does not have and no key the site reads stands in for it
-// (missingNativeLogin). The error keeps its sentence in pieces (l10n.Worded),
-// so a refusal that reports it is worded in its reader's language; it does
-// not name the profile, which its callers do. Refusals that belong to the
-// runtime, such as TargetLaunchRefusal, are not part of it. Every launch
-// (provisioning, worker launch, sub-agent spawn and a reviewer's launch),
-// candidate selection and Move preparation ask it where the profile will run,
-// so a profile without a login is refused before anything starts.
-func (h HarnessProfile) RefusalAt(id string, site LaunchSite) error {
-	if err := h.ready(id, site); err != nil {
-		return err
+// RefusalAt is why a launch at site would refuse this profile itself, and
+// whether it would: it is not ready there (EnsureReadyAt), or it signs in with
+// a login file it does not have and no key the site reads stands in for it
+// (missingNativeLogin). The reason keeps its sentence in pieces, so a refusal
+// that reports it is worded in its reader's language. Its words name no host
+// path and not the profile, which ProfileRefusal adds; the detail they leave
+// out is its cause (Unwrap). Refusals that belong to the runtime, such as
+// TargetLaunchRefusal, are not part of it. Every launch (provisioning, worker
+// launch, sub-agent spawn and a reviewer's launch), candidate selection and
+// Move preparation ask it where the profile will run, so a profile without a
+// login is refused before anything starts.
+func (h HarnessProfile) RefusalAt(id string, site LaunchSite) (Refusal, bool) {
+	if reason, refused := h.ready(id, site); refused {
+		return reason, true
 	}
 	return h.missingNativeLogin(id, site)
 }

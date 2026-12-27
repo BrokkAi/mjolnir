@@ -22,12 +22,28 @@ func scopeForm() Form[uint8] {
 	return form
 }
 
+var alphaBetaGamma = ListKeys("alpha", "beta", "gamma")
+
 func listForm() Form[uint8] {
 	form := NewForm[uint8]()
-	form.Register(1, ControlKindChoiceList{Len: 3, Selected: 0}, uv.Rect(0, 0, 10, 3), true)
-	form.SetListContents(1, []string{"Alpha", "Beta", "Gamma"})
-	form.EndFrame(1)
+	drawList(&form, alphaBetaGamma, 0)
 	return form
+}
+
+// drawList is a frame that draws list 1 with three rows of identity.
+func drawList(form *Form[uint8], identity ListIdentity, selected int) {
+	form.ResetGeometry()
+	form.BeginFrame()
+	form.Register(1, ControlKindChoiceList{Len: 3, Selected: selected, Identity: identity}, uv.Rect(0, 0, 10, 3), true)
+	form.EndFrame(1)
+}
+
+// declareList is an update between frames that declares list 1 with three
+// rows of identity, as a host does before it handles an event.
+func declareList(form *Form[uint8], identity ListIdentity, selected int) {
+	form.BeginUpdate()
+	form.Declare(1, ControlKindChoiceList{Len: 3, Selected: selected, Identity: identity})
+	form.EndFrame(1)
 }
 
 func clickAt(form *Form[uint8], row int, at time.Time) Interaction[uint8] {
@@ -59,13 +75,80 @@ func TestDifferentRowsExpiredClicksAndNavigationDoNotActivate(t *testing.T) {
 	requireAction[uint8](t, clickAt(&form, 1, now.Add(503*time.Millisecond)), InteractionSelect[uint8]{ID: 1, Index: 1})
 }
 
-func TestIdenticalLabelsWithNewIdentitiesDoNotActivateTheReplacement(t *testing.T) {
-	form := listForm()
+func TestReplacedRowsIgnoreClicksUntilTheyAreDrawn(t *testing.T) {
+	checkReplacedControlItems(t, false)
+	replacement := ListKeys("delta", "epsilon", "zeta")
 	now := time.Now()
-	form.SetListIdentity(1, "old ids")
+	for _, gesture := range []struct {
+		name string
+		run  func(form *Form[uint8]) Interaction[uint8]
+	}{
+		{"click", func(form *Form[uint8]) Interaction[uint8] {
+			declareList(form, replacement, 0)
+			return clickAt(form, 1, now)
+		}},
+		{"press before the replacement", func(form *Form[uint8]) Interaction[uint8] {
+			form.HandleAt(formMouseDown(1, 1), now)
+			declareList(form, replacement, 0)
+			return form.HandleAt(formMouseUp(1, 1), now).Action
+		}},
+		{"second click of a double-click", func(form *Form[uint8]) Interaction[uint8] {
+			requireAction[uint8](t, clickAt(form, 1, now), InteractionSelect[uint8]{ID: 1, Index: 1})
+			declareList(form, replacement, 1)
+			return clickAt(form, 1, now)
+		}},
+		{"same-length reorder", func(form *Form[uint8]) Interaction[uint8] {
+			declareList(form, ListKeys("gamma", "alpha", "beta"), 0)
+			return clickAt(form, 1, now)
+		}},
+	} {
+		t.Run(gesture.name, func(t *testing.T) {
+			form := listForm()
+			requireAction(t, gesture.run(&form), nil)
+			if form.Contains(1, 1) {
+				t.Fatal("the replaced list still claims its old rows")
+			}
+			// Declaring the same rows again does not bring the old hitboxes back.
+			declareList(&form, replacement, 0)
+			requireAction(t, clickAt(&form, 1, now), nil)
+			drawList(&form, replacement, 0)
+			requireAction[uint8](t, clickAt(&form, 1, now.Add(time.Second)), InteractionSelect[uint8]{ID: 1, Index: 1})
+		})
+	}
+}
+
+func TestAGestureBegunOnOtherRowsNeverCompletesOnTheRedrawnOnes(t *testing.T) {
+	checkReplacedControlItems(t, true)
+	replacement := ListKeys("delta", "epsilon", "zeta")
+	now := time.Now()
+	// A press on the old rows, released after a frame that draws new ones
+	// without a declaration between them.
+	form := listForm()
+	form.HandleAt(formMouseDown(1, 1), now)
+	drawList(&form, replacement, 0)
+	requireAction(t, form.HandleAt(formMouseUp(1, 1), now).Action, nil)
+	requireSelected(t, &form, 1, 0)
+	// The first click of a double-click on the old rows, the second on the
+	// redrawn ones; changing back to the old rows does not pair them either.
+	form = listForm()
 	clickAt(&form, 1, now)
-	form.SetListIdentity(1, "replacement ids")
+	declareList(&form, replacement, 1)
+	drawList(&form, replacement, 1)
 	requireAction[uint8](t, clickAt(&form, 1, now), InteractionSelect[uint8]{ID: 1, Index: 1})
+	form = listForm()
+	clickAt(&form, 1, now)
+	drawList(&form, replacement, 1)
+	drawList(&form, alphaBetaGamma, 1)
+	requireAction[uint8](t, clickAt(&form, 1, now), InteractionSelect[uint8]{ID: 1, Index: 1})
+	// Unchanged rows keep both gestures across declarations and redraws.
+	form = listForm()
+	form.HandleAt(formMouseDown(1, 1), now)
+	declareList(&form, alphaBetaGamma, 0)
+	drawList(&form, alphaBetaGamma, 0)
+	requireAction[uint8](t, form.HandleAt(formMouseUp(1, 1), now).Action, InteractionSelect[uint8]{ID: 1, Index: 1})
+	declareList(&form, alphaBetaGamma, 1)
+	drawList(&form, alphaBetaGamma, 1)
+	requireAction[uint8](t, clickAt(&form, 1, now), InteractionActivate[uint8]{ID: 1})
 }
 
 func TestADisabledRowBetweenClicksBreaksThePair(t *testing.T) {
@@ -77,12 +160,10 @@ func TestADisabledRowBetweenClicksBreaksThePair(t *testing.T) {
 	requireAction[uint8](t, clickAt(&form, 0, now), InteractionSelect[uint8]{ID: 1, Index: 0})
 }
 
-func TestChangedContentsAndResizeInvalidateDoubleClicks(t *testing.T) {
+func TestResizeInvalidatesDoubleClicks(t *testing.T) {
 	form := listForm()
 	now := time.Now()
 	clickAt(&form, 1, now)
-	form.SetListContents(1, []string{"Alpha", "Different item", "Gamma"})
-	requireAction[uint8](t, clickAt(&form, 1, now), InteractionSelect[uint8]{ID: 1, Index: 1})
 	form.HandleAt(tea.WindowSizeMsg{Width: 80, Height: 24}, now)
 	requireAction[uint8](t, clickAt(&form, 1, now), InteractionSelect[uint8]{ID: 1, Index: 1})
 }
@@ -101,10 +182,7 @@ func TestOrdinaryRedrawPreservesDoubleClickButACloneDoesNot(t *testing.T) {
 	clickAt(&form, 1, now)
 	clone := form.Clone()
 	requireAction[uint8](t, clickAt(&clone, 1, now), InteractionSelect[uint8]{ID: 1, Index: 1})
-	form.ResetGeometry()
-	form.BeginFrame()
-	form.Register(1, ControlKindChoiceList{Len: 3, Selected: 1}, uv.Rect(0, 0, 10, 3), true)
-	form.EndFrame(1)
+	drawList(&form, alphaBetaGamma, 1)
 	requireAction[uint8](t, clickAt(&form, 1, now.Add(DoubleClickInterval)), InteractionActivate[uint8]{ID: 1})
 }
 
@@ -776,6 +854,61 @@ func TestEnterWaitsForADisabledButtonOnlyUntilFocusMoves(t *testing.T) {
 			}
 			draw(&form, true)
 			requireAction(t, enter(&form), test.want)
+		})
+	}
+}
+
+// checkReplacedControlItems exercises the same replacement gestures on buttons,
+// tab spans and both kinds of popup, with or without a redraw during the press.
+func checkReplacedControlItems(t *testing.T, redrawDuringPress bool) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		kind func(ListIdentity) ControlKind
+	}{
+		{"Button", func(id ListIdentity) ControlKind { return ControlKindButton{Identity: id} }},
+		{"Tabs", func(id ListIdentity) ControlKind { return ControlKindTabs{Len: 2, Identity: id} }},
+		{"ComboBox", func(id ListIdentity) ControlKind { return ControlKindComboBox{Len: 2, Expanded: true, Identity: id} }},
+		{"PathField", func(id ListIdentity) ControlKind { return ControlKindPathField{Len: 2, Expanded: true, Identity: id} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			form := NewForm[uint8]()
+			draw := func(id ListIdentity) {
+				form.BeginFrame()
+				kind := tc.kind(id)
+				switch kind.(type) {
+				case ControlKindComboBox:
+					form.core.registerCombobox(uint8(1), kind, uv.Rect(0, 0, 2, 1), true, uv.Rect(0, 1, 2, 2), []*int{intPtr(1), intPtr(0)})
+				case ControlKindPathField:
+					form.core.registerWithCursorMap(uint8(1), kind, uv.Rect(0, 0, 2, 1), true, nil)
+					form.core.registerPopup(uint8(1), uv.Rect(0, 1, 2, 2), []*int{intPtr(1), intPtr(0)})
+				case ControlKindTabs:
+					form.RegisterColumns(1, uv.Rect(0, 1, 2, 1), 0, id, [][2]int{{0, 1}, {1, 2}}, true)
+				default:
+					form.Register(1, kind, uv.Rect(0, 1, 2, 1), true)
+				}
+				form.EndFrame(1)
+			}
+			now := time.Now()
+			draw(ListKeys("a", "b"))
+			next := ListKeys("b", "a")
+			if redrawDuringPress {
+				form.HandleAt(formMouseDown(1, 1), now)
+				draw(next)
+				requireAction(t, form.HandleAt(formMouseUp(1, 1), now).Action, nil)
+			} else {
+				form.BeginUpdate()
+				form.Declare(1, tc.kind(next))
+				form.EndFrame(1)
+				if form.Contains(1, 1) {
+					t.Fatal("old hitbox survived replacement")
+				}
+				requireAction(t, clickAt(&form, 1, now), nil)
+				draw(next)
+			}
+			if clickAt(&form, 1, now.Add(time.Second)) == nil {
+				t.Fatal("redrawn item did not respond")
+			}
 		})
 	}
 }

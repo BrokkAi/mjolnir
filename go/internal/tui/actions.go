@@ -2544,7 +2544,10 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		if d.PaneSize(SupportPaneTargets) == core.PaneSizeMinimized {
 			return DashboardActionNone{}
 		}
-		d.beginCapacityDisksMenu(d.capacityIndex)
+		details := capacityDetailsInKeyOrder(d)
+		if d.capacityIndex >= 0 && d.capacityIndex < len(details) {
+			d.beginCapacityDisksMenu(details[d.capacityIndex].Reading.ID)
+		}
 		return DashboardActionNone{}
 	case CommandIdToggleQuotaPool:
 		if d.PaneSize(SupportPaneQuota) != core.PaneSizeMinimized {

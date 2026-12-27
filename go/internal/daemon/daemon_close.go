@@ -503,7 +503,16 @@ func permanentChildCloseConsent() core.SuspendConsent {
 	return core.SuspendConsent{Interrupt: true}
 }
 
-func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) error {
+// recoverSuspension resumes an interrupted close from its durable Closing
+// record. startupHold is the startup admission the caller holds, or nil. It
+// is given up once the suspend's lifecycle has registered, because from then
+// on the lifecycle owns its own admission: it gives that up for resumable
+// work and waits for a drain to end before it takes it back, so a hold kept
+// while waiting for the suspend would keep the handoff waiting for the
+// suspend that waits for the handoff (#2759). A handoff that closes before
+// the lifecycle registers refuses the registration and leaves the Closing
+// record for the next daemon.
+func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) error {
 	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationRecovery)
 	if err != nil {
 		if isUpgradeHandoffRefusal(err) {
@@ -514,6 +523,7 @@ func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) 
 		}
 		return err
 	}
+	startupHold.Release()
 	_, err = waitStartedLifecycle(ctx, started)
 	if err == nil || isUpgradeHandoffRefusal(err) || !isIdleSuspendRefusal(err) {
 		return err

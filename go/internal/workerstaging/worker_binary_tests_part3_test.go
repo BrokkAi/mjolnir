@@ -401,7 +401,10 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	missing := "missing"
 	profile.CodexProfile = &missing
 	err := profile.EnsureReadyAt("codex-missing", core.ProfileOnlySite(core.ThisMachineOS()))
-	requireErrorContains(t, err, "missing.config.toml")
+	requireErrorContains(t, err, "Codex configuration in config.toml + missing.config.toml cannot be used")
+	if strings.Contains(err.Error(), home) {
+		t.Fatalf("the words name the home: %v", err)
+	}
 	if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSourcesForHome(profile.Home), t.TempDir()); err == nil {
 		t.Fatal("a missing overlay was staged")
 	}
@@ -875,8 +878,12 @@ func TestDshReadinessNamesInheritedInstructions(t *testing.T) {
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-dummy"})
 	path := filepath.Join(home, ".dsh", "AGENTS.md")
 	writeFixture(t, path, []byte{0xff})
-	if err := profile.EnsureReadyAt("dsh", core.ProfileOnlySite(core.ThisMachineOS())); err == nil || !strings.Contains(err.Error(), path) {
-		t.Fatalf("expected refusal naming %s, got %v", path, err)
+	err := profile.EnsureReadyAt("dsh", core.ProfileOnlySite(core.ThisMachineOS()))
+	if err == nil || !strings.Contains(err.Error(), "the AGENTS.md inherited from the default DSH home is not UTF-8 text") || strings.Contains(err.Error(), path) {
+		t.Fatalf("expected a refusal naming AGENTS.md without its path, got %v", err)
+	}
+	if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, path) {
+		t.Fatalf("expected the cause to name %s, got %s", path, cause)
 	}
 }
 
@@ -1008,5 +1015,37 @@ func TestMuseNitroWorkspaceRoots(t *testing.T) {
 	bundle.Repositories = append(bundle.Repositories, core.ProjectRepository{ID: "second", Github: &second, Destination: "second"})
 	if _, err := launch(); err == nil || !strings.Contains(err.Error(), "multiple workspace roots") {
 		t.Errorf("second repository: %v", err)
+	}
+}
+
+// The worker removes GH_TOKEN and GITHUB_TOKEN from every harness, so the
+// daemon must not send either to a provider's catalog on the harness's
+// behalf, whether the profile or the target supplies it.
+func TestStagingNeverSendsAWithheldGithubTokenToTheProviderCatalog(t *testing.T) {
+	for _, envKey := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		for _, site := range []struct {
+			profile map[string]string
+			target  map[string]string
+		}{
+			{profile: map[string]string{envKey: "ghp_secret"}},
+			{target: map[string]string{envKey: "ghp_secret"}},
+		} {
+			home := t.TempDir()
+			writeFixture(t, filepath.Join(home, "config.toml"), []byte(strings.Replace(zaiConfig, "ZAI_API_KEY", envKey, 1)))
+			profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+			profile.Environment = core.EnvironmentFromMap(site.profile)
+			launch := core.LaunchSite{OS: core.ThisMachineOS(), Environment: site.target}
+			var sent []string
+			err := StageCodexCatalog("github-models", &profile, t.TempDir(), launch, func(url, apiKey string) ([]byte, error) {
+				sent = append(sent, apiKey)
+				return []byte(zaiCatalog), nil
+			}, newIsolatedCatalogCache())
+			if len(sent) != 0 {
+				t.Errorf("env_key %s from %+v: staging sent the withheld token to /models", envKey, site)
+			}
+			if err == nil {
+				t.Errorf("env_key %s from %+v: staging succeeded without the provider's key", envKey, site)
+			}
+		}
 	}
 }
