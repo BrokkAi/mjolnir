@@ -403,6 +403,26 @@ func RelayCommandKindSettlesWhenTargetLost(kind RelayCommandKind) bool {
 	return false
 }
 
+// RelayCommandKindRunsOutsideHarness is whether a command of this kind runs
+// outside the harness, so neither it nor its outcome can reach the native
+// session: a user shell command and its cancellation.
+func RelayCommandKindRunsOutsideHarness(kind RelayCommandKind) bool {
+	switch kind {
+	case RelayCommandKindRunUserShell, RelayCommandKindCancelUserShell:
+		return true
+	case RelayCommandKindClearContext, RelayCommandKindGoalControl, RelayCommandKindSteer,
+		RelayCommandKindCancelTurn, RelayCommandKindCancel, RelayCommandKindClose,
+		RelayCommandKindPrompt, RelayCommandKindSetConfig, RelayCommandKindSetSessionMode,
+		RelayCommandKindRestoreExecutionMode, RelayCommandKindBeginCheckpoint,
+		RelayCommandKindResolveSteering, RelayCommandKindRemoveQueuedPrompt, RelayCommandKindClearQueuedPrompts,
+		RelayCommandKindCompleteCheckpoint, RelayCommandKindReleaseCheckpoint,
+		RelayCommandKindAdvanceRecoveryFloor, RelayCommandKindRecordNotice:
+		return false
+	}
+	// A kind this build does not know came from a store a newer build wrote.
+	return false
+}
+
 // SteeringStatus is durable delivery state, independent of transport acceptance.
 type SteeringStatus string
 

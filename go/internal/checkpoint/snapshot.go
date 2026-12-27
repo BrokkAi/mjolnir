@@ -2421,10 +2421,10 @@ func LocalTransportRepository(runner GitCommandRunner, regularFile func(string) 
 	return "", nil
 }
 
-// localRegularFile is whether path on this machine is a regular file,
+// LocalRegularFile is whether path on this machine is a regular file,
 // following symbolic links: stat(2) and S_ISREG, which Git asks of a
 // repository candidate. A path stat cannot reach is none, as for Git.
-func localRegularFile(path string) (bool, error) {
+func LocalRegularFile(path string) (bool, error) {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular(), nil
 }
@@ -3000,7 +3000,7 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	}
 	// Ask about the repository Git's transport opens for the remote, not
 	// one around its path.
-	remoteRepository, err := LocalTransportRepository(runner, localRegularFile, checkout, localRemote)
+	remoteRepository, err := LocalTransportRepository(runner, LocalRegularFile, checkout, localRemote)
 	if err != nil || remoteRepository == "" {
 		return none, err
 	}
@@ -5209,7 +5209,7 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	notInspected := func(err error) (localOriginProviders, error) {
 		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s: %w", origin, err)
 	}
-	marker, err := LocalTransportRepository(runner, localRegularFile, context, origin)
+	marker, err := LocalTransportRepository(runner, LocalRegularFile, context, origin)
 	if err != nil {
 		return notInspected(err)
 	}

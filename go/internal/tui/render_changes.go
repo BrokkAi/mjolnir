@@ -143,21 +143,21 @@ func (d *DashboardState) currentAnimationSignature() RenderAnimationSignature {
 // while the record is still active, or while an explicit operation keeps its
 // row on screen.
 func (d *DashboardState) sessionIsVisible(sessionID string) bool {
-	index, ok := d.orderedSessionPosition(sessionID)
-	return ok && d.sessionRowIsVisibleAt(index)
+	_, ok := d.orderedSessionPosition(sessionID)
+	return ok && d.sessionRowIsVisible(sessionID)
 }
 
-// sessionRowIsVisibleAt reads sessionRowAreas, which the last rendered
+// sessionRowIsVisible reads sessionRowAreas, which the last rendered
 // Sessions table populates. Before the first frame there is no viewport to
 // consult, so an active workspace row is treated as visible and the first
 // projection can still request that frame. Once geometry exists, only rows
 // in that viewport participate in feed invalidation and timer signatures.
-func (d *DashboardState) sessionRowIsVisibleAt(index int) bool {
+func (d *DashboardState) sessionRowIsVisible(sessionID string) bool {
 	if len(d.sessionRowAreas) == 0 {
 		return true
 	}
 	for _, area := range d.sessionRowAreas {
-		if area.First == index {
+		if area.First == sessionID {
 			return true
 		}
 	}
@@ -212,8 +212,8 @@ func (d *DashboardState) sessionCPUSignature() []DisplayedClock {
 		return nil
 	}
 	var clocks []DisplayedClock
-	for index, session := range d.orderedSessions() {
-		if !d.sessionRowIsVisibleAt(index) {
+	for _, session := range d.orderedSessions() {
+		if !d.sessionRowIsVisible(session.ID) {
 			continue
 		}
 		share, ok := d.cpuShare(session.ID)
@@ -227,8 +227,8 @@ func (d *DashboardState) sessionCPUSignature() []DisplayedClock {
 
 func (d *DashboardState) sessionClockSignature(now uint64) []DisplayedClock {
 	var clocks []DisplayedClock
-	for index, session := range d.orderedSessions() {
-		if !d.sessionRowIsVisibleAt(index) {
+	for _, session := range d.orderedSessions() {
+		if !d.sessionRowIsVisible(session.ID) {
 			continue
 		}
 		detail := (*d.sessionDetails.Get())[session.ID]
@@ -383,8 +383,8 @@ func (d *DashboardState) resumeClockSignature() []DisplayedClock {
 
 func (d *DashboardState) visibleAnimationActive() bool {
 	sessions := false
-	for index, session := range d.orderedSessions() {
-		if !d.sessionRowIsVisibleAt(index) {
+	for _, session := range d.orderedSessions() {
+		if !d.sessionRowIsVisible(session.ID) {
 			continue
 		}
 		primary := d.sessionIsWorking(session.ID)

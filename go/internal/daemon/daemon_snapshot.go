@@ -333,11 +333,12 @@ func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID strin
 
 // persistMissingWorkspace is persistMissingTarget for a worker whose working
 // directory is missing. The store words the session's error from the
-// recovery-copy fact that chooses Error or Lost, and the notice repeats what
-// it recorded.
+// recovery-copy fact that chooses Error or Lost and from whether Resume may
+// restore the session from that copy, and the notice repeats what it
+// recorded.
 func (r *RuntimeState) persistMissingWorkspace(ctx context.Context, sessionID string, observedUpdatedAt string) {
-	r.persistMissingTargetInner(ctx, sessionID, "", func(hasRecoveryCopy bool) string {
-		return sessionruntime.RecordedWorkspaceMissingDetail(sessionID, hasRecoveryCopy)
+	r.persistMissingTargetInner(ctx, sessionID, "", func(hasRecoveryCopy, restoresFromIt bool) string {
+		return sessionruntime.RecordedWorkspaceMissingDetail(sessionID, hasRecoveryCopy, restoresFromIt)
 	}, observedUpdatedAt, false)
 }
 
@@ -353,7 +354,7 @@ func (r *RuntimeState) persistRemovedHost(ctx context.Context, sessionID string,
 
 // persistMissingTargetInner records detail, or, when wordDetail is set, the
 // detail the store words with it from the session's recovery copy.
-func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, wordDetail func(hasRecoveryCopy bool) string, observedUpdatedAt string, checkRemoved bool) {
+func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, wordDetail func(hasRecoveryCopy, restoresFromIt bool) string, observedUpdatedAt string, checkRemoved bool) {
 	var admission *core.ForegroundAdmission
 	if checkRemoved {
 		held, refusal := r.sessionGateField.TryEnterForeground(sessionID, "removed host observation", core.LifecycleOriginAutomatic)
