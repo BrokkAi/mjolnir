@@ -5008,19 +5008,22 @@ func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, workt
 func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	ref := "refs/heads/" + worktree.Branch
 	// Git 2.31 has no `worktree list -z`. A branch line holds a ref
-	// name, which cannot contain a newline.
-	worktrees, err := managedGitStdout(
-		executor,
+	// name, which cannot contain a newline. Git prints worktree paths and
+	// branch names as their bytes, which need not be UTF-8 (#3434).
+	listed, err := targets.ExecuteChecked(executor, managedGitCommand(
+		core.SshTrafficClassControl,
 		worktree.Target,
 		worktree.SourceRepository,
 		[]string{"worktree", "list", "--porcelain"},
 		"check retained managed worktree checkout",
-	)
+	))
 	if err != nil {
 		return false, err
 	}
-	if slices.Contains(rustLines(worktrees), "branch "+ref) {
-		return true, nil
+	for _, line := range bytes.Split(listed.Stdout, []byte("\n")) {
+		if string(bytes.TrimSuffix(line, []byte("\r"))) == "branch "+ref {
+			return true, nil
+		}
 	}
 	common, err := managedGitStdout(
 		executor,
