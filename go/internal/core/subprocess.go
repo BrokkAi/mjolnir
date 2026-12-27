@@ -52,7 +52,7 @@ type preparationCancellationKey struct{}
 // children, it registers the child so the reaper leaves its wait to its
 // owner (Rust's spawn_child and spawn_async_child).
 func SpawnChild(command *exec.Cmd) error {
-	return classifyStartFailure(command, spawnChild(command))
+	return ClassifyStartFailure(command, spawnChild(command))
 }
 
 // ProgramNotFoundError marks the failure to start a command because its
@@ -67,19 +67,22 @@ func (e ProgramNotFoundError) Unwrap() error { return e.Err }
 
 // IsProgramNotFound reports whether err, at any depth of its wrapped chain,
 // is a command that could not start because its program does not exist. Only
-// SpawnChild, SpawnChildInDirectory and CaptureUntilOwnerExits say so; other
-// errors, such as one that merely wraps fs.ErrNotExist, are not evidence.
+// SpawnChild, SpawnChildInDirectory, CaptureUntilOwnerExits and
+// ClassifyStartFailure say so; other errors, such as one that merely wraps
+// fs.ErrNotExist, are not evidence.
 func IsProgramNotFound(err error) bool {
 	var missing ProgramNotFoundError
 	return errors.As(err, &missing)
 }
 
-// classifyStartFailure marks the failure of command's own start as a missing
+// ClassifyStartFailure marks the failure of command's own start as a missing
 // program when Go's error says so, and reports a missing working directory as
-// that. It reads only the error the start returned, not what an error wraps,
-// so a failure that an earlier step stored in command.Err is not taken for
-// a missing program.
-func classifyStartFailure(command *exec.Cmd, err error) error {
+// a *fs.PathError with Op "chdir" that names it. It reads only the error the
+// start returned, not what an error wraps, so a failure that an earlier step
+// stored in command.Err is not taken for a missing program. SpawnChild applies
+// it; a caller that must start command another way, such as the microVM guest
+// agent's spawners, applies it to that start's error.
+func ClassifyStartFailure(command *exec.Cmd, err error) error {
 	switch failure := err.(type) {
 	case nil:
 		return nil

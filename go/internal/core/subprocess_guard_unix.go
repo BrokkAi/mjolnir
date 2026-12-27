@@ -64,7 +64,7 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	}
 	if command.Err != nil {
 		// As Start would return it, and as SpawnChild marks it.
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", classifyStartFailure(command, command.Err))
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", ClassifyStartFailure(command, command.Err))
 	}
 	environment := command.Env
 	if environment == nil {
@@ -171,7 +171,7 @@ func runChildGuard() {
 	}
 	prepareOwnedGroup(command)
 	if err := command.Start(); err != nil {
-		fail(classifyStartFailure(command, err))
+		fail(ClassifyStartFailure(command, err))
 	}
 	_, _ = io.WriteString(report, childGuardStarted)
 	_ = report.Close()
