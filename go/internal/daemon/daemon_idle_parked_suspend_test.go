@@ -1728,6 +1728,42 @@ func TestIdleParkedRecoveryRefusesChangedWakeTargetFromAdmittedRecheck(t *testin
 	requireIdleParkedRecoveryRollback(t, childID, episode)
 }
 
+// A refused recovery puts the child back in Parked only under session
+// admission: while a person's permanent close of the same child holds it,
+// the rollback must not undo the close it is about to record.
+func TestIdleParkedRecoveryRollbackWaitsForSessionAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state, childID, _ := parkedPosixChildForWakeRecovery(t)
+	switchWakeTargetToWindows(t)
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	reached, proceed, remove := hookPair(&suspendBeforeEnqueueTestHook)
+	defer remove()
+	closed := make(chan error, 1)
+	go func() { closed <- state.SuspendSession(ctx, childID) }()
+	waitHook(t, reached, "the person's close holding session admission")
+	_, err := state.recoverSuspension(ctx, childID, nil)
+	if err == nil {
+		t.Fatal("recovery succeeded while a person's close held the child")
+	}
+	snapshot, err := store.ActorSubmissionCheck(childID, nil)
+	resumeMust(t, err)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateClosing || !snapshot.AutoSuspended {
+		t.Fatalf("recovery rolled the child back while a person's close held its admission: %+v", snapshot)
+	}
+	remove()
+	proceed <- struct{}{}
+	select {
+	case err := <-closed:
+		// The fixture's target host does not exist, so only the record matters.
+		t.Logf("the person's close ended: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the person's close never finished")
+	}
+}
+
 func TestIdleParkedChecksWakeDestination(t *testing.T) {
 	const id = "22222222222222222222222222222222"
 	original := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}

@@ -517,38 +517,33 @@ var errNoPendingSuspension = errors.New("no pending suspension to recover")
 // record for the next daemon.
 func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) (bool, error) {
 	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationRecovery)
+	if errors.Is(err, errNoPendingSuspension) {
+		return true, nil
+	}
 	if err != nil {
-		if errors.Is(err, errNoPendingSuspension) {
-			return true, nil
-		}
-		if isUpgradeHandoffRefusal(err) {
-			return false, err
-		}
-		if isIdleSuspendRefusal(err) {
-			return false, r.rollbackRecoveredAutoSuspend(ctx, sessionID, err)
-		}
 		return false, err
 	}
 	startupHold.Release()
-	result, err := waitStartedLifecycle(ctx, started)
-	if done, ok := result.(daemonLifecycleResultDone); ok && done.idleSkipped {
+	_, err = waitStartedLifecycle(ctx, started)
+	if errors.Is(err, errNoPendingSuspension) {
 		return true, nil
 	}
-	if err == nil || isUpgradeHandoffRefusal(err) || !isIdleSuspendRefusal(err) {
-		return false, err
-	}
-	// A refusal before acceptance leaves the durable Closing record for this
-	// rollback. An accepted close already owns its durable cleanup (for
-	// example a pending suspension) and must not be undone as though its
-	// preparation had refused.
-	if accepted := started.acceptance.Borrow(); accepted != nil && accepted.Err == nil {
-		return false, err
-	}
-	return false, r.rollbackRecoveredAutoSuspend(ctx, sessionID, err)
+	return false, err
+}
+
+// noPendingSuspension is how a recovery that finds, under session admission,
+// that its close was already settled ends. Anyone who joined the recovery's
+// lifecycle asked for a suspend that did not happen, so it is a refusal, not
+// a success; the recovery itself reads errNoPendingSuspension.
+func noPendingSuspension() error {
+	return core.RefusalPreconditionf("The session's interrupted close was settled before this suspension started; retry the suspension.").Wrap(errNoPendingSuspension)
 }
 
 // rollbackRecoveredAutoSuspend puts an interrupted idle auto-suspend's child
 // back in Parked after recovery refuses it, keeping its parked_at episode.
+// It runs only in the recovery's admitted lifecycle work: the session
+// admission that work holds is what keeps a person's close or wake of the
+// same child from coming between the read and the write.
 func (r *RuntimeState) rollbackRecoveredAutoSuspend(ctx context.Context, sessionID string, cause error) error {
 	rolledBack, rollbackErr := blocking(ctx, func() (bool, error) {
 		snapshot, e := store.ActorSubmissionCheck(sessionID, nil)
@@ -651,34 +646,20 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		}
 		consent = recovery.consent
 	}
-	if recovery != nil && recovery.autoSuspended {
-		if err := idleParkedSupportRefusal(&loaded, record); err != nil {
-			return startedLifecycle{}, err
-		}
-	} else if suspendNeedsPreparation(&loaded, sessionID) {
-		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-			return startedLifecycle{}, err
-		}
-	}
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (recovery != nil && !recovery.autoSuspended)
-	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
-	if invocation != suspendInvocationParent {
-		prepared, err = prepareWindowsSuspendTree(ctx, sessionID, cascadeOwned, &control, &windowsPreparationCache{})
-		if err != nil {
+	prepared, err := prepareSuspendBeforeAdmission(ctx, &loaded, sessionID, record, recovery, cascadeOwned, invocation, &control)
+	// The recovery of an idle auto-suspend that preparation refuses puts the
+	// child back in Parked. Preparation stays read-only and stops before any
+	// target contact; the rollback is the admitted work's, under session
+	// admission, so a person's close or wake cannot come between its read
+	// and its write. A handoff refusal leaves the Closing record for the next
+	// daemon.
+	var refused error
+	if err != nil {
+		if recovery == nil || !recovery.autoSuspended || isUpgradeHandoffRefusal(err) || !isIdleSuspendRefusal(err) {
 			return startedLifecycle{}, err
 		}
-	}
-	if prepared != nil {
-		entry, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
-		if err != nil {
-			if errors.Is(err, errWindowsCreateDestinationChanged) {
-				return startedLifecycle{}, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
-			}
-			return startedLifecycle{}, err
-		}
-		if entry.err != nil {
-			return startedLifecycle{}, entry.err
-		}
+		refused = err
 	}
 	runSuspendTestHook(ctx, &suspendPreparedTestHook)
 	origin := core.LifecycleOriginPerson
@@ -707,11 +688,24 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		ctx = context.WithValue(ctx, suspendPreparationKey{}, prepared)
 		// The acceptance sender ends with the work, accepted or not.
 		defer accepted.Close()
+		if refused != nil {
+			return nil, state.rollbackRefusedRecovery(ctx, sessionID, refused)
+		}
 		result, err := state.suspendOriginWork(ctx, sessionID, &sessionAdmission, control, consent, invocation, origin, accepted, episode)
+		// A refusal before acceptance leaves the durable Closing record for
+		// this rollback. An accepted close already owns its durable cleanup
+		// (for example a pending suspension) and must not be undone as
+		// though its preparation had refused.
+		if invocation == suspendInvocationRecovery && err != nil && !isUpgradeHandoffRefusal(err) && isIdleSuspendRefusal(err) && !errors.Is(err, errNoPendingSuspension) {
+			if acceptance := accepted.Borrow(); acceptance == nil || acceptance.Err != nil {
+				return nil, state.rollbackRecoveredAutoSuspend(ctx, sessionID, err)
+			}
+		}
 		if invocation == suspendInvocationIdleParked && (errors.Is(err, store.ErrIdleParkedNotEligible) || errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)) {
 			return daemonLifecycleResultDone{idleSkipped: true}, nil
 		}
-		if err != nil && invocation != suspendInvocationIdleParked {
+		// A skipped recovery stopped nothing: its session may be running again.
+		if err != nil && invocation != suspendInvocationIdleParked && !errors.Is(err, errNoPendingSuspension) {
 			state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
 		}
 		return result, err
@@ -725,6 +719,57 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		return r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend, start, acceptance, false, work)
 	}
 	return r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindSuspend, start, acceptance, work)
+}
+
+// prepareSuspendBeforeAdmission is a suspend's work before it is admitted:
+// the support refusal, which must come before any target contact, then
+// Windows preparation and the participant check. It writes nothing.
+func prepareSuspendBeforeAdmission(ctx context.Context, loaded *controller.Controller, sessionID string, record *core.SessionRecord, recovery *suspensionRecovery, cascadeOwned bool, invocation suspendInvocation, control *LifecycleControl) (suspendPreparation, error) {
+	if recovery != nil && recovery.autoSuspended {
+		if err := idleParkedSupportRefusal(loaded, record); err != nil {
+			return nil, err
+		}
+	} else if suspendNeedsPreparation(loaded, sessionID) {
+		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+			return nil, err
+		}
+	}
+	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
+	if invocation == suspendInvocationParent {
+		return prepared, nil
+	}
+	prepared, err := prepareWindowsSuspendTree(ctx, sessionID, cascadeOwned, control, &windowsPreparationCache{})
+	if err != nil || prepared == nil {
+		return prepared, err
+	}
+	entry, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
+	if err != nil {
+		if errors.Is(err, errWindowsCreateDestinationChanged) {
+			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+		}
+		return nil, err
+	}
+	return prepared, entry.err
+}
+
+// rollbackRefusedRecovery is the admitted work of a recovered idle
+// auto-suspend that preparation refused: it rereads the close under session
+// admission and rolls it back only while it is still pending.
+func (r *RuntimeState) rollbackRefusedRecovery(ctx context.Context, sessionID string, refused error) error {
+	pending, err := blocking(ctx, func() (*suspensionRecovery, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		return loadSuspensionRecovery(loaded.State.Sessions.GetShared(sessionID))
+	})
+	if err != nil {
+		return err
+	}
+	if pending == nil {
+		return noPendingSuspension()
+	}
+	return r.rollbackRecoveredAutoSuspend(ctx, sessionID, refused)
 }
 
 // resumableOffWorker runs work with the daemon's admission yielded around it:
@@ -812,8 +857,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			return nil, err
 		}
 		if recovery == nil {
-			accepted.SendReplace(&async.Result[struct{}]{})
-			return daemonLifecycleResultDone{idleSkipped: true}, nil
+			return nil, noPendingSuspension()
 		}
 		consent = recovery.consent
 		recovered, err := blocking(ctx, func() (map[string]core.AcceptedOrigin, error) { return store.LoadClosingAcceptedOrigins(sessionID) })

@@ -4410,6 +4410,7 @@
     "The session was not imported.": "La session n'a pas été importée.",
     "The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:": "La session a écrit dans des dépôts temporaires situés sous des répertoires temporaires ; ils ne feront pas partie de l'espace de travail de la session à la reprise :",
     "The session's full ID": "L'ID complet de la session",
+    "The session's interrupted close was settled before this suspension started; retry the suspension.": "La fermeture interrompue de la session a été réglée avant le début de cette suspension ; réessayez de la suspendre.",
     "The session's project does not fit runtime %s.": "Le projet de la session ne convient pas à l'environnement d'exécution %s.",
     "The session's project is unknown: %s": "Le projet de la session est inconnu : %s",
     "The session's target failed, so there is no conversation to open.": "La cible de la session a échoué : il n'y a donc aucune conversation à ouvrir.",

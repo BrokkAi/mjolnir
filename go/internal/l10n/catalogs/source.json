@@ -20227,6 +20227,11 @@
         "internal/cli/ui_command.go"
       ]
     },
+    "The session's interrupted close was settled before this suspension started; retry the suspension.": {
+      "in": [
+        "internal/daemon/daemon_close.go"
+      ]
+    },
     "The session's project does not fit runtime %s.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
