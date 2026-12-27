@@ -653,7 +653,6 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		agentMailboxesEnabled: true,
 		subtleSubagents:       true,
 	}
-	var stops workerCommandGitStatusStops
 	var diff workerCommandDiff
 	var bundle workerCommandBundle
 	var readFile workerCommandReadFile
@@ -943,8 +942,6 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				flag(flags, &subagentMcp.reviewServer, "review_server",
 					"Serve the before-push review tools as `mj-review` instead of the delegation tools", false)
 			}, func() workerCommand { return subagentMcp }),
-		leaf("git-status-stops", "Name unreadable repositories that stopped git status", true,
-			func(flags *pflag.FlagSet) { path(flags, &stops.repository, "repository", "") }, func() workerCommand { return stops }),
 		leaf("diff", "Summarize changes or print a patch for selected paths in a session checkout", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &diff.repository, "repository", "")

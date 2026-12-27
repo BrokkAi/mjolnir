@@ -291,7 +291,7 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 		}
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, home)
 	}
-	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Targets["ssh-bare"] = controller.ResumeCompatibilityConfig().Targets["ssh-bare"]
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -306,8 +306,8 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 	// moved switches to the held account; kept already uses it.
 	parked := func(id, profile string) core.SessionRecord {
 		session := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
-		session.LastProfile, session.TargetTemplateID = profile, "localhost"
-		session.ProjectDirectory, session.Target = &checkout, core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, id)}
+		session.LastProfile, session.TargetTemplateID = profile, "ssh-bare"
+		session.ProjectDirectory, session.Target = &checkout, core.TargetLocatorSshBare{Host: "builder", Workspace: ".local/share/hel/workspaces/" + id}
 		if err := store.SaveSession(&session); err != nil {
 			t.Fatal(err)
 		}
@@ -336,7 +336,7 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.WithRejectedLogins(registry)
 	runtime.installReportBackend(&backend)
-	held, localhost := "held", "localhost"
+	held, sshBare := "held", "ssh-bare"
 	// prepareMove prepares a Move as the HTTP route does.
 	prepareMove := func(selection core.MoveSelection) (core.MovePreparation, error) {
 		result, err := backend.PrepareMove(t.Context(), selection, true)
@@ -353,7 +353,7 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 	// hint is what a refused Move must say to do; empty when it is accepted.
 	expect := func(want, hint string) {
 		t.Helper()
-		for _, target := range []*string{nil, &localhost} {
+		for _, target := range []*string{nil, &sshBare} {
 			got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target})
 			if err != nil || got != want {
 				t.Errorf("target %v: selected %q, %v; want %s", target != nil, got, err, want)
@@ -382,7 +382,7 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 		}
 	}
 	// confirm confirms the Move prepared while the account was usable.
-	confirmed, err := prepareMove(core.MoveSelection{SessionID: moved.ID, ProfileID: &held, TargetTemplateID: &localhost})
+	confirmed, err := prepareMove(core.MoveSelection{SessionID: moved.ID, ProfileID: &held, TargetTemplateID: &sshBare})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 		if _, err := runtime.MoveSession(t.Context(), core.MoveSessionRequest{Preparation: confirmed}); err == nil || !strings.Contains(err.Error(), hint) {
 			t.Errorf("Move confirmation: %v; want a refusal saying %q", err, hint)
 		}
-		unchanged, err := prepareMove(core.MoveSelection{SessionID: kept.ID, ProfileID: &held, TargetTemplateID: &localhost})
+		unchanged, err := prepareMove(core.MoveSelection{SessionID: kept.ID, ProfileID: &held, TargetTemplateID: &sshBare})
 		if err != nil {
 			t.Fatal(err)
 		}

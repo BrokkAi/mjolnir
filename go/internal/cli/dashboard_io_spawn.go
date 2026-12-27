@@ -1801,11 +1801,14 @@ func spawnReadReceiptPersist(
 	)
 }
 
-func spawnClipboardRead(progress progressNotice, target tui.DashboardPasteTarget, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnClipboardRead(read func() (string, error), progress progressNotice, target tui.DashboardPasteTarget, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+	if read == nil {
+		read = chat.ReadText
+	}
 	return spawnIO(
 		"read clipboard",
 		updates,
-		chat.ReadText,
+		read,
 		func(text string, err error) dashboardIoUpdate {
 			return dashboardIoUpdateClipboardText{progressNotice: progress, target: target, text: text, err: err}
 		},

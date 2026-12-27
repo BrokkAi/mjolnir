@@ -31,6 +31,11 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 	local.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
 	local.TargetTemplateID = "local-raw"
 	c.Config.Targets["local-raw"] = core.TargetTemplateLocalBare{}
+	absent := local
+	if core.ThisMachineOS().IsWindows() {
+		// Only the POSIX SSH host can restore into Linux Podman from Windows.
+		absent = original
+	}
 	for _, tc := range []struct {
 		name            string
 		session         core.SessionRecord
@@ -40,7 +45,7 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 		{"other profile", original, "other", "lost-host", false},
 		{"managed to other target", managed, "codex", "podman", false},
 		{"local raw to container", local, "codex", "podman", false},
-		{"absent environment", local, "other", "podman", true},
+		{"absent environment", absent, "other", "podman", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireNoError(t, store.SaveSession(&tc.session))
@@ -78,10 +83,18 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 				}
 				return core.CommandOutput{Stdout: []byte(answer)}, nil
 			}}
+			classification := reachable
+			if tc.absent && tc.session.MachineID != nil {
+				machines := c.Config.Machines
+				c.Config.Machines = nil
+				defer func() { c.Config.Machines = machines }()
+				classification, err = ClassifyTargetLoss(c, id, executor)
+				requireNoError(t, err)
+			}
 			webErr := c.PreflightResumeRepair(ctx, id, &tc.profile, tc.target, executor)
 			result, previewErr := c.PreflightResumeRepositorySources(ctx, id, &tc.profile, tc.target, executor)
 			_, err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
-				materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, tc.profile, tc.target, store.SessionResumeOptions{}, nil, reachable, executor, func() { admitted.Store(true) }, nil, LifecycleWorker{}, nil)
+				materialized, err := c.ResumeSessionWithConfirmedLoss(ctx, id, tc.profile, tc.target, store.SessionResumeOptions{}, nil, classification, executor, func() { admitted.Store(true) }, nil, LifecycleWorker{}, nil)
 				return preflightResumeOutcome{materialized: materialized, err: err}
 			}).unpack()
 			if tc.absent {

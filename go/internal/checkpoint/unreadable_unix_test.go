@@ -1598,12 +1598,8 @@ func TestASubmoduleWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T
 	}
 }
 
-// A checked-out submodule whose .git Git cannot read, itself or where its
-// link leads, may hold work Git cannot see: every check names the submodule
-// unreadable rather than failing with Git's error (#2973), as when its folder
-// cannot be searched (#2899). A .git folder Git cannot read as a repository
-// is unreadable too, and so is the Git directory a readable .git file names
-// (#3047). A dangling .git link is a submodule never checked out.
+// Unreadable submodule metadata may hide work. Checks must report a
+// refusal or Git's failure. A dangling .git link means no checkout.
 func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -1909,12 +1905,10 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
 			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
-			unreadableBlockers := func() []string {
-				t.Helper()
+			stopsScans := tc.stops || tc.head != "" && tc.head != "detached" || !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
+			unreadableBlockers := func() ([]string, error) {
 				inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
-				if err != nil {
-					t.Errorf("inventory: %v", err)
-				}
+
 				var blockers []string
 				for _, blocker := range inv.Blockers {
 					if blocker.Kind.refusedKind() == "unreadable_checkout" {
@@ -1923,14 +1917,16 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 						}
 					}
 				}
-				return blockers
+				return blockers, err
 			}
 			want := []string{"sub"}
 			if readable {
 				want = nil
 			}
-			if got := unreadableBlockers(); !slices.Equal(got, want) {
-				t.Errorf("inventory unreadable blockers %q, want %q", got, want)
+			if got, err := unreadableBlockers(); stopsScans {
+				requireGitFailure(t, err)
+			} else if err != nil || !slices.Equal(got, want) {
+				t.Errorf("inventory unreadable blockers %q (%v), want %q", got, err, want)
 			}
 			_, err = CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
 			unreadable("live capture", err)
@@ -1938,25 +1934,23 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			// it, but Git cannot scan the checkout past an unreadable .git
 			// file.
 			_, err = CollectGitSnapshot(fileGit{}, r.checkout, &GitCollectionSpec{ID: "repo", RelativeDestination: "repo", History: GitHistoryModeNoBundle{}})
-			if err != nil {
+			if stopsScans {
+				requireGitFailure(t, err)
+			} else if err != nil {
 				unreadable("export", err)
 			}
 			// Git cannot compare the index with the disk past a .git file it
 			// cannot open. It compares past a readable .git file without
 			// reading the Git directory it names, and stops where it reads
-			// HEAD from a packed-refs it cannot read. A scan Git stops at sub
-			// alone names it; a scan that fails otherwise keeps Git's
-			// failure (#3252).
-			stopsScans := tc.stops || tc.head != "" && tc.head != "detached" || !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
-			_, err = gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
-			_, refused := errors.AsType[*unreadableCheckoutError](err)
-			switch {
-			case stopsScans && !refused:
-				t.Errorf("tracked scan: error %v, want sub refused", err)
-			case !stopsScans && err != nil:
+			// HEAD from a packed-refs it cannot read.
+
+			_, err = scanTrackedFiles(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+			if stopsScans {
+				requireGitFailure(t, err)
+			} else if err != nil {
 				t.Errorf("tracked scan: %v", err)
 			}
-			_, err = gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
+			_, err = scanTrackedFiles(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
 			if _, refused := errors.AsType[*unreadableCheckoutError](err); refused || err == nil {
 				t.Errorf("tracked scan with an option Git refuses: error %v, want Git's failure", err)
 			}
@@ -1983,7 +1977,7 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				}
 				snapGit(r.checkout, "remote", "rename", "kept", "origin")
 				restore()
-				if got := unreadableBlockers(); len(got) != 0 {
+				if got, err := unreadableBlockers(); err != nil || len(got) != 0 {
 					t.Errorf("once readable: unreadable blockers %q", got)
 				}
 			}
@@ -2161,6 +2155,9 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			snapMustDo(os.Chmod(locked, 0))
 			unreadable := func(what string, err error) {
 				t.Helper()
+				if plainGitFailure(err) {
+					return
+				}
 				problem, ok := errors.AsType[*unreadableCheckoutError](err)
 				if !ok || !checkpointPathEqual(problem.Checkout, filepath.Join(r.checkout, holder)) || !slices.Equal(problem.Folders, []string{module}) {
 					t.Errorf("%s: error %v, want %s/%s named unreadable", what, err, holder, module)
@@ -2173,19 +2170,20 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			unreadable("snapshot submodule inspection", err)
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 			if err != nil {
-				t.Fatalf("inventory: %v", err)
-			}
-			// Each path is named from the checkout that holds it.
-			var blockers []string
-			for _, blocker := range inv.Blockers {
-				if blocker.Kind.refusedKind() == "unreadable_checkout" {
-					for _, path := range blocker.Paths {
-						blockers = append(blockers, gitJoin(path.Checkout.CheckoutPath, path.Value))
+				requireGitFailure(t, err)
+			} else {
+				// Each path is named from the checkout that holds it.
+				var blockers []string
+				for _, blocker := range inv.Blockers {
+					if blocker.Kind.refusedKind() == "unreadable_checkout" {
+						for _, path := range blocker.Paths {
+							blockers = append(blockers, gitJoin(path.Checkout.CheckoutPath, path.Value))
+						}
 					}
 				}
-			}
-			if want := []string{holder + "/" + module}; !slices.Equal(blockers, want) {
-				t.Errorf("inventory unreadable blockers %q, want %q", blockers, want)
+				if want := []string{holder + "/" + module}; !slices.Equal(blockers, want) {
+					t.Errorf("inventory unreadable blockers %q, want %q", blockers, want)
+				}
 			}
 			// Live capture does not look inside a gitlink with no
 			// .gitmodules entry.
@@ -2214,9 +2212,7 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 	})
 }
 
-// The inventory names every folder below the checkout that Git cannot read,
-// in the checkout and in each of its submodules at any depth, in one
-// blocker, so fixing one does not uncover the next (#3110).
+// When Git finishes, inventory combines unreadable folders in one blocker.
 func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -2247,7 +2243,8 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 			}
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 			if err != nil {
-				t.Fatalf("inventory: %v", err)
+				requireGitFailure(t, err)
+				return
 			}
 			var blockers [][]string
 			for _, blocker := range inv.Blockers {
@@ -2274,9 +2271,7 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 	}
 }
 
-// The submodule checks name every folder below the checkout that Git cannot
-// read, in each submodule at any depth, in one refusal, as the inventory
-// does (#3150).
+// When Git finishes, submodule checks combine unreadable folders at every depth.
 func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -2322,6 +2317,9 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 			}
 			named := func(what string, err error) {
 				t.Helper()
+				if plainGitFailure(err) {
+					return
+				}
 				problem, ok := errors.AsType[*unreadableCheckoutError](err)
 				if !ok {
 					t.Errorf("%s: error %v, want %q named unreadable", what, err, want)
@@ -2387,6 +2385,9 @@ func TestTheSubmoduleChecksSkipHiddenPathsWhereGitCannotCompare(t *testing.T) {
 			root := snapMust(filepath.EvalSymlinks(r.checkout))
 			named := func(what string, err error) {
 				t.Helper()
+				if plainGitFailure(err) {
+					return
+				}
 				problem, ok := errors.AsType[*unreadableCheckoutError](err)
 				if !ok {
 					t.Errorf("%s: error %v, want %q named unreadable", what, err, want)
@@ -2540,10 +2541,7 @@ func (u unreadableSubmodules) build(t *testing.T) (*snapRepo, []string) {
 	return r, slices.Sorted(slices.Values(slices.Concat(u.locked, u.gitFiles)))
 }
 
-// Whether a gitlink's packed-refs that Git cannot read stops the checkout's
-// scans is Git's answer, not a guess (#3107): one the submodule checks never
-// name, as it is not registered, is refused only when Git stops at it, and a
-// checkout whose index or diff configuration Git refuses keeps Git's failure.
+// Git needs packed-refs only when it resolves HEAD through a packed branch.
 func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -2599,14 +2597,10 @@ func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.
 			case "diff configuration":
 				snapGit(r.checkout, "config", "diff.renameLimit", "abc")
 			}
-			_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
-			problem, refused := errors.AsType[*unreadableCheckoutError](err)
-			switch {
-			case tc.broken != "" && (refused || err == nil):
-				t.Errorf("scan: error %v, want Git's failure", err)
-			case tc.broken == "" && tc.packed && (!refused || !slices.Equal(problem.Folders, []string{"inner"})):
-				t.Errorf("scan: error %v, want inner refused", err)
-			case tc.broken == "" && !tc.packed && err != nil:
+			_, err := scanTrackedFiles(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+			if tc.broken != "" || tc.packed {
+				requireGitFailure(t, err)
+			} else if err != nil {
 				t.Errorf("scan: %v", err)
 			}
 			if tc.broken != "" {
@@ -2614,7 +2608,8 @@ func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.
 			}
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 			if err != nil {
-				t.Fatalf("inventory: %v", err)
+				requireGitFailure(t, err)
+				return
 			}
 			var unreadable []string
 			for _, blocker := range inv.Blockers {
@@ -2636,7 +2631,8 @@ func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.
 }
 
 // When Git cannot scan a kept checkout past the unreadable .git files of two
-// submodules, the retained-files preview names each submodule once.
+// submodules, the retained-files preview still lists the checkout's untracked
+// files and names each submodule once.
 func TestTheRetainedPreviewNamesEachUnreadableSubmoduleOnce(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -2652,10 +2648,14 @@ func TestTheRetainedPreviewNamesEachUnreadableSubmoduleOnce(t *testing.T) {
 		snapMustDo(os.Chmod(gitFile, 0))
 	}
 	snapGit(r.checkout, "remote", "remove", "origin")
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "parent-note.txt"), []byte("kept\n"), 0o644))
 	inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
 	inventories, err := SessionInventory(fileGit{}, inputs)
 	if err != nil {
 		t.Fatalf("retained preview: %v", err)
+	}
+	if !slices.ContainsFunc(inventories["root"].Untracked, func(path UntrackedPath) bool { return path.Path == "parent-note.txt" }) {
+		t.Errorf("untracked %v, want parent-note.txt", inventories["root"].Untracked)
 	}
 	notices := inventories["root"].Notices
 	for _, path := range []string{"one", "two"} {
@@ -2746,7 +2746,7 @@ func TestAnUnreadableRepositoryAtAStaleWorktreePathIsNotUnreadable(t *testing.T)
 // Git does not look up a gitlink marked skip-worktree or assume-unchanged,
 // so its unreadable .git file neither blocks a scan or a status of the
 // checkout nor hides why a scan failed. A conflicted gitlink is looked up,
-// so a scan or a status that stops at its unreadable .git file refuses it.
+// so its unreadable .git file makes Git fail.
 func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -2784,7 +2784,7 @@ func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
 			t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
 			snapMustDo(os.Chmod(gitFile, 0))
 			scan := func(arguments ...string) error {
-				_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: arguments}, "probe")
+				_, err := scanTrackedFiles(fileGit{}, r.checkout, &GitCommand{Arguments: arguments}, "probe")
 				return err
 			}
 			for _, arguments := range [][]string{
@@ -2792,28 +2792,17 @@ func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
 				{"diff-files", "--no-such-option"},
 			} {
 				err := scan(arguments...)
-				problem, refused := errors.AsType[*unreadableCheckoutError](err)
-				// Git refuses the invalid option before it compares
-				// anything, and its failure stands (#3252).
-				invalid := arguments[1] == "--no-such-option"
-				switch {
-				case invalid && (refused || err == nil):
-					t.Errorf("%q: error %v, want Git's failure", arguments, err)
-				case invalid:
-				case tc.refused && (!refused || !slices.Equal(problem.Folders, []string{"sub"})):
-					t.Errorf("%q: error %v, want sub refused", arguments, err)
-				case !tc.refused && err != nil:
+				if arguments[1] == "--no-such-option" || tc.refused {
+					requireGitFailure(t, err)
+				} else if err != nil {
 					t.Errorf("%q: %v", arguments, err)
 				}
 			}
-			// A status that compares submodules looks up the same gitlinks
-			// (#3292).
+
 			_, err := statusDirty(fileGit{}, r.checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "status")
-			problem, refused := errors.AsType[*unreadableCheckoutError](err)
-			switch {
-			case tc.refused && (!refused || !slices.Equal(problem.Folders, []string{"sub"})):
-				t.Errorf("status: error %v, want sub refused", err)
-			case !tc.refused && err != nil:
+			if tc.refused {
+				requireGitFailure(t, err)
+			} else if err != nil {
 				t.Errorf("status: %v", err)
 			}
 		})
@@ -2942,10 +2931,17 @@ func TestTheRetainedPreviewListsRepositoriesInPlaceOfFilesGitCannotCompare(t *te
 			restore := func() { snapMustDo(os.Chmod(lock, original)) }
 			t.Cleanup(restore)
 			snapMustDo(os.Chmod(lock, mode))
-			managed := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
-			if !slices.ContainsFunc(managed.Blockers, func(blocker InventoryBlocker) bool {
+			// A captured checkout stops on Git's failure or refuses the
+			// folder; the kept checkout below is still previewed.
+			managed, inventoryErr := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			switch {
+			case locked == "git file":
+				requireGitFailure(t, inventoryErr)
+			case inventoryErr != nil:
+				t.Fatal(inventoryErr)
+			case !slices.ContainsFunc(managed.Blockers, func(blocker InventoryBlocker) bool {
 				return blocker.Kind.refusedKind() == "unreadable_checkout"
-			}) {
+			}):
 				t.Errorf("managed blockers %v, want unreadable_checkout", managed.Blockers)
 			}
 			snapGit(r.checkout, "remote", "rename", "origin", "kept")
@@ -3042,23 +3038,34 @@ func TestAFolderOfHiddenIndexEntriesThatCannotBeSearchedIsUnreadable(t *testing.
 				}
 				slices.Sort(want)
 
-				inventory := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
-				var refused []string
-				for _, blocker := range inventory.Blockers {
-					if problem, ok := blocker.Kind.(SnapshotRefusedUnreadableCheckout); ok {
-						refused = append(refused, problem.Folders...)
-						lines := strings.Split(problem.Problems, "\n")
-						if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
-							t.Errorf("inventory problems %q repeat a line", problem.Problems)
+				// Git cannot compare past the unreadable .git file, so a
+				// captured checkout stops on Git's failure; the preview of
+				// the kept checkout below still names every folder.
+				inventory, inventoryErr := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+				_, captureErr := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw.pack"), anyConsent(), nil)
+				if other == "with git file" {
+					requireGitFailure(t, inventoryErr)
+					requireGitFailure(t, captureErr)
+				} else {
+					if inventoryErr != nil {
+						t.Fatal(inventoryErr)
+					}
+					var refused []string
+					for _, blocker := range inventory.Blockers {
+						if problem, ok := blocker.Kind.(SnapshotRefusedUnreadableCheckout); ok {
+							refused = append(refused, problem.Folders...)
+							lines := strings.Split(problem.Problems, "\n")
+							if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
+								t.Errorf("inventory problems %q repeat a line", problem.Problems)
+							}
 						}
 					}
-				}
-				if !slices.Equal(refused, want) {
-					t.Errorf("inventory refuses folders %q, want %q", refused, want)
-				}
-				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw.pack"), anyConsent(), nil)
-				if problem, ok := refusedAs[SnapshotRefusedUnreadableCheckout](err); !ok || !slices.Equal(problem.Folders, want) {
-					t.Errorf("raw capture error %v, want folders %q unreadable", err, want)
+					if !slices.Equal(refused, want) {
+						t.Errorf("inventory refuses folders %q, want %q", refused, want)
+					}
+					if problem, ok := refusedAs[SnapshotRefusedUnreadableCheckout](captureErr); !ok || !slices.Equal(problem.Folders, want) {
+						t.Errorf("raw capture error %v, want folders %q unreadable", captureErr, want)
+					}
 				}
 
 				snapGit(r.checkout, "remote", "rename", "origin", "kept")
@@ -3105,9 +3112,8 @@ func TestAFolderOfHiddenIndexEntriesThatCannotBeSearchedIsUnreadable(t *testing.
 
 // The session diffs compare the working tree, so Git stops at a submodule
 // whose .git file it cannot open or whose HEAD is in a packed-refs it cannot
-// read (#3169). Each diff refuses the submodules its comparison reaches,
-// named together, and a selection that leaves them out is still diffed.
-func TestSessionDiffsRefuseTheUnreadableSubmodulesTheyCompare(t *testing.T) {
+// read (#3169). A selection that leaves them out is still diffed.
+func TestSessionDiffsFailOnTheUnreadableSubmodulesTheyCompare(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
@@ -3135,17 +3141,14 @@ func TestSessionDiffsRefuseTheUnreadableSubmodulesTheyCompare(t *testing.T) {
 			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
 			check := func(surface string, diff string, err error, want []string) {
 				t.Helper()
-				refusal, refused := err.(SessionExportErrorRefused)
-				problem, named := errors.AsType[*unreadableCheckoutError](err)
+				_, failed := err.(SessionExportErrorFailed)
 				switch {
 				case len(want) == 0 && err != nil:
 					t.Errorf("%s: %v", surface, err)
 				case len(want) == 0 && !strings.Contains(diff, "+edited"):
 					t.Errorf("%s: diff %q, want the edit to file", surface, diff)
-				case len(want) != 0 && (!refused || !named || !slices.Equal(problem.Folders, want)):
-					t.Errorf("%s: error %T %v, want a refusal naming %q", surface, err, err, want)
-				case len(want) != 0 && slices.ContainsFunc(want, func(link string) bool { return !strings.Contains(refusal.Error(), link) }):
-					t.Errorf("%s: refusal %q does not name each of %q", surface, refusal.Error(), want)
+				case len(want) != 0 && !failed:
+					t.Errorf("%s: error %T %v, want Git failure for %q", surface, err, err, want)
 				}
 			}
 			summary, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
@@ -3174,13 +3177,8 @@ func TestSessionDiffsRefuseTheUnreadableSubmodulesTheyCompare(t *testing.T) {
 // Comparing the index with the disk, Git also resolves the HEAD of a
 // repository that stands where the index holds a file, and stops where it
 // cannot open that repository's .git file or reads its HEAD from a
-// packed-refs it cannot read (#3170). The scans, the status checks, the
-// inventory and the session diffs refuse each such repository they reach,
-// named from the checkout, when nothing else stops Git, and compare one Git
-// does not stop at as before. A status runs another in each submodule, so
-// a repository in a submodule is named by that submodule's own status, as
-// the inventory runs it.
-func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
+// packed-refs it cannot read (#3170).
+func TestScansFailAtRepositoriesInPlaceOfFiles(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
@@ -3308,354 +3306,80 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 			case "status":
 				snapGit(checkout, "config", "status.showUntrackedFiles", "bogus")
 			}
-			// failing is whether Git fails at the setting it refuses before
-			// it reaches the repository, which the surface must report.
-			check := func(surface string, err error, want []string, failing bool) {
+			check := func(surface string, err error, fails bool) {
 				t.Helper()
-				problem, refused := errors.AsType[*unreadableCheckoutError](err)
-				if refused {
-					problem = snapMust(problem.from(r.checkout))
-				}
-				switch {
-				case failing && (refused || err == nil):
-					t.Errorf("%s: error %v, want Git's failure", surface, err)
-				case failing:
-				case want == nil && err != nil:
+				if fails {
+					requireGitFailure(t, err)
+				} else if err != nil {
 					t.Errorf("%s: %v", surface, err)
-				case want != nil && (!refused || !slices.Equal(problem.Folders, want)):
-					t.Errorf("%s: error %T %v, want a refusal naming %q", surface, err, err, want)
 				}
 			}
-			// No diff from the top checkout names a repository in a
-			// submodule, which it does not compare. A status runs another
-			// there, which names it (#3292).
-			var compared, statused []string
-			if tc.stops && !inSubmodule {
-				compared = tc.paths
-			}
-			if tc.stops {
-				statused = tc.paths
-			}
-			_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
-			check("scan", err, compared, tc.broken == "diff")
+			// A top-level diff skips repositories inside submodules, but status compares them.
+			compared := tc.stops && !inSubmodule
+			_, err := scanTrackedFiles(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+			check("scan", err, compared || tc.broken == "diff")
 			_, err = statusDirty(fileGit{}, r.checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "status")
-			check("status", err, statused, tc.broken != "")
+			check("status", err, tc.stops || tc.broken != "")
 			if tc.broken == "diff" {
 				return
 			}
-			var unreadable []string
-			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
-			for _, blocker := range inv.Blockers {
-				if blocker.Kind.refusedKind() == "unreadable_checkout" {
-					for _, path := range blocker.Paths {
-						unreadable = append(unreadable, gitJoin(path.Checkout.CheckoutPath, path.Value))
-					}
-				}
-			}
-			if tc.broken == "" && (err != nil || !slices.Equal(unreadable, statused)) {
-				t.Errorf("inventory unreadable blockers %q (error %v), want %q", unreadable, err, statused)
+			_, err = WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if tc.broken == "" {
+				check("inventory", err, tc.stops)
 			}
 			// edit is how a diff shows the edit to file, and failing is
 			// whether the diff compares file, whose filter fails.
 			filtered := tc.broken == "filter"
-			diffed := func(surface string, diff string, edit string, err error, want []string, failing bool) {
+			diffed := func(surface string, diff string, edit string, err error, failing bool) {
 				t.Helper()
-				check(surface, err, want, failing)
-				if _, refused := err.(SessionExportErrorRefused); want != nil && !failing && !refused {
-					t.Errorf("%s: error %T, want a refusal", surface, err)
-				}
-				if want == nil && !failing && !strings.Contains(diff, edit) {
+				check(surface, err, failing)
+
+				if !failing && !strings.Contains(diff, edit) {
 					t.Errorf("%s: diff %q, want the edit to file", surface, diff)
 				}
 			}
 			summary, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
-			diffed("summary", summary.Diff, " file | ", err, compared, filtered)
+			diffed("summary", summary.Diff, " file | ", err, compared || filtered)
 			patch, err := SessionDiffPatch(fileGit{}, r.checkout, &base, nil)
-			diffed("patch", patch, "+edited", err, compared, filtered)
+			diffed("patch", patch, "+edited", err, compared || filtered)
 			patchBytes, err := SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
-			diffed("patch bytes", string(patchBytes), "+edited", err, compared, filtered)
+			diffed("patch bytes", string(patchBytes), "+edited", err, compared || filtered)
 			others, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file"})
-			diffed("selection of another file", others.Diff, "+edited", err, nil, filtered)
-			if compared != nil {
+			diffed("selection of another file", others.Diff, "+edited", err, filtered)
+			if compared {
 				_, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file", tc.paths[0]})
-				diffed("selection of one repository", "", "", err, tc.paths[:1], filtered)
+				requireGitFailure(t, err)
 				_, err = SessionDiffDetails(fileGit{}, r.checkout, &base, nil, tc.paths[:1])
-				diffed("selection of the repository alone", "", "", err, tc.paths[:1], false)
+				requireGitFailure(t, err)
 			}
 		})
 	}
 }
 
-// A status that compares submodules can also stop in one, where no path
-// from the top can be left out, so a repository in place of a file is named
-// only when the status of everything else finishes, in the checkout and in
-// each submodule where the status stopped. Otherwise Git's failure stands,
-// whichever of the two Git reached first (#3170, #3292).
-func TestStatusNamesARepositoryInPlaceOfAFileOnlyWhenNothingElseStopsIt(t *testing.T) {
-	if rerunUnprivileged(t) {
-		return
-	}
-	for _, tc := range []struct {
-		name string
-		// nested gives the submodule "sub" a submodule "sub/nested".
-		nested bool
-		// inPlace are the tracked files, from the checkout, that
-		// repositories whose packed-refs holding HEAD Git cannot read
-		// replace.
-		inPlace []string
-		// broken is the submodule, from the checkout, whose status setting
-		// Git refuses.
-		broken string
-		// want are the repositories named, or nil for Git's failure.
-		want []string
-	}{
-		{name: "repositories around a submodule", nested: true, inPlace: []string{"f", "z"}, want: []string{"f", "z"}},
-		{name: "repository before a submodule whose status setting Git refuses", inPlace: []string{"f"}, broken: "sub"},
-		{name: "submodule whose status setting Git refuses before a repository", inPlace: []string{"z"}, broken: "sub"},
-		{name: "repository beside a submodule that holds another", inPlace: []string{"f", "sub/f"}, want: []string{"f", "sub/f"}},
-		{name: "submodule whose status setting Git refuses above a repository in its own submodule", nested: true, inPlace: []string{"sub/nested/f"}, broken: "sub"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			u := unreadableSubmodules{modules: []string{"sub"}}
-			if tc.nested {
-				u.nested = []string{"sub"}
-			}
-			r, _ := u.build(t)
-			for _, path := range tc.inPlace {
-				checkout, name := r.checkout, path
-				if index := strings.LastIndexByte(path, '/'); index >= 0 {
-					checkout, name = filepath.Join(r.checkout, path[:index]), path[index+1:]
-				}
-				location := filepath.Join(checkout, name)
-				snapMustDo(os.WriteFile(location, []byte("tracked\n"), 0o644))
-				snapGit(checkout, "add", name)
-				snapGit(checkout, "commit", "-m", name)
-				snapMustDo(os.Remove(location))
-				snapGit(checkout, "init", location)
-				snapMustDo(os.WriteFile(filepath.Join(location, "inner"), []byte("inner\n"), 0o644))
-				snapGit(location, "add", "inner")
-				snapGit(location, "commit", "-m", "inner")
-				snapGit(location, "pack-refs", "--all")
-				packedRefs := filepath.Join(location, ".git", "packed-refs")
-				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
-				snapMustDo(os.Chmod(packedRefs, 0))
-			}
-			if tc.broken != "" {
-				snapGit(filepath.Join(r.checkout, tc.broken), "config", "status.showUntrackedFiles", "bogus")
-			}
-			_, err := statusDirty(fileGit{}, r.checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "status")
-			problem, refused := errors.AsType[*unreadableCheckoutError](err)
-			switch {
-			case tc.want == nil && (refused || err == nil):
-				t.Errorf("status: error %v, want Git's failure", err)
-			case tc.want != nil && (!refused || !slices.Equal(problem.Folders, tc.want)):
-				t.Errorf("status: error %v, want a refusal naming %q", err, tc.want)
-			}
-		})
-	}
-}
-
-// Asking where a comparison that stopped stops can fail on its own, here
-// at a tracked path too long to look up. Git's failure, from a setting it
-// refuses before it looks at any path, stands (#3170).
-func TestAComparisonThatStoppedKeepsGitsFailureWhenAskingWhereFails(t *testing.T) {
-	r := newSnapRepo(t)
-	blob := snapGit(r.checkout, "hash-object", "-w", "file")
-	long := strings.Repeat("n", 300)
-	snapGit(r.checkout, "update-index", "--add", "--cacheinfo", "100644,"+blob+","+long)
-	snapGit(r.checkout, "config", "diff.renameLimit", "abc")
-	_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
-	if err == nil || !strings.Contains(err.Error(), "diff.renamelimit") {
-		t.Errorf("scan: error %v, want Git's failure at the setting", err)
-	}
-}
-
-// A submodule Git cannot read does not hide another failure that stops the
-// same comparison: Git's own failure stands, and the submodule is named
-// only when the comparison of everything except it finishes (#3252).
-func TestAnUnreadableSubmoduleDoesNotHideAnotherGitFailure(t *testing.T) {
-	if rerunUnprivileged(t) {
-		return
-	}
-	for _, tc := range []struct {
-		name string
-		// lock is what of the submodule "sub" Git cannot read: its ".git
-		// file", or the "packed-refs" holding its HEAD.
-		lock string
-		// broken is what else stops Git: "diff" configuration stops every
-		// comparison, and a required clean "filter" that fails on file
-		// stops the session diffs.
-		broken string
-	}{
-		{name: "git file with diff configuration Git refuses", lock: ".git file", broken: "diff"},
-		{name: "git file with a clean filter that fails", lock: ".git file", broken: "filter"},
-		{name: "packed-refs with a clean filter that fails", lock: "packed-refs", broken: "filter"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			u := unreadableSubmodules{modules: []string{"sub"}}
-			if tc.lock == ".git file" {
-				u.gitFiles = []string{"sub"}
-			}
-			r, _ := u.build(t)
-			if tc.lock == "packed-refs" {
-				snapGit(filepath.Join(r.checkout, "sub"), "pack-refs", "--all")
-				packedRefs := filepath.Join(r.checkout, ".git", "modules", "sub", "packed-refs")
-				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
-				snapMustDo(os.Chmod(packedRefs, 0))
-			}
-			base := snapGit(r.checkout, "rev-parse", "HEAD")
-			switch tc.broken {
-			case "diff":
-				snapGit(r.checkout, "config", "diff.renameLimit", "abc")
-			case "filter":
-				snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git", "info", "attributes"), []byte("file filter=x\n"), 0o644))
-				snapGit(r.checkout, "config", "filter.x.clean", "false")
-				snapGit(r.checkout, "config", "filter.x.required", "true")
-				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
-			}
-			check := func(surface string, err error) {
-				t.Helper()
-				if _, refused := errors.AsType[*unreadableCheckoutError](err); refused || err == nil {
-					t.Errorf("%s: error %v, want Git's failure", surface, err)
-				}
-			}
-			switch tc.broken {
-			case "diff":
-				_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
-				check("scan", err)
-				if err != nil && !strings.Contains(err.Error(), "diff.renamelimit") {
-					t.Errorf("scan: error %v, want Git's failure at the setting", err)
-				}
-			case "filter":
-				_, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
-				check("summary", err)
-				_, err = SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
-				check("patch", err)
-				_, err = SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file", "sub"})
-				check("selection", err)
-			}
-		})
-	}
-}
-
-// A comparison that stops at both a submodule whose .git file Git cannot
-// open and a repository in place of a file whose packed-refs holding HEAD
-// Git cannot read names both, once the comparison with both left out
-// finishes (#3252).
-func TestAComparisonNamesAnUnreadableSubmoduleAndARepositoryInPlaceOfAFileTogether(t *testing.T) {
-	if rerunUnprivileged(t) {
-		return
-	}
-	r, _ := unreadableSubmodules{modules: []string{"sub"}}.build(t)
-	location := filepath.Join(r.checkout, "f")
-	snapMustDo(os.WriteFile(location, []byte("tracked\n"), 0o644))
-	snapGit(r.checkout, "add", "f")
-	snapGit(r.checkout, "commit", "-m", "f")
-	base := snapGit(r.checkout, "rev-parse", "HEAD")
-	snapMustDo(os.Remove(location))
-	snapGit(r.checkout, "init", location)
-	snapMustDo(os.WriteFile(filepath.Join(location, "inner"), []byte("inner\n"), 0o644))
-	snapGit(location, "add", "inner")
-	snapGit(location, "commit", "-m", "inner")
-	snapGit(location, "pack-refs", "--all")
-	packedRefs := filepath.Join(location, ".git", "packed-refs")
-	t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
-	snapMustDo(os.Chmod(packedRefs, 0))
-	gitFile := filepath.Join(r.checkout, "sub", ".git")
-	t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
-	snapMustDo(os.Chmod(gitFile, 0))
-	want := []string{"f", "sub"}
-	check := func(surface string, err error) {
-		t.Helper()
-		if problem, refused := errors.AsType[*unreadableCheckoutError](err); !refused || !slices.Equal(problem.Folders, want) {
-			t.Errorf("%s: error %v, want a refusal naming %q", surface, err, want)
-		}
-	}
-	_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
-	check("scan", err)
-	_, err = SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
-	check("summary", err)
-	_, err = SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
-	check("patch", err)
-}
-
-// A status that compares submodules names the submodules Git cannot read
-// only when they explain where it stopped, at every level: in each
-// repository it reached, the status limited to each one stops and the
-// status of everything else finishes. Otherwise Git's failure stands. A
-// submodule in a folder Git cannot search, which Git skips without a word,
-// is named even when the status finishes, beside the change it found
-// (#3292).
-func TestAStatusThatComparesSubmodulesNamesOnlyTheSubmodulesThatStopIt(t *testing.T) {
+// A status failure takes precedence over metadata refusals. After success,
+// report submodules Git silently skipped, even beside a visible edit.
+func TestStatusPreservesGitFailuresAndRefusesSilentlySkippedSubmodules(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
 	for _, tc := range []struct {
 		name string
 		unreadableSubmodules
-		// broken is the checkout, from the top ("." for the top itself),
-		// whose status setting Git refuses.
-		broken string
-		// ignoreBroken is a submodule, from the top, whose ignore setting
-		// in its checkout Git refuses.
-		ignoreBroken string
-		// inPlace is a tracked file, from the top, that a repository whose
-		// packed-refs holding HEAD Git cannot read replaces.
-		inPlace string
-		// edited changes a tracked file of the top checkout.
 		edited bool
-		// ignoring is the checkout, from the top, whose configuration
-		// ignores its submodules.
-		ignoring string
-		// overriding runs the status with submoduleStatus, whose -c
-		// settings Git passes on to the status of each submodule, where
-		// they override ignoring.
-		overriding bool
-		// want are the folders named, or nil for Git's failure.
-		want []string
+		want   []string
 	}{
-		{name: "git file", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub"}, gitFiles: []string{"sub"}}, want: []string{"sub"}},
-		{name: "git file with status configuration Git refuses", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub"}, gitFiles: []string{"sub"}}, broken: "."},
-		{name: "nested git file", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}}, want: []string{"a/nested"}},
-		{name: "nested git file with status configuration Git refuses in its submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}}, broken: "a"},
-		{name: "repository in place of a file in a nested submodule its submodule ignores under a setting passed on", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}}, inPlace: "a/nested/f", ignoring: "a", overriding: true, want: []string{"a/nested/f"}},
-		{name: "nested git file with status configuration Git refuses in a sibling", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}}, broken: "b"},
-		{name: "git files at two depths", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, nested: []string{"b"}, gitFiles: []string{"a", "b/nested"}}, want: []string{"a", "b/nested"}},
-		{name: "git file beside a submodule folder Git cannot search", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, gitFiles: []string{"a"}, locked: []string{"b"}}, want: []string{"a", "b"}},
+		{name: "git file", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub"}, gitFiles: []string{"sub"}}},
+		{name: "nested git file", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}}},
+		{name: "git file beside a submodule folder Git cannot search", unreadableSubmodules: unreadableSubmodules{modules: []string{"a", "b"}, gitFiles: []string{"a"}, locked: []string{"b"}}},
 		{name: "submodule folder Git cannot search beside a change", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub"}, locked: []string{"sub"}}, edited: true, want: []string{"sub"}},
-		{name: "repository in place of a file in a nested submodule whose ignore setting Git refuses", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}}, ignoreBroken: "a/nested", inPlace: "a/nested/f"},
-		// The comparison overrides the setting, and so does the question
-		// whether Git accepts it (#3394).
-		{name: "git file whose ignore setting Git refuses under the comparison's own", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub"}, gitFiles: []string{"sub"}}, ignoreBroken: "sub", want: []string{"sub"}},
-		// Git opens the .git file first, but whether it did cannot be
-		// told apart from a stop at the setting, so Git's failure stands.
-		{name: "nested git file whose ignore setting Git refuses", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, gitFiles: []string{"a/nested"}}, ignoreBroken: "a/nested"},
 		{name: "nested submodule folder Git cannot search", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/nested"}}, want: []string{"a/nested"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := tc.build(t)
-			if tc.broken != "" {
-				snapGit(filepath.Join(r.checkout, tc.broken), "config", "status.showUntrackedFiles", "bogus")
-			}
 			if tc.edited {
 				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
 			}
-			if tc.inPlace != "" {
-				repositoryInPlaceOfAFile(filepath.Dir(tc.inPlace), filepath.Base(tc.inPlace))(t, r.checkout)
-				packedRefs := filepath.Join(r.checkout, tc.inPlace, ".git", "packed-refs")
-				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
-				snapMustDo(os.Chmod(packedRefs, 0))
-			}
-			if tc.ignoring != "" {
-				snapGit(filepath.Join(r.checkout, tc.ignoring), "config", "diff.ignoreSubmodules", "all")
-			}
-			if tc.ignoreBroken != "" {
-				snapGit(filepath.Join(r.checkout, filepath.Dir(tc.ignoreBroken)), "config", "submodule."+filepath.Base(tc.ignoreBroken)+".ignore", "bogus")
-			}
 			arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
-			if tc.overriding {
-				arguments = submoduleStatus
-			}
 			dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "status")
 			problem, refused := errors.AsType[*unreadableCheckoutError](err)
 			if refused {
@@ -3670,5 +3394,16 @@ func TestAStatusThatComparesSubmodulesNamesOnlyTheSubmodulesThatStopIt(t *testin
 				t.Errorf("status: dirty %t with %v, want %t", dirty, err, tc.edited)
 			}
 		})
+	}
+}
+
+func plainGitFailure(err error) bool {
+	_, refused := errors.AsType[*unreadableCheckoutError](err)
+	return err != nil && !refused && strings.Contains(err.Error(), "failed with status ")
+}
+func requireGitFailure(t *testing.T, err error) {
+	t.Helper()
+	if !plainGitFailure(err) {
+		t.Fatalf("want Git failure, got %v", err)
 	}
 }

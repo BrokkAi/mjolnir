@@ -265,6 +265,7 @@ func noticeOperations() *dashboardContext {
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	c := &dashboardContext{
+		readClipboard:       func() (string, error) { return "text", nil },
 		dashboard:           actionsPopulatedDashboard(),
 		dashboardIoTx:       updates,
 		dashboardIo:         daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(updates)),
@@ -418,12 +419,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 			},
 		},
 		{
-			name: "clipboard, pasted", action: tui.DashboardActionPasteFromClipboard{},
-			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
-				answer := update.(dashboardIoUpdateClipboardText)
-				answer.text, answer.err = "text", nil
-				return answer
-			},
+			name: "clipboard, pasted", action: tui.DashboardActionPasteFromClipboard{}, answer: asReported,
 		},
 		{
 			name: "one profile's quota, accepted", action: tui.DashboardActionProbeQuotaProfile{ProfileID: "codex-1"},
