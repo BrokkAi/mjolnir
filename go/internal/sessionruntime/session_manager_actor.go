@@ -485,7 +485,10 @@ type sessionActor struct {
 	// lastExit is the client-safe cause a probe read for the worker that
 	// stopped after the latest restart. Nil while no probe has found the
 	// current launch stopped; "" when it left no exit record.
-	lastExit                *string
+	lastExit *string
+	// lastBackoffWarnExit is the cause the last "backing off" WARN named. At
+	// the ceiling a restart for the same cause changes nothing worth a WARN.
+	lastBackoffWarnExit     string
 	recoverAfterParkRefusal bool
 	lifecycle               ActorLifecycle
 	deferredSubmits         []DeferredSubmit
@@ -1884,7 +1887,12 @@ func (a *sessionActor) recoveryProbeCooledDown() bool {
 // restartCooldown is how long after a restart the next may launch: the base
 // cooldown, doubled for each restart in a row the worker did not outlive.
 func (a *sessionActor) restartCooldown() time.Duration {
-	return backoff(workerRestartCooldown, max(a.restartStreak, 1)-1, workerRestartBackoffCeiling)
+	return restartCooldownFor(a.restartStreak)
+}
+
+// restartCooldownFor is the wait after the streak-th restart in a row.
+func restartCooldownFor(streak uint32) time.Duration {
+	return backoff(workerRestartCooldown, max(streak, 1)-1, workerRestartBackoffCeiling)
 }
 
 func (a *sessionActor) restartDueAt() time.Time {
@@ -1897,7 +1905,7 @@ func (a *sessionActor) restartDue() bool {
 }
 
 func (a *sessionActor) clearRestartStreak() {
-	a.restartStreak, a.restartedAt, a.lastExit = 0, time.Time{}, nil
+	a.restartStreak, a.restartedAt, a.lastExit, a.lastBackoffWarnExit = 0, time.Time{}, nil, ""
 }
 
 // restartHistory is the sentence that says the worker keeps stopping after
@@ -2029,7 +2037,13 @@ func (a *sessionActor) recoverWorker(cause error) {
 		if a.restartStreak > 1 {
 			recovery += fmt.Sprintf("; automatic restart %d in a row (%s); if it stops again, the next automatic restart comes %s after this one",
 				a.restartStreak, restartCause(outcome.ExitCause), restartWaitText(a.restartCooldown()))
-			slog.Warn("relay worker stopped again after an automatic restart; backing off", "session_id", id, "restarts", a.restartStreak, "next_restart_after", a.restartCooldown(), "exit", outcome.ExitCause)
+			cooldown := a.restartCooldown()
+			if a.restartStreak == 2 || cooldown > restartCooldownFor(a.restartStreak-1) || outcome.ExitCause != a.lastBackoffWarnExit {
+				a.lastBackoffWarnExit = outcome.ExitCause
+				slog.Warn("relay worker stopped again after an automatic restart; backing off", "session_id", id, "restarts", a.restartStreak, "next_restart_after", cooldown, "exit", outcome.ExitCause)
+			} else {
+				slog.Debug("relay worker stopped again after an automatic restart; staying at backoff ceiling", "session_id", id, "restarts", a.restartStreak, "next_restart_after", cooldown, "exit", outcome.ExitCause)
+			}
 		}
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, recovery)))
 		a.schedule.after(a.reconnectDelayBase())

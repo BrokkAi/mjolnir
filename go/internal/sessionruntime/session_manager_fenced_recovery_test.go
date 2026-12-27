@@ -70,15 +70,17 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		full                bool
 		badPlacement        bool
 		// deferred runs recovery with the restart backoff not yet ended.
-		deferred bool
+		deferred         bool
+		missingWorkspace bool
 	}{
 		{name: "placement changed", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), badPlacement: true, wantIntent: true},
 		{name: "full disk waits", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), full: true, wantKind: kindPtr(WorkerRecoveryOutcomeKindStorageFull), wantIntent: true},
 		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindRedispatchedPending), wantIntent: true},
-		{name: "pending redispatch waits for the restart backoff", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), deferred: true, wantIntent: true},
+		{name: "pending redispatch waits for the restart backoff", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), deferred: true, wantKind: kindPtr(WorkerRecoveryOutcomeKindRestartDeferred), wantIntent: true},
+		{name: "pending missing workspace during the restart backoff", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), deferred: true, missingWorkspace: true, wantKind: kindPtr(WorkerRecoveryOutcomeKindWorkspaceMissing), wantIntent: true},
 		{name: "interrupted reset", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), interruptedReset: true},
 		{name: "pending starting redispatch", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindRedispatchedPending), wantIntent: true},
-		{name: "pending starting waits for the restart backoff", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), deferred: true, wantIntent: true},
+		{name: "pending starting waits for the restart backoff", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), deferred: true, wantKind: kindPtr(WorkerRecoveryOutcomeKindRestartDeferred), wantIntent: true},
 		{name: "admission refuses", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), revoke: string(worker.LaunchDidRevoke), refuse: true},
 		{name: "pending occupied", state: worker.LaunchPending, live: "alive", build: core.WorkerBuildID(), wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "accepted occupied", state: worker.LaunchAccepted, live: "alive", wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
@@ -178,6 +180,9 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				selectedPlan := plan
 				if tc.badPlacement {
 					selectedPlan.LaunchLocator.WorkerRoot = filepath.Join(root, "other")
+				}
+				if tc.missingWorkspace {
+					selectedPlan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: filepath.Join(root, "missing workspace")}
 				}
 				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, executor, tc.live, !tc.deferred, nil)
 				if tc.badPlacement {

@@ -647,8 +647,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 // with the daemon. The target record, not the new permit's ID, owns the boot.
 //
 // Starting the pending launch again is a restart: with allowRestart false it
-// returns nil instead, and recovery classifies the worker as it would any
-// other (a dead one reads its exit evidence and defers).
+// returns RestartDeferred instead.
 func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, allowRestart bool, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
@@ -747,9 +746,6 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 					return nil, fmt.Errorf("worker launch revocation: %s", result)
 				}
 			}
-			if !allowRestart {
-				return nil, nil
-			}
 			if record.BootInputs == "" {
 				return nil, errors.New("pending recovery launch has no boot inputs")
 			}
@@ -758,6 +754,12 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			}
 			if missing, err := workspaceMissing(executor, plan); err != nil || missing != nil {
 				return missing, err
+			}
+			// The launch was never accepted, so it has no exit record and
+			// no marked startup failure to read: whatever the liveness probe
+			// said, it needs starting again, and that waits for the backoff.
+			if !allowRestart {
+				return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartDeferred, ExitCause: pendingLaunchCause}, nil
 			}
 			if err := owner.VerifyTarget(plan.SourceTarget); err != nil {
 				return nil, err

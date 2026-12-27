@@ -11,6 +11,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -374,6 +376,10 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	smRegisterWithRecoveryTarget(t)
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
 	id := core.LeasedRelaySession
 	directory := t.TempDir()
 	restarted := filepath.Join(directory, "worker-restarted")
@@ -578,8 +584,38 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	clock(workerRestartCooldown, workerRestartCooldown)
 	expect("restart of a worker without an exit record", true, []string{"automatic restart 2 in a row (it left no exit record)"})
 
-	// A marked startup failure is read on the probe's cadence, two minutes
-	// before the restart would be due, and ends recovery.
+	// Each restart that lengthens the wait warns. At the ceiling, a restart
+	// for the cause the last warning named changes nothing worth a WARN; a new
+	// cause warns again.
+	warned := func() int {
+		return logs.count("WARN", `msg="relay worker stopped again after an automatic restart; backing off"`)
+	}
+	before := warned()
+	// Restarts 2 and 3 of the first streak warned, and restart 2 of the
+	// streak that began after the worker stayed up warned again.
+	if before != 3 {
+		t.Errorf("warnings before the ceiling = %d, want 3", before)
+	}
+	for streak := uint32(3); streak <= 7; streak++ {
+		stops("cause-ceiling")
+		clock(a.restartCooldown(), workerRestartCooldown)
+		expect(fmt.Sprintf("restart %d", streak), true, []string{fmt.Sprintf("automatic restart %d in a row", streak)})
+	}
+	if got := warned() - before; got != 4 {
+		t.Errorf("restarts 3 to 7 warned %d times, want 4 (not the one at the ceiling)", got)
+	}
+	if got := logs.count("DEBUG", `msg="relay worker stopped again after an automatic restart; staying at backoff ceiling"`); got != 1 {
+		t.Errorf("restarts at the ceiling logged at DEBUG %d times, want 1", got)
+	}
+	stops("cause-other")
+	clock(a.restartCooldown(), workerRestartCooldown)
+	expect("restart 8", true, []string{"automatic restart 8 in a row (last cause: worker exited: cause-other)", "comes 30 minutes after this one"})
+	if got := warned() - before; got != 5 {
+		t.Errorf("a new cause at the ceiling did not warn: %d warnings, want 5", got)
+	}
+
+	// A marked startup failure is read on the probe's cadence, long before
+	// the restart would be due, and ends recovery.
 	cause := "ACP runtime failed: fixture load failure"
 	exits(map[string]any{"reason": "worker exited", "harness_startup_failure": map[string]string{"message": cause}})
 	clock(workerRestartCooldown, workerRestartCooldown)
