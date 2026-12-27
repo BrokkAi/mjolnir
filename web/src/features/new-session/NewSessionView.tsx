@@ -309,8 +309,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   }, [options, projects, createdProjects, bundleActivity]);
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
 
+  const [noGithubCredentials, setNoGithubCredentials] = useState(false);
   const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
-    undefined, requiresProjectDirectory ? null : {
+    undefined, requiresProjectDirectory ? { noGithubCredentials } : {
+      noGithubCredentials,
       bundleId,
       hasMounts: attachable && mounts.length > 0,
       // The project's repositories as this form knows them: a reload that
@@ -347,7 +349,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
   const [noProjectMemory, setNoProjectMemory] = useState(false);
   const [noGithubEvents, setNoGithubEvents] = useState(false);
-  const [noGithubCredentials, setNoGithubCredentials] = useState(false);
   const [notificationsIgnored, setNotificationsIgnored] = useState(false);
 
   const [newSource, setNewSource] = useState('');

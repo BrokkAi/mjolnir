@@ -149,6 +149,26 @@ func registrationController(config core.Config) *Controller {
 	return &Controller{Config: config, State: core.NewStateState()}
 }
 
+// launchController is registrationController with config's bundles saved,
+// as a daemon's controller is loaded from the saved config: a launch records
+// its session only while the saved config still defines its bundle
+// (recordLaunch).
+func launchController(t *testing.T, config core.Config) *Controller {
+	t.Helper()
+	saveBundles(t, config.Bundles)
+	return registrationController(config)
+}
+
+// saveBundles makes bundles the saved config's whole bundle list.
+func saveBundles(t *testing.T, bundles map[string]core.ProjectBundle) {
+	t.Helper()
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Bundles = cloneBundles(bundles)
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+}
+
 func launchOptions(additionalMounts []core.AdditionalMount) SessionLaunchOptions {
 	key, ok := core.QuotaProviderOpenAI{}.LaunchPreferenceKey()
 	var providerKey *string
@@ -495,7 +515,7 @@ func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *t
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(launchRegistrationConfig(t))
+	controller := launchController(t, launchRegistrationConfig(t))
 	type accepted struct {
 		id       string
 		expected bool
@@ -569,7 +589,7 @@ func TestRegistrationPreservesOracleChoice(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	options := launchOptions(nil)
 	options.OracleChoice = &core.SubagentChoice{Model: "advisor"}
 	registration, err := controller.RegisterSessionReportingReview("codex", "project", "podman", "oracle choice", options)
@@ -590,7 +610,7 @@ func TestRegistrationAllowsDisabledProfileButRejectsRetiredTarget(t *testing.T) 
 	profile := config.Profiles["codex"]
 	profile.Enabled = false
 	config.Profiles["codex"] = profile
-	controller := registrationController(config)
+	controller := launchController(t, config)
 
 	id := register(t, controller, "disabled", launchOptions(nil))
 	if !controller.State.Sessions.ContainsKey(id) {
@@ -618,7 +638,7 @@ func TestRegistrationRejectsABaseOrBranchItCannotHonour(t *testing.T) {
 	installIsolatedWriter(t)
 	config := registrationConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
-	controller := registrationController(config)
+	controller := launchController(t, config)
 
 	options := launchOptions(nil)
 	options.Base = ctlStr("   ")
@@ -680,12 +700,13 @@ func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *test
 	second.Destination = "second"
 	bundle.Repositories = append(slices.Clone(bundle.Repositories), second)
 	config.Bundles["project"] = bundle
-	controller := registrationController(config)
+	controller := launchController(t, config)
 
 	_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "unsupported", launchOptions(nil))
 
 	requireUnusableRefusal(t, err, "one workspace root")
 	controller.Config.Bundles["project"] = single
+	saveBundles(t, controller.Config.Bundles)
 	mounts := []core.AdditionalMount{{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}}
 	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "attached", launchOptions(mounts))
 	requireUnusableRefusal(t, err, "one workspace root")
@@ -854,7 +875,7 @@ func TestRegistrationWithAStartCommitStoresAnExactCheckoutOfThePrimaryRepository
 	second.Destination = "second"
 	bundle.Repositories = append([]core.ProjectRepository{second}, bundle.Repositories...)
 	config.Bundles["project"] = bundle
-	controller := registrationController(config)
+	controller := launchController(t, config)
 	at := "0123456789abcdef0123456789abcdef01234567"
 	options := launchOptions(nil)
 	options.At = ctlStr(strings.ToUpper(at))
@@ -898,7 +919,7 @@ func TestRegistrationWithoutLaterHistoryRecordsACutoffAndRefusesWhatItCannotHono
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	at := "0123456789abcdef0123456789abcdef01234567"
 	base := "89abcdef0123456789abcdef0123456789abcdef"
 	refusal := func(options SessionLaunchOptions, expected string) {
@@ -966,7 +987,7 @@ func TestRegistrationSavesTheInitialTaskBeforeProvisioning(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	prompt := "Initial task\n" + strings.Repeat("x", 70_000) + "\n\tPreserve indentation and λ"
 	options := launchOptions(nil)
 	options.InitialPrompt = &prompt
@@ -1154,7 +1175,7 @@ func TestASessionTheDatabaseRejectsIsNeverLeftInMemory(t *testing.T) {
 	// Alone in this child process, so it installs the one writer.
 	installIsolatedWriter(t)
 
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	// The store has to be healthy enough to open before it can reject a
 	// write: this test is about a write the database refuses, not about a
 	// store that cannot be opened at all, which now fails earlier and
@@ -1193,7 +1214,7 @@ func TestContainerSettingsRefuseANewMountWhoseSourceDoesNotExist(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	id := register(t, controller, "mounts", launchOptions(nil))
 	mount := func(source string) core.AdditionalMount {
 		return core.AdditionalMount{Source: source, Destination: "/mnt/extra", Access: core.MountAccessRo}
@@ -1237,7 +1258,7 @@ func TestRegistrationRemembersLaunchSizeButSessionOverridesDoNotReplaceIt(t *tes
 	// Alone in this child process, so it installs the one writer.
 	installIsolatedWriter(t)
 
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	options := launchOptions(nil)
 	options.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 48 * 1024 * 1024 * 1024}
 	// Provisioning uses the same allocation registration remembers for the host.
@@ -1286,7 +1307,7 @@ func TestAFailedMountHistoryWriteDoesNotFailTheRegisteredSession(t *testing.T) {
 	// Alone in this child process, so it installs the one writer.
 	installIsolatedWriter(t)
 
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	// The first registration builds the schema this test then breaks.
 	if _, err := controller.RegisterSessionWithResources("codex", "project", "podman", "first", launchOptions(nil)); err != nil {
 		t.Fatalf("a healthy store registers a session: %v", err)
