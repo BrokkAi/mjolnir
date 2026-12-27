@@ -418,8 +418,9 @@ func compareSSHValues(a, b string) sshPlaceMatch {
 // connects.
 type sshPlace struct {
 	// where is every argument, as written and in order, except flags
-	// without an operand, -i, -S, -c, -m, -E and the -o options in
-	// sshAccessOptions, which only say how to connect.
+	// without an operand other than -4 and -6 (kept alone, out of their
+	// cluster), -i, -S, -c, -m, -E and the -o options in sshAccessOptions,
+	// which only say how to connect.
 	where []string
 	// read reports that every argument was read: where each flag's operand
 	// is, and every user and port value.
@@ -453,7 +454,8 @@ var sshAccessOptions = []string{
 }
 
 // readSSHPlace reads a connection's arguments one at a time as ssh's getopt
-// does: flags without an operand, alone or leading a cluster; -i, -S, -c,
+// does: flags without an operand, alone or leading a cluster, of which it
+// keeps only -4 and -6; -i, -S, -c,
 // -m and -E; -l and -p; and -o lines whose keyword ends at `=`, a space or a tab. A user, port
 // or -o line in another spelling is kept as written but not read. When it
 // cannot tell which argument is which (a word that is not a flag, an
@@ -465,8 +467,17 @@ func readSSHPlace(ssh SshConnection) sshPlace {
 		first, arg := index, args[index]
 		rest := ""
 		if len(arg) >= 2 && arg[0] == '-' {
-			// Flags without an operand may lead a cluster (-4p2222).
-			if rest = strings.TrimLeft(arg[1:], sshFlagsWithoutOperand); rest == "" {
+			// Flags without an operand may lead a cluster (-4p2222). Of
+			// them only -4 and -6 say where: a name may reach another
+			// machine over IPv4 than over IPv6.
+			rest = strings.TrimLeft(arg[1:], sshFlagsWithoutOperand)
+			for _, family := range arg[1 : len(arg)-len(rest)] {
+				if family == '4' || family == '6' {
+					place.where = append(place.where, "-"+string(family))
+					place.other = append(place.other, "-"+string(family))
+				}
+			}
+			if rest == "" {
 				continue
 			}
 		}

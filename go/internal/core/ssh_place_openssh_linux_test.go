@@ -67,7 +67,13 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{
 			{"-p", "2222"}, {"-p2222"}, {"-p", "02222"}, {"-o", "Port=2222"}, {"-oPort=2222"},
 			{"-o", "port 2222"}, {"-p", "2222", "-p", "22"}, {"-i", "-p", "-p", "2222"},
+			{"-vp", "2222"}, {"-vp2222"}, {"-vvvCp2222"}, {"-vp", "2222", "-p", "22"},
+		},
+		// The address family is kept, so spellings under one family are
+		// one place.
+		{
 			{"-4p", "2222"}, {"-4p2222"}, {"-vvv4p2222"}, {"-4p", "2222", "-p", "22"},
+			{"-4", "-p", "2222", "-i", "k1"}, {"-v4ik2", "-p2222"},
 		},
 		{
 			{"-l", "alice"}, {"-lalice"}, {"-o", "User=alice"}, {"-l", "alice", "-l", "bob"},
@@ -78,7 +84,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{{"-o", "ForwardX11=no"}, {"-o", "ForwardX11=no", "-i", "k1"}, {"-o", "ForwardX11=no", "-i", "k2"}},
 		{
 			{"-o", "ForwardX11=no", "-p", "2222"}, {"-o", "ForwardX11=no", "-p2222", "-i", "k2"},
-			{"-4p2222", "-o", "ForwardX11=no", "-i", "k1"}, {"-o", "ForwardX11=no", "-4p", "2222", "-i", "k2"},
+			{"-vp2222", "-o", "ForwardX11=no", "-i", "k1"}, {"-o", "ForwardX11=no", "-vp", "2222", "-i", "k2"},
 		},
 		{{"-l", "alice", "-p", "2222"}, {"-o", "User=alice", "-p2222"}},
 		{{"-o", "HostName=elsewhere", "-p", "2222"}, {"-o", "HostName=elsewhere", "-p2222"}},
@@ -92,6 +98,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{{"-F", "/dev/null"}, {}},
 		{{"-o", "Port= 2222"}, {"-p", "2222"}},
 		{{"-o", "ForwardX11=no"}, {}},
+		{{"-4"}, {}}, {{"-4"}, {"-6"}}, {{"-4p2222"}, {"-p", "2222"}}, {{"-6", "-l", "alice"}, {"-4"}},
 		{{"-o", `Port="2222"`}, {"-p", "2222"}},
 		{{"-o", `User="bob"`}, {"-l", "bob"}},
 		{{}, {"-p", "22"}},

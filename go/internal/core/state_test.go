@@ -2937,7 +2937,7 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 		{"another port", ssh(nil, nil, "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
 		{"another port by -o", ssh(nil, nil, "-o", "Port=2222"), ssh(nil, nil, "-p22"), true},
 		{"another port after access options", ssh(nil, nil, "-vv", "-o", "ServerAliveInterval=30", "-p", "2222"), ssh(nil, nil, "-i", "-p", "-p", "22"), true},
-		{"another port behind a clustered flag", ssh(nil, nil, "-4p2222"), ssh(nil, nil, "-p", "22"), true},
+		{"another port behind a clustered flag", ssh(nil, nil, "-vp2222"), ssh(nil, nil, "-p", "22"), true},
 		{"another port after an option with digits", ssh(nil, nil, "-o", "ForwardX11=no", "-p", "2222"), ssh(nil, nil, "-o", "ForwardX11=no", "-p", "22"), true},
 		{"another port behind the same config file", ssh(nil, nil, "-F", "cfg", "-p", "2222"), ssh(nil, nil, "-F", "cfg", "-p", "22"), true},
 		{"renamed with the port written out", ssh(nil, nil), ssh(nil, nil, "-p", "22"), false},
@@ -3013,9 +3013,24 @@ func TestRefreshedSSHSettingsKeepTheRecordedDestination(t *testing.T) {
 			t.Errorf("%s followed a login moved from -l to the user", name)
 		}
 	}
-	four := SshConnection{Host: "box", User: &alice, ExtraArgs: []string{"-4"}}
-	six := SshConnection{Host: "box", ExtraArgs: []string{"-6", "-l", "alice"}}
-	if compareSSHPlaces(four, six) != sshPlaceUnknown {
-		t.Errorf("alice@box -4 and box -6 -l alice compare %v, want unknown", compareSSHPlaces(four, six))
+	// The address family may choose another machine, so any change of it
+	// is unknown, while a key rotated under the same family follows.
+	at := func(args ...string) SshConnection { return SshConnection{Host: "box", User: &alice, ExtraArgs: args} }
+	for _, c := range []struct {
+		a, b SshConnection
+		want sshPlaceMatch
+	}{
+		{at("-4"), SshConnection{Host: "box", ExtraArgs: []string{"-6", "-l", "alice"}}, sshPlaceUnknown},
+		{at("-4"), at("-6", "-l", "alice"), sshPlaceUnknown},
+		{at("-4"), at("-6"), sshPlaceUnknown},
+		{at("-4"), at(), sshPlaceUnknown},
+		{at("-4", "-p", "2222"), at("-6", "-p", "2200"), sshPlaceUnknown},
+		{at("-4", "-i", "/old"), at("-4i/new"), sshPlaceSame},
+		{at("-4p2222", "-i", "/old"), at("-v4p", "2222", "-i", "/new"), sshPlaceSame},
+		{at("-v", "-4", "-i", "/old"), at("-4", "-o", "ServerAliveInterval=30"), sshPlaceSame},
+	} {
+		if got := compareSSHPlaces(c.a, c.b); got != c.want {
+			t.Errorf("%q and %q compare %v, want %v", c.a.ExtraArgs, c.b.ExtraArgs, got, c.want)
+		}
 	}
 }
