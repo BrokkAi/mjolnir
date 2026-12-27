@@ -8,7 +8,6 @@ package daemon
 import (
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -58,7 +57,7 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 	}})
 	full := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
 	for row := range full.Sessions.Iter() {
-		if !row.Capabilities.ChangeWorkspace || row.StorageProblem == nil || !strings.Contains(*row.StorageProblem, "fixture exhausted storage") {
+		if !row.Capabilities.ChangeWorkspace || row.StorageProblem == nil || *row.StorageProblem != "disk full: local ran out of disk space: a write failed for lack of space" {
 			t.Fatalf("full: row %s change_workspace = %v, storage problem = %v", row.ID, row.Capabilities.ChangeWorkspace, row.StorageProblem)
 		}
 	}
