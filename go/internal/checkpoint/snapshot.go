@@ -6140,8 +6140,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		}
 		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(origin), err)
 	}
-	// Before any ref or HEAD moves, and again before the first worktree is
-	// added.
+	// Before any ref or HEAD moves.
 	relatives := make([]string, 0, len(metadata.Worktrees))
 	for _, tree := range metadata.Worktrees {
 		if err := validateWorktreeRelativePath(tree.RelativePath); err != nil {
@@ -6149,7 +6148,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		}
 		relatives = append(relatives, tree.RelativePath)
 	}
-	if err := forgetMissingNestedWorktrees(runner, destination, session, relatives, false); err != nil {
+	if err := forgetMissingNestedWorktrees(runner, destination, session, relatives); err != nil {
 		return nil, err
 	}
 	if err := removeSeedRefsInTheWay(runner, destination, metadata); err != nil {
@@ -6211,9 +6210,6 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 	if err := restoreSubmodules(runner, destination, metadata.InitializedSubmodules, gitlinks, &notices); err != nil {
 		return nil, err
 	}
-	if err := forgetMissingNestedWorktrees(runner, destination, session, relatives, true); err != nil {
-		return nil, err
-	}
 	for _, tree := range metadata.Worktrees {
 		if err := validateWorktreeRelativePath(tree.RelativePath); err != nil {
 			return nil, err
@@ -6225,6 +6221,9 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 			if start, err = emptyCommit(runner, destination); err != nil {
 				return nil, err
 			}
+		}
+		if err := ensureNoSymlinkAncestors(destination, tree.RelativePath); err != nil {
+			return nil, err
 		}
 		output, err := runner.Run(destination, &GitCommand{Arguments: []string{"worktree", "add", "--detach", "--", path, start}})
 		if err != nil {

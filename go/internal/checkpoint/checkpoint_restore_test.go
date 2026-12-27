@@ -158,7 +158,7 @@ func TestLinkedWorktreesInsideACloneSurviveARecoveryCopy(t *testing.T) {
 
 	// A retried restore finds the worktrees it already made and leaves them.
 	snapshot := checkpointMust(archivedRepositorySnapshot(&archive, &archive.Manifest.Repositories[0]))(t)
-	checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, nil, snapshot.LinkedWorktrees))(t)
+	checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, snapshot.LinkedWorktrees))(t)
 	if body := checkpointReadFile(t, filepath.Join(restored, ".mj/lanes/a/a.txt")); string(body) != "unstaged in a\n" {
 		t.Fatalf("a.txt = %q", body)
 	}
@@ -260,8 +260,8 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 		test.prepare(restored)
 		before := gitLine(restored, "for-each-ref", "refs/heads")
 		worktrees := snapshot.LinkedWorktrees
-		notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, nil, worktrees))(t)
-		if retried := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, nil, worktrees))(t); len(retried) != 0 {
+		notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t)
+		if retried := checkpointMust(restoreLinkedWorktrees(SystemGit{}, restored, worktrees))(t); len(retried) != 0 {
 			t.Fatalf("%s: the retry said %q", test.name, retried)
 		}
 		copy := filepath.Join(restored, ".mj/lanes/a")
@@ -301,7 +301,7 @@ func TestALinkedWorktreeWhoseBranchHasNoCommitIsRestoredWithItsFiles(t *testing.
 		clone := filepath.Join(root, "app")
 		prepare(clone)
 		gitLine(clone, "switch", "--orphan", "pages")
-		if _, err := restoreLinkedWorktrees(SystemGit{}, clone, nil, snapshot.LinkedWorktrees); err == nil ||
+		if _, err := restoreLinkedWorktrees(SystemGit{}, clone, snapshot.LinkedWorktrees); err == nil ||
 			!strings.Contains(err.Error(), "is not a worktree of this repository") {
 			t.Fatalf("%s: restored over it: %v", name, err)
 		}
@@ -326,7 +326,7 @@ func TestALinkedWorktreeThatFailsToRestoreLeavesNothingForARetryToSkip(t *testin
 		UntrackedTar:  []byte{},
 	}
 	restore := func(snapshot LinkedWorktreeSnapshot) error {
-		_, err := restoreLinkedWorktrees(SystemGit{}, repository, nil, []LinkedWorktreeSnapshot{snapshot})
+		_, err := restoreLinkedWorktrees(SystemGit{}, repository, []LinkedWorktreeSnapshot{snapshot})
 		return err
 	}
 	if err := restore(snapshot); err == nil {
@@ -1925,7 +1925,8 @@ func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *
 			if got, err := os.ReadFile(headName); err != nil || strings.TrimSpace(string(got)) != "refs/heads/"+branch {
 				t.Fatalf("rebase-merge/head-name = %q, %v", got, err)
 			}
-			notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repo, nil, []LinkedWorktreeSnapshot{lane}))(t)
+			checkpointNoError(t, forgetMissingLinkedWorktrees(SystemGit{}, repo, nil, []LinkedWorktreeSnapshot{lane}))
+			notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repo, []LinkedWorktreeSnapshot{lane}))(t)
 			if gitLine(restored, "rev-parse", "HEAD") != head {
 				t.Fatal("expected the saved commit")
 			}
@@ -2013,7 +2014,10 @@ func TestAnInPlaceLinkedWorktreeRestoreReplacesTheStaleRegistrationsAtItsPaths(t
 				checkpointNoError(t, os.RemoveAll(filepath.Join(repo, ".mj")))
 			}
 
-			_, err := restoreLinkedWorktrees(SystemGit{}, repo, &session, lanes)
+			err := forgetMissingLinkedWorktrees(SystemGit{}, repo, &session, lanes)
+			if err == nil {
+				_, err = restoreLinkedWorktrees(SystemGit{}, repo, lanes)
+			}
 			if name == "submodules" {
 				modules := filepath.Join(admins[1], "modules")
 				if err == nil || !strings.Contains(err.Error(), modules) {
