@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -769,6 +770,21 @@ func TestMoveReportsFailedSourceInventory(t *testing.T) {
 	requireNoError(t, err)
 	if checked.SuspendPreflight == nil || checked.SuspendPreflightFailure != nil {
 		t.Fatalf("local inventory failed: %+v", checked.SuspendPreflightFailure)
+	}
+	// A missing checkout refuses the Move. The words reach the client, so
+	// they name no path and point to the trace; the wrapped cause carries the
+	// path to the daemon log.
+	removed := filepath.Join(dir, "removed")
+	session.ProjectDirectory = &removed
+	controller.State.Sessions.Insert(session.ID, session)
+	_, err = prepare(nil)
+	refusal, ok := core.RefusalOf(err)
+	trace := core.MjCommand("trace --session " + session.ID)
+	if !ok || refusal.IsFinal() || strings.Contains(refusal.Error(), removed) || !strings.Contains(refusal.Error(), trace) || !strings.Contains(alternateErrorText(err), removed) {
+		t.Fatalf("missing checkout refusal: %v", alternateErrorText(err))
+	}
+	if french := refusal.MessageIn(l10n.For("fr")); french == refusal.Error() || strings.Contains(french, removed) {
+		t.Fatalf("refusal is not worded in French without the path: %s", french)
 	}
 }
 
