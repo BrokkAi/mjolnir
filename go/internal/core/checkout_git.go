@@ -34,24 +34,164 @@ type CheckoutSource struct {
 	// Address is what Git is told to contact: the name of a remote that
 	// resolves to the accepted URL, or else that URL.
 	Address string
+	// Env and EnvRemove complete Args for a source that ReadCheckoutSource
+	// froze: they replace the files Git reads with Mjolnir's copy of them.
+	Env       map[string]string
+	EnvRemove []string
 }
 
-// ReadCheckoutSource is CheckoutSource for a command that writes nothing,
-// such as ls-remote, which runs in the checkout at path. path may be any
+// Git is `git args` in the source's configuration.
+func (source CheckoutSource) Git(args ...string) CommandSpec {
+	command := NewCommandSpec("git", slices.Concat(source.Args, args))
+	command.Env = maps.Clone(source.Env)
+	command.EnvRemove = slices.Clone(source.EnvRemove)
+	return command
+}
+
+// ReadCheckoutSource is CheckoutSource for commands that write nothing,
+// such as ls-remote, which run in the checkout at path. path may be any
 // directory in it; an empty or missing path, or one Git will not open as a
-// work tree, has no checkout, and the command reads only the user's and the
+// work tree, has no checkout, and the commands read only the user's and the
 // system's configuration.
-func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (CheckoutSource, error) {
-	root, err := findCheckout(executor, path)
-	if err != nil || root == "" {
-		return CheckoutSource{Address: fetchURL}, err
-	}
-	branch, err := checkoutGitOutput(executor, []string{"-C", root, "branch", "--show-current"})
+//
+// Each Git process reads the configuration again, so two commands that
+// have to agree, such as a check of where Git sends the source and the
+// listing that trusts that check, could read two versions of a file that
+// is edited in between (#3190). The source is therefore frozen: Git reads
+// the configuration once, into files in dir, a private directory Mjolnir
+// owns and the caller removes, in place of any copy an earlier call left
+// there. Every Git process a command run with the source starts, and every
+// helper Git runs, reads that copy alone. The copy can hold credentials.
+//
+// The copy holds every setting `git config --list` reads, in Git's order,
+// without include directives: Git lists the settings of each file it
+// includes after it has tested the file's includeIf condition in the
+// checkout. The system's and the user's settings are one file that Git
+// reads as the user's configuration. The checkout's settings, and those Git
+// takes from its environment, are another that the environment includes, so
+// the commands do not take the environment's settings again and Git reads
+// them in the same order. Git leaves the environment's settings out when it
+// starts the other side of a transport, so an upload-pack that runs on this
+// machine in this environment reads its own configuration and the copy of
+// the user's and the system's, not the checkout's, such as an
+// uploadpack.hideRefs rule. Git decided the conditional includes of that
+// copy for the checkout rather than for the repository upload-pack serves
+// (#3296); a server reached over SSH reads its own files.
+// Git reads dir as its repository, which it is not, so it reads no
+// repository's configuration and runs as it does outside a repository, in
+// the worktree root as before. Git never takes some settings from a
+// repository (protectedGitConfig: trace2.*, safe.* and
+// uploadpack.packObjectsHook), and the environment's settings are protected
+// as the user's are, so the copy leaves the checkout's out.
+//
+// The remote is then chosen in the copy, with the names of the remotes the
+// copy configures. A remote whose URL only a file under .git/remotes or
+// .git/branches gives is not in the copy, resolves to its own name, and is
+// not chosen.
+func ReadCheckoutSource(executor CommandExecutor, path, fetchURL, dir string) (CheckoutSource, error) {
+	// Git reads an include from the environment only by an absolute path.
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return CheckoutSource{}, err
 	}
-	source, _, err := checkoutSourceIn(executor, root, []string{"-C", root}, branch, fetchURL)
+	root, err := findCheckout(executor, path)
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	var branch string
+	// Without a checkout, Git in this process's directory would read the
+	// repository there.
+	read, frozen := []string{"--git-dir=" + dir}, []string{"--git-dir=" + dir}
+	if root != "" {
+		if branch, err = checkoutGitOutput(executor, []string{"-C", root, "branch", "--show-current"}); err != nil {
+			return CheckoutSource{}, err
+		}
+		read, frozen = []string{"-C", root}, []string{"-C", root, "--git-dir=" + dir}
+	}
+	entries, err := listCheckoutConfig(executor, root, read)
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	remotes := configuredRemotes(entries)
+	user, checkout := filepath.Join(dir, "global.gitconfig"), filepath.Join(dir, "checkout.gitconfig")
+	users := func(entry configEntry) bool { return entry.scope == "system" || entry.scope == "global" }
+	if err := os.WriteFile(user, frozenGitConfig(slices.DeleteFunc(slices.Clone(entries), func(entry configEntry) bool { return !users(entry) })), 0o600); err != nil {
+		return CheckoutSource{}, err
+	}
+	if err := os.WriteFile(checkout, frozenGitConfig(slices.DeleteFunc(entries, users)), 0o600); err != nil {
+		return CheckoutSource{}, err
+	}
+	source := CheckoutSource{
+		Checkout: root,
+		Args:     frozen,
+		Address:  fetchURL,
+		Env: map[string]string{
+			"GIT_CONFIG_GLOBAL": user, "GIT_CONFIG_NOSYSTEM": "1",
+			"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "include.path", "GIT_CONFIG_VALUE_0": filepath.ToSlash(checkout),
+		},
+		// GIT_COMMON_DIR would make Git read that directory's config even
+		// with dir as its repository.
+		EnvRemove: []string{"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_COMMON_DIR"},
+	}
+	if root == "" {
+		return source, nil
+	}
+	source, _, err = checkoutSourceIn(executor, source, remotes, branch)
 	return source, err
+}
+
+// configuredRemotes is the names of the remotes entries configure, sorted
+// as `git remote` lists them: every name a remote.<name>.<key> setting
+// gives. A name can hold dots.
+func configuredRemotes(entries []configEntry) []string {
+	var remotes []string
+	for _, entry := range entries {
+		key, _, _ := strings.Cut(entry.setting, "\n")
+		if rest, ok := strings.CutPrefix(key, "remote."); ok {
+			if index := strings.LastIndex(rest, "."); index >= 0 {
+				remotes = append(remotes, rest[:index])
+			}
+		}
+	}
+	slices.Sort(remotes)
+	return slices.Compact(remotes)
+}
+
+// frozenGitConfig is a configuration file that gives Git entries, as
+// ReadCheckoutSource describes. Values are copied byte for byte; a setting
+// without a value, which Git reads as true, stays without one.
+func frozenGitConfig(entries []configEntry) []byte {
+	subsection := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	value := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
+	var text strings.Builder
+	for _, entry := range entries {
+		key, setting, valued := strings.Cut(entry.setting, "\n")
+		section, name, _ := strings.Cut(key, ".")
+		if section == "include" || section == "includeif" || protectedGitConfig(section, key) && (entry.scope == "local" || entry.scope == "worktree") {
+			continue
+		}
+		text.WriteString("[" + section)
+		if index := strings.LastIndex(name, "."); index >= 0 {
+			text.WriteString(` "` + subsection.Replace(name[:index]) + `"`)
+			name = name[index+1:]
+		}
+		text.WriteString("]\n\t" + name)
+		if valued {
+			text.WriteString(` = "` + value.Replace(setting) + `"`)
+		}
+		text.WriteString("\n")
+	}
+	return []byte(text.String())
+}
+
+// protectedGitConfig reports whether Git takes the setting key, in section,
+// only from protected configuration (the system's, the user's and the
+// command line's) and never from a repository's. A copy that gives Git the
+// checkout's settings as the user's leaves these out, so the checkout
+// cannot promote them: `safe.directory = *` there would otherwise turn off
+// Git's ownership check for a local upload-pack ls-remote starts.
+func protectedGitConfig(section, key string) bool {
+	return section == "trace2" || section == "safe" || key == "uploadpack.packobjectshook"
 }
 
 // detachedScratchHead is the HEAD of a scratch repository for a checkout
@@ -181,7 +321,11 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 			return CheckoutSource{}, err
 		}
 	}
-	source, matched, err := checkoutSourceIn(executor, root, args, branch, fetchURL)
+	remotes, err := listedRemotes(executor, args)
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	source, matched, err := checkoutSourceIn(executor, CheckoutSource{Checkout: root, Args: args, Address: fetchURL}, remotes, branch)
 	if err != nil || matched {
 		return source, err
 	}
@@ -318,36 +462,31 @@ func findCheckout(executor CommandExecutor, path string) (string, error) {
 	return lines[0], nil
 }
 
-// checkoutSourceIn chooses the address in the configuration args select: a
-// remote whose URL, rewritten and without credentials, is fetchURL; false,
-// with fetchURL as the address, when no remote does. Among
-// several such remotes it prefers the one ResolveLocalRepository reads the
-// source from: the current branch's remote, then origin, then the others in
-// Git's order. `ls-remote --get-url` echoes a name that is not a remote, so
-// only names `git remote` lists are asked.
-func checkoutSourceIn(executor CommandExecutor, root string, args []string, branch, fetchURL string) (CheckoutSource, bool, error) {
-	source := CheckoutSource{Checkout: root, Args: args, Address: fetchURL}
-	listed, err := checkoutGitOutput(executor, slices.Concat(args, []string{"remote"}))
-	if err != nil {
-		return CheckoutSource{}, false, err
-	}
-	var remotes []string
-	for _, remote := range strings.Split(listed, "\n") {
-		if remote = strings.TrimRight(remote, "\r"); remote != "" {
-			remotes = append(remotes, remote)
-		}
-	}
+// checkoutSourceIn chooses source's address among remotes, in the
+// configuration source runs Git in: a remote whose URL, rewritten and
+// without credentials, is source's Address; false, with the address
+// unchanged, when no remote does. Among several such remotes it prefers the
+// one ResolveLocalRepository reads the source from: the current branch's
+// remote, then origin, then the others in Git's order. `ls-remote
+// --get-url` echoes a name that is not a remote, so only names of remotes
+// are asked.
+func checkoutSourceIn(executor CommandExecutor, source CheckoutSource, remotes []string, branch string) (CheckoutSource, bool, error) {
 	if len(remotes) == 0 {
 		return source, false, nil
 	}
+	read := func(args ...string) (string, error) {
+		output, err := runCheckoutGit(executor, readCheckoutConfig, source.Git(args...))
+		return strings.TrimSpace(string(output)), err
+	}
 	preferred := []string{"origin"}
 	if branch != "" {
-		tracked, err := checkoutGitOutput(executor, slices.Concat(args, []string{"config", "--default=", "--get", "branch." + branch + ".remote"}))
+		tracked, err := read("config", "--default=", "--get", "branch."+branch+".remote")
 		if err != nil {
 			return CheckoutSource{}, false, err
 		}
 		preferred = []string{tracked, "origin"}
 	}
+	remotes = slices.Clone(remotes)
 	slices.SortStableFunc(remotes, func(a, b string) int {
 		rank := func(remote string) int {
 			if index := slices.Index(preferred, remote); index >= 0 {
@@ -358,16 +497,31 @@ func checkoutSourceIn(executor CommandExecutor, root string, args []string, bran
 		return rank(a) - rank(b)
 	})
 	for _, remote := range remotes {
-		url, err := checkoutGitOutput(executor, slices.Concat(args, []string{"ls-remote", "--get-url", "--", remote}))
+		url, err := read("ls-remote", "--get-url", "--", remote)
 		if err != nil {
 			return CheckoutSource{}, false, err
 		}
-		if RedactOriginCredentials(url) == fetchURL {
+		if RedactOriginCredentials(url) == source.Address {
 			source.Address = remote
 			return source, true, nil
 		}
 	}
 	return source, false, nil
+}
+
+// listedRemotes is the remotes `git remote` lists with args.
+func listedRemotes(executor CommandExecutor, args []string) ([]string, error) {
+	listed, err := checkoutGitOutput(executor, slices.Concat(args, []string{"remote"}))
+	if err != nil {
+		return nil, err
+	}
+	var remotes []string
+	for _, remote := range strings.Split(listed, "\n") {
+		if remote = strings.TrimRight(remote, "\r"); remote != "" {
+			remotes = append(remotes, remote)
+		}
+	}
+	return remotes, nil
 }
 
 // checkoutGitOutput runs `git args` and returns its trimmed output, which
@@ -385,10 +539,15 @@ const (
 // checkoutGit runs `git args` for purpose and returns its output as Git
 // wrote it, which can hold credentials; an error when Git fails.
 func checkoutGit(executor CommandExecutor, purpose string, args []string) ([]byte, error) {
-	command := NewCommandSpec("git", args).WithPurpose(purpose)
+	return runCheckoutGit(executor, purpose, NewCommandSpec("git", args))
+}
+
+// runCheckoutGit is checkoutGit for a prepared Git command.
+func runCheckoutGit(executor CommandExecutor, purpose string, command CommandSpec) ([]byte, error) {
+	command = command.WithPurpose(purpose)
 	// `git config` would read only the file GIT_CONFIG names, which the Git
 	// that reaches the remote never reads.
-	command.EnvRemove = []string{"GIT_CONFIG"}
+	command.EnvRemove = append(slices.Clone(command.EnvRemove), "GIT_CONFIG")
 	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
 	if err != nil {

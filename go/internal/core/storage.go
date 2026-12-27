@@ -274,6 +274,9 @@ type MaterializedAcceptedCommand struct {
 	CommandID       string
 	AcceptedOrdinal uint64
 	CommandDigest   string
+	// Kind is what the command asks for; a mirror restore reads it to settle
+	// the commands that the lost target never finished.
+	Kind RelayCommandKind
 }
 
 // MaterializedCompletedCommand records the event that made a command terminal.

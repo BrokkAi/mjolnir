@@ -374,6 +374,35 @@ const (
 
 func (k RelayCommandKind) AsStr() string { return string(k) }
 
+// RelayCommandKindSettlesWhenTargetLost reports whether a command of this kind
+// that the projection still holds as unfinished must be settled as interrupted
+// when a mirror restore replaces the target. Only the worker's own run of such
+// a command can finish it, and a new worker neither has it nor replays it.
+//
+// The kinds that are false do not need it: a prompt is settled with its active
+// turn or restored from the queue, a configuration change is restored from the
+// queue, a checkpoint barrier belongs to a controller operation that already
+// failed (its projection row stays open even when the barrier finishes), and a
+// relay-local command finishes in the commit that accepts it. Every kind
+// chooses here (the exhaustive linter checks the switch), so a new one cannot
+// be left out by default.
+func RelayCommandKindSettlesWhenTargetLost(kind RelayCommandKind) bool {
+	switch kind {
+	case RelayCommandKindClearContext, RelayCommandKindGoalControl, RelayCommandKindRunUserShell,
+		RelayCommandKindCancelUserShell, RelayCommandKindSteer, RelayCommandKindCancelTurn,
+		RelayCommandKindCancel, RelayCommandKindClose:
+		return true
+	case RelayCommandKindPrompt, RelayCommandKindSetConfig, RelayCommandKindSetSessionMode,
+		RelayCommandKindRestoreExecutionMode, RelayCommandKindBeginCheckpoint,
+		RelayCommandKindResolveSteering, RelayCommandKindRemoveQueuedPrompt, RelayCommandKindClearQueuedPrompts,
+		RelayCommandKindCompleteCheckpoint, RelayCommandKindReleaseCheckpoint,
+		RelayCommandKindAdvanceRecoveryFloor, RelayCommandKindRecordNotice:
+		return false
+	}
+	// A kind this build does not know came from a store a newer build wrote.
+	return false
+}
+
 // SteeringStatus is durable delivery state, independent of transport acceptance.
 type SteeringStatus string
 
