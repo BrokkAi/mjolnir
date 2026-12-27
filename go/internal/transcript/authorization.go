@@ -29,6 +29,18 @@ func Evidence(session *core.MaterializedSession) (core.ContinuationEvidence, err
 	})
 }
 
+// EvidenceRefusal is evidence the items read refuse: the same items refuse
+// it again, so only a changed transcript can lift it. A failure to read the
+// items is no refusal.
+type EvidenceRefusal struct{ reason error }
+
+func (r *EvidenceRefusal) Error() string { return r.reason.Error() }
+
+func (r *EvidenceRefusal) Unwrap() error { return r.reason }
+
+// RefuseEvidence is the refusal of evidence for reason.
+func RefuseEvidence(reason error) error { return &EvidenceRefusal{reason} }
+
 // evidenceEntry is an admitted message and where its item began.
 type evidenceEntry struct {
 	position uint64
@@ -36,7 +48,8 @@ type evidenceEntry struct {
 }
 
 // EvidenceFromItems reads transcript items newest first by position; an
-// error from the sequence ends the read with that error.
+// error from the sequence ends the read with that error. Every refusal it
+// decides itself is an EvidenceRefusal.
 //
 // The window is the newest whole real user messages that fit their budget,
 // back to the last context boundary or /clear, and the replies among them,
@@ -88,7 +101,7 @@ walk:
 			}
 			for _, value := range body.Content {
 				if kind, ok := transcriptGetString(transcriptParseValue(value), "type"); !ok || kind != "text" {
-					failure = errors.New("authorization depends on non-text context")
+					failure = RefuseEvidence(errors.New("authorization depends on non-text context"))
 					break walk
 				}
 			}
@@ -112,7 +125,7 @@ walk:
 			users = append(users, evidenceEntry{item.Position, core.EvidenceMessage{ID: item.StableID, Role: "user", Text: text}})
 		case core.TranscriptBodyAgent:
 			if body.Streaming {
-				failure = errors.New("assistant reply is still streaming")
+				failure = RefuseEvidence(errors.New("assistant reply is still streaming"))
 				break walk
 			}
 			// The worker's history takes a reply's text chunks alone
@@ -131,9 +144,9 @@ walk:
 			// a chunk that draws nothing cannot be told from one that draws.
 			if len(finals) > 0 && item.Seq() >= floor {
 				if latest {
-					failure = errors.New("a reply resumed after a later reply began may be the turn's reply")
+					failure = RefuseEvidence(errors.New("a reply resumed after a later reply began may be the turn's reply"))
 				} else {
-					failure = errors.New("a reply resumed across the latest prompt may be the turn's reply")
+					failure = RefuseEvidence(errors.New("a reply resumed across the latest prompt may be the turn's reply"))
 				}
 				break walk
 			}
@@ -188,7 +201,7 @@ walk:
 	}
 	evidence := core.ContinuationEvidence{Messages: messages, AssistantHistoryOmitted: assistantHistoryOmitted}
 	if err := evidence.Validate(); err != nil {
-		return core.ContinuationEvidence{}, err
+		return core.ContinuationEvidence{}, RefuseEvidence(err)
 	}
 	return evidence, nil
 }
