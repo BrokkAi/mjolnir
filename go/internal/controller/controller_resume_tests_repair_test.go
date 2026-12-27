@@ -195,7 +195,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 		if command.Purpose != "resolve checkout top level for session keep directory" {
 			t.Errorf("purpose = %q, want the keep-directory checkout lookup", command.Purpose)
 		}
-		return core.CommandOutput{Status: 0, Stdout: []byte("\n/source\n"), Stderr: []byte{}}, nil
+		return moveKeepDirReply(t, command), nil
 	}}
 	id := "0123456789abcdef0123456789abcdef"
 	dir := t.TempDir()

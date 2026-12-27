@@ -54,7 +54,7 @@ func (l *usageReportLoader) sync(dashboard *tui.DashboardState, updates *async.U
 			if err != nil {
 				slog.Warn("usage report unavailable", "error", err.Error())
 			}
-			report("session usage", updates, dashboardIoUpdate(dashboardIoUpdateSessionUsageFinished{
+			report(updates, dashboardIoUpdate(dashboardIoUpdateSessionUsageFinished{
 				generation: generation,
 				report:     usage,
 				err:        err,

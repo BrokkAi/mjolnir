@@ -621,14 +621,26 @@ func (r *RuntimeState) subscribeBrowserViews() (*async.WatchReceiver[server.View
 	return history.browserWatch.Subscribe(), nil
 }
 
+// followBrowserViews keeps the browser watch at the newest view, capturing
+// once per runtime revision. A failed capture is logged and the next revision
+// captures again: stopping here would end the API server for a failure the
+// phone control loop's own capture of the same revision may not see. A
+// failure that persists also fails that capture, which ends the server.
 func (r *RuntimeState) followBrowserViews(ctx context.Context, revisions *async.WatchReceiver[uint64]) error {
 	for revisions.Changed(ctx) == nil {
 		revisions.BorrowAndUpdate()
-		if _, err := core.SpawnBlockingIn(ctx, func() error {
+		captureErr, err := core.SpawnBlockingIn(ctx, func() error {
 			_, err := r.browserViews(nil)
 			return err
-		}).Join(ctx); err != nil {
+		}).Join(ctx)
+		if err != nil {
 			return err
+		}
+		if captureErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slog.Warn("could not refresh the browser view", "error", captureErr)
 		}
 	}
 	if err := ctx.Err(); err != nil {

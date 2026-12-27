@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -502,7 +501,7 @@ func hookGitOutputPath(runner checkpoint.GitCommandRunner, root string, args []s
 	if err != nil {
 		return "", err
 	}
-	return core.CanonicalGitOutputPath(strings.TrimRight(text, "\n"))
+	return core.CanonicalGitOutputPath(core.GitOutputLine(text))
 }
 
 // writeHookScript sets the executable mode before the atomic rename makes

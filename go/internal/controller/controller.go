@@ -578,8 +578,10 @@ func (i *interpretedRepositorySource) intoProjectRepository(id string) core.Proj
 // Interpret a source once, including local Git canonicalization and GitHub
 // parsing, so all creation paths use exactly the same source semantics.
 func interpretRepositorySource(source string) (interpretedRepositorySource, error) {
-	source = strings.TrimSpace(source)
-	if source == "" {
+	// The source is a local path exactly as given, since a name may end in
+	// spaces or line breaks (#3297). The dashboard and the web viewer trim
+	// what a person typed, and core.ProjectSource trims a URL or shorthand.
+	if strings.TrimSpace(source) == "" {
 		return interpretedRepositorySource{}, core.RefusalUnusablef("repository source cannot be empty")
 	}
 	expanded, err := core.ExpandLocal(source)

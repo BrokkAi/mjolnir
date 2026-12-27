@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,8 +13,9 @@ import (
 // a directory name that holds a line break, or ends in one, in a carriage
 // return or in a space, is still one path (#3277). Every reader of a local checkout resolves it: a
 // bundle's local source, a bare session's directory and a container
-// session's project directory. Unix only: Windows file names cannot hold a
-// line break or a carriage return.
+// session's project directory, and the readers of a checkout's top level
+// (#3297). Unix only: Windows file names cannot hold a line break or a
+// carriage return.
 func TestCheckoutPathsWithLineBreaksAndTrailingSpacesResolve(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -66,6 +68,15 @@ func TestCheckoutPathsWithLineBreaksAndTrailingSpacesResolve(t *testing.T) {
 		}
 		if local.IsPlain() || local.CheckoutRoot != row.checkout || local.RepositoryRoot != row.repository {
 			t.Errorf("local %q resolved to %#v", row.directory, local)
+		}
+		if top, err := findCheckout(ProcessExecutor{}, row.directory); err != nil || top != row.checkout {
+			t.Errorf("%q has checkout %q (%v), want %q", row.directory, top, err, row.checkout)
+		}
+		if repository, err := CanonicalRepository(row.directory); err != nil || repository != row.repository {
+			t.Errorf("%q has canonical repository %q (%v), want %q", row.directory, repository, err, row.repository)
+		}
+		if top, _, err := locateSessionKeep(context.Background(), row.directory, "session", func(string) {}); err != nil || top != row.checkout {
+			t.Errorf("%q keeps its session files in %q (%v), want %q", row.directory, top, err, row.checkout)
 		}
 		source, _, err := DiscoverCheckoutSource(row.directory, ProcessExecutor{})
 		if err != nil {

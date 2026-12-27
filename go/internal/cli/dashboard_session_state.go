@@ -75,7 +75,7 @@ func (c *dashboardContext) requestTranscriptTailSeed(sessionID string) {
 		if seeded == nil {
 			return struct{}{}
 		}
-		report[dashboardIoUpdate]("seeding the transcript tail", updates, dashboardIoUpdateTranscriptTailSeed{materialized: seeded})
+		report[dashboardIoUpdate](updates, dashboardIoUpdateTranscriptTailSeed{materialized: seeded})
 		return struct{}{}
 	})
 }

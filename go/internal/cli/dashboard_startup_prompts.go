@@ -120,7 +120,7 @@ func admitStartupPrompt(
 		if err != nil {
 			result, definitelyUnaccepted, terminal = err, false, false
 		}
-		report(label, updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+		report(updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
 			sessionID:            sessionID,
 			prompt:               prompt,
 			err:                  result,
@@ -716,7 +716,7 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 			settle:         settle,
 		})
 		p.nextOrder++
-		report("queueing startup prompt", updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+		report(updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
 			sessionID:            sessionID,
 			prompt:               prompt,
 			err:                  admitted,
@@ -788,7 +788,7 @@ func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPromp
 		}
 	}); err != nil {
 		guard.Release()
-		report("withdrawing startup prompt", updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptWithdrawn{
+		report(updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptWithdrawn{
 			sessionID: sessionID,
 			prompt:    prompt,
 			err:       err,
