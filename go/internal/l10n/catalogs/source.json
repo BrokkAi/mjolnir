@@ -7587,11 +7587,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "Could not reload completed operation: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
     "Could not remember this conversation: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -9721,6 +9716,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Fix the failed SSH access check for this host first.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -9874,6 +9874,11 @@
       ]
     },
     "Free space on %s before it fills up.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Free space through %s was not measured because its SSH access check failed": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -15993,6 +15998,11 @@
     "Resume previous settings": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.": {
+      "in": [
+        "internal/controller/controller_resume.go"
       ]
     },
     "Resume the existing goal with its remaining budget, or keep it paused.": {

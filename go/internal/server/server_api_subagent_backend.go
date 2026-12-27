@@ -120,7 +120,7 @@ type SubagentBackend interface {
 	// for the person who asked.
 	CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (InnerResult[core.CreatedProject, core.Refusal], error)
 	PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error)
-	PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
+	PreflightResume(ctx context.Context, sessionID string, profileID *string, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
 	CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (InnerResult[core.PathCompletion, string], error)
 	// DiscoverProjects, ProjectCatalog, ContainerUpgradePreview,
 	// ResolveSuspendBlockers and SuspendPreflight answer a refusal the
@@ -398,7 +398,7 @@ func (SubagentBackendDefaults) PreflightNew(ctx context.Context, request client.
 	return InnerResult[client.PreflightNew, PreflightFailure]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error) {
+func (SubagentBackendDefaults) PreflightResume(ctx context.Context, sessionID string, profileID *string, targetID string) (InnerResult[PreflightResume, PreflightFailure], error) {
 	return InnerResult[PreflightResume, PreflightFailure]{}, controllerUnavailable()
 }
 
