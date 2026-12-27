@@ -3501,7 +3501,13 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				start = *checkout.BaseCommit
 			}
 			if fromOrigin {
-				if err := seedCloneFromOrigin(executor, checkout, staging, objectFormat, originURL, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
+				var recorded checkpoint.RecordedOrigin
+				if origin, ok := cloneSeedModeSnapshotOriginURL(mode); ok {
+					if recorded, err = checkpoint.ResolveRecordedOrigin(origin, checkout.WorktreeRoot); err != nil {
+						return nil, err
+					}
+				}
+				if err := seedCloneFromOrigin(executor, checkout, staging, objectFormat, originURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
 					return nil, err
 				}
 			} else {
@@ -3674,7 +3680,8 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 // history and objects the checkout lacks, and fetching from the checkout
 // what it does not hold fails, so staging starts empty, with the checkout's
 // origin and local preferences, and takes origin's branches and tags from
-// origin. The checkout lends start, when given, and the snapshot's
+// origin. For a snapshot that recorded an origin, that origin replaces a
+// different one of the checkout's first (recorded). The checkout lends start, when given, and the snapshot's
 // prerequisites that origin lacks and the checkout holds, which can be its
 // own: fetched after origin, they bring only what origin lacks, which the
 // checkout holds because it made it. The clone fails when neither held all
@@ -3684,7 +3691,7 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 // them. The preferences apply to the fetch from the checkout too, which asks
 // for commits by their IDs, so a rule that redirects it still returns those
 // commits or fails.
-func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat, originURL, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
+func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat, originURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
 	if githubToken == nil {
 		githubToken = core.FixedGithubToken(nil)
 	}
@@ -3704,6 +3711,15 @@ func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWo
 	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
 		return err
 	}
+	// A snapshot's clone fetches the origin the snapshot recorded, which the
+	// restore would give it anyway, rather than the checkout's current one.
+	replaced := false
+	if recorded != nil {
+		var err error
+		if replaced, err = checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: checkout.Target}, staging, recorded); err != nil {
+			return err
+		}
+	}
 	// The URL Git fetches from under the copied rules, which decides
 	// whether the session's GitHub token applies.
 	fetchURL, err := managedGitStdout(executor, checkout.Target, staging, []string{"remote", "get-url", "origin"}, "inspect managed clone origin")
@@ -3718,14 +3734,19 @@ func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWo
 		staging,
 		fetchURL,
 		githubToken,
-		[]string{"fetch", "--no-write-fetch-head", "--no-recurse-submodules", "origin"},
+		// As a clone would, every tag, including one no branch reaches.
+		[]string{"fetch", "--no-write-fetch-head", "--no-recurse-submodules", "--tags", "origin"},
 		"fetch managed clone history from origin",
 	); err != nil {
 		return fmt.Errorf("the checkout at %s is a shallow or partial clone, so its managed clone takes the history and objects it lacks from origin, and fetching origin failed: %w", checkout.SourceRepository, err)
 	}
-	cached, err := readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository)
-	if err != nil {
-		return err
+	// The checkout's cached origin/HEAD names its own origin's default
+	// branch, not a replacement's.
+	cached := sourceOriginBranches{}
+	if !replaced {
+		if cached, err = readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository); err != nil {
+			return err
+		}
 	}
 	if cached.head != "" {
 		present := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,

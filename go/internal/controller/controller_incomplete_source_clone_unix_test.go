@@ -18,8 +18,9 @@ import (
 
 // incompleteSourceOrigin is a bare origin with three commits on main that
 // each change one file, so a partial clone lacks the older blobs, and a
-// feature branch whose blob a partial clone of main also lacks. It returns the
-// origin's directory and its file:// URL: Git honors --filter and --depth only
+// feature branch whose blob a partial clone of main also lacks, and the
+// annotated tag published, the only name of a commit off main's first. It
+// returns the origin's directory and its file:// URL: Git honors --filter and --depth only
 // over a transport, not for a local path.
 func incompleteSourceOrigin(t *testing.T) (string, string) {
 	t.Helper()
@@ -40,6 +41,10 @@ func incompleteSourceOrigin(t *testing.T) (string, string) {
 	store.TestGit(work, []string{"switch", "-c", "feature"})
 	commit("feature.txt", "feature\n", "feature")
 	store.TestGit(work, []string{"push", origin, "main", "feature"})
+	store.TestGit(work, []string{"switch", "-c", "published", "main~2"})
+	commit("published.txt", "published\n", "published")
+	store.TestGit(work, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "tag", "-a", "-m", "published", "published"})
+	store.TestGit(work, []string{"push", origin, "refs/tags/published"})
 	return origin, "file://" + origin
 }
 
@@ -76,6 +81,9 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 		// tag on origin, and a commit origin holds but no longer names,
 		// which the restore fetches from origin by its ID.
 		snapshotPrerequisites
+		// A snapshot restored after the checkout's origin moved somewhere
+		// unreachable: the clone takes the snapshot's origin instead.
+		snapshotOriginMoved
 	)
 	cases := []struct {
 		name   string
@@ -97,6 +105,8 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 		{name: "partial and shallow restoring a snapshot cut off at a local commit", clone: []string{"--filter=blob:none", "--depth=2"}, local: true, mode: snapshotCutoff},
 		{name: "partial and shallow over SSH restoring a snapshot cut off at a local commit", clone: []string{"--filter=blob:none", "--depth=2"}, local: true, ssh: true, mode: snapshotCutoff},
 		{name: "partial and shallow restoring a snapshot that needs objects the checkout lacks", clone: []string{"--filter=blob:none", "--depth=2"}, mode: snapshotPrerequisites},
+		{name: "partial and shallow restoring a snapshot after the checkout's origin moved", clone: []string{"--filter=blob:none", "--depth=2"}, mode: snapshotOriginMoved},
+		{name: "partial and shallow over SSH restoring a snapshot after the checkout's origin moved", clone: []string{"--filter=blob:none", "--depth=2"}, ssh: true, mode: snapshotOriginMoved},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +138,10 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 			if github {
 				store.TestGit(source, []string{"remote", "set-url", "origin", githubOrigin})
 			}
+			// A snapshot's restore keeps the push URL of an origin that did
+			// not change.
+			const pushURL = "https://example.invalid/push.git"
+			store.TestGit(source, []string{"config", "remote.origin.pushurl", pushURL})
 			// Origin moves on after the checkout's last fetch.
 			ahead := filepath.Join(temp, "ahead")
 			store.TestGit(temp, []string{"clone", "--", origin, ahead})
@@ -182,7 +196,7 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 				if !restored {
 					t.Fatal("resume found a clone where none was")
 				}
-			case snapshot, snapshotCutoff, snapshotPrerequisites:
+			case snapshot, snapshotCutoff, snapshotPrerequisites, snapshotOriginMoved:
 				// The session commits in its clone, which is captured and
 				// then restored into a new clone.
 				requireNoError(t, createManagedClone(executor, &checkout, githubToken))
@@ -212,6 +226,10 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 					}
 					captured.Metadata.Prerequisites = append(captured.Metadata.Prerequisites, lacked...)
 				}
+				if tc.mode == snapshotOriginMoved {
+					store.TestGit(source, []string{"remote", "set-url", "origin", filepath.Join(temp, "moved.git")})
+					store.TestGit(source, []string{"config", "remote.origin.pushurl", "https://example.invalid/moved.git"})
+				}
 				requireNoError(t, os.RemoveAll(checkout.WorktreeRoot))
 				tokenAsked = 0
 				_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &captured, git: checkpoint.SystemGit{}}, githubToken)
@@ -220,6 +238,13 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 					if got := runGitForTest(t, checkout.WorktreeRoot, "cat-file", "-e", id); got.status != 0 {
 						t.Errorf("the restored clone lacks prerequisite %s: %s", id, got.output)
 					}
+				}
+				wantPush := pushURL + "\n"
+				if tc.mode == snapshotOriginMoved {
+					wantPush = ""
+				}
+				if got := runGitForTest(t, checkout.WorktreeRoot, "config", "--get-all", "remote.origin.pushurl"); got.output != wantPush {
+					t.Errorf("the restored clone's push URL is %q, want %q", got.output, wantPush)
 				}
 			}
 			clone := checkout.WorktreeRoot
@@ -248,7 +273,17 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 			if string(content) != "three\n" {
 				t.Errorf("file.txt = %q, want %q", content, "three\n")
 			}
-			for ref, want := range map[string]string{"origin/feature": "feature", "origin/main": "ahead.txt", "origin/HEAD": "ahead.txt"} {
+			// A clone of origin has its tags, including one no branch
+			// reaches, and that tag's files.
+			if got := runGitForTest(t, clone, "show", "published:published.txt"); got.status != 0 || got.output != "published\n" {
+				t.Errorf("published:published.txt (status %d) = %q, want origin's tag and its file", got.status, got.output)
+			}
+			refs := map[string]string{"origin/feature": "feature", "origin/main": "ahead.txt", "origin/HEAD": "ahead.txt"}
+			if tc.mode == snapshotOriginMoved {
+				// Only the checkout's origin told which branch is its HEAD.
+				delete(refs, "origin/HEAD")
+			}
+			for ref, want := range refs {
 				if got := runGitForTest(t, clone, "log", "-1", "--format=%s", ref); got.status != 0 || got.output != want+"\n" {
 					t.Errorf("%s (status %d) = %q, want origin's commit %s", ref, got.status, got.output, want)
 				}
