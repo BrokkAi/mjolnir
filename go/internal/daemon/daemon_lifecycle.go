@@ -640,23 +640,27 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 }
 
 // refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
-// session's committed container upgrade retains its source and storage. Only a
-// retry of that upgrade or a destroy may replace it. The durable intent decides,
-// not the upgrade's lifecycle entry: a failed upgrade's entry is evicted once
-// enough later lifecycles complete, and a new daemon has none until recovery.
-// The caller holds the owner, which orders this read against the commit.
+// session's recorded container upgrade keeps its source and storage. A held
+// upgrade, one whose teardown began, leaves only Destroy. A committed one that
+// no teardown holds may also be retried. The durable intent decides, not the
+// upgrade's lifecycle entry: a failed upgrade's entry is evicted once enough
+// later lifecycles complete, and a new daemon has none until recovery. The
+// caller holds the owner, which orders this read against the commit.
 func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
 	switch kind {
 	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
 		return nil
 	default:
 	}
-	intent, err := store.LoadSessionRestart(sessionID)
-	if err != nil {
+	intent, held, err := store.ContainerUpgradeHold(sessionID)
+	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
 		return err
 	}
+	if held {
+		return core.HeldContainerUpgradeRefusal(sessionID)
+	}
 	if intent.IsCommittedContainerUpgrade() {
-		return errors.New("an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session")
+		return core.RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
 	}
 	return nil
 }

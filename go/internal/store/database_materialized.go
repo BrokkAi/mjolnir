@@ -3999,7 +3999,9 @@ func decodeTranscriptBody(bodyJSON string, sessionID string) (core.TranscriptBod
 
 // LoadContinuationEvidence reads complete authorization and recent replies
 // in one consistent snapshot. Runs on the continuation service's blocking
-// pool, never a render/event loop.
+// pool, never a render/event loop. The items it reads are those of the
+// frontier (ordinal, digest): each change to them applies an event, which
+// moves the frontier. A refusal they decide is a transcript.EvidenceRefusal.
 func LoadContinuationEvidence(sessionID string, ordinal uint64, digest string) (core.ContinuationEvidence, error) {
 	return loadContinuationEvidenceFrom(DatabasePath(), sessionID, ordinal, digest)
 }
@@ -4042,7 +4044,7 @@ func loadContinuationEvidenceFrom(path string, sessionID string, ordinal uint64,
 			// Refuse exceptionally large source messages rather than clip
 			// consent.
 			if len(bodyJSON) > 1024*1024 {
-				yield(nil, errors.New("continuation source message exceeds budget"))
+				yield(nil, transcript.RefuseEvidence(errors.New("continuation source message exceeds budget")))
 				return
 			}
 			body, err := decodeTranscriptBody(bodyJSON, sessionID)
