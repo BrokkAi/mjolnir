@@ -7,38 +7,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
-
-// mirrorSteeringProject projects one event the way the live projector does:
-// as a page that also folds the event's steering transition, so the stored
-// steering state follows the frontier. mirrorCanonicalProject applies a bare
-// event, which never creates that state.
-func mirrorSteeringProject(t *testing.T, id string, observation core.RelayObservation) uint64 {
-	t.Helper()
-	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)
-	requireNoError(t, err)
-	event := core.RelayEvent{
-		Format: core.RelayEventFormatV1, Ordinal: loaded.AppliedEventOrdinal + 1,
-		PreviousDigest: loaded.AppliedEventDigest, RecordedAtMs: 100, Observation: observation,
-	}
-	digest, err := core.RelayEventDigest(&event)
-	requireNoError(t, err)
-	event.Digest = digest
-	projected, err := transcript.ProjectRelayEvent(loaded, &event)
-	requireNoError(t, err)
-	transition, _ := core.SteeringEventOf(&event)
-	_, err = store.ApplyProjectionPage(id, generation, func(page *store.ProjectionPage) (struct{}, error) {
-		outcome, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation)
-		if err != nil || outcome != core.ProjectionApplyOutcomeApplied {
-			t.Fatalf("%s: apply event %d = %v, %v", id, event.Ordinal, outcome, err)
-		}
-		page.ApplySteering(transition)
-		return struct{}{}, nil
-	})
-	requireNoError(t, err)
-	return event.Ordinal
-}
 
 // The retained-parent repair reads the steering state the projection recorded
 // for exactly the frontier it restores, and falls back to the older recovery
@@ -68,10 +37,10 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 		requireNoError(t, store.SaveState(&state))
 		projection := core.MaterializedSessionEmpty(id)
 		requireNoError(t, store.SaveMaterializedSession(&projection))
-		mirrorSteeringProject(t, id, core.RelayObservationCommandQueued{CommandID: "first", Command: core.RelayCommandPrompt{Prompt: textPrompt("work")}, CreatedAtMs: 100})
-		mirrorSteeringProject(t, id, core.RelayObservationCommandStarted{CommandID: "first", StartedAtMs: 101})
-		mirrorSteeringProject(t, id, core.RelayObservationCommandQueued{CommandID: "held-prompt", Command: core.RelayCommandPrompt{Prompt: textPrompt("later")}, CreatedAtMs: 102})
-		mirrorSteeringProject(t, id, core.RelayObservationCommandQueued{CommandID: "steer", Command: core.RelayCommandSteer{ActivePromptID: "first", QueuedPromptID: "held-prompt"}, CreatedAtMs: 103})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "first", Command: core.RelayCommandPrompt{Prompt: textPrompt("work")}, CreatedAtMs: 100})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "first", StartedAtMs: 101})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "held-prompt", Command: core.RelayCommandPrompt{Prompt: textPrompt("later")}, CreatedAtMs: 102})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "steer", Command: core.RelayCommandSteer{ActivePromptID: "first", QueuedPromptID: "held-prompt"}, CreatedAtMs: 103})
 	}
 	frontier := func(t *testing.T, id string) *store.ProjectedSteering {
 		t.Helper()
@@ -88,12 +57,12 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 	t.Run("resolved steering and an open shell", func(t *testing.T) {
 		const id = "steering-resolved"
 		setup(t, id)
-		mirrorSteeringProject(t, id, core.RelayObservationCommandStarted{CommandID: "steer", StartedAtMs: 104})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "steer", StartedAtMs: 104})
 		command := core.RelayCommandKindSteer
-		mirrorSteeringProject(t, id, core.RelayObservationCommandRejected{CommandID: "steer", Command: command, Message: "refused"})
-		mirrorSteeringProject(t, id, core.RelayObservationCommandCompleted{CommandID: "first", Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
-		mirrorSteeringProject(t, id, core.RelayObservationCommandQueued{CommandID: "shell", Command: core.RelayCommandRunUserShell{Command: "sleep 60"}, CreatedAtMs: 105})
-		cut := mirrorSteeringProject(t, id, core.RelayObservationCommandStarted{CommandID: "shell", StartedAtMs: 106})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandRejected{CommandID: "steer", Command: command, Message: "refused"})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandCompleted{CommandID: "first", Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "shell", Command: core.RelayCommandRunUserShell{Command: "sleep 60"}, CreatedAtMs: 105})
+		cut := mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "shell", StartedAtMs: 106})
 		prepare(t, id, cut)
 		steering := frontier(t, id)
 		if steering.Steering == nil || steering.Steering.Status != core.SteeringStatusFailed {
@@ -109,7 +78,7 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 	t.Run("open steer in an active turn", func(t *testing.T) {
 		const id = "steering-open"
 		setup(t, id)
-		cut := mirrorSteeringProject(t, id, core.RelayObservationCommandStarted{CommandID: "steer", StartedAtMs: 104})
+		cut := mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "steer", StartedAtMs: 104})
 		prepare(t, id, cut)
 		steering := frontier(t, id)
 		if steering.Steering == nil || steering.Steering.CommandID != "steer" || steering.Steering.Status != core.SteeringStatusUnconfirmed {
