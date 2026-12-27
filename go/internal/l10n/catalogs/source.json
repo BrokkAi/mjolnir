@@ -7432,6 +7432,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not measure free space through %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Could not measure free space: %s": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -9967,6 +9972,12 @@
       "in": [
         "internal/tui/wizards_projects.go"
       ]
+    },
+    "Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ],
+      "other": "Git cannot read %s in the checkout, so it cannot compare the session's changes; make them readable to the session and retry"
     },
     "Git checkouts are clean.": {
       "in": [
@@ -29465,6 +29476,11 @@
     "the probe could not run: the preflight output did not include it": {
       "in": [
         "internal/targets/targets_preflight.go"
+      ]
+    },
+    "the probe exited with status %d": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "the process listing lacks the listing shell or PID 1": {

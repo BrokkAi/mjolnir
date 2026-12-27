@@ -85,8 +85,8 @@ var (
 // launcher with a TokenFile follows core.BranchPushGithubCredentialEnv when a
 // branch push sets it; a credential-free one ignores it.
 type ghLauncherSettings struct {
-	// CredentialFree runs gh with an empty configuration directory and no
-	// token. Otherwise gh gets the session's latest token from TokenFile.
+	// CredentialFree runs gh with no token and a new, empty configuration
+	// directory for each call. Otherwise gh gets the session's latest token from TokenFile.
 	CredentialFree bool   `json:"credential_free"`
 	TokenFile      string `json:"token_file,omitempty"`
 }
@@ -248,7 +248,28 @@ func (l *launcher) runGh(args []string) int {
 			return 1
 		}
 		l.env.unset("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-		l.env.set("GH_CONFIG_DIR", filepath.Join(l.setup(), "gh-without-credentials"))
+		// A configuration directory of this call's own, so a login an earlier
+		// call wrote does not reach it (#3216). Windows has no directory that
+		// refuses writes even to an administrator, as the script launchers use
+		// (ghConfigWithoutCredentials). This launcher waits for gh and removes
+		// the directory when gh exits; a forced end of the launcher skips
+		// that, and the directory, which no later call reads, stays with the
+		// setup. A setup of a session with credentials written before #3200
+		// has no parent.
+		parent := filepath.Join(l.setup(), "gh-without-credentials")
+		if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
+			return l.fail(err)
+		}
+		config, err := os.MkdirTemp(parent, "gh.")
+		if err != nil {
+			return l.fail(fmt.Errorf("create its configuration directory: %w", err))
+		}
+		defer func() {
+			if err := os.RemoveAll(config); err != nil {
+				l.say("mj: gh: could not remove its configuration directory: %v\n", err)
+			}
+		}()
+		l.env.set("GH_CONFIG_DIR", config)
 		l.env.set("GH_PROMPT_DISABLED", "1")
 	} else if credential == core.BranchPushGithubToken {
 		l.env.unset("GITHUB_TOKEN")

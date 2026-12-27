@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -204,10 +205,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		}
 		if err != nil {
 			message := l10n.F("Could not select profile: %s", err)
-			// Attached directories can be removed only on Review, which lists
-			// every directory a Move sends, and only where the Move may
-			// change them (reviewAttachments).
-			if _, fixed, _ := d.reviewAttachments(wizard); wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || fixed) {
+			// Advance only when removing directories on Review can resolve the refusal.
+			_, fixed, _ := d.reviewAttachments(wizard)
+			canRemove := stamp.Request.HasAdditionalMounts && !fixed && client.IsWorkspaceLaunchRefusal(err)
+			if wizard.step != WizardStepReview && !canRemove {
 				d.notices.Set(message)
 				return DashboardActionNone{}
 			}
@@ -839,7 +840,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 
 // ApplyCreatedBundle installs the config with the new project and selects it in
 // the wizard whose request it answers.
-func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config, bundleID string) {
+func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config, bundleID string, notice *string) {
 	d.SetConfig(config)
 	d.answerProject(requestID, func(wizard *NewWizard) {
 		if _, ok := d.config.Get().Bundles[bundleID]; !ok {
@@ -851,6 +852,12 @@ func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config
 		wizard.bundle = bundleID
 		if wizard.onProjectStep() {
 			wizard.step = WizardStepReview
+		}
+		// A notice from creation, such as removed credentials, says more than
+		// the selection does.
+		if notice != nil && *notice != "" {
+			d.notices.Set(*notice)
+			return
 		}
 		d.notices.Set(l10n.F("Selected project %s.", bundleID))
 	})

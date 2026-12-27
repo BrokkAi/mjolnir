@@ -45,6 +45,7 @@ func (c *HttpDaemonClient) ProjectCatalog(ctx context.Context, refresh, retry bo
 
 // createdProject is the bundle route's reply when it saved a project.
 type createdProject struct {
+	Notice  *string            `json:"notice,omitempty" serde:"default"`
 	Project *core.SavedProject `json:"project"`
 }
 
@@ -53,19 +54,19 @@ func (v *createdProject) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
-func (c *HttpDaemonClient) CreateProject(ctx context.Context, sources []string) (core.SavedProject, error) {
+func (c *HttpDaemonClient) CreateProject(ctx context.Context, sources []string) (core.SavedProject, *string, error) {
 	if sources == nil {
 		sources = []string{}
 	}
 	created, err := HttpPostJSON[createdProject](ctx, c, "/api/v1/bundles",
 		jsonvalue.Object{{Key: "sources", Value: sources}, {Key: "include_project", Value: true}})
 	if err != nil {
-		return core.SavedProject{}, err
+		return core.SavedProject{}, nil, err
 	}
 	if created.Project == nil {
-		return core.SavedProject{}, errors.New("bundle response omits the created project")
+		return core.SavedProject{}, nil, errors.New("bundle response omits the created project")
 	}
-	return *created.Project, nil
+	return *created.Project, created.Notice, nil
 }
 
 // CreateGithubProject creates a GitHub repository and the project that uses it.

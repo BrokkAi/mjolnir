@@ -1794,6 +1794,7 @@
     "Could not load the transcript: %s": "Não foi possível carregar a transcrição: %s",
     "Could not load workspace layouts: %s": "Não foi possível carregar os layouts dos espaços de trabalho: %s",
     "Could not load workspace pane sizes: %s": "Não foi possível carregar os tamanhos dos painéis dos espaços de trabalho: %s",
+    "Could not measure free space through %s: %s": "Não foi possível medir o espaço livre por meio de %s: %s",
     "Could not measure free space: %s": "Não foi possível medir o espaço livre: %s",
     "Could not measure what sessions use: %s": "Não foi possível medir o que as sessões usam: %s",
     "Could not merge recovered draft into %s: %v. Your composer and the detached draft were both kept.": "Não foi possível mesclar o rascunho recuperado em %s: %v. Sua caixa de mensagem e o rascunho desconectado foram mantidos.",
@@ -2313,6 +2314,10 @@
     "Git URL is empty": "a URL do Git está vazia",
     "Git URL or GitHub owner/repository": "URL do Git ou proprietário/repositório do GitHub",
     "Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.": "URL do Git, proprietário/repositório do GitHub ou caminho local. As credenciais HTTP são removidas.",
+    "Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry": {
+      "one": "O Git não consegue ler %s na cópia de trabalho, então não consegue comparar as alterações da sessão; torne-o legível para a sessão e tente novamente",
+      "other": "O Git não consegue ler %s na cópia de trabalho, então não consegue comparar as alterações da sessão; torne-os legíveis para a sessão e tente novamente"
+    },
     "Git checkouts are clean.": "As cópias de trabalho do Git estão limpas.",
     "Git identity checked; start the new session again.": "Identidade do Git verificada; inicie a nova sessão novamente.",
     "Git identity saved: %s <%s>": "Identidade do Git salva: %s <%s>",
@@ -6262,6 +6267,7 @@
     "the prefix key cannot also be a direct binding": "a tecla de prefixo não pode ser também um atalho direto",
     "the prefix must use ctrl, alt or super, or be a function key": "o prefixo deve usar ctrl, alt ou super, ou ser uma tecla de função",
     "the probe could not run: the preflight output did not include it": "a verificação não pôde ser executada: a saída da verificação prévia não a incluía",
+    "the probe exited with status %d": "a sonda terminou com o status %d",
     "the process listing lacks the listing shell or PID 1": "falta na lista de processos o shell que a gera ou o PID 1",
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": "o repositório Git do projeto não tem remoto; os destinos SSH e de contêiner clonam o projeto a partir de um remoto de rede. Adicione um, por exemplo `git remote add origin https://github.com/owner/repository.git`",
     "the provider could not stop this background task": "o provedor não conseguiu parar esta tarefa em segundo plano",

@@ -1061,7 +1061,18 @@ func projectPickerURLEnterCreatesOneRepositoryAndAdvancesToReview(t *testing.T) 
 	}
 	created := config()
 	id := slices.Sorted(maps.Keys(created.Bundles))[0]
-	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, id)
+	requestID := awaitedProject(dashboard)
+	notice := core.GitURLCredentialsRemoved().English()
+	dashboard.ApplyCreatedBundle(requestID, created, id, &notice)
+	if shown, ok := dashboard.Notice(); !ok || shown != notice {
+		t.Fatalf("notice %q (%t), want the creation's notice", shown, ok)
+	}
+	// A repeated (stale) answer leaves the notice alone.
+	stale := "stale"
+	dashboard.ApplyCreatedBundle(requestID, created, id, &stale)
+	if shown, _ := dashboard.Notice(); shown != notice {
+		t.Fatalf("notice %q after a stale answer, want %q", shown, notice)
+	}
 	capturedDrawn(dashboard, 100, 30)
 	wizard := projectWizard(dashboard)
 	if wizard.step != WizardStepReview {
@@ -3831,7 +3842,7 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 			t.Fatalf("before the project's answer: step %v, locked %t", wizard.step, wizard.InputLocked())
 		}
 		if step == WizardStepNewBundle {
-			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel")
+			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel", nil)
 		} else {
 			dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", "/work/new")
 		}
@@ -4382,7 +4393,7 @@ func TestAWizardWaitingForItsProjectPassesNoStep(t *testing.T) {
 		dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
 		dashboard.TakePrerequisiteCheck()
 		if step == WizardStepNewBundle {
-			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel")
+			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel", nil)
 		} else {
 			dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", "/old/folder")
 		}
@@ -4456,7 +4467,7 @@ func TestAReloadKeepsTheProjectBeingCreated(t *testing.T) {
 				} else {
 					reloaded.Bundles = maps.Clone(reloaded.Bundles)
 					reloaded.Bundles["zeta"] = reloaded.Bundles["hel"]
-					dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "zeta")
+					dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "zeta", nil)
 				}
 
 				wizard = newWizard(dashboard)
@@ -4518,7 +4529,7 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 		took func(wizard *NewWizard) bool
 	}{
 		"created project": {create, func(dashboard *DashboardState, id uint64) {
-			dashboard.ApplyCreatedBundle(id, *dashboard.config.Get(), "hel")
+			dashboard.ApplyCreatedBundle(id, *dashboard.config.Get(), "hel", nil)
 		}, func(wizard *NewWizard) bool { return wizard.step == WizardStepReview }},
 		"created folder": {create, func(dashboard *DashboardState, id uint64) {
 			dashboard.ApplyCreatedProjectDirectory(id, "me/created", "/work/created")
@@ -8240,7 +8251,7 @@ func newTabCreatesARepositoryOrTakesTheExistingOne(t *testing.T) {
 	create.UseExisting = true
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create, RequestID: awaitedProject(dashboard)})
 	created := config()
-	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, slices.Sorted(maps.Keys(created.Bundles))[0])
+	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, slices.Sorted(maps.Keys(created.Bundles))[0], nil)
 	if step := projectWizard(dashboard).step; step != WizardStepReview {
 		t.Fatalf("step %v, want Review", step)
 	}
@@ -9584,7 +9595,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	pressBack(t, d)
 	draw = drawMoveProvider(t, d)
-	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", errors.New("redraw refused")), DashboardActionNone{})
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", core.RefusalUnusable("redraw refused").WithCode(core.WorkspaceLaunchRefusedCode)), DashboardActionNone{})
 	if w.step != WizardStepReview || w.destinationProfile() != "" || w.preparing || w.preparation != nil {
 		t.Fatalf("failed redraw retained old account: step %v choice %+v", w.step, w.picker.profile)
 	}

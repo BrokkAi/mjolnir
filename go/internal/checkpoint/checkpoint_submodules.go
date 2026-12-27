@@ -237,12 +237,16 @@ func submoduleCheckedOut(runner GitCommandRunner, checkout string, link string) 
 // walked lists, from checkout, checkout and each submodule below it whose
 // index was read, each once, so their tracked paths can be looked up where
 // Git cannot compare them.
-func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]string, action string, nested bool) (walked []string, err error) {
+//
+// paths, when not nil, are the literal pathspecs of a comparison limited to
+// them, and only the gitlinks of checkout they select are looked up: Git
+// skips an entry the pathspec does not name.
+func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]string, paths []string, action string, nested bool) (walked []string, err error) {
 	if !nested {
-		return nil, unreadableGitFilesVisited(runner, checkout, env, action, nil)
+		return nil, unreadableGitFilesVisited(runner, checkout, env, paths, action, nil)
 	}
 	walk := &gitFileWalk{visited: map[string]bool{}}
-	err = unreadableGitFilesVisited(runner, checkout, env, action, walk)
+	err = unreadableGitFilesVisited(runner, checkout, env, paths, action, walk)
 	return walk.walked, err
 }
 
@@ -258,7 +262,7 @@ type gitFileWalk struct {
 // unreadableGitFilesVisited is unreadableGitFiles, nested when walk is not
 // nil. Each submodule present is walked even when another is refused, so
 // the refusal names every one below checkout.
-func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][2]string, action string, walk *gitFileWalk) error {
+func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][2]string, paths []string, action string, walk *gitFileWalk) error {
 	nested := walk != nil
 	if nested {
 		canonical, err := core.Canonicalize(checkout)
@@ -271,7 +275,12 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		walk.visited[canonical] = true
 		walk.walked = append(walk.walked, checkout)
 	}
-	listed, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}, Env: env}, action)
+	var arguments []string
+	if paths != nil {
+		arguments = append(arguments, "--literal-pathspecs")
+	}
+	arguments = append(append(arguments, "ls-files", "-v", "--stage", "-z", "--"), paths...)
+	listed, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: arguments, Env: env}, action)
 	if err != nil {
 		return err
 	}
@@ -309,7 +318,7 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		unreadable = &unreadableCheckoutError{Checkout: checkout, Folders: slices.Compact(folders), Problems: strings.Join(problems, "\n")}
 	}
 	for _, link := range present {
-		err := unreadableGitFilesVisited(runner, gitJoin(checkout, link), nil, action, walk)
+		err := unreadableGitFilesVisited(runner, gitJoin(checkout, link), nil, nil, action, walk)
 		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return err
 		}

@@ -1888,6 +1888,7 @@ export type CreateBundleRequest = (
 ) & { include_project?: boolean };
 
 export interface CreateBundleResponse {
+  notice?: string;
   bundle_id: string;
   project?: SavedProject;
 }

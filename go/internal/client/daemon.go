@@ -1597,6 +1597,18 @@ func IsElicitationNotPending(err error) bool {
 	return errors.As(err, &failure) && failure.Code != nil && *failure.Code == ElicitationNotPendingCode
 }
 
+// IsWorkspaceLaunchRefusal reports whether the selected harness cannot open the workspace.
+func IsWorkspaceLaunchRefusal(err error) bool {
+	if refusal, ok := core.RefusalOf(err); ok {
+		code, _ := refusal.Code()
+		return code == core.WorkspaceLaunchRefusedCode
+	}
+	var failure *HttpApiError
+	var refused DaemonRefusal
+	return (errors.As(err, &failure) && failure.Code != nil && *failure.Code == core.WorkspaceLaunchRefusedCode) ||
+		(errors.As(err, &refused) && refused.Code == core.WorkspaceLaunchRefusedCode)
+}
+
 // IsFinalRefusal is whether err, from a daemon handle of either kind, is a
 // refusal that the same request cannot get past, so nothing offers to send it
 // again: the daemon's own handle returns the refusal, a client's the HTTP

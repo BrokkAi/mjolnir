@@ -1839,9 +1839,14 @@ func quickBundleForDirectory(ctx context.Context, directory string) (string, err
 	if err != nil {
 		return "", err
 	}
-	created, err := api.CreateProject(ctx, []string{directory})
+	created, notice, err := api.CreateProject(ctx, []string{directory})
 	if err != nil {
 		return "", err
+	}
+	if notice != nil && *notice != "" {
+		if err := writeStartNotice(os.Stderr, *notice); err != nil {
+			return "", err
+		}
 	}
 	return created.BundleID, nil
 }

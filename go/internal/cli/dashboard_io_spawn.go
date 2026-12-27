@@ -1740,11 +1740,11 @@ func spawnCreateBundle(
 		60*time.Second,
 		func(ctx context.Context) (createdBundleUpdate, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (createdBundleUpdate, error) {
-				created, err := api.CreateProject(ctx, sources)
+				created, notice, err := api.CreateProject(ctx, sources)
 				if err != nil {
 					return createdBundleUpdate{}, err
 				}
-				return createdBundleUpdate{bundle: created.Project.Bundle, bundleID: created.BundleID}, nil
+				return createdBundleUpdate{notice: notice, bundle: created.Project.Bundle, bundleID: created.BundleID}, nil
 			})
 		},
 		func(created createdBundleUpdate, err error) dashboardIoUpdate {
