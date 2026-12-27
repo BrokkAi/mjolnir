@@ -1,13 +1,10 @@
 package core
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 // Git counts a branch as checked out in a worktree not only when the
@@ -130,7 +127,7 @@ func ReadLocalWorktreeGitDirs(common string) ([]WorktreeGitDir, error) {
 	// its last registration, and a registration can go at any moment. A file
 	// below one that is gone, or below a file, is missing.
 	entries, err := os.ReadDir(registrations)
-	if localMissing(err) {
+	if PathAbsent(err) {
 		return dirs, nil
 	}
 	if err != nil {
@@ -152,13 +149,13 @@ func readLocalWorktreeGitDir(path string, linked bool) (WorktreeGitDir, error) {
 		_, err := os.Stat(filepath.Join(path, name))
 		if err == nil {
 			dir.Files[name] = nil
-		} else if !localMissing(err) {
+		} else if !PathAbsent(err) {
 			return WorktreeGitDir{}, fmt.Errorf("check %s: %w", filepath.Join(path, name), err)
 		}
 	}
 	read := func(name string) ([]byte, bool, error) {
 		content, err := os.ReadFile(filepath.Join(path, name))
-		if err != nil && !localMissing(err) {
+		if err != nil && !PathAbsent(err) {
 			return nil, false, fmt.Errorf("read %s: %w", filepath.Join(path, name), err)
 		}
 		return content, err == nil, nil
@@ -180,9 +177,4 @@ func readLocalWorktreeGitDir(path string, linked bool) (WorktreeGitDir, error) {
 		dir.GitDirFile = content
 	}
 	return dir, nil
-}
-
-// localMissing is whether nothing is at a path, including below a file.
-func localMissing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }

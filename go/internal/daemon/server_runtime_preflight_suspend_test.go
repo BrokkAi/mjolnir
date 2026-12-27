@@ -50,6 +50,10 @@ func (controllerAnswerExports) SessionRecord(sessionID string) (core.SessionReco
 	return core.SessionRecord{ID: sessionID}, true
 }
 
+func (e controllerAnswerExports) CheckoutRecord(sessionID string) (core.SessionRecord, bool, bool) {
+	return fakeCheckoutRecord(e.SessionRecord(sessionID))
+}
+
 func (e controllerAnswerExports) CheckpointForExport(context.Context, core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
 	return core.SessionRecord{}, nil, e.err
 }

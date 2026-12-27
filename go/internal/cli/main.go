@@ -2895,41 +2895,29 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			return err
 		}
-		defer func() { daemon.Close() }()
-		if command.command != afkCommandStatus {
-			away := command.command == afkCommandOn
+		defer daemon.Close()
+		away := command.command == afkCommandOn
+		if command.command == afkCommandStatus {
+			frame, err := daemon.RuntimeChanges(ctx, nil, false)
+			if err != nil {
+				return err
+			}
+			if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
+				return errors.New("daemon did not return a runtime snapshot") //l10n:ignore the daemon broke the protocol; no person is meant to read this
+			}
+			away = frame.Projection.Metadata.OperatorPresence.Away
+		} else {
 			api, err := daemon.HTTP(ctx)
 			if err != nil {
 				return err
 			}
-			instance, err := api.InstanceID(ctx)
-			if err != nil {
-				return err
-			}
+			// The daemon saves the setting before it answers, so report
+			// the setting. A read back could fail after the change was made.
 			if err := api.SetOperatorAway(ctx, away); err != nil {
 				return err
 			}
-			current, err := api.InstanceID(ctx)
-			if err != nil {
-				return err
-			}
-			if (current == nil) != (instance == nil) || (current != nil && *current != *instance) {
-				reconnected, err := client.ConnectExisting(ctx)
-				if err != nil {
-					return err
-				}
-				daemon.Close()
-				daemon = reconnected
-			}
 		}
-		frame, err := daemon.RuntimeChanges(ctx, nil, false)
-		if err != nil {
-			return err
-		}
-		if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
-			return errors.New("daemon did not return a runtime snapshot") //l10n:ignore the daemon broke the protocol; no person is meant to read this
-		}
-		if frame.Projection.Metadata.OperatorPresence.Away {
+		if away {
 			fmt.Println(l10n.T("Operator away: on"))
 		} else {
 			fmt.Println(l10n.T("Operator away: off"))

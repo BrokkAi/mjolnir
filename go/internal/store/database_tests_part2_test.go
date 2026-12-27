@@ -277,7 +277,7 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 	// It keeps the locator of the missing container, and with it the fact that
 	// the container is gone, so it has no live checkout to read (#3152).
 	dtEqual(t, recoverable.PlacementLoss, core.SessionFailureTargetMissing)
-	dtEqual(t, recoverable.Target != nil && !recoverable.HasLiveCheckout(), true)
+	dtEqual(t, recoverable.Target != nil && !recoverable.HasLiveCheckout(&core.Config{}), true)
 
 	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, "session-1", "late duplicate", "2026-08-25T16:01:00Z")),
 		(*core.SessionState)(nil))
@@ -330,7 +330,7 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 		saved := read()
 		dtEqual(t, saved.State, next)
 		dtEqual(t, saved.PlacementLoss, want, next.AsStr())
-		dtEqual(t, saved.HasLiveCheckout(), want == "", next.AsStr())
+		dtEqual(t, saved.HasLiveCheckout(&core.Config{}), want == "", next.AsStr())
 	}
 
 	// A full-restore Resume releases the lost target before it reserves a
@@ -354,7 +354,7 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 	dtOK(t, saveLifecycleSessionTo(database, &resumed))
 	failedResume := read()
 	dtEqual(t, failedResume.PlacementLoss, core.SessionFailureKind(""))
-	dtEqual(t, failedResume.Target != nil && failedResume.HasLiveCheckout(), true)
+	dtEqual(t, failedResume.Target != nil && failedResume.HasLiveCheckout(&core.Config{}), true)
 }
 
 func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) {

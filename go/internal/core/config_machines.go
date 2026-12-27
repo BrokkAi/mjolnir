@@ -1002,3 +1002,55 @@ func machineEqual(a, b Machine) bool {
 	}
 	return false
 }
+
+// MachinesEqual reports whether two configurations name the same machines
+// with the same settings.
+func MachinesEqual(a, b map[MachineID]Machine) bool {
+	return maps.EqualFunc(a, b, machineEqual)
+}
+
+// PlacementNoLongerConfigured is the configuration's evidence that a recorded
+// remote placement's machine was removed. It is read from the configuration
+// each time, never stored, so adding the machine back undoes it. A legacy
+// placement without a machine identity cannot prove removal.
+func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, config *Config) bool {
+	if machineID == nil || machineID.IsLocal() {
+		return false
+	}
+	machine := *machineID
+	if !LocatorNeedsConnection(locator) {
+		return false
+	}
+	if _, configured := config.Machines[machine]; configured {
+		return false
+	}
+	// SSH locators retain the host, but not the connection's user or port.
+	// A matching host may be a renamed machine, so do not infer its loss.
+	var host string
+	hasHost := true
+	switch locator := locator.(type) {
+	case TargetLocatorSshHostBare:
+		host = locator.Host
+	case TargetLocatorSshBare:
+		host = locator.Host
+	case TargetLocatorSshPodman:
+		host = locator.Host
+	case TargetLocatorSshDocker:
+		host = locator.Host
+	case TargetLocatorSshAppleContainer:
+		host = locator.Host
+	case TargetLocatorSshNitro:
+		host = locator.Host
+	default:
+		hasHost = false
+	}
+	if !hasHost {
+		return true
+	}
+	for _, candidate := range config.Machines {
+		if ssh, ok := candidate.(MachineSsh); ok && ssh.SSH.Host == host {
+			return false
+		}
+	}
+	return true
+}
