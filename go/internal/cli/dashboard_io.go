@@ -1022,6 +1022,7 @@ type importedDashboardSessionApply struct {
 }
 
 type createdBundleUpdate struct {
+	notice   *string
 	bundleID string
 	bundle   core.ProjectBundle
 }
@@ -1910,7 +1911,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.FailBundleCreation(update.requestID, update.err.Error())
 			return
 		}
-		c.dashboard.ApplyCreatedBundle(update.requestID, c.controller.Config, update.created.bundleID)
+		c.dashboard.ApplyCreatedBundle(update.requestID, c.controller.Config, update.created.bundleID, update.created.notice)
 	case dashboardIoUpdateCreatedProject:
 		if update.err != nil {
 			reason, exists := update.err.Error(), false

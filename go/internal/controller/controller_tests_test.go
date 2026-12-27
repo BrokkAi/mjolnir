@@ -288,7 +288,7 @@ func TestDirectoryDiscoveryKeepsTheSavedTransportForAnExistingIdentity(t *testin
 	saved, err := CreateQuickBundleInConfig(&config, "ssh://git@github.com/BrokkAi/hel.git")
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
-	discovered, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true)
+	discovered, _, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true)
 	requireNoError(t, err)
 	if discovered != saved {
 		t.Fatalf("discovered %q, saved %q", discovered, saved)
@@ -305,7 +305,7 @@ func TestProjectSelectionRefusesADifferentSSHLoginOnTheSameIdentity(t *testing.T
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
 	for _, discovered := range []bool{false, true} {
-		_, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered)
+		_, _, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered)
 		if err == nil {
 			t.Fatal("a different login was accepted")
 		}
@@ -1486,4 +1486,34 @@ func countSessionRows(t *testing.T, sessionID string) int {
 	var count int
 	requireNoError(t, connection.QueryRow("SELECT count(*) FROM sessions WHERE session_id = ?1", sessionID).Scan(&count))
 	return count
+}
+
+func TestPersistProjectSourcesCredentialNotice(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_PROJECT_NOTICE") {
+		return
+	}
+	installIsolatedWriter(t)
+	sources := []string{"https://user:secret@github.com/org/repo.git", "https://u2:s2@github.com/org/other.git"}
+	for range 2 {
+		created, err := PersistProjectSources(sources, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(created.Notices) != 1 || created.Notices[0].English() != core.GitURLCredentialsRemoved().English() {
+			t.Fatal("expected one credential removal notice")
+		}
+		config, err := core.ConfigLoad()
+		if err != nil {
+			t.Fatal(err)
+		}
+		repos := config.Bundles[created.BundleID].Repositories
+		if len(repos) != 2 {
+			t.Fatal("expected both repositories")
+		}
+		for i, want := range []string{"https://github.com/org/repo.git", "https://github.com/org/other.git"} {
+			if repos[i].Github == nil || *repos[i].Github != want {
+				t.Errorf("repository %d did not store the sanitized URL", i)
+			}
+		}
+	}
 }

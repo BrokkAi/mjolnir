@@ -233,6 +233,7 @@ type configRenameJournal struct {
 // same fresh config that was written, allowing a serving projection to publish
 // the new bundle before acknowledging the request that created it.
 type QuickBundleCreation struct {
+	Notices  []l10n.Message
 	Config   core.Config
 	BundleID string
 }
@@ -306,9 +307,11 @@ func CreateBundleFromSources(sources []string) (QuickBundleCreation, error) {
 }
 
 func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreation, error) {
+	var notices []l10n.Message
 	config, bundleID, err := core.ConfigUpdate(func(config *core.Config) (string, error) {
 		previous := cloneBundles(config.Bundles)
-		id, err := addProjectSources(config, sources, discovered)
+		id, messages, err := addProjectSources(config, sources, discovered)
+		notices = messages
 		if err != nil {
 			return "", QuickBundleFailureInvalidSource{Value: err}
 		}
@@ -398,7 +401,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 		}
 		return QuickBundleCreation{}, QuickBundleFailurePersistence{Value: err}
 	}
-	return QuickBundleCreation{Config: config, BundleID: bundleID}, nil
+	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID}, nil
 }
 
 // projectCatalogExecutor is `CancellableProcessExecutor::with_timeout(15s)`.
@@ -465,10 +468,12 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 // interpretation is shared with the persisted [`create_bundle_from_sources`]
 // entry point and the legacy quick-bundle helper.
 func CreateBundleFromSourcesInConfig(config *core.Config, sources []string) (string, error) {
-	return addProjectSources(config, sources, false)
+	id, _, err := addProjectSources(config, sources, false)
+	return id, err
 }
 
-func addProjectSources(config *core.Config, sources []string, discovered bool) (string, error) {
+func addProjectSources(config *core.Config, sources []string, discovered bool) (string, []l10n.Message, error) {
+	var notices []l10n.Message
 	interpreted := make([]interpretedRepositorySource, 0, len(sources))
 	for _, source := range sources {
 		var result interpretedRepositorySource
@@ -479,30 +484,33 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 			result, err = interpretRepositorySource(source)
 		}
 		if err != nil {
-			return "", err
+			return "", nil, err
+		}
+		if result.credentialsRemoved && len(notices) == 0 {
+			notices = []l10n.Message{core.GitURLCredentialsRemoved()}
 		}
 		interpreted = append(interpreted, result)
 	}
 	if len(interpreted) == 0 {
-		return "", errors.New("at least one repository source is required")
+		return "", nil, errors.New("at least one repository source is required")
 	}
 
 	identities := map[string]struct{}{}
 	for i := range interpreted {
 		key := repositoryIdentityKey(interpreted[i].identity())
 		if _, duplicate := identities[key]; duplicate {
-			return "", fmt.Errorf("duplicate repository source %s", core.RustDebugString(interpreted[i].displayName))
+			return "", nil, fmt.Errorf("duplicate repository source %s", core.RustDebugString(interpreted[i].displayName))
 		}
 		identities[key] = struct{}{}
 	}
 
 	existing, found, err := exactConfiguredBundle(config, interpreted)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if found {
 		if discovered {
-			return existing, nil
+			return existing, notices, nil
 		}
 		bundle := config.Bundles[existing]
 		// Local selection carries its own fetch/push settings. Keep the saved
@@ -527,7 +535,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		}
 		bundle.Repositories = repositories
 		config.ReplaceBundle(existing, bundle)
-		return existing, nil
+		return existing, notices, nil
 	}
 
 	// Build and validate a candidate before replacing the caller's config, so
@@ -547,7 +555,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		repositories = append(repositories, source.intoProjectRepository(repositoryID))
 	}
 	if len(repositories) == 0 {
-		return "", errors.New("at least one repository source is required")
+		return "", nil, errors.New("at least one repository source is required")
 	}
 	primaryRepo := repositories[0].ID
 	bundleID := uniqueID(primaryRepo, func(candidate string) bool {
@@ -559,10 +567,10 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		Repositories: repositories,
 	})
 	if err := updated.Validate(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	*config = updated
-	return bundleID, nil
+	return bundleID, notices, nil
 }
 
 //sumtype:decl
@@ -580,10 +588,11 @@ func (repositorySourceKindNetwork) isRepositorySourceKind() {}
 func (repositorySourceKindLocal) isRepositorySourceKind()   {}
 
 type interpretedRepositorySource struct {
-	displayName   string
-	name          string
-	kind          repositorySourceKind
-	identityField mjimport.RepositoryIdentity
+	credentialsRemoved bool
+	displayName        string
+	name               string
+	kind               repositorySourceKind
+	identityField      mjimport.RepositoryIdentity
 }
 
 func (i *interpretedRepositorySource) identity() mjimport.RepositoryIdentity {
@@ -674,10 +683,11 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 		name = identity.Name()
 	}
 	return interpretedRepositorySource{
-		displayName:   core.DisplayURL(accepted),
-		name:          name,
-		identityField: identity,
-		kind:          repositorySourceKindNetwork{value: accepted},
+		credentialsRemoved: stripped,
+		displayName:        core.DisplayURL(accepted),
+		name:               name,
+		identityField:      identity,
+		kind:               repositorySourceKindNetwork{value: accepted},
 	}, nil
 }
 

@@ -5373,7 +5373,7 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 			}
 			project = &saved
 		}
-		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project})
+		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices})
 	}).Join(ctx)
 	return joinViewerTask(async.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
 }
