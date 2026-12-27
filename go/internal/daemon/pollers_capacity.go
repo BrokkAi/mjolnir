@@ -995,29 +995,46 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 				return probeResult[core.CommandOutput]{value: output, err: err}
 			})
 		}
-		defer func() {
+		// finish stops the connections still being asked and awaits every
+		// one. A panic in any of them, the winner's or not, is the probe's
+		// failure, so the poller holds the host as it holds a fleet whose
+		// instance panicked.
+		finish := func() error {
 			stop()
-			// A connection stopped here ends with its context's error, and
-			// core.Spawn has logged any panic, so only the wait matters.
+			var panicked error
 			for _, connection := range asked {
-				_, _ = connection.Join(context.Background())
+				if _, err := connection.Join(context.Background()); err != nil && panicked == nil {
+					panicked = err
+				}
 			}
-		}()
+			if panicked == nil {
+				return nil
+			}
+			return &capacityProbeFailure{err: fmt.Errorf("join the host capacity probe: %w", panicked), cause: panicked}
+		}
+		// A panic while reading an answer still leaves nothing running.
+		defer func() { _ = finish() }()
 		var lastError error
 		for _, connection := range asked {
 			answer, err := connection.Join(context.Background())
 			if err != nil {
-				return core.DeploymentCapacityUsage{}, false, &capacityProbeFailure{err: fmt.Errorf("join the host capacity probe: %w", err), cause: err}
+				break
 			}
 			if answer.err != nil {
 				lastError = answer.err
 				continue
 			}
 			usage, err := targets.ParseHostCapacity(answer.value.Stdout)
+			if failure := finish(); failure != nil {
+				return core.DeploymentCapacityUsage{}, false, failure
+			}
 			if err != nil {
 				return core.DeploymentCapacityUsage{}, false, err
 			}
 			return usage, true, nil
+		}
+		if failure := finish(); failure != nil {
+			return core.DeploymentCapacityUsage{}, false, failure
 		}
 		if lastError == nil && target.ProbeError != nil {
 			lastError = fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)

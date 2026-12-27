@@ -2431,7 +2431,8 @@ func twoConnectionHost(t *testing.T, aliceNitro, bobNitro bool) core.DeploymentC
 // An SSH host's CPU and memory come from its earliest connection, in order,
 // that answers. A connection that hangs or fails costs the host nothing when
 // another answers, a Nitro connection's pool keeps its place ahead of a later
-// connection's physical memory, and nothing the probe started outlives it.
+// connection's physical memory, a panic in any connection holds the host, and
+// nothing the probe started outlives it.
 func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testing.T) {
 	const pool = `microvm.info={"engine_version":"2.70.0","state_format":1,"firecracker_version":"1.18.0","kernel_version":"6.18.56","memory_pool_total_mib":4,"memory_pool_free_mib":3,"slots_in_use":1,"slots_total":80,"cpus":16}` + "\n"
 	cpu := map[string]string{"alice": "10", "bob": "20"}
@@ -2454,7 +2455,7 @@ func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testi
 		{name: "both answer", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
 		{name: "the first connection garbles its reading", alice: connectionAnswer{how: "garble"}, bob: connectionAnswer{how: "answer"}, wantErr: "memory.max"},
 		{name: "the first connection panics", alice: connectionAnswer{how: "panic"}, bob: connectionAnswer{how: "answer"}, wantErr: "alice panicked", wantHold: true},
-		{name: "a later connection panics", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "panic"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a later connection panics", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "panic"}, wantErr: "bob panicked", wantHold: true, wantAt: time.Second},
 		{name: "both fail", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "fail"}, wantErr: "bob refused"},
 		{name: "both hang", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, wantErr: "timed out", wantAt: resourcePollTimeout},
 		{name: "the caller stops", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, cancelAt: time.Second, wantErr: context.Canceled.Error(), wantAt: time.Second},
