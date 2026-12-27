@@ -395,7 +395,10 @@ func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) 
 // the words cannot disagree with the state.
 func TestMissingWorkspaceErrorIsWordedFromTheCopyThatDecidesItsState(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
-	word := func(hasRecoveryCopy bool) string {
+	word := func(hasRecoveryCopy, restoresFromIt bool) string {
+		if !restoresFromIt && hasRecoveryCopy {
+			return "unusable copy"
+		}
 		if hasRecoveryCopy {
 			return "rebuild it from the copy"
 		}
