@@ -4566,7 +4566,7 @@
         "internal/core/targets_storage.go"
       ]
     },
-    "A write on this computer failed for lack of space. Free space on it to continue.": {
+    "A write on the computer that runs Mjolnir failed for lack of space. Free space on it to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]
@@ -19485,6 +19485,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "The computer that runs Mjolnir has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "The configuration of %s changed. Check your choices before you continue.": {
       "in": [
         "internal/tui/availability.go",
@@ -19683,7 +19688,7 @@
         "internal/core/targets_storage.go"
       ]
     },
-    "The disk quota on this computer has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
+    "The disk quota on the computer that runs Mjolnir has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]
@@ -20492,11 +20497,6 @@
     "This client's build is newer; replacing the daemon.": {
       "in": [
         "internal/cli/daemon.go"
-      ]
-    },
-    "This computer has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.": {
-      "in": [
-        "internal/core/targets_storage.go"
       ]
     },
     "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": {

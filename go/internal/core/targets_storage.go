@@ -1031,17 +1031,17 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 		}
 		explanation = v.Explanation(filesystem)
 		free, reserve := FormatBytes(filesystem.AvailableBytes), FormatBytes(WriteReserveBytes)
-		short := FormatBytes(needed - min(filesystem.AvailableBytes, needed))
+		short := FormatBytesUp(needed - min(filesystem.AvailableBytes, needed))
 		switch {
 		case filesystem.AvailableBytes >= needed:
 			// Room by the measurement, but a write since failed for lack of space.
 			words = v.failedWriteWords()
 		case filesystem.QuotaLimited && local:
-			words = l10n.Msg("The disk quota on this computer has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.", free, reserve, short)
+			words = l10n.Msg("The disk quota on the computer that runs Mjolnir has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.", free, reserve, short)
 		case filesystem.QuotaLimited:
 			words = l10n.Msg("The disk quota on %s has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.", v.Host, free, reserve, short)
 		case local:
-			words = l10n.Msg("This computer has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.", free, reserve, short)
+			words = l10n.Msg("The computer that runs Mjolnir has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.", free, reserve, short)
 		default:
 			words = l10n.Msg("%s has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s there to continue.", v.Host, free, reserve, short)
 		}
@@ -1067,7 +1067,7 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 // space where the board cannot say how much is free.
 func (v *TargetStorageView) failedWriteWords() l10n.Message {
 	if v.Host == LocalStorageHost {
-		return l10n.Msg("A write on this computer failed for lack of space. Free space on it to continue.")
+		return l10n.Msg("A write on the computer that runs Mjolnir failed for lack of space. Free space on it to continue.")
 	}
 	return l10n.Msg("A write on %s failed for lack of space. Free space there to continue.", v.Host)
 }
