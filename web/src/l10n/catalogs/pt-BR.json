@@ -372,6 +372,7 @@
     "%s answered, but not as a Mjolnir daemon (HTTP %d).": "%s respondeu, mas não como um daemon do Mjolnir (HTTP %d).",
     "%s available": "%s disponíveis",
     "%s does not match the required format.": "O campo \"%s\" não corresponde ao formato exigido.",
+    "%s is not among the enabled targets, so its container size and attached directories cannot be changed here.": "%s não está entre os destinos ativados, então o tamanho do contêiner e os diretórios anexados não podem ser alterados aqui.",
     "%s is not one of the offered options.": "O valor do campo \"%s\" não é uma das opções oferecidas.",
     "%s is required when it answers the question.": "O campo \"%s\" é obrigatório quando responde à pergunta.",
     "%s is required.": "O campo \"%s\" é obrigatório.",
