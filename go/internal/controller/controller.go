@@ -1494,7 +1494,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		Review:               storedReview,
 		NoProjectMemory:      options.NoProjectMemory,
 		NoGithubEvents:       options.NoGithubEvents,
-		NoGithubCredentials:  options.NoGithubCredentials || !c.Config.Github.SessionCredentials,
+		NoGithubCredentials:  c.Config.Github.WithholdsCredentials(options.NoGithubCredentials),
 		TargetTemplateID:     targetID,
 		ResourceAllocation:   options.ResourceAllocation,
 		AdditionalMounts:     slices.Clone(options.AdditionalMounts),

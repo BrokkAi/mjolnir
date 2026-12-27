@@ -370,7 +370,7 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		// reviewer sent to its target (two copies of the memory, #1580).
 		NoProjectMemory:      parent.NoProjectMemory || reviewer,
 		NoGithubEvents:       parent.NoGithubEvents,
-		NoGithubCredentials:  parent.NoGithubCredentials || request.NoGithubCredentials || !c.Config.Github.SessionCredentials,
+		NoGithubCredentials:  c.Config.Github.WithholdsCredentials(parent.NoGithubCredentials || request.NoGithubCredentials),
 		TargetTemplateID:     parent.TargetTemplateID,
 		ResourceAllocation:   applied.ResourceAllocation,
 		AdditionalMounts:     slices.Clone(applied.AdditionalMounts),
@@ -435,7 +435,7 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 			return core.SubagentRecord{}, core.RefusalUnusableMsg(words)
 		}
 	}
-	site, err := session.TargetRuntime.LaunchSite()
+	site, err := session.TargetRuntime.LaunchSite(session.NoGithubCredentials)
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}

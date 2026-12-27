@@ -1131,6 +1131,10 @@ func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, 
 	if err != nil {
 		return LaunchRecord{}, err
 	}
+	// The record is JSON text, which would store another name for a ref whose
+	// name is not UTF-8. Left out, the ref counts as changed since launch, and
+	// capture refuses it by name.
+	maps.DeleteFunc(refs, func(name, _ string) bool { return !utf8.ValidString(name) })
 	stash, err := readStash(runner, topLevel)
 	if err != nil {
 		return LaunchRecord{}, err
@@ -1276,8 +1280,11 @@ func localSnapshotRef(name string) bool {
 			!core.IsReviewBaselinePin(name))
 }
 
+// readAllRefs keeps each ref name as the bytes Git prints, which need not be
+// UTF-8. Comparing names and handing them back to Git needs nothing more;
+// selectedRefs refuses a name the snapshot would have to record as text.
 func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, error) {
-	text, err := gitText(runner, checkout, []string{
+	output, err := gitBytes(runner, checkout, []string{
 		"for-each-ref",
 		"--format=%(refname)%00%(objectname)%00%(symref)",
 		"refs/heads",
@@ -1285,12 +1292,12 @@ func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, e
 		"refs/notes",
 		"refs/mj/",
 		"refs/remotes/",
-	})
+	}, nil, "list Git refs")
 	if err != nil {
 		return nil, err
 	}
 	refs := map[string]string{}
-	for _, line := range gitLines(text) {
+	for _, line := range gitLines(string(output)) {
 		fields := strings.Split(line, "\x00")
 		if len(fields) < 1 {
 			return nil, errors.New("missing Git ref name")
@@ -1511,6 +1518,11 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 	if symbolic.Status > 1 {
 		return SnapshotHead{}, gitFailure("read symbolic HEAD", &symbolic)
 	}
+	// A snapshot records HEAD's branch as JSON text.
+	name := strings.TrimSuffix(string(symbolic.Stdout), "\n")
+	if symbolic.Status == 0 && !utf8.ValidString(name) {
+		return SnapshotHead{}, fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(name))
+	}
 	commit, err := headOID(runner, checkout)
 	if err != nil {
 		return SnapshotHead{}, err
@@ -1518,11 +1530,7 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 	if symbolic.Status == 1 {
 		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: commit}, nil
 	}
-	name, err := gitDecodeUTF8(symbolic.Stdout)
-	if err != nil {
-		return SnapshotHead{}, err
-	}
-	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: strings.TrimSuffix(name, "\n"), Commit: commit}, nil
+	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name, Commit: commit}, nil
 }
 
 // headOID is the commit HEAD names, or "" when HEAD is unborn: it names a
@@ -2850,6 +2858,12 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 	if err != nil {
 		return TrackingRefFilter{}, err
 	}
+	return trackingRefFilterOf(specs, remotes, selected), nil
+}
+
+// trackingRefFilterOf is ReadTrackingRefFilter's filter for specs, every
+// remote's fetch refspecs.
+func trackingRefFilterOf(specs map[string][]string, remotes []string, selected []string) TrackingRefFilter {
 	var filter TrackingRefFilter
 	for _, remote := range selected {
 		filter.selected = append(filter.selected, specs[remote])
@@ -2867,7 +2881,7 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 			filter.othersUnmapped = append(filter.othersUnmapped, remote)
 		}
 	}
-	return filter, nil
+	return filter
 }
 
 // Classify tells whether a selected remote fetches destination, a ref under
@@ -2935,6 +2949,19 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 	}
 	named := func(remote string) bool { return strings.HasPrefix(destination, "refs/remotes/"+remote+"/") }
 	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
+}
+
+// Mapped tells whether a fetch refspec of a selected remote, and whether one
+// of another remote, maps destination, a ref under `refs/remotes/`, from any
+// source. Classify and Owns tell whether a ref shows what a remote has; this
+// tells which remotes' fetches could write it, which is what removing a
+// remote's refs must know.
+func (f TrackingRefFilter) Mapped(destination string) (selected bool, others bool) {
+	if !strings.HasPrefix(destination, "refs/remotes/") {
+		return false, false
+	}
+	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
+	return slices.ContainsFunc(f.selected, maps), slices.ContainsFunc(f.others, maps)
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
@@ -3065,12 +3092,9 @@ func remoteObjects(runner GitCommandRunner, checkout string, remote string, fall
 	objects := []string{}
 	stale := false
 	if advertisedErr == nil && advertised.Status == 0 {
-		text, err := gitDecodeUTF8(advertised.Stdout)
-		if err != nil {
-			return originExclusions{}, err
-		}
+		// Ref names need not be UTF-8, and are only compared here.
 		var tips []string
-		for _, line := range gitLines(text) {
+		for _, line := range gitLines(string(advertised.Stdout)) {
 			oid, name, ok := strings.Cut(line, "\t")
 			if !ok {
 				return originExclusions{}, errors.New("malformed origin advertisement")
@@ -3313,6 +3337,16 @@ func selectedRefs(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 		if keep {
 			selected[name] = oid
 		}
+	}
+	// A snapshot records the names as JSON text.
+	var invalid []string
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		if !utf8.ValidString(name) {
+			invalid = append(invalid, core.RustOsStrDebug(name))
+		}
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("a snapshot cannot record Git refs whose names are not UTF-8; rename or delete %s", strings.Join(invalid, ", "))
 	}
 	return selected, nil
 }
@@ -6219,9 +6253,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 			if unset.Status != 0 && unset.Status != 5 {
 				return nil, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
 			}
-			// Git's own listing goes back to Git byte for byte: a ref name
-			// may end in characters that text trimming would remove.
-			stale, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=delete %(refname)", "refs/remotes/origin/"}, nil, "list the seed's origin tracking refs")
+			stale, err := seedOriginTrackingRefs(runner, destination)
 			if err != nil {
 				return nil, err
 			}
@@ -6428,6 +6460,75 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 		}
 	}
 	return nil
+}
+
+// seedOriginTrackingRefs is an `update-ref --stdin` transaction that deletes
+// the seed origin's tracking refs: the refs the restored checkout, whose
+// configuration differs only in origin's URLs, would read as origin's. No ref
+// that another remote's fetch refspec maps goes (TrackingRefFilter.Mapped);
+// of the rest, these go (#3326):
+//
+//   - a ref under `refs/remotes/origin/` that is not under another configured
+//     remote's name, as `refs/remotes/origin/fork/` is for a remote
+//     origin/fork, symbolic or not, and whether or not origin's refspecs
+//     still map it;
+//   - elsewhere under `refs/remotes/`, a ref that origin's refspecs map, unless
+//     it is symbolic: a fetch writes no symbolic ref;
+//   - origin's cached HEAD, the symbolic ref that Git's clone and set-head
+//     write at `refs/remotes/origin/HEAD` by the remote's name, even when it
+//     dangles, which for-each-ref does not list.
+//
+// Ref and remote names stay the bytes Git printed, as none needs to be UTF-8.
+func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte, error) {
+	const cachedHead = "refs/remotes/origin/HEAD"
+	// One read gives every remote's name and fetch refspecs.
+	config, err := runGit(runner, destination, core.FetchRefspecsArgs(), nil)
+	if err != nil {
+		return nil, err
+	}
+	remotes, specs, err := core.ParseRemotes((*core.CommandOutput)(&config))
+	if err != nil {
+		return nil, err
+	}
+	filter := trackingRefFilterOf(specs, nil, []string{"origin"})
+	namedForAnother := func(name string) bool {
+		return slices.ContainsFunc(remotes, func(remote string) bool {
+			return remote != "origin" && strings.HasPrefix(name, "refs/remotes/"+remote+"/")
+		})
+	}
+	stale := func(name string, symbolic bool) bool {
+		origin, others := filter.Mapped(name)
+		originPath := strings.HasPrefix(name, "refs/remotes/origin/") && !namedForAnother(name)
+		return !others && (originPath || (!symbolic && origin))
+	}
+	head, err := runGit(runner, destination, []string{"symbolic-ref", "--quiet", cachedHead}, nil)
+	if err != nil {
+		return nil, err
+	}
+	var transaction []byte
+	switch head.Status {
+	case 0:
+		transaction = fmt.Appendf(transaction, "delete %s\n", cachedHead)
+	case 1:
+	default:
+		return nil, gitFailure("read the seed's cached origin HEAD", &head)
+	}
+	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(symref)%00%(refname)", "refs/remotes/"}, nil, "list the seed's origin tracking refs")
+	if err != nil {
+		return nil, err
+	}
+	for line := range bytes.Lines(listed) {
+		symref, name, ok := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
+		// The cached HEAD is in the transaction already; a transaction
+		// refuses two updates of one ref.
+		if !ok || (string(name) == cachedHead && head.Status == 0) {
+			continue
+		}
+		if stale(string(name), len(symref) != 0) {
+			transaction = fmt.Appendf(transaction, "delete %s\n", name)
+		}
+	}
+	return transaction, nil
 }
 
 // refDirectories yields the directories a ref's name lies in that could be refs

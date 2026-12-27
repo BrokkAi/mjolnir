@@ -442,7 +442,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		core.SetEnvironmentForTarget(targetEnvironment, "MBX_SUMMARY", "off", backend.HostOS())
 		core.SetEnvironmentForTarget(targetEnvironment, "MBX_SAVINGS", "off", backend.HostOS())
 	}
-	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment}
+	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment, NoGithubCredentials: session.NoGithubCredentials}
 	environment := profile.EnvironmentAt(site)
 	// Only the placement may set the Nitro mbx launch directive.
 	nitroMbxDirective := core.SessionNitroMbxEnv

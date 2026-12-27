@@ -77,6 +77,10 @@ type CandidateHost struct {
 	TargetTemplateID    string
 	BundleID            string
 	HasAdditionalMounts bool
+	// NoGithubCredentials is the GitHub credential policy the request asks
+	// for the session it launches, on top of the policy SessionID's record
+	// holds (LaunchSite.NoGithubCredentials).
+	NoGithubCredentials bool
 }
 
 // PlacedHost is a launch and workspace resolved from one snapshot.
@@ -88,13 +92,14 @@ type PlacedHost struct {
 }
 
 // NewSessionHost is the host of a new session launched on target with bundle
-// and mounts. A session that works in directory (a bare target) opens that
-// folder, not the bundle, as registration does.
-func NewSessionHost(target, bundle string, directory *string, mounts []core.AdditionalMount) CandidateHost {
+// and mounts, asking to withhold GitHub credentials when noGithubCredentials.
+// A session that works in directory (a bare target) opens that folder, not
+// the bundle, as registration does.
+func NewSessionHost(target, bundle string, directory *string, mounts []core.AdditionalMount, noGithubCredentials bool) CandidateHost {
 	if directory != nil {
 		bundle = ""
 	}
-	return CandidateHost{TargetTemplateID: target, BundleID: bundle, HasAdditionalMounts: len(mounts) > 0}
+	return CandidateHost{TargetTemplateID: target, BundleID: bundle, HasAdditionalMounts: len(mounts) > 0, NoGithubCredentials: noGithubCredentials}
 }
 
 // Bundle is the configured bundle the host's new session works in, or nil
