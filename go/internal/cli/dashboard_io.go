@@ -8,9 +8,9 @@
 // update.
 //
 // Rust's `Result<T, String>` payloads are a value field and an `err error`
-// (nil for Ok) here, which is what the tui setters take; GoContext and
-// GitStatus keep a client.DaemonResult because tui.DashboardState's
-// SetGoContext and SetGitStatus store one. Rust's Box around a payload is
+// (nil for Ok) here, which is what the tui setters take; the GoContext and
+// GitStatus handlers make the client.DaemonResult that tui.DashboardState's
+// SetGoContext and SetGitStatus store. Rust's Box around a payload is
 // dropped: Go values need no boxing.
 
 package cli
@@ -260,16 +260,21 @@ type dashboardIoUpdateDaemonRestarted struct {
 
 type dashboardIoUpdateGoSelectionSaved struct{ err error }
 
-// dashboardIoUpdateGoContext carries Rust's `Result<(PathBuf, String),
-// String>` as tui.DashboardState.SetGoContext takes it.
+// dashboardIoUpdateGoContext is the answer of a read of a session's
+// checkout directory and branch: the pair, or the read's failure, which the
+// handler logs.
 type dashboardIoUpdateGoContext struct {
 	sessionID string
-	result    client.DaemonResult[wiretypes.DaemonPair[string, string]]
+	working   wiretypes.DaemonPair[string, string]
+	err       error
 }
 
+// dashboardIoUpdateGitStatus is the answer of a read of a session's git
+// status, or the read's failure, which the handler logs.
 type dashboardIoUpdateGitStatus struct {
 	sessionID string
-	result    client.DaemonResult[core.SessionGitStatus]
+	status    core.SessionGitStatus
+	err       error
 }
 
 type dashboardIoUpdateGoPrepared struct {
@@ -1478,10 +1483,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateGitStatus:
 		delete(c.gitProbesInFlight, update.sessionID)
-		c.dashboard.SetGitStatus(update.sessionID, update.result)
+		c.logSessionReadFailure(gitStatusLabel, update.sessionID, update.err)
+		c.dashboard.SetGitStatus(update.sessionID, daemonResult(update.status, update.err))
 	case dashboardIoUpdateGoContext:
 		c.goContextInFlight = false
-		c.dashboard.SetGoContext(update.sessionID, update.result)
+		c.logSessionReadFailure(goContextLabel, update.sessionID, update.err)
+		c.dashboard.SetGoContext(update.sessionID, daemonResult(update.working, update.err))
 	case dashboardIoUpdateGoPrepared:
 		launch := update.launch
 		if update.err == nil {
