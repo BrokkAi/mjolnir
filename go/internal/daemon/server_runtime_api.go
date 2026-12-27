@@ -5576,6 +5576,11 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
+		// A held container upgrade leaves only Destroy; say so before any
+		// host is probed, as Resume itself does.
+		if err := refuseHeldContainerUpgrade(sessionID); err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
 		return runResumePreflight(config, state, sessionID, profileID, targetID, cancelled)
 	})
 	if err != nil {

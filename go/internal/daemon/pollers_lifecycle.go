@@ -47,27 +47,10 @@ func isInterruptedDestroy(session *core.SessionRecord) bool {
 		session.FailureKind() == core.SessionFailureDestruction
 }
 
-// upgradeTeardownBegun reports whether a teardown began under the container
-// upgrade that intent records, so the upgrade must not run again and only
-// Destroy can go on. BeginSessionDestroy retires the owned environment in the
-// same transaction; a missing or unowned environment counts as begun. Startup
-// recovery and a person's retry both decide with this.
-func upgradeTeardownBegun(session *core.SessionRecord, closeKind core.CloseKind, intent *store.SessionRestartIntent) (bool, error) {
-	closing := session.State == core.SessionStateDestroying && intent.IsCommittedContainerUpgrade() && closeKind == core.CloseKindClose
-	if session.State != core.SessionStateError && !closing {
-		return false, nil
-	}
-	env, err := store.SessionEnvironment(session.ID)
-	if err != nil {
-		return false, err
-	}
-	return env == nil || env.OwnerSessionID != session.ID || env.Phase != store.EnvironmentPhaseActive, nil
-}
-
 // Decide both recovery lists before replay can remove an upgrade intent.
 // Older daemons could stamp a refused Destroy as failed. With an upgrade,
 // that stamp never authorizes automatic deletion.
-func (r *RuntimeState) partitionRestarts(ctx context.Context, sessions iter.Seq[*core.SessionRecord], closeKinds core.SnapshotMap[string, core.CloseKind], intents []store.SessionRestartIntent) (replay []store.SessionRestartIntent, destroys []string, err error) {
+func (r *RuntimeState) partitionRestarts(ctx context.Context, sessions iter.Seq[*core.SessionRecord], intents []store.SessionRestartIntent) (replay []store.SessionRestartIntent, destroys []string, err error) {
 	upgrades := make(map[string]*store.SessionRestartIntent)
 	for i := range intents {
 		if intents[i].ContainerUpgrade != nil {
@@ -84,8 +67,7 @@ func (r *RuntimeState) partitionRestarts(ctx context.Context, sessions iter.Seq[
 			}
 			continue
 		}
-		kind, _ := closeKinds.Get(session.ID)
-		begun, err := upgradeTeardownBegun(session, kind, intent)
+		begun, err := store.HeldContainerUpgrade(session.ID)
 		if err != nil {
 			return nil, nil, err
 		}
