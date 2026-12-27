@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 type TargetRuntimeSettings struct {
@@ -347,38 +349,120 @@ func sameSSHPlace(recorded, now SshConnection) bool {
 }
 
 // sshPlacesDiffer reports whether two SSH connections certainly reach
-// different places: another host or EC2 operation, or a login user or port
-// that both state and that differ. It is sameSSHPlace with the opposite
-// doubt: an omitted user or port may be what the other states, since
-// ~/.ssh/config can supply it, so only a conflict between stated values
-// counts. Use it to prove a placement left a machine; use sameSSHPlace to
-// decide that a machine answers for one.
+// different places: another host, or a login user or port that both state
+// without doubt and that differ. It is sameSSHPlace with the opposite doubt,
+// for proving that a placement left a machine: a user or port only one side
+// states may be what ~/.ssh/config gives the other, and a spelling this
+// reads with any doubt proves nothing.
 func sshPlacesDiffer(recorded, now SshConnection) bool {
-	recOp, recOK := Ec2OperationOf(recorded)
-	nowOp, nowOK := Ec2OperationOf(now)
-	if recOK != nowOK || recOp != nowOp || recorded.Host != now.Host {
+	if recorded.Host != now.Host {
 		return true
 	}
-	differ := func(a, b string, aOK, bOK bool) bool { return aOK && bOK && a != b }
-	recUser, recUserOK := statedSSHUser(recorded)
-	nowUser, nowUserOK := statedSSHUser(now)
-	recPort, recPortOK := sshLocationOption(recorded.ExtraArgs, 'p', "port")
-	nowPort, nowPortOK := sshLocationOption(now.ExtraArgs, 'p', "port")
-	return differ(recUser, nowUser, recUserOK, nowUserOK) ||
-		differ(recPort, nowPort, recPortOK && recPort != "", nowPortOK && nowPort != "")
+	recUser, recUserOK := sshKnownUser(recorded)
+	nowUser, nowUserOK := sshKnownUser(now)
+	if recUserOK && nowUserOK && !strings.EqualFold(recUser, nowUser) {
+		return true
+	}
+	recPort, recPortOK := sshKnownPort(recorded)
+	nowPort, nowPortOK := sshKnownPort(now)
+	return recPortOK && nowPortOK && recPort != nowPort
 }
 
-// statedSSHUser is the login user a connection states, if any. OpenSSH
-// takes -l or -o User= ahead of the destination's user@, and the extra
-// arguments precede the destination.
-func statedSSHUser(ssh SshConnection) (string, bool) {
-	if user, ok := sshLocationOption(ssh.ExtraArgs, 'l', "user"); ok && user != "" {
-		return user, true
+// sshKnownUser is the login user ssh certainly uses for a connection. -l and
+// -o User= take precedence over the destination's user@ (the extra arguments
+// precede it), so when the arguments set or may set the user, the User field
+// is not consulted.
+func sshKnownUser(ssh SshConnection) (string, bool) {
+	if user, stated, known := sshKnownOption(ssh.ExtraArgs, 'l', "user"); stated {
+		return user, known && bareSSHUser(user)
 	}
-	if ssh.User != nil && *ssh.User != "" {
+	if ssh.User != nil && bareSSHUser(*ssh.User) {
 		return *ssh.User, true
 	}
 	return "", false
+}
+
+// bareSSHUser is whether ssh uses user exactly as written: not empty, and
+// without quoting, whitespace or a % token for ssh to expand.
+func bareSSHUser(user string) bool {
+	return user != "" && !strings.ContainsAny(user, " \t\"'%")
+}
+
+// sshKnownPort is the port the arguments certainly give a connection: a
+// decimal number, compared by value as ssh reads it (022 is 22).
+func sshKnownPort(ssh SshConnection) (uint64, bool) {
+	value, _, known := sshKnownOption(ssh.ExtraArgs, 'p', "port")
+	if !known || value == "" || strings.Trim(value, "0123456789") != "" {
+		return 0, false
+	}
+	port, err := strconv.ParseUint(value, 10, 16)
+	return port, err == nil && port != 0
+}
+
+// ssh(1)'s short flags, from OpenSSH's getopt string, split by whether
+// they take an operand.
+const (
+	sshFlagsWithOperand    = "bceilmopBDEFIJLOPQRSwW"
+	sshFlagsWithoutOperand = "1246afgknqstvxyACGKMNTVXY"
+)
+
+// sshKnownOption is the first value ssh arguments give an option that has
+// a short flag and an -o spelling, read for proof rather than routing:
+// stated reports that an argument sets the option or may set it, and known
+// that its value was read without doubt. Any argument the scan cannot read
+// with certainty (a short flag clustered with one that takes an operand, an
+// unknown flag, a stray operand, or an -o line naming the option in an
+// unusual form) makes the option stated but unknown, so a later argument is
+// never taken in its place. Unlike sshLocationOption, which routing uses,
+// this never guesses.
+func sshKnownOption(args []string, flag byte, keyword string) (value string, stated, known bool) {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			return "", true, false
+		}
+		name, rest := arg[1], arg[2:]
+		switch {
+		case strings.IndexByte(sshFlagsWithOperand, name) >= 0:
+			operand := rest
+			if operand == "" {
+				if index+1 == len(args) {
+					return "", true, false
+				}
+				index++
+				operand = args[index]
+			}
+			if name == flag {
+				return operand, true, true
+			}
+			if name != 'o' {
+				continue
+			}
+			// Only `Keyword=value` is read; a line that starts with a
+			// separator, or names the keyword with another separator, may
+			// set it in a way this does not follow.
+			at := strings.IndexAny(operand, "= \t")
+			if at < 0 {
+				at = len(operand)
+			}
+			if key := operand[:at]; key == "" || strings.EqualFold(key, keyword) {
+				if key == "" || at == len(operand) || operand[at] != '=' {
+					return "", true, false
+				}
+				return operand[at+1:], true, true
+			}
+		case strings.IndexByte(sshFlagsWithoutOperand, name) >= 0:
+			if strings.Trim(rest, sshFlagsWithoutOperand) != "" {
+				return "", true, false
+			}
+		default:
+			return "", true, false
+		}
+	}
+	return "", false, false
 }
 
 // WithCurrentSSHOptions is these recorded settings with the SSH options
