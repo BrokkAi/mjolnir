@@ -3068,3 +3068,71 @@ func TestAFolderOfHiddenIndexEntriesThatCannotBeSearchedIsUnreadable(t *testing.
 		}
 	}
 }
+
+// The session diffs compare the working tree, so Git stops at a submodule
+// whose .git file it cannot open or whose HEAD is in a packed-refs it cannot
+// read (#3169). Each diff refuses the submodules its comparison reaches,
+// named together, and a selection that leaves them out is still diffed.
+func TestSessionDiffsRefuseTheUnreadableSubmodulesTheyCompare(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name     string
+		gitFiles []string
+		// packed are submodules whose HEAD is on a branch in a packed-refs
+		// Git cannot read.
+		packed []string
+	}{
+		{name: "submodule git file", gitFiles: []string{"sub-a"}},
+		{name: "submodule packed-refs", packed: []string{"sub-a"}},
+		{name: "submodule git file and packed-refs in a folder", gitFiles: []string{"sub-a"}, packed: []string{"dir/sub-b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := unreadableSubmodules{modules: []string{"dir/sub-b", "sub-a"}, gitFiles: tc.gitFiles}.build(t)
+			for _, path := range tc.packed {
+				snapGit(filepath.Join(r.checkout, path), "pack-refs", "--all")
+				packedRefs := filepath.Join(r.checkout, ".git", "modules", path, "packed-refs")
+				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
+				snapMustDo(os.Chmod(packedRefs, 0))
+			}
+			unreadable := slices.Sorted(slices.Values(slices.Concat(tc.gitFiles, tc.packed)))
+			base := snapGit(r.checkout, "rev-parse", "HEAD")
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
+			check := func(surface string, diff string, err error, want []string) {
+				t.Helper()
+				refusal, refused := err.(SessionExportErrorRefused)
+				problem, named := errors.AsType[*unreadableCheckoutError](err)
+				switch {
+				case len(want) == 0 && err != nil:
+					t.Errorf("%s: %v", surface, err)
+				case len(want) == 0 && !strings.Contains(diff, "+edited"):
+					t.Errorf("%s: diff %q, want the edit to file", surface, diff)
+				case len(want) != 0 && (!refused || !named || !slices.Equal(problem.Folders, want)):
+					t.Errorf("%s: error %T %v, want a refusal naming %q", surface, err, err, want)
+				case len(want) != 0 && slices.ContainsFunc(want, func(link string) bool { return !strings.Contains(refusal.Error(), link) }):
+					t.Errorf("%s: refusal %q does not name each of %q", surface, refusal.Error(), want)
+				}
+			}
+			summary, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
+			check("summary", summary.Diff, err, unreadable)
+			patch, err := SessionDiffPatch(fileGit{}, r.checkout, &base, nil)
+			check("patch", patch, err, unreadable)
+			patchBytes, err := SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
+			check("patch bytes", string(patchBytes), err, unreadable)
+			for _, selected := range [][]string{{"file"}, {"sub-a"}, {"dir"}, {"file", "dir/sub-b"}, {"."}} {
+				var want []string
+				for _, link := range unreadable {
+					if slices.ContainsFunc(selected, func(path string) bool { return path == "." || checkpointPathStartsWith(link, path) }) {
+						want = append(want, link)
+					}
+				}
+				if len(want) == 0 && !slices.Contains(selected, "file") {
+					continue
+				}
+				selection, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, selected)
+				check(fmt.Sprintf("selection %q", selected), selection.Diff, err, want)
+			}
+		})
+	}
+}
