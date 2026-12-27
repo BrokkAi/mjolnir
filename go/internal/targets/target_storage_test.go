@@ -350,7 +350,7 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 	expect("bob answered again", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G ok /data/bob")
 
 	RecordSamples([]core.HostStorageSample{aliceReading(38 << 30)}, 180)
-	PublishStoragePlan([]StoragePlanEntry{{ID: host, Keys: []StorageKey{{host, alice}}, Known: true}})
+	PublishStoragePlan([]StorageKey{{host, alice}})
 	expect("bob left the host", alice, "home=/home/alice\n/ 38G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("bob left the host", bob, "not measured")
 }
@@ -373,7 +373,7 @@ func TestARemovedLoginsFullDiskLeavesWhenNoOtherLoginAnswers(t *testing.T) {
 	}
 	changes := Subscribe().Changed()
 
-	PublishStoragePlan([]StoragePlanEntry{{ID: host, Keys: []StorageKey{{host, bob}}, Known: true}})
+	PublishStoragePlan([]StorageKey{{host, bob}})
 	select {
 	case <-changes:
 	default:
@@ -551,50 +551,44 @@ func TestTargetsThatDifferOnlyInTheirHostNameAreSeparateConnections(t *testing.T
 	storageMustHaveRoom(t, EnsureRoom(first.locator, "/tmp/upload", 0, "upload"))
 }
 
-// A capacity entry whose probes are not known (it failed to plan) is not an
-// empty one: the board keeps what it had until a plan lists the entry's probes
-// again, and drops it only when a known plan no longer has it.
-func TestAnUnknownProbePlanKeepsItsEntriesAndAKnownOneRetiresThem(t *testing.T) {
+// Once there is a plan, the board answers only for the keys its probes
+// measure. A key the plan no longer lists (its capacity entry failed to plan,
+// or was removed) loses its reading and holds, and a write that fails through
+// an unlisted key holds nothing, since no measurement would ever clear it. A
+// listed key with no reading yet is held until a measurement after the failure.
+func TestTheBoardAnswersOnlyForKeysThePlanMeasures(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
-	const host = "unknown-plan"
-	key := StorageKey{host, "c1"}
-	RecordSamples([]core.HostStorageSample{{Host: host, Connection: "c1", Filesystems: []core.FilesystemSpace{{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/tmp"}}}}}, 100)
-	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Keys: []StorageKey{key}, Known: true}})
-	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Known: false}})
+	const host = "plan-membership"
+	listed, unlisted := StorageKey{host, "c1"}, StorageKey{host, "c2"}
+	full := func(connection string) core.HostStorageSample {
+		return core.HostStorageSample{Host: host, Connection: connection, Filesystems: []core.FilesystemSpace{{Mount: "/", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/tmp"}}}}
+	}
+	RecordSamples([]core.HostStorageSample{full("c1"), full("c2")}, 100)
+	PublishStoragePlan([]StorageKey{listed})
 	if _, known := View(host, "c1"); !known {
-		t.Fatal("a plan that could not name the entry's probes retired its readings")
+		t.Fatal("the listed key lost its reading")
 	}
-	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Known: true}})
-	if view, known := View(host, "c1"); known {
-		t.Fatalf("a known plan without the probe kept its reading: %+v", view)
+	if view, known := View(host, "c2"); known {
+		t.Fatalf("the unlisted key kept its full reading: %+v", view)
 	}
-}
+	RecordSamples([]core.HostStorageSample{full("c2")}, 120)
+	ObserveNoSpaceAt(host, "c2", nil, "No space left on device", 130)
+	if view, known := View(host, "c2"); known {
+		t.Fatalf("a sample or failed write through an unlisted key made an entry: %+v", view)
+	}
 
-// An unknown plan carries its entry's keys forward; republishing it, as every
-// manual capacity refresh does, keeps each key once instead of piling copies up.
-func TestRepublishingAnUnknownPlanKeepsEachKeyOnce(t *testing.T) {
-	t.Setenv("MJ_DATA_DIR", t.TempDir())
-	const host = "unknown-plan"
-	first, second := StorageKey{host, "c1"}, StorageKey{host, "c2"}
-	for _, key := range []StorageKey{first, second} {
-		RecordSamples([]core.HostStorageSample{{Host: host, Connection: key.Connection, Filesystems: []core.FilesystemSpace{{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/tmp"}}}}}, 100)
+	PublishStoragePlan(nil)
+	if view, known := View(host, "c1"); known {
+		t.Fatalf("a plan without the key kept its reading: %+v", view)
 	}
-	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Keys: []StorageKey{first, second, first}, Known: true}})
-	for range 5 {
-		PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Keys: []StorageKey{first, first}, Known: false}})
+	PublishStoragePlan([]StorageKey{unlisted})
+	ObserveNoSpaceAt(host, "c2", nil, "No space left on device", 140)
+	if view, known := View(host, "c2"); !known || view.UnattributedNoSpace == nil {
+		t.Fatalf("a listed key with no reading yet was not held: known=%t %+v", known, view)
 	}
-	b := currentBoard()
-	b.hostsMu.Lock()
-	kept := slices.Clone(b.plan["entry"])
-	b.hostsMu.Unlock()
-	slices.SortFunc(kept, func(a, b StorageKey) int { return strings.Compare(a.Connection, b.Connection) })
-	if !slices.Equal(kept, []StorageKey{first, second}) {
-		t.Errorf("the entry's kept keys = %v, want each of %v once", kept, []StorageKey{first, second})
-	}
-	for _, key := range []StorageKey{first, second} {
-		if _, known := View(key.Host, key.Connection); !known {
-			t.Errorf("the board dropped %v", key)
-		}
+	RecordSamples([]core.HostStorageSample{{Host: host, Connection: "c2", Filesystems: []core.FilesystemSpace{{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/tmp"}}}}}, 140+noSpaceHoldSeconds)
+	if view, _ := View(host, "c2"); view.UnattributedNoSpace != nil {
+		t.Errorf("a measurement after the failure did not clear the hold: %+v", view)
 	}
 }
 
