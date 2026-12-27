@@ -16309,8 +16309,7 @@
     },
     "Retry launch uses the session's stored launch request. Retry without changing its settings.": {
       "in": [
-        "internal/daemon/daemon_resume.go",
-        "internal/server/server_validation.go"
+        "internal/daemon/daemon_resume.go"
       ]
     },
     "Retry move": {

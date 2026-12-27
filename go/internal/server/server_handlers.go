@@ -1555,9 +1555,10 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 	if _, err := requireSessionRecord(view, request.SessionID); err != nil {
 		return nil, err
 	}
-	// The Resume action refuses its placement before the daemon decides
-	// anything (validateActionLive), so the preflight answers that refusal
-	// first. The daemon's preflight then answers for what the daemon does.
+	// The Resume action refuses a restore's placement before the daemon
+	// decides anything (validateActionLive), so the preflight answers that
+	// refusal first. The daemon's preflight then answers for what the daemon
+	// does, including the placement of a wake or a launch retry.
 	if err := ValidateResumePreflight(request.SessionID, request.ProfileID, request.TargetID, view); err != nil {
 		var refused *apiError
 		if !errors.As(err, &refused) || refused.status >= http.StatusInternalServerError {
@@ -2112,11 +2113,8 @@ func askSuspendPreflight(ctx context.Context, state *serverState, sessionID stri
 	return result.Value, nil
 }
 
-// ValidateResumePreflight validates a resume preflight request against a
-// snapshot, as the Resume action itself would (validateResumeOnto), with the
-// session's recorded workspace and, when the request names none, its recorded
-// profile. The preflight carries no workspace, mounts or size, so only the
-// placement is checked.
+// ValidateResumePreflight applies the Resume action's snapshot checks,
+// leaving wakes and launch retries to the daemon.
 func ValidateResumePreflight(sessionID string, profileID *string, targetID string, snapshot *ViewerSnapshot) error {
 	session, err := requireSessionRecord(snapshot, sessionID)
 	if err != nil {
@@ -2126,7 +2124,7 @@ func ValidateResumePreflight(sessionID string, profileID *string, targetID strin
 	if profileID != nil && strings.TrimSpace(*profileID) != "" {
 		profile = *profileID
 	}
-	return validateResumeOnto(snapshot, session, session.WorkspaceID, profile, targetID)
+	return validateResumeOnto(snapshot, session, profile, targetID)
 }
 
 // ValidateNewPreflight validates a new-session preflight request against a

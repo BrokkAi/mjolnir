@@ -376,7 +376,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			if err != nil {
 				return 0, err
 			}
-			parked := session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
+			parked := session.parkedTopLevel()
 			if session.Capabilities.Prompt && !parked {
 				ready, wake = true, true
 			} else {

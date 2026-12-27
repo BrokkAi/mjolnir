@@ -631,7 +631,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
-		if err := validateResumeOnto(snapshot, session, typed.WorkspaceID, typed.ProfileID, typed.TargetID); err != nil {
+		if err := validateResumeOnto(snapshot, session, typed.ProfileID, typed.TargetID); err != nil {
 			return err
 		}
 		return validateResumeSettings(typed.AdditionalMounts, typed.ResourceAllocation)
@@ -928,13 +928,20 @@ func newActionHTTPError(err error) error {
 	return apiErrorBadRequest(strings.Join(core.ErrorChain(err), ": "))
 }
 
-// validateResumeOnto is where the Resume action refuses a session's
-// workspace, profile and target before the daemon decides anything. The
-// resume preflight asks it too (ValidateResumePreflight).
-func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, workspaceID, profileID, targetID string) error {
-	if session.FailedLaunchRetry &&
-		(profileID != session.ProfileID || targetID != session.TargetID || workspaceID != session.WorkspaceID) {
-		return newApiErrorf(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
+// parkedTopLevel is a parked session that a prompt or Resume wakes where it
+// is. A parked sub-agent is resumed like a stopped one.
+func (session *ViewerSession) parkedTopLevel() bool {
+	return session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
+}
+
+// validateResumeOnto is where the Resume action refuses a restore's profile
+// and target before the daemon decides anything. The resume preflight asks it
+// too (ValidateResumePreflight). A parked wake and a failed-launch retry
+// restore nothing; the daemon alone decides their placement
+// (RuntimeState.ResumeWithoutRestore), for the terminal and the web alike.
+func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, profileID, targetID string) error {
+	if session.FailedLaunchRetry || session.parkedTopLevel() {
+		return nil
 	}
 	if err := requireNamedProfile(snapshot, profileID); err != nil {
 		return err
@@ -942,7 +949,7 @@ func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, worksp
 	if err := requireResumeTarget(snapshot, session, targetID); err != nil {
 		return err
 	}
-	if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, targetID) {
+	if slices.Contains(session.IncompatibleResumeTargets, targetID) {
 		return resumeRefusal(session, targetID)
 	}
 	return nil

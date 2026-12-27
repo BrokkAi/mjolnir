@@ -426,6 +426,7 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 	core.InstallScriptOnlyFake(bin, "ssh", ssh)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
 	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
 	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
@@ -1117,7 +1118,22 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	}
 	select {
 	case startErr := <-done:
-		if replay && startErr != nil {
+		if !replay {
+			want := "Destroy the session and create it again"
+			if removeProfile {
+				_, err := config.NamedProfile("codex")
+				want = err.Error()
+			}
+			if startErr == nil || !strings.Contains(startErr.Error(), want) {
+				t.Fatalf("retry admission = %v, want %q", startErr, want)
+			}
+			record, err := store.ReadFailedLaunchRecord(session.ID)
+			if err != nil || record == nil {
+				t.Fatalf("retry refusal lost failed launch: %v", err)
+			}
+			return
+		}
+		if startErr != nil {
 			t.Fatalf("replay admission: %v", startErr)
 		}
 	case <-ctx.Done():
