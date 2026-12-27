@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -3857,15 +3858,27 @@ func appendCloneGitConfig(executor core.CommandExecutor, target core.ManagedWork
 		}
 		text.WriteByte('\n')
 	}
+	// The file becomes private to its owner before any entry reaches it, as
+	// the checkout's credentials may have been; Git keeps the mode when it
+	// rewrites the file later.
 	path := joinOnManagedTarget(target, repository, ".git/config")
 	if targets.ManagedTargetSSH(target) != nil {
-		command := targets.ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", []string{"-c", `cat >> "$1"`, "mj-append-git-config", path}).WithSensitiveStdin(text.Bytes()).WithPurpose("append clone Git configuration")
+		command := targets.ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", []string{"-c", `chmod -- go-rwx "$1" && cat >> "$1"`, "mj-append-git-config", path}).WithSensitiveStdin(text.Bytes()).WithPurpose("append clone Git configuration")
 		_, err := targets.ExecuteChecked(executor, targets.WritesPathOnManagedTarget(command, target, path))
 		return err
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS != "windows" {
+		info, err := file.Stat()
+		if err == nil {
+			err = file.Chmod(info.Mode().Perm() &^ 0o077)
+		}
+		if err != nil {
+			return errors.Join(err, file.Close())
+		}
 	}
 	_, err = file.Write(text.Bytes())
 	return errors.Join(err, file.Close())
@@ -4430,17 +4443,18 @@ func withGitConfigEnvironment(command core.CommandSpec, entries []gitConfigEntry
 	if err != nil || first < 0 {
 		first = 0
 	}
-	for _, entry := range entries {
-		// GIT_CONFIG_VALUE cannot represent a valueless key.
+	for index, entry := range entries {
+		n := strconv.Itoa(first + index)
+		value := entry.value
+		// GIT_CONFIG_VALUE cannot leave a value out. Git reads a valueless
+		// key as boolean true, and refuses one for any other kind of key.
 		if entry.valueless {
-			continue
+			value = "true"
 		}
-		n := strconv.Itoa(first)
-		first++
 		command = command.WithSensitiveEnv("GIT_CONFIG_KEY_"+n, []byte(entry.key))
-		command = command.WithSensitiveEnv("GIT_CONFIG_VALUE_"+n, []byte(entry.value))
+		command = command.WithSensitiveEnv("GIT_CONFIG_VALUE_"+n, []byte(value))
 	}
-	return command.WithSensitiveEnv("GIT_CONFIG_COUNT", []byte(strconv.Itoa(first)))
+	return command.WithSensitiveEnv("GIT_CONFIG_COUNT", []byte(strconv.Itoa(first+len(entries))))
 }
 
 func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, bool, error) {

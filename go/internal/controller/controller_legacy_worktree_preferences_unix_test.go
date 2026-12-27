@@ -3,8 +3,10 @@
 package controller
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -244,6 +246,11 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 			t.Fatalf("recorded origin = %q, want %q", recorded, "ssh://example.invalid"+origin)
 		}
 		clone, executor := resume(t, "chained-rules-with-credentials", legacy, secret, recorded, "ssh://git:SECRET@alias.invalid"+origin, snapshot)
+		info, err := os.Stat(filepath.Join(clone, ".git", "config"))
+		requireNoError(t, err)
+		if mode := info.Mode().Perm(); mode&0o077 != 0 {
+			t.Fatalf("clone config mode = %v, want private to its owner", mode)
+		}
 		store.TestGit(source, []string{"commit", "--allow-empty", "-m", "later chained"})
 		later := store.TestGit(source, []string{"rev-parse", "HEAD"})
 		store.TestGit(source, []string{"push", "origin", "HEAD:main"})
@@ -255,6 +262,44 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 			if line := strings.Join(command.Args, " "); strings.Contains(line, "SECRET") {
 				t.Errorf("%s ran with a credential on its command line: %s", command.Purpose, line)
 			}
+		}
+	})
+
+	// A valueless boolean, which Git reads as true, reaches the clone
+	// command as true, since its environment cannot leave a value out, and
+	// the clone keeps it valueless.
+	t.Run("valueless credential preference", func(t *testing.T) {
+		valueless := filepath.Join(temp, "valueless")
+		store.TestGit(temp, []string{"init", "-b", "main", valueless})
+		primary := "ssh://primary.invalid" + temp + "/"
+		store.TestGit(valueless, []string{"config", "url." + primary + ".insteadOf", "work:"})
+		store.TestGit(valueless, []string{"config", "core.sshCommand", ssh})
+		store.TestGit(valueless, []string{"remote", "add", "origin", "work:origin.git"})
+		config, err := os.OpenFile(filepath.Join(valueless, ".git", "config"), os.O_WRONLY|os.O_APPEND, 0)
+		requireNoError(t, err)
+		_, err = config.WriteString("[credential]\n\tuseHttpPath\n")
+		requireNoError(t, errors.Join(err, config.Close()))
+		recorded := store.TestGit(valueless, []string{"remote", "get-url", "origin"})
+		clone, executor := resume(t, "valueless-credential-preference", legacy, valueless, recorded, "work:origin.git", snapshot)
+		passed := false
+		for _, command := range executor.commands {
+			if command.Purpose != "clone origin for legacy worktree resume" {
+				continue
+			}
+			count, _ := command.SensitiveEnv("GIT_CONFIG_COUNT")
+			n, err := strconv.Atoi(count)
+			requireNoError(t, err)
+			for i := range n {
+				key, _ := command.SensitiveEnv("GIT_CONFIG_KEY_" + strconv.Itoa(i))
+				value, _ := command.SensitiveEnv("GIT_CONFIG_VALUE_" + strconv.Itoa(i))
+				passed = passed || key == "credential.usehttppath" && value == "true"
+			}
+		}
+		if !passed {
+			t.Error("the clone command did not receive credential.usehttppath = true")
+		}
+		if list := store.TestGit(clone, []string{"config", "--local", "--null", "--list"}); !strings.Contains(list, "\x00credential.usehttppath\x00") {
+			t.Errorf("clone config does not keep credential.usehttppath valueless: %q", list)
 		}
 	})
 

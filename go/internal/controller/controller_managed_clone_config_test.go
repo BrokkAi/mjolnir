@@ -2,6 +2,8 @@ package controller
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,7 +15,8 @@ import (
 // exactly as given, in order, after appendCloneGitConfig writes them on this
 // machine and over SSH (#3332): subsections and values with the characters
 // Git's syntax quotes or escapes, repeated keys, empty and valueless entries.
-// Over SSH the text travels only on private standard input.
+// Over SSH the text travels only on private standard input. The file ends up
+// private to its owner, since the entries can hold credentials.
 func TestManagedCloneConfigRoundTrip(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
@@ -33,6 +36,8 @@ func TestManagedCloneConfigRoundTrip(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			repo := t.TempDir()
 			store.TestGit(repo, []string{"init"})
+			config := filepath.Join(repo, ".git", "config")
+			requireNoError(t, os.Chmod(config, 0o644))
 			list := func() string { return store.TestGit(repo, []string{"config", "--local", "--null", "--list"}) }
 			want := list()
 			for _, entry := range entries {
@@ -61,6 +66,14 @@ func TestManagedCloneConfigRoundTrip(t *testing.T) {
 			requireNoError(t, appendCloneGitConfig(executor, target, path, entries))
 			if got := list(); got != want {
 				t.Fatalf("config = %q, want %q", got, want)
+			}
+			// Windows has no group or other permission bits to clear.
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(config)
+				requireNoError(t, err)
+				if mode := info.Mode().Perm(); mode&0o077 != 0 {
+					t.Fatalf("config mode = %v, want private to its owner", mode)
+				}
 			}
 		})
 	}
