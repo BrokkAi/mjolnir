@@ -2936,6 +2936,7 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 		{"a recorded -l over the destination's user", ssh(&alice, nil, "-l", "bob"), ssh(&alice, nil), true},
 		{"another port", ssh(nil, nil, "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
 		{"another port by -o", ssh(nil, nil, "-o", "Port=2222"), ssh(nil, nil, "-p22"), true},
+		{"another port after a keyword with digits", ssh(nil, nil, "-o", "ForwardX11=no", "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
 		{"another port after other options", ssh(nil, nil, "-vv", "-o", "ServerAliveInterval=30", "-p", "2222"), ssh(nil, nil, "-i", "-p", "-p", "22"), true},
 		{"renamed with the port written out", ssh(nil, nil), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with another port only the machine states", ssh(nil, nil), ssh(nil, nil, "-p2222"), false},
@@ -2952,6 +2953,10 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 		{"renamed with a -l that overrides the user", ssh(&alice, nil, "-l", "bob"), ssh(&bob, nil), false},
 		{"renamed with -l clustered", ssh(&bob, nil, "-vlalice"), ssh(&alice, nil), false},
 		{"renamed with a user token", ssh(&bob, nil, "-o", "User=%r"), ssh(&alice, nil), false},
+		{"renamed with a user that ends in a line break", ssh(&alice, nil), ssh(nil, nil, "-o", "User=alice\r"), false},
+		{"renamed with an escaped domain user", ssh(nil, nil, "-l", `DOMAIN\alice`), ssh(nil, nil, "-o", `User=DOMAIN\\alice`), false},
+		{"renamed with a user line after a line break", ssh(&alice, nil, "-o", "\rUser=bob"), ssh(&bob, nil), false},
+		{"renamed with a quoted keyword", ssh(&alice, nil, "-o", `"User"=bob`), ssh(&bob, nil), false},
 		{"renamed with another EC2 key", ssh(&alice, &keyOld), ssh(&alice, &keyNew), false},
 		{"renamed with other options", ssh(&alice, &keyOld, "-p", "2222"), ssh(&alice, &keyOld, "-o", "ServerAliveInterval=30", "-p2222"), false},
 	} {

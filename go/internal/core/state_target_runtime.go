@@ -382,10 +382,11 @@ func sshKnownUser(ssh SshConnection) (string, bool) {
 	return "", false
 }
 
-// bareSSHUser is whether ssh uses user exactly as written: not empty, and
-// without quoting, whitespace or a % token for ssh to expand.
+// bareSSHUser is whether ssh certainly uses user exactly as written: a
+// non-empty name of ASCII letters, digits, `.`, `_` and `-`. Any other
+// character may be quoted, escaped, ended or expanded by ssh.
 func bareSSHUser(user string) bool {
-	return user != "" && !strings.ContainsAny(user, " \t\"'%")
+	return user != "" && strings.Trim(user, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
 }
 
 // sshKnownPort is the port the arguments certainly give a connection: a
@@ -398,6 +399,8 @@ func sshKnownPort(ssh SshConnection) (uint64, bool) {
 	port, err := strconv.ParseUint(value, 10, 16)
 	return port, err == nil && port != 0
 }
+
+func asciiLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 
 // ssh(1)'s short flags, from OpenSSH's getopt string, split by whether
 // they take an operand.
@@ -441,15 +444,20 @@ func sshKnownOption(args []string, flag byte, keyword string) (value string, sta
 			if name != 'o' {
 				continue
 			}
-			// Only `Keyword=value` is read; a line that starts with a
-			// separator, or names the keyword with another separator, may
-			// set it in a way this does not follow.
-			at := strings.IndexAny(operand, "= \t")
-			if at < 0 {
-				at = len(operand)
+			// Only a line that starts with a plain keyword and a separator
+			// is read, and the option's own only as `Keyword=value`. ssh
+			// skips leading line breaks and unquotes keywords, so any other
+			// line may set the option in a way this does not follow.
+			at := 0
+			for at < len(operand) && (asciiLetter(operand[at]) || (at > 0 && '0' <= operand[at] && operand[at] <= '9')) {
+				at++
 			}
-			if key := operand[:at]; key == "" || strings.EqualFold(key, keyword) {
-				if key == "" || at == len(operand) || operand[at] != '=' {
+			key := operand[:at]
+			if key == "" || at == len(operand) || strings.IndexByte("= \t", operand[at]) < 0 || strings.ContainsAny(operand, "\r\n") {
+				return "", true, false
+			}
+			if strings.EqualFold(key, keyword) {
+				if operand[at] != '=' {
 					return "", true, false
 				}
 				return operand[at+1:], true, true
