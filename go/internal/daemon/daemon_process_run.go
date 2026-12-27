@@ -1156,7 +1156,9 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		// connection may be unavailable for minutes and must not hold startup
 		// admission after the daemon begins serving.
 		// An accepted origin-delta suspend waits on its worker, which owns the
-		// durable stop request; the next daemon resumes that wait.
+		// durable stop request; the next daemon resumes that wait. Any other
+		// recovery holds startup admission only until its suspend's lifecycle
+		// registers and owns admission itself (recoverSuspension).
 		var upgradeWork *core.UpgradeWork
 		hosts, hostErr := windowsCleanupHosts(ctx, sessionID)
 		deferred := hostErr != nil || len(hosts) != 0
@@ -1171,11 +1173,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
 			var recovered error
 			if deferred {
-				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverSuspension(ctx, id) })
+				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverSuspension(ctx, id, nil) })
 			} else {
-				recovered = recoveryState.recoverSuspension(recoverCtx, id)
+				recovered = recoveryState.recoverSuspension(recoverCtx, id, upgradeWork)
 			}
-			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
+			if recovered != nil && (isUpgradeHandoffRefusal(recovered) || (recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
 				(deferred && errors.Is(recovered, context.Canceled))) {
 				// A handoff leaves the durable operation for its successor.
 				return struct{}{}

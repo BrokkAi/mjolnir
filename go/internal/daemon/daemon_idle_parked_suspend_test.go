@@ -557,7 +557,7 @@ func TestIdleParkedRecoveryDoesNotCascade(t *testing.T) {
 	if _, life, closing, found := state.ChildParkSnapshot(childID); !found || life != core.ChildLifeAutoSuspending || closing {
 		t.Fatalf("closing snapshot: life=%v closing=%v found=%v", life, closing, found)
 	}
-	if err := state.recoverSuspension(t.Context(), childID); err != nil {
+	if err := state.recoverSuspension(t.Context(), childID, nil); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := store.ActorSubmissionCheck(childID, nil)
@@ -1329,7 +1329,7 @@ func TestIdleParkedRecoveredRefusalRestoresParkedEpisode(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.recoverSuspension(t.Context(), childID); err == nil {
+	if err := state.recoverSuspension(t.Context(), childID, nil); err == nil {
 		t.Fatal("expected untracked file refusal")
 	}
 	snapshot, err := store.ActorSubmissionCheck(childID, nil)
@@ -1609,7 +1609,7 @@ func TestIdleParkedWindowsRefusalNotifiesOnce(t *testing.T) {
 	if _, err := store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := state.recoverSuspension(t.Context(), childID); err == nil {
+	if err := state.recoverSuspension(t.Context(), childID, nil); err == nil {
 		t.Fatal("expected recovery refusal")
 	}
 	saved := resumeDurableRecord(t, childID)
@@ -1697,7 +1697,7 @@ func TestIdleParkedRecoveryRefusesChangedWakeTargetBeforeSuspend(t *testing.T) {
 	}
 	state, childID, episode := parkedPosixChildForWakeRecovery(t)
 	switchWakeTargetToWindows(t)
-	err := state.recoverSuspension(t.Context(), childID)
+	err := state.recoverSuspension(t.Context(), childID, nil)
 	if err == nil || !strings.Contains(errorChainText(err), "#1957") {
 		t.Fatalf("recovery refusal = %v, want cross-OS wake refusal", err)
 	}
@@ -1712,7 +1712,7 @@ func TestIdleParkedRecoveryRefusesChangedWakeTargetFromAdmittedRecheck(t *testin
 	reached, proceed, remove := hookPair(&suspendPreparedTestHook)
 	defer remove()
 	done := make(chan error, 1)
-	go func() { done <- state.recoverSuspension(t.Context(), childID) }()
+	go func() { done <- state.recoverSuspension(t.Context(), childID, nil) }()
 	waitHook(t, reached, "idle recovery preparation")
 	switchWakeTargetToWindows(t)
 	proceed <- struct{}{}
