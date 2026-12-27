@@ -670,7 +670,7 @@ func FullProblem(host, connection string, paths []string) (string, bool) {
 // WorkerRestartProblem is the host and sentence while any filesystem a
 // session's worker and harness write to is full: its worker root (journal,
 // staged worker), workspace, staged profile home, `/tmp` or a directory it
-// attaches read-write. Recovery waits on exactly this.
+// attaches (core.SessionStoragePaths). Recovery waits on exactly this.
 func WorkerRestartProblem(paths *core.SessionStoragePaths) (host string, problem string, ok bool) {
 	problem, ok = FullProblem(paths.Host, paths.Connection, paths.All())
 	if !ok {

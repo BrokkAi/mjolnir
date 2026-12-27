@@ -232,7 +232,9 @@ func (s ContainerStorage) Path() string {
 // SessionStoragePaths are the filesystems one session writes to: its worker
 // root, workspace (the project directory or managed clone), staged profile
 // home and `/tmp`; a container session writes them all inside its engine's
-// storage, and also writes to the host directories it attaches read-write.
+// storage, and also writes to the host directories it attaches read-write;
+// an EC2 session also writes to the copies of its attached directories on
+// the instance (attachedStorage).
 type SessionStoragePaths struct {
 	Host string
 	// Connection is the SSH connection (StorageConnectionOf) the session's
@@ -298,18 +300,10 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 	}
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
 	paths.Connection = sessionStorageConnection(session, config)
-	// A read-only attachment is not written, and a copy-on-write one writes
-	// to an overlay in the engine's storage. A borrowing session writes to
-	// the directories its owner's environment attaches.
-	owner := session
-	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
-		owner = borrowed.OwnerRecord
-	}
-	for _, mount := range owner.AttachedDirectories(config) {
-		if mount.Access == MountAccessRw {
-			paths.Others = append(paths.Others, mount.Source)
-		}
-	}
+	// A borrowing session writes to the directories its owner's environment
+	// attaches.
+	owner := cmp.Or(checkout.Owner(), session)
+	paths.Others = append(paths.Others, attachedStorage(session.Target, owner.AttachedDirectories(config))...)
 	if session.BuildCache != nil {
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
@@ -390,6 +384,31 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, kind Harness
 		// host.
 		paths.Host = SSHHostName(locator.Host)
 		paths.WorkerRoot = ContainerStorageMicrovm.Path()
+	}
+	return paths
+}
+
+// attachedStorage is where on the host of a session with the recorded target
+// the session writes to the directories it attaches. Destination is the path
+// inside the environment: an EC2 instance is the host, and gets a writable
+// copy of each attached directory there whatever its access. A container
+// writes to the host's Source only through a read-write bind; a read-only or
+// Apple copy-on-write mount is not written, and a Podman or Docker
+// copy-on-write one writes to the engine's storage.
+func attachedStorage(locator TargetLocator, attached []AdditionalMount) []string {
+	paths := []string{}
+	for _, mount := range attached {
+		switch locator.(type) {
+		case TargetLocatorAwsEc2:
+			paths = append(paths, mount.Destination)
+		case TargetLocatorLocalPodman, TargetLocatorLocalDocker, TargetLocatorAppleContainer,
+			TargetLocatorSshPodman, TargetLocatorSshDocker, TargetLocatorSshAppleContainer:
+			if mount.Access == MountAccessRw {
+				paths = append(paths, mount.Source)
+			}
+		case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorSshNitro:
+			// SessionRecord.AttachedDirectories gives these none.
+		}
 	}
 	return paths
 }

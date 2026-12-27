@@ -457,14 +457,18 @@ func TestASessionOnAnSSHHostNamedLocalDoesNotReadThisMachinesDisk(t *testing.T) 
 }
 
 // A sub-agent borrows its owner's container and writes to the directories the
-// owner attaches now, not to the ones its own record copied when it was
-// registered (#3210).
+// owner's container attaches now: not to the ones its own record copied when
+// it was registered, nor to the ones the owner saved for its next container
+// (#3210).
 func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
 	locator := TargetLocatorLocalPodman{ContainerID: "shared"}
+	rw := func(source string) []AdditionalMount {
+		return []AdditionalMount{{Source: source, Destination: "/data", Access: MountAccessRw}}
+	}
 	owner := SessionRecord{ID: "owner", State: SessionStateRunning, Target: locator,
-		AdditionalMounts: []AdditionalMount{{Source: "/srv/attached/now", Destination: "/data", Access: MountAccessRw}}}
-	child := SessionRecord{ID: "child", State: SessionStateRunning, Target: locator,
-		AdditionalMounts: []AdditionalMount{{Source: "/srv/attached/stale", Destination: "/data", Access: MountAccessRw}}}
+		AdditionalMounts: rw("/srv/attached/saved"),
+		TargetRuntime:    &TargetRuntimeSettings{ContainerSettings: &ContainerSettings{AdditionalMounts: rw("/srv/attached/applied")}}}
+	child := SessionRecord{ID: "child", State: SessionStateRunning, Target: locator, AdditionalMounts: rw("/srv/attached/stale")}
 	state := NewStateState()
 	state.Sessions.Insert(owner.ID, owner)
 	state.Sessions.Insert(child.ID, child)
@@ -476,7 +480,8 @@ func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(paths.All(), "/srv/attached/now") || slices.Contains(paths.All(), "/srv/attached/stale") {
-		t.Errorf("the borrowed session writes to %v, want its owner's /srv/attached/now and not its own stale /srv/attached/stale", paths.All())
+	attached := slices.DeleteFunc(paths.All(), func(path string) bool { return !strings.HasPrefix(path, "/srv/attached/") })
+	if !slices.Equal(attached, []string{"/srv/attached/applied"}) {
+		t.Errorf("the borrowed session writes to attached directories %v, want only its owner's applied /srv/attached/applied", attached)
 	}
 }

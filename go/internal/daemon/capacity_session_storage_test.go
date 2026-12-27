@@ -168,6 +168,20 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 			wantPath: []string{core.AWSWorkspace("live-session"), core.RemoteWorkersDirectory, core.RemoteProfilesDirectory},
 		},
 		{
+			// An EC2 instance gets a copy of each attached directory at its
+			// destination, whatever its access; the source on this machine
+			// is never written.
+			name: "aws ec2, attached directories",
+			config: capacityConfig(map[string]core.TargetTemplate{
+				"here": ec2Template,
+			}),
+			locator:   core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address},
+			hostID:    "aws:here",
+			mounts:    attachments(),
+			wantPath:  []string{"/data/rw", "/data/ro", "/data/cow"},
+			unwritten: []string{"/srv/attached/rw", "/srv/attached/ro", "/srv/attached/cow"},
+		},
+		{
 			name: "ssh bare",
 			config: capacityConfig(map[string]core.TargetTemplate{
 				"here": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}},
