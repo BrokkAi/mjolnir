@@ -177,12 +177,12 @@ func TestAHostsMemoryTotalIsTheNitroPoolOnlyWhenNoLoginRunsAnotherRuntime(t *tes
 			t.Run(test.name+" named "+names[1], func(t *testing.T) {
 				config := core.DefaultConfig()
 				config.Targets = map[string]core.TargetTemplate{names[0]: nitro, names[1]: podman}
-				if test.noNitro {
-					config.Targets[names[0]] = core.TargetTemplateSshPodman{SSH: connection("alice")}
-					config.DisabledTargets = map[string]struct{}{names[0]: {}, names[1]: {}}
-				}
 				if test.disabled {
 					config.DisabledTargets = map[string]struct{}{names[1]: {}}
+				}
+				if test.noNitro {
+					config.Targets[names[0]] = core.TargetTemplateSshPodman{SSH: connection("alice")}
+					config.DisabledTargets[names[0]] = struct{}{}
 				}
 				state := core.NewStateState()
 				if test.live {
