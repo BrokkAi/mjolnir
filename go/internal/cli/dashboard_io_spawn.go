@@ -1466,7 +1466,9 @@ func spawnConfigRename(
 	)
 }
 
-// spawnStoredMetadataRead bounds one snapshot read independently of any mutation.
+// spawnStoredMetadataRead reads the stored metadata again after a change
+// the daemon has confirmed; applyStoredMetadataRead applies the answer. The
+// read is bounded on its own and decides no change's result.
 func (c *dashboardContext) spawnStoredMetadataRead(label string, answer func(storedMetadataRead) dashboardIoUpdate) {
 	spawnBoundedRead(label, c.dashboardIoTx, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
 		return answer(storedMetadataRead{metadata: metadata, err: err})

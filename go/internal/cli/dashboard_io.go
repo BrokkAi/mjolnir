@@ -359,7 +359,8 @@ type dashboardIoUpdateProjectCatalog struct {
 
 type dashboardIoUpdateMountHistory struct {
 	context *string
-	read    storedMetadataRead
+	history map[string][]string
+	err     error
 }
 
 type dashboardIoUpdateTargetTest struct {
@@ -371,6 +372,15 @@ type dashboardIoUpdateTargetTest struct {
 type dashboardIoUpdateConfigRename struct {
 	what string
 	err  error
+}
+
+// dashboardIoUpdateContainerSettingsReloaded is the stored metadata read
+// again after the daemon saved container settings saveID; the save is
+// reported once the read has ended.
+type dashboardIoUpdateContainerSettingsReloaded struct {
+	read      storedMetadataRead
+	saveID    uint64
+	sessionID string
 }
 
 // dashboardIoUpdateContainerHistory is the stored metadata the container
@@ -845,6 +855,7 @@ func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateContainerSettingsReloaded) isDashboardIoUpdate()     {}
 func (dashboardIoUpdateContainerHistory) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
 func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
@@ -1211,10 +1222,15 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 	return sessionNoticeName(&c.controller.State, sessionID)
 }
 
-// applyStoredMetadataRead applies snapshots in arrival order. A failed or
-// overlapping read can leave the copy stale. Surfaces read again on open:
-// the wizards apply their read here, and the container editor takes its own
-// answer without changing the copy, and waits for it before it can save.
+// applyStoredMetadataRead replaces the dashboard's copy of the stored
+// metadata with a read's snapshot. A failed read, already logged where it
+// ended, changes nothing. Snapshots are applied in the order they arrive:
+// only the daemon knows the order in which it took them, and the read does
+// not say, so two overlapping reads can leave the older snapshot until the
+// next read. A failed read can leave the copy stale until a later read
+// succeeds; the container editor, whose save replaces a host's history,
+// therefore takes its suggestions from a read of its own instead of this
+// copy (dashboardIoUpdateContainerHistory).
 func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
 	if read.err != nil {
 		return
@@ -1633,13 +1649,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		case update.upgradePreview != nil:
 			c.dashboard.ContainerSettingsNeedRecreation(update.saveID, *update.upgradePreview)
 		default:
-			c.dashboard.ContainerSettingsSaved(update.saveID)
-			c.dashboard.SetConfig(c.controller.Config)
-			c.refreshChatContext()
-			c.dashboard.SetNotice(l10n.F(
-				"Container settings saved for %s; applies when it is next recreated.",
-				c.sessionNoticeName(update.sessionID),
-			))
+			// The editor waits for the read, so a wizard opened once it
+			// closes copies the history the save left. The editor itself
+			// reads its own when it opens (dashboardIoUpdateContainerHistory).
+			saveID, sessionID := update.saveID, update.sessionID
+			c.spawnStoredMetadataRead("reload stored metadata after saving container settings", func(read storedMetadataRead) dashboardIoUpdate {
+				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID}
+			})
 		}
 	case dashboardIoUpdateProjectCatalog:
 		if update.err != nil {
@@ -1667,12 +1683,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
 		}
 	case dashboardIoUpdateMountHistory:
-		if update.read.err != nil {
-			slog.Warn("could not refresh recent project directories", "error", update.read.err.Error())
+		if update.err != nil {
+			slog.Warn("could not refresh recent project directories", "error", update.err.Error())
 			return
 		}
-		c.applyStoredMetadataRead(update.read)
-		c.dashboard.ApplyMountHistory(mountHistoryMap(update.read.metadata.mountHistory))
+		// The controller copy is what later SetState calls publish, so it
+		// has to carry the fresh history too.
+		history := core.SnapshotMap[string, []string]{}
+		for _, key := range slices.Sorted(maps.Keys(update.history)) {
+			history.Insert(key, update.history[key])
+		}
+		c.controller.State.MountHistory = history
+		c.dashboard.ApplyMountHistory(update.history)
 	case dashboardIoUpdateProjectDirectory:
 		c.dashboard.ApplyProjectDirectoryCheck(update.path, update.exists)
 	case dashboardIoUpdateTargetTest:
@@ -1693,10 +1715,21 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// The daemon renamed the profile, saw the profile set change and
 		// probes the new id once; nothing to ask here.
 		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
+	case dashboardIoUpdateContainerSettingsReloaded:
+		c.applyStoredMetadataRead(update.read)
+		// The read does not decide the save's result: the daemon confirmed
+		// it, whether the read succeeded or failed.
+		c.dashboard.ContainerSettingsSaved(update.saveID)
+		c.dashboard.SetConfig(c.controller.Config)
+		c.refreshChatContext()
+		c.dashboard.SetNotice(l10n.F(
+			"Container settings saved for %s; applies when it is next recreated.",
+			c.sessionNoticeName(update.sessionID),
+		))
 	case dashboardIoUpdateContainerHistory:
-		// Only the editor that asked takes the answer. It may come after
-		// the editor closed and a wizard read the metadata and merged
-		// discovered projects into it, which it must not replace.
+		// Only the editor that asked takes the answer, and the copy stays
+		// as it is: the answer may come after the editor closed and a
+		// newer read or discovery updated the copy.
 		c.dashboard.ContainerHistoryLoaded(update.loadID, update.read.metadata.mountHistory, update.read.err)
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)

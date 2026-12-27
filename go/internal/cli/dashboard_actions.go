@@ -524,10 +524,19 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		historyContext := pickerContext
 		spawnAsyncJob(nil, "refreshing projects", c.dashboardIoTx, 125*time.Second,
 			func(ctx context.Context) (core.ProjectCatalogView, error) {
-				metadata, err := storedSessionMetadata(ctx)
+				metadata, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.StoredSessionMetadata, error) {
+					return api.StoredSessionMetadata(ctx)
+				})
+				var history map[string][]string
+				if err == nil {
+					history = map[string][]string{}
+					for key, value := range metadata.MountHistory.All() {
+						history[key] = append([]string(nil), (*value)...)
+					}
+				}
 				// Publish the history before requesting discovery. A late
 				// history snapshot cannot erase locations discovery adds.
-				if sendErr := historyTx.Send(dashboardIoUpdateMountHistory{context: historyContext, read: storedMetadataRead{metadata: metadata, err: err}}); sendErr != nil {
+				if sendErr := historyTx.Send(dashboardIoUpdateMountHistory{context: historyContext, history: history, err: err}); sendErr != nil {
 					return core.ProjectCatalogView{}, errors.New("dashboard closed during project refresh") //l10n:ignore the dashboard is gone, so nobody reads it
 				}
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ProjectCatalogView, error) {
