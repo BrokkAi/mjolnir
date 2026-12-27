@@ -286,7 +286,7 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 	if err != nil {
 		return err
 	}
-	links, err := comparedGitlinks(listed.Stdout, action)
+	links, err := ComparedGitlinks(listed.Stdout, action)
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -47,7 +48,8 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 			return localRemoteShell{}.Execute(command)
 		}})
 		requireNoError(t, err)
-		if calls != 1 {
+		// Only a failed reading asks where Git stopped.
+		if calls != 1 && !strings.HasPrefix(status.Branch, "unavailable: ") {
 			t.Errorf("%d commands reached the target, want 1", calls)
 		}
 		return status
@@ -79,7 +81,7 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	expect("plain folder", repository, "not a git checkout")
 
 	// The wording depends on Git's version. A submodule's missing repository
-	// does not make the checkout around it a plain folder.
+	// does not make the checkout around it a plain folder, and is named.
 	unavailable := func(state, directory string) {
 		t.Helper()
 		if got := describe(read(directory)); !strings.HasPrefix(got, "unavailable: fatal: ") {
@@ -99,7 +101,7 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	}
 	requireNoError(t, os.RemoveAll(filepath.Join(module, ".git")))
 	write(filepath.Join(module, ".git"), "gitdir: ../.git/modules/module\n")
-	unavailable("submodule repository gone", super)
+	expect("submodule repository gone", super, `unavailable: Git cannot read submodule "module"`)
 
 	store.TestGit(repository, []string{"init", "--initial-branch=main"})
 	store.TestGit(repository, []string{"config", "user.name", "Hel Tests"})
@@ -130,4 +132,111 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	if len(status.Changed) != 602 || added != 601 || removed != 0 {
 		t.Errorf("%d files, +%d-%d; want 602 files, +601-0", len(status.Changed), added, removed)
 	}
+}
+
+// Git stops reading a checkout with status 128 at a submodule whose .git file
+// it cannot open, or whose HEAD it reads from a packed-refs it cannot read,
+// and says so with a path that can be the host's. The branch text names the
+// submodule from the checkout instead, at whatever depth Git stopped, and
+// keeps Git's words when the stop is not a submodule's. Real Git, as a user
+// whom file permissions stop, through the container command line.
+func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	engines := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(engines, "podman"), []byte("#!/bin/sh\nshift 3\nexec \"$@\"\n"), 0o755))
+	t.Setenv("PATH", engines+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	const id = "0123456789abcdef0123456789abcdef"
+	container, err := core.ResourceName(id)
+	requireNoError(t, err)
+	git := func(directory string, args ...string) {
+		t.Helper()
+		store.TestGit(directory, append([]string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "-c", "protocol.file.allow=always"}, args...))
+	}
+	committed := func(directory string) {
+		t.Helper()
+		requireNoError(t, os.MkdirAll(directory, 0o755))
+		requireNoError(t, os.WriteFile(filepath.Join(directory, "file"), []byte("one\n"), 0o644))
+		git(directory, "init", "--initial-branch=main")
+		git(directory, "add", ".")
+		git(directory, "commit", "-m", "base")
+	}
+	upstream := filepath.Join(t.TempDir(), "upstream")
+	committed(upstream)
+	git(upstream, "pack-refs", "--all")
+	for _, test := range []struct {
+		state string
+		// What to make unreadable, from the checkout.
+		unreadable []string
+		// The folder of the checkout the session works in.
+		folder string
+		// What else the checkout has.
+		setup func(t *testing.T, checkout string)
+		want  string
+	}{
+		{state: "unreadable .git file", unreadable: []string{"sub/.git"}, want: `unavailable: Git cannot read submodule "sub"`},
+		{state: "unreadable packed-refs holding the branch", unreadable: []string{".git/modules/sub/packed-refs"}, want: `unavailable: Git cannot read submodule "sub"`},
+		{state: "unreadable Git directory", unreadable: []string{".git/modules/sub"}, want: `unavailable: Git cannot read submodule "sub"`},
+		{state: "unreadable nested .git file", unreadable: []string{"sub/inner/.git"}, want: `unavailable: Git cannot read submodule "sub/inner"`},
+		{state: "two unreadable .git files", unreadable: []string{"sub/.git", "other/.git"}, want: `unavailable: Git cannot read submodules "other", "sub"`},
+		{state: "unreadable .git file seen from a folder", unreadable: []string{"sub/.git"}, folder: "dir", want: `unavailable: Git cannot read submodule "sub"`},
+		// Git's own stops, which a submodule's would hide.
+		{state: "unreadable index", unreadable: []string{".git/index", "sub/.git"}, want: "unavailable: fatal: .git/index: index file open failed: Permission denied"},
+		{state: "unreadable packed-refs of the checkout", unreadable: []string{".git/packed-refs", "sub/.git"}, want: "unavailable: fatal: couldn't read "},
+		{state: "failing clean filter on a tracked file", unreadable: []string{"sub/.git"}, setup: failingCleanFilter, want: "unavailable: error: external filter "},
+	} {
+		t.Run(test.state, func(t *testing.T) {
+			checkout := filepath.Join(t.TempDir(), "checkout")
+			committed(checkout)
+			requireNoError(t, os.Mkdir(filepath.Join(checkout, "dir"), 0o755))
+			requireNoError(t, os.WriteFile(filepath.Join(checkout, "dir", "file"), []byte("one\n"), 0o644))
+			git(checkout, "submodule", "add", upstream, "sub")
+			git(checkout, "submodule", "add", upstream, "other")
+			git(filepath.Join(checkout, "sub"), "submodule", "add", upstream, "inner")
+			git(filepath.Join(checkout, "sub"), "commit", "-m", "inner")
+			git(filepath.Join(checkout, "sub"), "pack-refs", "--all")
+			git(checkout, "add", ".")
+			git(checkout, "commit", "-m", "submodules")
+			git(checkout, "pack-refs", "--all")
+			if test.setup != nil {
+				test.setup(t, checkout)
+			}
+			for _, path := range test.unreadable {
+				path = filepath.Join(checkout, path)
+				requireNoError(t, os.Chmod(path, 0))
+				t.Cleanup(func() { requireNoError(t, os.Chmod(path, 0o755)) })
+			}
+			session := RawSessionOn("podman", filepath.Join(checkout, test.folder))
+			session.State = core.SessionStateRunning
+			session.Target = core.TargetLocatorSshPodman{
+				Host:             "builder.test",
+				ContainerID:      container,
+				WorkspaceStorage: core.PodmanWorkspaceLocatorHostPath{Path: "/retained", Helper: []string{}, Resource: "retained"},
+			}
+			config := ResumeCompatibilityConfig()
+			config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+			config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test"}}
+			status, err := worktreeTestsController(config, session).SessionGitStatus(id, localRemoteShell{})
+			requireNoError(t, err)
+			if status.Branch != test.want && !(strings.HasSuffix(test.want, " ") && strings.HasPrefix(status.Branch, test.want)) {
+				t.Errorf("branch %q, want %q", status.Branch, test.want)
+			}
+		})
+	}
+}
+
+// failingCleanFilter makes Git stop with its own error at the checkout's
+// tracked file, which it compares before any submodule: the file keeps its
+// size and gets an older time, so Git must filter it to compare it.
+func failingCleanFilter(t *testing.T, checkout string) {
+	t.Helper()
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, ".git", "info", "attributes"), []byte("/file filter=broken\n"), 0o644))
+	store.TestGit(checkout, []string{"config", "filter.broken.clean", "false"})
+	store.TestGit(checkout, []string{"config", "filter.broken.required", "true"})
+	path := filepath.Join(checkout, "file")
+	requireNoError(t, os.WriteFile(path, []byte("two\n"), 0o644))
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	requireNoError(t, os.Chtimes(path, old, old))
 }

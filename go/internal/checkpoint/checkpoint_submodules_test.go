@@ -592,7 +592,7 @@ func TestComparedGitlinksKeepOnlyTheGitlinksGitLooksUp(t *testing.T) {
 		record("S", "160000", 0, "skipped") +
 		record("h", "160000", 0, "assumed") +
 		record("H", "100644", 0, "zz-file")
-	links, err := comparedGitlinks([]byte(listed), "probe")
+	links, err := ComparedGitlinks([]byte(listed), "probe")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func TestComparedGitlinksKeepOnlyTheGitlinksGitLooksUp(t *testing.T) {
 	}
 	small, large := files(1), files(10000)
 	allocations := func(listed []byte) float64 {
-		return testing.AllocsPerRun(10, func() { checkpointMust(comparedGitlinks(listed, "probe"))(t) })
+		return testing.AllocsPerRun(10, func() { checkpointMust(ComparedGitlinks(listed, "probe"))(t) })
 	}
 	if one, many := allocations(small), allocations(large); many > one {
 		t.Errorf("allocations: %v for one file, %v for 10000 files", one, many)

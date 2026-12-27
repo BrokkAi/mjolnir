@@ -5513,11 +5513,11 @@ func hiddenIndexTag(tag []byte) bool {
 	return string(tag) == "S" || !bytes.ContainsFunc(tag, unicode.IsUpper)
 }
 
-// comparedGitlinks are the gitlink paths, in index order and once each, in
+// ComparedGitlinks are the gitlink paths, in index order and once each, in
 // `git ls-files -v --stage -z` output that Git looks up when it compares the
 // index with the disk: every stage of a conflicted gitlink, and none marked
 // skip-worktree or assume-unchanged. Other entries are not copied.
-func comparedGitlinks(listed []byte, action string) ([][]byte, error) {
+func ComparedGitlinks(listed []byte, action string) ([][]byte, error) {
 	var links [][]byte
 	// The stages of a path are adjacent in the index; path is the gitlink
 	// of the previous record.
