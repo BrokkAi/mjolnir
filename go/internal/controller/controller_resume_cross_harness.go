@@ -533,35 +533,57 @@ func resolveMoveKeepDir(executor core.CommandExecutor, backend *core.TargetsTarg
 	// local command takes the variable directly; a container or an SSH
 	// target runs it through `env`, as the archive checkout check does.
 	local := backend.Kind == core.TargetsTargetLocatorLocalBare
-	var args []string
-	if !local {
-		args = append(args, "env", "LC_ALL=C")
-	}
-	args = append(args, "git", "-C", cwd, "rev-parse", "--show-prefix", "--show-toplevel")
-	command, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		backend,
-		sessionID,
-		args,
-		"resolve checkout top level for session keep directory",
-	)
-	if err != nil {
-		return "", err
-	}
-	if local {
-		if command.Env == nil {
-			command.Env = map[string]string{}
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3297).
+	revParse := func(option string) (core.CommandOutput, error) {
+		var args []string
+		if !local {
+			args = append(args, "env", "LC_ALL=C")
 		}
-		command.Env["LC_ALL"] = "C"
+		args = append(args, "git", "-C", cwd, "rev-parse", option)
+		command, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			backend,
+			sessionID,
+			args,
+			"resolve checkout top level for session keep directory",
+		)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if local {
+			if command.Env == nil {
+				command.Env = map[string]string{}
+			}
+			command.Env["LC_ALL"] = "C"
+		}
+		return executor.Execute(&command)
 	}
-	output, err := executor.Execute(&command)
+	output, err := revParse("--show-toplevel")
 	if err != nil {
 		return "", err
 	}
 	status := output.Status
-	topLevel, _, err := core.InterpretCheckoutTopLevelAsGiven(cwd, status, output.Stdout, output.Stderr, core.ReadGitRepositoryAbsence(status, output.Stderr))
+	topLevel, found, err := core.InterpretCheckoutTopLevel(cwd, status, output.Stdout, output.Stderr, core.ReadGitRepositoryAbsence(status, output.Stderr))
 	if err != nil {
 		return "", err
+	}
+	if found {
+		// Git spells the top level with symlinks resolved (`/var` is
+		// `/private/var` on macOS) and absolute where a session records it
+		// relative to the target user's home, while a Move's preview and
+		// capture find the keep directory under the session's recorded
+		// checkout. A cwd that is itself the top level is used as given.
+		prefix, err := revParse("--show-prefix")
+		if err != nil {
+			return "", err
+		}
+		if prefix.Status != 0 {
+			return "", fmt.Errorf("resolve checkout prefix %s: %s", cwd, strings.TrimSpace(core.LossyUTF8(prefix.Stderr)))
+		}
+		if core.GitOutputLine(string(prefix.Stdout)) == "" {
+			topLevel = cwd
+		}
 	}
 	return checkpoint.SessionKeepDir(topLevel, sessionID)
 }

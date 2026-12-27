@@ -221,16 +221,11 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	// Startup already migrated these entries into the setup's files.
 	// Reapplying them would outrank its absolute credential helper.
 	for name := range environment {
-		normalized := name
-		if runtime.GOOS == "windows" {
-			normalized = strings.ToUpper(name)
-		}
-		if isInheritedGitConfigName(name) ||
-			normalized == "GH_TOKEN" ||
-			normalized == "GITHUB_TOKEN" {
+		if isInheritedGitConfigName(name) {
 			removeEnvKey(environment, name)
 		}
 	}
+	core.RemoveHarnessWithheldEnvironment(environment)
 	if noGithubCredentials {
 		credentialFreeEnvironment(setup, environment)
 	} else {

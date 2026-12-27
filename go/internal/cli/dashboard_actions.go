@@ -207,7 +207,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			identity, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.GitIdentity, error) {
 				return api.GitIdentity(ctx)
 			})
-			report("reading the Git identity", updates, dashboardIoUpdate(dashboardIoUpdateGitIdentityChecked{identity: identity, err: err}))
+			report(updates, dashboardIoUpdate(dashboardIoUpdateGitIdentityChecked{identity: identity, err: err}))
 			return struct{}{}
 		})
 	case tui.DashboardActionSaveGitIdentity:
@@ -279,9 +279,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			page, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.NativeAgentHistoryPage, error) {
 				return api.NativeAgentHistory(ctx, owner, child, before)
 			})
-			if sendErr := updates.Send(dashboardIoUpdateNativeAgentHistory{owner: owner, child: child, page: page, err: err}); sendErr != nil {
-				slog.Warn("native agent history receiver closed", "error", sendErr)
-			}
+			report(updates, dashboardIoUpdate(dashboardIoUpdateNativeAgentHistory{owner: owner, child: child, page: page, err: err}))
 			return struct{}{}
 		})
 	case tui.DashboardActionStopNativeAgent:
@@ -292,9 +290,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			_, err := actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (struct{}, error) {
 				return struct{}{}, api.StopBackgroundTask(ctx, owner, "native-agent:"+child)
 			})
-			if sendErr := updates.Send(dashboardIoUpdateNativeAgentStopped{owner: owner, child: child, err: err}); sendErr != nil {
-				slog.Warn("native agent stop result receiver closed", "error", sendErr)
-			}
+			report(updates, dashboardIoUpdate(dashboardIoUpdateNativeAgentStopped{owner: owner, child: child, err: err}))
 			return struct{}{}
 		})
 	case tui.DashboardActionOpenSubagents:
@@ -317,9 +313,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			result, err := actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (client.InterruptAllResult, error) {
 				return api.InterruptAll(ctx, sessionID)
 			})
-			if updates.Send(dashboardIoUpdateInterruptAllFinished{result: result, err: err}) != nil {
-				slog.Debug("dashboard closed before Interrupt All finished")
-			}
+			report(updates, dashboardIoUpdate(dashboardIoUpdateInterruptAllFinished{result: result, err: err}))
 			return struct{}{}
 		})
 	case tui.DashboardActionInterruptTurn:
@@ -559,9 +553,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				}
 				// Publish the history before requesting discovery. A late
 				// history snapshot cannot erase locations discovery adds.
-				if sendErr := historyTx.Send(dashboardIoUpdateMountHistory{context: historyContext, history: history}); sendErr != nil {
-					return core.ProjectCatalogView{}, errors.New("dashboard closed during project refresh") //l10n:ignore the dashboard is gone, so nobody reads it
-				}
+				report(historyTx, dashboardIoUpdate(dashboardIoUpdateMountHistory{context: historyContext, history: history}))
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ProjectCatalogView, error) {
 					view, err := api.ProjectCatalog(ctx, true, retry)
 					if err != nil {
@@ -930,7 +922,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			preview, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ContainerUpgradePreview, error) {
 				return api.PreviewContainerUpgrade(ctx, sessionID)
 			})
-			report("checking container upgrade", updates, dashboardIoUpdate(dashboardIoUpdateContainerUpgradePreview{
+			report(updates, dashboardIoUpdate(dashboardIoUpdateContainerUpgradePreview{
 				progressNotice: progress, sessionID: sessionID, upgradeOnly: upgradeOnly, preview: preview, err: err,
 			}))
 			return struct{}{}
@@ -945,7 +937,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				return struct{}{}, api.UpgradeContainer(ctx, &request)
 			})
 			guard.Release()
-			report("queueing container upgrade", updates, dashboardIoUpdate(dashboardIoUpdateContainerUpgradeQueued{err: err}))
+			report(updates, dashboardIoUpdate(dashboardIoUpdateContainerUpgradeQueued{err: err}))
 			return struct{}{}
 		})
 	case tui.DashboardActionRestartSession:
@@ -989,7 +981,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			_, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (struct{}, error) {
 				return struct{}{}, daemonClient.CancelMove(ctx, sessionID, &operationID)
 			})
-			report("cancelling a dormant Move", updates, dashboardIoUpdate(dashboardIoUpdateMoveCancellationRequested{sessionID: sessionID, err: err}))
+			report(updates, dashboardIoUpdate(dashboardIoUpdateMoveCancellationRequested{sessionID: sessionID, err: err}))
 			return struct{}{}
 		})
 	case tui.DashboardActionRetryMove:
@@ -1023,7 +1015,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				_, err = api.prompt(ctx, sessionID, text)
 				return err
 			}()
-			report("sending suspend blocker cleanup request", updates, dashboardIoUpdate(dashboardIoUpdateBlockerPromptSent{sessionID: sessionID, err: err}))
+			report(updates, dashboardIoUpdate(dashboardIoUpdateBlockerPromptSent{sessionID: sessionID, err: err}))
 			return struct{}{}
 		})
 	case tui.DashboardActionResolveSuspendBlockers:
@@ -1034,7 +1026,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			result, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ResolveSuspendBlockersResponse, error) {
 				return daemonClient.ResolveSuspendBlockers(ctx, sessionID)
 			})
-			report("fixing safe suspend blockers", updates, dashboardIoUpdate(dashboardIoUpdateSuspendBlockersResolved{
+			report(updates, dashboardIoUpdate(dashboardIoUpdateSuspendBlockersResolved{
 				sessionID: sessionID, requestID: requestID, result: result, err: err,
 			}))
 			return struct{}{}
@@ -1049,7 +1041,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			preflight, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.SuspendPreflight, error) {
 				return daemonClient.SuspendPreflight(ctx, sessionID, false, false, false)
 			})
-			report("checking workspace before suspend", updates, dashboardIoUpdate(dashboardIoUpdateSuspendPreflight{
+			report(updates, dashboardIoUpdate(dashboardIoUpdateSuspendPreflight{
 				sessionID: sessionID, requestID: requestID, preflight: preflight, err: err,
 			}))
 			return struct{}{}
@@ -1097,7 +1089,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			_, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (struct{}, error) {
 				return struct{}{}, daemonClient.CancelLifecycle(ctx, daemonSessionID)
 			})
-			report("cancelling a lifecycle operation", updates, dashboardIoUpdate(dashboardIoUpdateLifecycleCancellation{progressNotice: progress, sessionID: daemonSessionID, err: err}))
+			report(updates, dashboardIoUpdate(dashboardIoUpdateLifecycleCancellation{progressNotice: progress, sessionID: daemonSessionID, err: err}))
 			return struct{}{}
 		})
 	}
@@ -1211,7 +1203,7 @@ func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
 			if err != nil {
 				return nil, err
 			}
-			report("binding move prompt origin", preparedUpdates, dashboardIoUpdate(dashboardIoUpdateMoveOriginPrepared{
+			report(preparedUpdates, dashboardIoUpdate(dashboardIoUpdateMoveOriginPrepared{
 				sessionID:       sessionID,
 				moveOperationID: preparation.OperationID,
 				operation:       cancelled,
@@ -1341,7 +1333,7 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 		preparation, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.MovePreparation, error) {
 			return prepareMoveWithProvider(ctx, api, move.ExpectedProvider, selection)
 		})
-		report("preparing a move", updates, dashboardIoUpdate(dashboardIoUpdateMovePrepared{
+		report(updates, dashboardIoUpdate(dashboardIoUpdateMovePrepared{
 			sessionID: sessionID, requestID: requestID, preparation: preparation, err: err,
 		}))
 		return struct{}{}
@@ -1589,9 +1581,7 @@ func spawnDaemonRestart(c *dashboardContext) {
 		default:
 			update.sentence = l10n.F("Mjolnir daemon restarted as PID %d.", restarted.Pid)
 		}
-		if err := updates.Send(update); err != nil {
-			slog.Warn("daemon restart outcome dropped because the surface closed", "error", err)
-		}
+		report(updates, dashboardIoUpdate(update))
 		guard.Release()
 		return struct{}{}
 	})
@@ -1617,9 +1607,7 @@ func spawnDaemonPlacement(c *dashboardContext) {
 		} else {
 			daemonClient.Close()
 		}
-		if err := updates.Send(update); err != nil {
-			slog.Warn("daemon move outcome dropped because the surface closed", "error", err)
-		}
+		report(updates, dashboardIoUpdate(update))
 		guard.Release()
 		return struct{}{}
 	})
@@ -1663,7 +1651,8 @@ func spawnWebRequest(c *dashboardContext, action tui.DashboardAction) {
 			}
 		case tui.DashboardActionInspectWebListener:
 			processes, inspectErr := api.InspectWebListener(cancellation)
-			return updates.Send(dashboardIoUpdateWebListeners{generation: generation, processes: processes, err: inspectErr})
+			report(updates, dashboardIoUpdate(dashboardIoUpdateWebListeners{generation: generation, processes: processes, err: inspectErr}))
+			return nil
 		default:
 		}
 		for {
@@ -1672,9 +1661,7 @@ func spawnWebRequest(c *dashboardContext, action tui.DashboardAction) {
 				return err
 			}
 			_, starting := access.(client.WebViewerAccessStarting)
-			if err := updates.Send(dashboardIoUpdateWebAccess{generation: generation, access: access}); err != nil {
-				return err
-			}
+			report(updates, dashboardIoUpdate(dashboardIoUpdateWebAccess{generation: generation, access: access}))
 			if !starting {
 				return nil
 			}
@@ -1709,7 +1696,7 @@ func spawnWebRequest(c *dashboardContext, action tui.DashboardAction) {
 		if inspecting {
 			update = dashboardIoUpdateWebListeners{generation: generation, err: errors.New(message)}
 		}
-		report("web viewer request", updates, update)
+		report(updates, update)
 		return struct{}{}
 	})
 }
@@ -1773,7 +1760,7 @@ func spawnKeepListing(c *dashboardContext, request *tui.DashboardActionListKeep)
 			return api.ListSessionFiles(ctx, request.SessionID, request.Path, "newest", true, request.Offset, request.Limit)
 		})
 		if ctx.Err() == nil {
-			report("listing keep directory", updates, dashboardIoUpdate(dashboardIoUpdateKeepListing{request, page, err}))
+			report(updates, dashboardIoUpdate(dashboardIoUpdateKeepListing{request, page, err}))
 		}
 		return struct{}{}
 	})

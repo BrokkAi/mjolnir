@@ -455,11 +455,10 @@ func findCheckout(executor CommandExecutor, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("find the checkout at %s: %w", path, err)
 	}
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(output.Stdout), "\r\n", "\n"), "\n"), "\n")
-	if output.Status != 0 || len(lines) != 1 || lines[0] == "" {
+	if output.Status != 0 {
 		return "", nil
 	}
-	return lines[0], nil
+	return GitOutputLine(string(output.Stdout)), nil
 }
 
 // checkoutSourceIn chooses source's address among remotes, in the

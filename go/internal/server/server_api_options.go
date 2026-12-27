@@ -16,10 +16,14 @@ import (
 )
 
 // options is `GET /api/v1/options`: the launch verdicts and the user's saved
-// default.
+// default. The web new-session view trusts this answer after it saves or
+// removes a bundle, so it reads the daemon's newest view.
 func options(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	snapshot := state.snapshotRx.Borrow()
-	return JSONResponse(http.StatusOK, launchOptions(&snapshot, state.preferencesPath)), nil
+	snapshot, err := currentViewerSnapshot(state)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, launchOptions(snapshot, state.preferencesPath)), nil
 }
 
 // launchOptions builds the launch options from one projection.

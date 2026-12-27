@@ -62,10 +62,20 @@ func stagedIsolated(t *testing.T) bool {
 	// install a complete fake worker and name it for the child.
 	switch t.Name() {
 	case "TestRepairFindsCommittedLegacyMoveDuringCutover",
+		"TestRecoveryOfCrossHarnessParent",
+		"TestRecoveryOfCrossHarnessMissingJournal",
+		"TestRecoveryOfFailedCrossHarnessMirror", "TestRecoveryOfFailedCrossHarnessWake",
+		"TestRecoveryOfFailedCrossHarnessWithoutCopy",
+		"TestRecoveryOfFailedCrossHarnessWithUnverifiableCopy",
+		"TestRecoveryWithoutNativeSessionAndUnverifiableCopy",
 		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
 		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
 		"TestRepairOfACommittedMoveRefusesAHeldDestinationAccount",
+		"TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount",
+		"TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount",
+		"TestRecoveryOfCheckoutMissingCommittedMoveIgnoresAHeldSourceAccount",
+		"TestRecoveryOfCheckoutMissingCommittedMoveRefusesAHeldDestinationAccount",
 		"TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart":
 		workerDirectory := t.TempDir()
 		core.InstallFakeWorker(workerDirectory, "mj-worker", "#!/bin/sh\nexit 0\n")

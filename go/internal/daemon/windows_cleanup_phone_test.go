@@ -397,7 +397,7 @@ esac
 		t.Fatalf("initial intent: %+v, %v", before, err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- state.recoverSuspension(t.Context(), childID) }()
+	go func() { done <- state.recoverSuspension(t.Context(), childID, nil) }()
 	pollDaemonTest(t, daemonTestWait, "recovery preparation", func() bool { _, err := os.Stat(marker); return err == nil })
 	core.UpgradeGate().BeginDraining()
 	defer core.UpgradeGate().ExpireDrainForTest()

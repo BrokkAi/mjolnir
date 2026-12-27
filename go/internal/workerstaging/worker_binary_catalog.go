@@ -102,9 +102,9 @@ func StageCodexCatalog(profileID string, profile *core.HarnessProfile, destinati
 	}
 	apiKey, ok := profile.CodexProviderAPIKey(site)
 	if !ok {
-		// Only an `env_key` provider whose variable is unset reaches this;
-		// `ensure_ready` names that variable before anything stages the
-		// profile.
+		// Only an `env_key` provider whose variable is unset, or withheld
+		// from every harness, reaches this; EnsureReadyAt names that
+		// variable before anything stages the profile.
 		envKey := "provider key"
 		if custom.EnvKey != nil {
 			envKey = *custom.EnvKey

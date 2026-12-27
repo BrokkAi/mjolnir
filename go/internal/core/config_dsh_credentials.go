@@ -50,28 +50,28 @@ type dshStoredCredentials struct {
 }
 
 // dshStored reads name from the store in home. A missing file holds nothing;
-// a file DSH itself would refuse to load is an error; the caller decides
+// a file DSH itself would refuse to load is a problem; the caller decides
 // whether another source makes it harmless.
-func dshStored(home, name string) (dshStoredCredentials, error) {
+func dshStored(home, name string) (dshStoredCredentials, *unsuppliedReason) {
 	path := filepath.Join(home, dshCredentialsFile)
 	text, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return dshStoredCredentials{}, nil
 	}
 	if err != nil {
-		return dshStoredCredentials{}, fmt.Errorf("read DSH's credentials %s: %w", path, err)
+		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsUnreadable, fmt.Errorf("read DSH's credentials %s: %w", path, err)}
 	}
 	// DSH refuses a credential file any other user can read.
 	problem, found, err := SecretsPermissionProblem(path)
 	if err != nil {
-		return dshStoredCredentials{}, err
+		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsUnreadable, err}
 	}
 	if found {
-		return dshStoredCredentials{}, fmt.Errorf("%s, so DSH refuses it; run `chmod 600 %s`", problem, path)
+		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsExposed, fmt.Errorf("%s, so DSH refuses it; run `chmod 600 %s`", problem, path)}
 	}
 	stored, err := dshCredentialsParse(string(text), name)
 	if err != nil {
-		return dshStoredCredentials{}, fmt.Errorf("read DSH's credentials %s: %w", path, err)
+		return dshStoredCredentials{}, &unsuppliedReason{unsuppliedDshCredentialsInvalid, fmt.Errorf("read DSH's credentials %s: %w", path, err)}
 	}
 	return stored, nil
 }
@@ -240,7 +240,7 @@ func yamlField(mapping *yaml.Node, key string) *yaml.Node {
 // dshDotenv is name from the `.env` in home, DSH's lowest-ranked layer. DSH
 // loads it with Node's util.parseEnv; this reads the same syntax for one
 // variable.
-func dshDotenv(home, name string) (*string, error) {
+func dshDotenv(home, name string) (*string, *unsuppliedReason) {
 	path := filepath.Join(home, dshDotenvFile)
 	// Node decodes the file as UTF-8, replacing what is not.
 	data, err := os.ReadFile(path)
@@ -248,7 +248,7 @@ func dshDotenv(home, name string) (*string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read DSH's %s: %w", path, err)
+		return nil, &unsuppliedReason{unsuppliedDshDotenvUnreadable, fmt.Errorf("read DSH's %s: %w", path, err)}
 	}
 	return parseDotenv(strings.ToValidUTF8(string(data), "\uFFFD"), name), nil
 }

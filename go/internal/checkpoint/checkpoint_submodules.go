@@ -1269,7 +1269,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, repository string, roo
 	}
 	inspection := structuralInspection{runner: runner, checkout: checkout, gitDir: gitDir, repository: repository, unclaimedUnknown: unclaimedUnknown}
 	for _, path := range roots {
-		privateDir, _, err := gitDirectories(runner, path)
+		privateDir, err := gitDirectory(runner, path)
 		if err != nil {
 			return snapshotGitStructure{}, err
 		}
@@ -1281,7 +1281,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, repository string, roo
 		snapshotPathSetInsert(&inspection.rootWorktrees, admin)
 	}
 	for _, path := range initializedModules {
-		privateDir, _, err := gitDirectories(runner, path)
+		privateDir, err := gitDirectory(runner, path)
 		if err != nil {
 			return snapshotGitStructure{}, err
 		}

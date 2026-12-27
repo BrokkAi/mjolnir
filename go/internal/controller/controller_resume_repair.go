@@ -342,9 +342,75 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 	return relay.Sync(ctx)
 }
 
-// A Resume's repair refuses to start a worker on a held account
-// (accountHolds) once it knows which profile that worker launches; recovery of
-// accepted work and the repair's own continuations pass nil.
+// settleCommittedInPlaceReload records on the session the destination an
+// in-place Move's reload committed on disk before its worker stopped, and
+// reports whether it changed the session. Resume and container recovery call
+// it before they classify the environment or stage worker files, because
+// staging replaces the launch settings that prove the commit. A failed read
+// is returned, never ignored: an unknown committed destination must not be
+// overwritten with the source's credentials.
+func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor core.CommandExecutor) (bool, error) {
+	operation, err := store.LoadMoveOperation(sessionID)
+	if err != nil || operation == nil || !operation.AwaitsWorkerReload() {
+		return false, err
+	}
+	failure, failed, err := c.committedInPlaceFailure(operation, executor)
+	if err != nil {
+		return false, err
+	}
+	if failed {
+		return true, c.settleInPlaceReloadFailure(operation, failure)
+	}
+	if operation.InPlaceState.DestinationCommitted() {
+		return false, nil
+	}
+	launch, committed, err := c.committedInPlaceLaunch(operation, executor)
+	if err != nil || !committed {
+		return false, err
+	}
+	// The destination harness started before its worker died. Its launch
+	// is the durable record that the switch committed; apply it before
+	// touching the source files.
+	previous := *c.State.Sessions.Index(sessionID)
+	if err := c.applyInPlaceDestination(operation); err != nil {
+		return false, err
+	}
+	session := c.State.Sessions.GetMut(sessionID)
+	if session == nil {
+		return false, errors.New("Move session missing")
+	}
+	session.StagedAwsProfile = nil
+	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
+		session.StagedAwsProfile = &profile
+	}
+	if err := store.SaveResumedSession(session, nil); err != nil {
+		c.State.Sessions.Insert(sessionID, previous)
+		return false, err
+	}
+	continuity, err := c.moveNativeContinuity(operation)
+	if err != nil {
+		return false, err
+	}
+	if continuity {
+		// Same-harness repair resumes the destination directly. Record the
+		// commit durably so a crash or a recreated journal cannot regress
+		// to the source.
+		operation.InPlaceState.MarkHandoffComplete()
+	} else {
+		// A cross-harness prompt handoff is still owed on the restarted
+		// relay. Persist that the destination committed before worker
+		// files (including launch.json) are replaced, so a crash or
+		// recreated journal cannot lose the handoff.
+		operation.InPlaceState.MarkDestinationCommitted()
+	}
+	operation.UpdatedAt = now()
+	if err := store.SaveMoveOperation(operation); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// A live worker needs a hold check only if repair must restart it.
 func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
@@ -361,73 +427,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 	defer reservation.Release()
 	executor.NotifyNotice("Resuming in the existing environment; current files and sub-agents are kept.")
 	result, err := func() (core.MaterializedSession, error) {
-		// A reload that committed before its harness failed names the
-		// destination profile. Settle it, or apply the committed
-		// destination, before staging a replacement worker from the
-		// profile files, which would otherwise start the old source
-		// account. Reading disk state must not fail silently here: an
-		// unknown committed destination must never be overwritten with
-		// source credentials.
-		operation, err := store.LoadMoveOperation(sessionID)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
-		if operation != nil && operation.AwaitsWorkerReload() {
-			failure, failed, err := c.committedInPlaceFailure(operation, executor)
-			if err != nil {
-				return core.MaterializedSession{}, err
-			}
-			if failed {
-				if err := c.settleInPlaceReloadFailure(operation, failure); err != nil {
-					return core.MaterializedSession{}, err
-				}
-			} else if !operation.InPlaceState.DestinationCommitted() {
-				launch, committed, err := c.committedInPlaceLaunch(operation, executor)
-				if err != nil {
-					return core.MaterializedSession{}, err
-				}
-				if committed {
-					// The destination harness started before its worker died.
-					// Its launch is the durable record that the switch
-					// committed; apply it before touching the source files.
-					if err := c.applyInPlaceDestination(operation); err != nil {
-						return core.MaterializedSession{}, err
-					}
-					session := c.State.Sessions.GetMut(sessionID)
-					if session == nil {
-						return core.MaterializedSession{}, errors.New("Move session missing")
-					}
-					session.StagedAwsProfile = nil
-					if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-						session.StagedAwsProfile = &profile
-					}
-					if err := store.SaveResumedSession(session, nil); err != nil {
-						return core.MaterializedSession{}, err
-					}
-					continuity, err := c.moveNativeContinuity(operation)
-					if err != nil {
-						return core.MaterializedSession{}, err
-					}
-					if continuity {
-						// Same-harness repair resumes the destination directly.
-						// Record the commit durably so a crash or a recreated
-						// journal cannot regress to the source.
-						operation.InPlaceState.MarkHandoffComplete()
-					} else {
-						// A cross-harness prompt handoff is still owed on the
-						// restarted relay. Persist that the destination
-						// committed before worker files (including
-						// launch.json) are replaced, so a crash or recreated
-						// journal cannot lose the handoff.
-						operation.InPlaceState.MarkDestinationCommitted()
-					}
-					operation.UpdatedAt = now()
-					if err := store.SaveMoveOperation(operation); err != nil {
-						return core.MaterializedSession{}, err
-					}
-				}
-			}
-		}
 		// Preparation and journal replay can resume from this retained
 		// placement after daemon handoff; they must not hold admission.
 		if err := executor.BeginResumableWork(); err != nil {
@@ -496,14 +495,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 					}
 				}
 			default:
-				return core.MaterializedSession{}, err
-			}
-		}
-		// Every way on from here starts a worker on the profile the
-		// session now names, a settled in-place Move's destination
-		// included.
-		if attached == nil {
-			if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		}
@@ -732,10 +723,25 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		return core.MaterializedSession{}, err
 	}
 	_, noSource := source.(restoreSourceNone)
+	// Why each copy failed, reported once the relay is rebuilt without one.
+	var unverified string
 	if noSource && len(selection.Failures) != 0 {
-		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		// Only a native conversation the session names needs a copy. A
+		// session that names none, including one an in-place Move left
+		// without native history, recovers as if it had no copy.
+		if record.NativeSessionID != nil {
+			return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		}
+		unverified = selection.Failures.text()
+	}
+	movedWithoutHistory, err := c.movedWithoutNativeHistory(&record)
+	if err != nil {
+		return core.MaterializedSession{}, err
 	}
 	if noSource {
+		if movedWithoutHistory {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, unverified)
+		}
 		profile, err := c.Config.NamedProfile(record.LastProfile)
 		if err != nil {
 			return core.MaterializedSession{}, err
@@ -746,7 +752,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		if available {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, true, unverified)
 		}
 		message := withoutCheckpointMessage(c, &record, &backend)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
@@ -766,14 +772,23 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}()
 	var archive verifiedResumeArchive
 	var archivedNativeSessionID string
+	var archivedCanonical *core.CanonicalSessionSnapshot
 	switch source := source.(type) {
 	case restoreSourceLegacyArchive:
 		archive, err = verifyResumeCheckpoint(sessionID, &source.value)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
+		archivedCanonical = archive.CanonicalSession
+		differentHarness := record.NativeSessionID == nil && archive.Manifest.Session.HarnessKind != record.HarnessKind
+		if movedWithoutHistory || differentHarness {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, archivedCanonical, false, "")
+		}
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
+		if movedWithoutHistory {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, "")
+		}
 		// Building the archive can take long, so it waits until this pass is
 		// the one that repairs. Its identity is known without it.
 		if _, _, err := c.mirrorRepairContents(&record, false, &selection); err != nil {
@@ -904,10 +919,6 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	// The controller's durable queue/frontier may be newer than the copy.
 	// Recover native files from the archive without replaying work already
 	// completed since that archive was captured.
-	var archivedCanonical *core.CanonicalSessionSnapshot
-	if _, legacy := source.(restoreSourceLegacyArchive); legacy {
-		archivedCanonical = archive.CanonicalSession
-	}
 	canonical, lostWakes, err := currentParentProjection(sessionID, archivedCanonical, spec.QueuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -1022,13 +1033,29 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 		recordCheckpoint := session.Checkpoint
 		var parentSource restoreSource
 		if kind == "partial" {
-			selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+			command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, []string{"cat", root + "/" + filename}, "read completed parent recovery")
 			if err != nil {
 				return false, err
 			}
-			parentSource, err = selection.intoSource()
+			stored, err := targets.ExecuteChecked(executor, command)
 			if err != nil {
 				return false, err
+			}
+			var spec checkpoint.CheckpointRestoreSpec
+			if err := json.Unmarshal(stored.Stdout, &spec); err != nil {
+				return false, err
+			}
+			if !spec.RestoreNative {
+				recordCheckpoint = nil
+			} else {
+				selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+				if err != nil {
+					return false, err
+				}
+				parentSource, err = selection.intoSource()
+				if err != nil {
+					return false, err
+				}
 			}
 		}
 		parentMirror, isMirror := parentSource.(restoreSourceMirror)
@@ -2026,7 +2053,7 @@ func reportLostWakes(executor core.CommandExecutor, sessionID string, lost []str
 	executor.NotifyNotice(lostWakesNotice(len(lost), "recovered", "only the stopped worker held their prompts"))
 }
 
-func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, archived *core.CanonicalSessionSnapshot, nativeContinuity bool, unverified string) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -2042,7 +2069,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if discardQueue {
 		queuePolicy = checkpoint.QueueRestorePolicyDiscard
 	}
-	canonical, lostWakes, err := currentParentProjection(sessionID, nil, queuePolicy)
+	canonical, lostWakes, err := currentParentProjection(sessionID, archived, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -2050,7 +2077,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if session == nil {
 		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
 	}
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, session.HarnessKind, true, queuePolicy)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, session.HarnessKind, nativeContinuity, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -2148,6 +2175,11 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 		return core.MaterializedSession{}, err
 	}
 	reportLostWakes(executor, sessionID, lostWakes)
+	if unverified != "" {
+		slog.Warn("no recovery copy verifies; rebuilt a parent that names no native conversation without one",
+			"session_id", sessionID, "error", unverified)
+		executor.NotifyNotice(l10n.Msg("No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.").English())
+	}
 	if err := executor.EndResumableWork("start reconstructed parent runtime"); err != nil {
 		return core.MaterializedSession{}, err
 	}

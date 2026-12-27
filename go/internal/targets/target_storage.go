@@ -111,9 +111,10 @@ type board struct {
 	hostsMu sync.Mutex
 	// hosts is each host's entries by connection.
 	hosts map[string]map[string]*connectionEntry
-	// plan is the keys each capacity entry's published probes measure
-	// (PublishStoragePlan), by capacity entry ID.
-	plan map[string][]StorageKey
+	// measured is the keys the published probe plan measures
+	// (PublishStoragePlan); nil until the first plan. Once there is a plan,
+	// the board has an entry only for these keys.
+	measured map[StorageKey]struct{}
 	// publication is guarded by publicationMu; nil until a reader asks.
 	publicationMu sync.Mutex
 	publication   *core.SharedSnapshot[[]core.TargetStorageView]
@@ -244,13 +245,17 @@ func AttachRefresh(refresh *FullHostReports) (detach func()) {
 // reading of exactly its (host, connection) and supersedes the full-disk
 // failures it was taken after; nothing else on the board changes. Which
 // entries the board keeps is the published probe plan's to say
-// (PublishStoragePlan).
+// (PublishStoragePlan): a sample of a key the plan does not measure, such as
+// a late answer for a retired probe, is not recorded.
 func RecordSamples(samples []core.HostStorageSample, sampledAt uint64) {
 	b := currentBoard()
 	changed := false
 	func() {
 		b.hostsMu.Lock()
 		defer b.hostsMu.Unlock()
+		samples = slices.DeleteFunc(slices.Clone(samples), func(sample core.HostStorageSample) bool {
+			return !b.measuresLocked(sample.Host, sample.Connection)
+		})
 		before := map[string][]core.TargetStorageView{}
 		for index := range samples {
 			host := samples[index].Host
@@ -299,52 +304,29 @@ type StorageKey struct {
 	Host, Connection string
 }
 
-// StoragePlanEntry is what one capacity entry's published probes measure. Keys
-// are the (host, connection) pairs of its probes. An entry whose probes are
-// not known to be complete (an SSH host with none, or a plan that failed)
-// keeps the keys it had before: no news is not an empty host. An AWS fleet
-// with no live instances is Known and empty.
-type StoragePlanEntry struct {
-	ID    string
-	Keys  []StorageKey
-	Known bool
-}
-
 // PublishStoragePlan is how the capacity service says which entries the board
-// has: those of the published probes, and this machine's. Every other entry
-// and its holds is dropped, even when no probe has answered since; a failed
-// write through a connection no probe lists is kept only until the next
-// plan. The service publishes each plan once, before its probes run.
-func PublishStoragePlan(entries []StoragePlanEntry) {
+// has: exactly the keys its published probes measure. Every other entry and
+// its holds is dropped, even when no probe has answered since. A key no probe
+// measures is "not measured" (View has nothing for it), whatever the reason:
+// its capacity entry was removed, its fleet instance terminated, or its plan
+// failed (ProbeError), where the capacity entry reports that the board cannot
+// tell. Nothing could refresh such an entry's reading or clear its holds, so
+// keeping them would refuse writes and hold recovery for good. The service
+// publishes each plan before its probes run.
+func PublishStoragePlan(keys []StorageKey) {
 	b := currentBoard()
 	changed := func() bool {
 		b.hostsMu.Lock()
 		defer b.hostsMu.Unlock()
-		next := map[string][]StorageKey{}
-		keep := map[StorageKey]struct{}{{Host: core.LocalStorageHost}: {}}
-		for _, entry := range entries {
-			members := entry.Keys
-			if !entry.Known {
-				members = slices.Concat(members, b.plan[entry.ID])
-			}
-			// Each key once, so an unknown plan republished on every refresh
-			// does not pile up copies of what it carries forward.
-			seen := map[StorageKey]struct{}{}
-			unique := []StorageKey{}
-			for _, key := range members {
-				if _, dup := seen[key]; !dup {
-					seen[key] = struct{}{}
-					unique = append(unique, key)
-				}
-				keep[key] = struct{}{}
-			}
-			next[entry.ID] = unique
+		measured := make(map[StorageKey]struct{}, len(keys))
+		for _, key := range keys {
+			measured[key] = struct{}{}
 		}
-		b.plan = next
+		b.measured = measured
 		dropped := false
 		for host, connections := range b.hosts {
 			for connection := range connections {
-				if _, kept := keep[StorageKey{host, connection}]; !kept {
+				if !b.measuresLocked(host, connection) {
 					delete(connections, connection)
 					dropped = true
 				}
@@ -361,6 +343,16 @@ func PublishStoragePlan(entries []StoragePlanEntry) {
 	if changed {
 		b.changed()
 	}
+}
+
+// measuresLocked is whether the published plan measures (host, connection),
+// or there is no plan yet. The caller holds hostsMu.
+func (b *board) measuresLocked(host, connection string) bool {
+	if b.measured == nil {
+		return true
+	}
+	_, ok := b.measured[StorageKey{host, connection}]
+	return ok
 }
 
 // invalidatePublicationLocked makes the next ViewsSnapshot rebuild. The caller
@@ -449,17 +441,22 @@ func ObserveNoSpaceAt(host, connection string, path *string, detail string, at u
 // ObserveNoSpaceOn: a write to one of paths on host through connection failed for
 // lack of space at at, and the failure does not say which: every filesystem
 // they land on is held until a later measurement of that connection. When none of
-// them is placed, the whole connection is.
+// them is placed, the whole connection is. A connection the published plan does
+// not measure gets no hold, since no measurement would ever clear it: the
+// failed write reports its own error.
 func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at uint64) {
 	b := currentBoard()
-	superseded, changed := func() (bool, bool) {
+	unmeasured, superseded, changed := func() (bool, bool, bool) {
 		b.hostsMu.Lock()
 		defer b.hostsMu.Unlock()
+		if !b.measuresLocked(host, connection) {
+			return true, false, false
+		}
 		entry, attach := b.entryFor(host, connection)
 		if entry.measuredSince(at) {
 			// A sample of the connection taken after the failure already says
 			// what its disk holds.
-			return true, false
+			return false, true, false
 		}
 		before := b.hostViewsLocked(host)
 		view := entry.view(host, connection)
@@ -478,8 +475,12 @@ func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at
 		}
 		changed := !reflect.DeepEqual(before, b.hostViewsLocked(host))
 		b.invalidatePublicationLocked()
-		return false, changed
+		return false, false, changed
 	}()
+	if unmeasured {
+		slog.Warn("a write failed because the target's disk is full, on a connection no probe measures", "host", host, "connection", connection, "paths", paths, "detail", detail)
+		return
+	}
 	if superseded {
 		slog.Debug("a later measurement supersedes this full-disk failure", "host", host, "connection", connection, "detail", detail)
 		return

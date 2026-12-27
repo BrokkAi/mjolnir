@@ -1898,9 +1898,18 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 		return resumeEnvironmentCheckoutMissing{}, nil
 	case (!runtime || !native) && session.NativeSessionID != nil:
 		return resumeEnvironmentParentDataMissing{}, nil
-	default:
-		return resumeEnvironmentWorkerMissing{}, nil
+	case !runtime:
+		// A cross-harness Move clears the native ID, but a lost journal
+		// still needs the durable queue. A missing home alone is expected.
+		moved, err := controller.movedWithoutNativeHistory(session)
+		if err != nil {
+			return nil, err
+		}
+		if moved {
+			return resumeEnvironmentParentDataMissing{}, nil
+		}
 	}
+	return resumeEnvironmentWorkerMissing{}, nil
 }
 
 // missingDirectory is a session's working directory that missingCheckout

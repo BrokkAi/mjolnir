@@ -2614,7 +2614,7 @@ func spawnWorkerDiagnosis(
 		if err != nil {
 			err = fmt.Errorf("worker diagnosis task failed: %w", err) //l10n:ignore only logged
 		}
-		report[dashboardIoUpdate]("diagnosing a worker", updates, dashboardIoUpdateWorkerDiagnosis{
+		report[dashboardIoUpdate](updates, dashboardIoUpdateWorkerDiagnosis{
 			sessionID: sessionID,
 			episodeID: episodeID,
 			diagnosis: diagnosis,

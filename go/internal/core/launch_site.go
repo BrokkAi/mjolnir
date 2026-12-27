@@ -43,8 +43,13 @@ func (h HarnessProfile) OriginAt(key string, site LaunchSite) ValueSource {
 	return ValueSource{}
 }
 
-// valueAt is the value the harness at site reads as key.
+// valueAt is the value the harness at site reads as key. It has none for a
+// variable the worker withholds from every harness (HarnessWithholds), so
+// readiness, the catalog fetch and the provider's other readers never use one.
 func (h HarnessProfile) valueAt(key string, site LaunchSite) (string, bool) {
+	if HarnessWithholds(key, site.OS) {
+		return "", false
+	}
 	return LookupEnvironmentForTarget(h.EnvironmentAt(site), key, site.OS)
 }
 

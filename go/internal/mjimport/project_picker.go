@@ -22,7 +22,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -526,7 +525,7 @@ func executeGithubQuery(query *string, swallow422 bool, executor core.CommandExe
 		switch {
 		case executor.CancellationRequested():
 			return githubSearchResult{}, discoveryCancelled()
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound):
+		case core.IsProgramNotFound(err):
 			return githubSearchResult{}, core.RefusalPreconditionf("GitHub CLI (gh) is not installed or is not on PATH. Install it on the machine running discovery and retry.")
 		}
 		return githubSearchResult{}, core.RefusalPreconditionf("GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.")

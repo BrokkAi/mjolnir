@@ -1075,12 +1075,7 @@ func configuredSSHCommand(runner GitCommandRunner, repository string, env [][2]s
 }
 
 func gitPath(runner GitCommandRunner, checkout string, name string) (string, error) {
-	output, err := gitBytes(runner, checkout, []string{"rev-parse", "--git-path", name}, nil, "resolve Git path")
-	if err != nil {
-		return "", err
-	}
-	// Strip only Git's terminating newline: spaces in paths are significant.
-	return absoluteGitPath(checkout, output)
+	return gitRevParsePath(runner, checkout, "resolve Git path", "--git-path", name)
 }
 
 func launchPath(runner GitCommandRunner, checkout string, sessionID string) (string, error) {
@@ -1093,7 +1088,7 @@ func launchPath(runner GitCommandRunner, checkout string, sessionID string) (str
 	if !valid {
 		return "", errors.New("invalid session id")
 	}
-	_, common, err := gitDirectories(runner, checkout)
+	common, err := gitCommonDirectory(runner, checkout)
 	if err != nil {
 		return "", err
 	}
@@ -2855,6 +2850,12 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 	if err != nil {
 		return TrackingRefFilter{}, err
 	}
+	return trackingRefFilterOf(specs, remotes, selected), nil
+}
+
+// trackingRefFilterOf is ReadTrackingRefFilter's filter for specs, every
+// remote's fetch refspecs.
+func trackingRefFilterOf(specs map[string][]string, remotes []string, selected []string) TrackingRefFilter {
 	var filter TrackingRefFilter
 	for _, remote := range selected {
 		filter.selected = append(filter.selected, specs[remote])
@@ -2872,7 +2873,7 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 			filter.othersUnmapped = append(filter.othersUnmapped, remote)
 		}
 	}
-	return filter, nil
+	return filter
 }
 
 // Classify tells whether a selected remote fetches destination, a ref under
@@ -2940,6 +2941,19 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 	}
 	named := func(remote string) bool { return strings.HasPrefix(destination, "refs/remotes/"+remote+"/") }
 	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
+}
+
+// Mapped tells whether a fetch refspec of a selected remote, and whether one
+// of another remote, maps destination, a ref under `refs/remotes/`, from any
+// source. Classify and Owns tell whether a ref shows what a remote has; this
+// tells which remotes' fetches could write it, which is what removing a
+// remote's refs must know.
+func (f TrackingRefFilter) Mapped(destination string) (selected bool, others bool) {
+	if !strings.HasPrefix(destination, "refs/remotes/") {
+		return false, false
+	}
+	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
+	return slices.ContainsFunc(f.selected, maps), slices.ContainsFunc(f.others, maps)
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
@@ -4365,7 +4379,7 @@ func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership Checko
 	if ownership.Raw {
 		return false, nil
 	}
-	_, common, err := gitDirectories(runner, checkout)
+	common, err := gitCommonDirectory(runner, checkout)
 	if err != nil {
 		return false, err
 	}
@@ -4987,7 +5001,7 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	gitDir, _, err := gitDirectories(runner, checkout)
+	gitDir, err := gitDirectory(runner, checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -5256,29 +5270,32 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 		}
 		return output.Stdout, nil
 	}
-	// One Git process prints a line for each, in this order.
-	located, err := query("rev-parse", "--is-shallow-repository", "--git-common-dir",
-		"--git-path", "objects", "--git-path", "shallow")
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3297).
+	path := func(arguments ...string) (string, error) {
+		output, err := query(slices.Concat([]string{"rev-parse"}, arguments)...)
+		if err != nil {
+			return "", err
+		}
+		return absoluteGitPath(context, output)
+	}
+	shallowText, err := query("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	lines := bytes.Split(bytes.TrimSuffix(located, []byte("\n")), []byte("\n"))
-	if len(lines) != 4 {
-		return localOriginProviders{}, fmt.Errorf("git rev-parse printed %d lines for 4 local origin locations; a path holds a line break", len(lines))
-	}
 	var shallow *string
-	if string(lines[0]) == "true" {
-		path, err := absoluteGitPath(context, lines[3])
+	if string(bytes.TrimSpace(shallowText)) == "true" {
+		shallowPath, err := path("--git-path", "shallow")
 		if err != nil {
 			return localOriginProviders{}, err
 		}
-		shallow = &path
+		shallow = &shallowPath
 	}
-	common, err := absoluteGitPath(context, lines[1])
+	common, err := path("--git-common-dir")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	objects, err := absoluteGitPath(context, lines[2])
+	objects, err := path("--git-path", "objects")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
@@ -6221,9 +6238,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 			if unset.Status != 0 && unset.Status != 5 {
 				return nil, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
 			}
-			// Git's own listing goes back to Git byte for byte: a ref name
-			// may end in characters that text trimming would remove.
-			stale, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=delete %(refname)", "refs/remotes/origin/"}, nil, "list the seed's origin tracking refs")
+			stale, err := seedOriginTrackingRefs(runner, destination)
 			if err != nil {
 				return nil, err
 			}
@@ -6430,6 +6445,75 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 		}
 	}
 	return nil
+}
+
+// seedOriginTrackingRefs is an `update-ref --stdin` transaction that deletes
+// the seed origin's tracking refs: the refs the restored checkout, whose
+// configuration differs only in origin's URLs, would read as origin's. No ref
+// that another remote's fetch refspec maps goes (TrackingRefFilter.Mapped);
+// of the rest, these go (#3326):
+//
+//   - a ref under `refs/remotes/origin/` that is not under another configured
+//     remote's name, as `refs/remotes/origin/fork/` is for a remote
+//     origin/fork, symbolic or not, and whether or not origin's refspecs
+//     still map it;
+//   - elsewhere under `refs/remotes/`, a ref that origin's refspecs map, unless
+//     it is symbolic: a fetch writes no symbolic ref;
+//   - origin's cached HEAD, the symbolic ref that Git's clone and set-head
+//     write at `refs/remotes/origin/HEAD` by the remote's name, even when it
+//     dangles, which for-each-ref does not list.
+//
+// Ref and remote names stay the bytes Git printed, as none needs to be UTF-8.
+func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte, error) {
+	const cachedHead = "refs/remotes/origin/HEAD"
+	// One read gives every remote's name and fetch refspecs.
+	config, err := runGit(runner, destination, core.FetchRefspecsArgs(), nil)
+	if err != nil {
+		return nil, err
+	}
+	remotes, specs, err := core.ParseRemotes((*core.CommandOutput)(&config))
+	if err != nil {
+		return nil, err
+	}
+	filter := trackingRefFilterOf(specs, nil, []string{"origin"})
+	namedForAnother := func(name string) bool {
+		return slices.ContainsFunc(remotes, func(remote string) bool {
+			return remote != "origin" && strings.HasPrefix(name, "refs/remotes/"+remote+"/")
+		})
+	}
+	stale := func(name string, symbolic bool) bool {
+		origin, others := filter.Mapped(name)
+		originPath := strings.HasPrefix(name, "refs/remotes/origin/") && !namedForAnother(name)
+		return !others && (originPath || (!symbolic && origin))
+	}
+	head, err := runGit(runner, destination, []string{"symbolic-ref", "--quiet", cachedHead}, nil)
+	if err != nil {
+		return nil, err
+	}
+	var transaction []byte
+	switch head.Status {
+	case 0:
+		transaction = fmt.Appendf(transaction, "delete %s\n", cachedHead)
+	case 1:
+	default:
+		return nil, gitFailure("read the seed's cached origin HEAD", &head)
+	}
+	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(symref)%00%(refname)", "refs/remotes/"}, nil, "list the seed's origin tracking refs")
+	if err != nil {
+		return nil, err
+	}
+	for line := range bytes.Lines(listed) {
+		symref, name, ok := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
+		// The cached HEAD is in the transaction already; a transaction
+		// refuses two updates of one ref.
+		if !ok || (string(name) == cachedHead && head.Status == 0) {
+			continue
+		}
+		if stale(string(name), len(symref) != 0) {
+			transaction = fmt.Appendf(transaction, "delete %s\n", name)
+		}
+	}
+	return transaction, nil
 }
 
 // refDirectories yields the directories a ref's name lies in that could be refs

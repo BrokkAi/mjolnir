@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,11 +111,32 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(unreadableDshHome, dshCredentialsFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	unreadableDsh := WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
-		profile := NewHarnessProfile(HarnessKindDsh, unreadableDshHome)
-		profile.InheritProviderKey()
-		return profile
-	})
+	dshProfile := func(home string) HarnessProfile {
+		return WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
+			profile := NewHarnessProfile(HarnessKindDsh, home)
+			profile.InheritProviderKey()
+			return profile
+		})
+	}
+	unreadableDsh := dshProfile(unreadableDshHome)
+	// Signed in to a DeepSeek account, which dsh-acp cannot use, with no key.
+	signedInHome := filepath.Join(dir, "signed-in-home")
+	signedInCredentials := filepath.Join(signedInHome, dshCredentialsFile)
+	write(signedInCredentials, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
+	signedIn := dshProfile(signedInHome)
+	// The same, and a directory in the place of DSH's `.env`.
+	signedInDotenvHome := filepath.Join(dir, "signed-in-dotenv-home")
+	write(filepath.Join(signedInDotenvHome, dshCredentialsFile), "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n")
+	unreadableDotenv := filepath.Join(signedInDotenvHome, dshDotenvFile)
+	if err := os.MkdirAll(unreadableDotenv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	signedInDotenv := dshProfile(signedInDotenvHome)
+	// A layout DSH does not load.
+	invalidDshHome := filepath.Join(dir, "invalid-dsh-home")
+	invalidCredentials := filepath.Join(invalidDshHome, dshCredentialsFile)
+	write(invalidCredentials, "version: 2\nrefs:\n  DEEPSEEK_API_KEY: sk-in-a-newer-layout\n")
+	invalidDsh := dshProfile(invalidDshHome)
 
 	patchHome := filepath.Join(dir, "patch-home")
 	patchPath := filepath.Join(patchHome, "profiles/sdk/cordis.patch.yml")
@@ -167,7 +189,11 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 		{"from_secret with a space", profileRefusal(referring(`{ from_secret = "my secret" }`)), []string{"my secret"}, []string{"TOKEN needs the secret its entry names, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
 		// Signing in again cannot replace a directory in the stored key's place.
 		{"refused sign-in key", profileRefusal(vibe), []string{vibeHome}, []string{"the stored value for MISTRAL_API_KEY cannot be used; run `" + MjCommand("doctor") + "` to see why"}},
-		{"unsupplied dsh key", profileRefusal(unreadableDsh), []string{unreadableDshHome}, []string{"no value is available for DEEPSEEK_API_KEY; run `" + MjCommand("doctor") + "` to see why"}},
+		// Each reason DSH's own files give no key gets its own step.
+		{"unreadable dsh credentials", profileRefusal(unreadableDsh), []string{unreadableDshHome}, []string{`profile "p": DSH's .credentials.yaml in the profile's home cannot be read, so it gives no DEEPSEEK_API_KEY; run ` + "`" + MjCommand("doctor") + "` to see why"}},
+		{"dsh signed in without a key", profileRefusal(signedIn), []string{signedInHome, "signed in to a DeepSeek account but holds no API key;"}, []string{`profile "p": DSH in the profile's home is signed in to a DeepSeek account but holds no API key for DEEPSEEK_API_KEY, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export DEEPSEEK_API_KEY and run ` + "`" + MjCommand("daemon restart") + "`"}},
+		{"dsh signed in, .env unreadable", profileRefusal(signedInDotenv), []string{unreadableDotenv, signedInDotenvHome}, []string{`profile "p": DSH's .env in the profile's home cannot be read, so it gives no DEEPSEEK_API_KEY; run ` + "`" + MjCommand("doctor") + "` to see why; DSH in the profile's home is signed in to a DeepSeek account but holds no API key for DEEPSEEK_API_KEY, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export DEEPSEEK_API_KEY and run `" + MjCommand("daemon restart") + "`"}},
+		{"invalid dsh credentials", profileRefusal(invalidDsh), []string{invalidCredentials, "layout version"}, []string{`profile "p": DSH's credentials file .credentials.yaml in the profile's home is not one DSH can load, so it gives no DEEPSEEK_API_KEY; run ` + "`" + MjCommand("doctor") + "` to see what to change"}},
 		{"signed in and an undefined secret", profileRefusal(grant), []string{grantHome, "signed in to a DeepSeek account", "DEEPSEEK_SECRET"}, []string{"DEEPSEEK_API_KEY needs the secret its entry names, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
 		{"dsh key", profileRefusal(dsh), []string{dshHome}, []string{"DSH authenticates with DEEPSEEK_API_KEY, which is found neither in DSH's own credentials (.credentials.yaml)"}},
 		{"codex config", profileRefusal(codex), []string{codexHome, "sk-test"}, []string{"Codex configuration in config.toml cannot be used; run `" + MjCommand("doctor") + "` to see what to change"}},
@@ -178,6 +204,17 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 		{"dsh instructions", profileRefusal(tooLong), []string{instructions}, []string{"the profile's AGENTS.md is 1048577 bytes", "Shorten the file by at least 1 byte"}},
 		{"renamed key", profileRefusal(renamed), nil, []string{"In [profiles.p.environment], rename deepseek_api_key to DEEPSEEK_API_KEY so the harness can read it"}},
 		{"missing login", profileRefusal(unsignedCodex), nil, []string{"Codex login file auth.json is missing; run `" + MjCommand("login --profile p") + "`"}},
+	}
+	// DSH refuses a credentials file other users can read; Windows has no
+	// such mode.
+	if runtime.GOOS != "windows" {
+		exposedHome := filepath.Join(dir, "exposed-home")
+		exposedCredentials := filepath.Join(exposedHome, dshCredentialsFile)
+		write(exposedCredentials, "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-exposed\n")
+		if err := os.Chmod(exposedCredentials, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tests = append(tests, row{"dsh credentials others can read", profileRefusal(dshProfile(exposedHome)), []string{exposedCredentials, "readable by other users (mode 644)", "run `chmod 600 " + exposedCredentials + "`"}, []string{`profile "p": DSH refuses its credentials file .credentials.yaml in the profile's home, which other users can read, so it gives no DEEPSEEK_API_KEY; run ` + "`chmod 600 .credentials.yaml` in that home"}})
 	}
 	// The profile has no AGENTS.md and inherits DSH's own, which is too long:
 	// the words say it is not the profile's file.

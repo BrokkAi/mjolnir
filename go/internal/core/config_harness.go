@@ -2932,8 +2932,9 @@ func (h HarnessProfile) optionalTokenKey(site LaunchSite) (string, bool) {
 // (`experimental_bearer_token`).
 //
 // False when the profile is not a Codex custom-provider profile, or when it
-// names an `env_key` whose variable has no value. EnsureReadyAt reports the
-// missing variable before anything stages the profile.
+// names an `env_key` whose variable has no value or is one the worker
+// withholds from every harness (HarnessWithholds). EnsureReadyAt reports
+// either before anything stages the profile.
 func (h HarnessProfile) CodexProviderAPIKey(site LaunchSite) (string, bool) {
 	provider, err := h.CodexProvider()
 	if err != nil || provider == nil {
@@ -3197,10 +3198,10 @@ func (h *HarnessProfile) resolveDshKey() {
 	// A DSH file Mjolnir cannot use keeps a lower source usable: the session
 	// sends only the key, so DSH's own refusal of the file does not stop it.
 	// It is the reason when no source has a key.
-	var problems []error
-	usable := func(key *string, err error) *string {
-		if err != nil {
-			problems = append(problems, err)
+	var problems []unsuppliedReason
+	usable := func(key *string, problem *unsuppliedReason) *string {
+		if problem != nil {
+			problems = append(problems, *problem)
 			return nil
 		}
 		if key == nil || strings.TrimSpace(*key) == "" {
@@ -3208,9 +3209,9 @@ func (h *HarnessProfile) resolveDshKey() {
 		}
 		return key
 	}
-	stored, storedErr := dshStored(home, envKey)
-	accountSignedIn := storedErr == nil && stored.AccountSignedIn
-	key, origin := usable(stored.APIKey, storedErr), ValueOriginDshStore
+	stored, storedProblem := dshStored(home, envKey)
+	accountSignedIn := storedProblem == nil && stored.AccountSignedIn
+	key, origin := usable(stored.APIKey, storedProblem), ValueOriginDshStore
 	if key == nil {
 		if value, found := environmentFromProcess(envKey); found {
 			key, origin = usable(&value, nil), ValueOriginProcess
@@ -3220,7 +3221,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		key, origin = usable(dshDotenv(home, envKey)), ValueOriginDshDotenv
 	}
 	if len(problems) > 0 {
-		slog.Warn("DSH credentials have problems", "problems", joinedReasons(problems), "home", home)
+		slog.Warn("DSH credentials have problems", "problems", unsuppliedCause(problems), "home", home)
 	}
 	if key != nil {
 		h.Environment.supply(envKey, *key, origin)
@@ -3228,12 +3229,12 @@ func (h *HarnessProfile) resolveDshKey() {
 	}
 	// Whether the profile's own entry is a key depends on the session's host.
 	if accountSignedIn {
-		problems = append(problems, l10n.NewError(
+		problems = append(problems, unsuppliedReason{unsuppliedDshSignedInWithoutKey, l10n.NewError(
 			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `%s`",
-			home, envKey, MjCommand("daemon restart")))
+			home, envKey, MjCommand("daemon restart"))})
 	}
 	if len(problems) > 0 {
-		h.Environment.explainUnsupplied(envKey, joinedReasons(problems))
+		h.Environment.explainUnsupplied(envKey, problems)
 	}
 }
 
@@ -3315,6 +3316,14 @@ func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {
 			source, sourceDetail, envKey, needsKey = h.DescribeCodexConfigName(), h.DescribeCodexConfig(), *custom.EnvKey, true
 		}
+	}
+	if needsKey && HarnessWithholds(envKey, site.OS) {
+		// Only a custom provider's env_key can name one; the harnesses' own
+		// key variables never do.
+		return RefusalPreconditionf(
+			"%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]",
+			source, envKey, id).
+			withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from every harness", sourceDetail, envKey)), true
 	}
 	if needsKey && !h.SuppliesAPIKey(envKey, site) {
 		if !site.OS.IsWindows() {

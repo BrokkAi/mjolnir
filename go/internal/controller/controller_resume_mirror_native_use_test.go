@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
@@ -81,8 +82,11 @@ func mirrorNativeUseProjectPage(t *testing.T, id string, observations []core.Rel
 // nothing after the capture could have reached the harness. A user shell
 // command runs outside the harness, whether it finished or was cancelled
 // after the capture or the restore itself settles it. A prompt, a steer, a /clear or an event the
-// projection could not read may have reached it. A retry, which finds the
-// restore's settlement page already committed, decides the same.
+// projection could not read may have reached it, and so may a prompt the
+// worker had started at the capture: a live worker claims it and sends it to
+// the harness without journaling anything. A checkpoint-only worker captures
+// an unclaimed prompt as the head of its queue instead. A retry, which finds
+// the restore's settlement page already committed, decides the same.
 func TestMirrorRestoreNativeUseFollowsWhatCouldReachTheHarness(t *testing.T) {
 	if !checkpointTestsInChild(t, "MJ_MIRROR_NATIVE_USE_CHILD", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
 		return
@@ -111,7 +115,10 @@ func TestMirrorRestoreNativeUseFollowsWhatCouldReachTheHarness(t *testing.T) {
 		// afterCutPage as one page.
 		atCut, afterCut, afterCutPage []core.RelayObservation
 		unreadable                    bool
-		wantUnknown                   bool
+		// active is the prompt the worker had started at the capture;
+		// requeued is a prompt it captured at the head of its queue.
+		active, requeued string
+		wantUnknown      bool
 	}{
 		{name: "finished-shell-after-the-cut", afterCut: []core.RelayObservation{queueShell, startShell, shellOutput, finishShell}},
 		{name: "open-shell-at-the-cut", atCut: []core.RelayObservation{queueShell, startShell}},
@@ -130,6 +137,8 @@ func TestMirrorRestoreNativeUseFollowsWhatCouldReachTheHarness(t *testing.T) {
 		{name: "clear-after-the-cut", afterCut: []core.RelayObservation{
 			core.RelayObservationCommandQueued{CommandID: "clear", Command: core.RelayCommandClearContext{}, CreatedAtMs: 100},
 		}, wantUnknown: true},
+		{name: "prompt-started-at-the-cut", atCut: []core.RelayObservation{queuePrompt, startPrompt}, active: "prompt", wantUnknown: true},
+		{name: "prompt-requeued-at-the-cut", atCut: []core.RelayObservation{queuePrompt, startPrompt}, requeued: "prompt"},
 		{name: "shell-then-unreadable-after-the-cut", afterCut: []core.RelayObservation{queueShell, startShell}, unreadable: true, wantUnknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,6 +165,20 @@ func TestMirrorRestoreNativeUseFollowsWhatCouldReachTheHarness(t *testing.T) {
 			fields := core.SyncWorkerFields{
 				Ordinal:           cut,
 				NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "native", OpenedOrdinal: &opened, Usage: core.NativeSessionUseUnused},
+			}
+			if tc.active != "" || tc.requeued != "" {
+				queue := []core.CanonicalQueuedPrompt{}
+				if tc.requeued != "" {
+					queue = append(queue, core.CanonicalQueuedPrompt{
+						CommandID: tc.requeued, Kind: core.QueueKind(queuePrompt.Command),
+						Content: []json.RawMessage{json.RawMessage(`{"text":"work","type":"text"}`)}, QueuedAtMs: 100,
+					})
+				}
+				fields.QueuedPrompts = &queue
+			}
+			if tc.active != "" {
+				active := tc.active
+				fields.ActivePromptID = &active
 			}
 			want := core.NativeSessionUseUnused
 			if tc.wantUnknown {
