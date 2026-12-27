@@ -426,6 +426,7 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 	core.InstallScriptOnlyFake(bin, "ssh", ssh)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
 	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
 	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)

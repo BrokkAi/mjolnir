@@ -380,7 +380,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 				return 0, err
 			}
 			last = session
-			parked := session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
+			parked := session.parkedTopLevel()
 			if session.Capabilities.Prompt && !parked {
 				ready, wake = true, true
 			} else {

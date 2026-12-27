@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -240,6 +241,51 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	}
 	if _, ok, _ := server.actions.TryRecv(); ok {
 		t.Fatal("nothing was launched")
+	}
+}
+
+// A failed launch's Resume that names another target is the daemon's to
+// refuse, and the daemon decides before anything contacts a host (#3400): the
+// web action must not ask the requested host for its worker first.
+func TestARetryNamingAnotherTargetReachesTheDaemonBeforeAnyHostIsAsked(t *testing.T) {
+	probed := make(chan string, 1)
+	app, server := apiAppWithWorkerCheck(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		config, state := sampleConfigState()
+		config.Targets["builder"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder.test"}, WorkspacePrefix: "workspaces"}
+		record := state.Sessions.GetMut("session-1")
+		record.State = core.SessionStateError
+		record.NativeSessionID = nil
+		record.LastError = ptr("worker bootstrap failed")
+		*snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
+		if !firstSession(snapshot).FailedLaunchRetry {
+			t.Fatal("the failed launch is not retryable")
+		}
+	}, "", func(target string, _ *string) *string {
+		probed <- target
+		reason := "the requested host has no worker"
+		return &reason
+	})
+	headers := map[string]string{"Content-Type": "application/json"}
+	for name, value := range apiBearer {
+		headers[name] = value
+	}
+	done := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/resume", headers, `{"target_id":"builder"}`)
+
+	action := receiveAction(t, server.actions)
+	resume, ok := action.Action.(ControllerActionResume)
+	if !ok || resume.TargetID != "builder" {
+		t.Fatalf("action = %#v, want a resume on builder", action.Action)
+	}
+	refusal, _ := core.RefusalOf(core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.").Final())
+	action.Reply.Send(ActionOutcomeRefused{Refusal: refusal})
+	response := promptResponseWithin(t, done, 5*time.Second, "the refused retry did not answer")
+	if response.Code != http.StatusConflict || jsonBody(t, response)["error"] != refusal.Message() {
+		t.Fatalf("response = %d %s, want the daemon's 409", response.Code, response.Body)
+	}
+	select {
+	case target := <-probed:
+		t.Fatalf("the web action asked %s for its worker before the daemon decided", target)
+	default:
 	}
 }
 

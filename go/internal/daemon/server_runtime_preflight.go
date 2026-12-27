@@ -71,14 +71,9 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // failure means the controller could not check, which is no reason for the
 // person to change anything.
 //
-// restoresNothing is ResumeWithoutRestore's answer: Resume restores nothing,
-// so the answer is Ready. Each preflight agrees with Resume on its own
-// surface. The daemon's wake of a parked session and retry of a failed first
-// launch check neither checkout compatibility nor the target before they
-// accept, so this preflight checks neither. The web Resume action refuses
-// both before it reaches the daemon (validateActionAgainst), and the web
-// server's preflight answers that refusal before it asks this one
-// (server.ValidateResumePreflight).
+// restoresNothing is ResumeWithoutRestore's answer for a parked wake or a
+// failed-launch retry. That function already made every decision Resume makes
+// for them, so the answer is Ready.
 func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
 	return runResumePreflightWithExecutor(config, state, sessionID, profileID, targetID, restoresNothing, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
 }
@@ -125,21 +120,26 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeConvertingRawCheckout{Preview: &preview})
 }
 
-// resumeWithoutRestore is what Resume decides from the session's records and
+// ResumeWithoutRestore is what Resume decides from the session's records and
 // the request's profile and target before it looks at any environment, in
-// Resume's order: a parked session is woken where it is (startResumeSession),
-// a failed first launch runs its stored request again
-// (startResumeSessionOrigin), and a cross-target Move that still holds the
-// environment leaves only its retry (resumeSessionWithOriginUnderPermit). It
-// asks the owners Resume asks, and the dashboard's verdict for the Move, and
-// runs nothing on a target. A non-nil record means Resume restores nothing,
-// so neither the environment nor a recovery copy needs checking. The account
-// hold is the daemon's (accountHolds), which refuses a launch on a held
-// account right after the placement check. A failed first launch is then
-// refused when its target's access settings changed since it was recorded,
-// as Retry Launch refuses before it contacts a host
-// (prepareRecoveringCreateHosts); that check reads the published
-// configuration and the record only.
+// Resume's order. It is the only placement decision for the two kinds of
+// Resume that restore nothing; the web server leaves both to it
+// (server.validateResumeOnto).
+//
+//   - A parked session is woken where it is (startResumeSession). Only a
+//     changed placement and a held account refuse it. Its target and profile
+//     are not checked, as no other wake checks them: a wake places no new work.
+//   - A failed first launch runs its stored request again
+//     (startResumeSessionOrigin). After a changed placement and a held account,
+//     controller.ValidateRetryLaunchPlacement refuses a profile or target that
+//     can no longer take the launch, as Retry Launch does before it contacts a
+//     host (prepareRecoveringCreateHosts). Checkout compatibility does not
+//     apply: the retry restores no checkout.
+//   - A cross-target Move that still holds the environment leaves only its
+//     retry (resumeSessionWithOriginUnderPermit).
+//
+// It reads the published configuration and the records only, and runs
+// nothing on a target. A non-nil record means Resume restores nothing.
 func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error) {
 	asked := func(record *core.SessionRecord) client.ResumeSessionRequest {
 		request := autoSuspendedResumeRequest(record)
@@ -167,7 +167,7 @@ func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string,
 			return failed, err
 		}
 		configured := controller.ConfigOnlyController(projection.Metadata.InstalledConfig())
-		return failed, configured.ValidateProvisioningTargetAccess(failed)
+		return failed, configured.ValidateRetryLaunchPlacement(failed)
 	}
 	if verdict := projection.Verdicts.GetShared(sessionID); verdict != nil && verdict.Resume == wiretypes.SessionOfferMoveEnvironmentRetained {
 		return nil, controller.UnfinishedMoveResumeRefusal()
