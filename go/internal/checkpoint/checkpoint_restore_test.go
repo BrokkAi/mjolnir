@@ -431,7 +431,7 @@ func copyArchiveWithSchema(t testing.TB, source string, destination string, sche
 func copyArchiveWithCanonicalSession(t testing.TB, source string, destination string, canonicalSession *core.CanonicalSessionSnapshot) {
 	t.Helper()
 	entries := readZipTestEntries(t, source)
-	canonicalBody := checkpointMust(checkpointMarshalPretty(canonicalSession))(t)
+	canonicalBody := checkpointMust(core.SerdeJSONPretty(canonicalSession))(t)
 	digest := sha256.Sum256(canonicalBody)
 	canonicalSha := core.LowerHex(digest[:])
 	for i := range entries {
@@ -802,45 +802,6 @@ func TestRawProjectWithoutGitMetadataFailsCheckpointExport(t *testing.T) {
 }
 
 // Hard-won: bd5c08f6: a slow export gave no phase timing in daemon logs.
-func TestExportReportsPhaseTimingsToTheController(t *testing.T) {
-	t.Parallel()
-	temp := t.TempDir()
-	spec, _ := checkpointFixture(t, temp)
-	gitRunner := recordingGitForwarding()
-
-	exported := checkpointMust(ExportCheckpointWithGit(&spec, gitRunner))(t)
-
-	timings := exported.Timings
-	if timings == nil {
-		t.Fatal("export reports its phase timings")
-	}
-	if timings.TotalMs < max(timings.NativeMs, timings.RepositoriesMs, timings.ArchiveMs) {
-		t.Fatalf("timings = %+v", *timings)
-	}
-}
-
-func TestTargetCheckpointFromAWorkerWithoutTimingsStillDecodes(t *testing.T) {
-	t.Parallel()
-	var target TargetCheckpoint
-	checkpointNoError(t, json.Unmarshal([]byte(`{
-		"path": "/worker/checkpoint.hel.zip",
-		"sha256": "abc",
-		"event_frontier": 7,
-		"event_frontier_digest": "def"
-	}`), &target))
-
-	if target.Timings != nil {
-		t.Fatalf("timings = %+v", *target.Timings)
-	}
-	// The field is also absent from the wire form when nothing measured it.
-	encoded := checkpointMust(checkpointMarshal(target))(t)
-	var members map[string]json.RawMessage
-	checkpointNoError(t, json.Unmarshal(encoded, &members))
-	if _, ok := members["timings"]; ok {
-		t.Fatalf("encoded = %s", encoded)
-	}
-}
-
 func TestCheckpointWireRequiresTheNewCaptureModeAndRejectsLegacyFields(t *testing.T) {
 	t.Parallel()
 	var legacy CheckpointRepositorySpec
@@ -868,17 +829,6 @@ func TestCheckpointWireRequiresTheNewCaptureModeAndRejectsLegacyFields(t *testin
 		"session_delta": true
 	}`), &mixed); err == nil {
 		t.Fatal("a spec with a legacy field decoded")
-	}
-
-	// The compatibility reset does not reinterpret the old event frontier.
-	var target TargetCheckpoint
-	if err := json.Unmarshal([]byte(`{
-		"path": "/worker/checkpoint.hel.zip",
-		"sha256": "abc",
-		"event_sequence": 7,
-		"full_history_fallbacks": ["app"]
-	}`), &target); err == nil {
-		t.Fatal("a legacy target checkpoint decoded")
 	}
 
 	restore := map[string]any{

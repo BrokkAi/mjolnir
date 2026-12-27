@@ -5,6 +5,7 @@ export type SessionModalAction =
   | { kind: 'change-workspace'; sessionId: string }
   | { kind: 'suspend'; sessionId: string }
   | { kind: 'container-settings'; sessionId: string }
+  | { kind: 'retry-container-upgrade'; sessionId: string }
   | { kind: 'destroy'; sessionId: string };
 
 interface LifecycleModalState {

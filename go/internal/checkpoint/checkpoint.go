@@ -71,10 +71,6 @@ const CheckpointExportProtocolVersion uint32 = 2
 // of a specification that captures any repository relative to origin.
 const CheckpointOriginDeltaExportProtocolVersion uint32 = 3
 
-// CheckpointStagingProtocolVersion is the version of the two-phase
-// capture/pack contract used by ordinary checkpoints.
-const CheckpointStagingProtocolVersion uint32 = 2
-
 type CheckpointRepositorySpec struct {
 	ID                  string                      `json:"id"`
 	RelativeDestination string                      `json:"relative_destination"`
@@ -302,71 +298,6 @@ func (s *CheckpointExportSpec) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(s), true)
 }
 
-// CheckpointCaptureSpec is small target-side input used while the relay
-// checkpoint barrier is held. Canonical controller history is deliberately
-// absent: it is streamed only after the captured target state has been
-// sealed and ACP dispatch resumes.
-type CheckpointCaptureSpec struct {
-	ProtocolVersion uint32                     `json:"protocol_version"`
-	Session         core.SessionManifest       `json:"session"`
-	Target          core.TargetManifest        `json:"target"`
-	Bundle          core.BundleManifest        `json:"bundle"`
-	RelayRoot       string                     `json:"relay_root"`
-	HarnessHome     string                     `json:"harness_home"`
-	WorkspaceRoot   string                     `json:"workspace_root"`
-	Repositories    []CheckpointRepositorySpec `json:"repositories"`
-	// ReportDirectories are the exact child directories owned by this
-	// session. Absent on older controllers.
-	ReportDirectories *[]string `json:"report_directories,omitempty"`
-	AllowEmptyNative  bool      `json:"allow_empty_native"`
-	StagePath         string    `json:"stage_path"`
-	// RefreshExisting refreshes a prestaged generation when its native
-	// source tree is unchanged.
-	RefreshExisting bool `json:"refresh_existing" serde:"default"`
-}
-
-// MarshalJSON writes empty lists as [], as serde does.
-func (s CheckpointCaptureSpec) MarshalJSON() ([]byte, error) {
-	type plain CheckpointCaptureSpec
-	v := plain(s)
-	if v.Repositories == nil {
-		v.Repositories = []CheckpointRepositorySpec{}
-	}
-	v.ReportDirectories = checkpointNonNilPaths(v.ReportDirectories)
-	return checkpointMarshal(v)
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (s *CheckpointCaptureSpec) UnmarshalJSON(data []byte) error {
-	type plain CheckpointCaptureSpec
-	return checkpointStrictDecode(data, (*plain)(s), true)
-}
-
-type CheckpointPackSpec struct {
-	ProtocolVersion  uint32                        `json:"protocol_version"`
-	RelayRoot        string                        `json:"relay_root"`
-	StagePath        string                        `json:"stage_path"`
-	CanonicalSession core.CanonicalSessionSnapshot `json:"canonical_session"`
-	OutputPath       string                        `json:"output_path"`
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (s *CheckpointPackSpec) UnmarshalJSON(data []byte) error {
-	type plain CheckpointPackSpec
-	return checkpointStrictDecode(data, (*plain)(s), true)
-}
-
-// CheckpointPackSpecRef is CheckpointPackSpec borrowing the canonical
-// session, so a sender can serialize a large snapshot without first copying
-// it. Its JSON is identical to the owned spec's. Serialization only.
-type CheckpointPackSpecRef struct {
-	ProtocolVersion  uint32                         `json:"protocol_version"`
-	RelayRoot        string                         `json:"relay_root"`
-	StagePath        string                         `json:"stage_path"`
-	CanonicalSession *core.CanonicalSessionSnapshot `json:"canonical_session"`
-	OutputPath       string                         `json:"output_path"`
-}
-
 // CheckpointReportOmissions are report files omitted from a sealed
 // generation, retained when it is refreshed.
 type CheckpointReportOmissions struct {
@@ -404,127 +335,18 @@ func (d *CheckpointReportDirectory) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(d), false)
 }
 
-type CapturedCheckpoint struct {
-	OmittedReports  CheckpointReportOmissions `json:"omitted_reports" serde:"default"`
-	StagePath       string                    `json:"stage_path"`
-	NativeBytes     uint64                    `json:"native_bytes"`
-	RepositoryBytes uint64                    `json:"repository_bytes"`
-	ReusedNative    bool                      `json:"reused_native"`
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (c *CapturedCheckpoint) UnmarshalJSON(data []byte) error {
-	type plain CapturedCheckpoint
-	return checkpointStrictDecode(data, (*plain)(c), true)
-}
-
-// CheckpointExportSpecRead reads an export spec file (Rust
-// CheckpointExportSpec::read).
-func CheckpointExportSpecRead(path string) (CheckpointExportSpec, error) {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return CheckpointExportSpec{}, fmt.Errorf("read checkpoint export spec %s: %w", path, err)
-	}
-	var spec CheckpointExportSpec
-	if err := json.Unmarshal(body, &spec); err != nil {
-		return CheckpointExportSpec{}, fmt.Errorf("parse checkpoint export spec %s: %w", path, err)
-	}
-	return spec, nil
-}
-
-// CheckpointExportSpecReadFrom reads an export spec from standard input
-// (Rust CheckpointExportSpec::read_from).
-func CheckpointExportSpecReadFrom(reader io.Reader) (CheckpointExportSpec, error) {
-	body, err := io.ReadAll(reader)
-	if err != nil {
-		return CheckpointExportSpec{}, fmt.Errorf("read checkpoint export spec from standard input: %w", err)
-	}
-	var spec CheckpointExportSpec
-	if err := json.Unmarshal(body, &spec); err != nil {
-		return CheckpointExportSpec{}, fmt.Errorf("parse checkpoint export spec from standard input: %w", err)
-	}
-	return spec, nil
-}
-
-// Write writes the spec as pretty JSON readable only by its owner.
-func (s *CheckpointExportSpec) Write(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
-		return err
-	}
-	body, err := checkpointMarshalPretty(s)
-	if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(body); err != nil {
-		file.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return RestrictPermissions(path)
-}
-
 type TargetCheckpoint struct {
 	Path                string `json:"path"`
 	Sha256              string `json:"sha256"`
 	EventFrontier       uint64 `json:"event_frontier"`
 	EventFrontierDigest string `json:"event_frontier_digest"`
-	// Timings are phase timings measured on the target. A worker that
-	// predates this field simply omits it, so the controller must treat it
-	// as optional.
-	Timings *CheckpointExportTimings `json:"timings,omitempty"`
 	// Manifest is the archive manifest written into the archive. It lets a
 	// cross-target Move inspect repository metadata without downloading the
 	// archive to daemon disk.
 	Manifest *core.ArchiveManifest `json:"manifest,omitempty"`
 }
 
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (t *TargetCheckpoint) UnmarshalJSON(data []byte) error {
-	type plain TargetCheckpoint
-	return checkpointStrictDecode(data, (*plain)(t), true)
-}
-
-// CheckpointExportTimings is the wall-clock cost of each target-side
-// checkpoint phase, in milliseconds.
-//
-// The worker runs as a child process over ssh or `podman exec`, so its own
-// tracing output never reaches the daemon log. These numbers ride back in
-// the JSON result instead, which is the only channel the controller reads.
-type CheckpointExportTimings struct {
-	// NativeMs is collecting native harness artifacts from the relay and
-	// harness home.
-	NativeMs uint64 `json:"native_ms"`
-	// RepositoriesMs is collecting Git bundles and patches for every
-	// workspace repository.
-	RepositoriesMs uint64 `json:"repositories_ms"`
-	// ArchiveMs is writing and hashing the archive.
-	ArchiveMs uint64 `json:"archive_ms"`
-	// TotalMs is the whole target-side operation, including validation and
-	// path resolution.
-	TotalMs uint64 `json:"total_ms"`
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (t *CheckpointExportTimings) UnmarshalJSON(data []byte) error {
-	type plain CheckpointExportTimings
-	return checkpointStrictDecode(data, (*plain)(t), true)
-}
-
-// ExportSpecStdin is the spec argument that means "read the export spec
-// from standard input".
-//
-// Streaming the spec saves one round trip to the target, which is time the
-// relay spends with ACP dispatch frozen behind the checkpoint barrier.
+// ExportSpecStdin requests the spec on standard input.
 const ExportSpecStdin = "-"
 
 // ReadJSONFrom reads one JSON value of type T from standard input.
@@ -538,85 +360,6 @@ func ReadJSONFrom[T any](reader io.Reader, description string) (T, error) {
 		return value, fmt.Errorf("parse %s from standard input: %w", description, err)
 	}
 	return value, nil
-}
-
-type checkpointStageManifest struct {
-	OmittedReports    CheckpointReportOmissions `json:"omitted_reports" serde:"default"`
-	ProtocolVersion   uint32                    `json:"protocol_version"`
-	Session           core.SessionManifest      `json:"session"`
-	Target            core.TargetManifest       `json:"target"`
-	Bundle            core.BundleManifest       `json:"bundle"`
-	SourceFingerprint *string                   `json:"source_fingerprint"`
-	NativeArtifacts   []stagedNativeArtifact    `json:"native_artifacts"`
-	Repositories      []stagedRepository        `json:"repositories"`
-}
-
-// MarshalJSON writes empty lists as [], as serde does.
-func (m checkpointStageManifest) MarshalJSON() ([]byte, error) {
-	type plain checkpointStageManifest
-	v := plain(m)
-	if v.NativeArtifacts == nil {
-		v.NativeArtifacts = []stagedNativeArtifact{}
-	}
-	if v.Repositories == nil {
-		v.Repositories = []stagedRepository{}
-	}
-	return checkpointMarshal(v)
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (m *checkpointStageManifest) UnmarshalJSON(data []byte) error {
-	type plain checkpointStageManifest
-	return checkpointStrictDecode(data, (*plain)(m), true)
-}
-
-type stagedNativeArtifact struct {
-	RelativePath string `json:"relative_path"`
-	Mode         uint32 `json:"mode"`
-	Size         uint64 `json:"size"`
-	BodyPath     string `json:"body_path"`
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (a *stagedNativeArtifact) UnmarshalJSON(data []byte) error {
-	type plain stagedNativeArtifact
-	return checkpointStrictDecode(data, (*plain)(a), true)
-}
-
-type stagedRepository struct {
-	Metadata            core.RepositoryMetadata `json:"metadata"`
-	CommittedBundlePath string                  `json:"committed_bundle_path"`
-	StagedPatchPath     string                  `json:"staged_patch_path"`
-	UnstagedPatchPath   string                  `json:"unstaged_patch_path"`
-	UntrackedTarPath    string                  `json:"untracked_tar_path"`
-	// ConflictedWorktreeTarPath and OperationStateTarPath are the Git
-	// operation's two payloads, present exactly when
-	// Metadata.GitOperation is.
-	ConflictedWorktreeTarPath *string                `json:"conflicted_worktree_tar_path,omitempty"`
-	OperationStateTarPath     *string                `json:"operation_state_tar_path,omitempty"`
-	LinkedWorktrees           []stagedLinkedWorktree `json:"linked_worktrees,omitempty" serde:"default"`
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (r *stagedRepository) UnmarshalJSON(data []byte) error {
-	type plain stagedRepository
-	return checkpointStrictDecode(data, (*plain)(r), true)
-}
-
-type stagedLinkedWorktree struct {
-	Metadata          core.LinkedWorktreeMetadata `json:"metadata"`
-	StagedPatchPath   string                      `json:"staged_patch_path"`
-	UnstagedPatchPath string                      `json:"unstaged_patch_path"`
-	UntrackedTarPath  string                      `json:"untracked_tar_path"`
-	// Present exactly when Metadata.GitOperation is.
-	ConflictedWorktreeTarPath *string `json:"conflicted_worktree_tar_path,omitempty"`
-	OperationStateTarPath     *string `json:"operation_state_tar_path,omitempty"`
-}
-
-// UnmarshalJSON refuses unknown fields (serde deny_unknown_fields).
-func (w *stagedLinkedWorktree) UnmarshalJSON(data []byte) error {
-	type plain stagedLinkedWorktree
-	return checkpointStrictDecode(data, (*plain)(w), true)
 }
 
 // RepairOriginRefs: a session delta is measured against every origin ref, so
@@ -802,12 +545,6 @@ func CheckpointSha256(path string) (string, error) {
 // and minimal string escaping.
 func checkpointMarshal(v any) ([]byte, error) {
 	return core.SerdeJSON(v)
-}
-
-// checkpointMarshalPretty encodes v as serde_json::to_vec_pretty does:
-// core.SerdeJSONPretty.
-func checkpointMarshalPretty(v any) ([]byte, error) {
-	return core.SerdeJSONPretty(v)
 }
 
 // checkpointNonNilPaths writes a present empty path list as [] rather than

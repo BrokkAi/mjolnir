@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -435,4 +436,68 @@ func TestShutdownStopsARecoveredDestroyWaitingInItsTeardown(t *testing.T) {
 	pollDaemonTest(t, daemonTestWait, "destroy admission released after shutdown", func() bool {
 		return !slices.ContainsFunc(gate.ActiveLabels(), func(label string) bool { return strings.HasPrefix(label, core.DestroyLabel) })
 	})
+}
+
+// A person's Suspend that joins a startup recovery which then finds the close
+// already settled must not be told the session was suspended.
+func TestStartupSuspendRecoveryRefusesJoinedSuspendAfterSettledClose(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	state := runningPhoneSession(t, ctx)
+	const id = core.LatchRelaySession
+	original, err := store.ReadDurableSessionRecord(id)
+	parkedMust(t, err)
+	parkedMust(t, state.recordSuspensionIntent(ctx, id))
+	reached, resume, remove := hookPair(&suspendPreparedTestHook)
+	defer remove()
+	defer close(resume)
+	recovered := make(chan startupSuspendRecovery, 1)
+	go func() {
+		skipped, err := state.recoverSuspension(ctx, id, nil)
+		recovered <- startupSuspendRecovery{report: !skipped, err: err}
+	}()
+	waitHook(t, reached, "startup preparation")
+	stopped := *original
+	stopped.State = core.SessionStateStopped
+	parkedMust(t, store.SaveSuspendedSession(&stopped))
+	parkedMust(t, store.SaveResumedSession(original, nil))
+	// Hold the recovery after its work, while its lifecycle is still
+	// running and joinable.
+	hooks := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", "lifecycle_reservation_before_result_publication")
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	remove()
+	resume <- struct{}{}
+	pollDaemonTest(t, daemonTestWait, "the recovery's finished work", func() bool {
+		_, err := os.Stat(filepath.Join(hooks, "lifecycle_reservation_before_result_publication.reached"))
+		return err == nil
+	})
+	joined, err := state.startSuspendSession(ctx, id, core.SuspendConsent{})
+	parkedMust(t, err)
+	parkedMust(t, os.WriteFile(filepath.Join(hooks, "lifecycle_reservation_before_result_publication.continue"), nil, 0600))
+	_, err = waitStartedLifecycle(ctx, joined)
+	snapshot, snapshotErr := store.ActorSubmissionCheck(id, nil)
+	parkedMust(t, snapshotErr)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateRunning {
+		t.Fatalf("session after the settled recovery = %+v", snapshot)
+	}
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("joined Suspend of a session that kept running = %v, want a refusal", err)
+	}
+	if record, readErr := store.ReadDurableSessionRecord(id); readErr != nil || record.LastError != nil {
+		t.Fatalf("the refused join recorded a failure on the running session: %+v, %v", record, readErr)
+	}
+	select {
+	case outcome := <-recovered:
+		if outcome.report || outcome.err != nil {
+			t.Fatalf("recovery of a settled close = %+v, want a skip", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 }

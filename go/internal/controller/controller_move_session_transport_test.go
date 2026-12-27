@@ -26,13 +26,6 @@ func markCleanupDirtyForTest(peer *DirectPeerConfig) {
 	peer.Cleanup.markDirty()
 }
 
-// transferSameHostStream is the `#[cfg(all(test, unix))]`
-// `transfer_same_host_stream`.
-func transferSameHostStream(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, executor core.CommandExecutor, peer *DirectPeerConfig) error {
-	_, err := transferSameHostStreamConfig(source, sourcePath, destination, destinationPath, expectedSHA256, executor, peer.workerStreamConfig())
-	return err
-}
-
 func transportSSHBare(destination string) core.TargetsTargetLocator {
 	return core.TargetsTargetLocator{
 		Kind:      core.TargetsTargetLocatorSshBare,
@@ -82,33 +75,6 @@ func TestPreviewRouteIsReadOnlyAndClassifiesSameVsCrossHost(t *testing.T) {
 	}
 }
 
-func TestSameHostPipeTransfersOver128KiBAndVerifiesSha256(t *testing.T) {
-	dir := t.TempDir()
-	srcArchive := filepath.Join(dir, "src.hel.zip")
-	dstArchive := filepath.Join(dir, "dst/dst.hel.zip")
-
-	payload := make([]byte, 192*1024)
-	for i := range payload {
-		payload[i] = byte(i % 251)
-	}
-	transportWrite(t, srcArchive, payload)
-	sha := transportSHA256(payload)
-
-	src := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: dir}
-	dst := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: dir}
-
-	route, err := TransferArchive(&src, srcArchive, &dst, dstArchive, sha, core.ProcessExecutor{})
-	if err != nil {
-		t.Fatalf("same-host transfer: %v", err)
-	}
-	if route != core.TransferRouteSameHost {
-		t.Fatalf("route = %v, want SameHost", route)
-	}
-	if got := transportRead(t, dstArchive); !bytes.Equal(got, payload) {
-		t.Fatalf("destination archive differs: %d bytes, want %d", len(got), len(payload))
-	}
-}
-
 // twoHostLocalStreamPipe is `TwoHostLocalStreamPipe`: a StreamPipe that strips
 // `ssh ... <remote_cmd>` down to `bash -c <remote_cmd>` and delegates to the
 // real bounded-64 KiB [`ProcessStreamPipe`].
@@ -127,50 +93,10 @@ func (twoHostLocalStreamPipe) unwrapSSH(spec *core.CommandSpec) *core.CommandSpe
 	return &unwrapped
 }
 
-func (p twoHostLocalStreamPipe) Pipe(source *core.CommandSpec, destination *core.CommandSpec, expectedSHA256 *string) error {
+func (p twoHostLocalStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destination *core.CommandSpec) ([]byte, error) {
 	inner := NewProcessStreamPipe(core.ProcessExecutor{})
-	return inner.Pipe(p.unwrapSSH(source), p.unwrapSSH(destination), expectedSHA256)
+	return inner.PipeCaptureStdout(p.unwrapSSH(source), p.unwrapSSH(destination))
 }
-
-func (p twoHostLocalStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destination *core.CommandSpec, expectedSHA256 *string) ([]byte, error) {
-	return defaultPipeCaptureStdout(p, source, destination, expectedSHA256)
-}
-
-func TestDaemonStreamFallbackTransfersOver128KiBWithZeroDaemonDiskFiles(t *testing.T) {
-	dir := t.TempDir()
-	srcArchive := filepath.Join(dir, "src.hel.zip")
-	dstArchive := filepath.Join(dir, "dst.hel.zip")
-	daemonDir := filepath.Join(dir, "daemon-disk-watch")
-	if err := os.MkdirAll(daemonDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	payload := make([]byte, 160*1024)
-	for i := range payload {
-		payload[i] = byte((i * 13) % 251)
-	}
-	transportWrite(t, srcArchive, payload)
-	sha := transportSHA256(payload)
-
-	src := transportSSHBare("user@host-a")
-	dst := transportSSHBare("user@host-b")
-
-	if err := TransferDaemonStreamWithPipe(&src, srcArchive, &dst, dstArchive, sha, twoHostLocalStreamPipe{}); err != nil {
-		t.Fatalf("daemon stream transfer: %v", err)
-	}
-
-	if got := transportRead(t, dstArchive); !bytes.Equal(got, payload) {
-		t.Fatalf("destination archive differs: %d bytes, want %d", len(got), len(payload))
-	}
-	entries, err := os.ReadDir(daemonDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("daemon stream must not write temporary archive files to daemon disk, found %d", len(entries))
-	}
-}
-
 func TestForcedSshCommandsQuotePathsWithSpacesAndRejectUnsafeChars(t *testing.T) {
 	bare := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/w"}
 	keepDest := "/work/.mj/keep/sess 1"
@@ -256,9 +182,8 @@ func TestDaemonStreamPipeDoesNotHangWhenDestinationExitsEarly(t *testing.T) {
 	destSpec := core.NewCommandSpec("bash", []string{"-c", "exit 1"})
 
 	pipe := NewProcessStreamPipe(core.ProcessExecutor{})
-	zeros := strings.Repeat("0", 64)
 	done := make(chan error, 1)
-	go func() { done <- pipe.Pipe(&sourceSpec, &destSpec, &zeros) }()
+	go func() { _, err := pipe.PipeCaptureStdout(&sourceSpec, &destSpec); done <- err }()
 	var err error
 	select {
 	case err = <-done:
@@ -336,7 +261,7 @@ func TestProcessStreamPipeAppliesEnvCwdAndRemoteSpecsCarrySshSession(t *testing.
 	dstSpec := core.NewCommandSpec("bash", []string{"-c", "cat > " + shellQuote(dstFile)})
 
 	pipe := NewProcessStreamPipe(core.ProcessExecutor{})
-	if err := pipe.Pipe(&srcSpec, &dstSpec, nil); err != nil {
+	if _, err := pipe.PipeCaptureStdout(&srcSpec, &dstSpec); err != nil {
 		t.Fatalf("pipe with env and cwd: %v", err)
 	}
 	written := string(transportRead(t, dstFile))

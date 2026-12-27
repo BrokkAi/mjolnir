@@ -70,8 +70,7 @@ func TestCaptureCheckpointFromFencedRoot(t *testing.T) {
 	settings, err := json.Marshal(map[string]any{"harness_home": spec.HarnessHome})
 	checkpointNoError(t, err)
 	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, core.FencedWorkerSettingsFile), settings)
-	capture := captureSpecFromExport(&spec, filepath.Join(spec.RelayRoot, "fenced-stage"))
-	checkpointMust(CaptureCheckpoint(&capture, SystemGit{}))(t)
+	checkpointMust(ExportCheckpoint(&spec))(t)
 }
 
 func TestLegacyCloneRefusesDirtySubmoduleInExternalWorktree(t *testing.T) {

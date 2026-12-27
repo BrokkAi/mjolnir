@@ -1149,7 +1149,8 @@
     },
     "A container upgrade is in progress.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "A managed checkout is only offered for a directory target where the daemon supports it.": {
@@ -1687,6 +1688,7 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/RenameDialog.tsx",
+        "web/src/features/lifecycle/RetryContainerUpgradeDialog.tsx",
         "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx",
         "web/src/features/settings/ManagedSetupDialog.tsx",
@@ -1925,6 +1927,11 @@
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
+    "Cleanup of this session began while its container upgrade was kept, so it cannot be resumed, restarted, moved or upgraded. Only Destroy can go on.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
+      ]
+    },
     "Click to open. Alt-click opens beside the current session.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -2131,6 +2138,7 @@
     "Container replacement pending.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/lifecycle/RetryContainerUpgradeDialog.tsx",
         "web/src/features/move/MoveView.tsx"
       ]
     },
@@ -2364,6 +2372,11 @@
     "Could not load settings: %s": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Could not load the container upgrade: %s": {
+      "in": [
+        "web/src/features/lifecycle/RetryContainerUpgradeDialog.tsx"
       ]
     },
     "Could not load the diff: %s": {
@@ -2722,13 +2735,15 @@
     "Destroy…": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "Details": {
       "in": [
         "desktop/src/app/Connections.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/TranscriptRow.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Detect runtimes": {
@@ -3136,7 +3151,8 @@
     },
     "Failed": {
       "in": [
-        "desktop/src/app/model.ts"
+        "desktop/src/app/model.ts",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Fetching session detail": {
@@ -3962,6 +3978,11 @@
     "Loading the briefing…": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Loading the container upgrade…": {
+      "in": [
+        "web/src/features/lifecycle/RetryContainerUpgradeDialog.tsx"
       ]
     },
     "Loading your sessions…": {
@@ -5439,6 +5460,11 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Recovery options": {
+      "in": [
+        "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
     "Redo": {
       "in": [
         "desktop/electron/contextMenu.ts",
@@ -5706,8 +5732,7 @@
         "desktop/src/app/Conversation.tsx",
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/dashboard/DashboardView.tsx",
-        "web/src/features/notifications/InlineElicitationCard.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Resume & History": {
@@ -5775,6 +5800,7 @@
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/lifecycle/RetryContainerUpgradeDialog.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
         "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/move/MoveView.tsx",
@@ -5789,6 +5815,20 @@
     "Retry check": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Retry container upgrade": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/lifecycle/RetryContainerUpgradeDialog.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Retry container upgrade…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "Retry move": {
@@ -5806,6 +5846,11 @@
     "Retry queued prompt": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Retry upgrade": {
+      "in": [
+        "web/src/features/lifecycle/RetryContainerUpgradeDialog.tsx"
       ]
     },
     "Review": {
@@ -7320,6 +7365,11 @@
     "This session no longer exists.": {
       "in": [
         "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade or destroy the session; it cannot be resumed.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {

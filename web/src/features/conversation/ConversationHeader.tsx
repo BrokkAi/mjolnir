@@ -206,7 +206,7 @@ export function ConversationHeader({
   }, [sessionId]);
 
   const openModal = useCallback(
-    (kind: 'rename' | 'change-workspace' | 'container-settings' | 'suspend' | 'destroy') =>
+    (kind: 'rename' | 'change-workspace' | 'container-settings' | 'retry-container-upgrade' | 'suspend' | 'destroy') =>
       useLifecycleModal.getState().openModal({ kind, sessionId }),
     [sessionId],
   );
@@ -292,6 +292,12 @@ export function ConversationHeader({
       onSelect: () => openModal('container-settings'),
     },
     {
+      id: 'retry-upgrade',
+      label: t('Retry container upgrade'),
+      icon: <SlidersHorizontal className="size-4" />,
+      onSelect: () => openModal('retry-container-upgrade'),
+    },
+    {
       id: 'restart',
       label: t('Restart'),
       icon: <RotateCcw className="size-4" />,
@@ -346,6 +352,8 @@ export function ConversationHeader({
         );
       case 'container':
         return Boolean(capabilities.container_settings) && session.lifecycle === 'live';
+      case 'retry-upgrade':
+        return Boolean(capabilities.retry_container_upgrade);
       case 'restart':
         return Boolean(capabilities.restart) && session.verdict.restart === 'ready';
       case 'suspend':

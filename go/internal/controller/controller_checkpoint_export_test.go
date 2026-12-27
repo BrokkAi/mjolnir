@@ -931,7 +931,7 @@ func TestAStoppedSessionOnABranchWithNoCommitExportsItsWork(t *testing.T) {
 	empty := filepath.Join(fixture.temp, "empty")
 	store.TestGit(fixture.temp, []string{"init", "-q", empty})
 	exportWriteFile(t, filepath.Join(fixture.temp, "patch"), patch.Bytes)
-	store.TestGit(empty, []string{"apply", filepath.Join(fixture.temp, "patch")})
+	store.TestGit(empty, []string{"-c", "core.autocrlf=false", "apply", filepath.Join(fixture.temp, "patch")})
 	for _, name := range []string{"both.txt", "committed.txt", "latin.txt"} {
 		want, err := os.ReadFile(filepath.Join(fixture.work, name))
 		requireNoError(t, err)
