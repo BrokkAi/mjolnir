@@ -395,9 +395,10 @@ func TestSuspendRollbackKeepsSavedGitRefusal(t *testing.T) {
 	}
 }
 
-// sessionLog holds the slog lines a test writes. A refusal that points to
+// sessionLog holds the slog warnings a test writes. A refusal that points to
 // `mj trace --session` must log the missing path once, in a line that carries
-// the session's ID, which is what the trace keeps.
+// the session's ID, which is what the trace keeps, and at a level that a log
+// filter set to warnings keeps.
 type sessionLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -407,7 +408,7 @@ func captureSessionLog(t *testing.T) *sessionLog {
 	t.Helper()
 	logs := &sessionLog{}
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	return logs
 }

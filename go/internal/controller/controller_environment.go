@@ -1885,14 +1885,15 @@ type missingDirectory struct {
 // traceCommand is the command a refusal about the directory names so the
 // reader can find it. The refusal's words reach every client, so they name
 // no path; this writes the one daemon log line, scoped to the session, that
-// `mj trace --session` shows with the path. Call it only for a refusal that
-// is returned, once per refusal.
+// `mj trace --session` shows with the path. It is a warning so that a log
+// filter set to warnings keeps it. Call it only for a refusal that is
+// returned, once per refusal.
 func (m *missingDirectory) traceCommand(sessionID string) string {
 	attributes := []any{"session_id", sessionID, "path", m.path}
 	if m.sshHost != "" {
 		attributes = append(attributes, "ssh_host", m.sshHost)
 	}
-	slog.Info("refused: the session's working directory is missing", attributes...)
+	slog.Warn("refused: the session's working directory is missing", attributes...)
 	return core.MjCommand("trace --session " + sessionID)
 }
 
