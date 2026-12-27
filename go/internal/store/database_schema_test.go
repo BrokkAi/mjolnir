@@ -2857,6 +2857,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < mirrorCaptureRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_mirror_captures")
+	}
 	if version < harnessTouchRevision {
 		for _, column := range []string{"harness_touch_ordinal", "harness_touch_digest", "harness_touch_base_ordinal", "harness_touch_base_digest"} {
 			schemaTestExecWhenColumn(t, connection, "materialized_sessions", column, "ALTER TABLE materialized_sessions DROP COLUMN "+column)
@@ -6535,4 +6538,56 @@ func TestHarnessTouchFollowsTheFrontierItWasRecordedAt(t *testing.T) {
 		{CommandID: "cancel", AcceptedOrdinal: 18, CommandDigest: "digest", Kind: core.RelayCommandKindCancelUserShell},
 	}}, core.MaterializedSessionMutation{StartedCommandID: "cancel"})
 	expect("a shell cancellation accepted and started in one page", 17)
+}
+
+// A mirror generation keeps the harness and profile its session named when it
+// was published, through later changes of the session and through a Rename.
+// The mirrors from before revision 240 take the session's at the upgrade. A
+// generation an older daemon published records none and reads as before.
+func TestMirrorCaptureFollowsTheGenerationItWasRecordedAt(t *testing.T) {
+	const child = "MJ_TEST_MIRROR_CAPTURE_GENERATION"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestMirrorCaptureFollowsTheGenerationItWasRecordedAt")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	record := session("kept", "project")
+	schemaTestSaveSession(t, path, record)
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "INSERT INTO session_mirrors(session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES ('kept', 1, 0, '2026-01-01T00:00:00Z', 'one', '{}')")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, mirrorCaptureRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { schemaTestMust(t, writer.Shutdown()) }()
+	expect := func(step string, want *MirrorCapture) {
+		t.Helper()
+		mirror, err := LoadPublishedGeneration("kept")
+		schemaTestMust(t, err)
+		if !reflect.DeepEqual(mirror.Capture, want) {
+			t.Fatalf("%s: capture %+v, want %+v", step, mirror.Capture, want)
+		}
+	}
+	original := &MirrorCapture{HarnessKind: string(record.HarnessKind), ProfileID: record.LastProfile}
+	expect("a mirror from before revision 240", original)
+	changed := record
+	changed.HarnessKind = core.HarnessKindClaude
+	changed.LastProfile = "claude"
+	schemaTestSaveSession(t, path, changed)
+	expect("after the session changed profile", original)
+	_, err := PublishGeneration("kept", 2, 0, "two", MirrorManifestSHA256([]byte("{}")), false)
+	schemaTestMust(t, err)
+	expect("a generation published under the new profile", &MirrorCapture{HarnessKind: string(core.HarnessKindClaude), ProfileID: "claude"})
+	_, err = RenameProfileReferences("claude", "renamed")
+	schemaTestMust(t, err)
+	expect("after a rename", &MirrorCapture{HarnessKind: string(core.HarnessKindClaude), ProfileID: "renamed"})
+	// An older daemon publishes without naming the new table.
+	schemaTestExec(t, db, "UPDATE session_mirrors SET generation=3, build_dir='three' WHERE session_id='kept'")
+	expect("a generation an older daemon published", nil)
 }

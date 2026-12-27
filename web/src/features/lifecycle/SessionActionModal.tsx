@@ -8,6 +8,7 @@ import { ContainerSettingsDialog } from './ContainerSettingsDialog';
 import { DestroyDialog } from './DestroyDialog';
 import { DialogButton, ModalFrame } from './ModalFrame';
 import { RenameDialog } from './RenameDialog';
+import { RetryContainerUpgradeDialog } from './RetryContainerUpgradeDialog';
 import { SuspendDialog } from './SuspendDialog';
 import { useLifecycleModal, type SessionModalAction } from './useLifecycleModal';
 import { WorkspacePickerDialog } from './WorkspacePickerDialog';
@@ -20,6 +21,7 @@ const TITLES: Record<SessionModalAction['kind'], () => string> = {
   'change-workspace': () => t('Change workspace'),
   suspend: () => t('Suspend session'),
   'container-settings': () => t('Container settings'),
+  'retry-container-upgrade': () => t('Retry container upgrade'),
   destroy: () => t('Destroy session'),
 };
 
@@ -111,6 +113,8 @@ export function SessionActionModal() {
           onClose={closeModal}
         />
       );
+    case 'retry-container-upgrade':
+      return <RetryContainerUpgradeDialog session={session} onClose={closeModal} />;
     case 'destroy':
       return <DestroyDialog session={session} onClose={closeModal} />;
   }

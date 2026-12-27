@@ -251,8 +251,9 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	)
 	config.Profiles["bedrock"] = claude
 	// One probe a round: doctor asks once for each system sessions can run on,
-	// and with no target offered that is this machine's alone.
-	oneHost := core.DefaultConfig()
+	// and only localhost is offered. An empty offer would include every
+	// configured runtime, including Linux containers on Windows.
+	oneHost := offeredTargets(&config, nil)
 	for range 3 {
 		for _, check := range harnessChecks(configStatus{Value: &config}, &oneHost, aws) {
 			if check.ID == "harness.profile:bedrock" {

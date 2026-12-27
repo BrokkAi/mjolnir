@@ -955,7 +955,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 		return windowsTargetUnsupported{core.RefusalPreconditionf("Move is not yet supported on Windows targets")}
 	}
 	if operation == "resume" && (sourceKnown && sourceWindows != destinationWindows || !sourceKnown && destinationWindows) {
-		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.")}
+		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.").Final()}
 	}
 	if sourceWindows && c.State.Subagents.ContainsKey(sessionID) {
 		if owns, known := c.State.OwnsEnvironment(sessionID); known && owns {

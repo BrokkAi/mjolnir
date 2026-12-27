@@ -6872,6 +6872,18 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older builds neither read nor name the new table. Its row
+	// counts only for the generation it names, and an older daemon publishes
+	// a newer generation without one, so that generation reads as before this
+	// revision: as the harness and profile the session names. The mirrors
+	// from before it take the session's harness and profile now, which is
+	// what every reader used for them until now (see migrateMirrorCapture).
+	if version < mirrorCaptureRevision {
+		if err := migrateMirrorCapture(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7135,6 +7147,35 @@ func migrateHarnessTouch(connection *Connection) error {
 	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
              VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
          PRAGMA user_version=%[1]d;`, harnessTouchRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateMirrorCapture is revision 240: session_mirror_captures records the
+// harness and profile under which the session published its mirror
+// generation, the ones whose worker wrote its native history. A mirror from
+// before it gets the session's harness and profile at the upgrade: readers
+// assumed them until now, and recording them keeps a later change of the
+// session's profile from changing the mirror's. O(sessions) on narrow rows.
+func migrateMirrorCapture(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_mirror_captures (
+            session_id TEXT PRIMARY KEY REFERENCES session_mirrors(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL,
+            harness_kind TEXT NOT NULL,
+            profile_id TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO session_mirror_captures(session_id, generation, harness_kind, profile_id)
+            SELECT m.session_id, m.generation, s.harness_kind, s.last_profile
+            FROM session_mirrors m JOIN sessions s ON s.session_id=m.session_id;
+        INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, mirrorCaptureRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -31,6 +31,20 @@ type SessionMirrorRecord struct {
 	// IsSealed: the published generation is the one a lifecycle transition
 	// sealed as final.
 	IsSealed bool
+	// Capture is the harness and profile whose worker wrote the generation's
+	// native history; nil for a generation an older daemon published.
+	Capture *MirrorCapture
+}
+
+// MirrorCapture is the harness and profile the session named when it
+// published a mirror generation. They are the ones whose worker wrote the
+// generation's native history: every change of them happens under the
+// session's sync exclusion and is saved before a worker that runs under them
+// can sync. HarnessKind is the stored text, which can name a harness this
+// build no longer supports.
+type MirrorCapture struct {
+	HarnessKind string
+	ProfileID   string
 }
 
 // MirrorManifestSHA256 identifies the exact encoded inventory, before any
@@ -179,6 +193,16 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 		sessionID, generation, captureOrdinal, publishedAt, buildDir, manifestSHA256); err != nil {
 		return nil, err
 	}
+	// The session's stored harness and profile are the ones its worker runs
+	// under (see MirrorCapture).
+	captured, err := changedRows(tx.Exec("INSERT INTO session_mirror_captures (session_id, generation, harness_kind, profile_id) SELECT session_id, ?2, harness_kind, last_profile FROM sessions WHERE session_id=?1 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, harness_kind=excluded.harness_kind, profile_id=excluded.profile_id",
+		sessionID, generation))
+	if err != nil {
+		return nil, err
+	}
+	if captured != 1 {
+		return nil, errors.New("mirror session is missing")
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -286,13 +310,17 @@ func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 	}
 	defer connection.Close()
 	var record SessionMirrorRecord
-	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, m.manifest_sha256, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=?1", sessionID).
-		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.LegacyManifestJSON, &record.manifestSHA256, &record.IsSealed)
+	var harness, profile sql.NullString
+	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, m.manifest_sha256, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation), c.harness_kind, c.profile_id FROM session_mirrors m LEFT JOIN session_mirror_captures c ON c.session_id=m.session_id AND c.generation=m.generation WHERE m.session_id=?1", sessionID).
+		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.LegacyManifestJSON, &record.manifestSHA256, &record.IsSealed, &harness, &profile)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if harness.Valid && profile.Valid {
+		record.Capture = &MirrorCapture{HarnessKind: harness.String, ProfileID: profile.String}
 	}
 	return &record, nil
 }

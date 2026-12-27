@@ -5,7 +5,6 @@
 package worker
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -36,11 +35,7 @@ func TestWorkerCheckpointEntrypointsRestoreNativeGoalAccounting(t *testing.T) {
 	temp := t.TempDir()
 	spec, archivePath := checkpointTestsFixture(t, temp)
 	expected := codexGoalTestFixture(t, spec.HarnessHome, spec.Session.NativeSessionID, "keep working")
-	encoded, err := json.Marshal(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ExportFromSpecReader(bytes.NewReader(encoded)); err != nil {
+	if _, err := checkpoint.ExportCheckpointWithNativeState(&spec, checkpoint.SystemGit{}, checkpointNativeState{}); err != nil {
 		t.Fatal(err)
 	}
 	targetHome := filepath.Join(temp, "restored-home")
@@ -53,7 +48,7 @@ func TestWorkerCheckpointEntrypointsRestoreNativeGoalAccounting(t *testing.T) {
 		QueuePolicy:   checkpoint.QueueRestorePolicyRestore,
 	}
 	restorePath := filepath.Join(temp, "restore.json")
-	encoded, err = json.Marshal(restoreSpec)
+	encoded, err := json.Marshal(restoreSpec)
 	if err != nil {
 		t.Fatal(err)
 	}

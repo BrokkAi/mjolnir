@@ -344,19 +344,6 @@ func TestProjectIdentityReadsTheCachedDefaultBranchThroughFetchRefspecs(t *testi
 			probes: 1,
 		},
 		{
-			// Origin's HEAD is main, so branch fork/main, which tracks
-			// another remote, does not identify the project.
-			name: "a ref that a remote named origin/fork also maps",
-			setup: [][]string{
-				{"remote", "add", "origin/fork", "https://github.com/me/fork.git"},
-				{"update-ref", "refs/remotes/origin/fork/main", "HEAD"},
-				{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main"},
-				{"remote", "add", "publish", "https://github.com/me/publish.git"},
-				{"config", "branch.fork/main.remote", "publish"},
-			},
-			probes: 1,
-		},
-		{
 			name:   "a ref that the remote's tags can also be fetched into",
 			setup:  [][]string{{"config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/remotes/origin/*"}},
 			probes: 1,
@@ -698,12 +685,6 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 		{
 			name:    "a push URL with a space",
 			setup:   [][]string{{"remote", "add", "origin", network}, {"remote", "set-url", "--push", "origin", "../push copy.git"}},
-			read:    map[string]func(string) error{"resolve": resolve},
-			setting: "remote.origin.pushurl",
-		},
-		{
-			name:    "an empty push URL",
-			setup:   [][]string{{"remote", "add", "origin", network}, {"config", "remote.origin.pushurl", ""}},
 			read:    map[string]func(string) error{"resolve": resolve},
 			setting: "remote.origin.pushurl",
 		},

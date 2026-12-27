@@ -5,6 +5,7 @@ import { hasStartupAttention } from '../../../stores/selectors';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, liveRow, priorityActivity, priorityNotifications, priorityItem, snapshot } from '../../../test-utils';
+import { InlineElicitationCard } from '../InlineElicitationCard';
 import NotificationsView from '../NotificationsView';
 import { ToastContainer } from '../../../components/shell/ToastContainer';
 
@@ -697,4 +698,19 @@ it.each([
   expect(action).toBeDefined();
   if (action?.action !== 'prompt') throw new Error('missing prompt');
   expect(action.dismiss_priority_item).toBe(dismiss ? id : undefined);
+});
+
+it('explains a held upgrade instead of asking for Resume to answer', () => {
+  const held = liveRow('s1', {
+    lifecycle: 'failed',
+    state: 'error',
+    capabilities: { ...row.capabilities, open: false, resume: false, read_history: false },
+    verdict: { ...row.verdict, container_upgrade: 'held' },
+    pending_elicitations: [{ id: 'q1', message: 'Choose one', fields: [] }],
+  });
+  useSessionStore.getState().applySnapshot(snapshot([held]));
+  render(<InlineElicitationCard row={held} />);
+  expect(screen.getByText('Failed')).toBeInTheDocument();
+  expect(screen.getByText(/Only Destroy can go on/)).toBeInTheDocument();
+  expect(screen.queryByText('Resume the session to answer.')).toBeNull();
 });

@@ -660,7 +660,7 @@ func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) e
 		return core.HeldContainerUpgradeRefusal(sessionID)
 	}
 	if intent.IsCommittedContainerUpgrade() {
-		return core.RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
+		return core.CommittedContainerUpgradeRefusal(sessionID)
 	}
 	return nil
 }

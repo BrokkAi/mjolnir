@@ -1021,9 +1021,13 @@ exec git upload-pack .
 				t.Fatalf("origin changed to %q", got)
 			}
 			if tc.url == "team-ssh:private.git" {
+				// Probe the target's Git, which may differ from the local Git.
 				// Older Git appends to the URL list even after an empty value.
 				const https = "https://github.com/example/private.git"
-				if store.TestGit(root, []string{"-c", "remote.origin.url=", "-c", "remote.origin.url=" + https, "remote", "get-url", "origin"}) != https {
+				got, probeErr := managedGitStdout(executor, tc.target, repo,
+					[]string{"-c", "remote.origin.url=", "-c", "remote.origin.url=" + https, "remote", "get-url", "origin"}, "probe origin URL reset")
+				requireNoError(t, probeErr)
+				if got != https {
 					requireErrorContains(t, err, "fetch origin failed")
 					return
 				}

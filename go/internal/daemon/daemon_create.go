@@ -321,7 +321,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		bundleID, project = parent.BundleID, inherited
 		bundleSize = config.BundleContainerSize(bundleID)
 	}
-	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID), bundleSize)
+	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, targetID, bundleSize)
 	if sized {
 		// The published-resolution size is checked now, before placement
 		// selection; admission re-resolves against its own capacity sample

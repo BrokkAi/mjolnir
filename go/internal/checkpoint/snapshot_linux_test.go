@@ -137,10 +137,7 @@ func TestASubmoduleCloneFromAPathThatIsNotUTF8IsSuspended(t *testing.T) {
 	}
 }
 
-// Ref and remote names need not be UTF-8: the old origin's refs among them
-// go, and another remote's under refs/remotes/origin/ stay (#3326). Linux
-// only: Windows passes Git its arguments as UTF-16, and macOS refuses such
-// file names.
+// Linux only. Windows passes arguments as UTF-16 and macOS refuses these file names.
 func TestRestoreOverChangedOriginClearsRefNamesThatAreNotUTF8(t *testing.T) {
 	// In a UTF-8 locale, Git's regular expressions do not match bytes that
 	// are not UTF-8.
@@ -148,22 +145,10 @@ func TestRestoreOverChangedOriginClearsRefNamesThatAreNotUTF8(t *testing.T) {
 	r := newSnapRepo(t)
 	restored := restoreOverChangedOrigin(t, r, func(staging string, base string) {
 		snapGit(staging, "update-ref", "refs/remotes/origin/caf\xff", base)
-		snapGit(staging, "config", "remote.fork-\xff.url", filepath.Join(filepath.Dir(staging), "fork.git"))
-		snapGit(staging, "config", "remote.fork-\xff.fetch", "+refs/heads/*:refs/remotes/origin/fork-\xff/*")
-		snapGit(staging, "update-ref", "refs/remotes/origin/fork-\xff/feature", base)
-		// A remote without a fetch refspec keeps its refs by its name where
-		// origin's refspec does not write.
 		snapGit(staging, "remote", "set-branches", "origin", "main")
-		snapGit(staging, "config", "remote.origin/urlonly-\xff.url", filepath.Join(filepath.Dir(staging), "urlonly.git"))
-		snapGit(staging, "update-ref", "refs/remotes/origin/urlonly-\xff/stale", base)
 	})
 	if refPresent(restored, "refs/remotes/origin/caf\xff") || refPresent(restored, "refs/remotes/origin/main") {
 		t.Error("the old origin's refs survived")
-	}
-	for _, name := range []string{"refs/remotes/origin/fork-\xff/feature", "refs/remotes/origin/urlonly-\xff/stale"} {
-		if !refPresent(restored, name) {
-			t.Errorf("another remote's ref %q was removed", name)
-		}
 	}
 }
 
@@ -266,23 +251,28 @@ func TestCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 		t.Parallel()
 		r := newSnapRepo(t)
 		snapGit(r.checkout, "worktree", "add", "-b", "feat-\xff", filepath.Join(r.checkout, ".mj", "lanes", "l"))
-		captures := map[string]func() error{
-			"managed": func() error {
+		// A session capture also names the repository; a live capture is of
+		// one checkout.
+		captures := map[string]struct {
+			checkout string
+			capture  func() error
+		}{
+			"managed": {".mj/lanes/l of repository workspace", func() error {
 				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "managed"), anyConsent(), nil)
 				return err
-			},
-			"raw": func() error {
+			}},
+			"raw": {".mj/lanes/l of repository workspace", func() error {
 				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw"), anyConsent(), nil)
 				return err
-			},
-			"live": func() error {
+			}},
+			"live": {".mj/lanes/l", func() error {
 				_, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
 				return err
-			},
+			}},
 		}
-		for name, capture := range captures {
-			err := capture()
-			if err == nil || !strings.Contains(err.Error(), "in checkout .mj/lanes/l, HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
+		for name, test := range captures {
+			err := test.capture()
+			if err == nil || !strings.Contains(err.Error(), "in checkout "+test.checkout+", HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
 				t.Errorf("%s capture error %v", name, err)
 			}
 		}

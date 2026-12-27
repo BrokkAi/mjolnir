@@ -307,6 +307,7 @@ type ResumeRow struct {
 	// informational only; it does not affect visibility or dispatch a
 	// provider write.
 	nativelyArchived  bool
+	retryUpgrade      bool
 	unavailableReason *string
 	// missingGitRepo is unavailableReason's cause when the session's directory
 	// is in no Git repository.
@@ -1613,10 +1614,19 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 			}
 		default:
 		}
-		if id, ok := row.sessionID(); operation != nil && !(ok && b.verdict(id).MoveRetry) {
-			operation = nil
+		if id, ok := row.sessionID(); ok {
+			verdict := b.verdict(id)
+			if dialog.tab == ResumeTabHel {
+				if verdict.ContainerUpgrade == core.ContainerUpgradeDispositionCommitted && verdict.ContainerUpgradeRetry.Offered() {
+					row.retryUpgrade = true
+				} else if refusal := upgradeRecoveryRefusal(id, verdict); refusal != "" {
+					row.unavailableReason = &refusal
+				}
+			}
+			if verdict.MoveRetry {
+				row.moveRecovery = operation
+			}
 		}
-		row.moveRecovery = operation
 	}
 	// The list control's identity is computed here, off the loop, and shared
 	// with the control, so a keystroke does not format every row key.
@@ -2863,6 +2873,10 @@ func (d *DashboardState) activateSelectedResumeRow(row *ResumeRow) DashboardActi
 		}
 		return DashboardActionNone{}
 	}
+	if row.retryUpgrade {
+		d.CancelModal()
+		return DashboardActionPreviewContainerUpgrade{SessionID: row.key.ID, UpgradeOnly: true}
+	}
 	if row.moveRecovery != nil {
 		confirm := newConfirmDialog(ConfirmationRecoverMove{Operation: *row.moveRecovery})
 		d.mode = ModeConfirm{&confirm}
@@ -3375,7 +3389,11 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	case ResumeTabLive:
 		openLabel = l10n.T("Open")
 	case ResumeTabHel:
-		openLabel = l10n.T("Resume")
+		if selected != nil && selected.retryUpgrade {
+			openLabel = l10n.T("Retry upgrade")
+		} else {
+			openLabel = l10n.T("Resume")
+		}
 	case ResumeTabImport:
 		openLabel = importLabel
 	default:

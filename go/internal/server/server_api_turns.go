@@ -360,6 +360,9 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			}()
 		}
 	}()
+	// last is the session as the latest pass saw it, so the deadline can say
+	// what the prompt was still waiting for.
+	var last *ViewerSession
 	for {
 		ready, wake := false, false
 		{
@@ -376,6 +379,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			if err != nil {
 				return 0, err
 			}
+			last = session
 			parked := session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
 			if session.Capabilities.Prompt && !parked {
 				ready, wake = true, true
@@ -429,9 +433,14 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			}
 		case <-deadline.C:
 			RecordRequestWait(ctx, time.Since(waitStarted))
+			if last != nil && awaitingWorkerReport(last) && last.RelayState != nil && *last.RelayState != RelayStateConnected {
+				return 0, ApiFailureConflictf(
+					"this session's worker did not report within %d seconds (relay state %s), so the prompt was not submitted; check `%s` before trying again",
+					int(promptReadinessWait/time.Second), string(*last.RelayState), core.MjCommand("sessions --session "+last.ID))
+			}
 			return 0, ApiFailureConflictf(
-				"this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again",
-				int(promptReadinessWait/time.Second))
+				"this session is not ready to take a prompt after %d seconds; check `%s` for its startup or lifecycle operation before trying again",
+				int(promptReadinessWait/time.Second), core.MjCommand("sessions"))
 		case <-hold.withdrawnReady():
 			RecordRequestWait(ctx, time.Since(waitStarted))
 			return 0, withdrawnPrompt()
@@ -605,6 +614,9 @@ const promptReadinessWait = 60 * time.Second
 // Each case is one whole message, worded in the language of the request it
 // answers.
 func promptRefusal(session *ViewerSession) *ApiFailure {
+	if refusal := upgradeRefusal(session); refusal != nil {
+		return refusal
+	}
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
 		return ApiFailureConflictf("this session cannot take a prompt right now")
 	}
@@ -650,7 +662,11 @@ func promptRefusal(session *ViewerSession) *ApiFailure {
 }
 
 // isComingUp reports whether a session is on its way to taking prompts:
-// provisioning, or provisioned and waiting for its worker to attach.
+// provisioning, or provisioned and waiting for its worker to attach. Resume
+// records a session running before the daemon's relay first reads its
+// worker, so a running session whose relay is not connected yet is coming up
+// too. The relay actor goes on retrying or restarting a worker it cannot
+// reach until the session's record is terminal, which stillLive notices.
 func isComingUp(session *ViewerSession) bool {
 	if !stillLive(session) {
 		return false
@@ -659,7 +675,19 @@ func isComingUp(session *ViewerSession) bool {
 		return true
 	}
 	stored, ok := core.SessionStateFromStored(session.State)
-	return ok && (stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected)
+	if !ok {
+		return false
+	}
+	if stored == core.SessionStateRunning {
+		return session.RelayState == nil || *session.RelayState != RelayStateConnected
+	}
+	return stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected
+}
+
+// awaitingWorkerReport reports whether a session waits only for its worker's
+// first report: it is running and no lifecycle work holds it.
+func awaitingWorkerReport(session *ViewerSession) bool {
+	return session.State == core.SessionStateRunning.AsStr() && session.Operation == nil && !session.Transitioning
 }
 
 // stillLive reports whether a session is starting or running without a

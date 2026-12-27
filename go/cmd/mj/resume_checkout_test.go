@@ -73,6 +73,11 @@ func importKimiConversation(t *testing.T, local localSession, id, directory stri
 	}
 	for session, record := range saved.Sessions.All() {
 		if record.NativeSessionID != nil && *record.NativeSessionID == id {
+			// Resume decides from these whether the session's host runs
+			// Windows; without them it is refused on a Windows host.
+			if record.TargetRuntime == nil {
+				t.Fatalf("the import of %s recorded no target access settings", id)
+			}
 			return session
 		}
 	}

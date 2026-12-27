@@ -583,37 +583,74 @@ func (q *remedyQuoter) snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	return " -C " + q.arg(checkout.CheckoutPath)
 }
 
-// nestedCheckoutError is an error from a checkout nested in the one being
-// captured: a linked worktree or a submodule, at a slash path relative to it.
-// Its text names the checkout in the same layer as the cause, because a
-// remedy such as `git update-ref -d refs/stash` acts on whichever repository
-// it runs in, and readers that keep one layer of a chain
-// (core.ErrorChain(err)[0], targets.CommandErrorDetail) still show both.
-type nestedCheckoutError struct {
-	checkout string
+// checkoutError is an error from one checkout of a session: a repository's
+// root, or a checkout nested in it (a linked worktree or a submodule, at a
+// slash path relative to the root). Its text names the checkout in the same
+// layer as the cause, because a remedy such as `git update-ref -d refs/stash`
+// acts on whichever repository it runs in, and readers that keep one layer of
+// a chain (core.ErrorChain(err)[0], targets.CommandErrorDetail) still show
+// both. An empty RepositoryID is a checkout whose repository its caller names.
+type checkoutError struct {
+	checkout CheckoutKey
 	err      error
 }
 
-func (e *nestedCheckoutError) Error() string {
-	return fmt.Sprintf("in checkout %s, %s", core.VisiblePath(e.checkout), e.err)
+func (e *checkoutError) Error() string {
+	repository, checkout := core.VisiblePath(e.checkout.RepositoryID), core.VisiblePath(e.checkout.CheckoutPath)
+	switch {
+	case e.checkout.RepositoryID == "":
+		return fmt.Sprintf("in checkout %s, %s", checkout, e.err)
+	case e.checkout.CheckoutPath == "":
+		return fmt.Sprintf("in repository %s, %s", repository, e.err)
+	default:
+		return fmt.Sprintf("in checkout %s of repository %s, %s", checkout, repository, e.err)
+	}
 }
 
-func (e *nestedCheckoutError) Unwrap() error { return e.err }
+func (e *checkoutError) Unwrap() error { return e.err }
 
 // inNestedCheckout names the nested checkout at path, relative to the
 // checkout being captured, in an error that came from inside it. The
-// repository root (path "") is named by its caller, and a typed refusal
+// repository root (path "") is named by sessionError, and a typed refusal
 // already names its checkout; both are returned as they are. An error from a
 // checkout nested inside this one is named by the joined path.
 func inNestedCheckout(path string, err error) error {
 	if err == nil || path == "" || isSnapshotRefused(err) {
 		return err
 	}
-	path = filepath.ToSlash(path)
-	if inner, ok := err.(*nestedCheckoutError); ok {
-		return &nestedCheckoutError{checkout: nestedCheckoutKey(CheckoutKey{CheckoutPath: path}, inner.checkout).CheckoutPath, err: inner.err}
+	outer := CheckoutKey{CheckoutPath: filepath.ToSlash(path)}
+	if inner, ok := err.(*checkoutError); ok {
+		return &checkoutError{checkout: nestedCheckoutKey(outer, inner.checkout.CheckoutPath), err: inner.err}
 	}
-	return &nestedCheckoutError{checkout: path, err: err}
+	return &checkoutError{checkout: outer, err: err}
+}
+
+// sessionError names the session's repository id in an error that came from
+// it, together with the checkout in it that inNestedCheckout named. A typed
+// refusal already names its checkout, and an error that names its repository
+// keeps that name; both are returned as they are.
+func sessionError(id string, err error) error {
+	if err == nil || isSnapshotRefused(err) {
+		return err
+	}
+	if inner, ok := err.(*checkoutError); ok {
+		if inner.checkout.RepositoryID != "" {
+			return err
+		}
+		return &checkoutError{checkout: CheckoutKey{RepositoryID: id, CheckoutPath: inner.checkout.CheckoutPath}, err: inner.err}
+	}
+	return &checkoutError{checkout: repositoryKey(id), err: err}
+}
+
+// eachRepository visits a session's repositories in order, stopping at the
+// first error, which names the repository it came from.
+func eachRepository(repositories []RepositoryInput, visit func(repository RepositoryInput) error) error {
+	for _, repository := range repositories {
+		if err := visit(repository); err != nil {
+			return sessionError(repository.ID, err)
+		}
+	}
+	return nil
 }
 
 func isSnapshotRefused(err error) bool {
@@ -947,11 +984,6 @@ type WorkspaceInventory struct {
 	Raw                   bool                        `json:"raw"`
 	RemoteRefsStale       bool                        `json:"remote_refs_stale"`
 	Worktrees             []NestedInventory           `json:"worktrees"`
-
-	// canAbortOperation is whether Git can abort Operation, from the marker
-	// operation matched. Not serialized: only CaptureSessionSnapshot reads it,
-	// from inventories it collected itself.
-	canAbortOperation bool
 }
 
 func (w WorkspaceInventory) MarshalJSON() ([]byte, error) {
@@ -1651,8 +1683,8 @@ func emptyCommit(runner GitCommandRunner, checkout string) (string, error) {
 	return trimOutput(output, "decode the empty commit id")
 }
 
-// operation reports the Git operation in progress in checkout and whether Git can abort it.
-func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, bool, error) {
+// operation reports the Git operation in progress in checkout.
+func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
 	candidates := []struct {
 		name string
 		kind GitOperationKind
@@ -1676,18 +1708,18 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 	// One Git process locates every candidate.
 	located, err := gitPaths(runner, checkout, append(names, "reftable"))
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	reftable := located[len(candidates)][1]
 	for index, candidate := range candidates {
 		path := located[index][1]
 		exists, err := checkpointTryExists(path)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD" || candidate.name == "MERGE_AUTOSTASH") {
 			if exists, err = reftableHolds(runner, checkout, reftable, candidate.name); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 		}
 		if !exists {
@@ -1696,7 +1728,7 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 		if candidate.name == "rebase-apply" {
 			applying, err := checkpointTryExists(gitJoin(path, "applying"))
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if applying {
 				candidate.kind = core.GitOperationKindAm
@@ -1705,11 +1737,11 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 		if candidate.name == "sequencer" {
 			todo, err := os.ReadFile(gitJoin(path, "todo"))
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			todoText, err := gitDecodeUTF8(todo)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			for _, line := range gitLines(todoText) {
 				if strings.HasPrefix(line, "revert ") {
@@ -1718,9 +1750,9 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 				}
 			}
 		}
-		return &GitOperation{Checkout: key, Kind: candidate.kind}, candidate.name != "MERGE_AUTOSTASH", nil
+		return &GitOperation{Checkout: key, Kind: candidate.kind}, nil
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 // reftableHolds is whether checkout keeps name, such as REVERT_HEAD, as a ref in
@@ -1759,23 +1791,6 @@ func abortOperationArguments(kind GitOperationKind) [2]string {
 		return [2]string{"bisect", "reset"}
 	}
 	panic(fmt.Sprintf("unclassified Git operation kind %v", kind))
-}
-
-// prepareOperation aborts a managed checkout's operation. Managed callers
-// must stop every writer and hold exclusive checkout ownership from
-// inventory/consent through capture completion. External Git writers are
-// outside this contract; raw checkouts are never aborted.
-func prepareOperation(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, kind *GitOperationKind) (bool, error) {
-	if kind != nil {
-		if ownership.Raw {
-			return true, nil
-		}
-		arguments := abortOperationArguments(*kind)
-		if _, err := gitText(runner, checkout, arguments[:]); err != nil {
-			return false, err
-		}
-	}
-	return false, nil
 }
 
 func submoduleUncommittedState(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory) (bool, error) {
@@ -2912,27 +2927,17 @@ type originTracking struct {
 // TrackingRefFilter tells, from a checkout's fetch refspecs, whether a
 // remote-tracking ref shows what a selected set of remotes has.
 type TrackingRefFilter struct {
-	selected [][]string
-	others   [][]string
-	// unmapped are the remotes without a fetch refspec, selected or not.
+	selected         [][]string
 	selectedUnmapped []string
-	othersUnmapped   []string
 }
 
-// ReadTrackingRefFilter reads every remote's fetch refspecs once
-// (ReadFetchRefspecs). Every remote with a fetch refspec that is not selected
-// is another; remotes names the remotes without one that Owns must know of.
-func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []string, selected []string) (TrackingRefFilter, error) {
+// ReadTrackingRefFilter reads the fetch refspecs of the selected remotes
+// (ReadFetchRefspecs).
+func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, selected []string) (TrackingRefFilter, error) {
 	specs, err := ReadFetchRefspecs(runner, checkout)
 	if err != nil {
 		return TrackingRefFilter{}, err
 	}
-	return trackingRefFilterOf(specs, remotes, selected), nil
-}
-
-// trackingRefFilterOf is ReadTrackingRefFilter's filter for specs, every
-// remote's fetch refspecs.
-func trackingRefFilterOf(specs map[string][]string, remotes []string, selected []string) TrackingRefFilter {
 	var filter TrackingRefFilter
 	for _, remote := range selected {
 		filter.selected = append(filter.selected, specs[remote])
@@ -2940,23 +2945,13 @@ func trackingRefFilterOf(specs map[string][]string, remotes []string, selected [
 			filter.selectedUnmapped = append(filter.selectedUnmapped, remote)
 		}
 	}
-	for _, remote := range slices.Sorted(maps.Keys(specs)) {
-		if !slices.Contains(selected, remote) {
-			filter.others = append(filter.others, specs[remote])
-		}
-	}
-	for _, remote := range remotes {
-		if len(specs[remote]) == 0 && !slices.Contains(selected, remote) {
-			filter.othersUnmapped = append(filter.othersUnmapped, remote)
-		}
-	}
-	return filter
+	return filter, nil
 }
 
 // Classify tells whether a selected remote fetches destination, a ref under
 // `refs/remotes/`, from one of its branches or tags. It is usable when no
-// other mapping can fill it; contested when one can: a mapping of another
-// remote, or a selected remote's from elsewhere, such as pull or review refs.
+// other mapping can fill it; contested when a selected remote's refspec also
+// maps it from elsewhere, such as pull or review refs.
 func (f TrackingRefFilter) Classify(destination string) (usable bool, contested bool) {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
 		return false, false
@@ -2977,28 +2972,16 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 	if !tracked {
 		return false, false
 	}
-	for _, specs := range f.others {
-		if len(core.FetchRefspecSources(specs, destination)) > 0 {
-			contested = true
-		}
-	}
 	return !contested, contested
 }
 
 // Owns tells whether destination, a ref under `refs/remotes/`, is a selected
 // remote's: a fetch refspec of a selected remote maps it from a branch, a tag,
 // the remote's HEAD or a shorthand name, none maps it from another ref such as
-// a pull request's, which a clone does not fetch, and no refspec of another
-// remote maps it. Git, too, takes a tracking ref as a remote's by its
-// refspecs, and refuses to track one that several remotes map. A remote
-// without a fetch refspec owns the refs under `refs/remotes/<name>/` by name,
-// unless another such remote's name also covers them.
+// a pull request's, which a clone does not fetch. A selected remote without a
+// fetch refspec owns the refs under `refs/remotes/<name>/` by name.
 func (f TrackingRefFilter) Owns(destination string) bool {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
-		return false
-	}
-	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
-	if slices.ContainsFunc(f.others, maps) {
 		return false
 	}
 	eligible := func(source string) bool {
@@ -3017,25 +3000,12 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 		return true
 	}
 	named := func(remote string) bool { return strings.HasPrefix(destination, "refs/remotes/"+remote+"/") }
-	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
-}
-
-// Mapped tells whether a fetch refspec of a selected remote, and whether one
-// of another remote, maps destination, a ref under `refs/remotes/`, from any
-// source. Classify and Owns tell whether a ref shows what a remote has; this
-// tells which remotes' fetches could write it, which is what removing a
-// remote's refs must know.
-func (f TrackingRefFilter) Mapped(destination string) (selected bool, others bool) {
-	if !strings.HasPrefix(destination, "refs/remotes/") {
-		return false, false
-	}
-	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
-	return slices.ContainsFunc(f.selected, maps), slices.ContainsFunc(f.others, maps)
+	return slices.ContainsFunc(f.selectedUnmapped, named)
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
 	// Classify needs no remote without a fetch refspec.
-	filter, err := ReadTrackingRefFilter(runner, checkout, nil, []string{"origin"})
+	filter, err := ReadTrackingRefFilter(runner, checkout, []string{"origin"})
 	if err != nil {
 		return originTracking{}, err
 	}
@@ -3808,13 +3778,6 @@ func (s *SessionSnapshot) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(s), false)
 }
 
-func sessionError(id string, err error) error {
-	if isSnapshotRefused(err) {
-		return err
-	}
-	return fmt.Errorf("snapshot repository %s: %w", id, err)
-}
-
 func repositoryKey(id string) CheckoutKey {
 	return CheckoutKey{RepositoryID: id, CheckoutPath: ""}
 }
@@ -3831,7 +3794,7 @@ func inPlaceOnlyMode(runner GitCommandRunner, checkout string, ownership Checkou
 }
 
 func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key CheckoutKey) (WorkspaceInventory, error) {
-	operation, canAbort, err := operation(runner, checkout, key)
+	operation, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -3851,7 +3814,6 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 		OriginMissing:      true,
 		ObservedOrigin:     nil,
 		Operation:          operation,
-		canAbortOperation:  canAbort,
 		Raw:                true,
 		HiddenTrackedEdits: hiddenEdits,
 	}, nil
@@ -3864,11 +3826,7 @@ type captureMode struct {
 	inventory *WorkspaceInventory
 }
 
-// CaptureSessionSnapshot inventories every repository and decides consent
-// for the complete session before the first abort or other mutation.
-// The caller must have stopped all writers to managed checkouts and hold
-// their exclusive ownership until
-// capture returns. Raw checkouts are never aborted.
+// CaptureSessionSnapshot checks all repositories before capturing any.
 func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInput, consent SessionCaptureConsent) (SessionSnapshot, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
 	none := CaptureConsent{}
@@ -3878,135 +3836,80 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 		}
 		return none
 	}
+	if err := rejectDuplicateRepositoryIDs(repositories); err != nil {
+		return SessionSnapshot{}, err
+	}
 	inventories := map[string]*captureMode{}
-	for _, repository := range repositories {
-		if _, ok := inventories[repository.ID]; ok {
-			return SessionSnapshot{}, fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
-		}
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
 		inPlace := false
 		if !historyCutoff {
 			mode, err := inPlaceOnlyMode(runner, repository.Checkout, repository.Ownership, repository.OriginOverride)
 			if err != nil {
-				return SessionSnapshot{}, err
+				return err
 			}
 			inPlace = mode
 		}
 		keep, err := consentFor(repository.ID).MoveKeep.OnSource()
 		if err != nil {
-			return SessionSnapshot{}, sessionError(repository.ID, err)
+			return err
 		}
 		mode := &captureMode{moveKeep: keep}
 		if !inPlace {
 			inventory, err := repositoryInventory(runner, repository, false)
 			if err != nil {
-				return SessionSnapshot{}, sessionError(repository.ID, err)
+				return err
 			}
 			mode.inventory = &inventory
 		}
 		inventories[repository.ID] = mode
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	deletionRoots, err := sessionTeardownRoots(runner, repositories)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		mode, ok := inventories[repository.ID]
 		if !ok {
-			return SessionSnapshot{}, errors.New("missing capture inventory")
+			return errors.New("missing capture inventory")
 		}
 		if mode.inventory == nil {
-			continue
+			return nil
 		}
-		if repository.Exclusions.Kind != ExclusionSourceCommits {
-			if err := inventoryOriginDependencies(runner, repository.Checkout, mode.inventory, repository.OriginOverride, deletionRoots); err != nil {
-				return SessionSnapshot{}, err
-			}
-		}
-		blockers, err := inventoryBlockers(mode.inventory)
-		if err != nil {
-			return SessionSnapshot{}, err
-		}
-		mode.inventory.Blockers = blockers
-	}
-	validate := func() error {
-		type pendingCheck struct {
-			repository RepositoryInput
-			raw        bool
-			inputs     core.SuspendPreflight
-		}
-		var pending []pendingCheck
-		for _, repository := range repositories {
-			if inventory := inventories[repository.ID].inventory; inventory != nil {
-				inputs, err := checkUnconditionalBlockers(inventory)
-				if err != nil {
-					return sessionError(repository.ID, err)
-				}
-				pending = append(pending, pendingCheck{repository, inventory.Raw, inputs})
-			}
-		}
-		for _, check := range pending {
-			repoConsent := consentFor(check.repository.ID)
-			if err := checkConsentInputs(check.raw, check.inputs, repoConsent); err != nil {
-				return sessionError(check.repository.ID, err)
-			}
-			if !check.raw && check.repository.KeepDir != nil {
-				if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, inventories[check.repository.ID].moveKeep); err != nil {
-					return sessionError(check.repository.ID, err)
-				}
-			}
-		}
-		return nil
-	}
-	if err := validate(); err != nil {
+		return finishSessionInventory(runner, repository, mode.inventory, deletionRoots)
+	}); err != nil {
 		return SessionSnapshot{}, err
 	}
-	aborted := false
-	for _, repository := range repositories {
-		inventory := inventories[repository.ID].inventory
-		if inventory == nil || inventory.Raw {
-			continue
-		}
-		for _, entry := range snapshotTreesWithPaths(inventory) {
-			if entry.tree.canAbortOperation {
-				kind := entry.tree.Operation.Kind
-				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
-					return SessionSnapshot{}, inNestedCheckout(entry.path, err)
-				}
-				aborted = true
-			}
-		}
+	type pendingCheck struct {
+		repository RepositoryInput
+		raw        bool
+		inputs     core.SuspendPreflight
 	}
-	if aborted {
-		// One session owner aborts first, then inventories the final state
-		// against every teardown root. No abort prediction or stability
-		// retry.
-		for _, repository := range repositories {
-			mode, ok := inventories[repository.ID]
-			if !ok {
-				return SessionSnapshot{}, errors.New("missing capture inventory")
-			}
-			if mode.inventory == nil {
-				continue
-			}
-			current, err := repositoryInventory(runner, repository, false)
+	var pending []pendingCheck
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
+		if inventory := inventories[repository.ID].inventory; inventory != nil {
+			inputs, err := checkUnconditionalBlockers(inventory)
 			if err != nil {
-				return SessionSnapshot{}, sessionError(repository.ID, err)
+				return err
 			}
-			if repository.Exclusions.Kind != ExclusionSourceCommits {
-				if err := inventoryOriginDependencies(runner, repository.Checkout, &current, repository.OriginOverride, deletionRoots); err != nil {
-					return SessionSnapshot{}, err
-				}
-			}
-			blockers, err := inventoryBlockers(&current)
-			if err != nil {
-				return SessionSnapshot{}, err
-			}
-			current.Blockers = blockers
-			mode.inventory = &current
+			pending = append(pending, pendingCheck{repository, inventory.Raw, inputs})
 		}
-		if err := validate(); err != nil {
-			return SessionSnapshot{}, err
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
+	}
+	for _, check := range pending {
+		repoConsent := consentFor(check.repository.ID)
+		if err := checkConsentInputs(check.raw, check.inputs, repoConsent); err != nil {
+			return SessionSnapshot{}, sessionError(check.repository.ID, err)
+		}
+		if !check.raw && check.repository.KeepDir != nil {
+			if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, inventories[check.repository.ID].moveKeep); err != nil {
+				return SessionSnapshot{}, sessionError(check.repository.ID, err)
+			}
 		}
 	}
 	snapshots := map[string]WorkspaceSnapshot{}
@@ -4019,28 +3922,42 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			}
 		}
 	}()
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		mode, ok := inventories[repository.ID]
 		if !ok {
-			return SessionSnapshot{}, errors.New("missing prepared inventory")
+			return errors.New("missing prepared inventory")
 		}
 		delete(inventories, repository.ID)
+		var snapshot WorkspaceSnapshot
+		var err error
 		if mode.inventory == nil {
-			snapshot, err := captureInPlaceMetadata(runner, repository)
-			if err != nil {
-				return SessionSnapshot{}, err
-			}
-			snapshots[repository.ID] = snapshot
-			continue
+			snapshot, err = captureInPlaceMetadata(runner, repository)
+		} else {
+			snapshot, err = capturePreparedWorkspace(runner, repository, consentFor(repository.ID), mode.moveKeep, repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
 		}
-		snapshot, err := capturePreparedWorkspace(runner, repository, consentFor(repository.ID), mode.moveKeep, repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
 		if err != nil {
-			return SessionSnapshot{}, sessionError(repository.ID, err)
+			return err
 		}
 		snapshots[repository.ID] = snapshot
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	succeeded = true
 	return SessionSnapshot{Repositories: snapshots}, nil
+}
+
+// rejectDuplicateRepositoryIDs refuses a session that names one repository
+// ID twice, since every per-repository fact is keyed by it.
+func rejectDuplicateRepositoryIDs(repositories []RepositoryInput) error {
+	seen := make(map[string]bool, len(repositories))
+	for _, repository := range repositories {
+		if seen[repository.ID] {
+			return fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
+		}
+		seen[repository.ID] = true
+	}
+	return nil
 }
 
 // CaptureWorkspaceSnapshot captures a one-repository session, retaining
@@ -4258,7 +4175,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	var operations savedOperations
-	inProgress, _, err := operation(runner, checkout, CheckoutKey{})
+	inProgress, err := operation(runner, checkout, CheckoutKey{})
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4273,7 +4190,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	worktrees := []SnapshotWorktree{}
 	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
-		treeOperation, _, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		treeOperation, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
 			return err
 		}
@@ -5015,19 +4932,19 @@ func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (m
 // over the configured origin.
 func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []RepositoryInput, preferOverride bool) (map[string]WorkspaceInventory, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
+	if err := rejectDuplicateRepositoryIDs(repositories); err != nil {
+		return nil, err
+	}
 	result := map[string]*WorkspaceInventory{}
-	for _, repository := range repositories {
-		if _, ok := result[repository.ID]; ok {
-			return nil, fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
-		}
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inventory, err := repositoryInventory(runner, repository, preferOverride)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if inventory.InPlaceOnly {
 			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout, &inventory.Notices)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			inventory.Untracked = make([]UntrackedPath, 0, len(paths))
 			for _, path := range paths {
@@ -5049,32 +4966,45 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 			}
 		}
 		result[repository.ID] = &inventory
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	deletionRoots, err := sessionTeardownRoots(runner, repositories)
 	if err != nil {
 		return nil, err
 	}
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inventory, ok := result[repository.ID]
 		if !ok {
-			return nil, errors.New("missing session inventory")
+			return errors.New("missing session inventory")
 		}
-		if repository.Exclusions.Kind != ExclusionSourceCommits {
-			if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, repository.OriginOverride, deletionRoots); err != nil {
-				return nil, err
-			}
-		}
-		blockers, err := inventoryBlockers(inventory)
-		if err != nil {
-			return nil, err
-		}
-		inventory.Blockers = blockers
+		return finishSessionInventory(runner, repository, inventory, deletionRoots)
+	}); err != nil {
+		return nil, err
 	}
 	inventories := make(map[string]WorkspaceInventory, len(result))
 	for id, inventory := range result {
 		inventories[id] = *inventory
 	}
 	return inventories, nil
+}
+
+// finishSessionInventory adds to a repository's inventory what only the whole
+// session decides: the origins that the session's teardown, under
+// deletionRoots, removes, and the blockers.
+func finishSessionInventory(runner GitCommandRunner, repository RepositoryInput, inventory *WorkspaceInventory, deletionRoots []string) error {
+	if repository.Exclusions.Kind != ExclusionSourceCommits {
+		if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, repository.OriginOverride, deletionRoots); err != nil {
+			return err
+		}
+	}
+	blockers, err := inventoryBlockers(inventory)
+	if err != nil {
+		return err
+	}
+	inventory.Blockers = blockers
+	return nil
 }
 
 // RequireManagedSnapshotWithoutConsent is a read-only suspend preflight.
@@ -5114,16 +5044,15 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 
 func sessionTeardownRoots(runner GitCommandRunner, repositories []RepositoryInput) ([]string, error) {
 	roots := []string{}
-	for _, repository := range repositories {
-		if !repository.Ownership.Raw {
-			repositoryRoots, err := teardownRoots(runner, repository.Checkout)
-			if err != nil {
-				return nil, err
-			}
-			roots = append(roots, repositoryRoots...)
+	err := eachRepository(repositories, func(repository RepositoryInput) error {
+		if repository.Ownership.Raw {
+			return nil
 		}
-	}
-	return roots, nil
+		repositoryRoots, err := teardownRoots(runner, repository.Checkout)
+		roots = append(roots, repositoryRoots...)
+		return err
+	})
+	return roots, err
 }
 
 func localFileOriginRoute(address string) (string, error) {
@@ -5704,7 +5633,7 @@ func problemLines(problems string) []string {
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
-	paths, err := untrackedPaths(runner, checkout)
+	paths, err := untrackedPaths(runner, checkout, nil)
 	unreadable, err := keepUnreadable(checkout, nil, err)
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -5818,7 +5747,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		observedOrigin = &recorded
 	}
-	operation, canAbort, err := operation(runner, checkout, key)
+	operation, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5840,7 +5769,6 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		IntentToAdd:                    intent,
 		HiddenTrackedEdits:             hiddenEdits,
 		Operation:                      operation,
-		canAbortOperation:              canAbort,
 		Raw:                            raw,
 		RemoteRefsStale:                submodules.remoteRefsStale,
 	}, nil
@@ -6204,7 +6132,12 @@ func updateSubmodules(runner GitCommandRunner, checkout string, modules []Snapsh
 			return errCheckpointPrefixNotFound
 		}
 		parentDirectory := gitJoin(checkout, parent)
-		command := GitCommand{Arguments: []string{"--literal-pathspecs", "submodule", "update", "--init", "--", relative}}
+		// Git for Windows runs git submodule through MSYS sh and leaves `[`
+		// unquoted (compat/mingw.c, quote_arg_msys2), so MSYS globs a bare
+		// sub[0] into a sibling sub0. The magic prefix makes the word a
+		// pattern no checkout file can match (`:` is not a Windows file name
+		// character), and Git still reads the path literally.
+		command := GitCommand{Arguments: []string{"submodule", "update", "--init", "--", ":(literal)" + filepath.ToSlash(relative)}}
 		if err := honorRepositorySSH(runner, parentDirectory, &command); err != nil {
 			return err
 		}
@@ -6558,43 +6491,23 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 }
 
 // seedOriginTrackingRefs is an `update-ref --stdin` transaction that deletes
-// the seed origin's tracking refs: the refs the restored checkout, whose
-// configuration differs only in origin's URLs, would read as origin's. No ref
-// that another remote's fetch refspec maps goes (TrackingRefFilter.Mapped);
-// of the rest, these go (#3326):
+// the seed origin's tracking refs, the refs the restored checkout, whose
+// configuration differs only in origin's URLs, would read as origin's
+// (#3326):
 //
-//   - a ref under `refs/remotes/origin/` that is not under another configured
-//     remote's name, as `refs/remotes/origin/fork/` is for a remote
-//     origin/fork, symbolic or not, and whether or not origin's refspecs
-//     still map it;
+//   - every ref under `refs/remotes/origin/`, symbolic or not, whether or not
+//     origin's refspecs still map it;
 //   - elsewhere under `refs/remotes/`, a ref that origin's refspecs map, unless
 //     it is symbolic: a fetch writes no symbolic ref;
-//   - origin's cached HEAD, the symbolic ref that Git's clone and set-head
-//     write at `refs/remotes/origin/HEAD` by the remote's name, even when it
-//     dangles, which for-each-ref does not list.
+//   - origin's cached HEAD, `refs/remotes/origin/HEAD`, even when it dangles,
+//     which for-each-ref does not list.
 //
-// Ref and remote names stay the bytes Git printed, as none needs to be UTF-8.
+// Ref names stay the bytes Git printed, as none needs to be UTF-8.
 func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte, error) {
 	const cachedHead = "refs/remotes/origin/HEAD"
-	// One read gives every remote's name and fetch refspecs.
-	config, err := runGit(runner, destination, core.FetchRefspecsArgs(), nil)
+	specs, err := ReadFetchRefspecs(runner, destination)
 	if err != nil {
 		return nil, err
-	}
-	remotes, specs, err := core.ParseRemotes((*core.CommandOutput)(&config))
-	if err != nil {
-		return nil, err
-	}
-	filter := trackingRefFilterOf(specs, nil, []string{"origin"})
-	namedForAnother := func(name string) bool {
-		return slices.ContainsFunc(remotes, func(remote string) bool {
-			return remote != "origin" && strings.HasPrefix(name, "refs/remotes/"+remote+"/")
-		})
-	}
-	stale := func(name string, symbolic bool) bool {
-		origin, others := filter.Mapped(name)
-		originPath := strings.HasPrefix(name, "refs/remotes/origin/") && !namedForAnother(name)
-		return !others && (originPath || (!symbolic && origin))
 	}
 	head, err := runGit(runner, destination, []string{"symbolic-ref", "--quiet", cachedHead}, nil)
 	if err != nil {
@@ -6619,7 +6532,8 @@ func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte
 		if !ok || (string(name) == cachedHead && head.Status == 0) {
 			continue
 		}
-		if stale(string(name), len(symref) != 0) {
+		if strings.HasPrefix(string(name), "refs/remotes/origin/") ||
+			(len(symref) == 0 && len(core.FetchRefspecSources(specs["origin"], string(name))) > 0) {
 			transaction = fmt.Appendf(transaction, "delete %s\n", name)
 		}
 	}
@@ -7008,11 +6922,11 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		return SafeBlockerResolution{}, err
 	}
 	var result SafeBlockerResolution
-	for _, input := range repositories {
+	if err := eachRepository(repositories, func(input RepositoryInput) error {
 		inventory := inventories[input.ID]
 		root, err := core.Canonicalize(input.Checkout)
 		if err != nil {
-			return SafeBlockerResolution{}, err
+			return err
 		}
 		type checkoutInventory struct {
 			path      string
@@ -7026,65 +6940,22 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		for _, checkout := range checkouts {
 			modules, err := inspectSnapshotSubmodules(runner, checkout.path, checkout.inventory.Checkout, nil, false)
 			if err != nil {
-				return SafeBlockerResolution{}, inNestedCheckout(checkout.relative, err)
+				return inNestedCheckout(checkout.relative, err)
 			}
-			indexes := []string{checkout.path}
+			indexes := []checkoutInventory{checkout}
 			for _, module := range modules.initialized {
-				indexes = append(indexes, core.Join(checkout.path, module.Path))
+				indexes = append(indexes, checkoutInventory{path: core.Join(checkout.path, module.Path), relative: nestedCheckoutKey(CheckoutKey{CheckoutPath: checkout.relative}, module.Path).CheckoutPath})
 			}
 			for _, index := range indexes {
-				sparse, err := sparseCheckoutEnabled(runner, index)
+				cleared, err := clearHiddenIndexFlags(runner, index.path)
 				if err != nil {
-					return SafeBlockerResolution{}, err
+					return inNestedCheckout(index.relative, err)
 				}
-				if sparse {
-					continue
-				}
-				hidden, err := HiddenTrackedPaths(runner, index)
-				if err != nil {
-					return SafeBlockerResolution{}, err
-				}
-				var paths []string
-				for _, path := range hidden {
-					if _, err := os.Lstat(core.Join(index, path)); err == nil {
-						paths = append(paths, path)
-					}
-				}
-				// NUL stdin avoids command-line size limits and preserves
-				// arbitrary Git paths.
-				var stdin []byte
-				for _, path := range paths {
-					if runtime.GOOS != "windows" {
-						// Unix paths go to Git as their raw bytes.
-						stdin = append(stdin, path...)
-					} else {
-						slashed, err := slashPath(path)
-						if err != nil {
-							return SafeBlockerResolution{}, err
-						}
-						stdin = append(stdin, slashed...)
-					}
-					stdin = append(stdin, 0)
-				}
-				if len(paths) == 0 {
-					continue
-				}
-				for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
-					output, err := runner.Run(index, &GitCommand{Arguments: []string{"update-index", flag, "-z", "--stdin"}, Stdin: slices.Clone(stdin)})
-					if err != nil {
-						return SafeBlockerResolution{}, err
-					}
-					if output.Status != 0 {
-						return SafeBlockerResolution{}, gitFailure("clear hidden index flags", &output)
-					}
-				}
-				for _, path := range paths {
-					result.ClearedHiddenPaths = append(result.ClearedHiddenPaths, core.Join(index, path))
-				}
+				result.ClearedHiddenPaths = append(result.ClearedHiddenPaths, cleared...)
 			}
 		}
 		if inventory.Raw {
-			continue
+			return nil
 		}
 		for _, entry := range inventory.UnrepresentedWorktrees {
 			tree := entry.Value
@@ -7094,8 +6965,67 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 			}
 			result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, reason))
 		}
+		return nil
+	}); err != nil {
+		return SafeBlockerResolution{}, err
 	}
 	return result, nil
+}
+
+// clearHiddenIndexFlags clears the skip-worktree and assume-unchanged flags
+// of the hidden tracked files present in the checkout at index, unless it is
+// sparse, and returns their paths.
+func clearHiddenIndexFlags(runner GitCommandRunner, index string) ([]string, error) {
+	sparse, err := sparseCheckoutEnabled(runner, index)
+	if err != nil {
+		return nil, err
+	}
+	if sparse {
+		return nil, nil
+	}
+	hidden, err := HiddenTrackedPaths(runner, index)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, path := range hidden {
+		if _, err := os.Lstat(core.Join(index, path)); err == nil {
+			paths = append(paths, path)
+		}
+	}
+	// NUL stdin avoids command-line size limits and preserves
+	// arbitrary Git paths.
+	var stdin []byte
+	for _, path := range paths {
+		if runtime.GOOS != "windows" {
+			// Unix paths go to Git as their raw bytes.
+			stdin = append(stdin, path...)
+		} else {
+			slashed, err := slashPath(path)
+			if err != nil {
+				return nil, err
+			}
+			stdin = append(stdin, slashed...)
+		}
+		stdin = append(stdin, 0)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
+		output, err := runner.Run(index, &GitCommand{Arguments: []string{"update-index", flag, "-z", "--stdin"}, Stdin: slices.Clone(stdin)})
+		if err != nil {
+			return nil, err
+		}
+		if output.Status != 0 {
+			return nil, gitFailure("clear hidden index flags", &output)
+		}
+	}
+	cleared := make([]string, 0, len(paths))
+	for _, path := range paths {
+		cleared = append(cleared, core.Join(index, path))
+	}
+	return cleared, nil
 }
 
 // ResolveWorkerSuspendBlockers runs ResolveSafeSuspendBlockers for the

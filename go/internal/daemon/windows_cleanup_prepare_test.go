@@ -959,6 +959,45 @@ func TestWindowsSuspendPreflightStaysReadOnly(t *testing.T) {
 	}
 }
 
+// A parent's cascade suspends each owned child with the preparation it made
+// for the tree. A child whose cleanup helper could not be staged is refused
+// with that failure before its close is admitted.
+func TestParentCascadeRefusesChildWhosePreparationFailed(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows cascade preparation failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("cascade-parent", workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("cascade-child", workspace.ID, core.SessionStateRunning)
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + child.ID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	child.TargetRuntime = &settings
+	// A child on Windows borrows its parent's placement (#1791).
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	hosts, err := suspendPreparationHosts(t.Context(), child.ID)
+	if err != nil || len(hosts) == 0 {
+		t.Fatalf("child preparation hosts = %v, %v", hosts, err)
+	}
+	staging := errors.New("staging the cleanup helper failed")
+	prepared := suspendPreparation{child.ID: {hosts: hosts, err: staging}}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx := context.WithValue(t.Context(), suspendPreparationKey{}, prepared)
+	_, err = state.startSuspendSessionOrigin(ctx, child.ID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationParent)
+	if !errors.Is(err, staging) {
+		t.Fatalf("cascade suspend of the child = %v, want its preparation failure", err)
+	}
+	if withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[child.ID] != nil }) {
+		t.Fatal("the child's close was admitted despite its failed preparation")
+	}
+	if saved := resumeDurableRecord(t, child.ID); saved.State != core.SessionStateRunning {
+		t.Fatalf("child after the refused cascade = %s", saved.State)
+	}
+}
+
 func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return

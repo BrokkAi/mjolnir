@@ -486,12 +486,8 @@ func (d *DashboardState) containerLimits(targetID string) *core.HostContainerSiz
 }
 
 func (d *DashboardState) hostContainerCapacity(targetID string) *core.HostContainerCapacity {
-	for _, key := range slices.Sorted(maps.Keys(d.containerCapacities)) {
-		capacity := d.containerCapacities[key]
-		if slices.Contains(capacity.TargetIDs, targetID) {
-			found := capacity.Capacity
-			return &found
-		}
+	if found, ok := wiretypes.ContainerCapacityOf(d.containerCapacities, targetID); ok {
+		return &found
 	}
 	return nil
 }

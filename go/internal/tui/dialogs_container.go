@@ -624,7 +624,7 @@ func (d *DashboardState) beginContainerEdit() DashboardAction {
 	editor := &ContainerEditor{
 		sessionID:          session.ID,
 		sessionName:        session.ListedTitle(),
-		limits:             d.hostLimits(session.TargetTemplateID),
+		limits:             (*HostLimits)(d.containerLimits(session.TargetTemplateID)),
 		originalAllocation: session.ResourceAllocation,
 		cpus:               chat.TextInputFromValue(cpus),
 		memory:             chat.TextInputFromValue(memory),
