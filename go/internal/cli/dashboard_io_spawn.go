@@ -462,35 +462,49 @@ func spawnWorkspaceRefresh(
 	after tui.WorkspaceMutation,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
-	label := "refreshing workspaces"
-	return spawnDashboardTask(func(ctx context.Context) {
-		timeout := saveAckTimeout
-		outcome := awaitTask(ctx, &timeout, func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
+	return spawnBoundedRead("refreshing workspaces", updates,
+		func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 				return loadWorkspaceManagementEntries(ctx, api)
 			})
+		},
+		func(entries []tui.WorkspaceManagementEntry, err error) dashboardIoUpdate {
+			return dashboardIoUpdateWorkspaceRefresh{
+				generation: generation,
+				revision:   revision,
+				after:      after,
+				entries:    entries,
+				err:        err,
+			}
 		})
+}
+
+// spawnBoundedRead runs a read-only job bounded by saveAckTimeout. No quit
+// waits for it, and a failure is logged once at WARN before answer gets it.
+func spawnBoundedRead[T any](
+	label string,
+	updates *async.Unbounded[dashboardIoUpdate],
+	work func(ctx context.Context) (T, error),
+	answer func(T, error) dashboardIoUpdate,
+) *dashboardTask {
+	return spawnDashboardTask(func(ctx context.Context) {
+		timeout := saveAckTimeout
+		outcome := awaitTask(ctx, &timeout, work)
 		if outcome.status == taskAborted {
 			return
 		}
 		var (
-			entries []tui.WorkspaceManagementEntry
-			err     error
+			value T
+			err   error
 		)
 		switch outcome.status {
 		case taskTimedOut:
 			err = context.DeadlineExceeded
 			slog.Warn("dashboard background operation failed", "operation", label, "error", err.Error())
 		default:
-			entries, err = blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+			value, err = blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
 		}
-		report(label, updates, dashboardIoUpdate(dashboardIoUpdateWorkspaceRefresh{
-			generation: generation,
-			revision:   revision,
-			after:      after,
-			entries:    entries,
-			err:        err,
-		}))
+		report(label, updates, answer(value, err))
 	})
 }
 
@@ -1330,16 +1344,9 @@ func spawnStoredSessionSummary(
 }
 
 func (c *dashboardContext) spawnLifecycleReload(reload lifecycleReload) {
-	seq := c.beginStoredMetadataReload()
-	spawnBackgroundAsync(
-		"reload lifecycle state",
-		c.dashboardIoTx,
-		saveAckTimeout,
-		storedSessionMetadata,
-		func(metadata dashboardMetadata, err error) dashboardIoUpdate {
-			return dashboardIoUpdateLifecycleReloaded{reloaded: &lifecycleReloaded{reload: reload, seq: seq, metadata: metadata, err: err}}
-		},
-	)
+	c.spawnStoredMetadataRead("reload lifecycle state", func(read storedMetadataRead) dashboardIoUpdate {
+		return dashboardIoUpdateLifecycleReloaded{reloaded: &lifecycleReloaded{reload: reload, read: read}}
+	})
 }
 
 func spawnDashboardRename(
@@ -1444,35 +1451,16 @@ func spawnConfigRename(
 	)
 }
 
-// spawnStoredMetadataReload reads the stored metadata again after a change
-// the daemon has confirmed and the dashboard has reported. The read is
-// bounded separately from the change and does not decide its result.
-func (c *dashboardContext) spawnStoredMetadataReload(after string) {
-	seq := c.beginStoredMetadataReload()
-	spawnBackgroundAsync(
-		"reload stored metadata",
-		c.dashboardIoTx,
-		saveAckTimeout,
-		storedSessionMetadata,
-		func(metadata dashboardMetadata, err error) dashboardIoUpdate {
-			return dashboardIoUpdateStoredMetadata{after: after, seq: seq, metadata: metadata, err: err}
-		},
-	)
-}
-
-// beginStoredMetadataReload numbers a read of the stored metadata the
-// dashboard is about to start. Reads can answer in any order; a snapshot is
-// applied only while its number is the newest (storedMetadataReloadIsNewest),
-// so one read before another can never replace that one's newer snapshot.
-func (c *dashboardContext) beginStoredMetadataReload() uint64 {
-	c.storedMetadataReloadSeq++
-	return c.storedMetadataReloadSeq
-}
-
-// storedMetadataReloadIsNewest is whether read seq is the newest the
-// dashboard started.
-func (c *dashboardContext) storedMetadataReloadIsNewest(seq uint64) bool {
-	return seq == c.storedMetadataReloadSeq
+// spawnStoredMetadataRead reads the stored metadata again after a change
+// the daemon has confirmed. It is the only place such a read is numbered
+// and started; applyStoredMetadataRead is the only place its answer is
+// applied. The read is bounded on its own and decides no change's result.
+func (c *dashboardContext) spawnStoredMetadataRead(label string, answer func(storedMetadataRead) dashboardIoUpdate) {
+	c.storedMetadataStarted++
+	seq := c.storedMetadataStarted
+	spawnBoundedRead(label, c.dashboardIoTx, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
+		return answer(storedMetadataRead{seq: seq, metadata: metadata, err: err})
+	})
 }
 
 // spawnQuotaRefreshRequest asks the daemon, the only process that probes

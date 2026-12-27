@@ -483,7 +483,7 @@ func TestAFailedReloadStillReportsTheLifecycleOperationsResult(t *testing.T) {
 			l := newLaunchLoop(t)
 			l.c.controller.State.MountHistory.Insert("project:local", []string{"/work/project"})
 			reloaded := test.run(l)
-			reloaded.err = errors.New("daemon unreachable")
+			reloaded.read.err = errors.New("daemon unreachable")
 			l.deliver(dashboardIoUpdateLifecycleReloaded{reloaded: reloaded})
 			drawn := l.drawn()
 			for _, wanted := range test.drawn {

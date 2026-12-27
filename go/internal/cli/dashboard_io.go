@@ -375,13 +375,16 @@ type dashboardIoUpdateConfigRename struct {
 }
 
 // dashboardIoUpdateStoredMetadata is the stored metadata read again after a
-// confirmed change, named by after for the log.
+// confirmed change. containerSettings is the container settings save it
+// follows, which is reported once the read has ended.
 type dashboardIoUpdateStoredMetadata struct {
-	after string
-	// seq numbers the read (beginStoredMetadataReload).
-	seq      uint64
-	metadata dashboardMetadata
-	err      error
+	read              storedMetadataRead
+	containerSettings *savedContainerSettings
+}
+
+type savedContainerSettings struct {
+	saveID    uint64
+	sessionID string
 }
 
 // dashboardIoUpdateQuotaRefreshRequested is the daemon's answer to a
@@ -1047,7 +1050,12 @@ type lifecycleReload struct {
 
 type lifecycleReloaded struct {
 	reload lifecycleReload
-	// seq numbers the read (beginStoredMetadataReload).
+	read   storedMetadataRead
+}
+
+// storedMetadataRead is the answer to one read of the stored metadata, seq
+// its number (spawnStoredMetadataRead).
+type storedMetadataRead struct {
 	seq      uint64
 	metadata dashboardMetadata
 	err      error
@@ -1208,8 +1216,23 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 	return sessionNoticeName(&c.controller.State, sessionID)
 }
 
-func (c *dashboardContext) applyControllerMetadata(metadata dashboardMetadata) {
-	metadata.apply(&c.controller.State)
+// applyStoredMetadataRead is the one place a read of the stored metadata
+// replaces the dashboard's copy. Reads are numbered as they start, after the
+// change they follow was confirmed, so a read started later reflects every
+// change this dashboard confirmed before it started. A snapshot is applied
+// only when its read started after the read applied last. A failed read,
+// already logged where it ended, changes nothing, so neither a failure nor
+// a dropped answer can keep another read's snapshot out.
+func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
+	switch {
+	case read.err != nil:
+	case read.seq <= c.storedMetadataApplied:
+		slog.Debug("skipped stored metadata from an older read", "seq", read.seq, "applied", c.storedMetadataApplied)
+	default:
+		c.storedMetadataApplied = read.seq
+		read.metadata.apply(&c.controller.State)
+		c.dashboard.SetState(c.controller.State)
+	}
 }
 
 // applyDashboardIoUpdate folds one finished background job into dashboard
@@ -1611,14 +1634,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		case update.upgradePreview != nil:
 			c.dashboard.ContainerSettingsNeedRecreation(update.saveID, *update.upgradePreview)
 		default:
-			c.dashboard.ContainerSettingsSaved(update.saveID)
-			c.dashboard.SetConfig(c.controller.Config)
-			c.refreshChatContext()
-			c.dashboard.SetNotice(l10n.F(
-				"Container settings saved for %s; applies when it is next recreated.",
-				c.sessionNoticeName(update.sessionID),
-			))
-			c.spawnStoredMetadataReload("saving container settings")
+			// The editor waits for the read: saving again from it before
+			// then would send the history it opened with back to the store.
+			saved := &savedContainerSettings{saveID: update.saveID, sessionID: update.sessionID}
+			c.spawnStoredMetadataRead("reload stored metadata after saving container settings", func(read storedMetadataRead) dashboardIoUpdate {
+				return dashboardIoUpdateStoredMetadata{read: read, containerSettings: saved}
+			})
 		}
 	case dashboardIoUpdateProjectCatalog:
 		if update.err != nil {
@@ -1675,20 +1696,22 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// The daemon renamed the profile, saw the profile set change and
 		// probes the new id once; nothing to ask here.
 		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
-		c.spawnStoredMetadataReload("renaming a profile or target")
+		c.spawnStoredMetadataRead("reload stored metadata after a rename", func(read storedMetadataRead) dashboardIoUpdate {
+			return dashboardIoUpdateStoredMetadata{read: read}
+		})
 	case dashboardIoUpdateStoredMetadata:
-		// The change was reported when the daemon confirmed it. A failed
-		// read keeps the metadata the dashboard has.
-		if !c.storedMetadataReloadIsNewest(update.seq) {
-			slog.Debug("skipped stored metadata from an older read", "after", update.after)
-			return
+		c.applyStoredMetadataRead(update.read)
+		// The read does not decide the save's result: the daemon confirmed
+		// it, whether the read was applied, older or failed.
+		if saved := update.containerSettings; saved != nil {
+			c.dashboard.ContainerSettingsSaved(saved.saveID)
+			c.dashboard.SetConfig(c.controller.Config)
+			c.refreshChatContext()
+			c.dashboard.SetNotice(l10n.F(
+				"Container settings saved for %s; applies when it is next recreated.",
+				c.sessionNoticeName(saved.sessionID),
+			))
 		}
-		if update.err != nil {
-			slog.Warn("could not reload stored metadata after a change", "after", update.after, "error", update.err.Error())
-			return
-		}
-		c.applyControllerMetadata(update.metadata)
-		c.dashboard.SetState(c.controller.State)
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:
@@ -2392,6 +2415,9 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 }
 
 func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
+	// The snapshot is the dashboard's, whatever becomes of the operation's
+	// result below.
+	c.applyStoredMetadataRead(reloaded.read)
 	update, operation := reloaded.reload.update, reloaded.reload.operation
 	sessionID := update.sessionID
 	if operation != nil {
@@ -2415,7 +2441,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	name := lifecycleNoticeName(&c.controller.State, sessionID, takenAtStart)
 	if failure := update.failure; failure != nil &&
 		(failure.kind == dashboardLifecycleObservationUnavailable || failure.kind == dashboardLifecycleAdmissionUnconfirmed) {
-		c.applyReloadedMetadata(reloaded, sessionID)
+		c.resolveProjectSources()
 		switch {
 		case failure.kind == dashboardLifecycleAdmissionUnconfirmed:
 			c.dashboard.SetNotice(l10n.F("Could not confirm daemon acceptance for %s; check session status before retrying", name))
@@ -2440,7 +2466,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			c.dashboard.KeepStandbySubmissionAsDraft(sessionID)
 		}
 	}
-	c.applyReloadedMetadata(reloaded, sessionID)
+	c.resolveProjectSources()
 	// Navigation owns pane assignments. Completion retires the old
 	// attachment; reconciliation reconnects only panes still showing it.
 	if update.failure == nil && operation != nil && operation.retirement != nil {
@@ -2503,24 +2529,6 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	case daemonfeed.LifecycleSuccessForceDestroyed:
 		c.dashboard.SetNotice(l10n.F("Permanently destroyed session %s", name))
 	}
-}
-
-// applyReloadedMetadata applies the stored metadata reloaded after a
-// lifecycle operation ended. The reload does not decide the operation's
-// result, so when it fails the dashboard keeps the metadata it has, the log
-// says why, and the caller still reports the result.
-func (c *dashboardContext) applyReloadedMetadata(reloaded *lifecycleReloaded, sessionID string) {
-	switch {
-	case !c.storedMetadataReloadIsNewest(reloaded.seq):
-		slog.Debug("skipped stored metadata from an older read", "session_id", sessionID)
-	case reloaded.err != nil:
-		slog.Warn("could not reload stored metadata after a lifecycle operation", "session_id", sessionID, "error", reloaded.err.Error())
-		return
-	default:
-		c.applyControllerMetadata(reloaded.metadata)
-	}
-	c.dashboard.SetState(c.controller.State)
-	c.resolveProjectSources()
 }
 
 func (c *dashboardContext) applyWorkerDiagnosis(sessionID string, episodeID uint64, diagnosis *string, err error) {
