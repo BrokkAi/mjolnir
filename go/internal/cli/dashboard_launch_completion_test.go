@@ -434,3 +434,73 @@ func TestALaunchReleasesItsArchiveClaimOnlyOnce(t *testing.T) {
 		})
 	}
 }
+
+// A lifecycle operation reports its own result when the reload of stored
+// metadata that follows it fails: Launch failed with its advice, a refused
+// suspension's dialog, a failed move's notice, or the success notice. The
+// reload decides none of these, and the dashboard keeps the metadata it had.
+func TestAFailedReloadStillReportsTheLifecycleOperationsResult(t *testing.T) {
+	const guidance = "Start a new session in the folder instead."
+	launch := func(failed, final bool) func(l *launchLoop) *lifecycleReloaded {
+		return func(l *launchLoop) *lifecycleReloaded {
+			var err error
+			if failed {
+				l.feed("s", core.SessionStateError)
+				err = client.DaemonRefusal{Message: guidance, Code: core.CreateRecordKeptCode, Final: final}
+			} else {
+				l.feed("s", core.SessionStateRunning)
+			}
+			registered := launchRegistration("s", launchRetry)
+			l.register(registered)
+			return l.answer(registered, err).(dashboardIoUpdateLifecycleReloaded).reloaded
+		}
+	}
+	operation := func(kind tui.SessionOperationKind, failure string, success daemonfeed.LifecycleSuccess) func(l *launchLoop) *lifecycleReloaded {
+		return func(l *launchLoop) *lifecycleReloaded {
+			l.c.controller.State.Sessions.Insert("s", core.SessionRecord{ID: "s", Title: "First"})
+			update := dashboardLifecycleUpdate{sessionID: "s", success: success}
+			if failure != "" {
+				update.failure = &dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: failure}
+			}
+			return &lifecycleReloaded{reload: lifecycleReload{update: update, operation: &activeLifecycleOperation{kind: kind, noticeName: "First"}}}
+		}
+	}
+	for _, test := range []struct {
+		name     string
+		run      func(l *launchLoop) *lifecycleReloaded
+		drawn    []string
+		notDrawn string
+		notice   string
+	}{
+		{name: "launch failure", run: launch(true, false), drawn: []string{"Launch failed", guidance, "retry"}},
+		{name: "launch final refusal", run: launch(true, true), drawn: []string{"Launch failed", guidance}, notDrawn: "retry"},
+		{name: "launch success", run: launch(false, false), notice: "Session " + core.ShortID("s") + " is ready"},
+		{name: "suspension refused", run: operation(tui.SessionOperationKindSuspending, "checkpoint refused", nil), drawn: []string{"checkpoint refused", "Retry suspension"}},
+		{name: "move failed", run: operation(tui.SessionOperationKindMoving, "no capacity", nil), notice: "Moving failed: no capacity"},
+		{name: "suspended", run: operation(tui.SessionOperationKindSuspending, "", daemonfeed.LifecycleSuccessClosed{}), notice: "Suspended First"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			l := newLaunchLoop(t)
+			l.c.controller.State.MountHistory.Insert("project:local", []string{"/work/project"})
+			reloaded := test.run(l)
+			reloaded.err = errors.New("daemon unreachable")
+			l.deliver(dashboardIoUpdateLifecycleReloaded{reloaded: reloaded})
+			drawn := l.drawn()
+			for _, wanted := range test.drawn {
+				if !strings.Contains(drawn, wanted) {
+					t.Fatalf("missing %q:\n%s", wanted, drawn)
+				}
+			}
+			if test.notDrawn != "" && strings.Contains(drawn, test.notDrawn) {
+				t.Fatalf("shows %q:\n%s", test.notDrawn, drawn)
+			}
+			if test.notice != "" {
+				requireNotice(t, l.c.dashboard, test.notice)
+			}
+			if paths, ok := l.c.controller.State.MountHistory.Get("project:local"); !ok || len(paths) != 1 {
+				t.Fatalf("the failed reload replaced the mount history: %v (%t)", paths, ok)
+			}
+			l.settled("s")
+		})
+	}
+}

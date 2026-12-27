@@ -1022,6 +1022,7 @@ type importedDashboardSessionApply struct {
 }
 
 type createdBundleUpdate struct {
+	notice   *string
 	bundleID string
 	bundle   core.ProjectBundle
 }
@@ -1910,7 +1911,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.FailBundleCreation(update.requestID, update.err.Error())
 			return
 		}
-		c.dashboard.ApplyCreatedBundle(update.requestID, c.controller.Config, update.created.bundleID)
+		c.dashboard.ApplyCreatedBundle(update.requestID, c.controller.Config, update.created.bundleID, update.created.notice)
 	case dashboardIoUpdateCreatedProject:
 		if update.err != nil {
 			reason, exists := update.err.Error(), false
@@ -2393,13 +2394,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	name := lifecycleNoticeName(&c.controller.State, sessionID, takenAtStart)
 	if failure := update.failure; failure != nil &&
 		(failure.kind == dashboardLifecycleObservationUnavailable || failure.kind == dashboardLifecycleAdmissionUnconfirmed) {
-		if reloaded.err == nil {
-			c.applyControllerMetadata(reloaded.metadata)
-			c.dashboard.SetState(c.controller.State)
-			c.resolveProjectSources()
-		} else {
-			slog.Warn("could not reload lifecycle observation", "session_id", sessionID, "error", reloaded.err.Error())
-		}
+		c.applyReloadedMetadata(reloaded, sessionID)
 		switch {
 		case failure.kind == dashboardLifecycleAdmissionUnconfirmed:
 			c.dashboard.SetNotice(l10n.F("Could not confirm daemon acceptance for %s; check session status before retrying", name))
@@ -2424,13 +2419,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			c.dashboard.KeepStandbySubmissionAsDraft(sessionID)
 		}
 	}
-	if reloaded.err != nil {
-		c.dashboard.SetNotice(l10n.F("Could not reload completed operation: %s", reloaded.err.Error()))
-		return
-	}
-	c.applyControllerMetadata(reloaded.metadata)
-	c.dashboard.SetState(c.controller.State)
-	c.resolveProjectSources()
+	c.applyReloadedMetadata(reloaded, sessionID)
 	// Navigation owns pane assignments. Completion retires the old
 	// attachment; reconciliation reconnects only panes still showing it.
 	if update.failure == nil && operation != nil && operation.retirement != nil {
@@ -2493,6 +2482,20 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	case daemonfeed.LifecycleSuccessForceDestroyed:
 		c.dashboard.SetNotice(l10n.F("Permanently destroyed session %s", name))
 	}
+}
+
+// applyReloadedMetadata applies the stored metadata reloaded after a
+// lifecycle operation ended. The reload does not decide the operation's
+// result, so when it fails the dashboard keeps the metadata it has, the log
+// says why, and the caller still reports the result.
+func (c *dashboardContext) applyReloadedMetadata(reloaded *lifecycleReloaded, sessionID string) {
+	if reloaded.err != nil {
+		slog.Warn("could not reload stored metadata after a lifecycle operation", "session_id", sessionID, "error", reloaded.err.Error())
+		return
+	}
+	c.applyControllerMetadata(reloaded.metadata)
+	c.dashboard.SetState(c.controller.State)
+	c.resolveProjectSources()
 }
 
 func (c *dashboardContext) applyWorkerDiagnosis(sessionID string, episodeID uint64, diagnosis *string, err error) {

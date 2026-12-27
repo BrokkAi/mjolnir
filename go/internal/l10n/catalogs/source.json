@@ -7432,6 +7432,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not measure free space through %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Could not measure free space: %s": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -7578,11 +7583,6 @@
       ]
     },
     "Could not refresh target capacity: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Could not reload completed operation: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -9716,6 +9716,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Fix the failed SSH access check for this host first.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -9873,6 +9878,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Free space through %s was not measured because its SSH access check failed": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "From the machine's own mbx setup": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9967,6 +9977,12 @@
       "in": [
         "internal/tui/wizards_projects.go"
       ]
+    },
+    "Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ],
+      "other": "Git cannot read %s in the checkout, so it cannot compare the session's changes; make them readable to the session and retry"
     },
     "Git checkouts are clean.": {
       "in": [
@@ -15982,6 +15998,11 @@
     "Resume previous settings": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.": {
+      "in": [
+        "internal/controller/controller_resume.go"
       ]
     },
     "Resume the existing goal with its remaining budget, or keep it paused.": {
@@ -29470,6 +29491,11 @@
     "the probe could not run: the preflight output did not include it": {
       "in": [
         "internal/targets/targets_preflight.go"
+      ]
+    },
+    "the probe exited with status %d": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "the process listing lacks the listing shell or PID 1": {

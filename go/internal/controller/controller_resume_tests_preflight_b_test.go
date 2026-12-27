@@ -99,7 +99,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			controller := preflightController(config, session)
 			executor := &FixtureRemoteExecutor{remote: remote}
 
-			converting, err := controller.PreflightResumeRepositorySources(ctx, sessionID, "podman", executor)
+			converting, err := controller.PreflightResumeRepositorySources(ctx, sessionID, nil, "podman", executor)
 			requireNoError(t, err)
 			conversion, ok := converting.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
 			if !ok {
@@ -118,7 +118,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 				t.Fatal("the host checkout is not retained")
 			}
 
-			inPlace, err := controller.PreflightResumeRepositorySources(ctx, sessionID, "local-bare", executor)
+			inPlace, err := controller.PreflightResumeRepositorySources(ctx, sessionID, nil, "local-bare", executor)
 			requireNoError(t, err)
 			if _, ok := inPlace.(core.ResumeRepositorySourcePreflightReady); !ok {
 				t.Fatal("resuming in place asks nothing")
@@ -147,7 +147,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 				GitNotices:          []string{},
 			}
 			preflightPublishManifest(t, sessionID, 1, "one", &manifest)
-			result, err := controller.PreflightResumeRepositorySources(ctx, sessionID, "podman", executor)
+			result, err := controller.PreflightResumeRepositorySources(ctx, sessionID, nil, "podman", executor)
 			requireNoError(t, err)
 			live, ok := result.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
 			if !ok {
@@ -182,8 +182,8 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			controller.Config.Profiles["codex"] = loggedInCodexProfile(t, profileDirectory)
 			loss := preflightClassifyLoss(t, controller, sessionID, &RefusingExecutor{Value: "unexpected source probe"})
 			preflight := func() error {
-				_, err := controller.PreflightResumeRepositorySourcesWithToken(
-					sessionID, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
+				_, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(),
+					sessionID, nil, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
 				return err
 			}
 			resume := func() error {
@@ -247,8 +247,8 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			// A marker alone does not invent an origin or probe the lost path.
 			manifest.HistoryOnly = true
 			preflightPublishManifest(t, sessionID, 2, "two", &manifest)
-			_, err = controller.PreflightResumeRepositorySourcesWithToken(
-				sessionID, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
+			_, err = controller.PreflightResumeRepositorySourcesWithToken(context.Background(),
+				sessionID, nil, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
 			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "no recorded network origin") {
 				t.Fatalf("%v", err)
 			}
@@ -277,8 +277,8 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 				"native/sessions/2026/08/09/rollout-native-session.jsonl", "history-native", nativeBytes))
 			manifest.HistoryOnly = true
 			preflightPublishManifest(t, sessionID, 3, "three", &manifest)
-			previewResult, err := controller.PreflightResumeRepositorySourcesWithToken(
-				sessionID, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
+			previewResult, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(),
+				sessionID, nil, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
 			requireNoError(t, err)
 			historyOnly, ok := previewResult.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
 			if !ok {
