@@ -260,6 +260,9 @@ func TestStartWithoutLaterHistoryNeedsAtAndReachesTheController(t *testing.T) {
 	_, request := startSessionAwaitingAction(t, app, server, startBody(
 		fmt.Sprintf(`,"at":"%s","base":"%s","no_later_history":true`, at, base)))
 	action := requireNewAction(t, request)
+	if action.GitURLCredentialsRemoved {
+		t.Fatal("bundle start reported discovery-time credential removal")
+	}
 	if action.At == nil || *action.At != at {
 		t.Fatalf("at = %v, want %s", action.At, at)
 	}
@@ -899,13 +902,16 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 		bundle.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "hel"}))
 		forwarded := receiveAction(t, server.actions)
 		action := requireNewAction(t, forwarded)
+		if !action.GitURLCredentialsRemoved {
+			t.Fatal("missing credential removal from discovery")
+		}
 		if action.BundleID != "hel" {
 			t.Fatalf("bundle = %q, want hel", action.BundleID)
 		}
 		if action.ProjectDirectory != nil {
 			t.Fatalf("project_directory = %q, want none", *action.ProjectDirectory)
 		}
-		forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1"), Notices: []l10n.Message{core.NoReviewersReviewOff()}})
+		forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1"), Notices: []l10n.Message{core.GitURLCredentialsRemoved(), core.NoReviewersReviewOff()}})
 		answered := response.Await(t)
 		if answered.Code != http.StatusCreated {
 			t.Fatalf("%s: status = %d, want 201: %s", language, answered.Code, answered.Body.String())

@@ -75,7 +75,7 @@ func TestOnlyInteractiveCreateRemembersDefaultRecentAndSubagents(t *testing.T) {
 		request := client.CreateSessionRequest{RememberLaunchChoices: remember, CreateManagedWorktree: &managed, Subagents: &policy, WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "launch choices"}
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
-		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{})
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{}, false)
 		if err != nil {
 			publisher.Drop()
 			t.Fatal(err)
@@ -201,7 +201,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		invalidOracle := request("codex", &mjolnir, false)
 		invalidOracle.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
-		_, _, _, err = state.startCreateSessionInner(t.Context(), invalidOracle, NewLifecycleControl(), publication, createDefaultsInteractive, false, nil, core.ContainerSizeOverride{})
+		_, _, _, err = state.startCreateSessionInner(t.Context(), invalidOracle, NewLifecycleControl(), publication, createDefaultsInteractive, false, nil, core.ContainerSizeOverride{}, false)
 		publisher.Drop()
 		if err == nil || !strings.Contains(err.Error(), "[subagents.oracle]") {
 			t.Fatalf("unavailable oracle accepted: %v", err)
@@ -243,7 +243,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		// Auto (Primary) selected the only eligible harness. Its fallback
 		// must be announced and must not replace the requested preferences.
 		expected := config.Profiles[c.profile].Kind
-		registered, _, notices, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil, core.ContainerSizeOverride{})
+		registered, _, notices, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil, core.ContainerSizeOverride{}, false)
 		notice := englishNotices(notices)
 		if err != nil {
 			publisher.Drop()
@@ -329,7 +329,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	}
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	control := NewLifecycleControl()
-	registered, _, notice, err := state.startCreateSessionInner(t.Context(), request("codex", nil, false), control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{})
+	registered, _, notice, err := state.startCreateSessionInner(t.Context(), request("codex", nil, false), control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
 	if err != nil {
 		publisher.Drop()
 		t.Fatal(err)
@@ -630,7 +630,7 @@ func TestPrimaryCreateRejectsChangedHarness(t *testing.T) {
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
 	expected := core.HarnessKindClaude
-	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected, false, core.ContainerSizeOverride{})
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected, false, core.ContainerSizeOverride{}, false)
 	if err == nil || !strings.Contains(err.Error(), "harness changed") {
 		t.Fatalf("expected harness mismatch, got %v", err)
 	}

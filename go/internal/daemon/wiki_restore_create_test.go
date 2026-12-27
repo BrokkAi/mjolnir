@@ -97,7 +97,7 @@ func TestRestoredArchiveIsRegisteredOnContainerAndBareTargets(t *testing.T) {
 		// The held publication keeps the launch from provisioning.
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
-		registered, _, _, err := state.startCreateSessionInner(t.Context(), request, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{})
+		registered, _, _, err := state.startCreateSessionInner(t.Context(), request, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
 		if err != nil {
 			publisher.Drop()
 			t.Fatalf("%s: %v", restore.name, err)
@@ -157,7 +157,7 @@ func TestRestoreRefusedByAWaitingHandoffRegistersNothingAndItsReplayRegistersOne
 	gate.BeginDraining()
 	t.Cleanup(gate.ExpireDrainForTest)
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
-	_, _, _, err := state.startCreateSessionInner(t.Context(), first, NewLifecycleControl(), publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{})
+	_, _, _, err := state.startCreateSessionInner(t.Context(), first, NewLifecycleControl(), publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
 	publisher.Drop()
 	refusal, ok := core.RefusalOf(err)
 	if code, _ := refusal.Code(); !ok || code != core.HandoffRefusalCode {
@@ -174,7 +174,7 @@ func TestRestoreRefusedByAWaitingHandoffRegistersNothingAndItsReplayRegistersOne
 	}
 	publisher, publication = async.NewOneshot[async.Result[struct{}]]()
 	control := NewLifecycleControl()
-	registered, _, _, err := state.startCreateSessionInner(t.Context(), replay, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{})
+	registered, _, _, err := state.startCreateSessionInner(t.Context(), replay, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
 	if err != nil {
 		publisher.Drop()
 		t.Fatal(err)
