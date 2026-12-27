@@ -20,9 +20,9 @@ import (
 func retainedUpgradePreview(plan *targets.RetainedContainer, session core.SessionRecord) core.ContainerUpgradePreview {
 	if plan.ReplacesSettings() {
 		return plan.SettingsPreview(session.ID, core.ContainerSettingsChange{
-			ResourceAllocation: session.ResourceAllocation,
-			Mounts:             session.AdditionalMounts,
-			MountHistory:       nil,
+			ResourceAllocation:    session.ResourceAllocation,
+			Mounts:                session.AdditionalMounts,
+			ForgottenMountSources: nil,
 		})
 	}
 	return plan.Preview(session.ID)
@@ -51,10 +51,7 @@ func containerUpgradePreviewsEqual(a, b *core.ContainerUpgradePreview) bool {
 	if !reflect.DeepEqual(left.ResourceAllocation, right.ResourceAllocation) || !slices.Equal(left.Mounts, right.Mounts) {
 		return false
 	}
-	if (left.MountHistory == nil) != (right.MountHistory == nil) {
-		return false
-	}
-	return left.MountHistory == nil || slices.Equal(*left.MountHistory, *right.MountHistory)
+	return slices.Equal(left.ForgottenMountSources, right.ForgottenMountSources)
 }
 
 // Save deferred settings or return the confirmation for applying them now.
@@ -122,7 +119,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 			if err != nil {
 				return err
 			}
-			return loaded.SaveValidatedSessionContainerSettings(sessionID, outcome.baseline, settings.ResourceAllocation, settings.Mounts, settings.MountHistory)
+			return loaded.SaveValidatedSessionContainerSettings(sessionID, outcome.baseline, settings.ResourceAllocation, settings.Mounts, settings.ForgottenMountSources)
 		}).Join(background)
 		if err != nil {
 			return fmt.Errorf("container settings persistence task panicked: %w", err)
@@ -208,12 +205,12 @@ func refuseHeldContainerUpgrade(sessionID string) error {
 }
 
 // selectionForRetainedPreview is the selection without the settings dialog's
-// mount history, which a recorded intent cannot reproduce. Only the comparison
+// forget list, which a recorded intent cannot reproduce. Only the comparison
 // with the retained preview ignores it; the request key keeps it.
 func selectionForRetainedPreview(selection core.ContainerUpgradePreview) core.ContainerUpgradePreview {
 	if selection.Settings != nil {
 		settings := *selection.Settings
-		settings.MountHistory = nil
+		settings.ForgottenMountSources = nil
 		selection.Settings = &settings
 	}
 	return selection

@@ -642,7 +642,6 @@ func TestContainerEditorEditsAListedMountInPlace(t *testing.T) {
 			{Source: "/srv/data", Destination: "/mnt/data", Access: core.MountAccessRw},
 			{Source: "/nfs/share", Destination: "/mnt/share", Access: core.MountAccessCow},
 		},
-		MountHistory: []string{"/srv/models"},
 	}
 	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, want) {
 		t.Fatalf("Save: %#v", action)

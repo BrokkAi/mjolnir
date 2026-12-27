@@ -503,13 +503,13 @@ func importedNotice(harness string, nativeSessionID string, sources []mjimport.U
 // dashboard could not open: err says why, and Sessions lists the session.
 func importedUnopenedNotice(harness string, nativeSessionID string, sources []mjimport.UnverifiedImportSource, err error) string {
 	if len(sources) == 0 {
-		return l10n.F("Imported %s session %s, but could not open it: %s. Open it from Sessions.", harness, nativeSessionID, err)
+		return l10n.F("Imported %s session %s, but could not open it: %s. Open it from Sessions.", harness, nativeSessionID, client.FailureText(err))
 	}
 	repositories := make([]string, 0, len(sources))
 	for _, source := range sources {
 		repositories = append(repositories, source.RepositoryID)
 	}
-	return l10n.F("Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s, but could not open it: %s. Open it from Sessions. Unchecked repositories: %s.", harness, nativeSessionID, err, strings.Join(repositories, ", "))
+	return l10n.F("Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s, but could not open it: %s. Open it from Sessions. Unchecked repositories: %s.", harness, nativeSessionID, client.FailureText(err), strings.Join(repositories, ", "))
 }
 
 func importSuccessMessage(imported *mjimport.ImportedClaudeSession) string {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -175,7 +176,7 @@ func TestMoveConsentOutlivesAFailedPreparationButNotADestinationChange(t *testin
 		t.Fatal("the preparation applies")
 	}
 	discard := answerMoveQuestion(t, dashboard, WizardControlDiscardUntracked)
-	if !dashboard.SetMovePreparationFailed("session-1", *discard.PreparationRequestID, "destination is unavailable") {
+	if !dashboard.SetMovePreparationFailed("session-1", *discard.PreparationRequestID, errors.New("destination is unavailable")) {
 		t.Fatal("the failure applies")
 	}
 	capturedDrawn(dashboard, 100, 44)

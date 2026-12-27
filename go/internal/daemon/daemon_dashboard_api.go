@@ -499,11 +499,10 @@ func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string
 
 // Rust: `DashboardBackend::set_session_container_settings`.
 func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	mountHistory := settings.MountHistory
 	preview, found, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
-		ResourceAllocation: settings.ResourceAllocation,
-		Mounts:             settings.Mounts,
-		MountHistory:       &mountHistory,
+		ResourceAllocation:    settings.ResourceAllocation,
+		Mounts:                settings.Mounts,
+		ForgottenMountSources: settings.ForgottenMountSources,
 	})
 	if err != nil {
 		return client.ContainerSettingsResponse{}, err

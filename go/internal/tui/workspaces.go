@@ -18,6 +18,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -900,7 +901,7 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 		// read-only: its drafts are unknown, so no mutation may run on it.
 		// Reopening the manager retries the load.
 		detailsUnknown := manager.busy != nil && *manager.busy == WorkspaceMutationLoad && len(manager.entries) > 0
-		manager.setError(err.Error())
+		manager.setError(client.FailureText(err))
 		if detailsUnknown {
 			busy := WorkspaceMutationLoad
 			manager.busy = &busy

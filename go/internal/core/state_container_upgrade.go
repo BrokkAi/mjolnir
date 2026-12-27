@@ -33,9 +33,9 @@ func (p *ContainerUpgradePreview) UnmarshalJSON(data []byte) error {
 }
 
 type ContainerSettingsChange struct {
-	ResourceAllocation SessionResourceAllocation `json:"resource_allocation"`
-	Mounts             []AdditionalMount         `json:"mounts"`
-	MountHistory       *[]string                 `json:"mount_history,omitempty"`
+	ResourceAllocation    SessionResourceAllocation `json:"resource_allocation"`
+	Mounts                []AdditionalMount         `json:"mounts"`
+	ForgottenMountSources []string                  `json:"forgotten_mount_sources,omitempty"`
 }
 
 // MarshalJSON writes an absent mount list as [], as serde writes a Vec.
