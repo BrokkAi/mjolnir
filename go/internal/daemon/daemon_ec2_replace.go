@@ -56,6 +56,7 @@ type ec2ReplacementService struct {
 	pendingDeadHosts       map[string]map[string]struct{}
 	suppressed             map[string]struct{}
 	retries                map[string]ec2RetryEpisode
+	probeFailures          map[string]string
 	imdsWatchers           map[ec2ImdsWatcherKey]*ec2ImdsWatcher
 	interruptionNoticed    map[string]struct{}
 	preprovisionNoticed    map[string]bool
@@ -124,7 +125,7 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retries: map[string]ec2RetryEpisode{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retries: map[string]ec2RetryEpisode{}, probeFailures: map[string]string{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
 	s.deadHostRetirementWake = async.NewNotify()
 	s.pendingDeadHosts = make(map[string]map[string]struct{})
 	s.wg.Add(1)
@@ -237,6 +238,7 @@ type ec2RetryEpisode struct {
 func (s *ec2ReplacementService) resetRetry(name string) {
 	s.mu.Lock()
 	delete(s.retries, name)
+	delete(s.probeFailures, name)
 	s.mu.Unlock()
 	s.wakes.clearRetry(name)
 }
@@ -298,6 +300,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		}
 		if handled {
 			if next.Phase != core.Ec2ReplacementPhaseFencing {
+				s.logError(ctx, name, nil)
 				return
 			}
 			row = &next
@@ -396,30 +399,64 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 }
 
 // logError reports the outcome of a step of the target's replacement. A
-// failure is logged at WARN once per episode and error text, and at DEBUG
-// while it repeats; a step without error ends the repeat. Cancellation is
-// expected and changes nothing.
+// failure is logged at WARN once per episode and error, and at DEBUG while it
+// repeats; a step without error ends the repeat.
 func (s *ec2ReplacementService) logError(ctx context.Context, n string, err error) {
-	if err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || isUpgradeHandoffRefusal(err) || core.IsRuntimeShuttingDown(err) || core.UpgradeIsDraining()) {
+	if ec2ReplacementFailureExpected(ctx, err) {
 		return
-	}
-	failure := ""
-	if err != nil {
-		failure = err.Error()
 	}
 	s.mu.Lock()
 	episode, known := s.retries[n]
-	episode.repeated = err != nil && failure != "" && failure == episode.failure
-	episode.failure = failure
+	episode.repeated = ec2FailureRepeats(&episode.failure, err)
 	if err != nil || known {
 		s.retries[n] = episode
 	}
 	s.mu.Unlock()
+	logEc2ReplacementFailure(ctx, n, err, episode.repeated)
+}
+
+// logProbeError reports the outcome of a Spot interruption probe of the
+// target's old host while a standby is provisioned. Probes keep their own
+// failure memory: a healthy probe must not end the runner's repeat, and a
+// failing probe must not hide the runner's.
+func (s *ec2ReplacementService) logProbeError(ctx context.Context, n string, err error) {
+	if ec2ReplacementFailureExpected(ctx, err) {
+		return
+	}
+	s.mu.Lock()
+	last := s.probeFailures[n]
+	repeated := ec2FailureRepeats(&last, err)
+	if last != "" {
+		s.probeFailures[n] = last
+	} else {
+		delete(s.probeFailures, n)
+	}
+	s.mu.Unlock()
+	logEc2ReplacementFailure(ctx, n, err, repeated)
+}
+
+// ec2ReplacementFailureExpected reports a failure caused by cancellation,
+// shutdown or upgrade handoff, which is neither logged nor remembered.
+func ec2ReplacementFailureExpected(ctx context.Context, err error) bool {
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || isUpgradeHandoffRefusal(err) || core.IsRuntimeShuttingDown(err) || core.UpgradeIsDraining())
+}
+
+// ec2FailureRepeats records err as the latest failure in last and reports
+// whether it repeats the previous one. AWS request IDs differ on every call,
+// so they are left out of the comparison. A nil err clears last.
+func ec2FailureRepeats(last *string, err error) bool {
+	key := controller.StableAwsErrorKey(err)
+	repeated := err != nil && key != "" && key == *last
+	*last = key
+	return repeated
+}
+
+func logEc2ReplacementFailure(ctx context.Context, n string, err error, repeated bool) {
 	if err == nil {
 		return
 	}
 	level := slog.LevelWarn
-	if episode.repeated {
+	if repeated {
 		level = slog.LevelDebug
 	}
 	slog.Log(ctx, level, "EC2 replacement failed", "target_id", n, "error", err)

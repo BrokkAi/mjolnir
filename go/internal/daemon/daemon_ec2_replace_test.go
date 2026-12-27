@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -704,4 +707,68 @@ func TestEc2ReplacementRetryLogsUnchangedFailureOnce(t *testing.T) {
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	step("cancelled", cancelled, "spot", "")
+}
+
+// The Spot interruption probe that runs beside standby provisioning logs a
+// repeated AWS failure once even though each response has its own request
+// ID, warns again for a different failure and after a healthy probe, and
+// keeps its failure memory apart from the replacement runner's.
+func TestEc2ReplacementSpotProbeLogsEachOutageOnce(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	var logs lockedBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	failure := func(code, id string) string {
+		return fmt.Sprintf("400 <Response><Errors><Error><Code>%s</Code><Message>%s happened</Message></Error></Errors><RequestID>%s</RequestID></Response>", code, code, id)
+	}
+	healthy := "200 <DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-old</instanceId><instanceState><code>16</code><name>running</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"
+	responses := []string{failure("RequestLimitExceeded", "req-1"), failure("RequestLimitExceeded", "req-2"), failure("InternalError", "req-3"), healthy, failure("RequestLimitExceeded", "req-4")}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := healthy
+		if n := int(calls.Add(1)); n <= len(responses) {
+			response = responses[n-1]
+		}
+		status, body, _ := strings.Cut(response, " ")
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(map[string]int{"200": http.StatusOK, "400": http.StatusBadRequest}[status])
+		_, _ = fmt.Fprint(w, body)
+	}))
+	ec2ReplacementAWSEndpoint(t, server)
+	s := &ec2ReplacementService{retries: map[string]ec2RetryEpisode{}, probeFailures: map[string]string{}, cfg: ec2ReplacementServiceConfig{
+		preprovisionConfirmPollInterval: time.Hour,
+		cloudFactory: func(_ context.Context, region string, profile *string) *controller.Ec2Cloud {
+			return controller.NewEc2Cloud(&region, profile, nil)
+		},
+	}}
+	runnerFailure := errors.New("runner step failed")
+	s.logError(t.Context(), "spot", runnerFailure)
+	id := "i-old"
+	ctx, cancel := context.WithCancel(t.Context())
+	signals := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.monitorSpotLoss(ctx, core.Ec2HostReplacementRecord{TargetName: "spot", Region: "us-east-1"}, controller.Ec2Record{InstanceID: &id}, signals, new(atomic.Bool))
+	}()
+	// The channel is unbuffered, so each send after the first returns only
+	// once the previous probe has been logged.
+	for range len(responses) + 1 {
+		signals <- struct{}{}
+	}
+	cancel()
+	<-done
+	s.logError(t.Context(), "spot", runnerFailure)
+	line := regexp.MustCompile(`level=(\w+) msg="EC2 replacement failed" target_id=spot error="([^"\\]|\\.)*?(req-\d|runner step failed)`)
+	var got []string
+	for _, m := range line.FindAllStringSubmatch(logs.String(), -1) {
+		got = append(got, m[1]+" "+m[3])
+	}
+	want := "WARN runner step failed, WARN req-1, DEBUG req-2, WARN req-3, WARN req-4, DEBUG runner step failed"
+	if strings.Join(got, ", ") != want {
+		t.Fatalf("logged %q, want %q\n%s", strings.Join(got, ", "), want, logs.String())
+	}
 }
