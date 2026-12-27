@@ -4837,9 +4837,11 @@ func refPresent(checkout string, name string) bool {
 }
 
 // A seed's origin tracking refs are the refs its fetch refspecs write and no
-// other remote's do, wherever under refs/remotes/ they lie, and its cached
-// HEAD. Restoring over a changed origin removes those and keeps every other
-// ref, including another remote's under refs/remotes/origin/ (#3326).
+// other remote's do, wherever under refs/remotes/ they lie, the refs under
+// refs/remotes/origin/ that no remote's refspec writes and no other remote's
+// name covers, and its cached HEAD. Restoring over a changed origin removes
+// those and keeps every other ref, including another remote's under
+// refs/remotes/origin/ (#3326).
 func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.T) {
 	t.Parallel()
 	fork := func(staging string, base string) {
@@ -4881,6 +4883,36 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 			},
 			kept: []string{"refs/remotes/forks/feature", "refs/remotes/origin/fork/HEAD"},
 			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "origin narrowed after a fetch",
+			seed: func(staging string, base string) {
+				snapGit(staging, "update-ref", "refs/remotes/origin/feature", base)
+				snapGit(staging, "remote", "set-branches", "origin", "main")
+			},
+			gone: []string{"refs/remotes/origin/feature", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "origin moved to another namespace after a fetch",
+			seed: func(staging string, base string) {
+				snapGit(staging, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*")
+				snapGit(staging, "update-ref", "refs/remotes/custom/main", base)
+			},
+			gone: []string{"refs/remotes/custom/main", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "other remotes' refs no refspec writes",
+			seed: func(staging string, base string) {
+				snapGit(staging, "remote", "set-branches", "origin", "main")
+				snapGit(staging, "update-ref", "refs/remotes/origin/feature", base)
+				snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
+				snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/main:refs/remotes/origin/fork/main")
+				snapGit(staging, "update-ref", "refs/remotes/origin/fork/stale", base)
+				snapGit(staging, "config", "remote.origin/urlonly.url", filepath.Join(filepath.Dir(staging), "urlonly.git"))
+				snapGit(staging, "update-ref", "refs/remotes/origin/urlonly/stale", base)
+			},
+			kept: []string{"refs/remotes/origin/fork/stale", "refs/remotes/origin/urlonly/stale"},
+			gone: []string{"refs/remotes/origin/feature", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
 		},
 		{
 			name: "origin fetched into another namespace",

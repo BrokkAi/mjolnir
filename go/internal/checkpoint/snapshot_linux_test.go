@@ -147,11 +147,18 @@ func TestRestoreOverChangedOriginClearsRefNamesThatAreNotUTF8(t *testing.T) {
 		snapGit(staging, "config", "remote.fork-\xff.url", filepath.Join(filepath.Dir(staging), "fork.git"))
 		snapGit(staging, "config", "remote.fork-\xff.fetch", "+refs/heads/*:refs/remotes/origin/fork-\xff/*")
 		snapGit(staging, "update-ref", "refs/remotes/origin/fork-\xff/feature", base)
+		// A remote without a fetch refspec keeps its refs by its name where
+		// origin's refspec does not write.
+		snapGit(staging, "remote", "set-branches", "origin", "main")
+		snapGit(staging, "config", "remote.origin/urlonly-\xff.url", filepath.Join(filepath.Dir(staging), "urlonly.git"))
+		snapGit(staging, "update-ref", "refs/remotes/origin/urlonly-\xff/stale", base)
 	})
 	if refPresent(restored, "refs/remotes/origin/caf\xff") || refPresent(restored, "refs/remotes/origin/main") {
 		t.Error("the old origin's refs survived")
 	}
-	if !refPresent(restored, "refs/remotes/origin/fork-\xff/feature") {
-		t.Error("another remote's ref was removed")
+	for _, name := range []string{"refs/remotes/origin/fork-\xff/feature", "refs/remotes/origin/urlonly-\xff/stale"} {
+		if !refPresent(restored, name) {
+			t.Errorf("another remote's ref %q was removed", name)
+		}
 	}
 }
