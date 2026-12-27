@@ -584,8 +584,9 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	if err == nil {
 		t.Fatal("no API key")
 	}
-	// The words name the key and where to look; why none was found is the cause.
-	configTestContains(t, err.Error(), "no value is available for DEEPSEEK_API_KEY; run `mj --instance=work doctor` to see why")
+	// The words say what to do without the DSH home's path; the cause names it.
+	configTestContains(t, err.Error(), "DSH in the profile's home is signed in to a DeepSeek account but holds no API key for DEEPSEEK_API_KEY, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export DEEPSEEK_API_KEY and run `mj --instance=work daemon restart`")
+	configTestLacks(t, err.Error(), home)
 	chain := strings.Join(ErrorChain(err), ": ")
 	configTestContains(t, chain, "signed in to a DeepSeek account")
 	configTestLacks(t, chain, "account-token")
@@ -607,9 +608,10 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 			t.Fatal("readable by others")
 		}
 		chain := strings.Join(ErrorChain(err), ": ")
-		configTestContains(t, chain, "chmod 600")
+		configTestContains(t, chain, "run `chmod 600 "+credentials+"`")
 		configTestLacks(t, chain, "sk-saved-in-dsh")
 		configTestLacks(t, err.Error(), credentials)
+		configTestContains(t, err.Error(), "run `chmod 600 .credentials.yaml` in that home")
 	}
 }
 
