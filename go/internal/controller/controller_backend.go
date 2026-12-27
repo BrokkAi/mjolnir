@@ -7,7 +7,6 @@ package controller
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -148,24 +147,6 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 	}
 	if output.Status != 0 {
 		branch, unread := checkoutGitFailure(&output)
-		var stopped []string
-		if output.Status == 128 && unread {
-			stopped, err = gitStatusStops(executor, &backend, sessionID, cwd)
-			if err != nil {
-				slog.Debug("could not ask git where its status stopped", "session_id", sessionID, "error", err)
-			}
-		}
-		if len(stopped) != 0 {
-			noun := "repository"
-			if len(stopped) > 1 {
-				noun = "repositories"
-			}
-			names := make([]string, len(stopped))
-			for index, link := range stopped {
-				names[index] = core.RustDebugString(core.LossyUTF8([]byte(link)))
-			}
-			branch = fmt.Sprintf("unavailable: Git cannot read %s %s", noun, strings.Join(names, ", "))
-		}
 		return core.SessionGitStatus{Checkout: cwd, Branch: branch}, unread, nil
 	}
 	listed, numstat := core.LossyUTF8(output.Stdout), ""
@@ -185,38 +166,6 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		listed, numstat = listing, counts
 	}
 	return core.ParseGitStatus(cwd, listed, numstat), false, nil
-}
-
-// gitStatusStops asks the session's installed worker which repositories Git
-// cannot read, submodules or repositories in place of a file, by path from
-// the repository top, stopped a `git status` of cwd with 128
-// (checkpoint.GitStatusStops). It runs on the target, so the answer costs
-// one command whatever the number of submodules. An error, including an
-// older worker that lacks the command or a malformed answer, leaves Git's
-// message as it is.
-func gitStatusStops(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string) ([]string, error) {
-	command, err := targets.OperationsFor(backend, nil).InstalledWorkerCommand(sessionID, []string{"git-status-stops", "--repository", cwd}, "find the repository git status stops at")
-	if err != nil {
-		return nil, err
-	}
-	// The remote container may outlive SSH. EOF stops its Git walk.
-	command = command.WithKeepStdinOpen()
-	out, err := executor.Execute(&command)
-	if err != nil {
-		return nil, err
-	}
-	if out.Status != 0 {
-		return nil, fmt.Errorf("git-status-stops exited with status %d", out.Status)
-	}
-	if len(out.Stdout) == 0 {
-		return nil, nil
-	}
-	records, ok := strings.CutSuffix(string(out.Stdout), "\x00")
-	names := strings.Split(records, "\x00")
-	if !ok || slices.Contains(names, "") {
-		return nil, errors.New("malformed git-status-stops output")
-	}
-	return names, nil
 }
 
 func (c *Controller) ReconnectCommand(sessionID string) (core.CommandSpec, error) {
