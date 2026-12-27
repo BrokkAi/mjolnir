@@ -495,7 +495,7 @@ func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, execu
 		if err := store.RemoveRevokedMoveGrantedKeys(id, revoked, timestamp); err != nil {
 			// The keys are still recorded, so they still count as remaining.
 			// Revoking a key again is harmless.
-			slog.Log(context.Background(), failures.Level(err.Error()), "could not record revoked Move SSH grants; keeping them for the next cleanup", "session_id", id, "error", err)
+			slog.Log(context.Background(), failures.Level(err), "could not record revoked Move SSH grants; keeping them for the next cleanup", "session_id", id, "error", err)
 			return
 		}
 		operation.GrantedKeys = remaining

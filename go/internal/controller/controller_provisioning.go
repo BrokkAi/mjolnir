@@ -516,7 +516,7 @@ func (c *Controller) failStartup(ctx context.Context, sessionID string, errorArg
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err
 	}
-	return c.CleanupFailedStartupControlled(ctx, sessionID, cleanup)
+	return c.CleanupFailedStartupControlled(ctx, sessionID, cleanup, nil)
 }
 
 // Return an interrupted create's record to its registered form after
@@ -588,7 +588,7 @@ func (c *Controller) retireFailedCreateEnvironment(ctx context.Context, sessionI
 // No deadline bounds the commands: removing a large root takes as long as its
 // disk needs (#1921). Daemon shutdown stops them, and the record makes the next
 // daemon run them again.
-func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
+func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, sessionID string, executor core.CommandExecutor, failures *core.FailureLog) error {
 	_, err := store.RunBlocking(ctx, sessionID, "finish failed startup controlled", executor, func(ctx context.Context) (struct{}, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -635,13 +635,10 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 			record.SetLastFailure(kind, failed)
 		}
 		elapsed := time.Since(started).Milliseconds()
-		switch {
-		case outcome == nil:
+		if outcome == nil {
 			slog.Info("failed startup cleanup finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
-		case previous.LastError != nil && *previous.LastError == *record.LastError:
-			slog.Debug("failed startup cleanup is still failing; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
-		default:
-			slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
+		} else {
+			slog.Log(ctx, failures.Level(outcome), "failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
 		}
 		archive := outcome == nil && child
 		if archive {

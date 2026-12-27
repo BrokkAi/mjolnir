@@ -2037,7 +2037,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				// The cleanup stays pending for the replacement daemon.
 				slog.Debug("EC2 Move destination cleanup left to the replacement daemon", "session_id", id, "error", errorChainText(err))
 			} else {
-				slog.Log(ctx, failures.Level(errorChainText(err)), "EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
+				slog.Log(ctx, failures.Level(err), "EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
 			}
 			continue
 		}
@@ -2051,7 +2051,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				// The Move failure already announced automatic cleanup. One that
 				// yielded to a daemon handoff ends done, so this is a retry this
 				// daemon makes.
-				slog.Log(context.Background(), failures.Level(errorChainText(err)), "EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+				slog.Log(context.Background(), failures.Level(err), "EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
 			}
 			state.removeCompletedLifecycle(channel)
 		})

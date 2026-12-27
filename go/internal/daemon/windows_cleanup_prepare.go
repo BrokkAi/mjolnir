@@ -435,7 +435,7 @@ func prepareWindowsCleanupHostsReporting(ctx context.Context, locators []core.Ta
 				}
 				// The target-loss and cleanup policies decide what an unreachable host
 				// means. Preparation must not prevent destroying a lost target.
-				slog.Log(ctx, failures.Level(err.Error()), "could not prepare Windows cleanup worker", "error", err)
+				slog.Log(ctx, failures.Level(err), "could not prepare Windows cleanup worker", "error", err)
 			}
 			if ctx.Err() != nil || executor.CancellationRequested() {
 				if err := ctx.Err(); err != nil {

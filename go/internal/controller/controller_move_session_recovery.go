@@ -398,7 +398,7 @@ func SpawnMoveKeyCleanupBackground() {
 					"remaining_keys", joined.remaining,
 					"backoff_secs", int64(backoff/time.Second))
 			default:
-				slog.Log(context.Background(), failures.Level(joined.err.Error()), "ephemeral Move SSH credential cleanup error; retrying",
+				slog.Log(context.Background(), failures.Level(joined.err), "ephemeral Move SSH credential cleanup error; retrying",
 					"error", joined.err,
 					"backoff_secs", int64(backoff/time.Second))
 			}
