@@ -44,19 +44,23 @@ type evidenceEntry struct {
 // a message ID into one item, so text a reply wrote before a later prompt
 // stays before that prompt.
 //
-// Which reply of the latest exchange drew last is not stored: an item's Seq
-// is when it was last written, drawing or not. The newest reply to begin,
-// at P, drew at or after P, so the reply that drew last was written at or
-// after P. Every reply of the latest exchange written at or after P is
-// therefore kept, a reply that began early and resumed after others
-// included (#3149). The evidence is refused when they do not fit, or when
-// a reply that began before the latest prompt was written at or after P,
-// since its text after that prompt cannot be placed. Other replies give
-// way to them and to user messages, newest first.
+// The worker's history moves a reply last each time it draws text, so its
+// last entry is the reply that drew last (ContextHistory.Assistant). The
+// store does not keep which write of an item drew: an item's Seq is when it
+// was last written, drawing or not, and its chunks are merged. Where the
+// items began is when they drew only while no reply of the latest exchange
+// was written after a later one began. The evidence is refused otherwise,
+// and when a reply that began before the latest prompt was written after
+// the latest exchange's first reply began, since its text after that prompt
+// cannot be placed (#3203). Then the newest reply to begin is the turn's
+// reply: it is kept, and other replies give way to it and to user messages,
+// newest first.
 func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.ContinuationEvidence, error) {
 	// latest is set until the walk reaches the first real user message.
 	latest := true
-	var finalFloor *uint64
+	// finals holds the turn's reply, the newest to begin, once read; floor
+	// is where the oldest reply of the latest exchange read so far began.
+	var floor uint64
 	finals, ordinary, users := []evidenceEntry{}, []evidenceEntry{}, []evidenceEntry{}
 	finalBytes, ordinaryBytes, userBytes := 0, 0, 0
 	// ordinaryFull is set once an ordinary reply did not fit: older ones
@@ -98,16 +102,9 @@ walk:
 			}
 			text = core.TrimMiddle(text)
 			latest = false
-			// At most MaxMessages entries in all; the possible final replies
-			// need theirs, and other replies give way to user messages.
-			if len(users)+len(finals) >= core.MaxMessages {
-				if len(users) == 0 {
-					failure = errors.New("possible final replies exceed evidence budget")
-				}
-				cut = true
-				break walk
-			}
-			if userBytes+len(text) > core.UserBytes {
+			// At most MaxMessages entries in all; the turn's reply needs
+			// one, and other replies give way to user messages.
+			if len(users)+len(finals) >= core.MaxMessages || userBytes+len(text) > core.UserBytes {
 				cut = true
 				break walk
 			}
@@ -130,26 +127,26 @@ walk:
 			// it however it was chunked, so any one reply fits.
 			text = core.TrimMiddle(text)
 			entry := evidenceEntry{item.Position, core.EvidenceMessage{ID: item.StableID, Role: "assistant", Text: text}}
-			if latest && finalFloor == nil {
-				finalFloor = &item.Position
-			}
-			if finalFloor != nil && item.Seq() >= *finalFloor {
-				// It may have drawn last. Its text after the latest prompt
-				// cannot be told from its text before it.
-				if !latest {
+			// Written after a later reply began, it may have drawn after it:
+			// a chunk that draws nothing cannot be told from one that draws.
+			if len(finals) > 0 && item.Seq() >= floor {
+				if latest {
+					failure = errors.New("a reply resumed after a later reply began may be the turn's reply")
+				} else {
 					failure = errors.New("a reply resumed across the latest prompt may be the turn's reply")
-					break walk
 				}
-				finalBytes += len(text)
-				finals = append(finals, entry)
-				if finalBytes > core.AssistantBytes || len(finals) > core.MaxMessages {
-					failure = errors.New("possible final replies exceed evidence budget")
-					break walk
+				break walk
+			}
+			if latest {
+				floor = item.Position
+				if len(finals) == 0 {
+					finalBytes = len(text)
+					finals = append(finals, entry)
+					continue
 				}
-				continue
 			}
 			// Hold no more than could still fit; which fit is decided once
-			// every possible final reply is known.
+			// every user message is known.
 			if ordinaryFull || finalBytes+ordinaryBytes+len(text) > core.AssistantBytes || len(finals)+len(ordinary) >= core.MaxMessages {
 				ordinaryFull, assistantHistoryOmitted = true, true
 				continue
@@ -171,8 +168,8 @@ walk:
 		assistantHistoryOmitted = assistantHistoryOmitted || len(kept) < len(ordinary)
 		ordinary = kept
 	}
-	// Other replies take the bytes the possible final replies leave and the
-	// entries user messages leave, newest first.
+	// Other replies take the bytes the turn's reply leaves and the entries
+	// user messages leave, newest first.
 	room, bytes := core.MaxMessages-len(users)-len(finals), core.AssistantBytes-finalBytes
 	for i, e := range ordinary {
 		if i >= room || len(e.message.Text) > bytes {
