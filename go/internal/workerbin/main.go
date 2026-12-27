@@ -1152,10 +1152,9 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 	}
 	ctx := context.Background()
 	switch parsed.command.(commandWorker).command.(type) {
-	case workerCommandDiscoverConfig, workerCommandPrepareHarness:
-		// The daemon holds this command's input open and sends it nothing, so
-		// its end means the daemon is gone. The login re-exec keeps the input,
-		// and the re-executed process watches it again.
+	case workerCommandDiscoverConfig, workerCommandPrepareHarness, workerCommandGitStatusStops:
+		// The daemon closes stdin when it stops waiting for this command.
+		// Commands that re-exec for login keep stdin and watch it again.
 		var stop context.CancelFunc
 		ctx, stop = core.ContextUntilInputCloses(ctx, os.Stdin)
 		defer stop()
@@ -1528,7 +1527,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			OrchestratorsEnabled: false,
 		})
 	case workerCommandGitStatusStops:
-		names, err := checkpoint.GitStatusStops(checkpoint.SystemGit{}, command.repository)
+		names, err := checkpoint.GitStatusStops(checkpoint.SystemGit{Context: ctx}, command.repository)
 		if err != nil {
 			return err
 		}

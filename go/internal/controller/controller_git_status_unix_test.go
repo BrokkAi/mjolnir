@@ -6,9 +6,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -201,4 +205,77 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 	}
 	hide("other")
 	read(nil, `unavailable: Git cannot read submodules "other", "sub"`)
+}
+
+// Losing the SSH caller must stop the worker and the descendants of its
+// current Git command even while the container exec keeps draining output.
+func TestGitStatusStopsCancelsGitOnStdinEOF(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string { return store.TestGit(repo, args) }
+	git("init", "--initial-branch=main")
+	file := filepath.Join(repo, "file")
+	requireNoError(t, os.WriteFile(file, []byte("one"), 0644))
+	git("add", "file")
+	git("-c", "user.name=Tests", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+	git("update-index", "--add", "--cacheinfo", "160000,"+git("rev-parse", "HEAD")+",sub")
+	requireNoError(t, os.Mkdir(filepath.Join(repo, "sub"), 0755))
+	requireNoError(t, os.WriteFile(filepath.Join(repo, "sub", ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0644))
+
+	// The exclusion status compares a modified file of the same size.
+	// The filter holds the FIFO open for its lifetime. EOF proves that
+	// the filter exited even if its parent has not yet reaped it.
+	fifo := filepath.Join(t.TempDir(), "filter")
+	requireNoError(t, unix.Mkfifo(fifo, 0600))
+	reader, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	requireNoError(t, err)
+	defer func() { requireNoError(t, unix.Close(reader)) }()
+	// Prevent an early EOF before Git starts the filter.
+	writer, err := os.OpenFile(fifo, os.O_WRONLY|unix.O_NONBLOCK, 0)
+	requireNoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
+	t.Setenv("FILTER_FIFO", fifo)
+	git("config", "filter.block.clean", `exec 3>"$FILTER_FIFO"; printf x >&3; exec sleep 60`)
+	git("config", "filter.block.required", "true")
+	requireNoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("/file filter=block\n"), 0644))
+	requireNoError(t, os.WriteFile(file, []byte("two"), 0644))
+	old := time.Unix(1000000000, 0)
+	requireNoError(t, os.Chtimes(file, old, old))
+
+	child, err := core.SupervisedPipeChildSpawn(exec.Command(core.TestWorkerExecutable(), "worker", "git-status-stops", "--repository", repo))
+	requireNoError(t, err)
+	defer child.Close()
+	// Darwin does not support Go read deadlines on named pipes.
+	readFilter := func(deadline time.Time) int {
+		t.Helper()
+		poll := []unix.PollFd{{Fd: int32(reader), Events: unix.POLLIN}}
+		for {
+			n, err := unix.Poll(poll, int(max(time.Until(deadline).Milliseconds(), 0)))
+			if err == unix.EINTR {
+				continue
+			}
+			requireNoError(t, err)
+			if n == 0 {
+				t.Fatalf("timed out waiting for filter, worker stderr %s", child.Stderr())
+			}
+			var data [1]byte
+			n, err = unix.Read(reader, data[:])
+			requireNoError(t, err)
+			return n
+		}
+	}
+	if readFilter(time.Now().Add(30*time.Second)) != 1 {
+		t.Fatal("filter exited before reporting readiness")
+	}
+	requireNoError(t, writer.Close())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	requireNoError(t, child.TakeStdin().Close())
+	state, err := child.Wait(ctx)
+	if err != nil || state.Success() {
+		t.Fatalf("worker after EOF: %v, %v, stderr %s", state, err, child.Stderr())
+	}
+	deadline, _ := ctx.Deadline()
+	if readFilter(deadline) != 0 {
+		t.Fatal("expected EOF from the filter")
+	}
 }

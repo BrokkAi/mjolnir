@@ -194,6 +194,8 @@ func gitStatusStops(executor core.CommandExecutor, backend *core.TargetsTargetLo
 	if err != nil {
 		return nil, err
 	}
+	// The remote container may outlive SSH. EOF stops its Git walk.
+	command = command.WithKeepStdinOpen()
 	out, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
