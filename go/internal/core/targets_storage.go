@@ -299,8 +299,13 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
 	paths.Connection = sessionStorageConnection(session, config)
 	// A read-only attachment is not written, and a copy-on-write one writes
-	// to an overlay in the engine's storage.
-	for _, mount := range session.AttachedDirectories(config) {
+	// to an overlay in the engine's storage. A borrowing session writes to
+	// the directories its owner's environment attaches.
+	owner := session
+	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
+		owner = borrowed.OwnerRecord
+	}
+	for _, mount := range owner.AttachedDirectories(config) {
 		if mount.Access == MountAccessRw {
 			paths.Others = append(paths.Others, mount.Source)
 		}
