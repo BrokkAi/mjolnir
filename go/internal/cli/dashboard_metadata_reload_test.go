@@ -29,13 +29,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// A change the daemon confirmed is reported as made when a read after it
-// fails. For a failed read of the stored metadata after a container
-// settings save, the dashboard keeps the mount history and container sizes
-// it had, the log has one WARN and no unconfirmed save, and the editor
-// waits for the read. A rename and a spinner style save read nothing after
-// them (#3244).
-func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
+// A confirmed change needs no subsequent read to report success (#3244, #3247).
+func TestConfirmedChangesNeedNoMetadataReload(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD") {
 		return
 	}
@@ -43,9 +38,6 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 	for _, tc := range []struct {
 		name, mutation, response, want string
 		action                         tui.DashboardAction
-		// rereads is whether the stored metadata is read after the change;
-		// the stand-in refuses a read after any other.
-		rereads bool
 		// prefix is whether want starts the notice rather than being all of it.
 		prefix bool
 	}{
@@ -54,7 +46,6 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 			mutation: "PUT /api/v1/sessions/session-1/container-settings",
 			response: `{"preview":null}`,
 			want:     "Container settings saved for session-; applies when it is next recreated.",
-			rereads:  true,
 		},
 		{
 			name:     "target rename",
@@ -83,9 +74,7 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			daemon.mutations = map[string]string{tc.mutation: tc.response}
-			// The cases after the first read nothing; a read one of them
-			// started anyway reaches the stand-in during it or a later one.
-			daemon.readsRefused.Store(!tc.rereads)
+			daemon.readsRefused.Store(true)
 			logs := captureLogs(t)
 			c := noticeOperations()
 			size := core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30}
@@ -93,25 +82,14 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 			c.controller.State.ContainerSizes.Insert("local", size)
 			action := tc.action
 			if action == nil {
-				action = openContainerEditorAndSave(t, c.dashboard)
+				load := openMetadataEditor(c.dashboard).(tui.DashboardActionLoadContainerHistory)
+				c.dashboard.ContainerHistoryLoaded(load.LoadID, c.controller.State.MountHistory, nil)
+				action = saveMetadataEditor(t, c.dashboard)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			check(t, applyDashboardAction(ctx, c, action))
 			c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
-			if tc.rereads {
-				read := daemon.nextRead(ctx, t)
-				if tc.action == nil {
-					if !c.dashboard.ModalOpen() {
-						t.Error("the container editor closed before the metadata read ended")
-					}
-					if notice, _ := c.dashboard.Notice(); notice == tc.want {
-						t.Error("the save was reported before the metadata read ended")
-					}
-				}
-				read.fail()
-				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
-			}
 			if got, _ := c.dashboard.Notice(); got != tc.want && (!tc.prefix || !strings.HasPrefix(got, tc.want)) {
 				t.Errorf("notice %q, want %q", got, tc.want)
 			}
@@ -129,9 +107,6 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 				t.Errorf("a confirmed change logged an error:\n%s", output)
 			}
 			wantWarnings := 0
-			if tc.rereads {
-				wantWarnings = 1
-			}
 			if got := strings.Count(output, "level=WARN"); got != wantWarnings {
 				t.Errorf("%d warnings, want %d:\n%s", got, wantWarnings, output)
 			}
@@ -141,7 +116,7 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 
 // A lifecycle result that a newer operation on the session replaced is
 // dropped with the metadata read after it. That read can predate a
-// snapshot the dashboard took since, here after a container settings save,
+// snapshot the dashboard took since, here on opening the editor,
 // which it must not replace.
 func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD_REPLACED") {
@@ -164,10 +139,8 @@ func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 	}
 	c.spawnLifecycleReload(reload)
 	lifecycleRead := daemon.nextRead(ctx, t)
-	// A container settings save and its read complete while the
-	// suspension's read is held.
-	check(t, applyDashboardAction(ctx, c, openContainerEditorAndSave(t, c.dashboard)))
-	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+	// Open the editor while the suspension read is held.
+	check(t, applyDashboardAction(ctx, c, openMetadataEditor(c.dashboard)))
 	newer := metadataSnapshot(2)
 	daemon.nextRead(ctx, t).answer(t, newer)
 	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
@@ -177,10 +150,10 @@ func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 	wantPaths, _ := newer.MountHistory.Get("project:local")
 	wantSize, _ := newer.ContainerSizes.Get("local")
 	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantPaths) {
-		t.Errorf("mount history %v, want the save's %v", got, wantPaths)
+		t.Errorf("mount history %v, want the editor's %v", got, wantPaths)
 	}
 	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
-		t.Errorf("container size %v, want the save's %v", got, wantSize)
+		t.Errorf("container size %v, want the editor's %v", got, wantSize)
 	}
 	if notice, _ := c.dashboard.Notice(); strings.Contains(notice, "Suspended") {
 		t.Errorf("the replaced suspension was reported: %q", notice)
@@ -194,19 +167,25 @@ func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 func metadataSnapshot(n int) client.StoredSessionMetadata {
 	metadata := client.StoredSessionMetadata{MountHistory: core.NewSnapshotMap[string, []string](), ContainerSizes: core.NewSnapshotMap[string, core.HostContainerSize]()}
 	metadata.MountHistory.Insert("project:local", []string{"/snapshot/" + string(rune('0'+n))})
+	metadata.MountHistory.Insert("local", []string{"/snapshot/" + string(rune('0'+n))})
 	metadata.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: uint64(n), MemoryBytes: uint64(n) << 30})
 	return metadata
 }
 
-// openContainerEditorAndSave opens session-1's container editor and saves it.
-func openContainerEditorAndSave(t *testing.T, d *tui.DashboardState) tui.DashboardAction {
-	t.Helper()
+// openMetadataEditor opens session-1's container editor and
+// returns the action the command asks for, the read of its history.
+func openMetadataEditor(d *tui.DashboardState) tui.DashboardAction {
 	verdicts := core.NewSnapshotMap[string, wiretypes.SessionVerdict]()
 	verdicts.Insert("session-1", wiretypes.SessionVerdict{ContainerSettings: wiretypes.SessionOfferReady})
 	d.SetSessionVerdicts(verdicts)
 	d.FocusSessions()
 	d.SelectActiveSession("session-1")
-	d.DispatchCommand(tui.CommandIdContainerSettings)
+	return d.DispatchCommand(tui.CommandIdContainerSettings)
+}
+
+// saveMetadataEditor presses Enter in the open container editor, which must save.
+func saveMetadataEditor(t *testing.T, d *tui.DashboardState) tui.DashboardAction {
+	t.Helper()
 	action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if _, ok := action.(tui.DashboardActionSaveContainerSettings); !ok {
 		t.Fatalf("editor returned %#v", action)
@@ -256,6 +235,7 @@ func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
 // answers the changes in mutations, and holds each read of the stored
 // metadata until the test answers it.
 type metadataStandIn struct {
+	puts         chan []string
 	mutations    map[string]string
 	readsRefused atomic.Bool
 	reads        chan heldMetadataRead
@@ -280,10 +260,19 @@ func newMetadataStandIn(t *testing.T) *metadataStandIn {
 	// ConnectOrStart checks the recorded daemon against a current store.
 	session := store.CheckpointTestSession("session-1")
 	check(t, store.SaveSessionTo(store.DatabasePath(), &session))
-	daemon := &metadataStandIn{reads: make(chan heldMetadataRead)}
+	daemon := &metadataStandIn{puts: make(chan []string, 2), reads: make(chan heldMetadataRead)}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request := r.Method + " " + r.URL.Path
 		if response, ok := daemon.mutations[request]; ok {
+			if r.Method == "PUT" {
+				var body struct {
+					History []string `json:"mount_history"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				daemon.puts <- body.History
+			}
 			w.Header().Set("Content-Type", "application/json")
 			if _, err := io.WriteString(w, response); err != nil {
 				t.Error(err)
@@ -374,4 +363,82 @@ func serveMetadataControl(t *testing.T, api net.Listener) {
 			})
 		}
 	})
+}
+
+// The container editor sends the history the daemon holds when it is
+// opened, not the dashboard's copy, after a container settings save and
+// after a lifecycle operation whose metadata read failed. Opening a wizard
+// recovers the container sizes that read left stale, and each failed read
+// logs one WARN (#3247).
+func TestContainerMetadataAfterChange(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_CHANGE") {
+		return
+	}
+	daemon := newMetadataStandIn(t)
+	daemon.mutations = map[string]string{"PUT /api/v1/sessions/session-1/container-settings": `{"preview":null}`, "POST /api/v1/projects": "{}"}
+	for _, lifecycle := range []bool{false, true} {
+		name := "save"
+		if lifecycle {
+			name = "lifecycle"
+		}
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			c := noticeOperations()
+			c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", State: core.SessionStateRunning})
+			save := func(n int) []string {
+				a := openMetadataEditor(c.dashboard)
+				check(t, applyDashboardAction(ctx, c, a))
+				daemon.nextRead(ctx, t).answer(t, metadataSnapshot(n))
+				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				a = saveMetadataEditor(t, c.dashboard)
+				check(t, applyDashboardAction(ctx, c, a))
+				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				select {
+				case paths := <-daemon.puts:
+					return paths
+				default:
+					t.Fatal("missing PUT")
+					return nil
+				}
+			}
+			warnings := 0
+			if lifecycle {
+				op := c.beginLifecycleOperation("session-1", tui.SessionOperationKindSuspending)
+				reload, _ := c.takeLifecycleUpdate(dashboardLifecycleUpdate{sessionID: "session-1", operation: op.cancelled, success: daemonfeed.LifecycleSuccessClosed{}})
+				c.spawnLifecycleReload(reload)
+				daemon.nextRead(ctx, t).fail()
+				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				warnings++
+				c.dashboard.DispatchCommand(tui.CommandIdNewSessionWizard)
+				a, ok := c.dashboard.TakeMountHistoryRefresh()
+				if !ok {
+					t.Fatal("no wizard refresh")
+				}
+				check(t, applyDashboardAction(ctx, c, a))
+				daemon.nextRead(ctx, t).answer(t, metadataSnapshot(2))
+				u, _ := c.dashboardIoTx.Recv(ctx)
+				c.applyDashboardIoUpdate(u)
+				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				if size, _ := c.controller.State.ContainerSizes.Get("local"); size.Cpus != 2 {
+					t.Errorf("wizard size %v", size)
+				}
+				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+			} else {
+				save(1)
+
+				if notice, _ := c.dashboard.Notice(); notice != "Container settings saved for session-; applies when it is next recreated." {
+					t.Errorf("notice %q", notice)
+				}
+			}
+			if got := save(3); !slices.Equal(got, []string{"/snapshot/3"}) {
+				t.Errorf("PUT mount_history %v, want /snapshot/3", got)
+			}
+
+			if strings.Count(logs(), "level=WARN") != warnings {
+				t.Errorf("warnings want %d: %s", warnings, logs())
+			}
+		})
+	}
 }

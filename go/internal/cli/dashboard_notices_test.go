@@ -296,7 +296,8 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		d.SetSessionVerdicts(verdicts)
 		d.FocusSessions()
 		d.SelectActiveSession("session-1")
-		d.DispatchCommand(tui.CommandIdContainerSettings)
+		load := d.DispatchCommand(tui.CommandIdContainerSettings).(tui.DashboardActionLoadContainerHistory)
+		d.ContainerHistoryLoaded(load.LoadID, core.NewSnapshotMap[string, []string](), nil)
 		action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 		if save, ok := action.(tui.DashboardActionSaveContainerSettings); !ok || save.SaveID != 1 {
 			t.Fatalf("the editor saved %#v", action)
@@ -354,9 +355,6 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		want string
 		// closes is whether the answer closes what is open.
 		closes bool
-		// reread is whether the answer starts a read of the stored metadata
-		// that reports the change when it ends.
-		reread bool
 	}{
 		{name: "container upgrade, confirmation", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: upgradeAnswer},
 		{name: "container upgrade, normal restart", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: asReported},
@@ -376,7 +374,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 				answer.err = nil
 				return answer
 			},
-			want: "Container settings saved for session-; applies when it is next recreated.", closes: true, reread: true,
+			want: "Container settings saved for session-; applies when it is next recreated.", closes: true,
 		},
 		{
 			// The editor reports the failure itself.
@@ -486,13 +484,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 					}
 				}
 				c.applyDashboardIoUpdate(test.answer(update))
-				if test.reread {
-					read, ok := c.dashboardIoTx.Recv(ctx)
-					if _, isRead := read.(dashboardIoUpdateContainerSettingsReloaded); !ok || !isRead {
-						t.Fatalf("the answer started no metadata read: %#v", read)
-					}
-					c.applyDashboardIoUpdate(read)
-				}
+
 				if notice, _ := c.dashboard.Notice(); notice != want {
 					t.Errorf("after the answer: notice %q, want %q", notice, want)
 				}
