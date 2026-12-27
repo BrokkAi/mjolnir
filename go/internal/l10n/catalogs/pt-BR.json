@@ -2966,6 +2966,8 @@
     "None — config.toml only": "Nenhum — somente config.toml",
     "Not available for this machine": "Não disponível para esta máquina",
     "Not available there: %s. Detect runtimes on the Runtimes page says why.": "Indisponível lá: %s. Detectar ambientes de execução, na página Ambientes de execução, explica por quê.",
+    "Not checked because the SSH access check `%s` failed.": "Não verificado porque a verificação de acesso SSH `%s` falhou.",
+    "Not checked because the SSH access check failed for every target on this host: %s.": "Não verificado porque a verificação de acesso SSH falhou para todos os destinos deste host: %s.",
     "Not checked: %s": "Não verificado: %s",
     "Not checked: %s. Start Mjolnir and rerun `mj doctor` once its models are discovered.": "Não verificado: %s. Inicie o Mjolnir e execute `mj doctor` de novo quando os modelos forem descobertos.",
     "Not sent — %s": "Não enviado — %s",
