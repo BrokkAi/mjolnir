@@ -324,10 +324,10 @@ func LoadEc2Record(root, operation string) (*Ec2Record, bool, error) {
 	}
 	var record Ec2Record
 	if err := json.Unmarshal(body, &record); err != nil {
-		return nil, false, l10n.Errorf("read %s: %w", filepath.Join(operation, "resources.json"), err)
+		return nil, false, l10n.NewError("read %s: %s", filepath.Join(operation, "resources.json"), err)
 	}
 	if record.Operation != operation {
-		return nil, false, l10n.Errorf("EC2 record has mismatched operation ID")
+		return nil, false, l10n.NewError("EC2 record has mismatched operation ID")
 	}
 	return &record, true, nil
 }

@@ -27959,6 +27959,7 @@
     },
     "read %s: %s": {
       "in": [
+        "internal/controller/ec2_record.go",
         "internal/core/config_harness.go"
       ]
     },

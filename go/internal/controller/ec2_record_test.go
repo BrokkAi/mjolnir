@@ -57,6 +57,17 @@ func TestLoadEc2RecordMalformed(t *testing.T) {
 	if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), root) {
 		t.Fatalf("want record path %q without private root in %q", path, err)
 	}
+	worded, ok := err.(l10n.Worded)
+	if !ok {
+		t.Fatalf("record context was rendered before the reader was known: %v", err)
+	}
+	for _, language := range l10n.Languages() {
+		reader := l10n.For(language)
+		want := reader.F("read %s: %s", path, syntax)
+		if got := worded.Words().In(reader); got != want || language != l10n.English && got == err.Error() {
+			t.Errorf("%s: got %q, want localized record error %q", language, got, want)
+		}
+	}
 }
 
 func TestEc2RecordsTolerantCorruptSibling(t *testing.T) {
