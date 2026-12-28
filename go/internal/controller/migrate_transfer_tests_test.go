@@ -86,7 +86,7 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	// Phase 1 only, then the sender goes away: an interrupted pre-sync.
 	first := newTransferPipe()
 	receiver := spawnTransferReceiver(world.receiver(nil), first.receiver)
-	sender := NewSender(world.plan(), first.sender, first.writer())
+	sender := NewSender(world.plan(t), first.sender, first.writer())
 	phase1, err := sender.Phase1(ctx)
 	requireNoError(t, err)
 	dropPins(phase1.pins)
@@ -113,7 +113,7 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	second := newTransferPipe()
 	receiver = spawnTransferReceiver(world.receiver(nil), second.receiver)
 	hooks := newTransferHooks(t, world, world.fence("t1"))
-	sender = NewSender(world.plan(), second.sender, second.writer())
+	sender = NewSender(world.plan(t), second.sender, second.writer())
 	phase1, err = sender.Phase1(ctx)
 	requireNoError(t, err)
 	resumed := second.bytes.Load()
@@ -454,7 +454,7 @@ func TestReceiverRejectsCorruptionEscapesAndFollowsNoStagedSymlink(t *testing.T)
 func TestAHomeTargetWithAParentComponentIsRejected(t *testing.T) {
 	ctx := context.Background()
 	world := newTransferWorld(t)
-	plan := world.plan()
+	plan := world.plan(t)
 	plan.HomeCopies[0].Destination = core.PathPush(world.bHome, "../escape")
 	pipe := newTransferPipe()
 	receiver := spawnTransferReceiver(world.receiver(nil), pipe.receiver)
@@ -499,7 +499,7 @@ func transferAttemptWith(t *testing.T, world *transferWorld, fence string, hook 
 	receiver := spawnTransferReceiver(world.receiver(hook), pipe.receiver)
 	hooks := newTransferHooks(t, world, world.fence(fence))
 	hooks.overwriteSessionwiki = overwriteSessionwiki
-	outcome, err := RunMigrationSender(context.Background(), world.plan(), pipe.sender, pipe.writer(), hooks)
+	outcome, err := RunMigrationSender(context.Background(), world.plan(t), pipe.sender, pipe.writer(), hooks)
 	// The sender consumes its end of the stream.
 	_ = pipe.sender.Close()
 	requireNoError(t, <-receiver)
@@ -842,7 +842,7 @@ func TestAnEntryCreatedDuringPublicationIsNeitherReplacedNorDeletedOnRetry(t *te
 	pipe := newTransferPipe()
 	receiver := spawnTransferReceiver(world.receiver(nil), pipe.receiver)
 	hooks := newTransferHooks(t, world, world.fence("t1"))
-	sender := NewSender(world.plan(), pipe.sender, pipe.writer())
+	sender := NewSender(world.plan(t), pipe.sender, pipe.writer())
 	phase1, err := sender.Phase1(ctx)
 	requireNoError(t, err)
 	transferWrite(t, filepath.Join(profile, "user.txt"), []byte("user data"))
@@ -1366,15 +1366,22 @@ func TestMetadataOnlyEC2DirectoryIsOmittedFromMigration(t *testing.T) {
 
 func TestMigrationCoincidentRoots(t *testing.T) {
 	for _, tc := range []struct {
-		name                     string
-		sourceShared, destShared bool
-		credential               string
-		refuse                   bool
+		name                                              string
+		sourceShared, destShared                          bool
+		credential                                        string
+		refuse                                            bool
+		parentAlias, dataSpelling, linkedKeys, linkedTOML bool
 	}{
-		{"shared-to-shared", true, true, "projects/token", false}, {"alias-to-separate", true, false, "keys/linked", false},
-		{"separate-to-shared", false, true, "projects/token", false}, {"separate-to-separate", false, false, "keys/linked", false},
-		{"shared-to-separate-projects", true, false, "projects/token", true},
-		{"shared-to-shared-workers", true, true, "workers/token", true},
+		{name: "shared-to-shared", sourceShared: true, destShared: true, credential: "projects/token"},
+		{name: "alias-to-separate", sourceShared: true, credential: "keys/linked"},
+		{name: "separate-to-shared", destShared: true, credential: "projects/token"},
+		{name: "separate-to-separate", credential: "keys/linked"},
+		{name: "shared-to-separate-projects", sourceShared: true, credential: "projects/token", refuse: true},
+		{name: "shared-to-shared-workers", sourceShared: true, destShared: true, credential: "workers/token", refuse: true},
+		{name: "missing-leaf", sourceShared: true, destShared: true, credential: "projects/token", parentAlias: true},
+		{name: "data-spelling", sourceShared: true, credential: "keys/linked", dataSpelling: true},
+		{name: "linked-keys", sourceShared: true, credential: "keys/token", linkedKeys: true, refuse: true},
+		{name: "linked-toml", sourceShared: true, credential: "keys/linked", linkedTOML: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newTransferWorld(t)
@@ -1400,7 +1407,12 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 				}
 			}
 			if tc.destShared {
-				if tc.sourceShared {
+				if tc.parentAlias {
+					requireNoError(t, os.MkdirAll(w.bHome, 0o700))
+					requireNoError(t, os.Symlink(filepath.Dir(w.bData), filepath.Dir(w.bConfig)))
+					w.bData = filepath.Join(w.bData, "mjolnir")
+					w.bConfig = filepath.Join(filepath.Dir(w.bConfig), "data/mjolnir")
+				} else if tc.sourceShared {
 					w.bConfig = w.bData
 				} else {
 					requireNoError(t, os.MkdirAll(w.bData, 0o700))
@@ -1410,19 +1422,46 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 			}
 			config := core.DefaultConfig()
 			key := filepath.Join(w.aConfig, tc.credential)
-			if tc.destShared || tc.refuse {
+			if tc.dataSpelling {
+				key = filepath.Join(w.aData, tc.credential)
+			}
+			if tc.linkedKeys {
+				keys := filepath.Join(w.aConfig, "keys")
+				requireNoError(t, os.Rename(keys, filepath.Join(w.aConfig, "projects/keys")))
+				requireNoError(t, os.Symlink("projects/keys", keys))
+				transferWrite(t, key, []byte("credential"))
+			} else if tc.destShared || tc.refuse {
 				requireNoError(t, os.MkdirAll(filepath.Dir(key), 0o700))
 				requireNoError(t, os.Symlink(filepath.Join(w.aHome, "secrets/actual"), key))
 			}
 			config.Github.SessionTokenPath = &key
-			requireNoError(t, config.SaveTo(filepath.Join(w.aConfig, "config.toml")))
+			config.Spinner = core.SpinnerStyleWave
+			path := filepath.Join(w.aConfig, "config.toml")
+			requireNoError(t, config.SaveTo(path))
+			secret := []byte("KEY = \"retained-secret\"\n")
+			if tc.linkedTOML {
+				requireNoError(t, os.Rename(path, filepath.Join(w.aConfig, "projects/actual.toml")))
+				requireNoError(t, os.Symlink("projects/actual.toml", path))
+				transferWrite(t, filepath.Join(w.aConfig, "projects/private.toml"), secret)
+				requireNoError(t, os.Symlink("projects/private.toml", filepath.Join(w.aConfig, "secrets.toml")))
+			}
 			for _, lock := range []string{"config.toml.lock", "go.json.lock"} {
 				transferWrite(t, filepath.Join(w.aConfig, lock), nil)
 			}
 			transferWrite(t, filepath.Join(w.aConfig, "config-extra"), []byte("extra"))
+			pipe := newTransferPipe()
+			receiver := spawnTransferReceiver(w.receiver(nil), pipe.receiver)
+			defer func() {
+				requireNoError(t, pipe.sender.Close())
+				requireNoError(t, <-receiver)
+			}()
+			sender := NewSender(w.plan(t), pipe.sender, pipe.writer())
+			ctx := context.Background()
+			destination, err := sender.Hello(ctx)
+			requireNoError(t, err)
 			db, err := store.OpenConnection(core.DataLayoutAt(w.aData).Database())
 			requireNoError(t, err)
-			pre, err := InspectPreflight(db, &config, w.aData, w.aConfig, w.aHome, w.bHome, w.bData, w.bConfig, "192.0.2.1", false, func(string) (bool, error) { return false, nil })
+			pre, err := InspectPreflight(db, &config, w.aData, w.aConfig, w.aHome, destination.HomeDir, destination, "192.0.2.1", false, func(string) (bool, error) { return false, nil })
 			transferDropDatabase(t, db)
 			if tc.refuse {
 				if err == nil || !strings.Contains(err.Error(), tc.credential) {
@@ -1456,17 +1495,11 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 					return slices.ContainsFunc(entries, func(e ClassifiedEntry) bool { return e.Path == name || strings.HasPrefix(e.Path, name+"/") })
 				})
 			}
-			plan := w.plan()
-			plan.DereferenceConfigPaths = pre.DereferenceConfigPaths
-			pipe := newTransferPipe()
-			receiver := spawnTransferReceiver(w.receiver(nil), pipe.receiver)
-			defer func() {
-				requireNoError(t, pipe.sender.Close())
-				requireNoError(t, <-receiver)
-			}()
-			sender := NewSender(plan, pipe.sender, pipe.writer())
-			ctx := context.Background()
-			phase, err := sender.Phase1(ctx)
+			if slices.ContainsFunc(pre.HomeCopies, func(c HomeCopy) bool { return c.Source == key }) {
+				t.Errorf("credential planned as HOME copy: %s", key)
+			}
+			sender.plan.RequiredFiles = pre.RequiredFiles
+			phase, err := sender.Phase1WithHello(ctx, destination)
 			requireNoError(t, err)
 			raw := filepath.Join(core.DataLayoutAt(w.bData).MigrateStage(), "raw")
 			checkSkipped := func(root string) {
@@ -1495,6 +1528,12 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 			requireNoError(t, err)
 			got, err := core.ConfigLoadFrom(filepath.Join(w.bConfig, "config.toml"))
 			requireNoError(t, err)
+			if got.Spinner != config.Spinner {
+				t.Errorf("spinner = %v, want %v", got.Spinner, config.Spinner)
+			}
+			if tc.linkedTOML {
+				transferRequireBytes(t, filepath.Join(w.bConfig, "secrets.toml"), secret)
+			}
 			linked := filepath.Join(w.bConfig, tc.credential)
 			if got.Github.SessionTokenPath == nil || *got.Github.SessionTokenPath != linked {
 				t.Errorf("expected rewritten credential path %s", linked)

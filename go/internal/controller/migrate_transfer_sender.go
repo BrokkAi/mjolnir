@@ -96,15 +96,9 @@ const streamBufferBytes = 256 * 1024
 
 // What the source's `mj migrate` hands to the transfer engine.
 type SenderPlan struct {
-	DataDir       string
-	ConfigDir     string
-	SessionwikiDb string
-	HomeCopies    []HomeCopy
-	// Credential symlinks inside the configuration directory, relative to it,
-	// sent as regular mode-0600 files.
-	DereferenceConfigPaths map[string]struct{}
-	IncludeLogs            bool
-	MigrateSessionwiki     bool
+	migrationSourceLayout
+	HomeCopies         []HomeCopy
+	MigrateSessionwiki bool
 	// Stream each database unpinned first when B holds none, so the pinned
 	// pass has little left to send.
 	WarmBasePass bool
@@ -558,6 +552,7 @@ func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks Cutove
 	if err != nil {
 		return CommitPublication{}, err
 	}
+	commit.RewriteSpec.SharedSourceRoot = s.plan.shared
 	// The WALs, then whatever else changed. Neither `-shm` is ever sent.
 	for index := range phase1.pins {
 		if err := s.sendWal(ctx, phase1.pins[index].target, phase1.pins[index].dbPath); err != nil {
@@ -598,9 +593,9 @@ func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks Cutove
 
 func (s *Sender[R, W]) dbPath(target DbTarget) string {
 	if target == DbTargetMain {
-		return core.DataLayoutAt(s.plan.DataDir).Database()
+		return core.DataLayoutAt(s.plan.dataDir).Database()
 	}
-	return s.plan.SessionwikiDb
+	return s.plan.sessionwikiDb
 }
 
 func (s *Sender[R, W]) homeTargets(destinationHome string) ([]HomeTarget, error) {
@@ -772,6 +767,9 @@ func (s *Sender[R, W]) syncFiles(ctx context.Context, sent map[scanKey]FileKind,
 			// Still changing while read: B holds a valid copy of some
 			// moment, but it is not recorded as current, so the next
 			// scan sends the file again.
+			if _, required := s.plan.RequiredFiles[key]; required && outcome == putOutcomeVanished {
+				return fmt.Errorf("required migration file disappeared: %s", origin.value)
+			}
 			if outcome == putOutcomeSentChangedSize || outcome == putOutcomeVanished {
 				continue
 			}
@@ -1094,11 +1092,7 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 	if len(plan.HomeCopies) != len(homeTargets) {
 		return nil, errors.New("home copies and targets differ in number")
 	}
-	dataDir := plan.DataDir
-	configDir := plan.ConfigDir
-	sessionwikiDb := plan.SessionwikiDb
-	includeLogs := plan.IncludeLogs
-	dereference := plan.DereferenceConfigPaths
+	layout := plan.migrationSourceLayout
 	type home struct {
 		source  string
 		relPath string
@@ -1114,25 +1108,16 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 	}
 	joined, err := core.SpawnBlockingIn(ctx, func() scanned {
 		out := map[scanKey]sourceEntry{}
-		shared, err := sharedMigrationRoot(dataDir, configDir)
-		if err != nil {
-			return scanned{err: err}
-		}
-		include := migrationFileFilter(dataDir, configDir, sessionwikiDb, shared, includeLogs)
-		// Dereference keys are relative, so shared roots use the same
-		// keys even when dataDir and configDir are different aliases.
-		var dataCredentials map[string]struct{}
-		if shared {
-			dataCredentials = dereference
-		}
-		err = visitMigrationRoots(dataDir, configDir, shared, func(scope TransferScope, name string) error {
-			if scope == TransferScopeData {
-				return scanLayoutVisit(dataDir, name, scope, include, dataCredentials, out)
-			}
-			return scanLayoutVisit(configDir, name, scope, include, dereference, out)
+		err := layout.visit(func(scope TransferScope, name string) error {
+			return layout.scanLayoutVisit(name, scope, out)
 		})
 		if err != nil {
 			return scanned{err: err}
+		}
+		for key := range layout.RequiredFiles {
+			if _, regular := out[key].kind.(FileKindRegular); !regular {
+				return scanned{err: fmt.Errorf("required migration file missing or not regular: %s", core.PathPush(layout.root(key.V0), key.V1))}
+			}
 		}
 		for _, entry := range homes {
 			if err := scanHome(entry.source, entry.relPath, entry.private, out); err != nil {
@@ -1295,11 +1280,11 @@ func regularKind(metadata os.FileInfo, mode *uint32) FileKind {
 	}
 }
 
-func scanLayoutVisit(root string, relative string, scope TransferScope, include func(TransferScope, string) bool, dereference map[string]struct{}, out map[scanKey]sourceEntry) error {
-	absolute := core.PathPush(root, relative)
-	if !include(scope, relative) {
+func (l migrationSourceLayout) scanLayoutVisit(relative string, scope TransferScope, out map[scanKey]sourceEntry) error {
+	if !l.includes(scope, relative) {
 		return nil
 	}
+	absolute := core.PathPush(l.root(scope), relative)
 	metadata, err := os.Lstat(absolute)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -1310,7 +1295,7 @@ func scanLayoutVisit(root string, relative string, scope TransferScope, include 
 	key := scanKey{V0: scope, V1: relative}
 	switch {
 	case metadata.Mode()&fs.ModeSymlink != 0:
-		if pathSetContains(dereference, relative) {
+		if _, required := l.RequiredFiles[key]; required {
 			target, err := os.Stat(absolute)
 			switch {
 			case err != nil:
@@ -1334,7 +1319,7 @@ func scanLayoutVisit(root string, relative string, scope TransferScope, include 
 		}
 		before := len(out)
 		for _, child := range children {
-			if err := scanLayoutVisit(root, core.PathPush(relative, child.Name()), scope, include, dereference, out); err != nil {
+			if err := l.scanLayoutVisit(core.PathPush(relative, child.Name()), scope, out); err != nil {
 				return err
 			}
 		}

@@ -52,19 +52,15 @@ type MigrationPreflight struct {
 	ConfigEntries []ClassifiedEntry
 	HomeCopies    []HomeCopy
 	Warnings      []string
-	SessionwikiDb string
-	EC2Resources  []Ec2Resource
-	// Credential files inside the configuration directory (relative to it)
-	// that are symlinks on the source. The transfer sends their dereferenced
-	// contents as regular mode-0600 files, so no link dangles on the destination.
-	DereferenceConfigPaths map[string]struct{}
+	migrationSourceLayout
+	EC2Resources []Ec2Resource
 }
 
 // `destination_exists` runs on B (for example over the already established
 // SSH connection). It must check the path itself, including dangling symlinks.
 // The caller must run this filesystem scan and remote probes in a supervised
 // background task, away from UI event and render loops.
-func InspectPreflight(connection *store.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, includeLogs bool, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
+func InspectPreflight(connection *store.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, destination HelloAck, sourceHost string, includeLogs bool, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
 	data := core.DataLayoutAt(oldDataRoot)
 	configLayout := core.ConfigLayoutAt(oldConfigRoot)
 	failed := func(err error) (MigrationPreflight, error) { return MigrationPreflight{}, err }
@@ -88,14 +84,14 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 	if sourceHost[strings.LastIndex(sourceHost, "@")+1:] == "local" {
 		return failed(errors.New("source host alias 'local' is reserved; choose another --source-host alias for host A"))
 	}
-	present, err := destinationExists(core.DataLayoutAt(newDataRoot).Database())
+	present, err := destinationExists(core.DataLayoutAt(destination.DataDir).Database())
 	if err != nil {
 		return failed(err)
 	}
 	if present {
 		return failed(errors.New("destination already has an mj.sqlite3; clean it manually or choose --dest-instance"))
 	}
-	present, err = destinationExists(core.ConfigLayoutAt(newConfigRoot).ConfigTOML())
+	present, err = destinationExists(core.ConfigLayoutAt(destination.ConfigDir).ConfigTOML())
 	if err != nil {
 		return failed(err)
 	}
@@ -130,34 +126,13 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		return failed(err)
 	}
 	var homeCopies []HomeCopy
-	shared, err := sharedMigrationRoot(oldDataRoot, oldConfigRoot)
-	if err != nil {
-		return failed(err)
-	}
 	sessionwikiDb, err := core.SessionIndexDBPath()
 	if err != nil {
 		return failed(err)
 	}
-	include := migrationFileFilter(oldDataRoot, oldConfigRoot, sessionwikiDb, shared, includeLogs)
-	dereferenceConfigPaths := map[string]struct{}{}
-	noteCredential := func(source, relative string) error {
-		if shared {
-			// The rewrite always places config-relative credentials under
-			// newConfigRoot. Only the receiver can resolve destination aliases.
-			parts := core.PathComponents(relative)
-			scope := sharedMigrationScope(parts[0])
-			prefix := ""
-			for _, part := range parts {
-				prefix = core.PathPush(prefix, part)
-				if !include(scope, prefix) {
-					return fmt.Errorf("migration skips %s containing credential %s; move the credential outside that path", prefix, source)
-				}
-			}
-			if scope == TransferScopeData && !core.HostPathEqual(newDataRoot, newConfigRoot) {
-				return fmt.Errorf("credential %s belongs to the data directory and cannot move to a separate config directory; move it outside %s or migrate to a shared destination", source, parts[0])
-			}
-		}
-		return noteSymlinkedConfigCredential(source, relative, dereferenceConfigPaths)
+	layout, err := newMigrationSourceLayout(oldDataRoot, oldConfigRoot, sessionwikiDb, includeLogs)
+	if err != nil {
+		return failed(err)
 	}
 	warnings := ec2Warnings
 	checkedDestinations := map[string]struct{}{}
@@ -240,7 +215,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		if err != nil {
 			return failed(err)
 		}
-		if relative, copied := configRelativeCredential(source, oldConfigRoot); copied {
+		if relative, copied := core.ConfigRelativeCredential(source, oldConfigRoot, layout.configAlias()); copied {
 			regular, err := credentialFileExists(source)
 			if err != nil {
 				return failed(err)
@@ -248,7 +223,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			if !regular {
 				return failed(fmt.Errorf("%s does not exist or is not a regular file on source: %s", label, source))
 			}
-			if err := noteCredential(source, relative); err != nil {
+			if err := layout.requireCredential(source, relative, destination); err != nil {
 				return failed(err)
 			}
 			continue
@@ -372,7 +347,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		if err != nil {
 			return failed(err)
 		}
-		configRelative, configCopied := configRelativeCredential(source, oldConfigRoot)
+		configRelative, configCopied := core.ConfigRelativeCredential(source, oldConfigRoot, layout.configAlias())
 		_, insideHome := core.StripNormalPrefix(source, oldHome)
 		if configCopied || insideHome {
 			regular, err := credentialFileExists(source)
@@ -388,7 +363,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			}
 		}
 		if configCopied {
-			if err := noteCredential(source, configRelative); err != nil {
+			if err := layout.requireCredential(source, configRelative, destination); err != nil {
 				return failed(err)
 			}
 			continue
@@ -510,7 +485,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		deduplicated = append(deduplicated, copy)
 	}
 	var dataEntries, configEntries []ClassifiedEntry
-	err = visitMigrationRoots(oldDataRoot, oldConfigRoot, shared, func(scope TransferScope, name string) error {
+	err = layout.visit(func(scope TransferScope, name string) error {
 		if scope == TransferScopeData {
 			return inventoryLayoutVisit(oldDataRoot, core.PathPush(oldDataRoot, name), true, &dataEntries)
 		}
@@ -523,15 +498,14 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 	slices.SortFunc(dataEntries, compare)
 	slices.SortFunc(configEntries, compare)
 	return MigrationPreflight{
-		Preconditions:          preconditions,
-		Inventory:              inventory,
-		DataEntries:            dataEntries,
-		ConfigEntries:          configEntries,
-		HomeCopies:             deduplicated,
-		Warnings:               warnings,
-		SessionwikiDb:          sessionwikiDb,
-		EC2Resources:           ec2Resources,
-		DereferenceConfigPaths: dereferenceConfigPaths,
+		Preconditions:         preconditions,
+		Inventory:             inventory,
+		DataEntries:           dataEntries,
+		ConfigEntries:         configEntries,
+		HomeCopies:            deduplicated,
+		Warnings:              warnings,
+		migrationSourceLayout: layout,
+		EC2Resources:          ec2Resources,
 	}, nil
 }
 
@@ -569,17 +543,6 @@ func inspectPreflightCollectGoPaths(value any, paths map[string]struct{}) {
 			inspectPreflightCollectGoPaths(element, paths)
 		}
 	}
-}
-
-func noteSymlinkedConfigCredential(source string, relative string, paths map[string]struct{}) error {
-	metadata, err := os.Lstat(source)
-	if err != nil {
-		return fmt.Errorf("inspect credential %s: %w", source, err)
-	}
-	if metadata.Mode()&fs.ModeSymlink != 0 {
-		paths[pathSetKey(relative)] = struct{}{}
-	}
-	return nil
 }
 
 func exists(path string) (bool, error) {
@@ -1062,16 +1025,6 @@ func localRuntimeTemplate(target core.TargetTemplate) bool {
 	default:
 		return false
 	}
-}
-
-// configRelativeCredential is where a credential sits under the source
-// configuration directory, outside its nested stores.
-func configRelativeCredential(source string, oldConfigRoot string) (string, bool) {
-	relative, ok := core.StripNormalPrefix(source, oldConfigRoot)
-	if !ok || core.PathStartsWith(relative, "instances") {
-		return "", false
-	}
-	return relative, true
 }
 
 // pathSetKey is the key two paths share in a set exactly when Rust's

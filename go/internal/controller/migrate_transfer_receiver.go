@@ -1023,14 +1023,19 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 	config := r.config
 	stage := r.stage
 	type inspected struct {
-		status  DestinationStatus
-		wiki    SessionWikiStatus
-		staged  [3]uint64
-		stageID *string
-		err     error
+		sharedRoots bool
+		status      DestinationStatus
+		wiki        SessionWikiStatus
+		staged      [3]uint64
+		stageID     *string
+		err         error
 	}
 	joined, joinErr := core.SpawnBlockingIn(ctx, func() inspected {
 		status, err := destinationStatus(config, &stage)
+		if err != nil {
+			return inspected{err: err}
+		}
+		shared, err := sharedMigrationRoot(config.DataDir, config.ConfigDir)
 		if err != nil {
 			return inspected{err: err}
 		}
@@ -1054,7 +1059,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		if hasID {
 			stageID = &id
 		}
-		return inspected{status: status, wiki: wiki, staged: [3]uint64{data, configBytes, wikiBytes}, stageID: stageID}
+		return inspected{sharedRoots: shared, status: status, wiki: wiki, staged: [3]uint64{data, configBytes, wikiBytes}, stageID: stageID}
 	}).Join(ctx)
 	if joinErr != nil {
 		return nil, fmt.Errorf("join destination inspection: %w", joinErr)
@@ -1090,6 +1095,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		return &bytesFree
 	}
 	helloAck := &HelloAck{
+		SharedRoots:               joined.sharedRoots,
 		StageID:                   joined.stageID,
 		MjVersion:                 core.PackageVersion,
 		SchemaVersion:             store.StoreSchemaVersion,
@@ -1832,6 +1838,7 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 
 	// 5. The configuration, from the immutable raw copy, so it can repeat.
 	rewrittenConfig := filepath.Join(stage.rewritten(), "config.toml")
+	request.ConfigRewriteSpec.configAlias = request.RewriteSpec.ConfigAlias()
 	mapping, err := RewriteStagedConfigAndFiles(filepath.Join(rawConfig, "config.toml"), rewrittenConfig, &request.ConfigRewriteSpec)
 	if err != nil {
 		return published{}, fmt.Errorf("rewrite the staged configuration: %w", err)

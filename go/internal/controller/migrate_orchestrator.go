@@ -154,7 +154,7 @@ func configFingerprintsEqual(left *[]byte, right []byte, rightPresent bool) bool
 	return bytes.Equal(*left, right)
 }
 
-func copiedSSHCredentials(ssh *core.SshConnection, oldConfig string, oldHome string) (bool, error) {
+func copiedSSHCredentials(ssh *core.SshConnection, layout migrationSourceLayout, oldHome string) (bool, error) {
 	var identities []string
 	if ssh.IdentityFile != nil {
 		identities = append(identities, *ssh.IdentityFile)
@@ -165,7 +165,7 @@ func copiedSSHCredentials(ssh *core.SshConnection, oldConfig string, oldHome str
 		if err != nil {
 			return false, err
 		}
-		if relative, ok := core.StripNormalPrefix(path, oldConfig); ok && !core.PathStartsWith(relative, "instances") {
+		if _, ok := core.ConfigRelativeCredential(path, layout.configDir, layout.configAlias()); ok {
 			return true, nil
 		}
 		if _, ok := core.StripNormalPrefix(path, oldHome); ok {
@@ -177,7 +177,7 @@ func copiedSSHCredentials(ssh *core.SshConnection, oldConfig string, oldHome str
 		if err != nil {
 			return false, err
 		}
-		if _, ok := core.StripNormalPrefix(path, core.PathPush(oldConfig, "ec2")); ok {
+		if relative, ok := core.ConfigRelativeCredential(path, layout.configDir, layout.configAlias()); ok && core.PathStartsWith(relative, "ec2") {
 			return true, nil
 		}
 	}
@@ -480,8 +480,6 @@ func runStream(ctx context.Context, args *MigrateOptions, source sourceSnapshot,
 		return errors.New("locate source home")
 	}
 	newHome := hello.HomeDir
-	newData := hello.DataDir
-	newConfig := hello.ConfigDir
 	inspectHost := sourceHost
 	type inspected struct {
 		preflight MigrationPreflight
@@ -494,7 +492,7 @@ func runStream(ctx context.Context, args *MigrateOptions, source sourceSnapshot,
 		}
 		defer connection.Close()
 		cache := map[string]bool{}
-		preflight, err := InspectPreflight(connection, &sourceConfig, oldData, oldConfig, oldHome, newHome, newData, newConfig, inspectHost, args.IncludeLogs,
+		preflight, err := InspectPreflight(connection, &sourceConfig, oldData, oldConfig, oldHome, newHome, hello, inspectHost, args.IncludeLogs,
 			func(path string) (bool, error) {
 				key := pathSetKey(path)
 				if value, ok := cache[key]; ok {
@@ -620,7 +618,7 @@ wait:
 	thirdHosts := []core.SshTarget{}
 	for _, id := range sortedKeys(config.Machines) {
 		if machine, ok := config.Machines[id].(core.MachineSsh); ok {
-			copied, err := copiedSSHCredentials(&machine.SSH, oldConfig, oldHome)
+			copied, err := copiedSSHCredentials(&machine.SSH, preflight.migrationSourceLayout, oldHome)
 			if err != nil {
 				return err
 			}
@@ -740,13 +738,9 @@ wait:
 		return fmt.Errorf("locate migration pin helper: %w", err)
 	}
 	plan := SenderPlan{
-		DataDir:                data.Root(),
-		ConfigDir:              configLayout.Root(),
-		SessionwikiDb:          preflight.SessionwikiDb,
-		HomeCopies:             slices.Clone(preflight.HomeCopies),
-		DereferenceConfigPaths: preflight.DereferenceConfigPaths,
-		IncludeLogs:            args.IncludeLogs,
-		WarmBasePass:           true,
+		migrationSourceLayout: preflight.migrationSourceLayout,
+		HomeCopies:            slices.Clone(preflight.HomeCopies),
+		WarmBasePass:          true,
 		PinCommand: func(path string) *exec.Cmd {
 			return exec.Command(executable, "migrate-pin", "--db", path)
 		},

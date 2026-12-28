@@ -331,11 +331,13 @@ func newTransferWorld(t *testing.T) *transferWorld {
 	return world
 }
 
-func (w *transferWorld) plan() SenderPlan {
+func (w *transferWorld) plan(t *testing.T) SenderPlan {
+	t.Helper()
+	layout, err := newMigrationSourceLayout(w.aData, w.aConfig, w.aWiki, false)
+	requireNoError(t, err)
+	layout.RequiredFiles[scanKey{TransferScopeConfig, "keys/linked"}] = struct{}{}
 	return SenderPlan{
-		DataDir:       w.aData,
-		ConfigDir:     w.aConfig,
-		SessionwikiDb: w.aWiki,
+		migrationSourceLayout: layout,
 		HomeCopies: []HomeCopy{
 			{
 				Source:      filepath.Join(w.aHome, ".codex-personal"),
@@ -358,11 +360,9 @@ func (w *transferWorld) plan() SenderPlan {
 				Private:     true,
 			},
 		},
-		DereferenceConfigPaths: map[string]struct{}{"keys/linked": {}},
-		IncludeLogs:            false,
-		MigrateSessionwiki:     true,
-		WarmBasePass:           true,
-		PinCommand:             pinTestPinCommand,
+		MigrateSessionwiki: true,
+		WarmBasePass:       true,
+		PinCommand:         pinTestPinCommand,
 	}
 }
 

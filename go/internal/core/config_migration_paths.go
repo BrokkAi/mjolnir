@@ -23,24 +23,52 @@ func StripNormalPrefix(path, root string) (string, bool) {
 	return relative, true
 }
 
-// RelocateEc2Path moves a path under the old configuration's `ec2`
-// directory to the same place under the new one.
-func RelocateEc2Path(path *string, oldConfig, newConfig string) {
-	oldEc2 := Join(oldConfig, "ec2")
-	if relative, ok := StripNormalPrefix(*path, oldEc2); ok {
-		newEc2 := Join(newConfig, "ec2")
-		*path = Join(newEc2, relative)
+// MigrationPaths describes credential locations on the source and destination.
+type MigrationPaths struct {
+	OldConfig, ConfigAlias, NewConfig string
+	OldHome, NewHome                  string
+}
+
+// ConfigRelativeCredential accepts either spelling of a shared source root,
+// excluding credentials belonging to nested instances.
+func ConfigRelativeCredential(path, oldConfig, alias string) (string, bool) {
+	for _, root := range []string{oldConfig, alias} {
+		if root == "" {
+			continue
+		}
+		if relative, ok := StripNormalPrefix(path, root); ok {
+			if PathStartsWith(relative, "instances") {
+				return "", false
+			}
+			return relative, true
+		}
+	}
+	return "", false
+}
+
+func (m MigrationPaths) configRelative(path string) (string, bool) {
+	// Expand only for matching. Leave other SSH paths (including ~user)
+	// in their original spelling for SSH on the destination.
+	expanded, err := ExpandHome(path, &m.OldHome)
+	if err != nil {
+		return "", false
+	}
+	return ConfigRelativeCredential(expanded, m.OldConfig, m.ConfigAlias)
+}
+
+// RelocateEc2Path moves only managed EC2 files.
+func (m MigrationPaths) RelocateEc2Path(path *string) {
+	if relative, ok := m.configRelative(*path); ok && PathStartsWith(relative, "ec2") {
+		*path = Join(m.NewConfig, relative)
 	}
 }
 
-// RelocateSSHIdentityPath moves an identity file under the old
-// configuration directory (except its nested instances) to the new one, or
-// else one under the old home to the new home.
-func RelocateSSHIdentityPath(path *string, oldConfig, newConfig, oldHome, newHome string) {
-	if relative, ok := StripNormalPrefix(*path, oldConfig); ok && !pathStartsWith(relative, "instances") {
-		*path = Join(newConfig, relative)
-	} else if relative, ok := StripNormalPrefix(*path, oldHome); ok {
-		*path = Join(newHome, relative)
+// RelocateSSHIdentityPath prefers copied configuration files over home files.
+func (m MigrationPaths) RelocateSSHIdentityPath(path *string) {
+	if relative, ok := m.configRelative(*path); ok {
+		*path = Join(m.NewConfig, relative)
+	} else if relative, ok := StripNormalPrefix(*path, m.OldHome); ok {
+		*path = Join(m.NewHome, relative)
 	}
 }
 
@@ -105,21 +133,21 @@ func ExtractSSHKnownHostsArgPaths(args []string) []string {
 
 // RelocateEc2SSHArgs relocates the files ssh arguments name under the old
 // configuration's `ec2` directory.
-func RelocateEc2SSHArgs(args []string, oldConfig, newConfig string) {
+func (m MigrationPaths) RelocateEc2SSHArgs(args []string) {
 	forEachSSHPath(args, func(path *string, _ bool) {
-		RelocateEc2Path(path, oldConfig, newConfig)
+		m.RelocateEc2Path(path)
 	})
 }
 
 // RelocateSSHArgs relocates the identity files ssh arguments name as
 // RelocateSSHIdentityPath does, and their known-hosts files under the old
 // configuration's `ec2` directory.
-func RelocateSSHArgs(args []string, oldConfig, newConfig, oldHome, newHome string) {
+func (m MigrationPaths) RelocateSSHArgs(args []string) {
 	forEachSSHPath(args, func(path *string, identity bool) {
 		if identity {
-			RelocateSSHIdentityPath(path, oldConfig, newConfig, oldHome, newHome)
+			m.RelocateSSHIdentityPath(path)
 		} else {
-			RelocateEc2Path(path, oldConfig, newConfig)
+			m.RelocateEc2Path(path)
 		}
 	})
 }

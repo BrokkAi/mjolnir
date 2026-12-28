@@ -7,8 +7,10 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -27,13 +29,25 @@ func sharedMigrationRoot(dataDir, configDir string) (bool, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	return data != nil && config != nil && os.SameFile(data, config), nil
+	if data != nil && config != nil {
+		return os.SameFile(data, config), nil
+	}
+	// Hello runs before either destination directory has to exist.
+	left, err := canonicalizeMissingPathChecked(dataDir)
+	if err != nil {
+		return false, err
+	}
+	right, err := canonicalizeMissingPathChecked(configDir)
+	if err != nil {
+		return false, err
+	}
+	return core.HostPathEqual(left, right), nil
 }
 
 // Assign whole top-level trees before descending. Config takes precedence
 // even for skips and names known to both layouts (profiles).
-func sharedMigrationScope(name string) TransferScope {
-	if core.ClassifyConfigEntry(name).Kind == core.ClassificationUnknown &&
+func (l migrationSourceLayout) scope(name string) TransferScope {
+	if l.shared && core.ClassifyConfigEntry(name).Kind == core.ClassificationUnknown &&
 		core.ClassifyDataEntry(name).Kind != core.ClassificationUnknown {
 		return TransferScopeData
 	}
@@ -43,7 +57,7 @@ func sharedMigrationScope(name string) TransferScope {
 // Inventory and both transfer passes walk a shared source once. Carry
 // unrecognized names with config so paths referenced by the configuration
 // (including credential symlinks) arrive alongside the rewritten file.
-func visitMigrationRoots(dataDir, configDir string, shared bool, visit func(TransferScope, string) error) error {
+func (l migrationSourceLayout) visit(visit func(TransferScope, string) error) error {
 	walk := func(root string, scope TransferScope) error {
 		entries, err := os.ReadDir(root)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -52,8 +66,8 @@ func visitMigrationRoots(dataDir, configDir string, shared bool, visit func(Tran
 		for _, entry := range entries {
 			name := entry.Name()
 			owner := scope
-			if shared {
-				owner = sharedMigrationScope(name)
+			if l.shared {
+				owner = l.scope(name)
 			}
 			if err := visit(owner, name); err != nil {
 				return err
@@ -61,15 +75,26 @@ func visitMigrationRoots(dataDir, configDir string, shared bool, visit func(Tran
 		}
 		return nil
 	}
-	if err := walk(dataDir, TransferScopeData); err != nil || shared {
+	if err := walk(l.dataDir, TransferScopeData); err != nil || l.shared {
 		return err
 	}
-	return walk(configDir, TransferScopeConfig)
+	return walk(l.configDir, TransferScopeConfig)
 }
 
-// migrationFileFilter makes preflight credential checks follow the exact
-// same directory pruning and file selection as the sender.
-func migrationFileFilter(dataDir, configDir, sessionwikiDb string, shared, includeLogs bool) func(TransferScope, string) bool {
+// The same layout drives preflight inventory, credential checks and both
+// scans. Its roots are paths on the source host.
+type migrationSourceLayout struct {
+	dataDir, configDir, sessionwikiDb string
+	shared, includeLogs               bool
+	excluded                          map[string]struct{}
+	RequiredFiles                     map[scanKey]struct{}
+}
+
+func newMigrationSourceLayout(dataDir, configDir, sessionwikiDb string, includeLogs bool) (migrationSourceLayout, error) {
+	shared, err := sharedMigrationRoot(dataDir, configDir)
+	if err != nil {
+		return migrationSourceLayout{}, err
+	}
 	// The index travels as a database, never as a file. A shared
 	// root can give the same file two different absolute names.
 	excluded := map[string]struct{}{}
@@ -87,22 +112,98 @@ func migrationFileFilter(dataDir, configDir, sessionwikiDb string, shared, inclu
 		exclude(sessionwikiDb + suffix)
 	}
 	exclude(core.DataLayoutAt(dataDir).SessionwikiDir())
-	return func(scope TransferScope, relative string) bool {
-		var class core.Classification
-		if scope == TransferScopeData {
-			if skippedDataName(relative) || pathSetContains(excluded, core.PathPush(dataDir, relative)) {
-				return false
+	required := map[scanKey]struct{}{}
+	if shared {
+		// Config is read from its own staging tree before either tree is
+		// installed. A link to a data file would be dangling there.
+		config := core.ConfigLayoutAt(configDir)
+		for _, path := range []string{config.ConfigTOML(), config.SecretsTOML()} {
+			present, err := exists(path)
+			if err != nil {
+				return migrationSourceLayout{}, err
 			}
-			class = core.ClassifyDataEntry(relative)
-		} else {
-			if pathSetContains(excluded, core.PathPush(configDir, relative)) {
-				return false
+			if present {
+				info, err := os.Stat(path)
+				if err != nil {
+					return migrationSourceLayout{}, fmt.Errorf("resolve migration input %s: %w", path, err)
+				}
+				if !info.Mode().IsRegular() {
+					return migrationSourceLayout{}, fmt.Errorf("migration input %s is not a regular file", path)
+				}
+				required[scanKey{TransferScopeConfig, filepath.Base(path)}] = struct{}{}
 			}
-			class = core.ClassifyConfigEntry(relative)
 		}
-		if class.Kind != core.ClassificationKnown {
-			return class.Kind == core.ClassificationUnknown
-		}
-		return class.Action == core.MigrateActionCopy || class.Action == core.MigrateActionCopyOptional && includeLogs
 	}
+	return migrationSourceLayout{
+		RequiredFiles: required,
+		dataDir:       dataDir, configDir: configDir, sessionwikiDb: sessionwikiDb,
+		shared: shared, includeLogs: includeLogs, excluded: excluded,
+	}, nil
+}
+
+func (l migrationSourceLayout) configAlias() string {
+	if l.shared {
+		return l.dataDir
+	}
+	return ""
+}
+
+func (l migrationSourceLayout) root(scope TransferScope) string {
+	if scope == TransferScopeData {
+		return l.dataDir
+	}
+	return l.configDir
+}
+
+func (l migrationSourceLayout) includes(scope TransferScope, relative string) bool {
+	if pathSetContains(l.excluded, core.PathPush(l.root(scope), relative)) {
+		return false
+	}
+	var class core.Classification
+	if scope == TransferScopeData {
+		if skippedDataName(relative) {
+			return false
+		}
+		class = core.ClassifyDataEntry(relative)
+	} else {
+		class = core.ClassifyConfigEntry(relative)
+	}
+	if class.Kind != core.ClassificationKnown {
+		return class.Kind == core.ClassificationUnknown
+	}
+	return class.Action == core.MigrateActionCopy || class.Action == core.MigrateActionCopyOptional && l.includeLogs
+}
+
+// The walker preserves directory links instead of traversing them. Only a
+// leaf link can be dereferenced without replacing a directory at publication.
+func (l migrationSourceLayout) requireCredential(source, relative string, destination HelloAck) error {
+	relative = pathSetKey(relative)
+	parts := core.PathComponents(relative)
+	scope := l.scope(parts[0])
+	_, direct, err := resolveInScope(l.root(scope), relative, false)
+	if err != nil {
+		return err
+	}
+	if !direct {
+		parent, err := core.Canonicalize(filepath.Dir(source))
+		if err != nil {
+			return fmt.Errorf("resolve parent of credential %s: %w", source, err)
+		}
+		return fmt.Errorf("credential %s passes through a linked directory; use its direct path %s or move it to a copied directory", source, filepath.Join(parent, filepath.Base(source)))
+	}
+	prefix := ""
+	for _, part := range parts {
+		prefix = core.PathPush(prefix, part)
+		if !l.includes(scope, prefix) {
+			return fmt.Errorf("migration skips %s containing credential %s; move the credential outside that path", prefix, source)
+		}
+	}
+	if scope == TransferScopeData && !destination.SharedRoots && !core.HostPathEqual(destination.DataDir, destination.ConfigDir) {
+		return fmt.Errorf("credential %s belongs to the data directory and cannot move to a separate config directory; move it outside %s or migrate to a shared destination", source, parts[0])
+	}
+	if l.shared && !destination.reportsSharedRoots && !core.PathStartsWith(source, l.configDir) {
+		return fmt.Errorf("destination cannot rewrite credential %s through the data directory alias; update the destination or use the config directory spelling", source)
+	}
+	l.RequiredFiles[scanKey{scope, relative}] = struct{}{}
+	return nil
 }

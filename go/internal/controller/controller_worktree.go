@@ -5452,31 +5452,43 @@ func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, 
 // Canonicalize as much of `path` as exists on disk so missing checkouts under
 // symlinked parents (such as `/var` vs `/private/var`) compare equal.
 func canonicalizeMissingPath(path string) string {
+	resolved, err := canonicalizeMissingPathChecked(path)
+	if err != nil {
+		return path
+	}
+	return resolved
+}
+
+func canonicalizeMissingPathChecked(path string) (string, error) {
 	existing := path
 	var suffix []string
 	for {
-		if _, err := os.Stat(existing); err == nil {
+		_, err := os.Lstat(existing)
+		if err == nil {
 			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 		name, ok := core.HostPathFileName(existing)
 		if !ok {
-			break
+			return "", err
 		}
-		suffix = append(suffix, name)
 		parent, ok := core.HostPathParent(existing)
 		if !ok {
-			break
+			return "", err
 		}
+		suffix = append(suffix, name)
 		existing = parent
 	}
-	resolved := existing
-	if canonical, err := core.Canonicalize(existing); err == nil {
-		resolved = canonical
+	resolved, err := core.Canonicalize(existing)
+	if err != nil {
+		return "", err
 	}
 	for i := len(suffix) - 1; i >= 0; i-- {
 		resolved = core.Join(resolved, suffix[i])
 	}
-	return resolved
+	return resolved, nil
 }
 
 // missingWorktreeRemoval says why a missing worktree's registration is still
