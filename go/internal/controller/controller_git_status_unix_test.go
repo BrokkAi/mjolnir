@@ -44,9 +44,8 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 			return localRemoteShell{}.Execute(command)
 		}})
 		requireNoError(t, err)
-		// Only a failed reading asks where Git stopped.
-		if calls > 2 || calls != 1 && !strings.HasPrefix(status.Branch, "unavailable: ") {
-			t.Errorf("%d commands reached the target, want one plus at most one diagnosis", calls)
+		if calls != 1 {
+			t.Errorf("%d commands reached the target, want one", calls)
 		}
 		return status
 	}
@@ -74,14 +73,16 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	// A path the shell must not read as syntax.
 	repository := filepath.Join(t.TempDir(), `it's a "$HOME" 日本`)
 	requireNoError(t, os.Mkdir(repository, 0o755))
-	expect("plain folder", repository, "not a git checkout")
+	if got := read(repository); got.Problem != core.GitStatusPlainFolder {
+		t.Errorf("plain folder: %+v", got)
+	}
 
 	// The wording depends on Git's version. A submodule's missing repository
 	// does not make the checkout around it a plain folder.
 	unavailable := func(state, directory string) {
 		t.Helper()
-		if got := describe(read(directory)); !strings.HasPrefix(got, "unavailable: fatal: ") {
-			t.Errorf("%s: %q, want the reason it is unavailable", state, got)
+		if got := read(directory); got.Problem != core.GitStatusUnreadable {
+			t.Errorf("%s: %+v, want unreadable", state, got)
 		}
 	}
 	gone, super := filepath.Join(t.TempDir(), "gone"), filepath.Join(t.TempDir(), "super")
@@ -94,6 +95,10 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 		store.TestGit(directory, []string{"init", "--initial-branch=main"})
 		store.TestGit(directory, []string{"add", "."})
 		store.TestGit(directory, []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "--allow-empty", "-m", "base"})
+	}
+	write(filepath.Join(module, "new.txt"), "new")
+	if got := read(super); len(got.Changed) != 1 || got.Changed[0].Path != "module" {
+		t.Errorf("changed submodule: %+v", got)
 	}
 	requireNoError(t, os.RemoveAll(filepath.Join(module, ".git")))
 	write(filepath.Join(module, ".git"), "gitdir: ../.git/modules/module\n")

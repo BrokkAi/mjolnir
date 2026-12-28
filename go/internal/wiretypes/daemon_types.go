@@ -300,6 +300,15 @@ const (
 type ViewError struct {
 	Kind    ViewErrorKind
 	Message string
+	Words   *l10n.Message `json:"-"`
+}
+
+// In words the detail for one reader, preserving the shared view.
+func (e ViewError) In(l l10n.Localizer) ViewError {
+	if e.Words != nil {
+		e.Message = e.Words.In(l)
+	}
+	return e
 }
 
 // Detail is the error's detail text.

@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -202,10 +203,11 @@ func TestUnreachableRelayPublishesErrorView(t *testing.T) {
 			if view.Connected {
 				continue
 			}
-			if view.Error == nil {
-				t.Fatal("unreachable view carries the connect error")
+			if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindUnreachable {
+				t.Fatalf("expected unreachable view, got %+v", view.Error)
 			}
-			if !strings.Contains(view.Error.Detail(), "session relay proxy") {
+			if view.Error.Detail() != "The relay worker is unreachable. Retrying the connection." ||
+				!strings.Contains(view.Error.In(l10n.For("fr")).Detail(), "injoignable") {
 				t.Fatalf("unexpected error: %+v", view.Error)
 			}
 			break
@@ -262,9 +264,12 @@ func TestATerminalSessionRetiresItsRelayActor(t *testing.T) {
 	}
 
 	view := actor.view.Borrow()
-	reported := fmt.Sprintf("%+v", view.Error)
-	if !strings.Contains(reported, "ended as Error") || !strings.Contains(reported, "the worker process is gone") {
-		t.Fatalf("the last view must say why the session ended: %s", reported)
+	if view.Error == nil {
+		t.Fatal("no terminal error")
+	}
+	reported := view.Error.Detail()
+	if !strings.Contains(reported, "ended as error") || strings.Contains(reported, "the worker process is gone") {
+		t.Fatalf("the last view must name the terminal state without the raw error: %s", reported)
 	}
 }
 

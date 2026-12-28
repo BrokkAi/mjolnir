@@ -7,11 +7,13 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -19,10 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
-
-// notAGitCheckout is the branch text of a session whose directory is a plain
-// folder. core.SessionGitStatus.RowTextWith reads its prefix.
-const notAGitCheckout = "not a git checkout"
 
 // sessionCheckout is where a session's agent works: the target's locator, the
 // directory there, and whether it is known to be a plain folder.
@@ -47,15 +45,17 @@ func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTarg
 
 // checkoutGit runs one git command in a session's checkout. A Windows host has
 // no POSIX shell or `env`: this one runs git directly, and one reached over SSH
-// runs it through the session's worker. Elsewhere the C locale keeps git's messages the ones checkoutGitFailure reads.
+// runs it through the session's worker. The C locale keeps Git's diagnostics
+// readable by the checkout classifier on every host.
 func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string, args []string, purpose string) (core.CommandOutput, error) {
 	args = append([]string{"-C", cwd}, args...)
 	if windows, ok := targets.WindowsTargetOf(backend); ok {
+		command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+		command.Env["LC_ALL"] = "C"
 		if windows.Local() {
-			command := core.NewCommandSpec("git", args).WithPurpose(purpose)
 			return executor.Execute(&command)
 		}
-		return workerstaging.RunWindowsSessionGit(executor, backend, sessionID, args, purpose)
+		return workerstaging.RunWindowsSessionGit(executor, backend, sessionID, &command)
 	}
 	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, append([]string{"env", "LC_ALL=C", "git"}, args...), purpose)
 	if err != nil {
@@ -64,47 +64,40 @@ func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocat
 	return executor.Execute(&command)
 }
 
-// checkoutGitFailure is what a session shows for its branch when git could not
-// read the checkout, and whether the checkout could not be read at all, which
-// a plain folder can. Multi-line git stderr would wrap the banner, so it keeps
-// one line.
-func checkoutGitFailure(output *core.CommandOutput) (string, bool) {
-	// An older or untracked session can still be a plain folder. A repository
-	// that is gone is named instead: it is this checkout's or a submodule's.
-	if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) == core.GitRepositoryNone {
-		return notAGitCheckout, false
-	}
-	first, _, _ := strings.Cut(core.LossyUTF8(output.Stderr), "\n")
-	return "unavailable: " + strings.TrimSpace(first), true
+func checkoutGitFailure(sessionID string, output *core.CommandOutput) (core.GitStatusProblem, bool) {
+	slog.Debug("session checkout probe failed", "session_id", sessionID, "stderr", core.LossyUTF8(output.Stderr))
+	// Older sessions may not record a plain folder.
+	problem := core.ReadGitStatusProblem(output.Status, output.Stderr)
+	return problem, problem != core.GitStatusPlainFolder
 }
 
 // Inspect the actual execution checkout in a background worker. unread is
 // whether the command ran but could not read the checkout.
-func (c *Controller) SessionWorkingContext(sessionID string, executor core.CommandExecutor) (cwd string, branch string, unread bool, err error) {
+func (c *Controller) SessionWorkingContext(sessionID string, executor core.CommandExecutor) (client.SessionWorkingContext, bool, error) {
 	backend, cwd, plain, err := c.sessionCheckout(sessionID)
 	if err != nil {
-		return "", "", false, err
+		return client.SessionWorkingContext{}, false, err
 	}
 	if plain {
-		return cwd, notAGitCheckout, false, nil
+		return client.SessionWorkingContext{Cwd: cwd, Problem: core.GitStatusPlainFolder}, false, nil
 	}
 	const purpose = "read current session branch"
 	output, err := checkoutGit(executor, &backend, sessionID, cwd, symbolicHeadArgs(), purpose)
 	if err != nil {
-		return "", "", false, err
+		return client.SessionWorkingContext{}, false, err
 	}
 	if output.Status != 0 && output.Status != 1 {
-		failure, unread := checkoutGitFailure(&output)
-		return cwd, failure, unread, nil
+		problem, unread := checkoutGitFailure(sessionID, &output)
+		return client.SessionWorkingContext{Cwd: cwd, Problem: problem}, unread, nil
 	}
-	_, branch, err = checkoutHead(output, purpose)
+	_, branch, err := checkoutHead(output, purpose)
 	if err != nil {
-		return "", "", false, err
+		return client.SessionWorkingContext{}, false, err
 	}
 	if branch == "" {
 		branch = "detached HEAD"
 	}
-	return cwd, branch, false, nil
+	return client.SessionWorkingContext{Cwd: cwd, Branch: branch}, false, nil
 }
 
 // gitStatusScript reads the checkout named by $1 in one command, because each
@@ -128,7 +121,7 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		return none, false, err
 	}
 	if plain {
-		return core.SessionGitStatus{Checkout: cwd, Branch: notAGitCheckout}, false, nil
+		return core.SessionGitStatus{Checkout: cwd, Problem: core.GitStatusPlainFolder}, false, nil
 	}
 	const purpose = "read session git status"
 	var output core.CommandOutput
@@ -147,8 +140,8 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		return none, false, err
 	}
 	if output.Status != 0 {
-		branch, unread := checkoutGitFailure(&output)
-		return core.SessionGitStatus{Checkout: cwd, Branch: branch}, unread, nil
+		problem, unread := checkoutGitFailure(sessionID, &output)
+		return core.SessionGitStatus{Checkout: cwd, Problem: problem}, unread, nil
 	}
 	listed, numstat := core.LossyUTF8(output.Stdout), ""
 	if windows {
