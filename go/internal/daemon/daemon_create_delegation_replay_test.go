@@ -1399,8 +1399,8 @@ esac
 			// The replacement planner checks the current account where the
 			// replacement relaunches it, for a draw and a pinned request alike,
 			// and the draw does not fall back to another account.
-			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", false, false},
-			{"pinned current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", true, false},
+			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "The variable named by `env_key`", false, false},
+			{"pinned current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "The variable named by `env_key`", true, false},
 			// The relaunch keeps the current account whatever its quota, as a
 			// pinned or named Move does.
 			{"current account without quota headroom", &lost, "codex-proxy", "", "codex-proxy", "", false, true},

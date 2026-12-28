@@ -417,15 +417,12 @@ func (e Environment) ensureResolved(target SshHostOs, effective map[string]strin
 // missingValue is a key ensureResolved finds no value for, why, and the facts
 // that say what the person can do about it.
 type missingValue struct {
-	key string
+	// Only a harness-defined variable may be named in a notice.
+	variable string
 	// reason names hosts, files and secrets stores, so it is only a cause.
 	reason error
-	// refused: a value Mjolnir found itself cannot be used (refuse), which no
-	// other source can settle.
-	refused bool
-	// source is the entry that did not resolve, nil when the key has no
-	// unresolved entry.
-	source EnvironmentValue
+	// origin identifies a failed sign-in key or unresolved reference.
+	origin ValueOrigin
 	// unsupplied is what is wrong with each place Mjolnir looked for a value
 	// of its own.
 	unsupplied []unsuppliedKind
@@ -440,7 +437,7 @@ func (e Environment) missingValues(target SshHostOs, effective map[string]string
 	note := func(key string, reason error) *missingValue {
 		value, ok := missing[key]
 		if !ok {
-			value = &missingValue{key: key, reason: reason}
+			value = &missingValue{reason: reason}
 			missing[key] = value
 		} else {
 			value.reason = joinedReasons([]error{value.reason, reason})
@@ -449,7 +446,7 @@ func (e Environment) missingValues(target SshHostOs, effective map[string]string
 	}
 	for key, reason := range e.unresolved {
 		if _, _, settled := LookupEnvironmentKeyForTarget(e.supplied, key, target); !settled {
-			note(key, reason).source = e.sources[key]
+			note(key, reason).origin = entrySource(e.sources[key], ValueOriginNone).Origin
 		}
 	}
 	for key, reasons := range e.unsupplied {
@@ -458,11 +455,14 @@ func (e Environment) missingValues(target SshHostOs, effective map[string]string
 			for i, reason := range reasons {
 				kinds[i] = reason.kind
 			}
-			note(key, unsuppliedCause(reasons)).unsupplied = kinds
+			v := note(key, unsuppliedCause(reasons))
+			v.variable, v.unsupplied = key, kinds
 		}
 	}
 	for key, reason := range e.refused {
-		note(key, reason).refused = true
+		v := note(key, reason)
+		// An unusable sign-in key takes precedence over the table.
+		v.variable, v.origin = key, ValueOriginSignIn
 	}
 	values := make([]missingValue, 0, len(missing))
 	for _, key := range sortedKeys(missing) {
@@ -481,66 +481,59 @@ func missingValueReasons(missing []missingValue) error {
 	return joinedReasons(reasons)
 }
 
-// missingValuesRefusal is the reason a launch is refused for the values
-// missingValues found. A lifecycle failure notice publishes the words to
-// every reader of the conversation, so they name each key and what to do, and
-// the cause keeps the reasons, which name files and secrets stores.
+// Keep the formats of notices already stored in conversation history.
+var (
+	_ = l10n.Msg("%s needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `%s`", "", "")
+	_ = l10n.Msg("%s needs the secret its entry names, which secrets.toml does not supply; run `%s` to see why", "", "")
+	_ = l10n.Msg("no value is available for %s; run `%s` to see why", "", "")
+)
+
+// missingValuesRefusal gives each remedy once. The profile or target and
+// reference field locate the problem. Both sides of a table entry can hold
+// arbitrary text, so only the cause names them.
 func missingValuesRefusal(missing []missingValue) Refusal {
 	var clauses []any
+	var fromEnv, fromSecret bool
 	for _, value := range missing {
-		for _, words := range missingValueWords(value) {
-			clauses = append(clauses, words)
+		switch value.origin {
+		case ValueOriginSignIn:
+			clauses = append(clauses, l10n.Msg("the stored value for %s cannot be used; run `%s` to see why", value.variable, MjCommand("doctor")))
+		case ValueOriginProcess:
+			// Doctor sees its own environment, not the daemon's.
+			if !fromEnv {
+				clauses = append(clauses, l10n.Msg("a `from_env` reference in `environment` names a variable with no value where Mjolnir starts. Check the name, set the variable and run `%s`", MjCommand("daemon restart")))
+				fromEnv = true
+			}
+		case ValueOriginSecret:
+			if !fromSecret {
+				clauses = append(clauses, l10n.Msg("a `from_secret` reference in `environment` names a secret that secrets.toml does not supply. Run `%s` to see why", MjCommand("doctor")))
+				fromSecret = true
+			}
+		default:
+			for _, kind := range value.unsupplied {
+				clauses = append(clauses, kind.words(value.variable))
+			}
 		}
 	}
 	return RefusalPreconditionf("%s", listWords("%s; %s", clauses)).withCause(missingValueReasons(missing))
 }
 
-// missingValueWords is what to do about value, one clause for each problem:
-// a step that settles every case that reaches it, or what is wrong and
-// `mj doctor`, which prints the cause.
-func missingValueWords(value missingValue) []l10n.Message {
+func (kind unsuppliedKind) words(variable string) l10n.Message {
 	doctor := MjCommand("doctor")
-	if value.refused {
-		// A stored key that cannot be used can be a file that is unreadable,
-		// not a regular file or not a key, and signing in again does not
-		// replace some of them.
-		return []l10n.Message{l10n.Msg("the stored value for %s cannot be used; run `%s` to see why", value.key, doctor)}
+	switch kind {
+	case unsuppliedDshCredentialsUnreadable:
+		return l10n.Msg("DSH's %[2]s in the profile's home cannot be read, so it gives no %[1]s; run `%[3]s` to see why", variable, dshCredentialsFile, doctor)
+	case unsuppliedDshCredentialsExposed:
+		return l10n.Msg("DSH refuses its credentials file %[2]s in the profile's home, which other users can read, so it gives no %[1]s; run `chmod 600 %[2]s` in that home", variable, dshCredentialsFile)
+	case unsuppliedDshCredentialsInvalid:
+		// The parser's position and problem are in the cause.
+		return l10n.Msg("DSH's credentials file %[2]s in the profile's home is not one DSH can load, so it gives no %[1]s; run `%[3]s` to see what to change", variable, dshCredentialsFile, doctor)
+	case unsuppliedDshDotenvUnreadable:
+		return l10n.Msg("DSH's %[2]s in the profile's home cannot be read, so it gives no %[1]s; run `%[3]s` to see why", variable, dshDotenvFile, doctor)
+	case unsuppliedDshSignedInWithoutKey:
+		return l10n.Msg("DSH in the profile's home is signed in to a DeepSeek account but holds no API key for %[1]s, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export %[1]s and run `%[2]s`", variable, MjCommand("daemon restart"))
 	}
-	// A reference names a variable or a secret in text the person typed,
-	// which can be anything, a key pasted in the wrong place included, and
-	// these words reach every reader: they name only the entry, and the
-	// cause names the reference for doctor and the daemon log.
-	switch value.source.(type) {
-	case EnvironmentValueFromEnv:
-		// Doctor reads its own environment, not the daemon's, so these words
-		// cannot send the person there.
-		return []l10n.Message{l10n.Msg("%s needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `%s`", value.key, MjCommand("daemon restart"))}
-	case EnvironmentValueFromSecret:
-		return []l10n.Message{l10n.Msg("%s needs the secret its entry names, which secrets.toml does not supply; run `%s` to see why", value.key, doctor)}
-	case EnvironmentValueLiteral, nil:
-	}
-	if len(value.unsupplied) == 0 {
-		return []l10n.Message{l10n.Msg("no value is available for %s; run `%s` to see why", value.key, doctor)}
-	}
-	// The profile's own home is the DSH home, and the profile is named by the
-	// refusal, so the words name each file by its name in that home.
-	words := make([]l10n.Message, len(value.unsupplied))
-	for i, kind := range value.unsupplied {
-		switch kind {
-		case unsuppliedDshCredentialsUnreadable:
-			words[i] = l10n.Msg("DSH's %[2]s in the profile's home cannot be read, so it gives no %[1]s; run `%[3]s` to see why", value.key, dshCredentialsFile, doctor)
-		case unsuppliedDshCredentialsExposed:
-			words[i] = l10n.Msg("DSH refuses its credentials file %[2]s in the profile's home, which other users can read, so it gives no %[1]s; run `chmod 600 %[2]s` in that home", value.key, dshCredentialsFile)
-		case unsuppliedDshCredentialsInvalid:
-			// The parser's position and problem are in the cause.
-			words[i] = l10n.Msg("DSH's credentials file %[2]s in the profile's home is not one DSH can load, so it gives no %[1]s; run `%[3]s` to see what to change", value.key, dshCredentialsFile, doctor)
-		case unsuppliedDshDotenvUnreadable:
-			words[i] = l10n.Msg("DSH's %[2]s in the profile's home cannot be read, so it gives no %[1]s; run `%[3]s` to see why", value.key, dshDotenvFile, doctor)
-		case unsuppliedDshSignedInWithoutKey:
-			words[i] = l10n.Msg("DSH in the profile's home is signed in to a DeepSeek account but holds no API key for %[1]s, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export %[1]s and run `%[2]s`", value.key, MjCommand("daemon restart"))
-		}
-	}
-	return words
+	panic(fmt.Sprintf("unknown unsupplied reason %d", kind))
 }
 
 // joinedReasons is reasons, of which there is at least one, as one error

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -24,6 +25,37 @@ func TestEc2LockTargetContextHonorsCancellation(t *testing.T) {
 	cancel()
 	if _, err := Ec2LockTargetContext(ctx, root, "host"); !errors.Is(err, core.ErrOperationCancelled) {
 		t.Fatalf("lock wait returned %v", err)
+	}
+}
+
+func TestLoadEc2RecordMissingFile(t *testing.T) {
+	root := t.TempDir()
+	op := strings.Repeat("a", 32)
+	if err := os.Mkdir(filepath.Join(root, op), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if record, found, err := LoadEc2Record(root, op); record != nil || found || err != nil {
+		t.Fatalf("missing record = %v, %v, %v", record, found, err)
+	}
+}
+
+func TestLoadEc2RecordMalformed(t *testing.T) {
+	root := t.TempDir()
+	op := strings.Repeat("b", 32)
+	if err := os.Mkdir(filepath.Join(root, op), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(op, "resources.json")
+	if err := os.WriteFile(filepath.Join(root, path), []byte("{no"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := LoadEc2Record(root, op)
+	var syntax *json.SyntaxError
+	if record != nil || found || !errors.As(err, &syntax) {
+		t.Fatalf("malformed record = %v, %v, %v", record, found, err)
+	}
+	if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), root) {
+		t.Fatalf("want record path %q without private root in %q", path, err)
 	}
 }
 

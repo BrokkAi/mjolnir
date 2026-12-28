@@ -100,9 +100,9 @@ func TestACredentialFreeSessionNeverSendsAnEnterpriseGithubTokenToTheProviderCat
 			if noGithubCredentials {
 				if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
 					t.Errorf("%s: the launch must refuse the profile with a precondition refusal, got %v", name, err)
-				} else if message := refusal.Message(); !strings.Contains(message, envKey) || !strings.Contains(message, "withholds GitHub credentials") ||
+				} else if message := refusal.Message(); strings.Contains(message, envKey) || !strings.Contains(message, "`env_key`") || !strings.Contains(message, "withholds GitHub credentials") ||
 					strings.Contains(message, "from_env") || strings.Contains(message, "ghes_secret") {
-					t.Errorf("%s: the refusal must name the variable and the session's policy, and neither the value nor a from_env workaround: %s", name, message)
+					t.Errorf("%s: the refusal must explain the env_key policy without the variable, value or a from_env workaround: %s", name, message)
 				}
 				if len(got) != 0 {
 					t.Errorf("%s: the launch sent %q to the provider's /models, but the worker removes the variable from the harness", name, got)
