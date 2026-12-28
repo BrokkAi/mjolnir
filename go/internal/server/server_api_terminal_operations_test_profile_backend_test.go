@@ -229,7 +229,7 @@ func (b *profileBackend) RunDoctor(ctx context.Context) ([]string, error) {
 	panic("not implemented")
 }
 
-func (b *profileBackend) SaveSetup(ctx context.Context, request client.SaveSetupRequest) (core.Config, error) {
+func (b *profileBackend) SaveSetup(ctx context.Context, request client.SaveSetupRequest) (client.SetupSaveResult, error) {
 	panic("not implemented")
 }
 

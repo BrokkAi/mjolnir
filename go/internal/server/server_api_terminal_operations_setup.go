@@ -23,7 +23,7 @@ type SetupOperations interface {
 	// RunFirstRunSetup answers nil when no setup was due.
 	RunFirstRunSetup(ctx context.Context, request client.RunFirstRunSetupRequest, shutdown context.Context) (*client.FirstRunSetupReport, error)
 	RunDoctor(ctx context.Context) ([]string, error)
-	SaveSetup(ctx context.Context, request client.SaveSetupRequest) (core.Config, error)
+	SaveSetup(ctx context.Context, request client.SaveSetupRequest) (client.SetupSaveResult, error)
 	APICredential(ctx context.Context) (string, error)
 	WebAccess(ctx context.Context) (client.WebViewerAccess, error)
 	RecoverWebViewer(ctx context.Context, request client.RecoverWebViewerRequest) error
@@ -147,11 +147,15 @@ func saveSetup(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, err
 	}
 	return runAdmittedMutation(ctx, state, "setup save", func(ctx context.Context) (*Response, error) {
-		config, err := backend.SaveSetup(ctx, request)
+		result, err := backend.SaveSetup(ctx, request)
 		if err != nil {
 			return nil, err
 		}
-		return JSONResponse(http.StatusOK, config), nil
+		response := JSONResponse(http.StatusOK, result.Config)
+		if result.Receipt != nil {
+			result.Receipt.WriteHeader(response.Header)
+		}
+		return response, nil
 	})
 }
 

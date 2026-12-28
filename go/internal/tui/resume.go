@@ -354,6 +354,7 @@ type ResumeDialog struct {
 	importRevision uint64
 	importCache    *resumeImportCache
 	discoveryID    uint64
+	profileScanID  uint64
 	sync           SyncEpisode
 	// profiles holds the native scan results, one entry per configured
 	// profile. Entries appear immediately as placeholders and fill in as
@@ -596,7 +597,7 @@ func (d *ResumeDialog) countsCurrent() bool {
 		return false
 	}
 	answered := d.rowsQuery
-	return answered.openedAt.Equal(d.openedAt) && answered.search == d.search.String() &&
+	return answered.profileScanID == d.profileScanID && answered.openedAt.Equal(d.openedAt) && answered.search == d.search.String() &&
 		answered.userOnly == d.userOnly &&
 		(answered.liveState == nil) == (d.liveState == nil) &&
 		(answered.liveState == nil || *answered.liveState == *d.liveState)
@@ -1353,30 +1354,36 @@ func buildResumeRows(config *core.Config, state *core.StateState, dialog *resume
 }
 
 // resumeRowsInputs is what a build's answer is checked against: the dialog's
-// open time (a new dialog is a new query), the query, sort mode, tab and state
+// open time, native profile scan, query, sort mode, tab and state
 // filter. An answer applies whenever it answers these, whatever the feeds did
 // meanwhile.
 type resumeRowsInputs struct {
-	openedAt   time.Time
-	search     string
-	userOnly   bool
-	mostRecent bool
-	tab        ResumeTab
-	liveState  *SessionStateFilter
+	profileScanID uint64
+	openedAt      time.Time
+	search        string
+	userOnly      bool
+	mostRecent    bool
+	tab           ResumeTab
+	liveState     *SessionStateFilter
 }
 
 func newResumeRowsInputs(dialog *ResumeDialog) resumeRowsInputs {
 	return resumeRowsInputs{
-		openedAt:   dialog.openedAt,
-		search:     dialog.search.String(),
-		userOnly:   dialog.userOnly,
-		mostRecent: dialog.mostRecent,
-		tab:        dialog.tab,
-		liveState:  dialog.liveState,
+		profileScanID: dialog.profileScanID,
+		openedAt:      dialog.openedAt,
+		search:        dialog.search.String(),
+		userOnly:      dialog.userOnly,
+		mostRecent:    dialog.mostRecent,
+		tab:           dialog.tab,
+		liveState:     dialog.liveState,
 	}
 }
 
 func (a resumeRowsInputs) equal(b resumeRowsInputs) bool {
+	return a.profileScanID == b.profileScanID && a.sameQuery(b)
+}
+
+func (a resumeRowsInputs) sameQuery(b resumeRowsInputs) bool {
 	return a.openedAt.Equal(b.openedAt) && a.search == b.search && a.userOnly == b.userOnly &&
 		a.mostRecent == b.mostRecent && a.tab == b.tab &&
 		(a.liveState == nil) == (b.liveState == nil) &&
@@ -1755,7 +1762,7 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 			// The first answer to a new query or tab opens on its best row,
 			// as the synchronous rebuild did; a selection made on the
 			// previous query's rows does not carry over.
-			if dialog.rowsQuery == nil || !dialog.rowsQuery.equal(answer.inputs) {
+			if dialog.rowsQuery == nil || !dialog.rowsQuery.sameQuery(answer.inputs) {
 				dialog.selected = nil
 				dialog.rowIndex = 0
 			}
@@ -1874,9 +1881,10 @@ func (d *DashboardState) ShowResumeDialog(discoveryID uint64, profiles []ImportP
 	d.resumeImportable = nil
 	d.wikiSearchGeneration++
 	d.mode = ModeResumeDialog{&ResumeDialog{
-		discoveryID: discoveryID,
-		sync:        SyncEpisode{ID: discoveryID},
-		profiles:    profiles,
+		discoveryID:   discoveryID,
+		profileScanID: discoveryID,
+		sync:          SyncEpisode{ID: discoveryID},
+		profiles:      profiles,
 		// The sessions a person is most likely looking for are the ones
 		// running now, so that is the tab the dialog opens on.
 		tab:           ResumeTabLive,
@@ -2021,6 +2029,29 @@ func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates cl
 	return true
 }
 
+// RefreshResumeProfiles starts a new native scan only when its sources
+// change. History and sync still belong to the original discovery.
+func (d *DashboardState) RefreshResumeProfiles(scanID uint64, previous core.Config) bool {
+	dialog := resumeDialog(d.mode)
+	if dialog == nil {
+		return false
+	}
+	config := d.config.Get()
+	profiles := ResumeScanProfiles(*config)
+	if len(profiles) == len(dialog.profiles) && !slices.ContainsFunc(profiles, func(scan ImportProfileOption) bool {
+		old, ok := previous.EnabledProfile(scan.ProfileID)
+		return !ok || old.Kind != scan.HarnessKind || old.Home != config.Profiles[scan.ProfileID].Home
+	}) {
+		return false
+	}
+	dialog.profileScanID = scanID
+	dialog.profiles = profiles
+	dialog.importCache = nil
+	dialog.importRevision++
+	d.RebuildResumeRows()
+	return true
+}
+
 // ApplyResumeProfile folds one profile's scan result into the open dialog,
 // keeping the selection on the same row.
 func (d *DashboardState) ApplyResumeProfile(discoveryID uint64, profile ImportProfileOption) {
@@ -2031,7 +2062,7 @@ func (d *DashboardState) ApplyResumeProfile(discoveryID uint64, profile ImportPr
 // the derived list.
 func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []ImportProfileOption) {
 	dialog := resumeDialog(d.mode)
-	if dialog == nil || dialog.discoveryID != discoveryID {
+	if dialog == nil || dialog.profileScanID != discoveryID {
 		return
 	}
 	// The slice may be shared with a copy of the dialog, so it is replaced
@@ -3868,6 +3899,17 @@ func resumeRowLine(row *ResumeRow, layout *RowLayout, now time.Time) chat.Line {
 		chat.StyledSpan(marks, chat.Style{}.Foreground(palette.Muted)),
 	)
 	return chat.LineFrom(spans...)
+}
+
+// ResumeScanProfiles lists the enabled native scans pending for Sessions.
+func ResumeScanProfiles(config core.Config) []ImportProfileOption {
+	return ResumeProfilePlaceholders(func(yield func(string, core.HarnessKind) bool) {
+		for id, profile := range config.EnabledProfiles() {
+			if !yield(id, profile.Kind) {
+				return
+			}
+		}
+	})
 }
 
 // ResumeProfilePlaceholders is placeholder entries so every configured

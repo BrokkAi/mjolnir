@@ -204,13 +204,25 @@ func (d *DashboardState) offeredTargetOrFirst(wanted string) string {
 	return first
 }
 
+// A launch check can settle temporary unavailability itself. Removing or
+// disabling its target in the configuration invalidates the check.
+func (d *DashboardState) wizardTargetAvailable(id string, checking bool) bool {
+	if checking {
+		_, enabled := d.config.Get().EnabledTarget(id)
+		return enabled
+	}
+	return d.targetOffered(id)
+}
+
 // replacementTarget is the target a wizard gets in place of one it cannot
 // keep: the first offered. A launch under way (launching) is left to its own
-// checks, so there a configured target will do.
+// checks, so there an enabled target will do.
 func (d *DashboardState) replacementTarget(launching bool) (string, bool) {
 	targets := d.offeredTargets()
 	if len(targets) == 0 && launching {
-		targets = availabilityTargetKeys(d.config.Get())
+		for id := range d.config.Get().EnabledTargets() {
+			return id, true
+		}
 	}
 	if len(targets) == 0 {
 		return "", false
@@ -250,7 +262,55 @@ func (d *DashboardState) missingProfileLines() []string {
 	return lines
 }
 
-// reconcileResumeWizard keeps an open resume wizard on the profile and
+func (d *DashboardState) reconcileResumeWizard(before wizardChoices) {
+	d.reconcileResumeDestination()
+	mode, ok := d.mode.(ModeResume)
+	if !before.checkingRepositories || !ok || !mode.usesRepositoryPreflight() {
+		return
+	}
+	after := d.resumeProjectBundle(mode.sessionID)
+	if !sameResumeProjectBundle(before.resumeBundle, after, before.submittingOriginRepositoryID) {
+		d.RetireWizardLaunchChecks()
+	}
+}
+
+func (w *ResumeWizard) usesRepositoryPreflight() bool {
+	return !w.moving && w.source == ResumeSourceSession
+}
+
+// Use the same accepted project or legacy config entry as the daemon's
+// repository check, including after a saved project has been merged.
+func (d *DashboardState) resumeProjectBundle(sessionID string) *core.ProjectBundle {
+	if session := d.SessionRecord(sessionID); session != nil {
+		return session.ProjectBundle(d.config.Get())
+	}
+	return nil
+}
+
+func sameResumeProjectBundle(before, after *core.ProjectBundle, submittingRepositoryID string) bool {
+	if before == nil || after == nil {
+		return before == after
+	}
+	if submittingRepositoryID == "" {
+		return before.SameRepositoryDefinition(*after)
+	}
+	// The replacement publishes its own origin before CheckRemaining
+	// returns. Changes to the other sources still invalidate that result.
+	return withoutRepositoryOrigin(*before, submittingRepositoryID).SameRepositoryDefinition(
+		withoutRepositoryOrigin(*after, submittingRepositoryID))
+}
+
+func withoutRepositoryOrigin(bundle core.ProjectBundle, repositoryID string) core.ProjectBundle {
+	bundle.Repositories = slices.Clone(bundle.Repositories)
+	for i := range bundle.Repositories {
+		if repo := &bundle.Repositories[i]; repo.ID == repositoryID {
+			repo.Github, repo.Local = nil, nil
+		}
+	}
+	return bundle
+}
+
+// reconcileResumeDestination keeps an open resume wizard on the profile and
 // runtime it had chosen while they still exist. Resume replaces an unavailable
 // profile; Move retains it until the user chooses another. The wizard returns
 // to the affected step before anything launches. A confirmed Move keeps its
@@ -261,7 +321,7 @@ func (d *DashboardState) missingProfileLines() []string {
 // A Resume in Launching has only skipped its review and waits for its checks.
 // As in reconcileNewWizard, a choice that is merely unavailable now is left to
 // those checks; one the configuration no longer has ends them (#1370).
-func (d *DashboardState) reconcileResumeWizard() {
+func (d *DashboardState) reconcileResumeDestination() {
 	mode, ok := d.mode.(ModeResume)
 	if !ok {
 		return
@@ -317,7 +377,7 @@ func (d *DashboardState) reconcileResumeWizard() {
 	if submitted {
 		return
 	}
-	targetGone := !configured || (!lockedTarget && !checking && !d.targetOffered(targetID))
+	targetGone := !configured || (!lockedTarget && !d.wizardTargetAvailable(targetID, checking))
 	if lockedTarget && (targetGone || lockMoved) {
 		invalidateMovePreparation(mode.ResumeWizard)
 		mode.picker.profileSelectionRequest = nil
@@ -335,16 +395,11 @@ func (d *DashboardState) reconcileResumeWizard() {
 	if profileGone {
 		mode.profileStepSkipped = false
 	}
-	// A check still running would launch the choice that is gone.
-	d.EndResumePreflight()
 	mode.choiceReplaced = true
 	if checking {
 		mode.step = WizardStepReview
 	}
-	mode.noteDestinationChange()
-	if mode.moving && profileGone {
-		mode.picker.profileSelectionRequest = nil
-	}
+	mode.noteDestinationChange(d)
 	if !mode.moving && profileGone && len(profiles) > 0 {
 		mode.picker.setProfileChoice(profileChoiceProfile(profiles[0]))
 	}
@@ -433,13 +488,7 @@ func (d *DashboardState) reconcileNewWizard(before wizardChoices) {
 	// A provider's pick must still belong to the provider it was made for.
 	resolvedStale := !launching && resolved != nil &&
 		newWizardProviderForProfile(d, resolved.id) != resolved.provider
-	var targetGone bool
-	if launching {
-		_, present := config.Targets[targetID]
-		targetGone = !present
-	} else {
-		targetGone = !d.targetOffered(targetID)
-	}
+	targetGone := !d.wizardTargetAvailable(targetID, launching)
 	var replacement *ProfileChoice
 	if profileGone {
 		if choice, ok := d.newWizardChoiceAt(0); ok {
@@ -469,13 +518,16 @@ func (d *DashboardState) reconcileNewWizard(before wizardChoices) {
 		wizard.clearProjectErrors()
 		d.prepareWizardTarget(wizard)
 	}
-	projectGone := false
+	var projectGone, projectChanged bool
 	if wizard.goDirectory == "" {
 		projectGone = d.reseatMissingProject(wizard, before.projects)
-	} else if !reflect.DeepEqual(before.bundles, d.config.Get().Bundles) {
+		// A project can point at a different checkout under the same ID.
+		projectChanged = !core.IsBareProjectTarget(config.Targets[wizard.target]) &&
+			!reflect.DeepEqual(before.newBundles[projectID], config.Bundles[projectID])
+	} else if !reflect.DeepEqual(before.newBundles, config.Bundles) {
 		d.invalidateNewRemotePreflight(wizard)
 	}
-	changed := profileGone || resolvedStale || targetGone || projectGone
+	changed := profileGone || resolvedStale || targetGone || projectGone || projectChanged
 	if changed {
 		// A new-session draft in Launching has only skipped its review:
 		// creation is submitted by closing the wizard, so no launch has been
@@ -529,13 +581,18 @@ type wizardChoices struct {
 	// nil when no wizard is open or the target is not configured.
 	targetID string
 	target   core.TargetTemplate
-	// projects is the project list, in the order shown.
-	projects []string
-	bundles  map[string]core.ProjectBundle
+	// New offers all projects in recency order.
+	projects   []string
+	newBundles map[string]core.ProjectBundle
+	// Resume checks one project, which can be missing from the config.
+	resumeBundle                 *core.ProjectBundle
+	checkingRepositories         bool
+	submittingOriginRepositoryID string
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
-	d.underConfirmations(func() {
+	prompt := openLaunchPrompt(d.mode)
+	d.underOverlays(func() {
 		wizard := d.openWizard()
 		if wizard == nil {
 			return
@@ -545,61 +602,114 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 			step:     wizard.Step(),
 			targetID: targetID,
 			target:   d.config.Get().Targets[targetID],
-			projects: bundleIDsByRecentCreation(d.config.Get(), d.launchRecency),
-			bundles:  d.config.Get().Bundles,
+		}
+		switch mode := d.mode.(type) {
+		case ModeNew:
+			choices.projects = bundleIDsByRecentCreation(d.config.Get(), d.launchRecency)
+			choices.newBundles = d.config.Get().Bundles
+		case ModeResume:
+			if !mode.usesRepositoryPreflight() {
+				return
+			}
+			choices.checkingRepositories = d.resumePreflightInFlight() || prompt != nil
+			if !choices.checkingRepositories {
+				return
+			}
+			if bundle := d.resumeProjectBundle(mode.sessionID); bundle != nil {
+				choices.resumeBundle = new(*bundle)
+			}
+			if origin, ok := prompt.(ModeRepositoryOrigin); ok && origin.submitting {
+				choices.submittingOriginRepositoryID = origin.repositoryID
+			}
+		default:
 		}
 	})
 	return choices
 }
 
-// underConfirmations runs run on the mode a confirmation will return to, and
-// leaves the confirmation on screen. A reload must reach a wizard there too:
-// it is shown again without another reload.
-func (d *DashboardState) underConfirmations(run func()) {
-	d.inMode(func(mode Mode) bool { return !isMode[ModeConfirm](mode) }, run)
+// A non-nil generation ties the overlay to a particular launch draft.
+type modeUpdate func(previous Mode, generation *uint64) Mode
+
+// A modeOverlay owns the mode it will return to. A result may change that
+// mode, including replacing or closing it, without disturbing the overlay.
+//
+//sumtype:decl
+type modeOverlay interface {
+	Mode
+	updatePrevious(modeUpdate)
 }
 
-// inMode runs run on the topmost mode that match accepts, on screen or beneath
-// confirmations, and leaves the confirmations over it in place. It reports
-// whether there was one. A background result that closes or replaces the dialog
-// that waits for it goes through here.
-func (d *DashboardState) inMode(match func(Mode) bool, run func()) (found bool) {
-	if match(d.mode) {
-		run()
-		return true
-	}
-	confirm, ok := d.mode.(ModeConfirm)
+func (s *SetupDialog) updatePrevious(update modeUpdate) {
+	s.previous = update(s.previous, nil)
+}
+
+// A completed check can still be waiting for consent. Follow the same
+// generation marker that visitModes uses to expire a draft's prompts.
+func openLaunchPrompt(mode Mode) (prompt modeOverlay) {
+	overlay, ok := mode.(modeOverlay)
 	if !ok {
-		return false
+		return nil
 	}
-	confirm.updatePrevious(func(previous Mode) Mode {
-		d.mode = previous
-		found = d.inMode(match, run)
-		return d.mode
+	overlay.updatePrevious(func(previous Mode, generation *uint64) Mode {
+		if generation != nil {
+			prompt = overlay
+		} else {
+			prompt = openLaunchPrompt(previous)
+		}
+		return previous
 	})
-	d.mode = confirm
+	return prompt
+}
+
+// visitModes walks from the screen down until visit accepts a mode. The
+// replacement it returns goes back in the same place in the stack.
+// A read-only lookup passes nil for dashboard.
+func visitModes(mode Mode, dashboard *DashboardState, visit func(Mode) (Mode, bool)) Mode {
+	if next, found := visit(mode); found {
+		return next
+	}
+	if overlay, ok := mode.(modeOverlay); ok {
+		overlay.updatePrevious(func(previous Mode, generation *uint64) Mode {
+			next := visitModes(previous, dashboard, visit)
+			// A prompt about one launch cannot follow a changed draft.
+			// Unwind past it, retaining any unrelated dialogs above it.
+			if dashboard != nil && generation != nil && *generation != dashboard.SessionPreflightGeneration() {
+				mode = next
+			}
+			return next
+		})
+	}
+	return mode
+}
+
+// underOverlays runs on the underlying dialog or wizard, even when Settings
+// and confirmations cover it.
+func (d *DashboardState) underOverlays(run func()) {
+	d.inMode(func(mode Mode) bool { return !isMode[modeOverlay](mode) }, run)
+}
+
+// inMode runs on the topmost matching mode. Use it when a background result
+// may close or replace the dialog that waits for it.
+func (d *DashboardState) inMode(match func(Mode) bool, run func()) (found bool) {
+	d.mode = visitModes(d.mode, d, func(mode Mode) (Mode, bool) {
+		if !match(mode) {
+			return mode, false
+		}
+		d.mode = mode
+		run()
+		found = true
+		return d.mode, true
+	})
 	return found
 }
 
-// openMode is the dialog of type M that mode shows, or that the confirmations
-// it shows return to. A background result that only changes its dialog finds it
-// here.
-func openMode[M Mode](mode Mode) (M, bool) {
-	for {
-		if found, ok := mode.(M); ok {
-			return found, true
-		}
-		confirm, ok := mode.(ModeConfirm)
-		if !ok {
-			var none M
-			return none, false
-		}
-		mode = nil
-		confirm.updatePrevious(func(previous Mode) Mode {
-			mode = previous
-			return previous
-		})
-	}
+// openMode finds a dialog for a result that only changes its contents.
+func openMode[M Mode](mode Mode) (dialog M, found bool) {
+	visitModes(mode, nil, func(current Mode) (Mode, bool) {
+		dialog, found = current.(M)
+		return current, found
+	})
+	return dialog, found
 }
 
 func isMode[M Mode](mode Mode) bool {

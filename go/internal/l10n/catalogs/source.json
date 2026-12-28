@@ -3379,6 +3379,7 @@
     "%s is no longer available.": {
       "in": [
         "internal/tui/availability.go",
+        "internal/tui/dialogs.go",
         "internal/tui/dialogs_container.go"
       ]
     },
@@ -10019,11 +10020,6 @@
     "Findings": {
       "in": [
         "internal/wiretypes/review.go"
-      ]
-    },
-    "Finish or close this dialog first, then open Settings.": {
-      "in": [
-        "internal/tui/dialogs.go"
       ]
     },
     "Finished": {

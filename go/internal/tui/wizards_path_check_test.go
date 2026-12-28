@@ -119,3 +119,33 @@ func TestAWizardPathCheckEndsWhenItsDraftChanges(t *testing.T) {
 		})
 	}
 }
+
+// A path check and a completion can both return while Settings has focus.
+func TestWizardPathRepliesUnderSettings(t *testing.T) {
+	dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	typeSource(dashboard, "/work/p")
+	if action := readyKey(dashboard, key(tea.KeyEnter)); !isValidateProjectDirectory(action) {
+		t.Fatalf("path check %s", wzDebug(action))
+	}
+	wizard := newWizard(dashboard)
+	action, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath)
+	if !ok {
+		t.Fatal("no completion")
+	}
+	draft := dashboard.PathInputContext()
+	dashboard.BeginSetup()
+	settings := dashboard.PathInputContext()
+	if settings == draft || !dashboard.HasPathDraft(draft) {
+		t.Fatal("Settings displaced the wizard path draft")
+	}
+	dashboard.ApplyResolvedProjectDirectory(draft, "/work/p", "", core.ManagedWorktreeOptions{}, nil, errors.New("unavailable"))
+	if wizard.projectDirectoryError == nil || wizard.form.SubmissionPending() {
+		t.Fatal("the hidden wizard missed its path check")
+	}
+	insert := "/work/project/"
+	dashboard.ApplyPathCompletions(draft, action.Prefix, core.PathCompletion{Insert: &insert}, nil)
+	if wizard.projectDirectory.Value() != insert || dashboard.HasPathDraft(draft) || dashboard.PathInputContext() != settings {
+		t.Fatal("the completion should change only the wizard draft")
+	}
+}

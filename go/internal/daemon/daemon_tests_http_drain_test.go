@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -395,6 +396,48 @@ func TestContainerSettingsMountProbeIsCancellableWithoutUpgradeAdmission(t *test
 	api.Stop(t)
 }
 
+func TestSetupSaveReloadFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	config := core.DefaultConfig()
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	seedSetupActivity(t, state)
+	state.controllerLoader = func() (controller.Controller, error) { return controller.Controller{}, errors.New("reload failed") }
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	original, err := core.SerdeJSON(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Spinner = core.SpinnerStyleWave
+	updated, err := core.SerdeJSON(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := api.HTTP.SaveSetup(t.Context(), string(original), string(updated), nil)
+	if err != nil || saved.Receipt != nil || saved.Config.Spinner != config.Spinner {
+		t.Fatalf("save after reload failure: receipt %v, spinner %v, error %v", saved.Receipt, saved.Config.Spinner, err)
+	}
+	if disk, err := core.ConfigLoad(); err != nil || disk.Spinner != config.Spinner {
+		t.Fatalf("persisted spinner %v, error %v", disk.Spinner, err)
+	}
+}
+
+func seedSetupActivity(t *testing.T, state *RuntimeState) {
+	t.Helper()
+	activity, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity("setup-daemon", activity); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -410,6 +453,7 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
+	seedSetupActivity(t, state)
 	if !state.apiCredential.Set("external-api-test-credential") {
 		t.Fatal("the API credential was already set")
 	}
@@ -433,8 +477,11 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Spinner != updated.Spinner {
-		t.Fatalf("saved spinner = %v, want %v", saved.Spinner, updated.Spinner)
+	if saved.Receipt == nil || saved.Receipt.Incarnation != "setup-daemon" || saved.Receipt.Revision == 0 || saved.Receipt.Revision > state.revisions.current() {
+		t.Fatalf("setup save receipt: %+v", saved.Receipt)
+	}
+	if saved.Config.Spinner != updated.Spinner {
+		t.Fatalf("saved spinner = %v, want %v", saved.Config.Spinner, updated.Spinner)
 	}
 	if reread, err := terminal.Config(ctx); err != nil || reread.Spinner != updated.Spinner {
 		t.Fatalf("config after save: spinner %v, error %v; want %v", reread.Spinner, err, updated.Spinner)
