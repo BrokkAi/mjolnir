@@ -4395,33 +4395,30 @@ func turnHandbacks(connection Queryer, sessionID string) (map[string]core.Subage
 }
 
 func projectedMailboxEnvelope(data []byte) (uint64, bool, *string, bool) {
-	var event struct {
-		Created *uint64 `json:"created_at_ms"`
-		Body    struct {
-			Type *string `json:"type"`
-			From struct {
-				Type string  `json:"type"`
-				ID   *string `json:"id"`
-			} `json:"from"`
-		} `json:"body"`
+	if len(data) == 0 {
+		return 0, false, nil, false
 	}
-	if err := jsonv2.Unmarshal(data, &event); err == nil && event.Created != nil && *event.Created <= math.MaxInt64 {
-		if event.Body.Type == nil {
-			// Legacy events omit body entirely. An explicit null or untyped
-			// body still belongs to the full decoder.
-			var legacy struct {
-				Body json.RawMessage `json:"body"`
-			}
-			if err := json.Unmarshal(data, &legacy); err == nil && legacy.Body == nil {
-				return *event.Created, false, nil, true
-			}
-		} else {
-			kind, from := *event.Body.Type, event.Body.From
-			switch {
-			case kind != "session_message" || from.Type == string(core.SenderUser):
-				return *event.Created, kind == "parent_message", nil, true
-			case from.Type == string(core.SenderSession) && from.ID != nil:
-				return *event.Created, false, from.ID, true
+	// SQLite's multi-path json_extract returns one array in path order.
+	// Decode the timestamp as an integer, preserving all of its bits.
+	var created *int64
+	var kind, from, id *string
+	fields := [4]any{&created, &kind, &from, &id}
+	if err := json.Unmarshal(data, &fields); err != nil || created == nil || *created < 0 {
+		return 0, false, nil, false
+	}
+	if kind == nil {
+		return uint64(*created), false, nil, true
+	}
+	if *kind != "session_message" {
+		return uint64(*created), *kind == "parent_message", nil, true
+	}
+	if from != nil {
+		switch *from {
+		case string(core.SenderUser):
+			return uint64(*created), false, nil, true
+		case string(core.SenderSession):
+			if id != nil {
+				return uint64(*created), false, id, true
 			}
 		}
 	}
@@ -4616,17 +4613,22 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		sender                   *string
 		projected                bool
 	}
-	// Keep potentially large report outputs on the SQLite side of the driver.
-	outboxRows, err := valuesQueryMap(connection, `SELECT event_key, accepted_at IS NOT NULL, unpark AND accepted_at IS NULL, failure, accepted_ordinal,
-    CASE WHEN event_key LIKE ?2 AND json_valid(event_json)
-         THEN json_remove(event_json, '$.body.report') ELSE event_json END
-    FROM mailbox_outbox WHERE target_session_id=?1`, []any{sessionID, core.SubagentFinishedKeyPrefix + "%"}, func(rows *sql.Rows) (outboxRow, error) {
+	// Select only envelope fields. Legacy messages omit body entirely.
+	// A present body without a string type needs the full decoder below.
+	outboxRows, err := valuesQueryMap(connection, `SELECT event_key, accepted_at IS NOT NULL,
+        unpark AND accepted_at IS NULL, failure, accepted_ordinal,
+        CASE WHEN json_valid(event_json) THEN
+          CASE WHEN json_type(event_json, '$.body') IS NULL OR json_type(event_json, '$.body.type')='text'
+            THEN json_extract(event_json, '$.created_at_ms', '$.body.type', '$.body.from.type', '$.body.from.id')
+          END
+        END
+    FROM mailbox_outbox WHERE target_session_id=?1`, []any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
 		var row outboxRow
-		var body sql.RawBytes
-		if err := rows.Scan(&row.eventKey, &row.accepted, &row.wakesRecipient, &row.failure, &row.acceptedOrdinal, &body); err != nil {
+		var envelope sql.RawBytes
+		if err := rows.Scan(&row.eventKey, &row.accepted, &row.wakesRecipient, &row.failure, &row.acceptedOrdinal, &envelope); err != nil {
 			return row, err
 		}
-		row.created, row.fromParent, row.sender, row.projected = projectedMailboxEnvelope(body)
+		row.created, row.fromParent, row.sender, row.projected = projectedMailboxEnvelope(envelope)
 		return row, nil
 	})
 	if err != nil {
@@ -4635,8 +4637,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	for _, row := range outboxRows {
 		createdAtMs, fromParent, senderSessionID := row.created, row.fromParent, row.sender
 		if !row.projected {
-			// Reload after closing the cursor so the full decoder always sees
-			// the original event, including any report removed above.
+			// Close the cursor before fetching the original event for the full decoder.
 			var data []byte
 			if err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", row.eventKey).Scan(&data); err != nil {
 				return nil, err
