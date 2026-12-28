@@ -1434,3 +1434,85 @@ func TestUnreachableActorGithubDeliveryTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestUnreachableActorGithubUpgradeAdmission(t *testing.T) {
+	const marker = "MJ_TEST_GITHUB_UPGRADE_ADMISSION"
+	if os.Getenv(marker) != "1" {
+		smRunInIsolatedChild(t, marker, t.Name())
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		target := smTarget("unused-relay")
+		commands, rx := async.NewMpsc[ActorCommand](1)
+		_, retirement := async.NewWatch(false)
+		_, recovery := async.NewWatch(target.WorkerRecovery)
+		updates, _ := CoalescedUpdateChannel()
+		view := async.NewWatchCell(client.ManagedSessionView{Error: viewUnreachable("worker stopped")})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		actor := newSessionActor(ctx, target, NewActorCommandQueue(rx, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirement, view, updates, recovery)
+		defer actor.stopStorage()
+		handle := ManagedSessionHandle{SessionID: target.SessionID, Commands: commands}
+		var registry DeliveryRegistry
+		path := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cleanup := make(chan struct{})
+		release := sync.OnceFunc(func() { close(cleanup) })
+		defer release()
+		var writeCtx context.Context
+		result := make(chan error, 1)
+		push := func() {
+			go func() {
+				result <- registry.DeliverGithubToken(ctx, target.SessionID, func() (core.GithubConfig, error) {
+					return core.GithubConfig{SessionTokenPath: &path}, nil
+				}, func(ctx context.Context, token *string) error {
+					return handle.SyncGithubToken(ctx, token, func(write context.Context, _ *core.ForegroundAdmission) error {
+						writeCtx = write
+						<-write.Done()
+						<-cleanup
+						return write.Err()
+					})
+				})
+			}()
+			synctest.Wait()
+			command, ok, _ := rx.TryRecv()
+			if !ok {
+				t.Fatal("push did not acquire delivery turn and enqueue")
+			}
+			actor.handleCommand(command)
+			synctest.Wait()
+		}
+		gate := core.UpgradeGate()
+		gate.BeginDraining()
+		push()
+		if actor.rootWrite.task != nil || writeCtx != nil || len(result) != 1 || <-result == nil {
+			t.Fatal("draining failed to refuse write before spawn")
+		}
+		// A second push can prove both reservations were released only after drain lapses.
+		gate.ExpireDrainForTest()
+		push()
+		if writeCtx == nil || writeCtx.Err() != nil {
+			t.Fatal("write did not start after drain")
+		}
+		checkBlocked := func(stage string) {
+			labels := gate.ActiveLabels()
+			if gate.TryClose() || len(labels) != 1 || labels[0] != "session GitHub token refresh" {
+				t.Errorf("handoff must wait for session GitHub token refresh during %s, blockers %v", stage, labels)
+			}
+		}
+		checkBlocked("write")
+		cancel()
+		synctest.Wait()
+		if writeCtx.Err() != context.Canceled {
+			t.Fatal("actor cancellation missed write")
+		}
+		checkBlocked("cleanup")
+		release()
+		synctest.Wait()
+		if actor.rootWriteRunning() || !gate.TryClose() {
+			t.Fatalf("handoff still blocked after cleanup: %v", gate.ActiveLabels())
+		}
+	})
+}

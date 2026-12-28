@@ -2357,15 +2357,25 @@ func (a *sessionActor) startRootWrite(job *syncGithubTokenJob) {
 	if job.started != nil && !job.started.Send(struct{}{}) {
 		return
 	}
-	admission, refusal := a.updates.SessionGate.TryEnterForeground(job.sessionID, "session GitHub token refresh", core.LifecycleOriginPerson)
+	const label = "session GitHub token refresh"
+	admission, refusal := a.updates.SessionGate.TryEnterForeground(job.sessionID, label, core.LifecycleOriginPerson)
 	if refusal != nil {
-		job.reply.Send(fmt.Errorf("session GitHub token refresh deferred: %v", refusal.Holders))
+		job.reply.Send(fmt.Errorf("%s deferred: %v", label, refusal.Holders))
+		return
+	}
+	// The session reservation excludes recovery. Only the daemon gate can
+	// keep a handoff from interrupting a write the next daemon cannot replay.
+	upgradeHold, err := core.UpgradeActivityUnlessDraining(label)
+	if err != nil {
+		admission.Release()
+		job.reply.Send(err)
 		return
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.rootWrite.cancel = cancel
 	a.rootWrite.reply = job.reply
 	a.rootWrite.task = core.Spawn(func() error {
+		defer upgradeHold.Release()
 		defer cancel()
 		defer admission.Release()
 		return job.writeRoot(ctx, admission)
