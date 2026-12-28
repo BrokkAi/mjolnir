@@ -1290,6 +1290,9 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
 	// Never join at shutdown. A partly removed tree remains recorded for startup.
 	treeRemovals := resultTask(func() error { return state.runTreeRemovals(cancellation, inheritedTreeRemovals, removeRetiredTree) })
+	// Dormant worker cleanup is restartable. Like tree removal, it never
+	// holds up shutdown for filesystem work.
+	dormantWorkers, dormantDone := startDormantWorkerSweeps(cancellation)
 	activityTask := resultTask(func() error { return runActivityFeedTracker(ctx, state, cancellation) })
 	var activityOutcome async.Result[struct{}]
 	activityCollected := false
@@ -1443,6 +1446,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 			case <-treeRemovals.Done():
 				var result async.Result[struct{}]
 				err := superviseService(ctx, treeRemovals, &result, cancellation, "tree removal service")
+				return errors.Join(err, result.Err)
+			case <-dormantDone:
+				var result async.Result[struct{}]
+				err := superviseService(ctx, dormantWorkers, &result, cancellation, "dormant worker cleanup")
 				return errors.Join(err, result.Err)
 			case <-activityTask.Done():
 				return supervise("Activity service", activityTask, &activityOutcome, &activityCollected)

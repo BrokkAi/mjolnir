@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -277,4 +278,51 @@ func TestCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Hard-won: #2316: replacing the live index during the copy gave old
+// entries a newer timestamp, hiding an unstaged edit of the same size.
+func TestPrivateIndexKeepsEditWhenIndexReplacedDuringCopy(t *testing.T) {
+	t.Parallel()
+	checkout := newSnapRepo(t).checkout
+	snapGit(checkout, "config", "core.checkStat", "minimal")
+	snapGit(checkout, "config", "core.trustctime", "false")
+	file := filepath.Join(checkout, "file")
+	// Keep the entry at least as new as the pipe even if writing updates
+	// the pipe's timestamp before the reader stats its open handle.
+	tick := time.Now().Truncate(time.Second).Add(time.Hour)
+	for _, contents := range []string{"stage\n", "dirty\n"} {
+		snapMustDo(os.WriteFile(file, []byte(contents), 0o644))
+		snapMustDo(os.Chtimes(file, time.Time{}, tick))
+		if contents == "stage\n" {
+			snapGit(checkout, "add", "file")
+		}
+	}
+	index := filepath.Join(checkout, ".git", "index")
+	data := snapMust(os.ReadFile(index))
+	replacement := index + ".lock"
+	snapMustDo(os.Rename(index, replacement))
+	snapMustDo(os.Chtimes(replacement, time.Time{}, tick.Add(time.Second)))
+	// A FIFO holds the copy open until the replacement has landed.
+	snapMustDo(syscall.Mkfifo(index, 0600))
+	done := make(chan error, 1)
+	go func() {
+		writer, err := os.OpenFile(index, os.O_WRONLY, 0)
+		if err == nil {
+			if err = os.Rename(replacement, index); err == nil {
+				_, err = writer.Write(data)
+			}
+			if closeErr := writer.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		done <- err
+	}()
+	copied := snapMust(privateIndex(fileGit{}, checkout))
+	defer copied.remove()
+	snapMustDo(<-done)
+	out := snapMust(gitSuccess(fileGit{}, checkout, &GitCommand{Arguments: []string{"diff", "--name-only"}, Env: [][2]string{{"GIT_INDEX_FILE", copied.path}}}, "diff private index"))
+	if strings.TrimSpace(string(out)) != "file" {
+		t.Fatalf("git diff --name-only = %q, want file", out)
+	}
 }

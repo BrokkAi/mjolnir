@@ -115,7 +115,40 @@ func LoadEc2HostReplacementForOperation(operation string) (*core.Ec2HostReplacem
 		return nil, err
 	}
 	defer c.Close()
-	rows, err := c.Query("SELECT "+ec2ReplacementColumns+" FROM ec2_host_replacements WHERE old_operation=?", operation)
+	return loadEc2ReplacementForOperationWith(c, operation)
+}
+
+func Ec2ReplacementInFlightRefusal(operation, targetID string) error {
+	if operation == "" {
+		return nil
+	}
+	c, err := openReader(DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return ec2ReplacementInFlightRefusalWith(c, operation, targetID)
+}
+
+func ec2ReplacementInFlightRefusalWith(q Queryer, operation, targetID string) error {
+	if operation == "" {
+		return nil
+	}
+	row, err := loadEc2ReplacementForOperationWith(q, operation)
+	if err != nil {
+		return err
+	}
+	if row != nil && row.Phase.IsInFlight() {
+		if targetID == "" {
+			targetID = row.TargetName
+		}
+		return core.Ec2ReplacingRefusal(targetID)
+	}
+	return nil
+}
+
+func loadEc2ReplacementForOperationWith(q Queryer, operation string) (*core.Ec2HostReplacementRecord, error) {
+	rows, err := q.Query("SELECT "+ec2ReplacementColumns+" FROM ec2_host_replacements WHERE old_operation=?", operation)
 	if err != nil {
 		return nil, err
 	}

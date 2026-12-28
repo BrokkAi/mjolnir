@@ -340,3 +340,59 @@ func TestASubmoduleWhoseBranchHasNoCommitIsRefusedByName(t *testing.T) {
 		})
 	}
 }
+
+// Hard-won: #2316. Revision lookup can resolve refs/heads/main through
+// refs/tags/refs/heads/main when the checked-out branch has no commit.
+func TestCloneCaptureUnbornBranchBesideTagNamedLikeFullRef(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	git(lab.source, "update-ref", "refs/tags/refs/heads/main", lab.base)
+	git(lab.source, "update-ref", "-d", "refs/heads/main")
+	snapshot, err := CollectGitSnapshot(SystemGit{}, lab.source, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := snapshot.Metadata
+	if meta.Branch == nil || *meta.Branch != "main" {
+		t.Fatal("the archive lost the main branch")
+	}
+	if meta.HeadCommit != "" {
+		t.Fatalf("want unborn main, got commit %q", meta.HeadCommit)
+	}
+	if len(snapshot.StagedPatch) == 0 {
+		t.Fatal("no staged files against the empty tree")
+	}
+}
+
+func TestReadHeadUsesRefBackendCaseSemantics(t *testing.T) {
+	t.Parallel()
+	checkout := newSnapRepo(t).checkout
+	snapGit(checkout, "branch", "-m", "Main")
+	snapGit(checkout, "symbolic-ref", "HEAD", "refs/heads/main")
+	// A loose Main resolves as main only on case-insensitive filesystems.
+	resolved := snapMust(runGit(fileGit{}, checkout, []string{"rev-parse", "--verify", "-q", "HEAD"}, nil))
+	if resolved.Status != 0 && resolved.Status != 1 {
+		t.Fatal(gitFailure("resolve HEAD", &resolved))
+	}
+	want := SnapshotHead{Kind: core.SnapshotHeadBranch, Name: "refs/heads/main", Commit: core.GitOutputLine(string(resolved.Stdout))}
+	if got := snapMust(readHead(fileGit{}, checkout)); got != want {
+		t.Fatalf("read HEAD as %+v, want %+v", got, want)
+	}
+}
+
+func TestReadHeadAttachesDuringDetachedLookup(t *testing.T) {
+	t.Parallel()
+	checkout := newSnapRepo(t).checkout
+	snapGit(checkout, "commit", "--allow-empty", "-m", "new tip")
+	tip := snapGit(checkout, "rev-parse", "HEAD")
+	snapGit(checkout, "checkout", "--detach", "HEAD^")
+	runner := &mutateAfterGit{checkout: checkout, argument: "symbolic-ref", mutate: func() {
+		snapGit(checkout, "checkout", "main")
+	}}
+	want := SnapshotHead{Kind: core.SnapshotHeadBranch, Name: "refs/heads/main", Commit: tip}
+	if got := snapMust(readHead(runner, checkout)); got != want {
+		t.Fatalf("read HEAD as %+v, want %+v", got, want)
+	}
+}

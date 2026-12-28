@@ -104,7 +104,7 @@ const (
 )
 
 func jobWasCancelled(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+	return errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err)
 }
 
 // logJobFailure is the one rule for the level of a dashboard job's failure

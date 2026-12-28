@@ -693,13 +693,7 @@ func FormatDecisionResponseTranscriptText(e *MailboxEvent, l l10n.Localizer) str
 // pending mailbox they join must each fit their relay budget. A card must not
 // be answered by a response that is then refused.
 func ValidateDecisionResponseBudget(event MailboxEvent) error {
-	if err := EnsureSerializedBudget(RelayCommandDeliverMailboxEvent{Event: event}, RelayCommandByteBudget, "decision response"); err != nil {
-		return err
-	}
-	if err := EnsureSerializedBudget(RelayCommandMailboxWake{Events: []MailboxEvent{event}}, RelayCommandByteBudget, "decision response"); err != nil {
-		return err
-	}
-	return EnsureSerializedBudget([]MailboxEvent{event}, RelayMailboxByteBudget, "decision response")
+	return ValidateMailboxEventBudget(event, "decision response")
 }
 
 func (p *DecisionProposalInput) UnmarshalJSON(data []byte) error {

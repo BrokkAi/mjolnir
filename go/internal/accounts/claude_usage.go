@@ -1,11 +1,6 @@
 // Port of mj-accounts/src/claude_usage.rs.
 
-// Claude Code quota polling, OAuth renewal, and `/usage` parsing.
-//
-// The Claude ACP agent exposes token usage over ACP, but the subscription
-// quota shown by Claude Code lives behind its local `/usage` command. Keep
-// this module independent from the UI state machine so the parser can be
-// tested against captured command output without spawning `claude`.
+// Claude Code quota polling and OAuth renewal.
 
 package accounts
 
@@ -23,14 +18,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -40,11 +32,6 @@ import (
 )
 
 const usageTimeout = 20 * time.Second
-
-// cliUsageTimeout is how long macOS lets Claude Code's own `/usage` run. It
-// is the bound the whole check ran under before the login exchange stopped
-// sharing it.
-const cliUsageTimeout = 60 * time.Second
 
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
 
@@ -79,8 +66,7 @@ type ClaudeScopedWeek struct {
 type ClaudeUsageWindow struct {
 	RemainingPercent uint8
 	DurationSeconds  *int64
-	// ResetContext is the text following `reset` in Claude Code output,
-	// without the word itself.
+	// ResetContext is the reset timestamp returned by the usage endpoint.
 	ResetContext *string
 }
 
@@ -137,20 +123,10 @@ func (ClaudeUsageErrorRateLimited) Error() string {
 	return "rate limited"
 }
 
-// queriesThroughCLI is whether the usage query asks the CLI directly:
-// macOS, where the login lives in the Keychain.
-func queriesThroughCLI() bool {
-	return runtime.GOOS == "darwin"
-}
-
-// runsCLI is whether a usage query or grant renewal for the profile at home
-// can resolve the `claude` program: always where the query goes through the
-// CLI, otherwise only with a stored login that has a refresh token (the one
-// renewal that needs the CLI; without one, queryWithRuntime and
-// RefreshGrantIfDue finish without it). Reads the login file. Rust declares
-// it on Unix only.
+// runsCLI is the prewarm hint for login renewal. A Keychain login may
+// need renewal too. Avoid prompting to unlock it just for prewarming.
 func runsCLI(home string) bool {
-	if queriesThroughCLI() {
+	if !core.HarnessKindClaude.KeepsLoginInHome(core.HarnessHostCurrent()) {
 		return true
 	}
 	bytes, err := os.ReadFile(filepath.Join(home, ".credentials.json"))
@@ -161,43 +137,16 @@ func runsCLI(home string) bool {
 	return err == nil && oauthHasRefreshToken(credentials)
 }
 
-// ClaudeUsageQuery queries the same OAuth usage endpoint as Claude Code's
-// interactive `/usage`, except on macOS, where Claude Code is asked
-// directly.
-//
-// The endpoint is authenticated with the access token from the profile
-// home's `.credentials.json`. On macOS that file does not exist: Claude Code
-// keeps the credentials in the Keychain, where only Claude Code itself reads
-// them. The API has no token to send there, so its print-mode `/usage`
-// output is the only quota macOS can report.
+// ClaudeUsageQuery uses the scheduled renewal's login slot on every host.
+// Running Claude Code for usage would let it renew a refused grant itself.
 func ClaudeUsageQuery(ctx context.Context, logger *slog.Logger, home string, environment map[string]string) (ClaudeUsageReport, error) {
-	if queriesThroughCLI() {
-		program, err := ClaudeLauncherManaged{}.locate(ctx, environment)
-		if err != nil {
-			return ClaudeUsageReport{}, err
-		}
-		executor := core.CancellableProcessExecutorWithTimeout(cliUsageTimeout)
-		cancel := executor.CancelOnDrop()
-		defer cancel.Cancel()
-		report, err := queryCLIWith(ctx, environment, executor, program)
-		if err != nil {
-			return ClaudeUsageReport{}, err
-		}
-		source := LoginSourceKeychain{
-			LockMarker: filepath.Join(home, ".credentials.json"),
-			Security:   executor,
-		}
-		credentials, err := readClaudeLogin(ctx, source)
-		if err != nil {
-			logger.Warn("Claude subscription price unavailable", "error", quotaDisplay(err.Error()))
-		} else {
-			report.MonthlyPriceUsd = monthlyPriceUsd(credentials)
-		}
-		return report, nil
+	source, err := LoginSourceOfProfile(home)
+	if err != nil {
+		return ClaudeUsageReport{}, err
 	}
 	// The login exchange runs under no deadline of mj's and survives this
 	// call being cancelled: see runClaudeRefresh.
-	return queryWithRuntime(ctx, logger, home, environment, usageURL, core.ProcessExecutor{}, ClaudeLauncherManaged{})
+	return queryWithRuntime(ctx, logger, source, environment, usageURL, core.ProcessExecutor{}, ClaudeLauncherManaged{})
 }
 
 // ClaudeLauncher is where a host renewal gets its `claude`.
@@ -252,42 +201,14 @@ func admitRenewal(gate *core.Gate) (*core.UpgradeWork, error) {
 	return work, nil
 }
 
-// queryCLIWith reads the quota out of Claude Code's own `/usage` output.
-func queryCLIWith(ctx context.Context, environment map[string]string, executor core.CommandExecutor, program claudeProgram) (ClaudeUsageReport, error) {
-	output, err := runClaudeUsage(ctx, environment, executor, "read Claude usage", program)
-	if err != nil {
-		return ClaudeUsageReport{}, ClaudeUsageErrorQuery{Value: err.Error()}
-	}
-	// Claude Code reports a missing login on stdout and exits zero, so both
-	// streams are read before the status is judged.
-	text := strings.ToValidUTF8(string(output.Stdout), "�") + strings.ToValidUTF8(string(output.Stderr), "�")
-	// A report that parses is the answer. Classifying first would let the
-	// free-form sections below the windows decide the result: a skill or MCP
-	// server whose name happens to contain "unauthorized" is not a login
-	// failure.
-	if output.Status == 0 {
-		if report := parseCLIUsage(text); report != nil {
-			return *report, nil
-		}
-	}
-	if isAuthenticationError(text) {
-		return ClaudeUsageReport{}, ClaudeUsageErrorNotSignedIn{}
-	}
-	if output.Status != 0 {
-		return ClaudeUsageReport{}, ClaudeUsageErrorQuery{Value: fmt.Sprintf("claude /usage exited with status %d", output.Status)}
-	}
-	return ClaudeUsageReport{}, ClaudeUsageErrorParse{}
-}
-
-func queryWithRuntime(ctx context.Context, logger *slog.Logger, home string, environment map[string]string, usageEndpoint string, executor core.CommandExecutor, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
-	httpClient := &http.Client{Timeout: usageTimeout}
+func queryWithRuntime(ctx context.Context, logger *slog.Logger, source LoginSource, environment map[string]string, usageEndpoint string, executor core.CommandExecutor, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
 	// The slot's owner reads the stored login: it alone classifies it, so a
 	// sign-out seen here ends the refusal record, and a read that fails keeps
 	// it. It also renews a login that expired, so the probe acts only on what
 	// the owner returned.
 	found, err := renewLogin(
 		ctx,
-		LoginSourceFile{Home: home},
+		source,
 		ClaudeReasonUsage{RejectedToken: nil},
 		core.EpochMillis(),
 		environment,
@@ -326,9 +247,14 @@ func queryWithRuntime(ctx context.Context, logger *slog.Logger, home string, env
 	if err != nil {
 		return ClaudeUsageReport{}, err
 	}
+	httpClient, err := claudeUsageClient(environment)
+	if err != nil {
+		return ClaudeUsageReport{}, ClaudeUsageErrorQuery{Value: err.Error()}
+	}
+	defer httpClient.CloseIdleConnections()
 	report, err := queryAPI(ctx, logger, httpClient, usageEndpoint, token, credentials)
 	if _, expired := err.(ClaudeUsageErrorLoginExpired); expired && !exchanged && oauthHasRefreshToken(credentials) {
-		return refreshAndRetry(ctx, logger, httpClient, usageEndpoint, home, environment, executor, &token, launcher)
+		return refreshAndRetry(ctx, logger, httpClient, usageEndpoint, source, environment, executor, &token, launcher)
 	}
 	return report, err
 }
@@ -502,12 +428,12 @@ func claudePathSegment(segment string) string {
 	return out.String()
 }
 
-func refreshAndRetry(ctx context.Context, logger *slog.Logger, httpClient *http.Client, usageEndpoint string, home string, environment map[string]string, executor core.CommandExecutor, rejectedToken *string, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
+func refreshAndRetry(ctx context.Context, logger *slog.Logger, httpClient *http.Client, usageEndpoint string, source LoginSource, environment map[string]string, executor core.CommandExecutor, rejectedToken *string, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
 	// The usage query renews through the same owner as the daemon's scheduled
 	// check: one function per login slot may spend this refresh token.
 	found, err := renewLogin(
 		ctx,
-		LoginSourceFile{Home: home},
+		source,
 		ClaudeReasonUsage{RejectedToken: rejectedToken},
 		core.EpochMillis(),
 		environment,
@@ -1166,7 +1092,7 @@ func (LoginSourceFile) isLoginSource()     {}
 func (LoginSourceKeychain) isLoginSource() {}
 
 // LoginSourceOfProfile is where the Claude profile at home keeps its login on
-// this host, for the scheduled renewal. A Keychain login names its slot by
+// this host. A Keychain login names its slot by
 // the credential file under `~/.claude`, whatever profile asked.
 func LoginSourceOfProfile(home string) (LoginSource, error) {
 	store := core.HarnessKindClaude.LoginStore(core.HarnessHostCurrent(), home)
@@ -1494,44 +1420,6 @@ func judgeRenewedLogin(ctx context.Context, source LoginSource, before *string, 
 		return nil, ClaudeUsageErrorRefresh{Value: "Claude auth login did not renew the access token"}
 	}
 	return credentials, nil
-}
-
-// runClaudeUsage reads Claude's quota, on macOS, through its Keychain-aware
-// CLI.
-func runClaudeUsage(ctx context.Context, environment map[string]string, executor core.CommandExecutor, purpose string, program claudeProgram) (core.CommandOutput, error) {
-	command := core.NewCommandSpec(program.command, []string{"-p", "/usage", "--no-session-persistence"}).UntilOwnerExits()
-	command.Purpose = purpose
-	command.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), environment, program.environment)
-	// The saved login's usage is wanted, and a token or a cloud provider
-	// switch would make Claude Code answer for that instead (#2824).
-	command.EnvRemove = slices.Clone(core.ClaudeEnvironmentLoginVariables)
-	type executed struct {
-		output core.CommandOutput
-		err    error
-	}
-	done := make(chan executed, 1)
-	go func() {
-		var result executed
-		func() {
-			defer func() {
-				if failure := async.CapturePanic(recover()); failure != nil {
-					slog.Error("Claude usage query panicked", "panic", failure.Error(), "stack", failure.Stack)
-					result = executed{err: fmt.Errorf("worker failed: %v", failure)}
-				}
-			}()
-			output, err := executor.Execute(&command)
-			result = executed{output: output, err: err}
-		}()
-		// The installation stays leased until the child has been reaped.
-		program.release()
-		done <- result
-	}()
-	select {
-	case result := <-done:
-		return result.output, result.err
-	case <-ctx.Done():
-		return core.CommandOutput{}, ctx.Err()
-	}
 }
 
 // runClaudeRefresh runs `claude auth login` with the stored refresh token. It
@@ -1930,141 +1818,6 @@ func apiWindow(value any, percentKey string) *ClaudeUsageWindow {
 		window.ResetContext = &reset
 	}
 	return window
-}
-
-// parseCLIUsage scrapes `claude -p /usage` for the two windows the quota row
-// shows.
-//
-// The command prints one line per window, each naming its own percentage:
-//
-//	Current session: 6% used · resets Sep 18 at 6:20pm (Europe/Paris)
-//	Current week (all models): 30% used · resets Sep 20 at 1:59pm (Europe/Paris)
-//	Current week (Fable): 40% used · resets Sep 20 at 2pm (Europe/Paris)
-//
-// The sections below those quote unrelated percentages ("57% of your usage
-// was at >150k context", "Top skills: /code-review 3%"), so only a line whose
-// label is one of the windows is read, and only when the number is followed
-// by `used`. A percentage that means something else is worth reporting as
-// unparsed rather than reporting backwards.
-func parseCLIUsage(output string) *ClaudeUsageReport {
-	var fiveHour, week *ClaudeUsageWindow
-	scopedWeeks := []ClaudeScopedWeek{}
-	sevenDays := int64(7 * 24 * 60 * 60)
-
-	for _, line := range claudeLines(stripANSI(output)) {
-		label, rest, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		label = core.ASCIILowercase(strings.TrimSpace(label))
-		if label != "current session" && !strings.HasPrefix(label, "current week") {
-			continue
-		}
-		window := cliWindow(rest)
-		if window == nil {
-			continue
-		}
-		switch {
-		case label == "current session":
-			fiveHours := int64(5 * 60 * 60)
-			window.DurationSeconds = &fiveHours
-			fiveHour = window
-		case label == "current week (all models)" || label == "current week":
-			window.DurationSeconds = &sevenDays
-			week = window
-		default:
-			scope, ok := strings.CutPrefix(label, "current week (")
-			if !ok {
-				continue
-			}
-			scope, ok = strings.CutSuffix(scope, ")")
-			if !ok {
-				continue
-			}
-			window.DurationSeconds = &sevenDays
-			scopedWeeks = append(scopedWeeks, ClaudeScopedWeek{Scope: scope, Window: *window})
-		}
-	}
-
-	if fiveHour == nil && week == nil && len(scopedWeeks) == 0 {
-		return nil
-	}
-	return &ClaudeUsageReport{FiveHour: fiveHour, Week: week, ScopedWeeks: scopedWeeks}
-}
-
-// cliWindow is one window from the text after a `/usage` line's label.
-func cliWindow(rest string) *ClaudeUsageWindow {
-	usedText, tail, ok := strings.Cut(strings.TrimLeftFunc(rest, unicode.IsSpace), "%")
-	if !ok {
-		return nil
-	}
-	used, ok := quotaParseF64(strings.TrimSpace(usedText))
-	if !ok {
-		return nil
-	}
-	if !strings.HasPrefix(strings.TrimLeftFunc(tail, unicode.IsSpace), "used") {
-		return nil
-	}
-	window := &ClaudeUsageWindow{
-		RemainingPercent: 100 - quotaF64ToUint8(min(max(math.Round(used), 0), 100)),
-	}
-	if _, context, ok := strings.Cut(tail, "resets "); ok {
-		if context = strings.TrimSpace(context); context != "" {
-			window.ResetContext = &context
-		}
-	}
-	return window
-}
-
-// stripANSI removes SGR escapes: Claude Code paints `/usage` for a terminal,
-// so its output can carry them even in print mode.
-func stripANSI(input string) string {
-	var output strings.Builder
-	output.Grow(len(input))
-	for len(input) > 0 {
-		character, size := utf8.DecodeRuneInString(input)
-		input = input[size:]
-		if character != '\x1b' {
-			output.WriteRune(character)
-			continue
-		}
-		// CSI sequences end at their final byte; anything else ends at the
-		// next character.
-		next, size := utf8.DecodeRuneInString(input)
-		if size == 0 {
-			continue
-		}
-		input = input[size:]
-		if next != '[' {
-			continue
-		}
-		for len(input) > 0 {
-			character, size := utf8.DecodeRuneInString(input)
-			input = input[size:]
-			if character < utf8.RuneSelf && (character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z') {
-				break
-			}
-		}
-	}
-	return output.String()
-}
-
-func isAuthenticationError(detail string) bool {
-	lower := core.ASCIILowercase(detail)
-	for _, needle := range []string{
-		"not logged in",
-		"not signed in",
-		"unauthenticated",
-		"unauthorized",
-		"please log in",
-		"please login",
-		"invalid api key",
-	} {
-		if strings.Contains(lower, needle) {
-			return true
-		}
-	}
-	return false
 }
 
 func apiScopeName(value any) *string {
