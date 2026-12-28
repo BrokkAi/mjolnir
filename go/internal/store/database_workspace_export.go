@@ -166,8 +166,8 @@ var workspaceExportTablePolicies = []exportPolicy{
         session_turn_selections session_mirrors session_mirror_seals session_mirror_captures
         history_sessions history_messages history_actions history_native_ownership prompt_history
         decision_cards decision_card_appends`, "session_id" + selected},
-	{"special", "detached_drafts", "workspace_id IN export_workspace OR session_id" + selected},
-	{"special", "client_session_state client_read_frontiers", "session_id" + selected},
+	{"special", "detached_drafts", "(workspace_id IN export_workspace AND session_id IS NULL) OR session_id" + selected},
+	{"special", "client_session_state client_read_frontiers", "workspace_id IN export_workspace AND session_id" + selected},
 	{"session", "mailbox_outbox", "target_session_id" + selected},
 	{"session", "mailbox_delivery_attempts", "event_key IN (SELECT event_key FROM @mailbox_outbox WHERE target_session_id" + selected + ")"},
 	{"reference", "github_watch_items", "(owner,repo,number) IN (SELECT owner,repo,number FROM @github_watch_subscriptions WHERE session_id" + selected + ")"},
@@ -239,7 +239,7 @@ func InspectWorkspaceExport(q Queryer, layout core.DataLayout, w string, remove 
 	if err := p.checkRelations(q); err != nil {
 		return nil, err
 	}
-	if remove && len(ids) > 0 {
+	if len(ids) > 0 {
 		if err := p.checkLegacy(q); err != nil {
 			return nil, err
 		}
@@ -284,16 +284,6 @@ func (p *WorkspaceExportPlan) checkRelations(q Queryer) error {
 	}
 	if err := reject("environment still owned", "SELECT owner_session_id FROM environments WHERE phase!='reclaimed' AND owner_session_id IN "+workspaceSessions); err != nil {
 		return err
-	}
-	for _, table := range []string{"client_session_state", "client_read_frontiers", "detached_drafts"} {
-		if err := reject(table+" belongs to an unrelated session", "SELECT session_id FROM "+table+" WHERE workspace_id=?1 AND session_id IS NOT NULL AND session_id NOT IN "+workspaceSessions); err != nil {
-			return err
-		}
-		if table != "detached_drafts" {
-			if err := reject(table+" collision", "SELECT session_id FROM "+table+" WHERE session_id IN "+workspaceSessions+" GROUP BY client_id,session_id HAVING count(*)>1"); err != nil {
-				return err
-			}
-		}
 	}
 	edges := []string{
 		"SELECT parent_session_id a,child_session_id b FROM subagent_sessions",
@@ -343,7 +333,7 @@ func (p *WorkspaceExportPlan) checkLegacy(q Queryer) error {
 			return err
 		}
 		if found {
-			return fmt.Errorf("allow legacy history import to finish before removing session %s", id)
+			return fmt.Errorf("allow legacy history import to finish before exporting session %s", id)
 		}
 	}
 	return nil
@@ -521,9 +511,8 @@ func copyWorkspaceTable(tx *Transaction, table, where string) (int64, error) {
 		return 0, err
 	}
 	names := strings.Join(columns, ",")
-	for i, col := range columns {
-		switch table {
-		case "detached_drafts", "client_read_frontiers", "client_session_state":
+	if table == "detached_drafts" {
+		for i, col := range columns {
 			if col == `"workspace_id"` {
 				columns[i] = "(SELECT id FROM export_workspace)"
 			}
@@ -744,7 +733,12 @@ func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 		tables := strings.Fields(group.tables)
 		for j := len(tables) - 1; j >= 0; j-- {
 			table := tables[j]
+			where := group.where
 			switch table {
+			case "client_session_state", "client_read_frontiers":
+				// A move leaves old workspace rows behind. Only copy live pairs,
+				// but purge stale rows on either side of the removed workspace.
+				where = "workspace_id IN export_workspace OR session_id" + selected
 			case "history_native_ownership":
 				// Native files remain on the host. Both instances must suppress re-import.
 				continue
@@ -755,8 +749,18 @@ func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 					continue
 				}
 			}
-			if _, err := tx.Exec("DELETE FROM " + table + " WHERE " + strings.ReplaceAll(group.where, "@", "")); err != nil {
+			if _, err := tx.Exec("DELETE FROM " + table + " WHERE " + strings.ReplaceAll(where, "@", "")); err != nil {
 				return fmt.Errorf("purge %s: %w", table, err)
+			}
+			if table == "detached_drafts" && p.WorkspaceID != core.DefaultWorkspaceID {
+				// Unrevisioned drafts can still point at the workspace a session left.
+				// Rebind them before removing that workspace and discard only orphans.
+				if _, err := tx.Exec(`UPDATE detached_drafts AS d SET workspace_id=c.workspace_id
+ FROM session_contexts AS c JOIN workspaces USING(workspace_id)
+ WHERE d.workspace_id IN export_workspace AND d.session_id=c.session_id AND c.workspace_id!=d.workspace_id;
+ DELETE FROM detached_drafts WHERE workspace_id IN export_workspace`); err != nil {
+					return fmt.Errorf("rebind remaining session drafts: %w", err)
+				}
 			}
 		}
 	}

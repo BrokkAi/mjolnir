@@ -80,8 +80,8 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
  INSERT INTO api_events VALUES(12,'a',0,'{}'),(29,'other',0,'{}');
  INSERT INTO startup_steps(sequence,session_id,command_id,step_json) VALUES(3,'a','cmd','{}'),(36,'other','next','{}');
  INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,owner_pid,saved_at,text) VALUES('draft','keep','a','test',123,'2026-12-28T00:00:00Z','draft');
- INSERT INTO client_session_state VALUES('client','keep','a','message','2026-12-28T00:00:00Z');
- INSERT INTO client_read_frontiers VALUES('client','keep','a',95,'2026-12-28T00:00:00Z');
+ INSERT INTO client_session_state VALUES('client','default','a','message','2026-12-28T00:00:00Z');
+ INSERT INTO client_read_frontiers VALUES('client','default','a',95,'2026-12-28T00:00:00Z');
  INSERT INTO activity_feed_entries VALUES(2,'retained','one','{"seq":2,"kind":"decision","session_id":"a"}'),
  (4,'retained','two','{"seq":4,"kind":"response","holder":"a","response":{"choice":"yes"}}'),
  (6,'retained','three','{"seq":6,"kind":"launch","launch_workspace_id":"default"}'),
@@ -197,8 +197,6 @@ func TestWorkspaceExportBlockers(t *testing.T) {
 		"environment":  "INSERT INTO environments VALUES('env','other',NULL,'reclaimed','{}'); INSERT INTO environment_bindings VALUES('a','env')",
 		"orphanWorker": "INSERT INTO environments VALUES('env','missing',NULL,'active','{}');INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,target_template_id) VALUES('lease','env','a','local','local')",
 		"retiring":     "INSERT INTO environments VALUES('env','a',NULL,'retiring','{}')",
-		"draft":        "INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,saved_at,text) VALUES('d','default','other','test','now','draft')",
-		"collision":    "INSERT INTO client_session_state VALUES('c','default','a','draft','now'),('c','keep','a','other','now')",
 		"restart":      "INSERT INTO session_restart_intents(session_id,operation_id,phase,updated_at) VALUES('a','op','stopping','now')",
 		"worker":       "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES('a','op','{}','build','prepared')",
 		"move":         "",
@@ -238,8 +236,10 @@ func TestWorkspaceExportBlockers(t *testing.T) {
 	}
 	defer wiki.Close()
 	schemaTestExec(t, wiki, "CREATE TABLE archive(session_id TEXT); INSERT INTO archive VALUES('history')")
-	if _, err := InspectWorkspaceExport(c, l, "default", true); err == nil || !strings.Contains(err.Error(), "legacy history") {
-		t.Fatal(err)
+	for _, remove := range []bool{false, true} {
+		if _, err := InspectWorkspaceExport(c, l, "default", remove); err == nil || !strings.Contains(err.Error(), "legacy history import to finish before exporting session history") {
+			t.Fatalf("remove=%t: %v", remove, err)
+		}
 	}
 }
 
@@ -423,5 +423,61 @@ func TestWorkspaceExportRelativeCheckpoint(t *testing.T) {
 	schemaTestExec(t, c, "UPDATE session_checkpoints SET archive_path=?", pathToBlob(filepath.Join("nested", name)))
 	if _, err := InspectWorkspaceExport(c, rel, "default", false); err == nil || !strings.Contains(err.Error(), "invalid checkpoint path") {
 		t.Fatalf("relative path: %v", err)
+	}
+}
+
+func TestWorkspaceExportMovedSession(t *testing.T) {
+	for _, workspace := range []string{"keep", "new"} {
+		t.Run(workspace, func(t *testing.T) {
+			c, l := exportFixture(t)
+			schemaTestExec(t, c, `INSERT INTO workspaces VALUES('new','New','new','2026-12-28T00:00:00Z','2026-12-28T00:00:00Z');
+ INSERT INTO client_session_state VALUES('client','keep','other','stale','now');
+ INSERT INTO client_read_frontiers VALUES('client','keep','other',5,'now');
+ INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,owner_pid,saved_at,text)
+ VALUES('moved','keep','other','test',123,'now','moved draft'),('workspace','keep',NULL,'test',321,'now','workspace draft');`)
+			if err := SetSessionsWorkspaceAt(l.Database(), []string{"other"}, "new"); err != nil {
+				t.Fatal(err)
+			}
+			schemaTestExec(t, c, `INSERT INTO client_session_state VALUES('client','new','other','live','now');
+ INSERT INTO client_read_frontiers VALUES('client','new','other',42,'now');`)
+			p, err := InspectWorkspaceExport(c, l, workspace, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst := core.DataLayoutAt(t.TempDir()).Database()
+			if _, err = ExportWorkspaceDatabase(l.Database(), dst, p, nil, true); err != nil {
+				t.Fatal(err)
+			}
+			if err = PurgeExportedWorkspace(l.Database(), p); err != nil {
+				t.Fatal(err)
+			}
+			d, err := OpenConnectionReadOnly(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			check := func(q Queryer, want int, tables ...string) {
+				t.Helper()
+				for _, table := range tables {
+					var count int
+					schemaTestRow(t, q, "SELECT count(*) FROM "+table, nil, &count)
+					if count != want {
+						t.Errorf("%s count=%d, want %d", table, count, want)
+					}
+				}
+			}
+			check(c, 0, "workspaces WHERE workspace_id='"+workspace+"'")
+			owner, without := Queryer(c), Queryer(d)
+			pid := "owner_pid=123"
+			if workspace == "new" {
+				owner, without = d, c
+				pid = "owner_pid IS NULL"
+			}
+			check(owner, 1, "client_session_state", "client_session_state WHERE workspace_id='new' AND draft='live'", "client_read_frontiers", "client_read_frontiers WHERE workspace_id='new' AND through_event_ordinal=42",
+				"detached_drafts WHERE workspace_id='new' AND session_id='other' AND revision IS NULL AND text='moved draft' AND "+pid)
+			check(owner, 0, "detached_drafts WHERE session_id IS NULL")
+			check(without, 0, "client_session_state", "client_read_frontiers", "detached_drafts WHERE session_id IS NOT NULL", "session_contexts WHERE session_id='other'")
+			check(without, 1, "detached_drafts WHERE workspace_id='keep' AND session_id IS NULL AND text='workspace draft'")
+		})
 	}
 }
