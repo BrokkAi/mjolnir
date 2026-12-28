@@ -64,9 +64,10 @@ type CachedEntry struct {
 }
 
 type toolRowRange struct {
-	start, bodyStart, end int
-	startSeq              uint64
-	toggle                bool
+	// Content begins at the compact summary or the expanded call's full title.
+	start, contentStart, end int
+	startSeq                 uint64
+	toggle                   bool
 }
 
 // TranscriptScrollbarState is the primary transcript scrollbar. Its geometry
@@ -1052,10 +1053,11 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 			appendText("  "+part, style)
 		}
 	}
-	bodyStart := len(c.lines)
+	contentStart := start
 	if open {
+		contentStart = len(c.lines)
 		detail := cache.detailEntry(e, client.EntryCollapse{Kind: client.EntryCollapseExpanded})
-		c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, bodyStart)...)
+		c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, contentStart)...)
 		if notice := cache.toolNotice(e); notice != "" {
 			appendText("  "+core.SanitizeTerminalLine(notice), Muted())
 		}
@@ -1063,9 +1065,8 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 		for _, stat := range e.ToolDiffstats {
 			appendText("  "+sanitizeTerminalText(stat), Muted())
 		}
-		bodyStart = len(c.lines)
 	}
-	c.tools = append(c.tools, toolRowRange{start: start, bodyStart: bodyStart, end: len(c.lines), startSeq: e.StartSeq})
+	c.tools = append(c.tools, toolRowRange{start: start, contentStart: contentStart, end: len(c.lines), startSeq: e.StartSeq})
 }
 
 // collapsedStreakHeadLines draws the streak head: the newest thought (if any),
@@ -1153,14 +1154,14 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	}
 	detailEntry := cache.detailEntry(&entry, collapse)
 	var rows []Line
-	var bodyStart int
+	var contentStart int
 	switch collapse.Kind {
 	case client.EntryCollapseNone:
-		rows = renderTranscriptEntryWithOptions(detailEntry, width, cache.mode, cache.tools.view())
+		rows, contentStart = renderEntryTracking(detailEntry, width, cache.mode, cache.tools.view(), nil)
 	case client.EntryCollapseHidden, client.EntryCollapseOmitted:
 		rows = nil
 	case client.EntryCollapseExpanded:
-		rows, bodyStart = renderEntryTracking(detailEntry, width, cache.mode, ToolViewExpanded{}, nil)
+		rows, contentStart = renderEntryTracking(detailEntry, width, cache.mode, ToolViewExpanded{}, nil)
 	case client.EntryCollapseSummary:
 		return collapsedStreakHeadLines(entries, index, cache)
 	case client.EntryCollapseGroupMember:
@@ -1181,11 +1182,11 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	// Only Rich grouped output can fold a standalone call into a streak.
 	if entry.Role == core.ChatRoleTool && len(rows) > 0 &&
 		cache.mode == client.TranscriptRenderModeRich && cache.tools.Layout == core.ToolOutputGrouped {
-		// A summary or a trailing blank alone has no expanded detail body.
-		if collapse.Kind != client.EntryCollapseExpanded || bodyStart == len(rows)-1 {
-			bodyStart = len(rows)
+		// The trailing blank alone is not tool content.
+		if contentStart == len(rows)-1 {
+			contentStart = len(rows)
 		}
-		cached.tools = []toolRowRange{{bodyStart: bodyStart, end: len(rows), startSeq: entry.StartSeq}}
+		cached.tools = []toolRowRange{{contentStart: contentStart, end: len(rows), startSeq: entry.StartSeq}}
 	}
 	return cached
 }
@@ -1987,6 +1988,7 @@ func (c *CachedEntry) toolRows(seq uint64) (toolRowRange, bool) {
 
 func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 	previous := s.renderCache.entries
+	prevExpanded := s.renderCache.expandedToolCalls
 	prevVersion := s.renderCache.rowsVersion
 	prepareRenderCache(
 		s.entries,
@@ -2005,8 +2007,6 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 	if !ok || anchor.Entry >= len(previous) || anchor.Entry >= s.entries.Len() {
 		return
 	}
-	// A thought or toggle can move above the tool, and the tool header
-	// can rewrap. Keep the offset within the header or the detail body.
 	seq := s.entries.At(anchor.Entry).StartSeq
 	old, ok := previous[anchor.Entry].toolRows(seq)
 	if !ok || anchor.Row < old.start || anchor.Row >= old.end {
@@ -2023,14 +2023,19 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 		}
 		return
 	}
-	if old.bodyStart < old.end && current.bodyStart < current.end {
-		if anchor.Row >= old.bodyStart {
-			old.start, current.start = old.bodyStart, current.bodyStart
+	// Opening a summary changes its meaning from content to header. Only
+	// follow the content offset when both renders show the same section.
+	_, wasExpanded := prevExpanded[seq]
+	_, nowExpanded := s.expandedToolCalls[seq]
+	row := min(current.start+(anchor.Row-old.start), current.end-1)
+	if wasExpanded == nowExpanded && old.contentStart < old.end && current.contentStart < current.end {
+		if anchor.Row >= old.contentStart {
+			row = min(current.contentStart+(anchor.Row-old.contentStart), current.end-1)
 		} else {
-			current.end = current.bodyStart
+			// A compact grouped call puts the status on its first summary row.
+			row = min(current.start+(anchor.Row-old.start), max(current.contentStart-1, current.start))
 		}
 	}
-	row := min(current.start+(anchor.Row-old.start), current.end-1)
 	if row != anchor.Row {
 		anchor.Row = row
 		s.anchor = anchor
