@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -174,6 +175,8 @@ func ProbeInstalledWorkerLiveness(executor core.CommandExecutor, locator *core.T
 	return executor.Execute(&command)
 }
 
+var ErrWindowsWorkerLivenessUnknown = l10n.NewError("Windows worker liveness is unknown. If the worker executable is missing, restart the daemon or destroy the session.")
+
 // ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
 // a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
@@ -201,7 +204,7 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 			if fallbackErr == nil && missing {
 				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 			}
-			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %w; if the worker executable is missing, restart the daemon or destroy the session", err, output.Status, fallbackErr)
+			return output, fmt.Errorf("%w control error %v (status %d); fallback: %w", ErrWindowsWorkerLivenessUnknown, err, output.Status, fallbackErr)
 		}
 		switch strings.TrimSpace(lossyText(output.Stdout)) {
 		case "alive", "starting", "dead":

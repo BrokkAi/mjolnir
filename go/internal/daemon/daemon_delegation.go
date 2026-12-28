@@ -1406,9 +1406,10 @@ func admitDelivery(ctx context.Context, gate *core.RecoveryGate, parent string, 
 		}
 		// While deferred, the attempt gives its dispatch slot to other sessions.
 		deferral.Store(true)
-		if !deferredSet || !slices.Equal(deferredBy, refusal.Holders) {
-			slog.Debug("delegation delivery deferred", "parent_session_id", parent, "holders", strings.Join(refusal.Holders, " and "))
-			deferredBy = slices.Clone(refusal.Holders)
+		holders := refusal.EnglishHolders()
+		if !deferredSet || !slices.Equal(deferredBy, holders) {
+			slog.Debug("delegation delivery deferred", "parent_session_id", parent, "holders", strings.Join(holders, " and "))
+			deferredBy = holders
 			deferredSet = true
 		}
 		var proceed bool
