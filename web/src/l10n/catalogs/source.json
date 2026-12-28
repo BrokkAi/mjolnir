@@ -4615,11 +4615,6 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
-    "No recovery copy is saved; only the session history can be resumed.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "No results": {
       "in": [
         "desktop/src/app/FindBar.tsx"
@@ -7873,6 +7868,11 @@
     "Withhold GitHub credentials": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Without a checkpoint, work stored only in the deleted environment is lost forever.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "Work complete": {

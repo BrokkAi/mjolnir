@@ -4920,6 +4920,7 @@
     "With Git installed, a first commit gives the next conversation its own checkout.": "Com o Git instalado, um primeiro commit dá à próxima conversa sua própria cópia de trabalho.",
     "With no --profile, include disabled profiles in the aggregate": "Sem --profile, incluir os perfis desativados no agregado",
     "Withhold GitHub credentials from this session and its children": "Não fornecer as credenciais do GitHub a esta sessão nem às suas sessões filhas",
+    "Without a checkpoint, work stored only in the deleted environment is lost forever.": "Sem um ponto de controle, o trabalho salvo apenas no ambiente excluído é perdido para sempre.",
     "Without paths, print a diffstat and list untracked files. With paths, print a unified diff of the selected tracked files relative to the checkout root. Use `mj fetch` to read untracked files": "Sem caminhos, mostrar um diffstat e listar os arquivos não rastreados. Com caminhos, mostrar um diff unificado dos arquivos rastreados selecionados, relativo à raiz da cópia de trabalho. Use `mj fetch` para ler os arquivos não rastreados",
     "Work complete": "Trabalho concluído",
     "Work in a folder using remembered account and target settings": "Trabalhar em uma pasta com as configurações de conta e destino memorizadas",
