@@ -80,6 +80,10 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 				stdout = append(stdout, filepath.Join(repository, arguments[index+1])+"\n"...)
 			}
 		}
+	case first == "show-ref" && has("refs/heads/feature/hel"):
+		if has("--hash") {
+			stdout = []byte(strings.Repeat("b", 40) + "\n")
+		}
 	case first == "show-ref":
 		status = 1
 	// Only the checkout itself: no linked worktrees.
@@ -96,8 +100,6 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 		stdout = []byte(strings.Repeat("b", 40) + "\n")
 	case first == "merge-base":
 		stdout = []byte(strings.Repeat("b", 40) + "\n")
-	case first == "for-each-ref" && has("refs/heads/feature/hel") && has("--format=%(refname) %(objectname)"):
-		stdout = []byte("refs/heads/feature/hel " + strings.Repeat("b", 40) + "\n")
 	case first == "for-each-ref":
 		stdout = []byte(strings.Repeat("c", 40) + "\n")
 	case first == "symbolic-ref":

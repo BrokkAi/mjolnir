@@ -1635,37 +1635,66 @@ func validateHeadName(name string) error {
 	return nil
 }
 
-func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
+func symbolicHead(runner GitCommandRunner, checkout string) (string, error) {
 	symbolic, err := runGit(runner, checkout, []string{"symbolic-ref", "-q", "HEAD"}, nil)
 	if err != nil {
-		return SnapshotHead{}, err
+		return "", err
 	}
-	if symbolic.Status > 1 {
-		return SnapshotHead{}, gitFailure("read symbolic HEAD", &symbolic)
+	switch symbolic.Status {
+	case 0:
+		return core.GitOutputLine(string(symbolic.Stdout)), nil
+	case 1:
+		return "", nil // detached
+	default:
+		return "", gitFailure("read symbolic HEAD", &symbolic)
 	}
-	name := strings.TrimSuffix(string(symbolic.Stdout), "\n")
-	// Resolve the name we read. A switch between the two commands must
-	// not pair the first branch with the second branch's commit.
-	if symbolic.Status == 1 {
-		commit, err := gitText(runner, checkout, []string{"rev-parse", "--verify", "HEAD"})
-		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: commit}, err
-	}
-	// rev-parse guesses other namespaces even for a full name. Ask for
-	// refs under this name instead. Git sorts the exact match before any
-	// descendants, which can exist when the branch itself is unborn.
-	listed, err := gitBytesOwned(runner, checkout, []string{
-		"for-each-ref", "--count=1", "--format=%(refname) %(objectname)", "--", name,
-	}, "resolve symbolic HEAD")
+}
+
+func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
+	name, err := symbolicHead(runner, checkout)
 	if err != nil {
 		return SnapshotHead{}, err
 	}
-	head := SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name}
-	if commit, found := strings.CutPrefix(core.GitOutputLine(string(listed)), name+" "); found {
-		head.Commit = commit
-	} else if !strings.HasPrefix(name, "refs/heads/") {
-		return SnapshotHead{}, fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
+	if name == "" {
+		// A switch may attach HEAD before rev-parse reads it. Recheck
+		// before calling the commit detached. An attach followed by
+		// another detach between the two observations is undetectable.
+		resolved, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "HEAD"}, nil)
+		if err != nil {
+			return SnapshotHead{}, err
+		}
+		name, err = symbolicHead(runner, checkout)
+		if err != nil {
+			return SnapshotHead{}, err
+		}
+		if name == "" {
+			if resolved.Status != 0 {
+				return SnapshotHead{}, gitFailure("resolve detached HEAD", &resolved)
+			}
+			return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: core.GitOutputLine(string(resolved.Stdout))}, nil
+		}
 	}
-	return head, nil
+
+	// Resolve the observed name through Git's ref backend. Revision
+	// lookup guesses other namespaces, and listing refs compares spelling
+	// even when a loose ref lives on a case-insensitive filesystem.
+	head := SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name}
+	exists, err := runGit(runner, checkout, []string{"show-ref", "--verify", "--quiet", name}, nil)
+	if err != nil {
+		return SnapshotHead{}, err
+	}
+	switch exists.Status {
+	case 0:
+		head.Commit, err = gitText(runner, checkout, []string{"show-ref", "--verify", "--hash", name})
+		return head, err
+	case 1:
+		if !strings.HasPrefix(name, "refs/heads/") {
+			return SnapshotHead{}, fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
+		}
+		return head, nil
+	default:
+		return SnapshotHead{}, gitFailure("resolve symbolic HEAD", &exists)
+	}
 }
 
 // headOID is the commit HEAD names, or "" when HEAD is unborn. Only a
@@ -1824,17 +1853,11 @@ func submoduleUncommittedState(runner GitCommandRunner, checkout string, tree *S
 			return true, nil
 		}
 		directory := gitJoin(checkout, module.Path)
-		frozen, err := freezeCheckout(runner, directory, SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: module.Commit})
-		if err != nil {
-			return false, err
-		}
-		staged, err := stagedGitlinkChanges(frozen, directory)
+		staged, err := stagedGitlinkChanges(runner, directory, module.Commit)
 		if err != nil || staged {
-			frozen.index.remove()
 			return staged, err
 		}
-		links, err := snapshotIndexGitlinks(frozen, directory)
-		frozen.index.remove()
+		links, err := snapshotIndexGitlinks(runner, directory)
 		if err != nil {
 			return false, err
 		}
@@ -1845,8 +1868,8 @@ func submoduleUncommittedState(runner GitCommandRunner, checkout string, tree *S
 	return false, nil
 }
 
-func stagedGitlinkChanges(runner GitCommandRunner, checkout string) (bool, error) {
-	raw, err := stagedGitlinkDiff(runner, checkout)
+func stagedGitlinkChanges(runner GitCommandRunner, checkout, head string) (bool, error) {
+	raw, err := stagedGitlinkDiff(runner, checkout, &head)
 	if err != nil {
 		return false, err
 	}
@@ -4766,7 +4789,7 @@ func captureSnapshotTree(runner GitCommandRunner, directory, relative string, he
 	tree.WorkingState = state
 	tree.HasUncommittedState = state != nil || operation != nil || len(conflicts) > 0
 	if !tree.HasUncommittedState {
-		tree.HasUncommittedState, err = stagedGitlinkChanges(frozen, directory)
+		tree.HasUncommittedState, err = stagedGitlinkChanges(frozen, directory, frozen.head.Commit)
 	}
 	return tree, conflicts, err
 }
