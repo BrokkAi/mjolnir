@@ -403,6 +403,17 @@ func prepareWindowsCleanupHostsReporting(ctx context.Context, locators []core.Ta
 	return result
 }
 
+func prepareParkLoginRead(ctx context.Context, sessionID string) error {
+	return startRecoveryUnlessDraining(ctx, func(ctx context.Context) error {
+		loaded, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
+			return err
+		}
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+		return loaded.PrepareParkLoginRead(ctx, sessionID, executor)
+	})
+}
+
 // startRecoveryUnlessDraining cancels Windows preparation before admission.
 // A successful start owns the operation even if a drain raced its return.
 func startRecoveryUnlessDraining(ctx context.Context, start func(context.Context) error) error {

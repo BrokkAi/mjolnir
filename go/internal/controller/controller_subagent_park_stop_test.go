@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -638,6 +639,22 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		requireNoError(t, os.MkdirAll(workerRoot, 0o755))
 		requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "ownership.json"), []byte(`{"profile_id":"codex-b"}`), 0o644))
 		requireNoError(t, os.WriteFile(stagedKimi, []byte("not a login"), 0o644))
+		if currentParkPlacement(t) == parkOnLocalBare && runtime.GOOS != "windows" {
+			// Links at or below the home count as absent. A loop above
+			// Muse's nested home makes even the initial Lstat fail.
+			stopped.HarnessKind = core.HarnessKindMuse
+			controller.State.Sessions.GetMut(core.LatchRelaySession).HarnessKind = stopped.HarnessKind
+			profile.Kind = stopped.HarnessKind
+			controller.Config.Profiles["codex-a"] = profile
+			nested, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+			requireNoError(t, err)
+			parent := filepath.Dir(nested.HarnessHome)
+			requireNoError(t, os.MkdirAll(filepath.Dir(parent), 0755))
+			requireNoError(t, os.Symlink(parent, parent))
+			if _, err := core.ReadCopiedLogin(stopped.HarnessKind, nested.HarnessHome); err == nil {
+				t.Fatal("expected unreadable staged home")
+			}
+		}
 		log := core.NewCapturedLog()
 		previousLogger := slog.Default()
 		slog.SetDefault(slog.New(log))

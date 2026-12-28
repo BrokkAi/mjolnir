@@ -320,6 +320,9 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			return core.ParkOutcomeNotRunning, nil
 		}
 	} else {
+		if err := prepareParkLoginRead(ctx, childSessionID); err != nil {
+			return core.ParkOutcomeNotRunning, err
+		}
 		// The startup queue owns this retry and reports it, so the lifecycle
 		// does not report each attempt as a failure of its own.
 		result, err = r.runLifecycle(ctx, childSessionID, lifecycleKindPark, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
