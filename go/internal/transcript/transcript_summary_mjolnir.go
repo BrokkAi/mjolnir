@@ -14,6 +14,7 @@ import (
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // ResolveMjolnirMCPCall determines the tool identity and protection status from
@@ -270,13 +271,13 @@ func ghViewItemOutput(call *acp.ToolCall) bool {
 	case toolSummarySourceArgv:
 		words = display.words
 	case toolSummarySourceShell:
-		words = literalShellWords(display.script)
+		words = ghViewShellWords(display.script)
 		if len(words) > 0 && isShellInterpreter(words[0]) {
 			script, ok := shellScriptArgument(words[1:])
 			if !ok {
 				return false
 			}
-			words = literalShellWords(script)
+			words = ghViewShellWords(script)
 		}
 	}
 	if len(words) < 3 || executableBasename(words[0]) != "gh" {
@@ -297,7 +298,7 @@ func ghViewItemOutput(call *acp.ToolCall) bool {
 	return true
 }
 
-func literalShellWords(script string) []string {
+func ghViewShellWords(script string) []string {
 	if len(script) > toolSummarySourceBytes {
 		return nil
 	}
@@ -309,11 +310,32 @@ func literalShellWords(script string) []string {
 	for i, arg := range call.Args {
 		word, ok := shellExecutable(arg, script)
 		if !ok {
-			return nil
+			// Only accept quoted scalar arguments after a literal gh view
+			// command. The result supplies the number, never the variable.
+			if i < 3 || executableBasename(words[0]) != "gh" ||
+				(words[1] != "issue" && words[1] != "pr") || words[2] != "view" || !quotedScalar(arg) {
+				return nil
+			}
+			word = wordText(arg, script)
 		}
 		words[i] = word
 	}
 	return words
+}
+
+// "$name" and "${name}" stay one argument. "$@", arrays and command
+// substitutions are not scalar variable references.
+func quotedScalar(word *syntax.Word) bool {
+	if len(word.Parts) != 1 {
+		return false
+	}
+	quoted, ok := word.Parts[0].(*syntax.DblQuoted)
+	if !ok || quoted.Dollar || len(quoted.Parts) != 1 {
+		return false
+	}
+	param, ok := quoted.Parts[0].(*syntax.ParamExp)
+	return ok && param.Param != nil && syntax.ValidName(param.Param.Value) &&
+		param.Index == nil && param.Exp == nil && param.Slice == nil && param.Repl == nil && param.Names == 0
 }
 
 // ghShellResult prefers the terminal over provisional text content. If

@@ -5126,6 +5126,13 @@ func TestGhShellSettled(t *testing.T) {
 		want    string
 	}{
 		{"gh pr view -R owner/repo 42 --json title", `{"title":"Repair widget"}`, "gh pr view #42 (Repair widget)"},
+		{`gh pr view "$PR_NUMBER" --json number,title`, stdout, "gh pr view #42 (Repair widget)"},
+		{`gh pr view --repo "$REPO" "$PR_NUMBER" --json number,title`, stdout, "gh pr view #42 (Repair widget)"},
+		{`gh issue view "${ISSUE}" --json number,title`, stdout, "gh issue view #42 (Repair widget)"},
+		{"gh pr view $FLAGS --json number,title", stdout, "gh pr view"},
+		{`gh pr view "$@" --json number,title`, stdout, "gh pr view"},
+		{`gh pr view "$PR_NUMBER" --json body --jq .body`, stdout, "gh pr view"},
+		{`gh pr view "$(echo 42)" --json number,title`, stdout, "gh pr view"},
 		{"gh pr view 42 --json body --jq .body", `{"title":"fake"}`, "gh pr view #42"},
 		{"gh pr view 42 --json body --jq .body", "title:\tfake", "gh pr view #42"},
 		{"gh pr view 42 -q.body", `{"title":"fake"}`, "gh pr view #42"},
