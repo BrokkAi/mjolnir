@@ -10,6 +10,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -248,121 +249,124 @@ func TestAPendingDiscoveryUsesTheCurrentModelsSetting(t *testing.T) {
 	})
 }
 
-func TestRecheckProbesTheDefaultEntryBeforeItsStillOfferedModels(t *testing.T) {
+// rechecked is a catalog for profile p whose default answers list models a
+// and b until the provider withdraws b. Every default probe after the first
+// waits for the gate its call number names (gates[n-2] for call n, the last
+// gate for any later call) and fails when fail says so; model probes are
+// recorded. Its default and model entries are warm.
+func rechecked(t *testing.T, ctx context.Context, withdrawnFrom int64, fail func(call int64) bool, enabled bool, gates ...*gate) (catalog *ProfileCatalog, defaults *atomic.Int64, models *[]string) {
+	t.Helper()
+	defaults = newCalls()
+	models = new([]string)
+	catalog = build(ctx, func(profile string) ProbeRun {
+		call := defaults.Add(1)
+		return func(ctx context.Context) (core.ProfileConfig, error) {
+			choices := TestChoices(profile)
+			choices.Model = nil
+			choices.Models = []core.SessionConfigChoice{choice("a"), choice("b")}
+			if call == 1 {
+				return choices, nil
+			}
+			if err := gates[min(int(call)-2, len(gates)-1)].waitOpen(ctx); err != nil {
+				return core.ProfileConfig{}, err
+			}
+			if fail(call) {
+				return core.ProfileConfig{}, errors.New("provider unavailable")
+			}
+			if call >= withdrawnFrom {
+				choices.Models = choices.Models[:1]
+			}
+			return choices, nil
+		}
+	}, func(profile, model string) ProbeRun {
+		*models = append(*models, model)
+		return func(context.Context) (core.ProfileConfig, error) {
+			choices := TestChoices(profile)
+			choices.Model = &model
+			choices.Models = []core.SessionConfigChoice{choice(model)}
+			return choices, nil
+		}
+	})
+	config := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+	if !enabled {
+		profile := config.Profiles["p"]
+		profile.Enabled = false
+		config.Profiles["p"] = profile
+	}
+	catalog.SyncNow(ctx, &config)
+	if _, err := catalog.Capabilities(ctx, []string{"p"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"a", "b"} {
+		if _, err := catalog.ModelCapabilities(ctx, "p", model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	synctest.Wait()
+	*models = nil
+	return catalog, defaults, models
+}
+
+func offeredModels(t *testing.T, ctx context.Context, catalog *ProfileCatalog) []string {
+	t.Helper()
+	choices, err := catalog.Capabilities(ctx, []string{"p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return choiceValues(choices[0].Models)
+}
+
+// Recheck re-probes only the default entry, which placement reads offered
+// models from. Rechecks while its probe runs may follow refusals after that
+// probe read the provider: they owe one more probe, which they share, and
+// it runs whether the first succeeds or fails.
+func TestRecheckProbesTheDefaultEntryAndOwesOneSharedFollowUp(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		disabled, fail bool
 	}{
-		{name: "overlapping requests share one follow-up"},
-		{name: "failed default leaves models alone", fail: true},
+		{name: "later rechecks share one follow-up"},
+		{name: "a failed probe still owes its follow-up", fail: true},
 		{name: "disabled profile skips all probes", disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			catalogTest(t, func(t *testing.T, ctx context.Context) {
-				hold := newGate(false)
-				defaults := newCalls()
-				// Record attempts when claimed, so serial probe execution can't hide
-				// model refreshes queued behind a blocked default.
-				var models []string
-				catalog := build(ctx, func(profile string) ProbeRun {
-					first := defaults.Add(1) == 1
-					return func(ctx context.Context) (core.ProfileConfig, error) {
-						choices := TestChoices(profile)
-						choices.Model = nil
-						choices.Models = []core.SessionConfigChoice{choice("a"), choice("b")}
-						if !first {
-							if err := hold.waitOpen(ctx); err != nil {
-								return core.ProfileConfig{}, err
-							}
-							if tc.fail {
-								return core.ProfileConfig{}, errors.New("default unavailable")
-							}
-							choices.Models = choices.Models[:1]
-						}
-						return choices, nil
-					}
-				}, func(profile, model string) ProbeRun {
-					models = append(models, model)
-					effort := "low"
-					if defaults.Load() > 1 {
-						effort = "high"
-					}
-					return func(context.Context) (core.ProfileConfig, error) {
-						choices := TestChoices(profile)
-						choices.Model = &model
-						choices.Models = []core.SessionConfigChoice{choice(model)}
-						choices.Efforts = []core.SessionConfigChoice{choice(effort)}
-						return choices, nil
-					}
-				})
-				config := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
-				if tc.disabled {
-					profile := config.Profiles["p"]
-					profile.Enabled = false
-					config.Profiles["p"] = profile
-				}
-				catalog.SyncNow(ctx, &config)
-				if _, err := catalog.Capabilities(ctx, []string{"p"}); err != nil {
-					t.Fatal(err)
-				}
-				for _, model := range []string{"a", "b"} {
-					if _, err := catalog.ModelCapabilities(ctx, "p", model); err != nil {
-						t.Fatal(err)
-					}
-				}
-				synctest.Wait()
-				if !slices.Equal(models, []string{"a", "b"}) {
-					t.Fatalf("initial probes %v", models)
-				}
-				models = nil
-				checkEffort := func(want string) {
-					t.Helper()
-					if got, ok := catalog.CachedModelEfforts("p", "a"); !ok || !slices.Equal(choiceValues(got), []string{want}) {
-						t.Fatalf("cached efforts %v, ready %v, want %s", got, ok, want)
-					}
-				}
-				// The later rechecks may come from refusals after the running
-				// probe read the provider: they share one follow-up.
+				first, followUp := newGate(false), newGate(false)
+				catalog, defaults, models := rechecked(t, ctx, 3, func(call int64) bool { return tc.fail && call == 2 }, !tc.disabled, first, followUp)
 				catalog.Recheck("p")
 				synctest.Wait()
 				catalog.Recheck("p")
 				catalog.Recheck("p")
 				synctest.Wait()
-				if len(models) != 0 {
-					t.Fatalf("premature model probes %v", models)
-				}
-				checkEffort("low")
 				if tc.disabled {
 					expectCalls(t, defaults, 1, "disabled profile")
 					return
 				}
 				expectCalls(t, defaults, 2, "one running default refresh")
-				hold.send(true)
+				first.send(true)
 				synctest.Wait()
 				expectCalls(t, defaults, 3, "one follow-up for the later rechecks")
-				if tc.fail {
-					if len(models) != 0 {
-						t.Fatalf("model probes after failed defaults %v", models)
-					}
-					checkEffort("low")
-					return
+				if got := offeredModels(t, ctx, catalog); !slices.Equal(got, []string{"a", "b"}) {
+					t.Fatalf("served %v before the follow-up answered", got)
 				}
-				// A successful default the rechecks claimed re-probes a, never b.
-				// The two defaults' model passes can share a's probe.
-				if len(models) == 0 || slices.ContainsFunc(models, func(model string) bool { return model != "a" }) {
-					t.Fatalf("model refreshes %v, want only a", models)
+				followUp.send(true)
+				synctest.Wait()
+				expectCalls(t, defaults, 3, "no probe without another recheck")
+				if got := offeredModels(t, ctx, catalog); !slices.Equal(got, []string{"a"}) {
+					t.Fatalf("served %v after the follow-up, want [a]", got)
 				}
-				checkEffort("high")
+				if len(*models) != 0 {
+					t.Fatalf("model probes %v, want none", *models)
+				}
 			})
 		})
 	}
 }
 
-// A refresh already running when a refusal arrives may have read the
-// provider before the model was withdrawn: whether it succeeds or fails,
-// the recheck probes the default entry again, and only a probe it claimed
-// decides which model entries follow. A recheck during that probe owes one
-// more, and the model entries are still re-probed after each.
+// A refresh already running when a refusal arrives, here the expiry
+// refresh, may have read the provider before the model was withdrawn:
+// whether it succeeds or fails, the recheck's probe follows it. A recheck
+// during that probe owes one more, handed over when it retires.
 func TestRecheckProbesTheDefaultAgainAfterARefreshThatPredatesIt(t *testing.T) {
 	t.Run("stale refresh succeeds", func(t *testing.T) { testRecheckAfterAnOlderRefresh(t, false) })
 	t.Run("stale refresh fails", func(t *testing.T) { testRecheckAfterAnOlderRefresh(t, true) })
@@ -371,65 +375,7 @@ func TestRecheckProbesTheDefaultAgainAfterARefreshThatPredatesIt(t *testing.T) {
 func testRecheckAfterAnOlderRefresh(t *testing.T, staleFails bool) {
 	catalogTest(t, func(t *testing.T, ctx context.Context) {
 		stale, fresh, again := newGate(false), newGate(false), newGate(false)
-		defaults := newCalls()
-		var models []string
-		catalog := build(ctx, func(profile string) ProbeRun {
-			call := defaults.Add(1)
-			return func(ctx context.Context) (core.ProfileConfig, error) {
-				choices := TestChoices(profile)
-				choices.Model = nil
-				choices.Models = []core.SessionConfigChoice{choice("a"), choice("b")}
-				switch call {
-				case 1:
-				case 2:
-					// Read before the withdrawal; answers after the refusal.
-					if err := stale.waitOpen(ctx); err != nil {
-						return core.ProfileConfig{}, err
-					}
-					if staleFails {
-						return core.ProfileConfig{}, errors.New("provider unavailable")
-					}
-				default:
-					gate := fresh
-					if call > 3 {
-						gate = again
-					}
-					if err := gate.waitOpen(ctx); err != nil {
-						return core.ProfileConfig{}, err
-					}
-					choices.Models = choices.Models[:1]
-				}
-				return choices, nil
-			}
-		}, func(profile, model string) ProbeRun {
-			models = append(models, model)
-			return func(context.Context) (core.ProfileConfig, error) {
-				choices := TestChoices(profile)
-				choices.Model = &model
-				choices.Models = []core.SessionConfigChoice{choice(model)}
-				return choices, nil
-			}
-		})
-		config := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
-		catalog.SyncNow(ctx, &config)
-		if _, err := catalog.Capabilities(ctx, []string{"p"}); err != nil {
-			t.Fatal(err)
-		}
-		for _, model := range []string{"a", "b"} {
-			if _, err := catalog.ModelCapabilities(ctx, "p", model); err != nil {
-				t.Fatal(err)
-			}
-		}
-		synctest.Wait()
-		models = nil
-		offered := func() []string {
-			choices, err := catalog.Capabilities(ctx, []string{"p"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return choiceValues(choices[0].Models)
-		}
-
+		catalog, defaults, models := rechecked(t, ctx, 3, func(call int64) bool { return staleFails && call == 2 }, true, stale, fresh, again)
 		catalog.refresh(func(key cacheKey, _ *core.ProfileConfig) bool { return !key.hasModel })
 		synctest.Wait()
 		catalog.Recheck("p")
@@ -439,33 +385,25 @@ func testRecheckAfterAnOlderRefresh(t *testing.T, staleFails bool) {
 
 		stale.send(true)
 		synctest.Wait()
-		expectCalls(t, defaults, 3, "one fresh default probe after the stale refresh")
-		if got := offered(); !slices.Equal(got, []string{"a", "b"}) {
+		expectCalls(t, defaults, 3, "one fresh default probe after the older refresh")
+		if got := offeredModels(t, ctx, catalog); !slices.Equal(got, []string{"a", "b"}) {
 			t.Fatalf("the older refresh served %v", got)
 		}
-		if len(models) != 0 {
-			t.Fatalf("model probes from the older refresh %v", models)
-		}
-		catalog.Recheck("p")
 		catalog.Recheck("p")
 		synctest.Wait()
-		expectCalls(t, defaults, 3, "rechecks during the fresh probe wait for it")
+		expectCalls(t, defaults, 3, "a recheck during the fresh probe waits for it")
 
 		fresh.send(true)
 		synctest.Wait()
-		if got := offered(); !slices.Equal(got, []string{"a"}) {
+		if got := offeredModels(t, ctx, catalog); !slices.Equal(got, []string{"a"}) {
 			t.Fatalf("fresh default served %v, want [a]", got)
 		}
-		expectCalls(t, defaults, 4, "one follow-up for the rechecks during the fresh probe")
-		// The owed follow-up does not hold back the still-offered model.
-		if !slices.Equal(models, []string{"a"}) {
-			t.Fatalf("model refreshes %v while the follow-up runs, want [a]", models)
-		}
+		expectCalls(t, defaults, 4, "the owed probe follows the fresh one")
 		again.send(true)
 		synctest.Wait()
-		expectCalls(t, defaults, 4, "no default probe without another recheck")
-		if !slices.Equal(models, []string{"a", "a"}) {
-			t.Fatalf("model refreshes %v, want a after each fresh default", models)
+		expectCalls(t, defaults, 4, "no probe without another recheck")
+		if len(*models) != 0 {
+			t.Fatalf("model probes %v, want none", *models)
 		}
 	})
 }
