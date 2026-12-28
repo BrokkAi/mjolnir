@@ -524,7 +524,7 @@ const (
 // decideOrdinaryResume checks local launch prerequisites only for a restore.
 // Preflight supplies published attachment evidence. Admission asks the live
 // manager on every pass under the permit, including after preparation.
-func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, profileID *string, targetID string, connected bool) (resumeRoute, error) {
+func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, profileID, targetID string, connected bool) (resumeRoute, error) {
 	remote := core.LocatorNeedsConnection(session.Target)
 	running := session.State == core.SessionStateRunning && (!remote || connected)
 	if running && remote {
@@ -735,7 +735,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					if err != nil {
 						return 0, err
 					}
-					return state.decideOrdinaryResume(&checked, session, move, &request.ProfileID, effectiveTarget, connected)
+					return state.decideOrdinaryResume(&checked, session, move, request.ProfileID, effectiveTarget, connected)
 				})
 				if err != nil {
 					return nil, err
@@ -829,7 +829,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				// the configuration loaded after preparation and capacity waits.
 				if _, err := blocking(ctx, func() (struct{}, error) {
 					current := loaded.State.Sessions.GetShared(sessionID)
-					return struct{}{}, loaded.ValidateResumeLaunch(current, &request.ProfileID, effectiveTarget, state.accountHolds())
+					return struct{}{}, loaded.ValidateResumeLaunch(current, request.ProfileID, effectiveTarget, state.accountHolds())
 				}); err != nil {
 					return nil, err
 				}

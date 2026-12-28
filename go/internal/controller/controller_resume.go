@@ -522,11 +522,11 @@ func AdvisoryResumeRepositoryReceipt(session *core.SessionRecord) core.ResumeRep
 // ValidateResumeLaunch checks local prerequisites before any preparation.
 // Retained environments may reattach without launching a profile or installing
 // a worker. Provisioning still resolves the actual platform and worker.
-func (c *Controller) ValidateResumeLaunch(session *core.SessionRecord, profileID *string, targetID string, holds AccountHolds) error {
+func (c *Controller) ValidateResumeLaunch(session *core.SessionRecord, profileID, targetID string, holds AccountHolds) error {
 	if session == nil || resumeClassifiesEnvironment(session) {
 		return nil
 	}
-	if err := holds.Refusal(RequestedResumeProfile(session, profileID)); err != nil {
+	if err := holds.Refusal(profileID); err != nil {
 		return err
 	}
 	template, err := c.Config.EnsureTargetEnabled(targetID)

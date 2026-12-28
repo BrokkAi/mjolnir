@@ -740,9 +740,16 @@ func TestResumePreflightsAgreeWithResumeForSelectedHeldProfile(t *testing.T) {
 	wantRefusal(t, "terminal preflight", f.tui(session.ID, &profile, target), held)
 	wantRefusal(t, "Resume", resumeAnswer(f.state.ResumeSession(t.Context(), request(session, profile, target))), held)
 
+	// Only preflight defaults an omitted profile. Direct Resume launches
+	// the requested profile, so a hold on the stored one cannot apply.
+	blank := ""
+	direct := request(session, blank, target)
+	unheld := resumeAnswer(f.state.ResumeSession(t.Context(), direct))
+	if unheld.kind != "refused" || !strings.Contains(unheld.words, `unknown profile ""`) {
+		t.Fatalf("Resume with blank profile answered %s", unheld)
+	}
 	held = f.holdAccount(session.LastProfile)
-	blank := "  "
 	wantRefusal(t, "web with omitted profile", f.web(session.ID, nil, target), held)
 	wantRefusal(t, "terminal with blank profile", f.tui(session.ID, &blank, target), held)
-	wantRefusal(t, "Resume with blank profile", resumeAnswer(f.state.ResumeSession(t.Context(), request(session, blank, target))), held)
+	wantRefusal(t, "Resume with blank profile", resumeAnswer(f.state.ResumeSession(t.Context(), direct)), unheld.words)
 }

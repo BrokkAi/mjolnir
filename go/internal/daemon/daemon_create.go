@@ -1386,14 +1386,6 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return nil, err
 				}
 			}
-			loadDestination := func() (controller.Controller, error) {
-				loaded, err := state.controllerLoader()
-				if err != nil {
-					return controller.Controller{}, err
-				}
-				preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
-				return loaded, nil
-			}
 			if err := func() error {
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
 				if err != nil {
@@ -1427,7 +1419,7 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 							}
 						}
 					}
-					loaded, err := loadDestination()
+					loaded, err := state.controllerLoader()
 					if err != nil {
 						return retryBegun{}, err
 					}
@@ -1469,10 +1461,12 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err := state.ReloadController(ctx); err != nil {
 				return nil, err
 			}
-			loaded, err := blocking(ctx, loadDestination)
+			loaded, err := blocking(ctx, state.controllerLoader)
 			if err != nil {
 				return nil, err
 			}
+			// Only the accepted create may use the prepared Windows template.
+			preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
 			if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 				// Acceptance published a recoverable create. Settle it so a
 				// daemon restart cannot replay the refused launch.
