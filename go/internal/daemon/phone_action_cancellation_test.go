@@ -118,6 +118,30 @@ func TestServerShutdownDoesNotCancelAcceptedPhoneDestroy(t *testing.T) {
 	}
 }
 
+func TestCancelledPhoneActionRefusesPendingAdmission(t *testing.T) {
+	action := server.ControllerActionSuspend{SessionID: "session"}
+	control := phoneActionControlForAction(action)
+	if !control.requestCancel("before dispatch") {
+		t.Fatal("phone cancellation was refused")
+	}
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
+	defer answer.Drop()
+	done := async.NewUnbounded[phoneActionDone]()
+	spawnPhoneAction(t.Context(), phoneActionSpawn{action: action, control: control, admissionReply: reply, done: done})
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	outcome, err := answer.Recv(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := done.Recv(ctx); !ok {
+		t.Fatal("cancelled phone action did not finish")
+	}
+	if refused, ok := outcome.(server.ActionOutcomeRefused); !ok || refused.Refusal.Message() != "operation cancelled" {
+		t.Fatalf("cancelled admission: %#v", outcome)
+	}
+}
+
 func TestCancelledPhoneActionsStopBeforeDispatch(t *testing.T) {
 	actions := []server.ControllerAction{
 		server.ControllerActionDestroy{SessionID: "session"},

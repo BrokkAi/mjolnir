@@ -943,10 +943,12 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 	return admission, nil
 }
 
+const capacityExceededCode = "container-capacity-exceeded"
+
 func capacityRefusal(capacity core.HostContainerCapacity, allocation core.SessionResourceAllocation, reason core.MemoryHardLimitReason) error {
 	code := "container-capacity-unknown"
 	if capacity.Complete {
-		code = "container-capacity-exceeded"
+		code = capacityExceededCode
 	}
 	return core.RefusalUnusableMsg(capacity.RefusalWords(allocation, reason.Explanation())).WithCode(code)
 }

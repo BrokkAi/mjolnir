@@ -901,9 +901,8 @@ type ActionOutcome interface {
 // happens next.
 //
 // A `new` action carries the published session id, which is the only way its
-// caller learns what it just created. Notices are what the caller should tell
-// the person about what was created, such as review being turned off for it;
-// the route that answers words them for its reader (NoticeIn).
+// caller learns what it just created. New and Move can include notices
+// about the accepted action, localized by the route (NoticeIn).
 type ActionOutcomeAccepted struct {
 	ID      *string
 	Notices []l10n.Message

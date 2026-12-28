@@ -510,13 +510,13 @@ export async function putOperatorAway(away: boolean, options?: ActionOptions): P
 }
 
 /**
- * `POST /api/v1/actions`. New can return a launch notice with its `202`;
+ * `POST /api/v1/actions`. New and Move can return a notice with their `202`;
  * `set-container-settings` may answer a `ContainerUpgradePreview` instead.
  */
 export function dispatchAction(action: ControllerAction, options?: ActionOptions): Promise<ActionResult> {
   return send('/api/v1/actions', { method: 'POST', json: action, headers: options?.headers, signal: options?.signal, retryOnUpgrade: options?.retryOnUpgrade }, async (response): Promise<ActionResult> => {
     if (!response.ok) throw await failure(response);
-    if (action.action === 'new' && response.status === 202) {
+    if ((action.action === 'new' || action.action === 'move') && response.status === 202) {
       const body = await response.text();
       return body ? { accepted: true, notice: JSON.parse(body).notice } : { accepted: true };
     }
