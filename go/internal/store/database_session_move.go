@@ -106,23 +106,24 @@ func SaveMoveOperation(operation *core.MoveOperation) error {
 
 // CompleteInPlaceMove records that an in-place Move finished and queues the
 // conversation's line that says so, atomically. The caller has released the
-// destination's queue, or seen a parked session's destination start. A Move
-// that recovery only closes is saved with SaveMoveOperation: its queue and its
-// environment may not be what the line says.
+// destination's queue, or seen a parked session's destination start.
 func CompleteInPlaceMove(operation *core.MoveOperation) error {
 	if !operation.InPlace || operation.Phase != core.MovePhaseCompleted || !operation.QueueAdmissionFinished {
 		return errors.New("in-place Move is not finished")
 	}
-	_, err := submitDatabaseWrite("complete in-place Move", func(connection *Connection) (struct{}, error) {
+	return SaveMoveOperationWithNotice(operation, core.InPlaceMoveFinished)
+}
+
+// SaveMoveOperationWithNotice queues the settlement's line in the same
+// transaction as the Move. Later saves of the same Move must not repeat it.
+func SaveMoveOperationWithNotice(operation *core.MoveOperation, notice core.InPlaceMoveNotice) error {
+	_, err := submitDatabaseWrite("save Move with notice", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		if err := saveMoveOperationWith(tx, operation); err != nil {
-			return struct{}{}, err
-		}
-		if err := queueSwitchedInPlaceNotice(tx, operation); err != nil {
+		if err := saveMoveAndNoticeWith(tx, operation, notice); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
@@ -130,9 +131,15 @@ func CompleteInPlaceMove(operation *core.MoveOperation) error {
 	return err
 }
 
-func queueSwitchedInPlaceNotice(tx *Transaction, operation *core.MoveOperation) error {
-	words := operation.SwitchedInPlaceNotice()
-	_, err := insertSessionNoticeAs(tx, operation.NoticeCommandID(), operation.Selection.SessionID, words.English(), &words)
+func saveMoveAndNoticeWith(tx *Transaction, operation *core.MoveOperation, notice core.InPlaceMoveNotice) error {
+	if err := saveMoveOperationWith(tx, operation); err != nil {
+		return err
+	}
+	words := operation.SwitchedInPlaceNotice(notice)
+	if words == nil {
+		return nil
+	}
+	_, err := insertSessionNoticeAs(tx, operation.NoticeCommandID(), operation.Selection.SessionID, words.English(), words)
 	return err
 }
 
@@ -191,13 +198,8 @@ func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOp
 		return err
 	}
 	defer tx.Rollback()
-	if err := saveMoveOperationWith(tx, operation); err != nil {
+	if err := saveMoveAndNoticeWith(tx, operation, core.InPlaceMoveFinished); err != nil {
 		return err
-	}
-	if operation.InPlace {
-		if err := queueSwitchedInPlaceNotice(tx, operation); err != nil {
-			return err
-		}
 	}
 	if operation.Queue == core.ResumeQueueDispositionDiscard {
 		if err := replaceMaterializedQueue(tx, operation.Selection.SessionID, nil); err != nil {
@@ -312,19 +314,19 @@ func AdoptMoveDestination(operation *core.MoveOperation, session *core.SessionRe
 // retryable Error. Other session fields retain the values written by their
 // own owners. fact is the kind and words recorded with lastError, when it
 // has them.
-func SaveMoveOutcome(operation *core.MoveOperation, lastError *string, fact *core.KindedSessionFailure, failClosingSource bool) (bool, error) {
+func SaveMoveOutcome(operation *core.MoveOperation, lastError *string, fact *core.KindedSessionFailure, failClosingSource bool, notice core.InPlaceMoveNotice) (bool, error) {
 	return submitDatabaseWrite("save_move_outcome", func(connection *Connection) (bool, error) {
-		return saveMoveOutcomeWith(connection, operation, lastError, fact, failClosingSource)
+		return saveMoveOutcomeWith(connection, operation, lastError, fact, failClosingSource, notice)
 	})
 }
 
-func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, lastError *string, fact *core.KindedSessionFailure, failClosingSource bool) (bool, error) {
+func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, lastError *string, fact *core.KindedSessionFailure, failClosingSource bool, notice core.InPlaceMoveNotice) (bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	if err := saveMoveOperationWith(tx, operation); err != nil {
+	if err := saveMoveAndNoticeWith(tx, operation, notice); err != nil {
 		return false, err
 	}
 	result, err := tx.Exec("UPDATE sessions SET last_error=?2, updated_at=?3 WHERE session_id=?1",

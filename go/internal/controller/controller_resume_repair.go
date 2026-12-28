@@ -325,7 +325,7 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 			operation.UpdatedAt = now()
 			message := "in-place Move was cancelled before switching to the destination profile"
 			operation.Error = &message
-			if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+			if err := c.saveInPlaceMoveOutcome(operation, core.NoInPlaceMoveNotice); err != nil {
 				return core.ManagedSessionSnapshot{}, err
 			}
 		} else if err := releaseSettledHold(); err != nil {

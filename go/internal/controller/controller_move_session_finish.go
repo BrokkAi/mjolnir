@@ -119,7 +119,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		operation.UpdatedAt = now()
 		recorded := message
 		operation.Error = &recorded
-		if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+		if err := c.saveInPlaceMoveOutcome(operation, core.NoInPlaceMoveNotice); err != nil {
 			return core.MoveOutcome{}, err
 		}
 		return outcome(
@@ -219,6 +219,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	}
 	lastFailure := session.LastFailureFact()
 	var releasedHandoffs []string
+	notice := core.NoInPlaceMoveNotice
 	var status string
 	var errorText, recovery *string
 	if resultErr == nil {
@@ -267,7 +268,13 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		// `DispatchReleased` is post-commit for an in-place Move: keep
 		// its durable phase when the worker is disconnected so later
 		// recovery (and fresh worker attach) retries releasing the hold.
+		wasActive := operation.IsActive()
 		core.MoveMachineStep(operation, core.MoveMachineEventFailed(cancelled))
+		// A late cancellation can release the hold in executeInPlaceSwap
+		// itself, without passing through relay reconciliation.
+		if wasActive && operation.Phase == core.MovePhaseCancelled && operation.InPlaceState.Kind == core.InPlaceMoveStateSettledOnDestination {
+			notice = core.InPlaceMoveCancelledAfterSwitch
+		}
 		sourceLive := false
 		if current := c.State.Sessions.GetShared(sessionID); current != nil {
 			sourceLive = current.State == core.SessionStateRunning || current.State == core.SessionStateDisconnected
@@ -327,7 +334,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if core.CancelledMoveLeftSourceIntact(operation, latest.State, hasGeneration) {
 		operation.QueueAdmissionFinished = true
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource, notice)
 	if err != nil {
 		return core.MoveOutcome{}, err
 	}
@@ -595,7 +602,7 @@ func (c *Controller) reopenUnfencedMoveAdmission(ctx context.Context, admission 
 	}
 }
 
-func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation) error {
+func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation, notice core.InPlaceMoveNotice) error {
 	id := operation.Selection.SessionID
 	session := c.State.Sessions.GetShared(id)
 	failClosingSource := !operation.QueueAdmissionStarted &&
@@ -607,7 +614,7 @@ func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation) error
 		lastError = moveFinishPtr(*session.LastError)
 		lastFailure = session.LastFailureFact()
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource, notice)
 	if err != nil {
 		return err
 	}
@@ -735,7 +742,7 @@ func (c *Controller) ReconcileCancelledInPlaceMove(ctx context.Context, admissio
 		message := "in-place Move was cancelled before holding dispatch or committing a launch"
 		recorded := message
 		operation.Error = &recorded
-		if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+		if err := c.saveInPlaceMoveOutcome(operation, core.NoInPlaceMoveNotice); err != nil {
 			return nil, err
 		}
 		return InPlaceMoveReconciliationResolved{Message: message}, nil
@@ -996,11 +1003,18 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 			return nil, err
 		}
 	}
-	core.MoveMachineStep(operation, core.MoveMachineEventFencedOutcomeSettled(terminalPhase))
-	operation.UpdatedAt = now()
-	if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+	// Leave the caller's fence intact until the outcome and notice commit.
+	settled := *operation
+	core.MoveMachineStep(&settled, core.MoveMachineEventFencedOutcomeSettled(terminalPhase))
+	settled.UpdatedAt = now()
+	notice := core.NoInPlaceMoveNotice
+	if started && terminalPhase == core.MovePhaseCancelled {
+		notice = core.InPlaceMoveCancelledAfterSwitch
+	}
+	if err := c.saveInPlaceMoveOutcome(&settled, notice); err != nil {
 		return nil, err
 	}
+	*operation = settled
 	var message string
 	switch {
 	case terminalPhase == core.MovePhaseCancelled && started:

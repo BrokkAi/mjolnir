@@ -624,15 +624,25 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	operation.InPlaceState.FenceDispatch(*tbRelayStoreID(t, relayRoot))
 	operation.InPlaceState.MarkHandoffComplete()
 	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
-	requireNoError(t, store.SaveMoveOperation(&operation))
-	requireNoError(t, fixture.Controller.settleInPlaceReloadFailure(&operation, committedReloadFailure{message: "startup failed"}))
-	requireNoSwitchedInPlaceNotice(t)
 	if storedByEarlierRelease {
-		operation.QueueAdmissionFinished = false
+		requireNoError(t, fixture.Controller.applyInPlaceDestination(&operation))
+		session := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+		session.State = core.SessionStateError
+		message := "startup failed"
+		session.LastError = &message
+		requireNoError(t, store.SaveResumedSession(session, nil))
+		operation.InPlaceState.AbortFence()
+		operation.Phase = core.MovePhaseFailed
+		operation.Error = &message
 		requireNoError(t, store.SaveMoveOperation(&operation))
 		requireNoError(t, releaseInPlaceMoveSources(&fixture.Controller.State, []core.MoveOperation{operation}))
 		operation = *tbLoadMove(t)
+	} else {
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		requireNoError(t, fixture.Controller.settleInPlaceReloadFailure(&operation, committedReloadFailure{message: "startup failed"}))
 	}
+	requireInterruptedSwitchNotice(t, operation, "The reload failed, but the session kept the new profile.")
+	requireNoError(t, store.DeleteSessionNotice(operation.NoticeCommandID()))
 	RestoreMoveQueueHold(&operation)
 	if sessionruntime.MoveHasPendingQueue(core.LatchRelaySession) || operation.CanRetry(false) {
 		t.Fatalf("the Move still owns the queue: %+v", operation)

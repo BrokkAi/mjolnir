@@ -167,13 +167,19 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	if !core.MayRetireDeadInPlace(operation) {
 		return nil
 	}
+	// Aborting the fence can erase the evidence of a committed switch.
+	// An unfenced terminal outcome already had its own settlement.
+	notice := core.NoInPlaceMoveNotice
+	if (operation.IsActive() || operation.InPlaceState.IsFenced()) && operation.InPlaceState.DestinationCommitted() {
+		notice = core.InPlaceMoveEnvironmentLost
+	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindFenceAborted})
 	if err := store.ClearPendingRetiredLogin(sessionID, operation.OperationID); err != nil {
 		return err
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEventDeadInPlaceRetired(reason))
 	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
+	if err := store.SaveMoveOperationWithNotice(operation, notice); err != nil {
 		return err
 	}
 	RestoreMoveQueueHold(operation)
