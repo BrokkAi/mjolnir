@@ -1589,3 +1589,101 @@ func TestMigrationCoincidentRootsRefuseAmbiguousUserFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrationSharedProfiles(t *testing.T) {
+	w := newTransferWorld(t)
+	w.aConfig = w.aData
+	t.Setenv(core.SessionIndexEnv, filepath.Dir(w.aWiki))
+	data := core.DataLayoutAt(w.aData)
+	local := func(id string) core.SessionRecord {
+		s := transferSession()
+		s.ID = id
+		s.Target = core.TargetLocatorLocalBare{WorkerRoot: data.WorkerRoot(id)}
+		project := filepath.Join(w.aHome, "project")
+		s.ProjectDirectory = &project
+		return s
+	}
+	db, err := store.OpenConnection(data.Database())
+	requireNoError(t, err)
+	one := local("one")
+	placement, err := json.Marshal(store.EnvironmentPlacementFromSession(&one))
+	requireNoError(t, err)
+	_, err = db.Exec("INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('old-env','one','reclaimed',?1)", string(placement))
+	requireNoError(t, err)
+	_, err = db.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id) VALUES ('old-lease','old-env','retained','local-bare',?1,'localhost')", []byte(data.WorkerRoot("retained")))
+	requireNoError(t, err)
+
+	config := core.DefaultConfig()
+	managed := func(id string) core.HarnessProfile {
+		return core.NewHarnessProfile(core.HarnessKindCodex, core.HarnessKindCodex.ManagedProfileHomeIn(w.aConfig, id))
+	}
+	config.Profiles = map[string]core.HarnessProfile{"login": managed("login")}
+	requireNoError(t, config.SaveTo(filepath.Join(w.aConfig, "config.toml")))
+	login := filepath.Join("profiles", "login", core.HarnessKindCodex.ProductLeaf(), "auth.json")
+	transferWrite(t, filepath.Join(w.aConfig, login), []byte(`{"login":true}`))
+	for _, id := range []string{"one", "retained", "late", "unknown"} {
+		transferWrite(t, filepath.Join(data.ProfileRoot(id), "marker"), []byte(id))
+	}
+
+	pipe := newTransferPipe()
+	receiver := spawnTransferReceiver(w.receiver(nil), pipe.receiver)
+	defer func() {
+		requireNoError(t, pipe.sender.Close())
+		requireNoError(t, <-receiver)
+	}()
+	ctx := context.Background()
+	sender := NewSender(w.plan(t), pipe.sender, pipe.writer())
+	destination, err := sender.Hello(ctx)
+	requireNoError(t, err)
+	inspect := func() (MigrationPreflight, error) {
+		return InspectPreflight(db, &config, w.aData, w.aConfig, w.aHome, destination.HomeDir, destination, "192.0.2.1", false, func(string) (bool, error) { return false, nil })
+	}
+	config.Profiles["one"] = managed("one")
+	if _, err := inspect(); err == nil || !strings.Contains(err.Error(), filepath.Join("profiles", "one")) {
+		t.Errorf("expected refusal naming profiles/one for managed login overlapping worker, got %v", err)
+	}
+	delete(config.Profiles, "one")
+	pre, err := inspect()
+	transferDropDatabase(t, db)
+	requireNoError(t, err)
+	for _, id := range []string{"one", "retained"} {
+		path := filepath.Join("profiles", id)
+		entries := slices.Concat(pre.DataEntries, pre.ConfigEntries)
+		if !slices.ContainsFunc(entries, func(e ClassifiedEntry) bool {
+			return e.Path == path && e.Classification.Action == core.MigrateActionKeepWithLocalWorkers && e.SizeBytes == 0
+		}) {
+			t.Errorf("expected %s kept with local workers at zero bytes, got %+v", path, entries)
+		}
+	}
+	sender.plan.migrationSourceLayout = pre.migrationSourceLayout
+	phase, err := sender.Phase1WithHello(ctx, destination)
+	requireNoError(t, err)
+	raw := filepath.Join(core.DataLayoutAt(w.bData).MigrateStage(), "raw")
+	checkAbsent := func(root string, ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if path := filepath.Join(root, "profiles", id); transferExists(path) {
+				t.Errorf("unexpected worker profile %s", path)
+			}
+		}
+	}
+	for _, lane := range []string{"config", "data"} {
+		checkAbsent(filepath.Join(raw, lane), "one", "retained")
+	}
+	// This sibling becomes a worker home after its marker was staged.
+	if !transferExists(filepath.Join(raw, "config/profiles/late/marker")) {
+		t.Error("late marker missing before cutover")
+	}
+	late := local("late")
+	requireNoError(t, store.SaveSessionTo(data.Database(), &late))
+	_, err = sender.Phase2(ctx, phase, newTransferHooks(t, w, w.fence("profiles")))
+	requireNoError(t, err)
+	for _, root := range []string{w.bConfig, w.bData} {
+		checkAbsent(root, "one", "retained", "late")
+	}
+	for _, id := range []string{"one", "retained", "late"} {
+		transferRequireBytes(t, filepath.Join(data.ProfileRoot(id), "marker"), []byte(id))
+	}
+	transferRequireBytes(t, filepath.Join(w.bConfig, login), []byte(`{"login":true}`))
+	transferRequireBytes(t, filepath.Join(w.bConfig, "profiles/unknown/marker"), []byte("unknown"))
+}

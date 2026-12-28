@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -114,7 +115,7 @@ type CutoverHooks interface {
 	StopAndLock(ctx context.Context) error
 	// Under those locks, check that nothing changed that blocks migration.
 	// `pinned_user_version` is the schema revision the pins saw.
-	Recheck(ctx context.Context, pinnedUserVersion int64) error
+	Recheck(ctx context.Context, pinnedUserVersion int64, layout *migrationSourceLayout) error
 	// Write the fence on A's store and return it.
 	Fence(ctx context.Context, stageID *string) (store.StoreFenceRecord, error)
 	// Remove the fence this migration wrote.
@@ -405,7 +406,7 @@ func (s *Sender[R, W]) Phase1WithHello(ctx context.Context, destination HelloAck
 	for _, entry := range manifest.V0 {
 		sent[scanKey{V0: entry.Scope, V1: entry.RelPath}] = entry.Kind
 	}
-	if err := s.syncFiles(ctx, sent, homeTargets); err != nil {
+	if err := s.syncFiles(ctx, destination, sent, homeTargets); err != nil {
 		return Phase1{}, err
 	}
 	// A WAL left by an earlier run belongs to that run's pin generation.
@@ -527,7 +528,7 @@ func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks Cutove
 		return CommitPublication{}, errors.New("no database is pinned")
 	}
 	userVersion := phase1.pins[0].handle.UserVersion()
-	if err := hooks.Recheck(ctx, userVersion); err != nil {
+	if err := hooks.Recheck(ctx, userVersion, &s.plan.migrationSourceLayout); err != nil {
 		return CommitPublication{}, err
 	}
 	fence, err := hooks.Fence(ctx, phase1.stageID)
@@ -559,7 +560,7 @@ func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks Cutove
 			return CommitPublication{}, err
 		}
 	}
-	if err := s.syncFiles(ctx, phase1.sent, phase1.homeTargets); err != nil {
+	if err := s.syncFiles(ctx, phase1.destination, phase1.sent, phase1.homeTargets); err != nil {
 		return CommitPublication{}, err
 	}
 	if err := s.link.drain(ctx); err != nil {
@@ -739,8 +740,44 @@ func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath stri
 	return fmt.Errorf("inspect %s: %w", wal, err)
 }
 
+// A relative link between trees that split on B needs B's absolute target.
+// Match the scan without following the leaf. A directory link is itself
+// transferred, so its children do not appear in the scan.
+func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, source map[scanKey]sourceEntry, destination HelloAck) FileKindSymlink {
+	if filepath.IsAbs(link.Target) {
+		return link
+	}
+	var other TransferScope
+	var root string
+	switch key.V0 {
+	case TransferScopeData:
+		other, root = TransferScopeConfig, destination.ConfigDir
+	case TransferScopeConfig:
+		other, root = TransferScopeData, destination.DataDir
+	default:
+		return link
+	}
+	base := l.root(key.V0)
+	parent, _ := core.HostPathParent(key.V1)
+	path := core.ResolveParentSteps(core.PathPush(core.PathPush(base, parent), link.Target))
+	suffix, ok := core.StripNormalPrefix(path, base)
+	if !ok || suffix == "" {
+		return link
+	}
+	suffix = filepath.Clean(suffix)
+	for name := suffix; name != "."; name = filepath.Dir(name) {
+		if entry, found := source[scanKey{other, name}]; found {
+			if _, alias := entry.kind.(FileKindSymlink); name == suffix || alias {
+				link.Target = core.PathPush(root, suffix)
+			}
+			break
+		}
+	}
+	return link
+}
+
 // Bring B's staged non-database files in line with the source now.
-func (s *Sender[R, W]) syncFiles(ctx context.Context, sent map[scanKey]FileKind, homeTargets []HomeTarget) error {
+func (s *Sender[R, W]) syncFiles(ctx context.Context, destination HelloAck, sent map[scanKey]FileKind, homeTargets []HomeTarget) error {
 	source, err := scanSource(ctx, &s.plan, homeTargets)
 	if err != nil {
 		return err
@@ -748,6 +785,9 @@ func (s *Sender[R, W]) syncFiles(ctx context.Context, sent map[scanKey]FileKind,
 	protected := protectedNames(&s.plan)
 	for _, key := range sortedScanKeys(source) {
 		entry := source[key]
+		if link, ok := entry.kind.(FileKindSymlink); ok && s.plan.shared && !destination.sharedRoots() {
+			entry.kind = s.plan.splitLink(key, link, source, destination)
+		}
 		// A live SQLite file's newest pages can sit in its WAL without
 		// changing the file's size or time, so a snapshot is never skipped.
 		_, snapshot := entry.origin.(originSnapshot)

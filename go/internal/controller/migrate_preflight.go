@@ -159,8 +159,8 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		if err != nil {
 			return failed(err)
 		}
-		managed := profile.Kind.ManagedProfileHomeIn(oldConfigRoot, id)
-		if core.PathEqual(home, managed) {
+		if managedProfileHome(profile.Kind, id, home, oldConfigRoot, layout.configAlias()) {
+			layout.managedProfiles = append(layout.managedProfiles, id)
 			continue
 		}
 		relative, inside := core.StripNormalPrefix(home, oldHome)
@@ -195,6 +195,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 				}
 			}
 		}
+	}
+	if err := layout.setLocalWorkers(preconditions.LocalBareWorkerIDs); err != nil {
+		return failed(err)
 	}
 	var app *string
 	if config.Github.App != nil {
@@ -487,9 +490,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 	var dataEntries, configEntries []ClassifiedEntry
 	err = layout.visit(func(scope TransferScope, name string) error {
 		if scope == TransferScopeData {
-			return inventoryLayoutVisit(oldDataRoot, core.PathPush(oldDataRoot, name), true, &dataEntries)
+			return layout.inventoryLayoutVisit(scope, name, &dataEntries)
 		}
-		return inventoryLayoutVisit(oldConfigRoot, core.PathPush(oldConfigRoot, name), false, &configEntries)
+		return layout.inventoryLayoutVisit(scope, name, &configEntries)
 	})
 	if err != nil {
 		return failed(err)
@@ -658,17 +661,9 @@ func treeSize(path string, ignorePermission bool) (uint64, error) {
 	return total, nil
 }
 
-func inventoryLayoutVisit(root string, path string, data bool, output *[]ClassifiedEntry) error {
-	relative, ok := core.PathStripPrefix(path, root)
-	if !ok {
-		return errors.New("prefix not found")
-	}
-	var class core.Classification
-	if data {
-		class = core.ClassifyDataEntry(relative)
-	} else {
-		class = core.ClassifyConfigEntry(relative)
-	}
+func (l migrationSourceLayout) inventoryLayoutVisit(scope TransferScope, relative string, output *[]ClassifiedEntry) error {
+	path := core.PathPush(l.root(scope), relative)
+	class := l.classify(scope, relative)
 	metadata, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -678,11 +673,12 @@ func inventoryLayoutVisit(root string, path string, data bool, output *[]Classif
 	}
 	// Mixed directories need their individual children classified.
 	depth := len(core.PathComponents(relative))
+	data := scope == TransferScopeData
 	copyClass := core.Classification{Kind: core.ClassificationKnown, Action: core.MigrateActionCopy}
 	mixed := metadata.IsDir() && (data &&
 		(((core.PathEqual(relative, "sessions") || (core.PathStartsWith(relative, "sessions") && depth == 2)) && class == copyClass) ||
 			core.PathEqual(relative, "workers")) ||
-		!data && core.PathEqual(relative, "ec2") && class == copyClass)
+		!data && class == copyClass && (core.PathEqual(relative, "ec2") || l.shared && core.PathEqual(relative, "profiles")))
 	if mixed {
 		entries, err := os.ReadDir(path)
 		if err != nil {
@@ -696,7 +692,7 @@ func inventoryLayoutVisit(root string, path string, data bool, output *[]Classif
 			return nil
 		}
 		for _, entry := range entries {
-			if err := inventoryLayoutVisit(root, core.PathPush(path, entry.Name()), data, output); err != nil {
+			if err := l.inventoryLayoutVisit(scope, core.PathPush(relative, entry.Name()), output); err != nil {
 				return err
 			}
 		}

@@ -372,12 +372,11 @@ func RewriteStagedConfigAndFiles(sourceConfigPath string, outputConfigPath strin
 		}
 	}
 	for id, profile := range config.Profiles {
-		managed := profile.Kind.ManagedProfileHomeIn(spec.OldConfigRoot, id)
 		expandedHome, err := core.ExpandHome(profile.Home, &spec.OldHome)
 		if err != nil {
 			return nil, err
 		}
-		if core.PathEqual(expandedHome, managed) {
+		if managedProfileHome(profile.Kind, id, expandedHome, spec.OldConfigRoot, spec.configAlias) {
 			profile.Home = profile.Kind.ManagedProfileHomeIn(spec.NewConfigRoot, id)
 		} else if relative, ok := core.StripNormalPrefix(expandedHome, spec.OldHome); ok {
 			profile.Home = core.PathPush(spec.NewHome, relative)

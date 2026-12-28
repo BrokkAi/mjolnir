@@ -17,7 +17,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -121,13 +120,6 @@ func RunReceive(startDaemon StartDaemon) error {
 		Hook:          hook,
 	}
 	return RunReceiver(context.Background(), config, os.Stdin, os.Stdout)
-}
-
-func bytesToPath(bytesArg []byte) string {
-	if runtime.GOOS == "windows" {
-		return core.LossyUTF8(bytesArg)
-	}
-	return string(bytesArg)
 }
 
 func openDb(path string) (*store.Connection, error) {
@@ -827,7 +819,7 @@ type hooks[D MigrationDaemonControl] struct {
 	stoppedDaemon       bool
 	startGuard          any /* D::StartGuard */
 	storeGuard          *ControllerStoreGuard
-	workerRoots         []string
+	localBareWorkerIDs  map[string]struct{}
 }
 
 // dropStartGuard is `self.start_guard.take()`: the guard is dropped, which
@@ -889,7 +881,7 @@ func (h *hooks[D]) StopAndLock(ctx context.Context) error {
 }
 
 // Rust: `CutoverHooks::recheck`.
-func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
+func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64, layout *migrationSourceLayout) error {
 	digest, present, err := configFingerprint(h.configLayout.ConfigTOML())
 	if err != nil {
 		return err
@@ -935,6 +927,10 @@ func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
 	if len(check.Blockers) != 0 {
 		return fmt.Errorf("migration is blocked at cutover:\n%s", strings.Join(check.Blockers, "\n"))
 	}
+	if err := layout.setLocalWorkers(check.LocalBareWorkerIDs); err != nil {
+		return err
+	}
+	h.localBareWorkerIDs = check.LocalBareWorkerIDs
 	// Complete the source import under the controller guard before fencing.
 	// A resumed publication already includes the completion marker.
 	if h.resuming == nil {
@@ -1032,32 +1028,6 @@ func (h *hooks[D]) BuildCommit(ctx context.Context, fence *store.StoreFenceRecor
 		return CommitPublication{}, err
 	}
 	remoteTemplates := unionSets(h.remoteTemplates, inventory.RemoteTemplateIDs)
-	rows, err := connection.Query("SELECT session_id,workspace FROM session_targets WHERE kind='local-bare' " +
-		"UNION SELECT worker_session_id,workspace FROM environment_workers WHERE kind='local-bare'")
-	if err != nil {
-		return CommitPublication{}, err
-	}
-	defer rows.Close()
-	var workerRoots []string
-	for rows.Next() {
-		var id string
-		var workspace any
-		if err := rows.Scan(&id, &workspace); err != nil {
-			return CommitPublication{}, err
-		}
-		switch value := workspace.(type) {
-		case nil:
-			workerRoots = append(workerRoots, h.data.WorkerRoot(id))
-		case []byte:
-			workerRoots = append(workerRoots, bytesToPath(value))
-		default:
-			return CommitPublication{}, errors.New("invalid column type at index: 1, name: workspace")
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return CommitPublication{}, err
-	}
-	h.workerRoots = workerRoots
 	home, ok := core.UserHome()
 	if !ok {
 		return CommitPublication{}, errors.New("locate source home")
@@ -1108,7 +1078,8 @@ func (h *hooks[D]) Rollback(ctx context.Context) error {
 
 // Rust: `CutoverHooks::activated`.
 func (h *hooks[D]) Activated(ctx context.Context, summary *PublicationSummary) error {
-	for _, root := range h.workerRoots {
+	for id := range h.localBareWorkerIDs {
+		root := h.data.WorkerRoot(id)
 		if _, err := DetachCodexAuthSymlink(root); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not detach Codex login at %s: %s\n", root, strings.Join(core.ErrorChain(err), ": "))
 		}

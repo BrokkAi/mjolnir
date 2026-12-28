@@ -44,8 +44,12 @@ func sharedMigrationRoot(dataDir, configDir string) (bool, error) {
 	return core.HostPathEqual(left, right), nil
 }
 
-// Assign whole top-level trees before descending. Config takes precedence
-// even for skips and names known to both layouts (profiles).
+func (h HelloAck) sharedRoots() bool {
+	return h.SharedRoots || core.HostPathEqual(h.DataDir, h.ConfigDir)
+}
+
+// Config owns the shared profiles directory. classify leaves each local
+// worker's home on the source when descending into it.
 func (l migrationSourceLayout) scope(name string) TransferScope {
 	if l.shared && core.ClassifyConfigEntry(name).Kind == core.ClassificationUnknown &&
 		core.ClassifyDataEntry(name).Kind != core.ClassificationUnknown {
@@ -88,6 +92,8 @@ type migrationSourceLayout struct {
 	shared, includeLogs               bool
 	excluded                          map[string]struct{}
 	RequiredFiles                     map[scanKey]struct{}
+	managedProfiles                   []string
+	localWorkers                      map[string]struct{}
 }
 
 func newMigrationSourceLayout(dataDir, configDir, sessionwikiDb string, includeLogs bool) (migrationSourceLayout, error) {
@@ -148,6 +154,11 @@ func (l migrationSourceLayout) configAlias() string {
 	return ""
 }
 
+func managedProfileHome(kind core.HarnessKind, id, home, configDir, alias string) bool {
+	return core.PathEqual(home, kind.ManagedProfileHomeIn(configDir, id)) ||
+		alias != "" && core.PathEqual(home, kind.ManagedProfileHomeIn(alias, id))
+}
+
 func (l migrationSourceLayout) root(scope TransferScope) string {
 	if scope == TransferScopeData {
 		return l.dataDir
@@ -155,19 +166,43 @@ func (l migrationSourceLayout) root(scope TransferScope) string {
 	return l.configDir
 }
 
+// Refresh under the controller guard too. Workers can appear during pre-sync.
+func (l *migrationSourceLayout) setLocalWorkers(ids map[string]struct{}) error {
+	if !l.shared {
+		return nil
+	}
+	for _, id := range l.managedProfiles {
+		if _, worker := ids[id]; worker {
+			return fmt.Errorf("%s belongs to both a configured login and a local worker; move the login before migrating", core.DataLayoutAt(l.dataDir).ProfileRoot(id))
+		}
+	}
+	l.localWorkers = ids
+	return nil
+}
+
+func (l migrationSourceLayout) classify(scope TransferScope, relative string) core.Classification {
+	if scope == TransferScopeData {
+		return core.ClassifyDataEntry(relative)
+	}
+	if l.shared && core.PathStartsWith(relative, "profiles") {
+		parts := core.PathComponents(relative)
+		if len(parts) > 1 {
+			if _, worker := l.localWorkers[parts[1]]; worker {
+				return core.ClassifyDataEntry(relative)
+			}
+		}
+	}
+	return core.ClassifyConfigEntry(relative)
+}
+
 func (l migrationSourceLayout) includes(scope TransferScope, relative string) bool {
 	if pathSetContains(l.excluded, core.PathPush(l.root(scope), relative)) {
 		return false
 	}
-	var class core.Classification
-	if scope == TransferScopeData {
-		if skippedDataName(relative) {
-			return false
-		}
-		class = core.ClassifyDataEntry(relative)
-	} else {
-		class = core.ClassifyConfigEntry(relative)
+	if scope == TransferScopeData && skippedDataName(relative) {
+		return false
 	}
+	class := l.classify(scope, relative)
 	if class.Kind != core.ClassificationKnown {
 		return class.Kind == core.ClassificationUnknown
 	}
@@ -185,6 +220,11 @@ func (l migrationSourceLayout) requireCredential(source, relative string, destin
 		return err
 	}
 	if !direct {
+		// A separate config tree keeps its directory links and their
+		// targets together. The walker won't visit the leaf via the link.
+		if !l.shared {
+			return nil
+		}
 		parent, err := core.Canonicalize(filepath.Dir(source))
 		if err != nil {
 			return fmt.Errorf("resolve parent of credential %s: %w", source, err)
@@ -198,7 +238,7 @@ func (l migrationSourceLayout) requireCredential(source, relative string, destin
 			return fmt.Errorf("migration skips %s containing credential %s; move the credential outside that path", prefix, source)
 		}
 	}
-	if scope == TransferScopeData && !destination.SharedRoots && !core.HostPathEqual(destination.DataDir, destination.ConfigDir) {
+	if scope == TransferScopeData && !destination.sharedRoots() {
 		return fmt.Errorf("credential %s belongs to the data directory and cannot move to a separate config directory; move it outside %s or migrate to a shared destination", source, parts[0])
 	}
 	if l.shared && !destination.reportsSharedRoots && !core.PathStartsWith(source, l.configDir) {

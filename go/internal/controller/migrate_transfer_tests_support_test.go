@@ -411,12 +411,24 @@ func (h *transferHooks) StopAndLock(ctx context.Context) error {
 	return nil
 }
 
-func (h *transferHooks) Recheck(ctx context.Context, pinnedUserVersion int64) error {
+func (h *transferHooks) Recheck(ctx context.Context, pinnedUserVersion int64, layout *migrationSourceLayout) error {
 	if pinnedUserVersion != store.StoreSchemaVersion {
 		h.t.Fatalf("pinned user version = %d, want %d", pinnedUserVersion, store.StoreSchemaVersion)
 	}
 	h.log = append(h.log, "recheck")
-	return nil
+	if !layout.shared {
+		return nil
+	}
+	connection, err := openDb(h.aDb)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	check, err := store.InspectMigrationPreconditions(connection, layout.dataDir)
+	if err != nil {
+		return err
+	}
+	return layout.setLocalWorkers(check.LocalBareWorkerIDs)
 }
 
 func (h *transferHooks) Fence(ctx context.Context, stageID *string) (store.StoreFenceRecord, error) {
