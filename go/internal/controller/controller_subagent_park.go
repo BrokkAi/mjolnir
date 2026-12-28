@@ -833,6 +833,13 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			SwapAdmission:        nil,
 			Messages:             &restartFromParked,
 		})
+		// A receipt read failure leaves a live boot pending. Only a failed
+		// observation can justify returning the Move to its source.
+		var receipt *store.ParkedMoveReceipt
+		var receiptErr error
+		if observed == nil {
+			receipt, receiptErr = connection.ParkedMoveReceipt(ctx, sessionID)
+		}
 		held := executor.EndResumableWork("settle parked Move worker boot")
 		if observed != nil {
 			// Without admission a handoff is under way, and the next daemon
@@ -848,7 +855,10 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if held != nil {
 			return false, held
 		}
-		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, operational); err != nil {
+		if receiptErr != nil {
+			return false, receiptErr
+		}
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, operational, receipt); err != nil {
 			return false, err
 		}
 		return false, c.reloadSession(sessionID)
@@ -1446,7 +1456,11 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		}
 		// Rust keeps the observing connection until the closure ends.
 		defer observed.Close()
-		if _, err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID(), observed.OperationalState()); err != nil {
+		receipt, err := observed.ParkedMoveReceipt(ctx, sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID(), observed.OperationalState(), receipt); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, c.reloadSession(sessionID)
@@ -1557,8 +1571,8 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	// opens. If the marker is already present while the worker is
 	// still exiting, it is safe to settle without waiting for death.
 	if dead && moving {
-		marker := fmt.Sprintf("parked-move:%s", boot.MoveOperationID)
-		started := fmt.Sprintf("parked-move-started:%s", boot.MoveOperationID)
+		marker := core.ParkedMoveAppliedMarker(boot.MoveOperationID)
+		started := core.ParkedMoveStartedMarker(boot.MoveOperationID)
 		receipts, probeErr := workerstaging.InspectWorkerReceipts(executor, backend, sessionID, workerRoot, []string{marker, started})
 		switch {
 		case probeErr != nil:

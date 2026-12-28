@@ -303,22 +303,35 @@ func WorkerReadinessPending(sessionID string) (bool, error) {
 	if err != nil || intent != nil {
 		return intent != nil, err
 	}
+	moveID, err := StartingParkedMoveID(sessionID)
+	return moveID != "", err
+}
+
+// StartingParkedMoveID selects the receipt to read from the live worker.
+// Activation validates it against the Move and boot in the writer.
+func StartingParkedMoveID(sessionID string) (string, error) {
 	committed, err := WriterCommittedState()
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if committed != nil {
 		operation := committed.Moves.GetShared(sessionID)
 		session := committed.State.Sessions.GetShared(sessionID)
-		return operation != nil && session != nil && operation.StartsParkedSession(session.State), nil
+		if operation != nil && session != nil && operation.StartsParkedSession(session.State) {
+			return operation.OperationID, nil
+		}
+		return "", nil
 	}
 	conn, err := openReader(DatabasePath())
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer conn.Close()
 	operation, err := startingParkedMoveWith(conn, sessionID)
-	return operation != nil, err
+	if err != nil || operation == nil {
+		return "", err
+	}
+	return operation.OperationID, nil
 }
 
 func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
@@ -383,27 +396,92 @@ func startingParkedMoveWith(conn Queryer, sessionID string) (*core.MoveOperation
 	return operation, nil
 }
 
-// Settle the Move in the same transaction as its worker's outcome. Only
-// activation proves readiness. Retiring an intent alone also happens before
-// a failure or a replacement, and leaves the Move pending.
-func settleParkedMoveWith(tx *Transaction, sessionID string, failure *string) error {
-	operation, err := startingParkedMoveWith(tx, sessionID)
-	if err != nil || operation == nil {
+// ParkedMoveReceipt ties the live worker's journal observation to the Move
+// and the boot that were pending at the read. BootID is empty after retirement.
+type ParkedMoveReceipt struct {
+	MoveID string
+	BootID string
+	State  ParkedMoveReceiptState
+}
+
+type ParkedMoveReceiptState int
+
+const (
+	ParkedMoveMissing ParkedMoveReceiptState = iota + 1
+	ParkedMoveStarted
+	ParkedMoveApplied
+)
+
+// A native session can open without the Move payload after a previous
+// daemon lost it. Check the worker's proof before retiring the boot or
+// publishing success, including on reconnect with no pending boot.
+func activateParkedMoveWith(tx *Transaction, sessionID, bootID string, operational *core.RelayOperationalState, receipt *ParkedMoveReceipt) error {
+	move, err := startingParkedMoveWith(tx, sessionID)
+	if err != nil {
 		return err
 	}
-	operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
-	operation.Error = failure
-	if failure != nil {
-		// A missing target can end recovery before the actor retires its boot.
-		if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1", sessionID); err != nil {
-			return err
+	if move == nil {
+		if receipt != nil {
+			return errors.New("parked Move changed during readiness observation")
 		}
-		core.MoveMachineStep(operation, core.MoveMachineEventFailed(false))
-		return saveMoveAndNoticeWith(tx, operation, core.InPlaceMoveFailedAfterSwitch)
+		return nil
 	}
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindParkedMoveCompleted})
-	return saveMoveAndNoticeWith(tx, operation, core.InPlaceMoveFinished)
+	intent, err := loadWorkerRestartWith(tx, sessionID)
+	if err != nil {
+		return err
+	}
+	if (intent == nil && bootID != "") || (intent != nil && intent.OperationID != bootID) {
+		return errors.New("parked Move boot changed during readiness observation")
+	}
+	ownsSource := intent != nil && intent.HasParkedSource
+	if !core.WorkerRestartNativeReady(operational) {
+		if ownsSource {
+			return errors.New("parked Move destination has no ready native session")
+		}
+		return nil
+	}
+	if receipt == nil || receipt.MoveID != move.OperationID || receipt.BootID != bootID {
+		return errors.New("no matching parked Move receipt observation")
+	}
+	switch receipt.State {
+	case ParkedMoveApplied:
+		return settleParkedMoveWith(tx, move, nil, core.InPlaceMoveFinished)
+	case ParkedMoveMissing:
+		if ownsSource {
+			return errors.New("destination worker has not claimed the parked Move")
+		}
+	case ParkedMoveStarted:
+	default:
+		return errors.New("unknown parked Move receipt state")
+	}
+	// The destination owns the live session. Replaying a partial queue
+	// decision could discard new work, so report the failure once.
+	message := move.SwitchedInPlaceNotice(core.InPlaceMoveHandoffMissing).English()
+	return settleParkedMoveWith(tx, move, &message, core.InPlaceMoveHandoffMissing)
+}
+
+func failParkedMoveWith(tx *Transaction, sessionID, failure string) error {
+	move, err := startingParkedMoveWith(tx, sessionID)
+	if err != nil || move == nil {
+		return err
+	}
+	// A missing target can end recovery before the actor retires its boot.
+	if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1", sessionID); err != nil {
+		return err
+	}
+	return settleParkedMoveWith(tx, move, &failure, core.InPlaceMoveFailedAfterSwitch)
+}
+
+func settleParkedMoveWith(tx *Transaction, move *core.MoveOperation, failure *string, notice core.InPlaceMoveNotice) error {
+	move.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+	move.Error = failure
+	if failure != nil {
+		core.MoveMachineStep(move, core.MoveMachineEventFailed(false))
+	} else {
+		core.MoveMachineStep(move, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
+		core.MoveMachineStep(move, core.MoveMachineEvent{Kind: core.MoveMachineEventKindParkedMoveCompleted})
+	}
+	return saveMoveAndNoticeWith(tx, move, notice)
 }
 
 // A failure on the destination belongs to the actor only once the Move
@@ -412,7 +490,7 @@ func allowWorkerFailureWith(tx *Transaction, sessionID, cause string) (bool, err
 	if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil || owned {
 		return false, err
 	}
-	return true, settleParkedMoveWith(tx, sessionID, &cause)
+	return true, failParkedMoveWith(tx, sessionID, cause)
 }
 
 // RecordWorkerRestartBuild binds the installed image to the current intent.
@@ -496,34 +574,25 @@ func RecordWorkerRestartAWS(ctx context.Context, sessionID, operationID string, 
 
 // ActivateWorkerRestart publishes the ready worker's AWS settings and
 // retires its intent in the same transaction.
-func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string, operational *core.RelayOperationalState) (core.WorkerAWS, error) {
+func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string, operational *core.RelayOperationalState, receipt *ParkedMoveReceipt) (core.WorkerAWS, error) {
 	if _, err := Require(ctx, sessionID); err != nil {
 		return core.WorkerAWS{}, err
 	}
-	nativeReady := core.WorkerRestartNativeReady(operational)
 	return submitDatabaseWrite("activate_worker_restart", func(connection *Connection) (core.WorkerAWS, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return core.WorkerAWS{}, err
 		}
 		defer tx.Rollback()
-		if !nativeReady {
-			if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil {
-				return core.WorkerAWS{}, err
-			} else if owned {
-				return core.WorkerAWS{}, errors.New("parked Move destination has no ready native session")
-			}
+		if err := activateParkedMoveWith(tx, sessionID, operationID, operational, receipt); err != nil {
+			return core.WorkerAWS{}, err
 		}
 		aws, err := publishWorkerRestartAWS(tx, sessionID, &operationID)
 		if err != nil {
 			return core.WorkerAWS{}, err
 		}
-		if changed, err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
+		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
 			return core.WorkerAWS{}, err
-		} else if changed == 1 && nativeReady {
-			if err := settleParkedMoveWith(tx, sessionID, nil); err != nil {
-				return core.WorkerAWS{}, err
-			}
 		}
 		return aws, tx.Commit()
 	})
@@ -554,18 +623,14 @@ func FinishWorkerRestart(ctx context.Context, sessionID, operationID string) err
 		return err
 	}
 	_, err := submitDatabaseWrite("finish_worker_restart", func(connection *Connection) (struct{}, error) {
-		_, err := finishWorkerRestartWith(connection, sessionID, operationID)
-		return struct{}{}, err
+		return struct{}{}, finishWorkerRestartWith(connection, sessionID, operationID)
 	})
 	return err
 }
 
-func finishWorkerRestartWith(conn Queryer, sessionID, operationID string) (int64, error) {
-	result, err := conn.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+func finishWorkerRestartWith(conn Queryer, sessionID, operationID string) error {
+	_, err := conn.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
+	return err
 }
 
 // SessionUnparkFailure is why the wake of a parked session failed.
@@ -656,7 +721,7 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 				return struct{}{}, err
 			}
 		}
-		if _, err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
+		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()

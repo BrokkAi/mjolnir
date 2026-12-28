@@ -43,7 +43,7 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 		session.Target = core.TargetLocatorLocalDocker{ContainerID: id}
 	}
 	requireNoError(t, store.SaveSession(&session))
-	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
+	relay := parkedWorkerRelay(root, false)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	if currentParkPlacement(t) == parkInContainer {
@@ -63,6 +63,7 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0700))
 	controller.Config.Profiles["codex"] = loggedInCodexProfile(t, home)
+	stageRelayWorkerRoot(t, root, &controller)
 	return controller
 }
 

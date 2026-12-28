@@ -656,7 +656,8 @@ func TestInterruptedParkedMoveFinalizer(t *testing.T) {
 							owner, err := store.WorkerTestPermit(context.Background(), id, "activate parked Move")
 							requireNoError(t, err)
 							defer owner.Release()
-							_, err = store.ActivateWorkerRestart(owner.ScopeBlocking(context.Background()), id, intent.OperationID, &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
+							_, err = store.ActivateWorkerRestart(owner.ScopeBlocking(context.Background()), id, intent.OperationID, &core.RelayOperationalState{NativeSessionID: new("destination-thread")},
+								&store.ParkedMoveReceipt{MoveID: move.operation.OperationID, BootID: intent.OperationID, State: store.ParkedMoveApplied})
 							requireNoError(t, err)
 						case "replacement":
 							next := move.operation

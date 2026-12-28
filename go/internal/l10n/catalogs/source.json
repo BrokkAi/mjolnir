@@ -19837,6 +19837,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "The Move failed because the destination did not confirm the handoff. The session is running. Check queued work before resending anything.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.": {
       "in": [
         "internal/controller/controller_move_session.go"

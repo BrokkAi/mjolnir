@@ -1114,31 +1114,42 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				return nil, readmitted
 			}
 		}
+		// Collect the live receipt while the wait is still resumable. Both
+		// reattachment and replacement must readmit even on failure.
+		settle := func(connection *sessionruntime.StandaloneSession, startErr error, label string) error {
+			if startErr != nil {
+				if err := executor.EndResumableWork(label); err != nil {
+					return err
+				}
+				return startErr
+			}
+			var receipt *store.ParkedMoveReceipt
+			owner, err := store.Require(ctx, sessionID)
+			if err == nil {
+				receipt, err = connection.ParkedMoveReceipt(ctx, sessionID)
+			}
+			if held := executor.EndResumableWork(label); held != nil {
+				err = held
+			}
+			if err == nil {
+				err = controller.settleWorkerRestart(owner, connection.Snapshot(), receipt)
+			}
+			if err != nil {
+				connection.Close()
+			}
+			return err
+		}
 		var connection sessionruntime.StandaloneSession
 		reattached := false
 		if existing != nil && existing.RunMode == runMode {
-			owner, err := store.Require(ctx, sessionID)
-			if err != nil {
-				return nil, err
-			}
 			if err := executor.BeginResumableWork(); err != nil {
 				return nil, err
 			}
 			observed, observeErr := controller.observeStartedWorker(ctx, sessionID, executor, restart)
-			if err := executor.EndResumableWork("reattach to the retained suspend worker"); err != nil {
-				if observeErr == nil {
-					observed.Close()
-				}
+			if err := settle(&observed, observeErr, "reattach to the retained suspend worker"); err != nil {
 				return nil, err
-			}
-			if observeErr != nil {
-				return nil, observeErr
 			}
 			connection = observed
-			if err := controller.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
-				connection.Close()
-				return nil, err
-			}
 			// A worker checks its scope only at launch. An unscoped worker
 			// can report a seal, but cannot prove a checkout safe for capture.
 			execution := connection.OperationalState().Execution
@@ -1165,21 +1176,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			// The restart released the swap on every exit, and nothing
 			// under it refilled the lifecycle slot. If a handoff closed the
 			// gate meanwhile, the restart intent stays for the next daemon.
-			if err := executor.EndResumableWork("record managed clone suspend worker readiness"); err != nil {
-				if restartErr == nil {
-					restarted.Close()
-				}
-				return nil, err
-			}
-			if restartErr != nil {
-				return nil, restartErr
-			}
-			owner, err := store.Require(ctx, sessionID)
-			if err == nil {
-				err = controller.settleWorkerRestart(owner, restarted.Snapshot())
-			}
-			if err != nil {
-				restarted.Close()
+			if err := settle(&restarted, restartErr, "record managed clone suspend worker readiness"); err != nil {
 				return nil, err
 			}
 			connection = restarted

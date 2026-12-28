@@ -162,7 +162,7 @@ func (r *DurableRelay) BeginPendingParkedMove() error {
 	if parked == nil {
 		return nil
 	}
-	marker := "parked-move-started:" + parked.OperationID
+	marker := core.ParkedMoveStartedMarker(parked.OperationID)
 	if _, started := r.snapshot.HandledCommands[marker]; started {
 		return nil
 	}
@@ -188,7 +188,7 @@ func (r *DurableRelay) parkedMoveReceipt() core.HandledRelayCommand {
 // dispatch or control attachment. Each journal command tolerates a crash
 // before the final snapshot marker.
 func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) error {
-	marker := "parked-move:" + parked.OperationID
+	marker := core.ParkedMoveAppliedMarker(parked.OperationID)
 	if _, handled := r.snapshot.HandledCommands[marker]; handled {
 		return nil
 	}

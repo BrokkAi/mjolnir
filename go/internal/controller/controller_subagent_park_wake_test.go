@@ -42,6 +42,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// publishedLaunchPurpose is what the target records when the controller
+// publishes the launch settings a worker will read. The command has no purpose
+// of its own.
+const publishedLaunchPurpose = "publish worker launch settings"
+
 type failedBootMarker int
 
 const (
@@ -128,6 +133,7 @@ func (w *wakeTarget) ExecuteWithStdin(command *core.CommandSpec, input io.Reader
 	if !slices.Contains(command.Args, "publish-launch") {
 		return core.CommandOutput{}, errors.New("unexpected streamed command")
 	}
+	w.recordPurpose(publishedLaunchPurpose)
 	data, err := io.ReadAll(input)
 	if err != nil {
 		return core.CommandOutput{}, err
@@ -452,7 +458,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	child.NoProjectMemory = true
 	requireNoError(t, store.SaveSession(child))
 	// The child's worker is the stand-in relay, journaling under root.
-	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, running)
+	relay := parkedWorkerRelay(root, running)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	switch currentParkPlacement(t) {
@@ -477,6 +483,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0o777))
 	controller.Config.Profiles["codex"] = loggedInCodexProfile(t, home)
+	stageRelayWorkerRoot(t, root, &controller)
 	return controller
 }
 
@@ -995,7 +1002,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		thread := "destination-thread"
 		_, err = store.ObserveWorkerRestartOutcome(owner, previous.Target, &core.ManagedSessionSnapshot{
 			Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: &thread}),
-		})
+		}, &store.ParkedMoveReceipt{MoveID: operation.OperationID, BootID: "", State: store.ParkedMoveApplied})
 		owner.Release()
 		requireNoError(t, err)
 	}
@@ -1475,11 +1482,16 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		// session parked with (#2185).
 		purposes := executor.recordedPurposes()
 		checked := slices.Index(purposes, "identify installed Mjolnir worker binary")
-		published := slices.IndexFunc(purposes, func(purpose string) bool {
-			return purpose == "install local worker launch configuration" || purpose == "upload worker launch configuration"
-		})
+		published := slices.Index(purposes, publishedLaunchPurpose)
 		if checked < 0 || published < checked {
 			t.Fatalf("worker checked at %d, settings published at %d: %q", checked, published, purposes)
+		}
+		// Staging the profile must not copy the live settings, before or
+		// after the check: the publication above is the only write.
+		for i, purpose := range purposes {
+			if purpose == "install local worker launch configuration" || purpose == "upload worker launch configuration" {
+				t.Fatalf("live worker settings written by %q at %d, before the publication at %d: %q", purpose, i, published, purposes)
+			}
 		}
 		contents, err := os.ReadFile(staged)
 		requireNoError(t, err)

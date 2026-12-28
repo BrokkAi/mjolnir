@@ -5,6 +5,7 @@ package workerlaunch
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -70,20 +71,18 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 			}
 			return struct{}{}
 		})
-		settingsPath := filepath.Join(root, "launch.json")
 		if preparation.Kind == workerstaging.WorkerFilePreparationStageCandidate {
-			settingsPath = filepath.Join(root, core.ReloadCandidatesDir, preparation.CandidateID, "launch.json")
-		}
-		settings, err := os.ReadFile(settingsPath)
-		if err != nil || !bytes.Equal(staged.Settings, settings) {
-			t.Fatalf("returned settings differ from staged settings: %v", err)
-		}
-		if launch == nil {
-			read, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
-			if err != nil {
+			settings, err := os.ReadFile(filepath.Join(root, core.ReloadCandidatesDir, preparation.CandidateID, "launch.json"))
+			if err != nil || !bytes.Equal(staged.Settings, settings) {
+				t.Fatalf("returned settings differ from staged settings: %v", err)
+			}
+		} else {
+			if _, err := os.Stat(filepath.Join(root, "launch.json")); !os.IsNotExist(err) {
+				t.Fatalf("refresh created live settings or failed to inspect them: %v", err)
+			}
+			if err := json.Unmarshal(staged.Settings, &launch); err != nil {
 				t.Fatal(err)
 			}
-			launch = &read
 		}
 		if launch.ProjectMemory == nil {
 			t.Fatal("project memory absent")

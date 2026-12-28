@@ -3615,7 +3615,7 @@ func markSessionMissingWordedWith(connection *Connection, sessionID, detail stri
 	}
 	// A parked Move starts in place. Once this target or workspace is
 	// confirmed gone, the source settings cannot restore it either.
-	if err := settleParkedMoveWith(tx, sessionID, &recorded); err != nil {
+	if err := failParkedMoveWith(tx, sessionID, recorded); err != nil {
 		return "", "", false, err
 	}
 	// Only a confirmed missing target is stored as a placement loss. A

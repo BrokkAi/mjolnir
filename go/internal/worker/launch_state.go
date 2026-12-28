@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -86,6 +87,12 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 				return "", err
 			}
 		}
+		// Read before anything replaces the settings: a committed reload
+		// below rewrites them from its candidate.
+		prior, err := readPriorParkedMove(settings, record)
+		if err != nil {
+			return "", fmt.Errorf("read prior parked Move: %w", err)
+		}
 		var pending *core.PendingInPlaceReload
 		if runtime.GOOS != "windows" {
 			pending, err = readFencedReload(o.root)
@@ -93,40 +100,36 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 				return "", err
 			}
 		}
+		next := input
 		if pending != nil {
 			if _, err := applyCommittedReloadIn(o.root, pending, retireAppliedCandidate, fencedReloadLayout, false); err != nil {
 				return "", fmt.Errorf("finish committed reload: %w", err)
 			}
 			record.IncludedReloadID = pending.OperationID
-		} else {
-			input, err = preserveStartedMove(o.root, settings, launch, input)
+			next, err = core.ReadSharedFile(settings)
 			if err != nil {
-				return "", fmt.Errorf("preserve parked Move: %w", err)
+				return "", fmt.Errorf("read reloaded worker settings: %w", err)
 			}
-			if err := atomicPrivateWrite(settings, input); err != nil {
+		}
+		preserved, err := preserveStartedMove(o.root, prior, next)
+		if err != nil {
+			return "", fmt.Errorf("preserve parked Move: %w", err)
+		}
+		if pending == nil || !bytes.Equal(preserved, next) {
+			if err := atomicPrivateWrite(settings, preserved); err != nil {
 				return "", fmt.Errorf("apply worker settings: %w", err)
 			}
 		}
-		body, err := core.ReadSharedFile(settings)
-		if err != nil {
-			return "", fmt.Errorf("read worker settings: %w", err)
-		}
 		bootInputs := filepath.Join(o.root, "worker-boot-"+operationID+".json")
-		if err := atomicPrivateWrite(bootInputs, body); err != nil {
+		if err := atomicPrivateWrite(bootInputs, preserved); err != nil {
 			return "", fmt.Errorf("snapshot worker settings: %w", err)
 		}
 		if err := sweepBootInputs(o.root, record.BootInputs, bootInputs); err != nil {
 			return "", err
 		}
-		previousInputs := record.BootInputs
-		// A predecessor is already accepted or revoked here, so it cannot
-		// consume its snapshot again. Remove it before replacing the record
-		// so a failed removal is retried instead of leaking one file per run.
-		if previousInputs != "" && previousInputs != bootInputs {
-			if err := os.Remove(previousInputs); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("remove prior worker boot inputs: %w", err)
-			}
-		}
+		// The predecessor stays until the record that replaces it is durable:
+		// a failed publication must still find the Move it carries. The next
+		// publication's sweep removes it.
 		previousID := record.OperationID
 		record.OperationID, record.State, record.BuildID, record.BootInputs = operationID, LaunchPending, buildID, bootInputs
 		if err := o.writePublishedLaunch(record, previousID); err != nil {
@@ -139,25 +142,48 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 	})
 }
 
-// The destination owns a Move from its first receipt until it finishes
-// applying the launch payload. Before that claim, rollback can replace it.
-func preserveStartedMove(root, settings string, launch core.WorkerLaunchConfig, input []byte) ([]byte, error) {
-	body, err := core.ReadSharedFile(settings)
+type priorParkedMove struct {
+	SessionID string                 `json:"session_id"`
+	Move      *core.ParkedMoveLaunch `json:"parked_move"`
+}
+
+// An earlier daemon could restage live settings before publication. Use
+// the previous boot's snapshot unless this is cutover or an older release
+// unlinked it before committing the new record.
+func readPriorParkedMove(settings string, record LaunchRecord) (priorParkedMove, error) {
+	var prior priorParkedMove
+	var body []byte
+	var err error
+	if record.BootInputs != "" {
+		body, err = core.ReadSharedFile(record.BootInputs)
+	}
+	if record.BootInputs == "" || errors.Is(err, os.ErrNotExist) {
+		body, err = core.ReadSharedFile(settings)
+	}
 	if errors.Is(err, os.ErrNotExist) {
-		return input, nil
+		return prior, nil
 	}
 	if err != nil {
-		return nil, err
-	}
-	var prior struct {
-		SessionID string                 `json:"session_id"`
-		Move      *core.ParkedMoveLaunch `json:"parked_move"`
+		return prior, err
 	}
 	if err := json.Unmarshal(body, &prior); err != nil {
+		return prior, err
+	}
+	return prior, nil
+}
+
+// The destination owns a Move from its first receipt until it finishes
+// applying the launch payload. Before that claim, rollback can replace it.
+func preserveStartedMove(root string, prior priorParkedMove, input []byte) ([]byte, error) {
+	move := prior.Move
+	if move == nil {
+		return input, nil
+	}
+	var launch core.WorkerLaunchConfig
+	if err := json.Unmarshal(input, &launch); err != nil {
 		return nil, err
 	}
-	move := prior.Move
-	if move == nil || prior.SessionID != launch.SessionID || reflect.DeepEqual(move, launch.ParkedMove) {
+	if prior.SessionID != launch.SessionID || reflect.DeepEqual(move, launch.ParkedMove) {
 		return input, nil
 	}
 	image, err := inspectRelayLocked(root, "receipt-check", true)
@@ -168,8 +194,8 @@ func preserveStartedMove(root, settings string, launch core.WorkerLaunchConfig, 
 		return input, nil
 	}
 	receipts := image.snapshot.HandledCommands
-	_, started := receipts["parked-move-started:"+move.OperationID]
-	_, done := receipts["parked-move:"+move.OperationID]
+	_, started := receipts[core.ParkedMoveStartedMarker(move.OperationID)]
+	_, done := receipts[core.ParkedMoveAppliedMarker(move.OperationID)]
 	if !started || done {
 		return input, nil
 	}

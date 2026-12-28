@@ -1020,6 +1020,95 @@ func TestPublicationPreservesOnlyStartedParkedMove(t *testing.T) {
 	}
 }
 
+func TestPublicationTakesTheStartedParkedMoveFromThePreviousBootInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		damage  func(t *testing.T, root string, record LaunchRecord, fresh []byte)
+		wantErr bool
+	}{
+		// A profile install writes fresh settings before the next publication.
+		{"settings restaged", func(t *testing.T, root string, _ LaunchRecord, fresh []byte) {
+			if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), fresh, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		// An earlier release could unlink the snapshot before replacing the record.
+		{"boot inputs removed", func(t *testing.T, _ string, record LaunchRecord, _ []byte) {
+			if err := os.Remove(record.BootInputs); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"boot inputs unreadable", func(t *testing.T, _ string, record LaunchRecord, _ []byte) {
+			if err := os.Remove(record.BootInputs); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(record.BootInputs, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			fresh := launchTestSettings(runtimeRelayTestsSessionID)
+			initial := []byte(strings.Replace(string(fresh), `"cwd":"/workspace"`, `"cwd":"/old","parked_move":{"operation_id":"move-a","prompt_context":"handoff"}`, 1))
+			var config core.WorkerLaunchConfig
+			if err := json.Unmarshal(initial, &config); err != nil || config.ParkedMove == nil {
+				t.Fatalf("initial settings: %v", err)
+			}
+			if result, err := publishFixture(root, 0, "", "worker-owner-first", "build", initial); err != nil || result != LaunchPublished {
+				t.Fatalf("publish: %s %v", result, err)
+			}
+			record, err := ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, err := WorkerRootOwnerAcquire(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+			owner.Release()
+			if err != nil || result != LaunchDidAccept {
+				t.Fatalf("accept: %s %v", result, err)
+			}
+			relay, err := openRelayForHarnessWithParkedMove(t, root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, config.ParkedMove)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = relay.BeginPendingParkedMove()
+			relay.Shutdown()
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err = ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.damage(t, root, record, fresh)
+			result, err = publishFixture(root, record.Revision, record.State, "worker-owner-second", "build", fresh)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "read prior parked Move") {
+					t.Fatalf("publish = %s, %v", result, err)
+				}
+				return
+			}
+			if err != nil || result != LaunchPublished {
+				t.Fatalf("restart: %s %v", result, err)
+			}
+			next, err := ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{filepath.Join(root, core.FencedWorkerSettingsFile), next.BootInputs} {
+				var got core.WorkerLaunchConfig
+				if err := json.Unmarshal(runtimeRelayReadFile(t, path), &got); err != nil || !reflect.DeepEqual(got.ParkedMove, config.ParkedMove) {
+					t.Fatalf("%s carries parked Move %+v, %v", filepath.Base(path), got.ParkedMove, err)
+				}
+			}
+		})
+	}
+}
+
 func TestLegacyFirstPublicationPreservesStartedParkedMove(t *testing.T) {
 	root := t.TempDir()
 	fresh := launchTestSettings(runtimeRelayTestsSessionID)

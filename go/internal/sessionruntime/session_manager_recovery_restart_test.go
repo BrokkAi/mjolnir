@@ -319,7 +319,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if err != nil || observer == nil {
 		t.Fatalf("no observer: %v, %v", observer, err)
 	}
-	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
+	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot, nil); err != nil {
 		t.Fatal(err)
 	}
 	if intent, err := store.LoadWorkerRestart(id); err != nil || intent == nil {
@@ -354,7 +354,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	operational.NativeSessionID = &replacementNative
 	operational.ReplacedUnusedNativeSessionID = &unrelated
 	snapshot.Operational = core.NewSharedSnapshot(operational)
-	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
+	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot, nil); err != nil {
 		t.Fatal(err)
 	}
 	observer.Release()
@@ -449,7 +449,7 @@ func TestCommittedReloadSupersedesRestartAWS(t *testing.T) {
 				if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &locator, root, &core.GithubConfig{}, &pin, []byte(executor.proposed)); err != nil {
 					return core.WorkerAWS{}, err
 				}
-				return store.ActivateWorkerRestart(ctx, id, owner.BootID(), &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
+				return store.ActivateWorkerRestart(ctx, id, owner.BootID(), &core.RelayOperationalState{NativeSessionID: new("destination-thread")}, nil)
 			})
 			if err != nil {
 				t.Fatal(err)

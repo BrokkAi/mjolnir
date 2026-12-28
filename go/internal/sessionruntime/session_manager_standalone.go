@@ -1532,6 +1532,72 @@ func (s *StandaloneSession) ReadQueuedCommand(ctx context.Context, commandID str
 	return command, err
 }
 
+// ParkedMoveReceipt is what this connection's worker journal proves about the
+// pending parked Move, or nil when the worker has no ready native session or
+// no such Move is pending. The Move and boot are read before the relay, so the
+// store can refuse a receipt that names another boot. The caller holds the
+// session's worker permit.
+func (s *StandaloneSession) ParkedMoveReceipt(ctx context.Context, sessionID string) (*store.ParkedMoveReceipt, error) {
+	if !core.WorkerRestartNativeReady(s.OperationalState()) {
+		return nil, nil
+	}
+	type identity struct {
+		moveID, bootID string
+		sourceHeld     bool
+	}
+	reading := core.SpawnBlocking(func() async.Result[identity] {
+		moveID, err := store.StartingParkedMoveID(sessionID)
+		if err != nil || moveID == "" {
+			return async.Result[identity]{Err: err}
+		}
+		intent, err := store.LoadWorkerRestart(sessionID)
+		if err != nil {
+			return async.Result[identity]{Err: err}
+		}
+		found := identity{moveID: moveID}
+		if intent != nil {
+			found.bootID, found.sourceHeld = intent.OperationID, intent.HasParkedSource
+		}
+		return async.Result[identity]{Value: found}
+	})
+	joined, err := reading.Join(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the pending parked Move: %w", err)
+	}
+	if joined.Err != nil {
+		return nil, joined.Err
+	}
+	found := joined.Value
+	if found.moveID == "" {
+		return nil, nil
+	}
+	return s.Client.parkedMoveReceipt(ctx, found.moveID, found.bootID, found.sourceHeld)
+}
+
+// parkedMoveReceipt reads the Move's markers from the worker's journal. The
+// started marker is read only when sourceHeld and the applied marker is absent.
+// An accepted ordinal, even 0, means present.
+func (c *RelayClient) parkedMoveReceipt(ctx context.Context, moveID, bootID string, sourceHeld bool) (*store.ParkedMoveReceipt, error) {
+	_, applied, err := c.ReadQueuedCommand(ctx, core.ParkedMoveAppliedMarker(moveID))
+	if err != nil {
+		return nil, fmt.Errorf("read the parked Move applied marker: %w", err)
+	}
+	state := store.ParkedMoveMissing
+	switch {
+	case applied != nil:
+		state = store.ParkedMoveApplied
+	case sourceHeld:
+		_, started, err := c.ReadQueuedCommand(ctx, core.ParkedMoveStartedMarker(moveID))
+		if err != nil {
+			return nil, fmt.Errorf("read the parked Move started marker: %w", err)
+		}
+		if started != nil {
+			state = store.ParkedMoveStarted
+		}
+	}
+	return &store.ParkedMoveReceipt{MoveID: moveID, BootID: bootID, State: state}, nil
+}
+
 // ReadCheckpointNativeUse is the worker-owned native-session-use evidence at
 // a ready checkpoint barrier's cut, with its source note.
 func (s *StandaloneSession) ReadCheckpointNativeUse(ctx context.Context, barrierCommandID string, cut core.RelayCursor) (*core.NativeSessionUseEvidence, *string, error) {

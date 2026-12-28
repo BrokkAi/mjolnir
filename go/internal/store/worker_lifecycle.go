@@ -133,7 +133,7 @@ func AdoptReplacementNativeSession(ctx context.Context, sessionID, opened string
 // abandoned failed boot can be retried. The boot of a parked session's Move is
 // left to Move recovery, whether it is ready or failed.
 // Only an activation returns a new AWS selection.
-func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot) (*core.WorkerAWS, error) {
+func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot, receipt *ParkedMoveReceipt) (*core.WorkerAWS, error) {
 	sessionID := owner.SessionID()
 	ctx := owner.ScopeBlocking(context.Background())
 	intent, err := LoadWorkerRestart(sessionID)
@@ -148,7 +148,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	if intent == nil {
 		// Earlier daemons could activate the destination and then fail
 		// to save the Move. Require a fresh native readiness observation.
-		if !core.WorkerRestartNativeReady(operational) {
+		if receipt == nil || !core.WorkerRestartNativeReady(operational) {
 			return nil, nil
 		}
 		if err := owner.VerifyTarget(target); err != nil {
@@ -160,7 +160,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 				return struct{}{}, err
 			}
 			defer tx.Rollback()
-			if err := settleParkedMoveWith(tx, sessionID, nil); err != nil {
+			if err := activateParkedMoveWith(tx, sessionID, "", operational, receipt); err != nil {
 				return struct{}{}, err
 			}
 			return struct{}{}, tx.Commit()
@@ -202,7 +202,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 				return nil, err
 			}
 		}
-		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID, operational)
+		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID, operational, receipt)
 		if err != nil {
 			return nil, err
 		}
