@@ -1264,7 +1264,7 @@ func TestEnterOnAFocusedMjolnirRowBeginsItsResume(t *testing.T) {
 		t.Fatalf("Enter on the row opens the resume wizard, got %#v", dashboard.mode)
 	}
 	dashboard.CancelModal()
-	dashboard.setSessionVerdict(session, wiretypes.SessionVerdict{ContainerUpgrade: core.ContainerUpgradeDispositionCommitted, ContainerUpgradeRetry: wiretypes.SessionOfferReady})
+	dashboard.setSessionVerdict(session, wiretypes.SessionVerdict{ContainerUpgrade: core.RecoveryHoldCommittedUpgrade, ContainerUpgradeRetry: wiretypes.SessionOfferReady})
 	openResumeDialog(dashboard, 1, nil)
 	resumeApplyReadyRows(t, dashboard, []client.WikiRow{hit})
 	resumeSwitchToHel(t, dashboard)
