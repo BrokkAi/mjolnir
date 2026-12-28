@@ -10326,6 +10326,16 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
+    "Git rewrites the managed clone's origin after relocation. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Git setting %s must name a network remote. Choose an existing remote or unset this setting.": {
       "in": [
         "internal/core/local_git.go"
