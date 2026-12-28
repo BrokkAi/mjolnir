@@ -419,7 +419,11 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 			return output, err
 		}
 		scripts := host.scriptsSnapshot()
-		switch script := scripts[len(scripts)-1]; {
+		script := scripts[len(scripts)-1]
+		if !strings.Contains(script, "LC_ALL:C") {
+			t.Errorf("checkout probe needs C locale diagnostics: %s", script)
+		}
+		switch {
 		case strings.Contains(script, `"symbolic-ref" "--quiet" "HEAD"`):
 			output.Stdout = []byte("refs/heads/main\n")
 		case strings.Contains(script, `"status"`):
@@ -429,10 +433,10 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		}
 		return output, nil
 	}
-	_, branch, _, err := controller.SessionWorkingContext(id, host)
+	working, _, err := controller.SessionWorkingContext(id, host)
 	requireNoError(t, err)
-	if branch != "main" {
-		t.Errorf("branch = %q", branch)
+	if working.Branch != "main" {
+		t.Errorf("branch = %q", working.Branch)
 	}
 	if trips := len(host.scriptsSnapshot()); trips != 1 {
 		t.Errorf("the working context took %d trips, want 1", trips)
@@ -456,8 +460,8 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		return core.CommandOutput{}, nil
 	}})
 	requireNoError(t, err)
-	if status.Branch != `unavailable: fatal: failed` {
-		t.Errorf("branch = %q", status.Branch)
+	if status.Problem != core.GitStatusUnreadable || status.Branch != "" {
+		t.Errorf("status = %+v", status)
 	}
 
 	// A host still being set up has no worker to ask, which is not an answer

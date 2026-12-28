@@ -170,7 +170,7 @@ func TestRecoveryOccupiedAfterFailedStartPreservesIntent(t *testing.T) {
 
 			var a sessionActor
 			wait := a.recordRecoveryFailure(err)
-			if a.launch.attempted.count != 1 || !strings.Contains(a.recoveryDetail, startErr.Error()) || wait != a.restartCooldown() {
+			if a.launch.attempted.count != 1 || strings.Contains(a.recoveryDetail.English(), startErr.Error()) || wait != a.restartCooldown() {
 				t.Fatalf("failed dispatch: %+v, %v, %s", a.launch, wait, a.recoveryDetail)
 			}
 			var want backoffStreak
@@ -312,7 +312,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if err != nil || observer == nil {
 		t.Fatalf("no observer: %v, %v", observer, err)
 	}
-	if err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
+	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if intent, err := store.LoadWorkerRestart(id); err != nil || intent == nil {
@@ -347,7 +347,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	operational.NativeSessionID = &replacementNative
 	operational.ReplacedUnusedNativeSessionID = &unrelated
 	snapshot.Operational = core.NewSharedSnapshot(operational)
-	if err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
+	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	observer.Release()

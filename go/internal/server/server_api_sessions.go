@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +23,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+func checkoutProbeFailure(ctx context.Context, sessionID string, err error) error {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal
+	}
+	slog.DebugContext(ctx, "session checkout probe failed", "session_id", sessionID, "error", err)
+	return ApiFailureUnavailable(core.GitStatusUnreadable.MessageIn(requestLocalizer(ctx)))
+}
+
 // sessionWorkingContext is `GET /api/v1/sessions/{session_id}/working-context`:
 // a client.SessionWorkingContext. Extractors: Path<String>.
 func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
@@ -35,12 +44,16 @@ func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Requ
 	}
 	working, err := backend.SessionWorkingContext(ctx, sessionID)
 	if err != nil {
-		return nil, ApiFailureUnavailablef("working context probe failed: %v", err)
+		return nil, checkoutProbeFailure(ctx, sessionID, err)
 	}
 	if working == nil {
 		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
-	return JSONResponse(http.StatusOK, working), nil
+	reply := *working
+	if reply.Problem != "" {
+		reply.Branch = reply.Problem.MessageIn(requestLocalizer(ctx))
+	}
+	return JSONResponse(http.StatusOK, reply), nil
 }
 
 // sessionGitStatus is `GET /api/v1/sessions/{session_id}/git-status`: a
@@ -56,12 +69,20 @@ func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) 
 	}
 	status, err := backend.SessionGitStatus(ctx, sessionID)
 	if err != nil {
-		return nil, ApiFailureUnavailablef("git status probe failed: %v", err)
+		return nil, checkoutProbeFailure(ctx, sessionID, err)
 	}
 	if status == nil {
 		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
-	return JSONResponse(http.StatusOK, status), nil
+	reply := *status
+	// Older dashboards hide the branch indicator only for these prefixes.
+	// Current dashboards render Problem directly.
+	if reply.Problem == core.GitStatusPlainFolder {
+		reply.Branch = "not a git checkout"
+	} else if reply.Problem != "" {
+		reply.Branch = "unavailable: " + reply.Problem.MessageIn(requestLocalizer(ctx))
+	}
+	return JSONResponse(http.StatusOK, reply), nil
 }
 
 // stopBackgroundTask asks the live session actor to stop one task the current
@@ -702,7 +723,7 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if err != nil {
 			return nil, err
 		}
-		if refusal := upgradeRefusal(session); refusal != nil {
+		if refusal := recoveryRefusal(session); refusal != nil {
 			return nil, refusal
 		}
 		// A live session or retained Move needs daemon-side loss classification.
@@ -839,8 +860,8 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 	}
 }
 
-func upgradeRefusal(session *ViewerSession) *ApiFailure {
-	if refusal, ok := session.Verdict.ContainerUpgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+func recoveryRefusal(session *ViewerSession) *ApiFailure {
+	if refusal, ok := session.Verdict.RecoveryHold().Refusal(session.ID, session.Verdict.Transition); ok {
 		return NewApiFailureMsg(http.StatusConflict, refusal.Words())
 	}
 	return nil
@@ -851,7 +872,7 @@ func upgradeRefusal(session *ViewerSession) *ApiFailure {
 // that still holds a recovery copy gets Resume's own refusal. Each case is
 // one whole message, worded in the language of the request it answers.
 func missingResumeSource(session *ViewerSession) *ApiFailure {
-	if refusal := upgradeRefusal(session); refusal != nil {
+	if refusal := recoveryRefusal(session); refusal != nil {
 		return refusal
 	}
 	if session.BorrowedWorkspace && session.HasCheckpoint {

@@ -248,7 +248,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	if d.resumeInProgress(verdict) {
 		return DashboardActionNone{}
 	}
-	if refusal := upgradeRecoveryRefusal(sessionID, verdict); refusal != "" {
+	if refusal := recoveryRefusal(sessionID, verdict); refusal != "" {
 		d.notices.Set(refusal)
 		return DashboardActionNone{}
 	}
@@ -258,8 +258,10 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		switch offer {
 		case wiretypes.SessionOfferActive:
 			message = l10n.T("This session is active; press Enter to open it.")
-		case wiretypes.SessionOfferMoveQueueHeld, wiretypes.SessionOfferMoveEnvironmentRetained:
-			message = l10n.T("Retry Move to recover this session.")
+		case wiretypes.SessionOfferMoveQueueHeld:
+			message = core.MoveQueueHeldRefusal().MessageIn(l10n.Current())
+		case wiretypes.SessionOfferMoveEnvironmentRetained:
+			message = core.MoveEnvironmentHeldRefusal().MessageIn(l10n.Current())
 		default:
 			message = l10n.T("This session has no verified recovery copy to resume.")
 			if refusal, borrowed := d.borrowedRecoveryRefusal(&session); borrowed {

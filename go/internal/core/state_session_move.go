@@ -1503,10 +1503,24 @@ func (o *MoveOperation) SettingsNoticeCommandID() string {
 // known by its ID alone.
 func MoveSettingsNoticeCommandID(operationID string) string { return operationID + "-settings-notice" }
 
-// SwitchedInPlaceNotice words the conversation's line about a finished
-// in-place Move. Each combination is a whole sentence, so a translation can
-// reorder it.
-func (o *MoveOperation) SwitchedInPlaceNotice() l10n.Message {
+// InPlaceMoveNotice describes what the caller settling the Move observed.
+// The final phase alone cannot distinguish a successful Move from recovery.
+type InPlaceMoveNotice int
+
+const (
+	NoInPlaceMoveNotice InPlaceMoveNotice = iota
+	InPlaceMoveFinished
+	InPlaceMoveCancelledAfterSwitch
+	InPlaceMoveFailedAfterSwitch
+	InPlaceMoveReloadFailed
+	InPlaceMoveEnvironmentLost
+)
+
+// SwitchedInPlaceNotice uses whole sentences so a translation can reorder them.
+func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Message {
+	if !o.InPlace {
+		return nil
+	}
 	profile, target := o.SourceProfileID, o.SourceTargetTemplateID
 	if o.Selection.ProfileID != nil {
 		profile = *o.Selection.ProfileID
@@ -1514,20 +1528,42 @@ func (o *MoveOperation) SwitchedInPlaceNotice() l10n.Message {
 	if o.Selection.TargetTemplateID != nil {
 		target = *o.Selection.TargetTemplateID
 	}
-	switch {
-	case o.Queue == ResumeQueueDispositionDiscard:
-		// Discarding the queue also drops a quota switch's continuation.
-		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
-			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
-	case o.QuotaStopReason != nil:
-		// It does not say that the interrupted work continues: a child that
-		// handed back has its continuation refused or withdrawn.
-		return l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
-			o.SourceProfileID, profile, *o.QuotaStopReason)
-	default:
-		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
-			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	if notice != InPlaceMoveFinished && profile == o.SourceProfileID {
+		return nil
 	}
+	var words l10n.Message
+	switch notice {
+	case NoInPlaceMoveNotice:
+		return nil
+	case InPlaceMoveCancelledAfterSwitch:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move was cancelled, but the session kept the new profile.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveFailedAfterSwitch:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move failed, but the session kept the new profile.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveReloadFailed:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The reload failed, but the session kept the new profile.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveEnvironmentLost:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The environment was lost before the Move finished.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveFinished:
+		switch {
+		case o.Queue == ResumeQueueDispositionDiscard:
+			// Discarding the queue also drops a quota switch's continuation.
+			words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+				o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+		case o.QuotaStopReason != nil:
+			// It does not say that the interrupted work continues: a child that
+			// handed back has its continuation refused or withdrawn.
+			words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
+				o.SourceProfileID, profile, *o.QuotaStopReason)
+		default:
+			words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
+				o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+		}
+	}
+	return &words
 }
 
 // IsResolved: explicit Resume resolves a cancelled Move by finishing its
@@ -1616,6 +1652,11 @@ func (o *MoveOperation) QueueAdmissionIncomplete() bool {
 	return o.QueueAdmissionStarted && !o.QueueAdmissionFinished
 }
 
+// MoveQueueHeldRefusal directs the caller to finish the accepted Move.
+func MoveQueueHeldRefusal() Refusal {
+	return RefusalPreconditionf("Move has not finished transferring queued input. Retry Move with the same destination.").Final()
+}
+
 // HoldsRetryState reports whether a retry must repeat the sealed selection
 // of this Move, which then also supplies the retry's defaults.
 func (o *MoveOperation) HoldsRetryState() bool {
@@ -1639,6 +1680,11 @@ func (o *MoveOperation) OffersRetry() bool {
 // worker's fence (AwaitsWorkerReload) is the only state a retry resumes.
 func (o *MoveOperation) HoldsSourceEnvironment() bool {
 	return !o.InPlace && o.RetainsSourceEnvironment() && !o.IsResolved() && o.RecoverySession != nil
+}
+
+// MoveEnvironmentHeldRefusal applies while a Move holds its source for a retry.
+func MoveEnvironmentHeldRefusal() Refusal {
+	return RefusalPreconditionf("Move still holds this environment. Retry Move with the same destination.").Final()
 }
 
 func (o *MoveOperation) IsActive() bool {

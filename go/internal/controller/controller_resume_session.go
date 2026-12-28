@@ -167,13 +167,19 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	if !core.MayRetireDeadInPlace(operation) {
 		return nil
 	}
+	// Aborting the fence can erase the evidence of a committed switch.
+	// An unfenced terminal outcome already had its own settlement.
+	notice := core.NoInPlaceMoveNotice
+	if (operation.IsActive() || operation.InPlaceState.IsFenced()) && operation.InPlaceState.DestinationCommitted() {
+		notice = core.InPlaceMoveEnvironmentLost
+	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindFenceAborted})
 	if err := store.ClearPendingRetiredLogin(sessionID, operation.OperationID); err != nil {
 		return err
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEventDeadInPlaceRetired(reason))
 	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
+	if err := store.SaveMoveOperationWithNotice(operation, notice); err != nil {
 		return err
 	}
 	RestoreMoveQueueHold(operation)
@@ -579,6 +585,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		return none, remoteRawRecoveryRefusal(&previous, classification)
 	}
+	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
 	var verifiedArchive verifiedResumeArchive
 	if moveOperation != nil && moveOperation.SourceSnapshot != nil {
@@ -604,16 +611,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			CanonicalSession: &canonical,
 		}
 	} else {
-		// A receipt for an isolated destination says nothing about a host
-		// checkout. Explicit moves to raw execution must check that source.
-		movingToRaw := false
-		if previousProjectDirectory == nil {
-			if template, ok := c.Config.Targets[targetID]; ok && core.IsBareProjectTarget(template) {
-				movingToRaw = true
-			}
-		}
+		// A repository receipt identifies the snapshot, not the destination.
+		// Recheck an attached checkout's host and any move to raw execution.
+		movingToRaw := previousProjectDirectory == nil && core.IsBareProjectTarget(targetTemplate)
 		if !transferringWorkspace &&
-			(movingToRaw || !(repositoryPreflight != nil && c.repositorySourceReceiptIsCurrent(sessionID, repositoryPreflight, selectedSource))) {
+			(movingToRaw || isAttachedCheckout || repositoryPreflight == nil || !c.repositorySourceReceiptIsCurrent(sessionID, repositoryPreflight, selectedSource)) {
 			err := func() error {
 				phase := newResumePhaseTimer(sessionID, "preflight repository sources")
 				defer phase.Drop()
@@ -667,8 +669,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				conversionSource = &historyConversion.source.Network
 			}
 			// A full mirror of a managed checkout keeps its repository IDs.
-			_, attached := checkout.Effective().(core.CheckoutAttached)
-			remapRaw := historyConversion != nil || (convertingRaw && attached)
+			remapRaw := historyConversion != nil || (convertingRaw && isAttachedCheckout)
 			prepared, err := c.prepareMirrorArchive(&previous, &selection, remapRaw, conversionSource, syncExclusion, options.FromHostReplacement)
 			if err != nil {
 				return none, err
@@ -717,7 +718,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		plan = client.ResumePlanRawToWorkspace
 	}
-	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	isHistoryCutoffOriginDelta := false
 	if manifestHasHistoryCutoffOriginDelta(archiveManifest) {
 		_, hasCutoff, err := sessionHistoryCutoff(&previous)

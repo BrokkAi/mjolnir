@@ -203,9 +203,10 @@ type SessionVerdict struct {
 	ChangeWorkspace   SessionOffer `json:"change_workspace"`
 	ContainerSettings SessionOffer `json:"container_settings"`
 	Resume            SessionOffer `json:"resume"`
-	// ContainerUpgrade is the session's container-upgrade disposition,
-	// omitted when none. Either other value withholds Resume.
-	ContainerUpgrade core.ContainerUpgradeDisposition `json:"container_upgrade,omitempty"`
+	// The two wire fields distinguish an upgrade from a failed Destroy.
+	// Readers use RecoveryHold for the common decision.
+	ContainerUpgrade core.RecoveryHold `json:"container_upgrade,omitempty"`
+	FailedDestroy    bool              `json:"failed_destroy,omitempty"`
 	// ContainerUpgradeRetry offers the retry of a committed container
 	// upgrade; omitted when hidden.
 	ContainerUpgradeRetry SessionOffer `json:"container_upgrade_retry,omitempty"`
@@ -218,6 +219,27 @@ type SessionVerdict struct {
 	// WorkingDescendants defaults to 0 when absent (serde default).
 	WorkingDescendants int `json:"working_descendants"`
 	UnfinishedChildren int `json:"unfinished_children"`
+}
+
+// SetRecoveryHold keeps the existing container_upgrade wire values specific
+// to upgrades. Only a committed upgrade can be retried.
+func (v *SessionVerdict) SetRecoveryHold(hold core.RecoveryHold, operation SessionOffer) {
+	v.ContainerUpgrade = hold
+	v.FailedDestroy = hold == core.RecoveryHoldFailedDestroy
+	if v.FailedDestroy {
+		v.ContainerUpgrade = core.RecoveryHoldNone
+	}
+	v.ContainerUpgradeRetry = SessionOfferHidden
+	if hold == core.RecoveryHoldCommittedUpgrade {
+		v.ContainerUpgradeRetry = operation
+	}
+}
+
+func (v SessionVerdict) RecoveryHold() core.RecoveryHold {
+	if v.FailedDestroy {
+		return core.RecoveryHoldFailedDestroy
+	}
+	return v.ContainerUpgrade
 }
 
 func (v SessionVerdict) MarshalJSON() ([]byte, error) {
@@ -2412,16 +2434,36 @@ func serializeClientProjection(projection any) ([]byte, error) {
 	return jsonvalue.Marshal(object)
 }
 
-// In is the frame with the notices and the questions it carries worded
+func (v *RuntimeSessionView) withErrorIn(l l10n.Localizer) *RuntimeSessionView {
+	if v == nil || v.Error == nil || v.Error.Words == nil {
+		return v
+	}
+	view := *v
+	detail := v.Error.In(l)
+	view.Error = &detail
+	return &view
+}
+
+// In localizes a snapshot for one reader without changing the publication.
+func (p RuntimeProjection) In(l l10n.Localizer) RuntimeProjection {
+	p.Metadata = p.Metadata.in(l)
+	for id, view := range p.Sessions.All() {
+		if in := view.withErrorIn(l); in != view {
+			p.Sessions.Insert(id, *in)
+		}
+	}
+	p.PriorityNotifications = p.PriorityNotifications.In(l)
+	p.PriorityActivity = p.PriorityActivity.In(l)
+	return p
+}
+
+// In is the frame with notices, errors and questions worded
 // in l's language: the daemon serves terminals of several languages from one
 // publication, so each response words them for the client it answers. The frame
 // itself is not changed; what was made as a plain sentence stays English.
 func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 	if f.Projection != nil {
-		projection := *f.Projection
-		projection.Metadata = projection.Metadata.in(l)
-		projection.PriorityNotifications = projection.PriorityNotifications.In(l)
-		projection.PriorityActivity = projection.PriorityActivity.In(l)
+		projection := f.Projection.In(l)
 		f.Projection = &projection
 	}
 	if f.Changes != nil {
@@ -2433,6 +2475,16 @@ func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 		changes.PriorityNotifications = changes.PriorityNotifications.In(l)
 		changes.PriorityActivity = changes.PriorityActivity.In(l)
 		changes.Transcripts = transcriptsIn(changes.Transcripts, l)
+		copied := false
+		for i, change := range f.Changes.Sessions {
+			if in := change.Value.withErrorIn(l); in != change.Value {
+				if !copied {
+					changes.Sessions = slices.Clone(changes.Sessions)
+					copied = true
+				}
+				changes.Sessions[i].Value = in
+			}
+		}
 		f.Changes = &changes
 	}
 	return f

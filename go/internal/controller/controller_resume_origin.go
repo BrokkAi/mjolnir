@@ -108,7 +108,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 		return nil, err
 	}
 	verified := resumeRepositoryBundles{
-		checkpointSHA256: checkpointMetadata.Sha256,
+		checkpointSHA256: restoreSourceIdReceiptKey(resumeRestoreSourceId(restoreSourceLegacyArchive{value: checkpointMetadata})),
 		repositories:     repositories,
 	}
 	var archived *checkpoint.CheckpointRepositoryBundle

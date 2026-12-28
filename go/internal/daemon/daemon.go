@@ -569,7 +569,7 @@ func (l lifecycleKind) cancelledOnlyByItsOwner() bool {
 
 // What a refusal calls this operation, so a person told that a session is
 // busy learns which operation is holding it (#1010).
-func (l lifecycleKind) label() string {
+func (l lifecycleKind) labelText() l10n.Text {
 	switch l {
 	case lifecycleKindCreate:
 		return "create"
@@ -602,6 +602,8 @@ func (l lifecycleKind) label() string {
 	}
 	panic("unreachable lifecycle kind")
 }
+
+func (l lifecycleKind) label() string { return string(l.labelText()) }
 
 // logLabel names this operation in the log. A person reads a wake as a
 // restart, but the log must not: a failed wake once sent the search for a panic

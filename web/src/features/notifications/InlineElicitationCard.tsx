@@ -14,7 +14,7 @@ import { elicitationSubmissionKey, parseReviewerQuestionId, useUiStore } from '.
 import { ElicitationCard } from '../elicitation/ElicitationCard';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
-import { containerUpgradeHoldText } from '../lifecycle/ContainerUpgradeHold';
+import { recoveryHoldText } from '../lifecycle/ContainerUpgradeHold';
 import { decisionSessionStatusLabel, elicitationTimestamp, openRouteFor, relativeTime, resumeRouteLabel } from './notificationsLogic';
 
 function findMatchingRequest(
@@ -181,7 +181,7 @@ export function InlineElicitationCard({
         {answered
           ? t('Answer sent.')
           : activeRequest
-          ? containerUpgradeHoldText(targetRow) ?? (resume
+          ? recoveryHoldText(targetRow) ?? (resume
             ? t('Resume the session to answer.')
             : t('This session cannot be answered here.'))
           : t('This question is no longer waiting.')}
