@@ -133,11 +133,11 @@ func AdoptReplacementNativeSession(ctx context.Context, sessionID, opened string
 // abandoned failed boot can be retried. The boot of a parked session's Move is
 // left to Move recovery, whether it is ready or failed.
 // Only an activation returns a new AWS selection.
-func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot) (*core.WorkerAWS, error) {
+func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot, receipt *ParkedMoveReceipt) (*core.WorkerAWS, error) {
 	sessionID := owner.SessionID()
 	ctx := owner.ScopeBlocking(context.Background())
 	intent, err := LoadWorkerRestart(sessionID)
-	if err != nil || intent == nil {
+	if err != nil {
 		return nil, err
 	}
 	operational := snapshot.Operational.Get()
@@ -145,6 +145,28 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 		operational = &core.RelayOperationalState{}
 	}
 	ready, failed := core.SnapshotReadiness(operational)
+	if intent == nil {
+		// Earlier daemons could activate the destination and then fail
+		// to save the Move. Require a fresh native readiness observation.
+		if receipt == nil || !core.WorkerRestartNativeReady(operational) {
+			return nil, nil
+		}
+		if err := owner.VerifyTarget(target); err != nil {
+			return nil, err
+		}
+		_, err := submitDatabaseWrite("settle parked Move on reconnect", func(connection *Connection) (struct{}, error) {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return struct{}{}, err
+			}
+			defer tx.Rollback()
+			if err := activateParkedMoveWith(tx, sessionID, "", operational, receipt); err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, tx.Commit()
+		})
+		return nil, err
+	}
 	// Preserve the early return: a foreign or incomplete snapshot must not
 	// trigger a phase read or settle another target's intent.
 	if !core.WorkerRestartMachineIsObservable(workerLifecycleSameTarget(intent.Target, target), ready, failed) {
@@ -180,7 +202,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 				return nil, err
 			}
 		}
-		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID)
+		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID, operational, receipt)
 		if err != nil {
 			return nil, err
 		}
@@ -229,12 +251,12 @@ func (p *WorkerPermit) BeginRestart(ctx context.Context, target core.TargetLocat
 }
 
 // BeginUnpark allocates a boot ID together with the parked-to-running transition.
-func (p *WorkerPermit) BeginUnpark(ctx context.Context, target core.TargetLocator, destination *core.SessionRecord, stagedAwsProfile **string) error {
+func (p *WorkerPermit) BeginUnpark(ctx context.Context, target core.TargetLocator, destination *core.SessionRecord, stagedAwsProfile **string, parkedAt *core.ParkedMoveCut) error {
 	if err := p.VerifyTarget(target); err != nil {
 		return err
 	}
 	return p.beginBoot(func(id string) error {
-		return BeginSessionUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target}, destination, stagedAwsProfile)
+		return BeginSessionUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target, ParkedAt: parkedAt}, destination, stagedAwsProfile)
 	})
 }
 

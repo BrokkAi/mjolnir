@@ -2296,6 +2296,7 @@ export type ControllerAction =
   | { action: 'push-test'; endpoint: string }
   | { action: 'priority-action'; priority_action: PriorityActionRequest }
   | { action: 'dismiss-notification'; session_id: string; target: NotificationDismissal }
+  | { action: 'dismiss-launch-failure'; id: string }
   | { action: 'set-session-notifications-ignored'; work_complete_only?: boolean; session_id: string; ignored: boolean }
   | { action: 'record-operator-activity' }
   | { action: 'set-operator-away'; away: boolean }

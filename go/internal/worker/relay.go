@@ -1427,7 +1427,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	}
 	var pendingParkedMove *core.ParkedMoveLaunch
 	if parkedMove != nil {
-		if _, done := snapshot.HandledCommands["parked-move:"+parkedMove.OperationID]; !done {
+		if _, done := snapshot.HandledCommands[core.ParkedMoveAppliedMarker(parkedMove.OperationID)]; !done {
 			pending := *parkedMove
 			pendingParkedMove = &pending
 		}

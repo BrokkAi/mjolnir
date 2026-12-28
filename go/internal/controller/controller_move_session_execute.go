@@ -141,7 +141,7 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 		return held
 	}
 	worker.installed()
-	return c.finishParkedInPlaceMove(ctx, admission, operation, executor, worker)
+	return nil
 }
 
 // What `execute_move` runs once the session's worker permit is held (the
