@@ -240,6 +240,7 @@ const (
 	observationAbsent
 	observationRetained
 	observationMissingCheckout
+	observationMissingCheckoutUnresolved // Preflight knows the checkout is gone, but not whether the worker survives.
 )
 
 // A preflight needs only the placement and restore decisions. Admission
@@ -306,6 +307,9 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		}
 		live, liveErr := resumeWorkerLive(workerstaging.ProbeInstalledWorkerLiveness(executor, &backend, session.ID, root))
 		environment, err := checkout.classify(c, session.ID, &backend, executor, live, liveErr)
+		if errors.Is(err, errResumeLivenessUnstaged) && session.State == core.SessionStateError && !changingPlacement {
+			return observationMissingCheckoutUnresolved
+		}
 		if err != nil {
 			return observationUnknown
 		}
@@ -409,8 +413,17 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 	if err != nil {
 		return nil, err
 	}
+	var common *restoreSelection
 	if ready {
-		return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+		if observe() == observationMissingCheckoutUnresolved {
+			common, err = c.commonResumeArchive(sessionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if common == nil {
+			return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+		}
 	}
 	if githubToken == nil {
 		// Raw-checkout preflight reads its selected recovery copy and does not
@@ -425,7 +438,39 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 			githubToken = c.lazySessionGithubToken(ctx, sessionID)
 		}
 	}
+	if common != nil {
+		return c.preflightRepositorySourcesWithSource(sessionID, targetID, true, githubToken, executor, common)
+	}
 	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().restoreScope(), nil, executor)
+}
+
+// An old worker may need a staged control to distinguish Git-only repair
+// from full restore. Offer replacement only for an archive both would use.
+func (c *Controller) commonResumeArchive(sessionID string) (*restoreSelection, error) {
+	session := c.State.Sessions.Index(sessionID)
+	if session.Checkpoint == nil {
+		return nil, nil
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if _, raw := checkout.ProjectDirectory(); raw {
+		return nil, nil
+	}
+	full, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return nil, err
+	}
+	git, err := selectRestoreSource(session, &c.Config, restoreScopeGitOnly, nil)
+	if err != nil {
+		return nil, err
+	}
+	id, legacy := resumeRestoreSourceId(full.Source).(restoreSourceIdLegacyArchive)
+	if !legacy || resumeRestoreSourceId(git.Source) != id {
+		return nil, nil
+	}
+	return &full, nil
 }
 
 // Retained placements can repair without repository credentials or an
@@ -465,7 +510,7 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, o
 	switch observe() {
 	case observationAbsent, observationMissingCheckout:
 		return core.ResumeRepositorySourceReceipt{}, false, nil
-	case observationUnknown, observationRetained:
+	case observationUnknown, observationRetained, observationMissingCheckoutUnresolved:
 	}
 	return AdvisoryResumeRepositoryReceipt(session), true, nil
 }

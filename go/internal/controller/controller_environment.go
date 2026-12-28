@@ -1858,9 +1858,14 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	return checkout.classify(controller, sessionID, &backend, executor, live, nil)
 }
 
+var errResumeLivenessUnstaged = errors.New("installed worker cannot report liveness")
+
 func resumeWorkerLive(output core.CommandOutput, err error) (bool, error) {
 	if err != nil {
 		return false, err
+	}
+	if output.Status == targets.WorkerControlUnstagedStatus {
+		return false, errResumeLivenessUnstaged
 	}
 	if output.Status != 0 {
 		return false, fmt.Errorf("worker liveness probe failed: %s", core.LossyUTF8(output.Stderr))

@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -92,6 +93,17 @@ func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
 	})
 }
 
+type barePreflightExecutor struct {
+	*ctlTestExecutor
+	stagingAttempts int
+}
+
+// Staged control commands yield before preparing the worker.
+func (e *barePreflightExecutor) YieldAdmissionIfResumable() bool {
+	e.stagingAttempts++
+	return false
+}
+
 func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -150,13 +162,17 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		row.TargetTemplateID = "local-bare"
 		row.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, preflightSessionID)}
 		probes := resumeMissingCheckoutExecutor()
-		for _, recovery := range []string{"checkout-partial", "recoverable", "partial"} {
+		check := func(t *testing.T, recovery string, profile *string, transportErr error, advisory bool) {
+			t.Helper()
 			missingCheckout := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 				if command.Program == "git" {
 					return core.ProcessExecutor{}.Execute(command)
 				}
 				switch command.Purpose {
 				case "probe Mjolnir worker daemon liveness":
+					if transportErr != nil {
+						return core.CommandOutput{}, transportErr
+					}
 					return core.CommandOutput{Status: targets.WorkerControlUnstagedStatus}, nil
 				case "probe Mjolnir worker root":
 					return core.CommandOutput{Stdout: []byte(recovery)}, nil
@@ -167,22 +183,84 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 				}
 				return output, err
 			}}
-			checkMoved := func(result core.ResumeRepositorySourcePreflight, err error) {
+			executor := &barePreflightExecutor{ctlTestExecutor: missingCheckout}
+			verify := func(result core.ResumeRepositorySourcePreflight, err error) {
 				t.Helper()
-				requireNoError(t, err)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if advisory {
+					ready, ok := result.(core.ResumeRepositorySourcePreflightReady)
+					if !ok || ready.Value.CheckpointSha256 != "" || len(ready.Value.Repositories) != 0 {
+						t.Errorf("got %#v, want empty advisory receipt", result)
+					}
+					return
+				}
 				repair, ok := result.(core.ResumeRepositorySourcePreflightRepositoryMoved)
 				if !ok || repair.Value.MissingCommit != moved.Value.MissingCommit {
-					t.Fatalf("missing bare checkout (%s): got %#v, want replacement confirmation for %s", recovery, result, moved.Value.MissingCommit)
+					t.Errorf("missing bare checkout (%s): got %#v, want replacement confirmation for %s", recovery, result, moved.Value.MissingCommit)
 				}
 			}
-			checkMoved(controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, row.TargetTemplateID, missingCheckout))
-			checkMoved(controller.PreflightResumeRepositorySourcesWithToken(ctx, preflightSessionID, nil, row.TargetTemplateID, nil, missingCheckout))
+			verify(controller.PreflightResumeRepositorySources(ctx, row.ID, profile, row.TargetTemplateID, executor))
+			verify(controller.PreflightResumeRepositorySourcesWithToken(ctx, row.ID, profile, row.TargetTemplateID, nil, executor))
+			if executor.stagingAttempts != 0 {
+				t.Errorf("preflight attempted staging %d times", executor.stagingAttempts)
+			}
+		}
+		for _, recovery := range []string{"checkout-partial", "recoverable", "partial"} {
+			t.Run(recovery, func(t *testing.T) {
+				check(t, recovery, nil, nil, false)
+			})
 		}
 		other := "other"
 		_, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, &other, row.TargetTemplateID, probes)
 		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.HasPrefix(refusal.Message(), "Resume repairs the existing environment.") {
 			t.Fatalf("changed profile with missing bare checkout: %v", err)
 		}
+
+		// POSIX SSH exercises legacy status 78 even on Windows, where local
+		// liveness can answer without invoking the executor. A non-remote
+		// archive requires the host repository base on SSH too.
+		row.TargetTemplateID = "ssh-bare"
+		row.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + row.ID}
+		repo := NetworkCheckpointRepository(row.ID)
+		repo.Metadata.RemoteWorkspace = false
+		archive := writeCheckpointArchive(t.TempDir(), row.ID, 0, []checkpoint.RepositorySnapshot{repo}, nil)
+		row.Checkpoint = &archive
+		t.Run("empty root with moved repository", func(t *testing.T) {
+			check(t, "nothing", nil, nil, false)
+		})
+		t.Run("empty root without archive", func(t *testing.T) {
+			row.Checkpoint = nil
+			defer func() { row.Checkpoint = &archive }()
+			check(t, "nothing", nil, nil, true)
+		})
+		t.Run("empty root with transport error", func(t *testing.T) {
+			check(t, "nothing", nil, errors.New("connection lost"), true)
+		})
+		t.Run("empty root with changed profile", func(t *testing.T) {
+			check(t, "nothing", &other, nil, true)
+		})
+		t.Run("empty root with competing recovery copies", func(t *testing.T) {
+			installIsolatedWriter(t)
+			row.Checkpoint.CreatedAt = "2000-01-01T00:00:00Z"
+			requireNoError(t, store.SaveSession(row))
+			// Without worker fields the newer mirror can restore only Git.
+			manifest := checkpoint.Manifest{
+				Git:                 core.GitCaptureCaptured{},
+				RepositoriesCovered: []string{"project"},
+				Files:               slices.DeleteFunc(MirrorGitParts(row.ID, []string{"project"}), func(file checkpoint.ManifestFile) bool { return file.Path == "fields.json" }),
+			}
+			publishTestGeneration(t, row.ID, 1, "no-fields", mustMarshalManifest(t, &manifest))
+			gitOnly, err := selectRestoreSource(row, &config, restoreScopeGitOnly, nil)
+			requireNoError(t, err)
+			requireMirrorSource(t, gitOnly)
+			full, err := selectRestoreSource(row, &config, restoreScopeFullRestore, nil)
+			requireNoError(t, err)
+			requireLegacyArchiveSource(t, full)
+			check(t, "nothing", nil, nil, true)
+		})
 
 	})
 }
