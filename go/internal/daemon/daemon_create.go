@@ -385,7 +385,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
-		if err := store.Ec2ReplacementInFlightRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
+		if err := ec2LaunchRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
 		if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
@@ -513,7 +513,7 @@ func childReportLocation(loaded *controller.Controller, request sessiontypes.Reg
 	}
 	// Remote Windows report preparation connects before registration.
 	if existing == nil {
-		if err := store.Ec2ReplacementInFlightRefusal(core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
+		if err := ec2LaunchRefusal(core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
 			return childReportPreparation{}, err
 		}
 	}
@@ -1182,7 +1182,7 @@ prepareDestination:
 				return createRegistration{}, fmt.Errorf("profile %s harness changed from %s to %s", request.ProfileID, *expectedHarness, profile.Kind)
 			}
 		}
-		if err := store.Ec2ReplacementInFlightRefusal(loaded.Config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
+		if err := ec2LaunchRefusal(loaded.Config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
 			return createRegistration{}, err
 		}
 		releaseEc2Admission, err := r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
@@ -1590,6 +1590,10 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					}
 					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
 						return retryBegun{}, err
+					}
+					if record.TargetRuntime == nil {
+						runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(loaded.Config.Targets[record.TargetTemplateID], loaded.Config.Guardian)
+						record.TargetRuntime = &runtime
 					}
 					operationID, err := store.BeginFailedLaunchRetry(record, loaded.Config.Ec2TargetOperation(record.TargetTemplateID))
 					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
@@ -2115,6 +2119,6 @@ func checkEc2Launch(ctx context.Context, operation, target string) error {
 	if operation == "" {
 		return nil
 	}
-	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.Ec2ReplacementInFlightRefusal(operation, target) })
+	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, ec2LaunchRefusal(operation, target) })
 	return err
 }

@@ -550,7 +550,7 @@ func TestAClientThatSeesTheWorkerCloseFindsItsExitRecordAlreadyWritten(t *testin
 	script := filepath.Join(temp, "bridge.py")
 	// The bridge refuses the seeded model only once the test has connected,
 	// so the refusal happens while a client is attached.
-	if err := os.WriteFile(script, []byte(`import json, os, sys, time
+	if err := os.WriteFile(script, []byte(core.TestPythonGate(t)+`import json, sys
 for line in sys.stdin:
     request = json.loads(line)
     method = request["method"]
@@ -567,8 +567,7 @@ for line in sys.stdin:
              "options": [{"value": "default", "name": "Default"},
                          {"value": "selected", "name": "Selected"}]}]}
     elif method == "session/set_config_option":
-        while not os.path.exists(sys.argv[1]):
-            time.sleep(0.01)
+        wait_for_file(sys.argv[1])
         response["error"] = {"code": -32603, "message": "selected model refused"}
     else:
         response["result"] = {}

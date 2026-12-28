@@ -488,11 +488,7 @@ func DecisionResponseMailboxEvent(c DecisionCard, kind DecisionResponseKind, opt
 // MailboxEventBodyParentMessage so handback and FromParent never claim a
 // decision response as parent work.
 func (e *MailboxEvent) IsDecisionResponse() bool {
-	if e == nil || e.Source != "decision" {
-		return false
-	}
-	body, ok := e.Body.(MailboxEventBodySessionMessage)
-	return ok && body.From.Type == SenderUser
+	return e != nil && e.Source == "decision" && e.IsFromUser()
 }
 
 // DecisionResponseSummary is the readable content of a decision-response

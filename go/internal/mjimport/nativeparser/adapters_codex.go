@@ -5,6 +5,7 @@ package nativeparser
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"io/fs"
 	"iter"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // Codex reads Codex rollouts, live or archived.
@@ -402,8 +404,14 @@ func (a *Codex) Discover() Discovered {
 	if !ok {
 		return Discovered{}
 	}
-	if _, err := os.Stat(root); err != nil {
-		return Discovered{} // no store on this machine - normal
+	info, err := os.Stat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Windows can report a missing path when CODEX_HOME is a file.
+		info, err = os.Stat(filepath.Dir(root))
+		return Discovered{HadError: !errors.Is(err, fs.ErrNotExist) && (err != nil || !info.IsDir())}
+	}
+	if err != nil || !info.IsDir() {
+		return Discovered{HadError: true}
 	}
 	var files []string
 	hadError := false
@@ -487,7 +495,7 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 		switch jsStrOr(jsIndex(v, "type")) {
 		case "response_item":
 			payload := jsIndex(v, "payload")
-			switch jsStrOr(jsIndex(payload, "type")) {
+			switch kind := jsStrOr(jsIndex(payload, "type")); kind {
 			case "function_call":
 				var args any
 				if rawArgs, ok := jsStr(jsIndex(payload, "arguments")); ok {
@@ -542,15 +550,23 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 				}
 				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: codexCallID(payload), Name: toolName, Args: args}))
 			case "function_call_output", "custom_tool_call_output":
-				var output string
-				var isError bool
-				if value, ok := jsGet(payload, "output"); ok {
-					output, isError = codexUnwrapOutputValue(value)
+				output, isError, exception := codexUnwrapOutputValue(jsIndex(payload, "output"))
+				var snippet *string
+				if exception != "" {
+					if text, ok := transcript.ToolErrorSnippet(boundedRedactedOutput(exception)); ok {
+						snippet = &text
+					}
+				}
+				var orphanName string
+				if kind == "custom_tool_call_output" {
+					orphanName = kind
 				}
 				messages = append(messages, NewToolResultMessage(ts, ToolResult{
-					CallID:  codexCallID(payload),
-					Text:    boundedRedactedOutput(output),
-					IsError: isError,
+					orphanName:   orphanName,
+					errorSnippet: snippet,
+					CallID:       codexCallID(payload),
+					Text:         boundedRedactedOutput(output),
+					IsError:      isError,
 				}))
 			default:
 				// Reasoning and other rollout bookkeeping are not user
@@ -608,13 +624,13 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 	}
 
 	for i := range messages {
-		part, ok := messages[i].Tool.(*ToolEventPart)
-		if !ok {
+		result, ok := toolPartResult(&messages[i])
+		if !ok || result.CallID == nil {
 			continue
 		}
-		if result, ok := part.Part.(ToolPartResult); ok && result.Result.CallID != nil && failedMCPCalls[*result.Result.CallID] {
-			result.Result.IsError = true
-			messages[i].Tool = &ToolEventPart{Part: result}
+		if failedMCPCalls[*result.CallID] || evidence.patches.failed[*result.CallID] {
+			result.IsError = true
+			messages[i].Tool = &ToolEventPart{Part: ToolPartResult{Result: result}}
 		}
 	}
 	title := titleFromMessages(messages)
@@ -1079,11 +1095,7 @@ func (e *codexEvidence) observe(record any) {
 		if _, single := e.patches.single[id]; !single {
 			return
 		}
-		var output string
-		var isError bool
-		if value, ok := jsGet(payload, "output"); ok {
-			output, isError = codexUnwrapOutputValue(value)
-		}
+		output, isError, _ := codexUnwrapOutputValue(jsIndex(payload, "output"))
 		e.patches.result(payload, output, isError)
 	}
 }
@@ -1220,20 +1232,28 @@ func newCodexPatches() *codexPatches {
 func (p *codexPatches) call(payload any) {
 	var paths []string
 	codexTouchedBy(payload, &paths)
+	id := codexCallID(payload)
+	// A malformed direct patch can fail before it names any files.
+	direct := codexEqStr(jsIndex(payload, "name"), "apply_patch")
+	if id != nil && direct {
+		p.single[*id] = true
+	}
 	if len(paths) == 0 {
 		return
 	}
-	id := codexCallID(payload)
+	p.calls = append(p.calls, codexPatchCall{id: id, paths: paths})
+	if id == nil || direct {
+		return
+	}
 	text := ""
 	if value, ok := jsGet(payload, "input"); ok {
 		text, _ = jsStr(value)
 	} else if value, ok := jsGet(payload, "arguments"); ok {
 		text, _ = jsStr(value)
 	}
-	if id != nil && strings.Count(text, "*** Begin Patch") == 1 {
-		p.single[*id] = codexEqStr(jsIndex(payload, "name"), "apply_patch")
+	if strings.Count(text, "*** Begin Patch") == 1 {
+		p.single[*id] = false
 	}
-	p.calls = append(p.calls, codexPatchCall{id: id, paths: paths})
 }
 
 // result: a script or shell command can fail after its patch applied, or
@@ -1369,22 +1389,37 @@ func codexMCPResultText(result any, present bool) string {
 // one JSON chunk per `exec_command` the script ran, each with its own
 // `exit_code`, sometimes with other text blocks between. The preamble is
 // dropped, every chunk is unwrapped, and any nonzero exit code or a failed
-// script marks the result.
-func codexUnwrapOutputValue(output any) (string, bool) {
+// script marks the result. The third return value is the explicit script
+// exception, if present, before output truncation.
+func codexUnwrapOutputValue(output any) (string, bool, string) {
 	switch value := output.(type) {
 	case string:
-		return codexUnwrapOutput(value)
+		text, failed := codexUnwrapOutput(value)
+		return text, failed, ""
 	case []any:
 		var parts []string
-		isError := false
+		var exception string
+		var scriptFailed, isError bool
 		for _, block := range value {
 			text, ok := jsStr(jsIndex(block, "text"))
 			if !ok {
 				continue
 			}
 			if strings.HasPrefix(text, "Script completed\n") || strings.HasPrefix(text, "Script failed") {
-				isError = isError || strings.HasPrefix(text, "Script failed")
-				continue
+				scriptFailed = strings.HasPrefix(text, "Script failed")
+				isError = isError || scriptFailed
+				_, body, found := strings.Cut(text, "\nOutput:\n")
+				if !found {
+					continue
+				}
+				text = body
+			}
+			// Earlier command output can fill the entire retained output.
+			if scriptFailed {
+				if diagnostic, ok := strings.CutPrefix(text, "Script error:\n"); ok && strings.TrimSpace(diagnostic) != "" {
+					exception = diagnostic
+					text = diagnostic
+				}
 			}
 			chunk, chunkError := codexUnwrapOutput(text)
 			isError = isError || chunkError
@@ -1392,9 +1427,9 @@ func codexUnwrapOutputValue(output any) (string, bool) {
 				parts = append(parts, chunk)
 			}
 		}
-		return strings.Join(parts, "\n"), isError
+		return strings.Join(parts, "\n"), isError, exception
 	}
-	return "", false
+	return "", false, ""
 }
 
 // codexUnwrapOutput unwraps Codex's JSON-encoded command result while

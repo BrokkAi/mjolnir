@@ -175,6 +175,15 @@ func redactTokens(s string) string {
 var historyCredential = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\s*:[^\r\n]*|\bbasic\s+[a-z0-9+/]{4,}={0,2}|https?://[^/\s@]+@|(?:--(?:token|password|api-key)|-u|AWS_SECRET_ACCESS_KEY)[ =](?:"[^"]*"|'[^']*'|\S+)`)
 var historyFieldName = strings.NewReplacer("-", "", "_", "")
 
+// IsHistoryCredentialField identifies fields whose whole value is private.
+func IsHistoryCredentialField(name string) bool {
+	switch strings.ToLower(historyFieldName.Replace(name)) {
+	case "authorization", "proxyauthorization", "password", "passwd", "secret", "clientsecret", "apikey", "accesskey", "awssecretaccesskey", "token", "accesstoken", "refreshtoken", "idtoken", "privatekey", "cookie", "setcookie":
+		return true
+	}
+	return false
+}
+
 func RedactHistoryJSONValue(v any) any {
 	switch t := v.(type) {
 	case string:
@@ -185,10 +194,9 @@ func RedactHistoryJSONValue(v any) any {
 		}
 	case map[string]any:
 		for k, x := range t {
-			switch strings.ToLower(historyFieldName.Replace(k)) {
-			case "authorization", "proxyauthorization", "password", "passwd", "secret", "clientsecret", "apikey", "accesskey", "awssecretaccesskey", "token", "accesstoken", "refreshtoken", "idtoken", "privatekey", "cookie", "setcookie":
+			if IsHistoryCredentialField(k) {
 				t[k] = "[redacted:credential]"
-			default:
+			} else {
 				t[k] = RedactHistoryJSONValue(x)
 			}
 		}

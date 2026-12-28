@@ -1270,6 +1270,11 @@ func PageSpecificHelp(path []string, draft any) (string, bool) {
 
 // PageSpecificHelp is PageSpecificHelp in s's language.
 func (s SettingsText) PageSpecificHelp(path []string, draft any) (string, bool) {
+	if id, machine, ok := MachineOfPage(draft, path); ok {
+		if err := machine.WorkspacePrefixError(id); err != nil {
+			return s.loc.Reason(err), true
+		}
+	}
 	if len(path) == 1 && path[0] == "subagents" {
 		for _, task := range []string{"straightforward", "subtle", "oracle"} {
 			if settingsPath(draft, "_subagent_options", task) == nil {

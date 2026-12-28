@@ -134,6 +134,7 @@ type ec2CommandList struct {
 // keys, and target. It also cleans up an interrupted create; it accepts its
 // operation ID.
 type ec2CommandDestroy struct {
+	force bool
 	// forgetUncertain forgets an uncertain local operation and its keys
 	// without verifying or deleting AWS resources.
 	forgetUncertain bool
@@ -216,6 +217,7 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	meta.subcommand(destroyCmd)
 	destroyClap := clapOf(destroyCmd)
 	destroyClap.flag(&destroy.forgetUncertain, "forget_uncertain", "Forget an uncertain local operation and its keys, or one whose acknowledged instance EC2 did not list (checked by ID first), without deleting AWS resources")
+	destroyClap.flag(&destroy.force, "force", "Terminate the host even if sessions are still active, parked, or suspending on it")
 	destroyClap.positional("host", "Managed target name, EC2 instance ID, or interrupted create operation ID", storeString(&destroy.host), required())
 	destroy.aws.bind(destroyClap)
 	leaf(destroyCmd, func() error {
