@@ -664,13 +664,7 @@ func formatCheckoutKey(key CheckoutKey) string {
 
 // Quote the complete repository:checkout:path label once.
 func formatScopedPath(key CheckoutKey, path string) string {
-	parts := []string{}
-	for _, part := range []string{key.RepositoryID, key.CheckoutPath, path} {
-		if part != "" {
-			parts = append(parts, part)
-		}
-	}
-	return core.VisiblePath(strings.Join(parts, ":"))
+	return key.ScopedPath(path)
 }
 
 // worktreeGitInvocation is the git command that addresses a worktree's
@@ -2205,11 +2199,7 @@ func (s *savedOperations) addTo(stash []SnapshotStashEntry) []SnapshotStashEntry
 func (s *savedOperations) notices(skipped bool) []string {
 	var notices []string
 	if len(s.operations) > 0 {
-		names := make([]string, 0, len(s.operations))
-		for _, operation := range s.operations {
-			names = append(names, operation.DisplayName())
-		}
-		notice := fmt.Sprintf("The Git operation in progress (%s) was not saved.", strings.Join(names, ", "))
+		notice := fmt.Sprintf("The Git operation in progress (%s) was not saved.", core.GitOperationNames(s.operations))
 		if !skipped {
 			notice += " Uncommitted changes to tracked files were saved as ordinary edits."
 		}

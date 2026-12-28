@@ -1,22 +1,22 @@
 === untracked, accepted, and another file appears ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 submitted: discard true, abort false
 
 === untracked, declined ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] n
 refused: move cancelled before interruption
 
@@ -24,49 +24,49 @@ refused: move cancelled before interruption
 dry run:
 Dropped /saved/ library on the bare target.
 would be lost (ignored files are never kept):
-  - notes  draft.txt
-  - "a\x1b[2Jb\r\n\t\u009b\u202e"
-  - vendor/tool (nested repository)
-  - stash 01234567 (WIP)
+  - api:linked:notes  draft.txt
+  - "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  - api:linked:vendor/tool (nested repository)
+  - api:linked: stash 01234567 (WIP)
 in-progress operations (would not be kept):
-  - rebase (workspace)
+  - workspace: rebase
 interactive:
-In-progress Git operation (rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
+In-progress Git operation (workspace: rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
 Continue without the Git operations in progress across this session? [y/N] y
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 Dropped /saved/ library on the bare target.
 submitted: discard true, abort true
 
 === both, only the operation accepted ===
-In-progress Git operation (rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
+In-progress Git operation (workspace: rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
 Continue without the Git operations in progress across this session? [y/N] y
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] n
 refused: move cancelled before interruption
 
 === a rebase starts after the first answer ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
-In-progress Git operation (rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
+In-progress Git operation (workspace: rebase) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.
 Continue without the Git operations in progress across this session? [y/N] y
 submitted: discard true, abort true
 
@@ -78,12 +78,12 @@ refused: cannot move until these blockers are resolved:
 
 === a blocker appears after the answer ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 refused: cannot move until these blockers are resolved:
   Dirty submodule
@@ -92,23 +92,23 @@ refused: cannot move until these blockers are resolved:
 
 === preparing again fails ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 failed: the destination is gone
 
 === the source is lost after the answer ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 refused: Source host is gone. Resume will restore from the live checkpoint taken at 2026-12-24T00:00:00Z; later work is not included. Run `mj resume --session session-1 --target <target>` with a target other than podman.
 
@@ -117,33 +117,33 @@ submitted: discard true, abort false
 
 === --abort-operation ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 submitted: discard true, abort true
 
 === raw checkout, with two working sub-agents ===
 2 working sub-agents will be stopped; the session is told which when it resumes.
-In-progress Git operation (rebase) stays in the raw checkout and does not travel with the session.
+In-progress Git operation (workspace: rebase) stays in the raw checkout and does not travel with the session.
 untracked items staying in the raw checkout:
-  - notes  draft.txt
-  - "a\x1b[2Jb\r\n\t\u009b\u202e"
-  - vendor/tool (nested repository)
-  - stash 01234567 (WIP)
+  - api:linked:notes  draft.txt
+  - "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  - api:linked:vendor/tool (nested repository)
+  - api:linked: stash 01234567 (WIP)
 submitted: discard false, abort false
 
 === a managed checkout moves into a container ===
 4 untracked items will not be kept
-  notes  draft.txt
-  "a\x1b[2Jb\r\n\t\u009b\u202e"
-  vendor/tool (nested repository)
-  stash 01234567 (WIP)
+  api:linked:notes  draft.txt
+  "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  api:linked:vendor/tool (nested repository)
+  api:linked: stash 01234567 (WIP)
 Keep directory contents to discard (at least 12.0 MB):
-  Loose files in .mj/keep
+  workspace: Loose files in .mj/keep
 Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
 Clone https://github.com/example/repo.git (default branch main) into /workspace/session-1/repo on a detached head; push to https://github.com/example/repo.git.
 3 untracked items will not be copied into the container and will be lost.
@@ -153,10 +153,10 @@ submitted: discard true, abort false
 === a raw checkout moves into a container; the sub-agents' verdict cannot be read ===
 This Move stops the session's sub-agents, but how many of them are working could not be read: connection refused
 untracked items staying in the raw checkout:
-  - notes  draft.txt
-  - "a\x1b[2Jb\r\n\t\u009b\u202e"
-  - vendor/tool (nested repository)
-  - stash 01234567 (WIP)
+  - api:linked:notes  draft.txt
+  - "api:linked:a\x1b[2Jb\r\n\t\u009b\u202e"
+  - api:linked:vendor/tool (nested repository)
+  - api:linked: stash 01234567 (WIP)
 Clone https://github.com/example/repo.git (default branch main) into /workspace/session-1/repo on a detached head; push to https://github.com/example/repo.git.
 Staged (1) and unstaged (2) changes will be copied into the container.
 1 untracked item will not be copied into the container. It stays in the original checkout.

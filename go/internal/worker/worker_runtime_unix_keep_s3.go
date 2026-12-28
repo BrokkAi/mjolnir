@@ -706,56 +706,40 @@ func keepS3Response(ctx context.Context, relay *RelayCell, envelope core.RelayRe
 		return response, nil
 	}
 	root := RelayReadValue(relay, func(observer *DurableRelay) string { return observer.Root() })
-	operation, stop := context.WithCancel(ctx)
-	defer stop()
-	type result struct {
-		payload core.RelayResponsePayload
-		err     error
-	}
-	task := core.SpawnBlocking(func() result {
+	_, scan := envelope.Request.(core.RelayRequestKeepS3Scan)
+	out, interrupted := runRequestIO(ctx, frames, "keep S3 scan", !scan, func(operation context.Context) (core.RelayResponsePayload, error) {
 		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, runtimeReloadLayout().settings))
 		if err != nil {
-			return result{err: err}
+			return nil, err
 		}
 		cwd := launch.Cwd
 		if cwd == "" {
 			cwd, err = os.Getwd()
 			if err != nil {
-				return result{err: err}
+				return nil, err
 			}
 		}
-		dir, err := core.ResolveSessionKeepDir(cwd, launch.SessionID)
+		dir, err := core.ResolveSessionKeepDir(operation, cwd, launch.SessionID)
 		if err != nil {
-			return result{err: err}
+			return nil, err
 		}
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestKeepS3Scan:
-			payload, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
-			return result{payload: payload, err: err}
+			return keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
 		case core.RelayRequestKeepS3Upload:
 			uploads, err := keepS3Upload(operation, dir, request.Uploads)
-			return result{payload: core.RelayResponsePayloadKeepS3Uploaded{Uploads: uploads}, err: err}
+			return core.RelayResponsePayloadKeepS3Uploaded{Uploads: uploads}, err
 		default:
-			return result{err: errors.New("invalid keep S3 request")}
+			return nil, errors.New("invalid keep S3 request")
 		}
 	})
-	var interrupted *connectionFrame
-	select {
-	case <-task.Done():
-	case frame := <-frames:
-		interrupted = &frame
-		stop()
-	case <-ctx.Done():
-		stop()
+	if out == nil {
+		return response, interrupted
 	}
-	out, err := task.Join(context.Background())
-	if err == nil {
-		err = out.err
-	}
-	if err != nil {
+	if err := errors.Join(out.joinErr, out.err); err != nil {
 		response.Body = compactionError(core.RelayErrorCodeInvalidState, err.Error())
 	} else {
-		response.Body = core.RelayResponseBodyOk{Payload: out.payload}
+		response.Body = core.RelayResponseBodyOk{Payload: out.value}
 	}
 	return response, interrupted
 }

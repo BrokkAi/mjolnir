@@ -40,7 +40,7 @@ func TestWindowsAttachedCheckoutPositionUsesEncodedGit(t *testing.T) {
 		calls++
 		text := "0123456789abcdef\n"
 		if request.Args[2] == "symbolic-ref" {
-			text = "main\n"
+			text = "refs/heads/main\n"
 		}
 		return core.CommandOutput{Stdout: []byte(text), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}}
