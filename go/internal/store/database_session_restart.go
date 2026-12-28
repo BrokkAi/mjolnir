@@ -804,6 +804,13 @@ func (ContainerUpgradeCommitWaiting) isContainerUpgradeCommit()   {}
 func (ContainerUpgradeCommitCommitted) IsCommitted() bool { return true }
 func (ContainerUpgradeCommitWaiting) IsCommitted() bool   { return false }
 
+// ContainerUpgradeSourceMissing refuses an upgrade that has not committed
+// once its source container is gone: nothing could replace the container
+// without it.
+func ContainerUpgradeSourceMissing() core.Refusal {
+	return core.RefusalPreconditionf("The session's container no longer exists, so it was not upgraded. Cancel this upgrade, then Resume the session.").Final()
+}
+
 // TryCommitContainerUpgrade commits the replacement unless a session bound to
 // the same environment is using it. waking names the sessions the caller knows
 // are being started: a wake may start the container before it saves anything
@@ -825,6 +832,18 @@ func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (
 		if intent.OperationID != operationID || intent.ContainerUpgrade == nil ||
 			(intent.Phase != SessionRestartPhaseStopping && intent.Phase != SessionRestartPhaseRecreatingContainer) {
 			return nil, errors.New("container upgrade ownership changed or cancellation was accepted")
+		}
+		// The replacement needs its source until it commits, so a loss recorded
+		// before then ends the upgrade while it can still be cancelled. A
+		// committed upgrade owns the outcome either way.
+		if intent.Phase == SessionRestartPhaseStopping {
+			var lost bool
+			if err := tx.QueryRow("SELECT placement_loss IS NOT NULL FROM sessions WHERE session_id=?1", sessionID).Scan(&lost); err != nil {
+				return nil, err
+			}
+			if lost {
+				return nil, ContainerUpgradeSourceMissing()
+			}
 		}
 		peers, err := environmentPeers(tx, sessionID)
 		if err != nil {

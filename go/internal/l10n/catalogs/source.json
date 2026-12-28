@@ -20843,6 +20843,11 @@
         "internal/cli/import.go"
       ]
     },
+    "The session's container no longer exists, so it was not upgraded. Cancel this upgrade, then Resume the session.": {
+      "in": [
+        "internal/store/database_session_restart.go"
+      ]
+    },
     "The session's full ID": {
       "in": [
         "internal/cli/ui_command.go"

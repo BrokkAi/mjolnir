@@ -1324,6 +1324,20 @@ func TestCommittedContainerUpgrades(t *testing.T) {
 	dtOK(t, CancelSessionRestart(id))
 	check()
 	commit()
+	// A loss recorded under a committed upgrade (by an older build) does not
+	// take the replacement from it.
+	recordLoss := func(loss any) {
+		t.Helper()
+		dtOK(t, committedExecute(w.writer, "record loss", func(c *Connection) error {
+			_, err := c.Exec("UPDATE sessions SET placement_loss=?2 WHERE session_id=?1", id, loss)
+			return err
+		}))
+	}
+	recordLoss(string(core.SessionFailureTargetMissing))
+	if !dtMust(TryCommitContainerUpgrade(id, op, nil)).IsCommitted() {
+		t.Fatal("a recorded loss stopped a committed upgrade")
+	}
+	recordLoss(nil)
 	dtOK(t, AdvanceSessionRestart(id, op, SessionRestartPhaseRestoringInPlace))
 	check()
 	dtOK(t, FinishSessionRestart(id, op))

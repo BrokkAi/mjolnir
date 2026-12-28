@@ -234,6 +234,9 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			}
 		}
 	}
+	if !source && !recovering {
+		return false, store.ContainerUpgradeSourceMissing()
+	}
 	committed, err := commit()
 	if err != nil {
 		return false, err

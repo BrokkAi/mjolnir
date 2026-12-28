@@ -352,6 +352,15 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 	if _, changed, err := store.MarkSessionTargetMissing(lost.ID, "the source container was removed", "later"); err != nil || !changed {
 		t.Errorf("a pending upgrade hid a missing target: %v, %v", changed, err)
 	}
+	// The recorded loss stops the upgrade from committing over the source it
+	// cannot replace without, and leaves it cancellable.
+	commit, err := store.TryCommitContainerUpgrade(lost.ID, "upgrade-test", nil)
+	if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() {
+		t.Errorf("commit over a recorded missing source = %#v (%v), want a final refusal", commit, err)
+	}
+	if intent, err := store.LoadSessionRestart(lost.ID); err != nil || intent == nil || intent.Phase != store.SessionRestartPhaseStopping {
+		t.Errorf("upgrade after the refused commit = %+v (%v), want it still pending", intent, err)
+	}
 	if err := state.CancelContainerUpgrade(ctx, lost.ID); err != nil {
 		t.Fatal(err)
 	}

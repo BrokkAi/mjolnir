@@ -4533,6 +4533,7 @@
     "The session placement changed during suspension preparation; retry the suspension.": "La ubicación de la sesión cambió durante la preparación de la suspensión; vuelva a intentar suspenderla.",
     "The session was not imported.": "La sesión no se importó.",
     "The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:": "La sesión escribió en repositorios temporales bajo directorios temporales; no formarán parte del espacio de trabajo de la sesión al reanudarla:",
+    "The session's container no longer exists, so it was not upgraded. Cancel this upgrade, then Resume the session.": "El contenedor de la sesión ya no existe, así que no se actualizó. Cancela esta actualización y luego usa Reanudar en la sesión.",
     "The session's full ID": "El ID completo de la sesión",
     "The session's interrupted close was settled before this suspension started; retry the suspension.": "El cierre interrumpido de la sesión se resolvió antes de que empezara esta suspensión; vuelve a intentar suspenderla.",
     "The session's project does not fit runtime %s.": "El proyecto de la sesión no es compatible con el entorno de ejecución %s.",
