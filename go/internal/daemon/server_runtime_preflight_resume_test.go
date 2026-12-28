@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,4 +73,26 @@ func TestAResumePreflightWordsAConversionItsRecoveryCopyCannotMake(t *testing.T)
 	if spanish := unavailable.Words.In(l10n.For("es")); spanish == "" || spanish == unavailable.Detail {
 		t.Errorf("the refusal is not worded for a Spanish reader: %q", spanish)
 	}
+}
+
+func TestResumePreflightsAgreeWithResumeForMissingWorkerBinary(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+	session := runtimeTestSession("0123456789abcdef0123456789abcdef", core.DefaultWorkspaceID, core.SessionStateStopped)
+	session.TargetTemplateID = agreementChangedTarget
+	archive := controller.WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 7)
+	session.Checkpoint = &archive
+	saveAgreementSessions(t, session)
+	f := startAgreementRuntime(t)
+	profile, target := session.LastProfile, session.TargetTemplateID
+	web := f.web(session.ID, &profile, target)
+	tui := f.tui(session.ID, &profile, target)
+	resume := resumeAnswer(f.state.ResumeSession(t.Context(), request(session, profile, target)))
+	if resume.kind != "refused" || strings.Contains(resume.words, "missing-worker") || !strings.Contains(resume.words, "MJ_WORKER_BINARY") || !strings.Contains(resume.words, "cannot run sessions") {
+		t.Errorf("Resume answered %s, want a missing worker refusal", resume)
+	}
+	wantRefusal(t, "web preflight", web, resume.words)
+	wantRefusal(t, "terminal preflight", tui, resume.words)
 }

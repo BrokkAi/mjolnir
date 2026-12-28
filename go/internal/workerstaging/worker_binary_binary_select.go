@@ -140,31 +140,36 @@ func PreflightWorkerBinary(template core.TargetTemplate, executor core.CommandEx
 	return PreflightHostWorkerBinary(template, executor)
 }
 
+// WorkerSourceError reports a failed worker lookup after platform resolution.
+type WorkerSourceError struct{ err error }
+
+func (e *WorkerSourceError) Error() string { return e.err.Error() }
+func (e *WorkerSourceError) Unwrap() error { return e.err }
+
 // PreflightHostWorkerBinary is PreflightWorkerBinary without trusting a
 // release's image: a worker of this build must be available from the host.
 func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.CommandExecutor) (err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
 	defer cancel(&err)
-	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
+	arches := PreflightArchitectures(template)
+	requirement := workerRequirementForTemplate(template)
+	sshBare, ssh := template.(core.TargetTemplateSshBare)
+	if ssh {
 		platform, err := sshPlatformProbe(executor, sshBare)
 		if err != nil {
 			return err
 		}
-		availability, err := workerBinaryForArch(ctx, platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
-		if err != nil {
-			return err
-		}
-		_, err = materializeWorkerSource(ctx, availability)
-		return err
+		arches = []string{platform.Architecture}
+		requirement = WorkerBinaryRequirementForOs(platform.Os)
 	}
-	// Existing SSH bare hosts were resolved above. Containers and the
-	// disposable EC2 backend require portable Linux workers.
-	requirement := workerRequirementForTemplate(template)
-	var failure error
-	for _, arch := range PreflightArchitectures(template) {
+	var lookupErr, materializeErr error
+	for _, arch := range arches {
 		availability, err := workerBinaryForArch(ctx, arch, requirement)
-		if err == nil {
+		if err != nil {
+			lookupErr = err
+		} else {
 			_, err = materializeWorkerSource(ctx, availability)
+			materializeErr = err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -172,14 +177,16 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 		if err == nil {
 			return nil
 		}
-		failure = err
 	}
-	if failure != nil {
-		// The message is the one provisioning would have printed later, so
-		// the user reads the same fix, sooner.
-		return fmt.Errorf("preflight the worker binary before provisioning: %w", failure)
+	// A source was available if any architecture reached materialization.
+	failure := materializeErr
+	if failure == nil && lookupErr != nil {
+		failure = &WorkerSourceError{lookupErr}
 	}
-	return nil
+	if ssh || failure == nil {
+		return failure
+	}
+	return fmt.Errorf("preflight the worker binary before provisioning: %w", failure)
 }
 
 // WorkerSourceProblem is why no worker binary could serve a session on this
@@ -206,16 +213,39 @@ func WorkerSourceProblem(template core.TargetTemplate, executor core.CommandExec
 		}
 		return "", false
 	}
-	requirement := workerRequirementForTemplate(template)
-	failure, failed := "", false
-	for _, arch := range PreflightArchitectures(template) {
-		if _, err := WorkerBinaryForArch(arch, requirement); err != nil {
-			failure, failed = err.Error(), true
-			continue
-		}
-		return "", false
+	if err := templateWorkerSourceProblem(template, true); err != nil {
+		return err.Error(), true
 	}
-	return failure, failed
+	return "", false
+}
+
+// CheckWorkerSourceReadOnly checks host sources after the caller has ruled
+// out an image-supplied worker. It neither probes hosts nor pins replacements.
+// Reject only if every possible platform fails.
+func CheckWorkerSourceReadOnly(template core.TargetTemplate) error {
+	return templateWorkerSourceProblem(template, false)
+}
+
+func templateWorkerSourceProblem(template core.TargetTemplate, pinReplacement bool) error {
+	requirements := []WorkerBinaryRequirement{workerRequirementForTemplate(template)}
+	if ssh, ok := template.(core.TargetTemplateSshBare); ok {
+		if ssh.HostOS().IsWindows() {
+			requirements = []WorkerBinaryRequirement{WorkerBinaryRequirementWindows}
+		} else {
+			requirements = []WorkerBinaryRequirement{WorkerBinaryRequirementPortableLinux, WorkerBinaryRequirementDarwin}
+		}
+	}
+	var failure error
+	for _, requirement := range requirements {
+		for _, arch := range PreflightArchitectures(template) {
+			if _, err := resolveWorkerSource(context.Background(), arch, requirement, pinReplacement); err != nil {
+				failure = err
+				continue
+			}
+			return nil
+		}
+	}
+	return failure
 }
 
 // SSHWorkerPrerequisite is the worker an existing SSH host needs, with the

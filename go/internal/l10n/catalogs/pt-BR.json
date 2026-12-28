@@ -5647,6 +5647,7 @@
     "no managed orphan %s was found on target %q": "nenhum órfão gerenciado %s encontrado no destino %q",
     "no managed orphan %s with the resource %q was found on target %q": "nenhum órfão gerenciado %s com o recurso %q encontrado no destino %q",
     "no match": "nenhuma correspondência",
+    "no matching worker is available": "nenhum worker compatível está disponível",
     "no material findings": "nenhum achado importante",
     "no mbx on the host": "sem mbx no host",
     "no mj-managed host or local provisioning operation matches %s": "nenhum host gerenciado pelo mj nem operação local de provisionamento corresponde a %s",

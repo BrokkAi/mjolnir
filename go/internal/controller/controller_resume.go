@@ -528,6 +528,61 @@ func AdvisoryResumeRepositoryReceipt(session *core.SessionRecord) core.ResumeRep
 	}
 }
 
+// ValidateResumeWorker checks only launches that can be decided locally.
+// Retained environments may reattach without installing anything. Provisioning
+// resolves the actual host platform and worker before paid compaction.
+func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || resumeClassifiesEnvironment(session) {
+		return nil
+	}
+	template, err := c.Config.EnsureTargetEnabled(targetID)
+	if err != nil {
+		// Destination validation owns unavailable runtimes.
+		return nil
+	}
+	if container := template.Container(); container != nil && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
+		// Without probing the engine, refuse only if neither possible
+		// project image supplies a worker.
+		platforms := []string{"linux/amd64", "linux/arm64"}
+		if container.Platform != nil {
+			platforms = []string{*container.Platform}
+		} else if host, _, ok := core.TargetTemplateImageHost(template); ok && (host.Kind == core.ImageHostAppleContainer || host.Kind == core.ImageHostSshAppleContainer) {
+			platforms = []string{"linux/arm64"}
+		}
+		for _, platform := range platforms {
+			candidate, err := c.Config.SessionTarget(&session.BundleID, targetID, platform)
+			if err != nil {
+				return err
+			}
+			if workerstaging.ReleaseImageSuppliesWorker(candidate) {
+				return nil
+			}
+		}
+	} else if workerstaging.ReleaseImageSuppliesWorker(template) {
+		return nil
+	}
+	if err := workerstaging.CheckWorkerSourceReadOnly(template); err != nil {
+		return resumeWorkerSourceRefusal(targetID, err)
+	}
+	return nil
+}
+
+func resumeWorkerSourceRefusal(targetID string, cause error) error {
+	return core.RefusalUnusablef(
+		"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
+		targetID, l10n.Msg("no matching worker is available")).Wrap(cause)
+}
+
+// ValidateResumeMove protects the source of a cross-target Move. Only
+// the Move's own transfer may resume into its destination while held.
+func ValidateResumeMove(move *core.MoveOperation) error {
+	if move != nil && move.HoldsSourceEnvironment() {
+		return UnfinishedMoveResumeRefusal()
+	}
+	return nil
+}
+
 // UnfinishedMoveResumeRefusal is the answer for a session whose cross-target
 // Move has not finished and still holds its environment: only a retry of
 // that Move recovers it (core.MoveOperation.HoldsSourceEnvironment).

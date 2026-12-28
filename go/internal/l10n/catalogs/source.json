@@ -26396,6 +26396,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "no matching worker is available": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "no material findings": {
       "in": [
         "internal/review/driver.go"
@@ -29020,6 +29025,7 @@
     },
     "target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.": {
       "in": [
+        "internal/controller/controller_resume.go",
         "internal/server/server_validation.go"
       ]
     },

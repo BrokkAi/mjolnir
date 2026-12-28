@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -410,22 +411,26 @@ func TestResumePreflightsAgreeWithResumeForAFailedFirstLaunchWhoseTargetAccessCh
 }
 
 // An unfinished cross-target Move that holds the source environment makes
-// Resume refuse whatever the request says (controller_resume_session.go), and
-// the published verdict says so. Resume wakes a parked session without
-// looking at the Move, and a running session has nothing to resume.
+// Resume refuse even when the dashboard offers no action for an active
+// session. A local running worker needs no restore, and a parked wake keeps
+// its own placement rules.
 func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	held := func(id string, state core.SessionState) core.SessionRecord {
-		return agreementSession(id, state)
-	}
-	errored := held("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a1", core.SessionStateError)
-	stopped := held("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a2", core.SessionStateStopped)
-	running := held("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3", core.SessionStateRunning)
-	parked := held("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a4", core.SessionStateParked)
-	saveAgreementSessions(t, errored, stopped, running, parked)
-	for _, session := range []core.SessionRecord{errored, stopped, running, parked} {
+	// No-op and held-Move answers take precedence over a missing worker.
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+	errored := agreementSession("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a1", core.SessionStateError)
+	stopped := agreementSession("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a2", core.SessionStateStopped)
+	running := agreementSession("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3", core.SessionStateRunning)
+	parked := agreementSession("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a4", core.SessionStateParked)
+	disconnected := agreementSession("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a5", core.SessionStateDisconnected)
+	remote := agreementSession("a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a6", core.SessionStateRunning)
+	remote.TargetTemplateID = "ssh-bare"
+	remote.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + remote.ID}
+	sessions := []core.SessionRecord{errored, stopped, running, parked, disconnected, remote}
+	saveAgreementSessions(t, sessions...)
+	for _, session := range sessions {
 		move := retainedStartupTestMove(&session)
 		move.OperationID = "move-" + session.ID
 		move.Phase = core.MovePhaseFailed
@@ -437,31 +442,19 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 	}
 	f := startAgreementRuntime(t)
 
-	for _, session := range []core.SessionRecord{errored, stopped} {
-		if got := f.verdict(session.ID).Resume; got != wiretypes.SessionOfferMoveEnvironmentRetained {
-			t.Fatalf("%s verdict = %v, want MoveEnvironmentRetained", session.State, got)
+	for _, session := range []core.SessionRecord{errored, stopped, disconnected, remote} {
+		wantOffer := wiretypes.SessionOfferMoveEnvironmentRetained
+		if session.State == core.SessionStateDisconnected || session.State == core.SessionStateRunning {
+			wantOffer = wiretypes.SessionOfferActive
+		}
+		if got := f.verdict(session.ID).Resume; got != wantOffer {
+			t.Fatalf("%s verdict = %v, want %v", session.State, got, wantOffer)
 		}
 		placements := append([]placementChange{{"kept placement", session.LastProfile, session.TargetTemplateID}}, agreementChanges...)
 		for _, placement := range placements {
 			t.Run(fmt.Sprintf("%s, %s", session.State, placement.name), func(t *testing.T) {
 				f.t = t
 				profile := placement.profile
-				// Resume refuses under the session's permit, after admission,
-				// so wait for the lifecycle's answer. A stopped session's
-				// Resume first runs its target's deferred cleanup, which
-				// answers for this fixture; a Move leaves its source Closing
-				// or Parked, not Stopped with a target.
-				if session.State == core.SessionStateError {
-					err := f.state.ResumeSession(t.Context(), request(session, placement.profile, placement.target))
-					resume := resumeAnswer(err)
-					wantRefusal(t, "Resume", resume, moveRetainedResumeRefusal)
-					if !resume.final {
-						t.Errorf("Resume refusal is not final: retrying cannot help while the Move holds the environment")
-					}
-					if refusal, ok := core.RefusalOf(err); ok && refusal.MessageIn(l10n.For("es")) != l10n.For("es").T(moveRetainedResumeRefusal) {
-						t.Errorf("Resume refusal is not worded in the reader's language: %q", refusal.MessageIn(l10n.For("es")))
-					}
-				}
 				web := f.web(session.ID, &profile, placement.target)
 				wantRefusal(t, "web preflight", web, moveRetainedResumeRefusal)
 				tui := f.tui(session.ID, &profile, placement.target)
@@ -469,9 +462,34 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 				if !tui.final {
 					t.Errorf("terminal preflight refusal is not final: retrying cannot help while the Move holds the environment")
 				}
+				// Wait for the lifecycle's answer, including the checks under the permit.
+				err := f.state.ResumeSession(t.Context(), request(session, placement.profile, placement.target))
+				resume := resumeAnswer(err)
+				wantRefusal(t, "Resume", resume, moveRetainedResumeRefusal)
+				if !resume.final {
+					t.Errorf("Resume refusal is not final: retrying cannot help while the Move holds the environment")
+				}
+				if refusal, ok := core.RefusalOf(err); ok && refusal.MessageIn(l10n.For("es")) != l10n.For("es").T(moveRetainedResumeRefusal) {
+					t.Errorf("Resume refusal is not worded in the reader's language: %q", refusal.MessageIn(l10n.For("es")))
+				}
 			})
 		}
 	}
+	// A published attachment can go stale while the request waits. Preflight
+	// sees a no-op, but admission must use the manager's current answer.
+	t.Run("remote attachment changed", func(t *testing.T) {
+		f.t = t
+		feedWithOwner(f.state, func(owner *runtimeStateOwner) {
+			owner.publishView(remote.ID, client.ManagedSessionView{Connected: true})
+		})
+		f.state.publishRevision()
+		wantReady(t, "web preflight", f.web(remote.ID, nil, remote.TargetTemplateID))
+		tui := f.tui(remote.ID, nil, remote.TargetTemplateID)
+		wantReady(t, "terminal preflight", tui)
+		wantAdvisoryReceipt(t, "terminal preflight", tui, remote.ID)
+		err := f.state.ResumeSession(t.Context(), request(remote, remote.LastProfile, remote.TargetTemplateID))
+		wantRefusal(t, "Resume", resumeAnswer(err), moveRetainedResumeRefusal)
+	})
 	// Controls: the Move rule must not refuse these.
 	for _, session := range []core.SessionRecord{running, parked} {
 		t.Run(fmt.Sprintf("%s session is not refused by the Move", session.State), func(t *testing.T) {
@@ -481,9 +499,14 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 				"web preflight":      f.web(session.ID, &profile, session.TargetTemplateID),
 				"terminal preflight": f.tui(session.ID, &profile, session.TargetTemplateID),
 			} {
-				if answer.words == moveRetainedResumeRefusal {
+				if session.State == core.SessionStateRunning {
+					wantReady(t, surface, answer)
+				} else if answer.words == moveRetainedResumeRefusal {
 					t.Errorf("%s refused a %s session for the Move: %s", surface, session.State, answer)
 				}
+			}
+			if session.State == core.SessionStateRunning {
+				wantReady(t, "Resume", resumeAnswer(f.state.ResumeSession(t.Context(), request(session, profile, session.TargetTemplateID))))
 			}
 		})
 	}

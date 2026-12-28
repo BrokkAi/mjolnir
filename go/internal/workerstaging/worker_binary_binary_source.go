@@ -1206,24 +1206,7 @@ func WorkerBinaryForArch(arch string, requirement WorkerBinaryRequirement) (Work
 }
 
 func workerBinaryForArch(ctx context.Context, arch string, requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
-	if snapshot := PinnedWorkerBinarySources.Get(); snapshot != nil {
-		pinned, pinnedErr := snapshot.Resolve(arch, requirement)
-		if PinnedSourceIsUsable(pinned, pinnedErr, isFile) {
-			return pinned, nil
-		}
-		// Either nothing resolved when the daemon started, or the file the
-		// pin named has been taken away since. Both used to fail every
-		// session on this daemon until someone restarted it, which is
-		// #1068: a build directory that a cache reaper removed took every
-		// later session with it. Look again instead.
-		return resolveWorkerSourceAgain(ctx, arch, requirement, pinnedErr)
-	}
-	current, err := os.Executable()
-	if err != nil {
-		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
-	}
-	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
-	return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
+	return resolveWorkerSource(ctx, arch, requirement, true)
 }
 
 // PinnedSourceIsUsable is whether a pinned worker source (Rust:
@@ -1246,23 +1229,33 @@ func PinnedSourceIsUsable(pinned WorkerBinaryAvailability, pinnedErr error, isFi
 	return false
 }
 
-// resolveWorkerSourceAgain resolves a worker source now, after the pinned
-// one turned out to be unusable. pinnedError is why, nil when the pin was
-// usable but its file is gone.
-//
-// A resolved local binary is copied into the daemon's own pinned cache, so
-// whatever removed the first one cannot remove this one too.
-func resolveWorkerSourceAgain(ctx context.Context, arch string, requirement WorkerBinaryRequirement, pinnedError error) (WorkerBinaryAvailability, error) {
+// A preview follows the same lookup as a launch but never locks the cache
+// or publishes a replacement for a missing startup pin.
+func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBinaryRequirement, pinReplacement bool) (WorkerBinaryAvailability, error) {
+	snapshot := PinnedWorkerBinarySources.Get()
+	var pinnedError error
+	if snapshot != nil {
+		pinned, err := snapshot.Resolve(arch, requirement)
+		if PinnedSourceIsUsable(pinned, err, isFile) {
+			return pinned, nil
+		}
+		// A missing source can appear after startup, or a cache reaper
+		// can remove a previously available file (#1068). Look again.
+		pinnedError = err
+	}
 	current, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
-	shared, err := pinnedCacheUseShared(ctx, cacheRoot)
-	if err != nil {
-		return nil, err
+	pin := snapshot != nil && pinReplacement
+	if pin {
+		shared, err := pinnedCacheUseShared(ctx, cacheRoot)
+		if err != nil {
+			return nil, err
+		}
+		defer shared.drop()
 	}
-	defer shared.drop()
 	resolved, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
 	if err != nil {
 		// Report what the daemon found at startup as well: it may name a
@@ -1273,7 +1266,7 @@ func resolveWorkerSourceAgain(ctx context.Context, arch string, requirement Work
 		return nil, err
 	}
 	local, ok := resolved.(WorkerBinaryAvailabilityLocal)
-	if !ok {
+	if !pin || !ok {
 		return resolved, nil
 	}
 	// Cancellation stops waiting for the cache, but a copy that has started

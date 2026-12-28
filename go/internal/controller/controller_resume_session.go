@@ -235,8 +235,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err != nil {
 		return none, err
 	}
-	if storedMove != nil && !transferringWorkspace && storedMove.HoldsSourceEnvironment() {
-		return none, UnfinishedMoveResumeRefusal()
+	if !transferringWorkspace {
+		if err := ValidateResumeMove(storedMove); err != nil {
+			return none, err
+		}
 	}
 	additionalMounts := options.AdditionalMounts
 	resourceAllocation := options.ResourceAllocation
@@ -995,6 +997,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
+		var missing *workerstaging.WorkerSourceError
+		if errors.As(err, &missing) {
+			return none, resumeWorkerSourceRefusal(targetID, err)
+		}
 		return none, err
 	}
 	nativeContinuity, err := c.Config.NativeContinuity(archiveManifest.Session.HarnessKind, archiveManifest.Session.ProfileID, profileID)

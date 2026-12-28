@@ -433,6 +433,54 @@ func TestARemoteRecoveryPlanDefersBinaryRefreshToTheRecoveryTask(t *testing.T) {
 	}
 }
 
+func TestSSHPreflightWorkerSourceError(t *testing.T) {
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing"))
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder", Os: core.SshHostOsPosix}}
+	if err := CheckWorkerSourceReadOnly(template); err == nil {
+		t.Fatal("an invalid override cannot serve any SSH platform")
+	}
+	probes := 0
+	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		probes++
+		return core.CommandOutput{Stdout: []byte("Linux x86_64\n")}, nil
+	}}
+	var missing *WorkerSourceError
+	err := PreflightWorkerBinary(template, executor)
+	if probes != 1 || !errors.As(err, &missing) || !strings.Contains(missing.Error(), "MJ_WORKER_BINARY") {
+		t.Fatalf("expected missing worker after one SSH probe, got %d probes and %v", probes, err)
+	}
+	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, errors.New("SSH unavailable")
+	}
+	if err := PreflightWorkerBinary(template, executor); err == nil || errors.As(err, &missing) {
+		t.Fatalf("expected SSH probe failure, got %v", err)
+	}
+}
+
+func TestReadOnlyWorkerSourceProblem(t *testing.T) {
+	const isolated = "MJ_TEST_READ_ONLY_WORKER_SOURCE"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	source := filepath.Join(t.TempDir(), "worker")
+	t.Setenv("MJ_WORKER_BINARY", source)
+	key := WorkerBinarySourceKey{Arch: rustArch(), Requirement: WorkerBinaryRequirementLocalHost}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{
+		key: {Error: "missing at startup"},
+	}})
+	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); err == nil || !strings.Contains(err.Error(), "missing at startup") || !strings.Contains(err.Error(), "MJ_WORKER_BINARY") {
+		t.Fatalf("expected startup and current lookup failures, got %v", err)
+	}
+	writeFixture(t, source, StampedWorker([]byte("replacement")))
+	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); err != nil {
+		t.Fatalf("replacement unavailable: %v", err)
+	}
+	if _, err := os.Stat(core.CurrentDataLayout().PinnedWorkersDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no worker cache after preview, stat returned %v", err)
+	}
+}
+
 // A daemon pins its worker sources once, at startup. A pin that no longer
 // names a file must send the lookup back to resolution rather than failing
 // every session until someone restarts the daemon (#1068).

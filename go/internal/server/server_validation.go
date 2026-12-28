@@ -481,9 +481,8 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 			if session := snapshot.Sessions.Rows.GetShared(typed.SessionID); session != nil && session.daemonDecidesResume() {
 				return nil
 			}
-			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
-				return err
-			}
+			// Resume checks the worker after deciding whether it will restore.
+			return requireListedWorkspace(ctx, state, typed.WorkspaceID)
 		case ControllerActionChangeWorkspace:
 			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
 				return err
@@ -516,21 +515,7 @@ func decidesOnConfiguration(action ControllerAction) bool {
 	}
 }
 
-// validationLaunchTarget (Rust `launch_target`, renamed: options.rs owns that name) is the target a launch, resume or move would put a session on.
-func validationLaunchTarget(action ControllerAction) *string {
-	switch typed := action.(type) {
-	case ControllerActionNew:
-		return &typed.TargetID
-	case ControllerActionResume:
-		return &typed.TargetID
-	case ControllerActionMove:
-		return typed.Request.Preparation.Selection.TargetTemplateID
-	default:
-		return nil
-	}
-}
-
-// requireWorkerSource refuses a New, Resume or Move whose target has no worker
+// requireWorkerSource refuses a New or Move whose target has no worker
 // binary the daemon can install, the way a missing runtime is refused: at
 // admission, with the reason, instead of admitting the session and failing it
 // seconds later.
@@ -540,29 +525,27 @@ func validationLaunchTarget(action ControllerAction) *string {
 // goroutine. A server built without a check (tests, the viewer alone) admits.
 func requireWorkerSource(ctx context.Context, state *serverState, snapshot *ViewerSnapshot, action ControllerAction) error {
 	check := state.workerSourceCheck
-	targetID := validationLaunchTarget(action)
-	if check == nil || targetID == nil {
+	if check == nil {
 		return nil
 	}
+	var target string
 	var bundleID *string
-	bundleOf := func(sessionID string) *string {
-		if session := snapshot.Sessions.Rows.GetShared(sessionID); session != nil {
-			id := session.BundleID
-			return &id
-		}
-		return nil
-	}
 	switch typed := action.(type) {
 	case ControllerActionNew:
-		id := typed.BundleID
-		bundleID = &id
-	case ControllerActionResume:
-		bundleID = bundleOf(typed.SessionID)
+		target, bundleID = typed.TargetID, &typed.BundleID
 	case ControllerActionMove:
-		bundleID = bundleOf(typed.Request.Preparation.Selection.SessionID)
+		selection := typed.Request.Preparation.Selection
+		if selection.TargetTemplateID == nil {
+			return nil
+		}
+		target = *selection.TargetTemplateID
+		if session := snapshot.Sessions.Rows.GetShared(selection.SessionID); session != nil {
+			id := session.BundleID
+			bundleID = &id
+		}
 	default:
+		return nil
 	}
-	target := *targetID
 	type answer struct{ problem *string }
 	answered := make(chan answer, 1)
 	go func() { answered <- answer{problem: check(target, bundleID)} }()
