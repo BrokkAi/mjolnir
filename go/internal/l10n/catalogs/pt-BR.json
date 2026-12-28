@@ -6143,6 +6143,7 @@
     "session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first": "a sessão %s foi suspensa automaticamente por inatividade e não tem destino ativo. Primeiro envie uma mensagem com send_message ou execute `mj resume %s`",
     "session %s: task %s; parent %s; %s": "sessão %s: tarefa %s; principal %s; %s",
     "session --subagent-%s override": "substituição --subagent-%s da sessão",
+    "session GitHub token refresh": "atualização do token do GitHub da sessão",
     "session ID must be 8-128 ASCII letters, digits, '-' or '_'": "o ID da sessão deve ter de 8 a 128 letras ASCII, dígitos, '-' ou '_'",
     "session and item are required": "a sessão e o item são obrigatórios",
     "session command queue is full": "a fila de comandos da sessão está cheia",
