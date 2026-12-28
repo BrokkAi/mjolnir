@@ -14,6 +14,7 @@ import (
 // and checkpoints: the goal under "mj_goal_state" beside the flattened
 // values (serde flatten).
 const ModelIdentityProjectionKey = "mj_model_identity"
+const ModeSelectorProjectionKey = "mj_mode_selector_id"
 
 type SessionModelIdentity struct {
 	OptionID string `json:"option_id,omitempty"`
@@ -24,11 +25,14 @@ type SessionModelIdentity struct {
 type SessionConfiguration struct {
 	Goal          *GoalState
 	ModelIdentity *SessionModelIdentity
-	Values        map[string]any
+	// ModeSelectorID distinguishes a catalogue selector from a legacy
+	// report across projection cuts. Values holds the actual mode.
+	ModeSelectorID string
+	Values         map[string]any
 }
 
 func (c *SessionConfiguration) IsEmpty() bool {
-	return len(c.Values) == 0 && c.Goal == nil && c.ModelIdentity == nil
+	return len(c.Values) == 0 && c.Goal == nil && c.ModelIdentity == nil && c.ModeSelectorID == ""
 }
 
 // MarshalJSON writes the goal first, then the flattened values in key order.
@@ -64,6 +68,11 @@ func (c SessionConfiguration) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if c.ModeSelectorID != "" {
+		if err := write(ModeSelectorProjectionKey, c.ModeSelectorID); err != nil {
+			return nil, err
+		}
+	}
 	keys := make([]string, 0, len(c.Values))
 	for key := range c.Values {
 		keys = append(keys, key)
@@ -85,6 +94,7 @@ func (c *SessionConfiguration) UnmarshalJSON(data []byte) error {
 	}
 	c.Goal = nil
 	c.ModelIdentity = nil
+	c.ModeSelectorID = ""
 	c.Values = map[string]any{}
 	for key, raw := range fields {
 		if key == ProjectionKey {
@@ -105,6 +115,12 @@ func (c *SessionConfiguration) UnmarshalJSON(data []byte) error {
 					return err
 				}
 				c.ModelIdentity = &identity
+			}
+			continue
+		}
+		if key == ModeSelectorProjectionKey {
+			if err := json.Unmarshal(raw, &c.ModeSelectorID); err != nil {
+				return err
 			}
 			continue
 		}

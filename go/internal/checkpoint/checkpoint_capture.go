@@ -458,11 +458,6 @@ func captureOneRepository(git GitCommandRunner, input RepositoryInput, consent *
 // capture: its metadata and pack, and no legacy Git payloads.
 func originDeltaRepositorySnapshot(repository *CheckpointRepositorySpec, location checkoutLocation, origin string, baseCommit string, snapshot WorkspaceSnapshot) RepositorySnapshotOf[stagedPayload] {
 	metadata := snapshot.Metadata
-	var branch *string
-	if metadata.Head.Kind == core.SnapshotHeadBranch {
-		name := metadata.Head.Name
-		branch = &name
-	}
 	return RepositorySnapshotOf[stagedPayload]{
 		Metadata: core.RepositoryMetadata{
 			ID:                   repository.ID,
@@ -471,7 +466,7 @@ func originDeltaRepositorySnapshot(repository *CheckpointRepositorySpec, locatio
 			Origin:               origin,
 			BaseCommit:           baseCommit,
 			HeadCommit:           metadata.Head.Commit,
-			Branch:               branch,
+			Branch:               metadata.Head.BranchName(),
 			OriginDelta:          &metadata,
 		},
 		OriginDeltaPack: snapshot.Pack,

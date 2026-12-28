@@ -2475,6 +2475,22 @@ func parseArchiveManifest(manifestBytes []byte) (core.ArchiveManifest, error) {
 	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
 		return core.ArchiveManifest{}, fmt.Errorf("parse Mjolnir archive manifest: %w", err)
 	}
+	// Windows writers used a backslash in attachment roles. Require the
+	// matching portable entry because a Unix filename can contain a backslash.
+	for i := range manifest.Payloads {
+		payload := &manifest.Payloads[i]
+		if payload.Role.Kind != core.PayloadRoleNativeArtifact {
+			continue
+		}
+		digest, ok := strings.CutPrefix(payload.Role.RelativePath, core.ArchiveAttachmentDir+`\`)
+		if !ok || !core.IsLowerHexSha256(digest) {
+			continue
+		}
+		relative := core.ArchiveAttachmentDir + "/" + digest
+		if payload.Path == "native/"+relative {
+			payload.Role.RelativePath = relative
+		}
+	}
 	if err := validateManifest(&manifest); err != nil {
 		return core.ArchiveManifest{}, err
 	}

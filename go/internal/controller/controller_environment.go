@@ -935,18 +935,18 @@ func sshTargetEc2Terminated(ssh *core.SshTarget) (bool, error) {
 }
 
 func TargetAvailability(controller *Controller, sessionID string, executor core.CommandExecutor) (targets.TargetAvailability, error) {
-	return targetAvailabilityWithStart(controller, sessionID, executor, true)
+	return targetAvailabilityForCheck(controller, sessionID, executor, targets.StartIfStopped)
 }
 
-func targetAvailabilityWithStart(controller *Controller, sessionID string, executor core.CommandExecutor, start bool) (targets.TargetAvailability, error) {
+func targetAvailabilityForCheck(controller *Controller, sessionID string, executor core.CommandExecutor, check targets.ContainerCheck) (targets.TargetAvailability, error) {
 	record := controller.State.Sessions.GetShared(sessionID)
 	if record == nil {
 		return 0, fmt.Errorf("unknown session %s", sessionID)
 	}
-	return targetAvailabilityForRecord(controller, record, executor, start)
+	return targetAvailabilityForRecord(controller, record, executor, check)
 }
 
-func targetAvailabilityForRecord(controller *Controller, record *core.SessionRecord, executor core.CommandExecutor, start bool) (targets.TargetAvailability, error) {
+func targetAvailabilityForRecord(controller *Controller, record *core.SessionRecord, executor core.CommandExecutor, check targets.ContainerCheck) (targets.TargetAvailability, error) {
 	sessionID := record.ID
 	if record.Target == nil {
 		return targets.TargetAvailabilityMissing, nil
@@ -955,45 +955,16 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 	if err != nil {
 		return 0, err
 	}
-	plan, err := targets.TargetRecoveryPlan(&locator, sessionID)
+	container, err := targets.ParkedContainerOf(&locator, sessionID)
 	if err != nil {
 		return 0, err
 	}
-	if plan != nil {
-		output, err := executor.Execute(&plan.Exists)
-		if err != nil {
-			return 0, fmt.Errorf("check retained target before Restart: %w", err)
+	if container != nil {
+		// The owner recovers a borrowed worker's container.
+		if check == targets.StartIfStopped && core.IsBorrowed(&locator) {
+			check = targets.CheckBeforeExec
 		}
-		switch {
-		case output.Status == 0 && !start:
-			return targets.TargetAvailabilityReachable, nil
-		case output.Status == 0:
-			outcome, err := targets.EnsureRecoveryTargetRunning(executor, plan)
-			if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
-				return targets.TargetAvailabilityMissing, nil
-			}
-			if err != nil {
-				return 0, err
-			}
-			if outcome == core.TargetRecoveryOutcomeMissing {
-				return targets.TargetAvailabilityMissing, nil
-			}
-			return targets.TargetAvailabilityReachable, nil
-		case output.Status == 1, output.Status == core.ContainerExistsRemovalInterrupted:
-			// Podman cannot start or inspect a container whose removal was
-			// interrupted, so only what is stored outside it can be reused.
-			return targets.TargetAvailabilityMissing, nil
-		case output.Status == 125:
-			return targets.TargetAvailabilityUnreachable, nil
-		case output.Status == 255 && locatorIsRemote(&locator):
-			return targets.TargetAvailabilityUnreachable, nil
-		default:
-			return 0, fmt.Errorf("could not confirm retained target availability before Restart (status %d): %s",
-				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-		}
-	}
-	if endpoint, ok := locator.ContainerEndpoint(); ok && endpoint.Engine == "container" {
-		return targets.AppleContainerAvailability(endpoint, executor, start)
+		return container.Availability(executor, check)
 	}
 	probe, err := core.CommandOnLocator(
 		core.SshTrafficClassControl,
@@ -1128,7 +1099,7 @@ func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessio
 	if err != nil {
 		return false, err
 	}
-	availability, err := targetAvailabilityWithStart(controller, sessionID, executor, false)
+	availability, err := targetAvailabilityForCheck(controller, sessionID, executor, targets.CheckBeforeExec)
 	if err != nil {
 		return false, err
 	}
@@ -1375,13 +1346,11 @@ func (c *Controller) ConfirmedTargetMissing(ctx context.Context, sessionID strin
 	if err != nil || core.IsBorrowed(&backend) {
 		return false, err
 	}
-	if container, err := targets.ParkedContainerOf(&backend, sessionID); err != nil || container == nil {
+	container, err := targets.ParkedContainerOf(&backend, sessionID)
+	if err != nil || container == nil {
 		return false, err
 	}
-	// Only the engine's existence answer: no inspection, and none of the
-	// recovery lock a Resume of the same container takes.
-	availability, err := targetAvailabilityForRecord(c, session, executor, false)
-	return err == nil && availability == targets.TargetAvailabilityMissing, err
+	return container.ConfirmedMissing(executor)
 }
 
 func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
@@ -1713,7 +1682,10 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if err != nil {
 		return nil, err
 	}
-	availability, availabilityErr := targetAvailabilityForRecord(controller, &effective, executor, false)
+	availability, availabilityErr := targetAvailabilityForRecord(controller, &effective, executor, targets.CheckRetention)
+	if errors.Is(availabilityErr, targets.ErrContainerOwnerMismatch) {
+		return nil, availabilityErr
+	}
 	if availabilityErr == nil {
 		switch availability {
 		case targets.TargetAvailabilityReachable:

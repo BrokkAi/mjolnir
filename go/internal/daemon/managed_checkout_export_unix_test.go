@@ -142,7 +142,7 @@ func TestMissingTargetAfterSessionError(t *testing.T) {
 [ "$MJ_TEST_ENGINE" != offline ] || exit 125
 case "$1 $2" in
 "container ls")
-    if [ "$MJ_TEST_ENGINE" = present ]; then echo "abc $MJ_TEST_NAME|running"; fi ;;
+    if [ "$MJ_TEST_ENGINE" = present ]; then echo "$MJ_TEST_LISTING"; else echo "[]"; fi ;;
 "container inspect"|"inspect "*) echo running ;;
 *) exit 125 ;;
 esac
@@ -156,7 +156,7 @@ esac
 		s := store.TestSession(id, "project")
 		s.Target, _ = upgradeTestTarget(t, id)
 		if id == "later-session" {
-			t.Setenv("MJ_TEST_NAME", s.Target.(core.TargetLocatorLocalPodman).ContainerID)
+			t.Setenv("MJ_TEST_LISTING", string(podmanTestListing(s.Target.(core.TargetLocatorLocalPodman).ContainerID, id, "running")))
 		}
 		s.State = core.SessionStateError
 		s.LastError = &detail
@@ -365,7 +365,7 @@ func TestALayoutFailureFindsAMissingTarget(t *testing.T) {
 	// The engine answers and lists no container: every container is gone.
 	core.InstallScriptOnlyFake(dir, "podman", `#!/bin/sh
 case "$1 $2" in
-"container ls") ;;
+"container ls") echo "[]" ;;
 *) exit 125 ;;
 esac
 `)

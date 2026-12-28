@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -219,5 +220,39 @@ func TestIncompleteAndOversizedEvidenceIsRejected(t *testing.T) {
 	e.Messages = e.Messages[1:]
 	if e.Validate() == nil {
 		t.Fatal("evidence without a user message accepted")
+	}
+}
+
+func TestPreparedRestartWire(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		q := CanonicalQueuedPrompt{CommandID: RestartContinuationID("task-root"), Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"task"}`)}, PreparedRestart: prepared}
+		raw, err := json.Marshal(q)
+		if err != nil || strings.Contains(string(raw), "prepared_restart") != prepared {
+			t.Fatalf("queue %s: %v", raw, err)
+		}
+		var restored CanonicalQueuedPrompt
+		if err := json.Unmarshal(raw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := restored.RelayCommand()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err = SerdeJSON(cmd)
+		if err != nil || strings.Contains(string(raw), "prepared_restart") != prepared {
+			t.Fatalf("command %s: %v", raw, err)
+		}
+		cmd, err = UnmarshalRelayCommandJSON(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocks, ok := RelayCommandPromptBlocksForCommand(cmd, restored.CommandID)
+		want := RestartRecoveryNote
+		if prepared {
+			want = "task"
+		}
+		if !ok || len(blocks) != 1 || !reflect.DeepEqual(blocks[0], relayTextBlock(want)) {
+			t.Fatalf("prepared %v: %+v", prepared, blocks)
+		}
 	}
 }
