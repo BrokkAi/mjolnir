@@ -300,11 +300,15 @@ describe('resume and session history', () => {
   });
 
   it.each([
-    ['failed_destroy', /Destroy failed.*Choose Destroy to finish cleanup/, false, undefined],
-    ['held', /Only Destroy can go on/, false, undefined],
-    ['committed', /Retry the upgrade or destroy the session/, true, null],
-    ['committed', /A container upgrade is in progress/, false, 'moving'],
-  ] as const)('says why a session with %s cannot be resumed and offers only what can go on', async (disposition, text, retry, transition) => {
+    [{ failed_destroy: true }, /Destroy failed.*Choose Destroy to finish cleanup/, false],
+    [{ failed_destroy: true, transition_failure: 'destroying' }, /Destroy failed.*Choose Destroy to finish cleanup/, false],
+    [{ failed_destroy: true, transition: 'destroying' }, /Destroying/, false],
+    [{ failed_destroy: true, transition: 'stopping' }, /Stopping/, false],
+    [{ container_upgrade: 'held', transition: 'destroying' }, /Destroying/, false],
+    [{ container_upgrade: 'held' }, /Only Destroy can go on/, false],
+    [{ container_upgrade: 'committed', transition: null }, /Retry the upgrade or destroy the session/, true],
+    [{ container_upgrade: 'committed', transition: 'moving' }, /A container upgrade is in progress/, false],
+  ] as const)('explains the hold %j and offers only available actions', async (verdict, text, retry) => {
     const held = (): ViewerSession => {
       const row = suspendedDetail();
       return {
@@ -312,11 +316,7 @@ describe('resume and session history', () => {
         state: 'error',
         lifecycle: 'failed',
         capabilities: { ...row.capabilities, resume: false, retry_container_upgrade: retry || undefined },
-        verdict: {
-          ...row.verdict,
-          ...(disposition === 'failed_destroy' ? { failed_destroy: true } : { container_upgrade: disposition }),
-          transition,
-        },
+        verdict: { ...row.verdict, ...verdict },
       };
     };
     seedStore([held()]);
@@ -340,7 +340,8 @@ describe('resume and session history', () => {
       fireEvent.click(retryButton);
       expect(useLifecycleModal.getState().modal).toEqual({ kind: 'retry-container-upgrade', sessionId: 's1' });
     }
-    if (transition) {
+    if ('transition' in verdict && verdict.transition) {
+      expect(notice).not.toHaveTextContent(/failed|Choose Destroy|Only Destroy|Retry the upgrade/i);
       expect(screen.queryByRole('button', { name: 'Destroy…' })).toBeNull();
       return;
     }

@@ -2734,7 +2734,8 @@
     "Destroying": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "Destroy…": {
@@ -6603,7 +6604,8 @@
     "Stopping": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "Stopping…": {

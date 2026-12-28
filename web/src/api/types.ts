@@ -229,7 +229,7 @@ export interface SessionVerdict {
    * destroy the session.
    */
   container_upgrade?: ContainerUpgradeDisposition;
-  /** Destroy failed without a retained container upgrade. */
+  /** Destroy has begun without a retained upgrade. The transition shows whether it is still running. */
   failed_destroy?: boolean;
   /** Whether the committed upgrade can be retried now; omitted when hidden. */
   container_upgrade_retry?: SessionOffer;
