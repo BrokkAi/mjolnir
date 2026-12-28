@@ -28,7 +28,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -3280,14 +3279,30 @@ func configValues(runner GitCommandRunner, checkout string, key string) ([]strin
 	return values, nil
 }
 
-// LiveCheckoutHasOrigin is whether capture can use a configured or explicitly
-// supplied origin.
-func LiveCheckoutHasOrigin(runner GitCommandRunner, checkout string) (bool, error) {
-	values, err := configValues(runner, checkout, "remote.origin.url")
+func configuredRemoteURLs(runner GitCommandRunner, checkout string, args []string) (core.RemoteURLs, error) {
+	output, err := runGit(runner, checkout, args, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return len(values) > 0, nil
+	return core.ParseRemoteURLs((*core.CommandOutput)(&output))
+}
+
+func configuredOrigin(runner GitCommandRunner, checkout string) (*string, error) {
+	urls, err := configuredRemoteURLs(runner, checkout, core.RemoteURLArgs("origin"))
+	return urls.FetchURL(), err
+}
+
+// LiveCheckoutHasOrigin reports whether the checkout has a configured fetch URL.
+func LiveCheckoutHasOrigin(runner GitCommandRunner, checkout string) (bool, error) {
+	origin, err := configuredOrigin(runner, checkout)
+	return origin != nil, err
+}
+
+func snapshotOrigin(configured, override *string, preferOverride bool) *string {
+	if configured == nil || (preferOverride && override != nil) {
+		return override
+	}
+	return configured
 }
 
 func branchTracking(runner GitCommandRunner, checkout string, refs map[string]string, cut PinnedWorkspaceCut) (map[string]BranchTracking, error) {
@@ -3770,11 +3785,8 @@ func inPlaceOnlyMode(runner GitCommandRunner, checkout string, ownership Checkou
 	if !ownership.Raw || originOverride != nil {
 		return false, nil
 	}
-	output, err := runGit(runner, checkout, []string{"remote", "get-url", "origin"}, nil)
-	if err != nil {
-		return false, err
-	}
-	return output.Status != 0, nil
+	hasOrigin, err := LiveCheckoutHasOrigin(runner, checkout)
+	return !hasOrigin, err
 }
 
 func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key CheckoutKey) (WorkspaceInventory, error) {
@@ -3999,29 +4011,15 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	ownership := CheckoutOwnershipRaw(launch)
-	configuredValues, err := configValues(runner, checkout, "remote.origin.url")
+	configured, err := configuredOrigin(runner, checkout)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
-	}
-	var configured *string
-	if len(configuredValues) > 0 {
-		configured = &configuredValues[0]
 	}
 	historyCutoff := cutoff != nil
 	var origin *string
 	if !historyCutoff {
-		var first, second *string
-		if acceptedOrigin {
-			first, second = originOverride, configured
-		} else {
-			first, second = configured, originOverride
-		}
-		switch {
-		case first != nil:
-			origin = first
-		case second != nil:
-			origin = second
-		default:
+		origin = snapshotOrigin(configured, originOverride, acceptedOrigin)
+		if origin == nil {
 			return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
 		}
 	}
@@ -4481,28 +4479,22 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		}
 		originURL, remote = &redacted, absolute
 	default:
-		configuredValues, err := configValues(runner, checkout, "remote.origin.url")
+		origin, err := configuredOrigin(runner, checkout)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		var origin string
-		switch {
-		case len(configuredValues) > 0:
-			origin = configuredValues[0]
-		case repository.OriginOverride != nil:
-			origin = *repository.OriginOverride
-		default:
-			return captureInPlaceMetadata(runner, repository)
-		}
 		remote = "origin"
-		if len(configuredValues) == 0 {
-			absolute, err := absoluteConfigURL(checkout, origin)
+		if origin == nil {
+			origin = repository.OriginOverride
+			if origin == nil {
+				return captureInPlaceMetadata(runner, repository)
+			}
+			remote, err = absoluteConfigURL(checkout, *origin)
 			if err != nil {
 				return WorkspaceSnapshot{}, err
 			}
-			remote = absolute
 		}
-		recorded, err := recordedOrigin(checkout, origin)
+		recorded, err := recordedOrigin(checkout, *origin)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
@@ -5772,19 +5764,11 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	// worktrees, even when their source config contains a relative URL.
 	var restoreOrigin *string
 	if !historyCutoff {
-		primaryOrigin, err := configValues(runner, checkout, "remote.origin.url")
+		configured, err := configuredOrigin(runner, checkout)
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
-		var origin *string
-		switch {
-		case preferOverride && originOverride != nil:
-			origin = originOverride
-		case len(primaryOrigin) > 0:
-			origin = &primaryOrigin[len(primaryOrigin)-1]
-		default:
-			origin = originOverride
-		}
+		origin := snapshotOrigin(configured, originOverride, preferOverride)
 		if origin != nil {
 			absolute, err := absoluteConfigURL(checkout, *origin)
 			if err != nil {
@@ -6189,20 +6173,18 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 // settles it first, so it fetches the session's origin (#3335).
 func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded RecordedOrigin) (bool, error) {
 	origin := recorded.URL()
-	seeded, err := runGit(runner, destination, []string{"config", "--get", "remote.origin.url"}, nil)
+	seeded, err := configuredOrigin(runner, destination)
 	if err != nil {
 		return false, err
 	}
-	originChanged := seeded.Status != 0
-	if !originChanged {
-		redacted, err := redactSnapshotURL(strings.TrimRightFunc(checkpointLossy(seeded.Stdout), unicode.IsSpace))
+	if seeded != nil {
+		redacted, err := redactSnapshotURL(*seeded)
 		if err != nil {
 			return false, err
 		}
-		originChanged = redacted != origin
-	}
-	if !originChanged {
-		return false, nil
+		if redacted == origin {
+			return false, nil
+		}
 	}
 	// The seed's push URL and tracking refs describe the seed's remote. Keep
 	// neither under the session's origin: a push must not reach the old

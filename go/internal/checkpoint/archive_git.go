@@ -848,29 +848,14 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 // is configured, which would lose the distinction that lets a managed
 // workspace keep its host's default push destination after restore.
 func collectGitPushURLs(runner GitCommandRunner, repository string) ([]string, error) {
-	output, err := runGit(runner, repository, []string{"config", "--local", "--get-all", "remote.origin.pushurl"}, nil)
+	urls, err := configuredRemoteURLs(runner, repository, core.LocalOriginPushURLArgs())
 	if err != nil {
 		return nil, err
 	}
-	switch output.Status {
-	case 0:
-		text, err := gitDecodeUTF8(output.Stdout)
-		if err != nil {
-			return nil, fmt.Errorf("decode Git push URLs: %w", err)
-		}
-		var urls []string
-		for _, url := range gitLines(text) {
-			if strings.TrimSpace(url) == "" {
-				continue
-			}
-			urls = append(urls, core.RedactOriginCredentials(strings.TrimSpace(url)))
-		}
-		return urls, nil
-	case 1:
-		return nil, nil
-	default:
-		return nil, gitFailure("read Git push URLs", &output)
+	for i, url := range urls {
+		urls[i] = core.RedactOriginCredentials(url)
 	}
+	return urls, nil
 }
 
 // RemoteWorkspaceBase reads the immutable launch base recorded on a managed
