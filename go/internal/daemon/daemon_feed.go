@@ -36,6 +36,9 @@ type priorityTailRevCache struct {
 	revs  map[string]uint64
 }
 
+// Each published sender owns an immutable set of requested IDs and prefixes.
+type messageDependencies = core.SnapshotMap[string, map[string]struct{}]
+
 type runtimeHistory struct {
 	priorityTailRevs         map[string]priorityTailRevCache
 	prioritySessions         map[string]core.PriorityProjectionSession
@@ -74,6 +77,7 @@ type runtimeHistory struct {
 	metadataSizes  metadataSizeCache
 	lastInputs     *runtimeCaptureInputs
 	full           wiretypes.RuntimeProjection
+	messageDeps    messageDependencies
 	// The open cards in full were read from this store at this card change
 	// sequence. While no decision write commits (decisionCardsStoreRev) and
 	// no session changes state or archival, they are still the open cards;
@@ -1007,7 +1011,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	full.Sessions = sessions
 	stampNeedsPerson(&full, &history.full)
-	history.nameMessages(&full)
+	nextDeps := history.nameMessages(&full)
 	if err := history.retain(full, browser); err != nil {
 		return wiretypes.RuntimeCursor{}, err
 	}
@@ -1027,6 +1031,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history.recordActivityTransitions(&full)
 	history.launchArrivals = nil
 	history.full = full
+	history.messageDeps = nextDeps
 	history.lastInputs = &inputs
 	history.decisionCardsLoaded = true
 	history.decisionCardsStoreRev = storeRev
@@ -1339,8 +1344,13 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 // a name. LoadState uses the committed writer in the daemon and the local
 // database in the terminal, whose runtime feed omits out-of-scope children.
 type messageNames struct {
-	state *core.StateState
-	err   error
+	requested map[string]struct{}
+	state     *core.StateState
+	err       error
+}
+
+func messageLabel(record *core.SessionRecord) string {
+	return core.BoundedOneLine(record.NoticeName(), core.MessageNameChars)
 }
 
 func (m *messageNames) name(item *core.TranscriptItem) *core.TranscriptItem {
@@ -1355,14 +1365,15 @@ func (m *messageNames) name(item *core.TranscriptItem) *core.TranscriptItem {
 		}
 		// Delivery owns exact ID, prefix and hidden-session semantics.
 		requested = strings.TrimSpace(requested)
+		// A missing or ambiguous prefix can become resolvable later.
+		if m.requested != nil {
+			m.requested[requested] = struct{}{}
+		}
 		id, err := resolveSessionTarget(m.state, targetResolutionScopeAgentPeer{}, requested)
 		if err != nil {
 			return ""
 		}
 		record := m.state.Sessions.Index(id)
-		if record.IsNamedByID() {
-			return ""
-		}
 		// A legacy prefix may now identify a different, newer session.
 		if len(requested) < len(id) && item.CreatedAtMs > 0 {
 			created, ok := core.ParseChronoRFC3339(record.CreatedAt)
@@ -1370,7 +1381,7 @@ func (m *messageNames) name(item *core.TranscriptItem) *core.TranscriptItem {
 				return ""
 			}
 		}
-		return record.MessageName()
+		return messageLabel(record)
 	})
 }
 
@@ -1388,6 +1399,10 @@ func nameStoredMessages(items []*core.TranscriptItem) error {
 
 func namedTail(tail wiretypes.SessionTail, state *core.StateState) wiretypes.SessionTail {
 	names := messageNames{state: state}
+	return names.renderTail(tail)
+}
+
+func (names *messageNames) renderTail(tail wiretypes.SessionTail) wiretypes.SessionTail {
 	for key, row := range tail.Items.All() {
 		if named := names.name(*row); named != *row {
 			tail.Items.Insert(key, named)
@@ -1399,7 +1414,7 @@ func namedTail(tail wiretypes.SessionTail, state *core.StateState) wiretypes.Ses
 // Reuse the last rendered tails until their source or the names visible to
 // them change. Always start from the unmodified actor snapshot, so losing a
 // recipient restores the recorded label.
-func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) {
+func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) messageDependencies {
 	var before wiretypes.RuntimeProjection
 	if h.lastInputs != nil {
 		before = h.lastInputs.capture.full
@@ -1407,21 +1422,52 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) {
 	state := core.StateState{Sessions: full.Records, Subagents: full.Subagents}
 	named := h.full.Transcripts
 	sameName := func(a, b *core.SessionRecord) bool {
-		return a.CreatedAt == b.CreatedAt && a.IsNamedByID() == b.IsNamedByID() && a.MessageName() == b.MessageName()
+		return a.CreatedAt == b.CreatedAt && messageLabel(a) == messageLabel(b)
 	}
 	sameVisibility := func(a, b *core.SubagentMetadata) bool {
 		return a.Kind.IsHiddenFromAgents() == b.Kind.IsHiddenFromAgents()
 	}
-	if !before.Subagents.Equal(full.Subagents, sameVisibility) || !before.Records.Equal(full.Records, sameName) {
-		named = full.Transcripts
-		before.Transcripts.Clear()
+	changed := make(map[string]struct{})
+	for id := range before.Records.Changes(full.Records, sameName) {
+		changed[id] = struct{}{}
 	}
-	for id, tail := range before.Transcripts.Changes(full.Transcripts, wiretypes.SessionTailEqual) {
+	for id := range before.Subagents.Changes(full.Subagents, sameVisibility) {
+		changed[id] = struct{}{}
+	}
+	dirty := make(map[string]struct{})
+	for id := range before.Transcripts.Changes(full.Transcripts, wiretypes.SessionTailEqual) {
+		dirty[id] = struct{}{}
+	}
+	if len(changed) > 0 {
+	senders:
+		for sender, requests := range h.messageDeps.All() {
+			for requested := range *requests {
+				for id := range changed {
+					if sessionIDMatches(id, requested) {
+						dirty[sender] = struct{}{}
+						continue senders
+					}
+				}
+			}
+		}
+	}
+
+	nextDeps := h.messageDeps
+	for sender := range dirty {
+		tail := full.Transcripts.GetShared(sender)
 		if tail == nil {
-			named.Remove(id)
+			named.Remove(sender)
+			nextDeps.Remove(sender)
+			continue
+		}
+		names := messageNames{state: &state, requested: make(map[string]struct{})}
+		named.Insert(sender, names.renderTail(*tail))
+		if len(names.requested) == 0 {
+			nextDeps.Remove(sender)
 		} else {
-			named.Insert(id, namedTail(*tail, &state))
+			nextDeps.Insert(sender, names.requested)
 		}
 	}
 	full.Transcripts = named
+	return nextDeps
 }

@@ -2402,3 +2402,127 @@ func TestTheRowFollowsTheWorkersImminentTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedRetainPreservesMessageDependencies(t *testing.T) {
+	if isolateRuntimeFeedTest(t, feedTestModule) {
+		return
+	}
+	const sender = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const recipient = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	state := testRuntimeState(t)
+	cpu, receiver := async.NewWatch(core.SnapshotMap[string, wiretypes.SessionCpuView]{})
+	state.sessionManager.SessionCPU = receiver
+	insertTestSession(state, runtimeTestSession(sender, "workspace", core.SessionStateRunning))
+	record := runtimeTestSession(recipient, "workspace", core.SessionStateRunning)
+	record.Title = "Original"
+	insertTestSession(state, record)
+	tail := messageTailForTest(sender, `{"session_id":"`+recipient+`"}`)
+	check := func() {
+		t.Helper()
+		feedWithOwner(state, func(owner *runtimeStateOwner) { owner.transcripts.Insert(sender, tail) })
+		full, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := full.Transcripts.Index(sender).Materialized()
+		if summary := got.Transcript[0].Body.(core.TranscriptBodyTool).Presentation.Summary; summary != "mj_send_message "+record.Title {
+			t.Fatalf("summary = %q, want recipient %q", summary, record.Title)
+		}
+	}
+	check()
+
+	// Dropping the tail would forget the recipient, but encoding the delta fails.
+	feedWithOwner(state, func(owner *runtimeStateOwner) { owner.transcripts.Remove(sender) })
+	bad := cpu.Borrow()
+	bad.Insert(sender, wiretypes.SessionCpuView{State: -1})
+	previous := cpu.SendReplace(bad)
+	if _, err := state.captureRuntime(); err == nil || !strings.Contains(err.Error(), "unknown session CPU view state") {
+		t.Fatalf("expected retain to fail encoding the CPU delta, got %v", err)
+	}
+	cpu.SendReplace(previous)
+	record.Title = "Renamed"
+	insertTestSession(state, record)
+	check()
+}
+
+func messageTailForTest(sender, input string) wiretypes.SessionTail {
+	call := core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"send","title":"mj-agents.send_message","status":"completed","rawInput":` + input + `,"rawOutput":{"status":"accepted","via":"mailbox"}}`))
+	presentation := &core.ToolCallPresentation{Summary: "mj_send_message recorded", SummaryVersion: 18, SourceKind: core.ToolSummarySourceKindRawInput}
+	m := core.MaterializedSessionEmpty(sender)
+	m.Transcript = []*core.TranscriptItem{{StableID: "tool:send", Position: 1, Body: core.TranscriptBodyTool{Call: call, Presentation: presentation}}}
+	return wiretypes.SessionTailOf(&m, &core.ProjectionWindow{}, 1)
+}
+
+func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
+	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const second = "cccccccccccccccccccccccccccccccc"
+	const collision = "bbbbbbbbcccccccccccccccccccccccc"
+	const unrelated = "dddddddddddddddddddddddddddddddd"
+	var raw wiretypes.RuntimeProjection
+	var history runtimeHistory
+	title := func(id, name string) {
+		record := feedRecord(id, core.SessionStateRunning)
+		record.Title = name
+		raw.Records.Insert(id, record)
+	}
+	title(first, "First")
+	title(second, "Second")
+	raw.Transcripts.Insert("sender", messageTailForTest("sender", `{"session_id":"BBBBBBBB"}`))
+	raw.Transcripts.Insert("other", messageTailForTest("other", `{"session_id":"`+second+`"}`))
+	publish := func() {
+		full := raw
+		history.messageDeps = history.nameMessages(&full)
+		history.full = full
+		history.lastInputs = &runtimeCaptureInputs{}
+		history.lastInputs.capture.full = raw
+	}
+	publish()
+	other := history.full.Transcripts.Index("other")
+	sender := history.full.Transcripts.Index("sender")
+	check := func(want string, reuse bool) {
+		t.Helper()
+		publish()
+		if history.full.Transcripts.Index("other") != other {
+			t.Error("replaced unrelated sender tail")
+		}
+		got := history.full.Transcripts.Index("sender")
+		item := got.Materialized().Transcript[0]
+		if reuse && (got != sender || item != sender.Materialized().Transcript[0]) {
+			t.Error("unrelated change replaced the published tail or send row")
+		}
+		if summary := item.Body.(core.TranscriptBodyTool).Presentation.Summary; summary != "mj_send_message "+want {
+			t.Errorf("summary = %q, want recipient %q", summary, want)
+		}
+	}
+	title(unrelated, "New")
+	check("First", true)
+	title(unrelated, "Renamed")
+	check("First", true)
+	raw.Records.Remove(unrelated)
+	check("First", true)
+
+	// Ambiguous and hidden recipients must remain dependencies.
+	title(collision, "Collision")
+	check("recorded", false)
+	raw.Subagents.Insert(collision, core.SubagentMetadata{Kind: core.SubagentKindReviewer})
+	check("First", false)
+	raw.Subagents.Remove(collision)
+	check("recorded", false)
+	raw.Records.Remove(collision)
+	check("First", false)
+
+	// One publication changes both the input and the recipient.
+	title(first, "Renamed")
+	raw.Transcripts.Insert("sender", messageTailForTest("sender", `{"session_ids":["cccccccc","bbbbbbbb"]}`))
+	check("Second, Renamed", false)
+	raw.Transcripts.Remove("sender")
+	publish()
+	if history.full.Transcripts.ContainsKey("sender") || history.messageDeps.ContainsKey("sender") {
+		t.Error("kept an evicted tail or its dependencies")
+	}
+	raw.Transcripts.Insert("other", *tailAt(2))
+	publish()
+	if history.messageDeps.Len() != 0 {
+		t.Error("kept dependencies after the last send left the tail")
+	}
+}

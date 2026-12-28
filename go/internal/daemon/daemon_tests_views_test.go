@@ -437,6 +437,20 @@ func TestPublishedSendMessageUsesCurrentRecipientNames(t *testing.T) {
 				insertTestSession(state, renamed)
 				state.publishRevision()
 				check("Fix CI")
+				// A title equal to the recipient ID is still the current name;
+				// summaries display its short ID instead of the full value.
+				renamed.SessionTitleOverride = new(childID)
+				insertTestSession(state, renamed)
+				state.publishRevision()
+				check("bbbbbbbb")
+				feedWithOwner(state, func(owner *runtimeStateOwner) {
+					owner.editSessions(func(records *core.SnapshotMap[string, core.SessionRecord]) any {
+						records.Remove(childID)
+						return nil
+					})
+				})
+				state.publishRevision()
+				check(tc.recorded)
 				insertTestSession(state, child)
 			}
 			if p.Summary != "mj_send_message "+tc.recorded {
