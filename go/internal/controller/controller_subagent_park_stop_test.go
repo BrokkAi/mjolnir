@@ -630,7 +630,7 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 			t.Fatalf("adopted = %s", adopted)
 		}
 		// A home staged for another profile (a Move half way through) is
-		// skipped before its login is read or validated, even when that login
+		// skipped before its login is validated, even when that login
 		// is not one this profile's harness could parse.
 		workerRoot, err := core.WorkerRoot(&backend, core.LatchRelaySession)
 		requireNoError(t, err)

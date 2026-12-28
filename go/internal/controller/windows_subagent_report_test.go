@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -85,5 +86,63 @@ func TestWindowsReportExportLayoutUsesTargetPaths(t *testing.T) {
 	}
 	if layout.WorkspaceRoot != `C:\Users\dev` || len(layout.Repositories) != 1 || layout.Repositories[0].RelativeDestination != "project" || layout.ReportRoot != `C:\Users\dev\project\.mj\agents` {
 		t.Fatalf("layout = %+v", layout)
+	}
+}
+
+func TestWindowsParkHarvestStoppedLogin(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_LOGIN_RUNNER"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
+		return
+	}
+	digest := strings.Repeat("a", 64)
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/forbidden", SHA256: digest}}}})
+	const id = "0123456789abcdef0123456789abcdef"
+	const workspace = `C:\workspace\` + id
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: workspace, SSH: &core.SshTarget{Destination: "win.test", Os: core.SshHostOsWindows}}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["windows"] = template
+	session := store.CheckpointTestSession(id)
+	session.TargetTemplateID = "windows"
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: workspace}
+	project := `C:\Users\dev\project`
+	session.ProjectDirectory = &project
+	session.HarnessKind = core.HarnessKindCodex
+	session.LastProfile = "codex-a"
+	canonical := t.TempDir()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, canonical)
+	loginPath := filepath.Join(canonical, "auth.json")
+	stale := `{"auth_mode":"chatgpt","tokens":{"account_id":"a","access_token":"old","refresh_token":"old","id_token":"id"},"last_refresh":"2026-01-01T00:00:00Z"}`
+	fresh := strings.ReplaceAll(strings.ReplaceAll(stale, "old", "fresh"), "01-01", "02-01")
+	requireNoError(t, os.WriteFile(loginPath, []byte(stale), 0600))
+	c := Controller{Config: config}
+	c.State.Sessions.Insert(id, session)
+	c.State.EnvironmentOwners.Insert(id, id)
+	root, err := core.WorkerRoot(backend, id)
+	requireNoError(t, err)
+	launch, err := c.currentWorkerLaunchConfig(id, backend)
+	requireNoError(t, err)
+	executor := &checkpointTestsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if err := command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+			return core.CommandOutput{}, err
+		}
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		line := strings.Join(command.Args, " ")
+		for _, arg := range []string{digest, "windows-probe", "--mode", "staged-login", "--root", core.TextForSSH(core.SshHostOsWindows, root), "--home", core.TextForSSH(core.SshHostOsWindows, launch.HarnessHome), "--harness", "codex"} {
+			if !strings.Contains(line, arg) {
+				t.Fatalf("missing %q in %s", arg, line)
+			}
+		}
+		return core.CommandOutput{Stdout: []byte(`{"profile_id":"codex-a"}` + "\x00" + fresh), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}}
+	adopted, err := c.harvestStoppedLogin(t.Context(), id, &session, backend, executor)
+	requireNoError(t, err)
+	got, err := os.ReadFile(loginPath)
+	requireNoError(t, err)
+	if !adopted || string(got) != fresh {
+		t.Fatalf("adopted=%v login=%s", adopted, got)
 	}
 }

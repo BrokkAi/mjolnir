@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -261,4 +262,59 @@ func keepS3RestoreHTTPStatus(stderr string) (string, bool) {
 		}
 		stderr = rest
 	}
+}
+
+// ReadStagedLogin reads ownership and the copied login after the worker stops.
+func (o Operations) ReadStagedLogin(executor core.CommandExecutor, workerRoot, home string, kind core.HarnessKind) (ownership, login []byte, err error) {
+	if o.locator.Kind == core.TargetsTargetLocatorLocalBare {
+		return core.ReadStagedLogin(workerRoot, kind, home)
+	}
+	var output core.CommandOutput
+	if _, windows := WindowsTargetOf(o.locator); windows {
+		output, err = o.stager.RunWindowsStoreOperation(executor, o.locator, []string{
+			"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, workerRoot), "--mode", "staged-login",
+			"--home", core.TextForSSH(core.SshHostOsWindows, home), "--harness", string(kind),
+		})
+	} else {
+		relativeLogin, ok := core.CopiedLoginRelativePath(kind)
+		if !ok {
+			return nil, nil, errors.New("no copied login path")
+		}
+		ownershipPath := fmt.Sprintf("%s/ownership.json", strings.TrimRight(workerRoot, "/"))
+		stagedPath := fmt.Sprintf("%s/%s", strings.TrimRight(home, "/"), relativeLogin)
+		stagedParent, ok := core.HostPathParent(stagedPath)
+		if !ok {
+			return nil, nil, errors.New("staged login parent")
+		}
+		command := core.LocatorCommand(core.SshTrafficClassControl, o.locator, []string{
+			"sh",
+			"-c",
+			"set -e; if [ -e \"$1\" ] || [ -L \"$1\" ]; then cat -- \"$1\"; fi; printf '\\0'; if [ ! -L \"$3\" ] && [ ! -L \"$4\" ] && [ ! -L \"$2\" ] && [ -f \"$2\" ]; then cat -- \"$2\"; fi",
+			"mj-pull-native-login",
+			ownershipPath,
+			stagedPath,
+			home,
+			stagedParent,
+		}).WithPurpose("read staged native login")
+		output, err = executor.Execute(&command)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("execute staged native login read: %w", err)
+	}
+	if output.Status != 0 {
+		return nil, nil, fmt.Errorf("read staged native login from target exited with status %d: %s",
+			output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+	separator := slices.Index(output.Stdout, 0)
+	if separator < 0 {
+		return nil, nil, errors.New("unexpected staged native login probe output without separator")
+	}
+
+	if separator > 0 {
+		ownership = output.Stdout[:separator]
+	}
+	if separator+1 < len(output.Stdout) {
+		login = output.Stdout[separator+1:]
+	}
+	return ownership, login, nil
 }

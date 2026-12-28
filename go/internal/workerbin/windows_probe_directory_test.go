@@ -3,7 +3,11 @@ package workerbin
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestWindowsDirectoryProbeFailsForAFile(t *testing.T) {
@@ -16,4 +20,50 @@ func TestWindowsDirectoryProbeFailsForAFile(t *testing.T) {
 			t.Errorf("%s: the probe reported an answer", path)
 		}
 	}
+}
+
+type stagedLoginRunner struct {
+	targets.ControlWorkerStager
+	executable string
+}
+
+func (r stagedLoginRunner) RunWindowsStoreOperation(executor core.CommandExecutor, _ *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
+	// The probe runs on this machine, so translate Windows separators back.
+	for i, arg := range args {
+		args[i] = strings.ReplaceAll(arg, `\`, string(filepath.Separator))
+	}
+	command := core.NewCommandSpec(r.executable, append([]string{"worker"}, args...))
+	return executor.Execute(&command)
+}
+
+func checkStagedLogin(t *testing.T, root, home, owner, login string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	ops := targets.OperationsFor(locator, stagedLoginRunner{executable: exe})
+	gotOwner, gotLogin, err := ops.ReadStagedLogin(core.ProcessExecutor{}, root, home, core.HarnessKindCodex)
+	if err != nil || string(gotOwner) != owner || string(gotLogin) != login || (login == "" && gotLogin != nil) {
+		t.Fatalf("ownership=%q login=%q err=%v", gotOwner, gotLogin, err)
+	}
+}
+
+func TestWindowsProbeStagedLogin(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	path := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(path, []byte("login"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkStagedLogin(t, root, home, "", "login")
+	ownership := filepath.Join(root, "ownership.json")
+	if err := os.WriteFile(ownership, []byte("owner"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkStagedLogin(t, root, home, "owner", "login")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	checkStagedLogin(t, root, home, "owner", "")
 }

@@ -20,6 +20,20 @@ type windowsProbeRecords struct {
 }
 
 func runWindowsProbe(command workerCommandWindowsProbe) error {
+	if command.mode == "staged-login" {
+		if command.home == "" {
+			return errors.New("staged-login requires --home")
+		}
+		kind, err := core.ParseHarnessKind(command.harness)
+		if err != nil {
+			return err
+		}
+		ownership, login, err := core.ReadStagedLogin(command.root, kind, command.home)
+		if err != nil {
+			return err
+		}
+		return writeStdout(append(append(ownership, 0), login...))
+	}
 	if command.mode == "recovery-markers" {
 		markers, err := core.WorkerOwnershipMarkers(command.root)
 		if err != nil {

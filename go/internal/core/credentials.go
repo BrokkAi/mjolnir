@@ -2857,6 +2857,16 @@ func HarvestableLoginBytes(kind HarnessKind, bytes []byte) (bool, error) {
 	return !kind.CopiesOmitRefreshToken() || CredentialHoldsRefreshToken(kind, bytes), nil
 }
 
+// ReadStagedLogin reads a stopped worker's ownership marker and copied login.
+func ReadStagedLogin(workerRoot string, kind HarnessKind, home string) (ownership, login []byte, err error) {
+	ownership, err = os.ReadFile(filepath.Join(workerRoot, "ownership.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("read worker ownership: %w", err)
+	}
+	login, err = ReadCopiedLogin(kind, home)
+	return ownership, login, err
+}
+
 // ReadCopiedLogin reads only a copied regular file, never a shared login or
 // linked home. Nil without an error when there is none.
 func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
