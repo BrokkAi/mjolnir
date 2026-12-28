@@ -14,7 +14,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// Hard-won: #3380: a failed controller reload hid a registered session from its creator.
 func TestCreateSucceedsWhenTheReloadAfterRegistrationFails(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::reload_after_registration") {
 		return

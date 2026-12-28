@@ -123,7 +123,6 @@ func TestPriorityActionSubjects(t *testing.T) {
 	}
 }
 
-// Hard-won: #3380: a failed runtime capture made a saved dismissal look unsuccessful.
 func TestPriorityActionSucceedsWhenCaptureFails(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return

@@ -74,12 +74,8 @@ func sessionMessageTerminalReason(state *core.SessionState) (string, bool) {
 }
 
 // Rust: `RuntimeState::new`.
-func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) (*RuntimeState, iter.Seq[*core.SessionRecord]) {
-	return newRuntimeStateWithWorkspaceListing(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, store.WorkspaceListing{Workspaces: workspaces})
-}
-
-func newRuntimeStateWithWorkspaceListing(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces store.WorkspaceListing) (*RuntimeState, iter.Seq[*core.SessionRecord]) {
-	state := runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, workspaces, controller.ControllerLoad)
+func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver) (*RuntimeState, iter.Seq[*core.SessionRecord]) {
+	state := runtimeStateNewWithControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, controller.ControllerLoad)
 	requests, task := spawnRoleSync(state.ownerField)
 	startupActive := withOwner(state, func(owner *runtimeStateOwner) iter.Seq[*core.SessionRecord] {
 		owner.setRoleSync(requests)
@@ -122,11 +118,7 @@ func (r *RuntimeState) shutdownRoleSync(ctx context.Context) error {
 var spawnWikiIndexer = history.SpawnWikiIndexer
 
 // Rust: `RuntimeState::new_with_controller_loader`.
-func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord, controllerLoader func() (controller.Controller, error)) *RuntimeState {
-	return runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, store.WorkspaceListing{Workspaces: workspaces}, controllerLoader)
-}
-
-func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces store.WorkspaceListing, controllerLoader func() (controller.Controller, error)) *RuntimeState {
+func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, controllerLoader func() (controller.Controller, error)) *RuntimeState {
 	// Revisions are opaque cursors, so give every daemon incarnation a
 	// fresh high-water mark. Clients that survive a daemon restart must
 	// never wait on, or render, a cursor from the previous process as if
@@ -136,8 +128,6 @@ func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessi
 		initialRevision = uint64(micros)
 	}
 	revisions := newRuntimeRevisions(initialRevision)
-	workspacesTx, workspacesReceiver := async.NewWatch(workspaces)
-	workspacesReceiver.Close()
 	// The host reads `[review]` at each trigger decision. The target
 	// refresher already reloads config.toml every 500 ms and installs the
 	// result here, so arming needs no reload machinery of its own.
@@ -200,7 +190,6 @@ func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessi
 		launchID:              nil,
 		WebViewer:             NewViewerControl(),
 		revisions:             revisions,
-		workspacesTx:          workspacesTx,
 		sessionManager:        sessionManager,
 		ownerField:            owner,
 		rejectedLogins:        &sessionruntime.DeliveryRegistry{},
@@ -1055,10 +1044,6 @@ func (r *RuntimeState) phoneStatus() client.WebViewerStatus {
 	return *status
 }
 
-func (r *RuntimeState) workspaces() *async.WatchReceiver[store.WorkspaceListing] {
-	return r.workspacesTx.Subscribe()
-}
-
 func (r *RuntimeState) Revisions() *async.WatchReceiver[uint64] {
 	return r.revisions.subscribe()
 }
@@ -1119,40 +1104,10 @@ func (r *RuntimeState) updateBundles(persist func() (core.Config, error)) error 
 	return nil
 }
 
-// RefreshWorkspaces publishes the workspace list after a successful write.
-// Keep the last good list if the read fails and retry on the next capture.
+// RefreshWorkspaces wakes subscribers even before the daemon starts
+// following the writer. The committed snapshot already holds the listing.
 func (r *RuntimeState) RefreshWorkspaces() {
-	r.workspaceRefresh.Lock()
-	defer r.workspaceRefresh.Unlock()
-	if r.refreshWorkspacesLocked() {
-		r.publishRevision()
-	}
-}
-
-func (r *RuntimeState) refreshStaleWorkspaces() {
-	if !r.workspacesStale.Load() {
-		return
-	}
-	r.workspaceRefresh.Lock()
-	defer r.workspaceRefresh.Unlock()
-	if r.workspacesStale.Load() {
-		// The capture itself will include the new list.
-		r.refreshWorkspacesLocked()
-	}
-}
-
-// Keep the read and publication together so a delayed read cannot
-// restore a workspace after a newer refresh published its removal.
-func (r *RuntimeState) refreshWorkspacesLocked() bool {
-	workspaces, err := store.ListWorkspacesListing()
-	if err != nil {
-		r.workspacesStale.Store(true)
-		slog.Warn("could not refresh workspaces, keeping the previous list until the next capture", "error", err)
-		return false
-	}
-	r.workspacesTx.SendReplace(workspaces)
-	r.workspacesStale.Store(false)
-	return true
+	r.publishRevision()
 }
 
 func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []struct {

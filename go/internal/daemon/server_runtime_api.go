@@ -6163,8 +6163,7 @@ func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*ser
 	})
 }
 
-// Create the workspace, then republish the list so the terminal tabs and
-// the viewer see it without waiting for the next daemon action.
+// Wake terminal and browser subscribers after the writer publishes the list.
 // Rust: `SubagentBackend::create_workspace`.
 func (a *ApiBackend) CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error) {
 	workspace, err := joinBlocking(ctx, func() (core.WorkspaceRecord, error) {

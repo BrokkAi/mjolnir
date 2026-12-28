@@ -714,7 +714,6 @@ func (a *runtimeCaptureInputs) same(b *runtimeCaptureInputs) bool {
 }
 
 func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
-	r.refreshStaleWorkspaces()
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	reviews := r.reviewHost.Views()
@@ -775,7 +774,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			},
 			browser:       browser,
 			nativeOwners:  native,
-			committed:     owner.committedSnapshot(),
+			committed:     committed,
 			capacityHosts: capacityHosts,
 		}, nil
 	})
@@ -818,9 +817,10 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
-	workspaces := r.workspaces().Borrow()
-	full.Metadata.Workspaces = workspaces.Workspaces
-	full.Metadata.DefaultWorkspaceExists = workspaces.DefaultWorkspaceExists
+	if committed != nil {
+		full.Metadata.Workspaces = committed.Workspaces.Workspaces
+		full.Metadata.DefaultWorkspaceExists = committed.Workspaces.DefaultWorkspaceExists
+	}
 	full.Metadata.Reviews = reviews
 	r.notices.With(func(notices *[]surfaceNotice) {
 		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))

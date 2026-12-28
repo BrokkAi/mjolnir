@@ -1391,3 +1391,75 @@ func TestWriterGenerationAcrossMigrationAndRestart(t *testing.T) {
 		t.Fatalf("mount history after restart = %v, want %v", got, sources)
 	}
 }
+
+func TestCommittedWorkspaceListingPublishesMutations(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	w := committedTestWriter(t, path).writer
+	check := func() *CommittedState {
+		t.Helper()
+		got := committedSnapshot(t, w)
+		if want := dtMust(ListWorkspacesListingFrom(path)); !reflect.DeepEqual(got.Workspaces, want) {
+			t.Fatalf("published listing = %+v, stored = %+v", got.Workspaces, want)
+		}
+		return got
+	}
+	ws := dtMust(DatabaseWriterExecute(w, "create workspace", func(*Connection) (core.WorkspaceRecord, error) {
+		return CreateWorkspaceAt(path, "First")
+	}))
+	created := check()
+	dtOK(t, dtWrite(w, "rename workspace", func(*Connection) error {
+		return RenameWorkspaceAt(path, ws.ID, "Second")
+	}))
+	check()
+	// Make touch observable even when both calls land in the same millisecond.
+	dtOK(t, dtWrite(w, "backdate workspace", func(c *Connection) error {
+		_, err := c.Exec("UPDATE workspaces SET last_opened_at = '2000-01-01T00:00:00Z' WHERE workspace_id = ?", ws.ID)
+		return err
+	}))
+	backdated := check()
+	dtOK(t, dtWrite(w, "touch workspace", func(*Connection) error {
+		return TouchWorkspaceAt(path, ws.ID)
+	}))
+	touched := check()
+	dtOK(t, dtWrite(w, "close workspace", func(*Connection) error {
+		return CloseWorkspaceAt(path, ws.ID)
+	}))
+	check()
+	if created.Workspaces.Workspaces[0].Name != "First" || backdated.Workspaces.Workspaces[0].LastOpenedAt == touched.Workspaces.Workspaces[0].LastOpenedAt {
+		t.Fatal("a later mutation changed a previously published workspace")
+	}
+}
+
+func TestCommittedWorkspaceListingFailureRollsBackRename(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	ws := dtMust(CreateWorkspaceAt(path, "First"))
+	db := schemaTestWriter(t, path)
+	w := committedTestWriter(t, path).writer
+	initial := committedSnapshot(t, w)
+	want := dtMust(ListWorkspacesListingFrom(path))
+	if !reflect.DeepEqual(initial.Workspaces, want) {
+		t.Fatalf("bootstrap = %+v, want %+v", initial.Workspaces, want)
+	}
+
+	schemaTestExec(t, db, "ALTER TABLE sessions RENAME COLUMN harness_kind TO hidden_harness_kind")
+	// An unrelated publication must carry the listing without querying it.
+	dtOK(t, dtWrite(w, "remember mount sources", func(*Connection) error {
+		return rememberSources(path, "local", []string{"/work"})
+	}))
+	before := committedSnapshot(t, w)
+	if before.Sequence <= initial.Sequence || !reflect.DeepEqual(before.Workspaces, want) {
+		t.Fatal("mount history did not publish with the existing workspace listing")
+	}
+	rename := func(*Connection) error { return RenameWorkspaceAt(path, ws.ID, "Second") }
+	if err := dtWrite(w, "rename workspace", rename); err == nil || !strings.Contains(err.Error(), "harness_kind") {
+		t.Fatalf("expected listing failure, got %v", err)
+	}
+	schemaTestExec(t, db, "ALTER TABLE sessions RENAME COLUMN hidden_harness_kind TO harness_kind")
+	if committedSnapshot(t, w) != before || !reflect.DeepEqual(before.Workspaces, want) || !reflect.DeepEqual(dtMust(ListWorkspacesListingFrom(path)), want) {
+		t.Fatal("failed rename changed the snapshot or stored workspace")
+	}
+	dtOK(t, dtWrite(w, "rename workspace", rename))
+	if got := committedSnapshot(t, w).Workspaces.Workspaces[0].Name; got != "Second" {
+		t.Fatalf("published name after recovery = %q", got)
+	}
+}

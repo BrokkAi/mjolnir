@@ -52,7 +52,7 @@ func suspendRuntimeOverManager(t *testing.T, channels *sessionruntime.SessionMan
 	if err != nil {
 		t.Fatalf("load the controller: %v", err)
 	}
-	return runtimeStateNewWithControllerLoader(channels.Control, loaded, gate, upgrades.Observer(), nil, controller.ControllerLoad)
+	return runtimeStateNewWithControllerLoader(channels.Control, loaded, gate, upgrades.Observer(), controller.ControllerLoad)
 }
 
 // suspendProxyTarget is the relay target of a worker the real worker proxy

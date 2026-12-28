@@ -288,7 +288,7 @@ func resumeStoreRuntimeWithManager(t *testing.T, ids ...string) (*RuntimeState, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return runtimeStateNewWithControllerLoader(manager.control, loaded, gate, upgrades.Observer(), nil, controller.ControllerLoad), manager
+	return runtimeStateNewWithControllerLoader(manager.control, loaded, gate, upgrades.Observer(), controller.ControllerLoad), manager
 }
 
 // resumeMust fails the test on an error Rust's `unwrap()` turns into a panic.
@@ -2869,7 +2869,7 @@ func resumeStartDeferredCleanupTest(t *testing.T, root string) (*RuntimeState, *
 	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
 	current, err := controller.ControllerLoad()
 	resumeMust(t, err)
-	return runtimeStateNewWithControllerLoader(remote.Control, current, recovery, upgrades.Observer(), nil, controller.ControllerLoad), upgrades
+	return runtimeStateNewWithControllerLoader(remote.Control, current, recovery, upgrades.Observer(), controller.ControllerLoad), upgrades
 }
 
 // resumeWaitForCleanupRemoval is `wait_for_cleanup_removal`: the process ids

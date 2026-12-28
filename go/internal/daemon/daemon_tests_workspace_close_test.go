@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -31,15 +32,6 @@ func workspaceCloseChild(t *testing.T, child string) bool {
 		Env(child, "1").
 		IsolatedStore(t.TempDir()))
 	return false
-}
-
-// publishedWorkspaceIDs is the ids of the workspace list the daemon publishes.
-func publishedWorkspaceIDs(state *RuntimeState) []string {
-	var ids []string
-	for _, workspace := range state.workspaces().Borrow().Workspaces {
-		ids = append(ids, workspace.ID)
-	}
-	return ids
 }
 
 func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *testing.T) {
@@ -60,10 +52,13 @@ func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *test
 	}
 	owner := uint32(42)
 	seedLegacyDetachedDraft(t, workspace.ID, &history.ID, "terminal", &owner, "saved draft")
-	state := testRuntimeStateLoadingTheStore(t)
-	state.RefreshWorkspaces()
-	if !slices.Contains(publishedWorkspaceIDs(state), workspace.ID) {
-		t.Fatalf("the refreshed workspaces %q lack %s", publishedWorkspaceIDs(state), workspace.ID)
+	state := testRuntimeStateFollowingStore(t)
+	initial, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.Metadata.WorkspaceNames[workspace.ID] != workspace.Name {
+		t.Fatal("missing workspace before close")
 	}
 	resume := state.workspaceResumeGate(workspace.ID)
 	resume.RLock()
@@ -116,9 +111,6 @@ func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *test
 			t.Fatal("the closed workspace is still stored")
 		}
 	}
-	if slices.Contains(publishedWorkspaceIDs(state), workspace.ID) {
-		t.Fatal("the closed workspace is still published")
-	}
 	publication, err := state.runtimePublication()
 	if err != nil {
 		t.Fatal(err)
@@ -128,68 +120,81 @@ func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *test
 	}
 }
 
-// waitForGoroutineBlockedOnMutex waits until a goroutine of this process is
-// blocked on a mutex inside the function named function. Rust's
-// `yield_now` lets a spawned task run until it waits on a lock; Go has no
-// such point, and this is the observable the test needs: the task is queued
-// behind the lock.
-func waitForGoroutineBlockedOnMutex(t *testing.T, function string) {
-	t.Helper()
-	pollDaemonTest(t, 10*time.Second, "a goroutine blocked on a mutex in "+function, func() bool {
-		return goroutineBlockedOnMutex(function)
-	})
-}
-
-func TestWorkspaceFeedTracksNamesAndADelayedRefreshCannotRestoreADeletedTab(t *testing.T) {
-	if !workspaceCloseChild(t, "MJ_TEST_WORKSPACE_FEED_CHILD") {
+func TestWorkspaceMutationsWakeSubscribedBrowserAndUpdateRuntime(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	installIsolatedWriter(t)
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
-	state := testRuntimeStateLoadingTheStore(t)
+	state := testRuntimeStateFollowingStore(t)
 	api := startTestHTTPAPI(t, state)
+	defer api.Stop(t)
+	watch, err := state.subscribeBrowserViews()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+
 	workspace, err := api.HTTP.CreateWorkspace(ctx, "Before")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if published := state.workspaces().Borrow().Workspaces; len(published) == 0 || published[0].ID != workspace.ID {
-		t.Fatalf("the created workspace is not the first published: %+v", published)
+	check := func(present bool) {
+		t.Helper()
+		var rows []core.WorkspaceRecord
+		var tabs []server.ViewerWorkspace
+		var name string
+		if present {
+			rows = append(rows, workspace)
+			name = workspace.Name
+			tabs = append(tabs, server.ViewerWorkspace{ID: workspace.ID, Name: name, LastOpenedAt: workspace.LastOpenedAt})
+		}
+		// Only the API's revision follower may capture before the viewer wakes.
+		for {
+			if err := watch.Changed(ctx); err != nil {
+				t.Fatalf("waiting for browser tabs %+v: %v", tabs, err)
+			}
+			if slices.Equal(watch.BorrowAndUpdate().Workspaces, tabs) {
+				break
+			}
+		}
+		view, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, named := view.Metadata.WorkspaceNames[workspace.ID]
+		if named != present || got != name || !slices.Equal(view.Metadata.Workspaces, rows) {
+			t.Fatalf("runtime workspaces %+v, names %v, want %+v", view.Metadata.Workspaces, view.Metadata.WorkspaceNames, rows)
+		}
 	}
-
+	check(true)
 	if err := api.HTTP.RenameWorkspace(ctx, workspace.ID, "After"); err != nil {
 		t.Fatal(err)
 	}
-	api.Stop(t)
-	if published := state.workspaces().Borrow().Workspaces; len(published) == 0 || published[0].Name != "After" {
-		t.Fatalf("the renamed workspace is not published: %+v", published)
-	}
-	publication, err := state.runtimePublication()
+	workspace.Name = "After"
+	check(true)
+
+	// The store records last_opened_at with millisecond precision.
+	opened, err := time.Parse(time.RFC3339Nano, workspace.LastOpenedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name := publication.Metadata.WorkspaceNames[workspace.ID]; name != "After" {
-		t.Fatalf("the runtime publication names the workspace %q, want After", name)
-	}
-
-	// A refresh queued before deletion must read after the writer commits,
-	// rather than publish a workspace list captured before deletion.
-	state.workspaceRefresh.Lock()
-	delayed := core.Spawn(func() struct{} {
-		state.RefreshWorkspaces()
-		return struct{}{}
+	pollDaemonTest(t, daemonTestWait, "a distinct workspace timestamp", func() bool {
+		return time.Now().UnixMilli() > opened.UnixMilli()
 	})
-	waitForGoroutineBlockedOnMutex(t, "RefreshWorkspaces")
-	if err := store.CloseWorkspace(workspace.ID); err != nil {
+	if err := api.HTTP.TouchWorkspace(ctx, workspace.ID); err != nil {
 		t.Fatal(err)
 	}
-	state.workspaceRefresh.Unlock()
-	if _, err := delayed.Join(ctx); err != nil {
+	touched, err := store.WorkspaceRecord(workspace.ID)
+	if err != nil || touched == nil || touched.LastOpenedAt == workspace.LastOpenedAt {
+		t.Fatalf("touch returned %+v, %v", touched, err)
+	}
+	workspace.LastOpenedAt = touched.LastOpenedAt
+	check(true)
+	if err := api.HTTP.CloseWorkspace(ctx, workspace.ID); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(publishedWorkspaceIDs(state), workspace.ID) {
-		t.Fatal("a delayed refresh restored a deleted workspace")
-	}
+	check(false)
 }
 
 func TestWorkspaceFeedPublishesDefaultRowExistence(t *testing.T) {
@@ -199,11 +204,7 @@ func TestWorkspaceFeedPublishesDefaultRowExistence(t *testing.T) {
 	installIsolatedWriter(t)
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
-	state := testRuntimeStateLoadingTheStore(t)
-	state.RefreshWorkspaces()
-	if listing := state.workspaces().Borrow(); !listing.DefaultWorkspaceExists {
-		t.Fatalf("initial workspace listing lacks the default row: %+v", listing)
-	}
+	state := testRuntimeStateFollowingStore(t)
 	publication, err := state.runtimePublication()
 	if err != nil {
 		t.Fatal(err)
@@ -213,9 +214,6 @@ func TestWorkspaceFeedPublishesDefaultRowExistence(t *testing.T) {
 	}
 	if err := state.CloseWorkspace(ctx, core.DefaultWorkspaceID); err != nil {
 		t.Fatal(err)
-	}
-	if listing := state.workspaces().Borrow(); listing.DefaultWorkspaceExists {
-		t.Fatalf("deleted default row remained in the listing: %+v", listing)
 	}
 	publication, err = state.runtimePublication()
 	if err != nil {
@@ -240,7 +238,7 @@ func TestWorkspaceDeleteAPIRefusesOpenSession(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	state := testRuntimeStateLoadingTheStore(t)
+	state := testRuntimeStateFollowingStore(t)
 	api := startTestHTTPAPI(t, state)
 	defer api.Stop(t)
 	err = api.HTTP.CloseWorkspace(t.Context(), workspace.ID)
@@ -266,14 +264,16 @@ func TestWorkspaceDeleteAPIRefusesOpenSession(t *testing.T) {
 	}
 }
 
-// Hard-won: #3380: failed listing reads turned committed workspace changes into HTTP errors.
-func TestWorkspaceMutationsSucceedWhenTheListingRefreshFails(t *testing.T) {
+func TestWorkspaceMutationsRollBackWhenListingFails(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	state := testRuntimeStateLoadingTheStore(t)
-	state.RefreshWorkspaces()
-	server := startTestHTTPAPIWithRevisions(t, state, newRuntimeRevisions(0))
+	before, err := store.CreateWorkspace("First")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateFollowingStore(t)
+	server := startTestHTTPAPI(t, state)
 	defer server.Stop(t)
 	api := server.HTTP
 	ctx := t.Context()
@@ -286,9 +286,9 @@ func TestWorkspaceMutationsSucceedWhenTheListingRefreshFails(t *testing.T) {
 			t.Errorf("close database: %v", err)
 		}
 	}()
-	exec := func(query string, args ...any) {
+	exec := func(query string) {
 		t.Helper()
-		if _, err := db.Exec(query, args...); err != nil {
+		if _, err := db.Exec(query); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -301,55 +301,34 @@ func TestWorkspaceMutationsSucceedWhenTheListingRefreshFails(t *testing.T) {
 
 	exec("ALTER TABLE sessions RENAME COLUMN harness_kind TO hidden_harness_kind")
 	requireBrokenListing()
-	created, err := api.CreateWorkspace(ctx, "First")
-	if err != nil {
-		t.Errorf("create: %v", err)
+	_, err = api.CreateWorkspace(ctx, "New")
+	if err == nil {
+		t.Fatal("create succeeded despite broken listing")
 	}
-	var id string
-	if err := db.QueryRow("SELECT workspace_id FROM workspaces WHERE name = 'First'").Scan(&id); err != nil {
-		t.Fatal(err)
+	if err := api.RenameWorkspace(ctx, before.ID, "Second"); err == nil {
+		t.Fatal("rename succeeded despite broken listing")
 	}
-	if created.ID != id || created.Name != "First" {
-		t.Errorf("create returned %+v, want First with ID %s", created, id)
+	if err := api.TouchWorkspace(ctx, before.ID); err == nil {
+		t.Fatal("touch succeeded despite broken listing")
 	}
-	if err := api.RenameWorkspace(ctx, id, "Second"); err != nil {
-		t.Errorf("rename: %v", err)
-	}
-	exec("UPDATE workspaces SET last_opened_at = '2000-01-01T00:00:00Z' WHERE workspace_id = ?", id)
-	if err := api.TouchWorkspace(ctx, id); err != nil {
-		t.Errorf("touch: %v", err)
-	}
+	exec("ALTER TABLE sessions RENAME COLUMN hidden_harness_kind TO harness_kind")
 
 	// Close checks session harnesses, but does not need the creation date.
-	exec("ALTER TABLE sessions RENAME COLUMN hidden_harness_kind TO harness_kind")
-	saved, err := store.WorkspaceRecord(id)
-	if err != nil || saved == nil || saved.Name != "Second" || saved.LastOpenedAt == "2000-01-01T00:00:00Z" {
-		t.Fatalf("after rename and touch: %+v, %v", saved, err)
-	}
-	// The next capture should recover the listing without another write.
-	checkPublished := func(want string) {
-		t.Helper()
-		view, err := state.runtimePublication()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if name := view.Metadata.WorkspaceNames[id]; name != want {
-			t.Errorf("published workspace name = %q, want %q", name, want)
-		}
-	}
-	checkPublished("Second")
 	exec("ALTER TABLE workspaces RENAME COLUMN created_at TO hidden_created_at")
 	requireBrokenListing()
-	if err := api.CloseWorkspace(ctx, id); err != nil {
-		t.Errorf("close: %v", err)
+	if err := api.CloseWorkspace(ctx, before.ID); err == nil {
+		t.Fatal("close succeeded despite broken listing")
 	}
-	if !state.workspaces().Borrow().DefaultWorkspaceExists {
-		t.Error("a failed refresh dropped the previous listing")
-	}
-	checkPublished("Second")
 	exec("ALTER TABLE workspaces RENAME COLUMN hidden_created_at TO created_at")
-	checkPublished("")
-	if saved, err := store.WorkspaceRecord(id); err != nil || saved != nil {
-		t.Errorf("after close: %+v, %v", saved, err)
+	rows, err := store.ListWorkspaces()
+	if err != nil || !slices.Equal(rows, []core.WorkspaceRecord{before}) {
+		t.Fatalf("stored workspaces after failed mutations = %+v, %v, want only %+v", rows, err, before)
+	}
+	view, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(view.Metadata.Workspaces, rows) || !view.Metadata.DefaultWorkspaceExists {
+		t.Fatalf("failed mutations changed published listing: %+v", view.Metadata.Workspaces)
 	}
 }

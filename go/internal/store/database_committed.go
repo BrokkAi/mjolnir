@@ -187,6 +187,7 @@ var observedTables = [][3]string{
 	{"environments", "environment", "owner_session_id"},
 	{"subagent_sessions", "relation", "child_session_id"},
 	{"subagent_preference", "preference", "profile_id"},
+	{"workspaces", "workspace", "workspace_id"},
 	{"operator_away", "operator_away", "singleton"},
 	{"mount_history", "mount_history", "host"},
 	{"project_locations", "mount_history", "host"},
@@ -416,6 +417,9 @@ type CommittedState struct {
 	// WaitRevisions: only this session's committed wait inputs advance this
 	// token.
 	WaitRevisions core.SnapshotMap[string, uint64]
+	// As before, session counts and default-row visibility refresh on
+	// workspace changes only. The published slice is read-only.
+	Workspaces WorkspaceListing
 }
 
 // StartupStatus returns the published status when it is authoritative.
@@ -670,6 +674,10 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 	if err != nil {
 		return nil, err
 	}
+	workspaces, err := workspaceListingWith(transaction)
+	if err != nil {
+		return nil, err
+	}
 	retired, err := loadRetiredContainerAllocationsWith(transaction)
 	if err != nil {
 		return nil, err
@@ -693,6 +701,7 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		RetiredContainerAllocations: retired,
 		Sequence:                    0,
 		State:                       state,
+		Workspaces:                  workspaces,
 		Moves:                       moves,
 		NativeAgents:                nativeAgents,
 		NativeArrivalSeq:            nativeSeq,
@@ -768,6 +777,7 @@ func (o *writerOperation) prepare(transaction *Transaction) (*CommittedState, co
 func changedCommittedState(transaction *Transaction, previous *CommittedState, keys [][2]string, sessionsRoot string, wakes *committedMailboxWakes) (*CommittedState, error) {
 	var interns *sessionInterns
 	state := previous.State
+	refreshWorkspaces := false
 	// The plain maps of the published state are shared; each is copied
 	// before its first edit.
 	policiesOwned := false
@@ -986,6 +996,8 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			if err := addChildren(key); err != nil {
 				return nil, err
 			}
+		case "workspace":
+			refreshWorkspaces = true
 		case "operator_away":
 			var presence core.OperatorPresence
 			if err := transaction.QueryRow("SELECT away,revision FROM operator_away WHERE singleton=1").
@@ -1077,6 +1089,17 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			directReportKeys[key] = struct{}{}
 		default:
 			return nil, fmt.Errorf("unknown committed record kind %s", kind)
+		}
+	}
+	workspaces := previous.Workspaces
+	if refreshWorkspaces {
+		listing, err := workspaceListingWith(transaction)
+		if err != nil {
+			return nil, err
+		}
+		if !committedRecordEqual(&workspaces, &listing) {
+			workspaces = listing
+			changed = true
 		}
 	}
 	startupChanges, err := refreshRuntimeRecords(state.Sessions, &startupGroups, retentionKeys, directStartupKeys,
@@ -1236,6 +1259,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 		Sequence:                    next,
 		RetiredContainerAllocations: retiredAllocations,
 		State:                       state,
+		Workspaces:                  workspaces,
 		Moves:                       moves,
 		NativeAgents:                nativeAgents,
 		NativeArrivalSeq:            nativeSeq,
