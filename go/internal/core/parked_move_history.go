@@ -81,6 +81,10 @@ func (h *ParkedMoveHistory) benign(e *RelayEvent) bool {
 		ok := h.queued[o.CommandID]
 		delete(h.queued, o.CommandID)
 		return ok
+	case RelayObservationCommandInterrupted:
+		delete(h.queued, o.CommandID)
+		return o.Command == RelayCommandKindBeginCheckpoint && o.Reason != nil &&
+			*o.Reason == OutcomeReasonControllerDisconnected && o.ContinuationID == nil
 	case RelayObservationCommandCompleted:
 		delete(h.queued, o.CommandID)
 		switch o.Outcome.(type) {

@@ -31,6 +31,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -832,28 +833,18 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			SwapAdmission:        nil,
 			Messages:             &restartFromParked,
 		})
-		// A failed receipt read leaves a live boot pending. It does not
-		// prove the worker started without the Move.
-		var receipt *store.ParkedMoveReceipt
-		var receiptErr error
+		// Keep admission yielded through the live relay reads. Only a
+		// failed startup observation can authorize startup rollback.
+		var activationErr error
 		if observed == nil {
-			receipt, receiptErr = connection.ParkedMoveReceipt(ctx, sessionID)
+			activationErr = c.activateWake(ctx, owner, boot, &connection, launch.Harness, executor, &backend, workerRoot)
 		}
 		held := executor.EndResumableWork("settle parked Move worker boot")
-		if observed != nil {
-			// Without admission a handoff is under way, and the next daemon
-			// settles the boot.
-			if canReturn && held == nil {
-				outcome, err := c.returnFailedMoveToSource(ctx, owner, sessionID, boot, observed, executor, &backend, workerRoot)
-				return outcome == failedWakeSettled, err
-			}
-			return false, observed
+		if observed == nil || held != nil || !canReturn {
+			return false, errors.Join(observed, activationErr, held)
 		}
-		if held != nil || receiptErr != nil {
-			connection.Close()
-			return false, errors.Join(held, receiptErr)
-		}
-		return false, c.activateWake(ctx, owner, boot, &connection, receipt, launch.Harness, executor, &backend, workerRoot)
+		outcome, err := c.returnFailedMoveToSource(ctx, owner, sessionID, boot, observed, executor, &backend, workerRoot)
+		return outcome == failedWakeSettled, err
 	})
 }
 
@@ -1443,7 +1434,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 			if err := executor.BeginResumableWork(); err != nil {
 				return struct{}{}, errors.Join(launchErr, observeErr, err)
 			}
-			boot.Foreground = true
+			boot.Yielded = true
 		}
 		if launchErr != nil {
 			return struct{}{}, launchErr
@@ -1474,26 +1465,53 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 			}
 			return struct{}{}, err
 		}
-		receipt, err := observed.ParkedMoveReceipt(ctx, sessionID)
-		if err != nil {
-			observed.Close()
-			return struct{}{}, err
-		}
-		return struct{}{}, c.activateWake(ctx, owner, boot, &observed, receipt, launch.Harness, executor, &backend, workerRoot)
+		return struct{}{}, c.activateWake(ctx, owner, boot, &observed, launch.Harness, executor, &backend, workerRoot)
 	})
 	return err
 }
 
-// activateWake consumes the observing connection. Only the store can confirm
-// that the ready worker still belongs to this boot and holds a rollback source.
-func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit, boot failedWakeBoot, connection *sessionruntime.StandaloneSession, receipt *store.ParkedMoveReceipt,
+// A drain can begin before the executor receives shutdown. Interrupt a
+// pending relay read on either signal, without cancelling an admitted stop.
+func parkedMoveReadContext(ctx context.Context, executor core.CommandExecutor) (context.Context, context.CancelFunc) {
+	reads, cancel := context.WithCancel(ctx)
+	var watching sync.WaitGroup
+	watching.Go(func() {
+		if core.UpgradeGate().WaitUntilDraining(reads) == nil {
+			cancel()
+		}
+	})
+	watching.Go(func() {
+		untilShutdown(reads, executor)
+		cancel()
+	})
+	return reads, func() {
+		cancel()
+		watching.Wait()
+	}
+}
+
+// activateWake consumes the observing connection with admission yielded.
+// Only the store can confirm that the ready worker still belongs to this
+// boot and holds a rollback source.
+func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit, boot failedWakeBoot, connection *sessionruntime.StandaloneSession,
 	harness core.HarnessKind, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) error {
 	sessionID := owner.SessionID()
+	reads := ctx
+	if boot.MoveOperationID != "" {
+		var cancel context.CancelFunc
+		reads, cancel = parkedMoveReadContext(ctx, executor)
+		defer cancel()
+	}
+	receipt, err := connection.ParkedMoveReceipt(reads, sessionID)
+	if err != nil {
+		connection.Close()
+		return err
+	}
 	if receipt != nil && receipt.MoveID != boot.MoveOperationID {
 		connection.Close()
 		return errors.New("parked Move changed while observing its wake")
 	}
-	_, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt)
+	_, err = store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt)
 	if !errors.Is(err, store.ErrParkedMoveUnclaimed) {
 		connection.Close()
 		if err != nil {
@@ -1502,15 +1520,7 @@ func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit
 		return c.reloadSession(sessionID)
 	}
 
-	// The foreground wake yielded admission to wait for this worker. Do
-	// not begin a stop while the daemon is handing off.
-	work, err := core.UpgradeActivityUnlessDraining("stop unclaimed parked Move worker")
-	if err != nil {
-		connection.Close()
-		return err
-	}
-	stopped, err := c.stopUnusedMoveWorker(ctx, owner, boot, connection, harness, executor, backend, workerRoot)
-	work.Release()
+	stopped, err := c.stopUnusedMoveWorker(ctx, reads, owner, boot, connection, harness, executor, backend, workerRoot)
 	if err != nil || !stopped {
 		return err
 	}
@@ -1518,13 +1528,14 @@ func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit
 	// for the next recovery pass to restart on the destination. Otherwise
 	// the Move fails with its source restored, without replaying the wake.
 	boot.Unclaimed = true
+	boot.Yielded = true
 	_, err = c.returnFailedMoveToSource(ctx, owner, sessionID, boot, store.ErrParkedMoveUnclaimed, executor, backend, workerRoot)
 	return err
 }
 
 // stopUnusedMoveWorker holds the worker's idle reservation through the
 // history check and stop. A completed turn can leave the worker idle.
-func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.WorkerPermit, boot failedWakeBoot, connection *sessionruntime.StandaloneSession,
+func (c *Controller) stopUnusedMoveWorker(ctx, reads context.Context, owner *store.WorkerPermit, boot failedWakeBoot, connection *sessionruntime.StandaloneSession,
 	harness core.HarnessKind, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (bool, error) {
 	defer connection.Close()
 	sessionID := owner.SessionID()
@@ -1539,7 +1550,7 @@ func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.Work
 	// If the worker cannot park safely, waiting for another attempt could
 	// leave the Move active forever. Keep the live destination instead.
 	checkClaim := func() (bool, error) {
-		receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+		receipt, err := connection.ParkedMoveReceipt(reads, sessionID)
 		if err != nil {
 			return false, err
 		}
@@ -1557,7 +1568,7 @@ func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.Work
 	keepRunning := func(refusal error) error {
 		if refusal != nil {
 			// A refusal may precede the first sync or follow a change of cut.
-			if _, err := connection.Sync(ctx); err != nil {
+			if _, err := connection.Sync(reads); err != nil {
 				return err
 			}
 			if claimed, err := checkClaim(); err != nil || claimed {
@@ -1572,7 +1583,7 @@ func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.Work
 
 	// An idle relay can still have live jobs. Require the worker's process
 	// scan even though there is no minimum idle time for this rollback.
-	commandID, cursor, refused, err := idleWorkspaceLeaseReserveConnection(ctx, connection, harness, core.WorkerReplacementIdlePark, &core.IdleParkTerms{})
+	commandID, cursor, refused, err := idleWorkspaceLeaseReserveConnection(reads, connection, harness, core.WorkerReplacementIdlePark, &core.IdleParkTerms{})
 	if errors.Is(err, sessionruntime.ErrIdleParkUnsupported) {
 		return false, keepRunning(err)
 	}
@@ -1585,24 +1596,33 @@ func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.Work
 	if claimed, err := checkClaim(); err != nil || claimed {
 		return false, err
 	}
-	unused, err := connection.ParkedMoveDestinationUnused(ctx, intent.ParkedAt, commandID, cursor)
+	unused, err := connection.ParkedMoveDestinationUnused(reads, intent.ParkedAt, commandID, cursor)
 	if err != nil {
 		return false, err
 	}
 	if !unused {
 		return false, keepRunning(nil)
 	}
+	// Disconnect releases a reversible reservation. Only the worker's
+	// agreement to close admission and the stop must finish together.
+	work, err := core.UpgradeActivityUnlessDraining("stop unclaimed parked Move worker")
+	if err != nil {
+		return false, err
+	}
 	refused, err = commitPark(ctx, connection, commandID, cursor, false)
+	if err == nil && refused == "" {
+		err = workerstaging.StopWorker(owner, executor, backend, workerRoot)
+		work.Release()
+		return true, err
+	}
+	work.Release()
 	if errors.Is(err, sessionruntime.ErrParkCommitUnsupported) {
 		return false, keepRunning(err)
 	}
 	if err != nil {
 		return false, err
 	}
-	if refused != "" {
-		return false, keepRunning(fmt.Errorf("cannot stop the unclaimed Move worker: %s", refused))
-	}
-	return true, workerstaging.StopWorker(owner, executor, backend, workerRoot)
+	return false, keepRunning(fmt.Errorf("cannot stop the unclaimed Move worker: %s", refused))
 }
 
 func keepMoveDestination(ctx context.Context, sessionID string, boot failedWakeBoot, nativeID *string) error {
@@ -1710,8 +1730,8 @@ type failedWakeBoot struct {
 	// Unclaimed is the boot's durable observation, subject to a final
 	// receipt check after the worker exits.
 	Unclaimed bool
-	// Foreground Move wakes already yielded admission for readiness.
-	Foreground bool
+	// Yielded means the caller owns readmission after settlement.
+	Yielded bool
 	// ProfileID and Login are the login this daemon staged for the boot; Login
 	// is nil when it staged none.
 	ProfileID string
@@ -1766,7 +1786,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 
 	// The worker permit still protects the fenced root. Another daemon
 	// can repeat the reads from the durable boot if handoff wins.
-	if moving && !boot.Foreground {
+	if moving && !boot.Yielded {
 		if err := executor.BeginResumableWork(); err != nil {
 			return failedWakePending, err
 		}
@@ -1776,7 +1796,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if err := executor.EndResumableWork("settle parked Move evidence"); err != nil {
 			return failedWakePending, err
 		}
-		if boot.Foreground {
+		if boot.Yielded {
 			defer func() {
 				if err := executor.BeginResumableWork(); err != nil {
 					resultErr = errors.Join(resultErr, err)

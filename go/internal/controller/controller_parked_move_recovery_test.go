@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1204,6 +1205,111 @@ func TestUnclaimedParkedMoveRequiresAtomicParkCommit(t *testing.T) {
 				}
 				m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
 			})
+		})
+	}
+}
+
+type wakeShutdownExecutor struct {
+	core.CommandExecutor
+	shutdown atomic.Bool
+}
+
+func (e *wakeShutdownExecutor) ShutdownInterrupted() bool { return e.shutdown.Load() }
+
+func TestUnclaimedParkedMoveHistoryHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stage    parkedMoveStage
+		shutdown bool
+	}{
+		{"foreground", beforeWake, false},
+		{"recovery", launchPublished, false},
+		{"shutdown", launchPublished, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !subagentParkInChild(t, parkInContainer) {
+				return
+			}
+			installIsolatedWriter(t)
+			m := unclaimedParkedMove(t, true, tc.stage, failedBootMarkerAbsent)
+			executor := &wakeShutdownExecutor{CommandExecutor: m.executor}
+			m.executor = executor
+			root := m.target.relayRoot
+			hold := filepath.Join(root, "history")
+			t.Setenv(core.LatchRelayHoldCommand, "read_checkpoint_native_use")
+			t.Setenv(core.LatchRelayHoldPath, hold)
+			requireNoError(t, os.WriteFile(filepath.Join(root, "upgrade-goal-peer"), nil, 0o600))
+
+			// The proxy holds the read while the worker still owns the idle reservation.
+			finished, drained := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(drained)
+				poll := time.NewTicker(10 * time.Millisecond)
+				defer poll.Stop()
+				for {
+					select {
+					case <-finished:
+						t.Error("Move ended before the live history read")
+						return
+					case <-poll.C:
+						if _, err := os.Stat(hold + ".reached"); errors.Is(err, os.ErrNotExist) {
+							continue
+						} else if err != nil {
+							t.Error(err)
+							return
+						}
+					}
+					break
+				}
+				closeGate := func(label string, gate *core.Gate) {
+					gate.BeginDraining()
+					if !gate.TryClose() {
+						t.Errorf("%s admission blocks handoff during history read: %v", label, gate.ActiveLabels())
+					}
+				}
+				if tc.shutdown {
+					executor.shutdown.Store(true)
+				} else {
+					closeGate("global", core.UpgradeGate())
+					closeGate("lifecycle", m.target.gate)
+				}
+				if tc.stage == launchPublished {
+					// The caller must return even if the relay never answers.
+					select {
+					case <-finished:
+					case <-time.After(5 * time.Second):
+						t.Error("handoff did not interrupt the live history read")
+					}
+				}
+				if err := os.WriteFile(hold+".release", nil, 0o600); err != nil {
+					t.Error(err)
+				}
+			}()
+			defer func() { close(finished); <-drained }()
+			if tc.stage == beforeWake {
+				ctx := context.Background()
+				prepared := prepareTestWake(t, &m.controller, ctx, m.executor)
+				admission := store.SessionAdmission(m.source.ID)
+				defer admission.Release()
+				if err := m.controller.executeParkedInPlaceMove(ctx, &admission, &m.operation, m.executor, LifecycleWorker{Prepared: prepared}); err == nil {
+					t.Error("foreground Move succeeded during handoff")
+				}
+			} else if got := m.recoverMove(t); got.Outcome != "interrupted" {
+				t.Errorf("expected interrupted recovery, got %+v", got)
+			}
+			data, err := os.ReadFile(filepath.Join(root, "upgrade-requests.log"))
+			requireNoError(t, err)
+			before, _, ok := strings.Cut(string(data), "read_checkpoint_native_use")
+			if !ok || !strings.Contains(before, "reserve_idle") || strings.Contains(string(data), "request_quiesce") || slices.Contains(m.target.recordedPurposes(), "stop Mjolnir worker daemon") {
+				t.Errorf("expected reserved read without park commit or stop, got %s", data)
+			}
+			intent, err := store.LoadWorkerRestart(m.source.ID)
+			requireNoError(t, err)
+			op, err := store.LoadMoveOperation(m.source.ID)
+			requireNoError(t, err)
+			if intent == nil || !intent.HasParkedSource || optionalString(intent.UnclaimedMoveID) != m.operation.OperationID || op == nil || op.Phase != core.MovePhaseDestinationStarting {
+				t.Errorf("lost pending Move or unclaimed source: %+v, %+v", op, intent)
+			}
 		})
 	}
 }

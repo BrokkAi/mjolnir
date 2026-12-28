@@ -54,12 +54,16 @@ func TestParkedMoveHistoryJournal(t *testing.T) {
 }
 
 func TestParkedMoveHistoryUse(t *testing.T) {
+	disconnected, restarted := OutcomeReasonControllerDisconnected, OutcomeReasonWorkerRestarted
 	cut := &ParkedMoveCut{Cursor: RelayCursor{Digest: RelayEventGenesisDigest}}
 	if NewParkedMoveHistory(nil).Unused(nil, nil) || !NewParkedMoveHistory(cut).Unused(nil, nil) {
 		t.Fatal("missing root requires known genesis")
 	}
 	for _, o := range []RelayObservation{
 		RelayObservationCommandStarted{CommandID: "old"},
+		RelayObservationCommandInterrupted{CommandID: "prompt", Command: RelayCommandKindPrompt, Reason: &disconnected},
+		RelayObservationCommandInterrupted{CommandID: "barrier", Command: RelayCommandKindBeginCheckpoint, Reason: &restarted},
+		RelayObservationCommandInterrupted{CommandID: "barrier", Command: RelayCommandKindBeginCheckpoint},
 		RelayObservationCommandCompleted{CommandID: "old", Outcome: RelayCommandOutcomePrompt{StopReason: "end_turn"}},
 		RelayObservationHarnessTurnStarted{},
 		RelayObservationSessionUpdate{Update: schema.SessionUpdate{Kind: schema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &schema.ContentChunk{Content: credentialsTextBlock("reply")}}},

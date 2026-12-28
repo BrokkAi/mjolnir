@@ -1098,6 +1098,8 @@ func holdNamedRelayCommand(request core.RelayRequest) {
 	switch {
 	case standInSubmits[core.RelayCommandBeginCheckpoint](request):
 		matches = command == "begin_checkpoint"
+	case command == "read_checkpoint_native_use":
+		_, matches = request.(core.RelayRequestReadCheckpointNativeUse)
 	case standInSubmits[core.RelayCommandClose](request):
 		matches = command == "close"
 	}

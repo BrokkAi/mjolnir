@@ -10434,3 +10434,38 @@ func TestFinishedPinBacklogPagesWithoutBlockingState(t *testing.T) {
 		t.Fatal("front pin lost or later pin not retired")
 	}
 }
+
+func TestParkedMoveHistoryAfterReservationDisconnect(t *testing.T) {
+	relay := readySuspendRelay(t, t.TempDir())
+	defer relay.Shutdown()
+	before := relay.OperationalState()
+	cut := &core.ParkedMoveCut{Cursor: core.RelayCursor{Ordinal: before.LatestOrdinal, Digest: before.LatestDigest}, StoreID: before.StoreID}
+	unused := func() bool {
+		h := core.NewParkedMoveHistory(cut)
+		h.Observe(rtMust(relay.EventsAfter(cut.Cursor.Ordinal, cut.Cursor.Digest)))
+		state := relay.OperationalState()
+		return h.Unused(&state, nil)
+	}
+	for _, id := range []string{"reservation", "reservation-retry"} {
+		response := relay.Handle(relayRequest("request-"+id, core.RelayRequestReserveSuspendIdle{CommandID: id}))
+		body, ok := response.Body.(core.RelayResponseBodyOk)
+		reservation, accepted := body.Payload.(core.RelayResponsePayloadSuspendReservation)
+		if !ok || !accepted || reservation.Ordinal == nil {
+			t.Fatalf("idle reservation refused: %#v", response)
+		}
+		rtMust(relay.ClaimPendingCommands(true))
+		rtMust(relay.RecordCheckpointReady(id))
+		if !unused() {
+			t.Fatalf("idle reservation %s classified as use", id)
+		}
+		_, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect(id))
+		rtEqual(t, cancelled, true)
+		if !unused() {
+			t.Fatal("disconnect classified as use")
+		}
+	}
+	submitRelay(relay, "queued-offline", prompt("later"))
+	if unused() {
+		t.Fatal("ignored a queued prompt after disconnect")
+	}
+}
