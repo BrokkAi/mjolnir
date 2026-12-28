@@ -533,35 +533,24 @@ use Mjolnir's first-use trust policy. Both the initial cache clone and
 refreshes read the mirror's own configuration, including `includeIf` rules.
 Submodule initialization inherits the parent repository's SSH command.
 
-A checkout can set `core.sshCommand` to use its own key or a jump host. Default
-branch lookups and managed worktree checks run in the checkout, so the
-checkout's own setting applies there. So does the rest of the checkout's
-configuration for the source check of `mj import`, checkpoint base checks and
-workspace publication checks (#3131). The publication check runs in the
-checkout with a copy of the configuration Git reads there, taken once: the
-check of where Git sends the source and the listing of the source's branches
-both read that copy, so an edit of the checkout's remotes or `insteadOf` rules
-between the two cannot make the listing come from another repository (#3190).
-The copy is in a temporary directory only you can read, and is removed when the
-check ends. The other two fetch into a temporary repository whose configuration
-includes the checkout's, so that nothing is written into the checkout. The
-temporary repository's `HEAD` names the checkout's branch, so an `includeIf`
-rule that tests `onbranch:` holds as it does in the checkout, and each file
-that an `includeIf` rule testing `gitdir:` adds in the checkout, in your own
-configuration or the checkout's, is included directly (#3189). Git reads such
-a file at the end of the configuration it belongs to: yours, the checkout's or
-the worktree's. If a later setting there changes what one of the file's
-settings decides, such as another value for the same variable or any
-`credential` or `remote` setting, Git cannot read the file where the checkout
-reads it; your commit identity (`user`, `author` and `committer`), which a
-fetch does not read, does not count. Mjolnir then logs a warning that names the
-checkout, and the fetch reads the checkout's own configuration files as it did
-before #3189: Git tests their `includeIf` rules against the temporary
-repository, with that repository's own `HEAD`, so a setting such a rule adds
-can be missing, or can apply where the checkout overrides it. When none of the
-checkout's remotes leads to the source, the fetch runs without the checkout's
-configuration. The command runs as given, without the default's options, so a
-host key it has never seen is refused unless your own SSH settings accept it.
+A checkout can set `core.sshCommand` to use its own key or a jump host.
+Default branch lookups and managed worktree checks run in the checkout and
+use that setting. Mjolnir runs an explicit SSH command as given, without
+adding its default options. A host key the command has never seen is refused
+unless your own SSH settings accept it.
+
+The source check for `mj import`, checkpoint base checks and workspace
+publication checks use a private copy of the Git configuration for each
+check (#3131, #3190, #3303). Git evaluates conditional includes such as
+`gitdir:` and `onbranch:` in the checkout, in the order they appear (#3189).
+The copy can contain credentials. Mjolnir removes it when the check ends.
+
+When a checkout remote matches the source, Git contacts it by name using
+that copy. If no remote matches, import and checkpoint fetches use only the
+system and user configuration. These fetches write to a temporary repository
+and use the same settings as the initial branch listing, even when a retry
+needs a fresh repository. Editing a remote or an `insteadOf` rule during
+the check cannot redirect the fetch to another repository.
 
 Mjolnir disables interactive Git Credential Manager sign-in with
 `GCM_INTERACTIVE=never`. It runs unattended Git commands

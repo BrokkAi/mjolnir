@@ -207,3 +207,48 @@ func TestCheckoutRejectsWhitespaceRemoteNames(t *testing.T) {
 		})
 	}
 }
+
+// A named ref must come from the endpoint that advertised it, even if the
+// user edits Git configuration between discovery and fetch (#3303).
+func TestScratchCheckoutSourceKeepsAdvertisedEndpoint(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "global"))
+	endpoint := func(message string) string {
+		path := initializedTestRepository(t)
+		runTestGit(t, path, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", message)
+		return filepath.ToSlash(path)
+	}
+	first, second := endpoint("first"), endpoint("second")
+	want := strings.TrimSpace(readTestGit(t, first, "rev-parse", "HEAD"))
+	for _, scope := range []string{"origin", "unmatched"} {
+		t.Run(scope, func(t *testing.T) {
+			path, scratch := initializedTestRepository(t), t.TempDir()
+			runTestGit(t, scratch, "init", "--bare", "-q")
+			if scope == "origin" {
+				runTestGit(t, path, "remote", "add", "origin", first)
+			} else {
+				runTestGit(t, path, "remote", "add", "origin", second)
+			}
+			source, err := ScratchCheckoutSource(ProcessExecutor{}, path, scratch, first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const ref = "refs/heads/main"
+			advertised, err := runCheckoutGit(ProcessExecutor{}, "advertise", source.Git("ls-remote", "--", source.Address, ref))
+			if err != nil || strings.TrimSpace(string(advertised)) != want+"\t"+ref {
+				t.Fatalf("ls-remote: %q, %v", advertised, err)
+			}
+			if scope == "origin" {
+				runTestGit(t, path, "remote", "set-url", "origin", second)
+			} else {
+				runTestGit(t, path, "config", "--global", "url."+second+".insteadOf", first)
+			}
+			if _, err := runCheckoutGit(ProcessExecutor{}, "fetch", source.Git("fetch", "--", source.Address, ref)); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(readTestGit(t, scratch, "rev-parse", "FETCH_HEAD")); got != want {
+				t.Fatalf("fetched %s, advertised %s", got, want)
+			}
+		})
+	}
+}

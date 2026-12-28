@@ -253,3 +253,48 @@ func TestWorkspacePublicationReachesALegacyRemoteByItsURL(t *testing.T) {
 	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
 }
+
+type checkpointConfigEditor struct {
+	core.ProcessExecutor
+	edit          func()
+	shallowFailed bool
+}
+
+func (e *checkpointConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.ProcessExecutor.Execute(cmd)
+	if e.edit != nil && cmd.Purpose == "list checkpoint source refs" && err == nil && out.Status == 0 {
+		e.edit()
+		e.edit = nil
+	}
+	if slices.Contains(cmd.Args, "--depth=1") && out.Status != 0 {
+		e.shallowFailed = true
+	}
+	return out, err
+}
+
+// The history retry must still contact the source that advertised the tips,
+// even if the checkout's origin changes in between (#3303).
+func TestCheckpointHistoryRetryKeepsAdvertisedSource(t *testing.T) {
+	checkout, accepted, head, next := transportOnlyCheckout(t, "local")
+	t.Setenv("GIT_SSH", "false") // Never use real SSH if the retry loses core.sshCommand.
+	root := filepath.Dir(checkout)
+	store.TestGit(root, []string{"init", "-q", "--bare", "other.git"})
+	executor := &checkpointConfigEditor{edit: func() {
+		store.TestGit(checkout, []string{"remote", "set-url", "origin", "fakehost:other.git"})
+		// Force the shallow fetch to fail. Both commits remain reachable via topic.
+		store.TestGit(filepath.Join(root, "remote.git"), []string{"update-ref", "-d", "refs/heads/main"})
+	}}
+	tip := strings.Repeat("a", 40)
+	archived := checkpoint.CheckpointRepositoryBundle{
+		Metadata:        core.RepositoryMetadata{HeadCommit: tip},
+		CommittedBundle: []byte("# v2 git bundle\n-" + head + " main\n-" + next + " topic\n" + tip + " HEAD\n\nPACKnot-read"),
+	}
+	missing, found, err := checkpointSourceMissingCommit(&core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, &archived, executor, core.FixedGithubToken(nil))
+	if executor.edit != nil || !executor.shallowFailed {
+		t.Fatalf("expected an advertisement followed by a failed shallow fetch, got %v", err)
+	}
+	requireNoError(t, err)
+	if found {
+		t.Fatalf("missing commit %s", missing)
+	}
+}
