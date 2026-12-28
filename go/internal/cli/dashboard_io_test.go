@@ -1288,20 +1288,51 @@ func TestMbxSuccessOnAnotherSSHPortKeepsFailure(t *testing.T) {
 	}
 }
 
+type failedSizeConsole struct {
+	stubBatchConsole
+	err error
+}
+
+func (c failedSizeConsole) GetSize() (int, int, error) { return 0, 0, c.err }
+func (failedSizeConsole) Restore() error               { return nil }
+
+func TestDrawFailureReportsPendingMbxInstall(t *testing.T) {
+	c := newTooSmallDashboard(t, nil, actionsPopulatedDashboard())
+	sizeErr := errors.New("terminal gone")
+	c.terminal.console = failedSizeConsole{err: sizeErr}
+	c.beginMbxInstall("local", core.MachineLocal{})
+	var drawErr error
+	got := capture(t, &os.Stderr, func() error {
+		closeAndReport := c.terminalHandback()
+		defer closeAndReport()
+		drawErr = c.draw()
+		return nil
+	})
+	if !errors.Is(drawErr, sizeErr) || !c.terminal.closed {
+		t.Fatalf("draw error = %v, terminal closed = %t", drawErr, c.terminal.closed)
+	}
+	if strings.Count(got, unconfirmedLocalMbx) != 1 {
+		t.Fatalf("want one recovery warning after draw failed, got %q", got)
+	}
+}
+
 func TestForcedExitReportsUnansweredOverlappingMbxInstall(t *testing.T) {
 	c := idleDrainContext(actionsPopulatedDashboard())
 	c.beginMbxInstall("local", core.MachineLocal{})
 	finishMbxInstall(c.beginMbxInstall("local", core.MachineLocal{}), nil)
 	c.requestShutdown()
+	c.terminal = &terminalGuard{}
 	got := capture(t, &os.Stderr, func() error {
-		err := c.forceQuit(func() {})
+		closeAndReport := c.terminalHandback()
+		defer closeAndReport()
+		err := c.forceQuit(closeAndReport)
 		if _, ok := err.(*forcedExit); !ok {
 			return err
 		}
 		return nil
 	})
-	if !strings.Contains(got, unconfirmedLocalMbx) {
-		t.Fatalf("exit lost the unanswered install: %q", got)
+	if !c.terminal.closed || strings.Count(got, unconfirmedLocalMbx) != 1 {
+		t.Fatalf("terminal closed = %t, want one recovery warning, got %q", c.terminal.closed, got)
 	}
 }
 
