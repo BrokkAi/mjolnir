@@ -1798,32 +1798,48 @@ func TestRetiredHarnessChildIsDestroyedDuringParentDestructionRecovery(t *testin
 		return
 	}
 	installIsolatedWriter(t)
-	parent := store.CheckpointTestSession("supported-parent")
-	retiredChild := store.CheckpointTestSession("retired-child")
-	resumeSaveSession(t, &parent)
-	relation := runtimeTestSubagent(retiredChild.ID, parent.ID)
-	resumeMust(t, store.SaveSubagentSession(&retiredChild, &relation))
-	resumeMust(t, store.RetireTestHarness(retiredChild.ID))
-	destroying, err := store.BeginSessionDestroy(parent.ID)
-	resumeMust(t, err)
-	if !slices.Equal(destroying, []string{retiredChild.ID}) {
-		t.Fatalf("destroy began with children %v, want [%s]", destroying, retiredChild.ID)
-	}
+	for _, tc := range []struct {
+		name   string
+		marked bool
+	}{{"legacy", false}, {"interrupted", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := store.CheckpointTestSession("supported-parent-" + tc.name)
+			parent.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(parent.ID)}
+			retiredChild := store.CheckpointTestSession("retired-child-" + tc.name)
+			resumeSaveSession(t, &parent)
+			relation := runtimeTestSubagent(retiredChild.ID, parent.ID)
+			resumeMust(t, store.SaveSubagentSession(&retiredChild, &relation))
+			resumeMust(t, store.RetireTestHarness(retiredChild.ID))
+			if tc.marked {
+				destroying, err := store.BeginSessionDestroy(parent.ID)
+				resumeMust(t, err)
+				if !slices.Equal(destroying, []string{retiredChild.ID}) {
+					t.Fatalf("destroy began with children %v, want [%s]", destroying, retiredChild.ID)
+				}
+			} else {
+				parent.State = core.SessionStateError
+				parent.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+				resumeMust(t, store.SaveLifecycleSession(&parent))
+			}
 
-	state := testRuntimeStateLoadingTheStore(t)
-	skipped, err := state.recoverDestruction(t.Context(), parent.ID, nil)
-	resumeMust(t, err)
-	if skipped {
-		t.Fatal("recovery skipped a pending destroy")
-	}
-
-	if resumeDurableRecord(t, parent.ID) != nil {
-		t.Fatal("recovery left the parent")
-	}
-	retained, err := store.LoadRetiredHarnessSession(retiredChild.ID)
-	resumeMust(t, err)
-	if retained != nil {
-		t.Fatal("recovery left the retired child")
+			state := testRuntimeStateLoadingTheStore(t)
+			skipped, err := state.recoverDestruction(t.Context(), parent.ID, nil)
+			resumeMust(t, err)
+			if skipped != tc.marked {
+				t.Fatalf("recovery skipped = %v, want %v", skipped, tc.marked)
+			}
+			if skipped {
+				resumeMust(t, state.ForceDestroySession(t.Context(), parent.ID, controller.BranchDispositionKeep))
+			}
+			if resumeDurableRecord(t, parent.ID) != nil {
+				t.Fatal("destroy left the parent")
+			}
+			retained, err := store.LoadRetiredHarnessSession(retiredChild.ID)
+			resumeMust(t, err)
+			if retained != nil {
+				t.Fatal("destroy left the retired child")
+			}
+		})
 	}
 }
 

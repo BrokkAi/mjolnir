@@ -839,17 +839,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		if err != nil {
 			return startupOwnership{}, err
 		}
-		restartIntents = slices.DeleteFunc(restartIntents, func(intent store.SessionRestartIntent) bool {
-			_, skip := skipReplay[intent.SessionID]
-			return skip
-		})
-		// Keep held upgrades here too. Suspend recovery refuses to run over a committed upgrade.
+		restartIntents, destroys := state.partitionRestarts(startupActive, restartIntents, skipReplay)
+		maps.Copy(lifecycleOwned, skipReplay)
 		for index := range restartIntents {
 			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
-		}
-		restartIntents, destroys, err := state.partitionRestarts(ctx, startupActive, restartIntents)
-		if err != nil {
-			return startupOwnership{}, err
 		}
 		restarts := len(restartIntents)
 		restarted, err := state.recoverRestarts(ctx, restartIntents)

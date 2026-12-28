@@ -375,36 +375,66 @@ func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recovere
 	return recoveredDestroyInTeardown{state: state, sessionID: sessionID, recovered: recovered, syncTurn: syncTurn}
 }
 
+func TestDelayedDestroyRecoverySkipsMarkedFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	id := strings.Repeat("1", 32)
+	record := store.CheckpointTestSession(id)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
+	record.State = core.SessionStateError
+	record.SetLastFailure(core.SessionFailureDestruction, "legacy failure")
+	requireNoError(t, store.SaveSession(&record))
+	requireNoError(t, checkPendingDestroy(id))
+
+	// An explicit retry failed while startup recovery was waiting for admission.
+	_, err := store.BeginSessionDestroy(id)
+	requireNoError(t, err)
+	record.SetLastFailure(core.SessionFailureDestruction, "retry failed")
+	requireNoError(t, store.SaveLifecycleSession(&record))
+	if err := checkPendingDestroy(id); !errors.Is(err, errNoPendingDestroy) {
+		t.Errorf("registration after failed retry = %v, want no pending destroy", err)
+	}
+}
+
 // A crash can leave Destroying with a verified checkpoint, with or without
 // a failure stamp from SaveFailedClose. Only the owner can retry Destroy.
 func TestInterruptedDestroyRequiresExplicitRetry(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	ids := []string{strings.Repeat("1", 32), strings.Repeat("2", 32)}
-	for i, id := range ids {
+	settled := strings.Repeat("3", 32)
+	legacy := strings.Repeat("4", 32)
+	ids := []string{strings.Repeat("1", 32), strings.Repeat("2", 32), settled}
+	for _, id := range append(ids, legacy) {
 		meta := daemonPurgeSave(t, id)
 		record := store.CheckpointTestSession(id)
 		record.Checkpoint = &meta
 		record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
 		requireNoError(t, store.SaveSession(&record))
-		_, err := store.BeginSessionDestroy(id)
-		requireNoError(t, err)
-		if i == 1 {
-			record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
-			_, err = store.SaveFailedClose(&record, false)
+		if id != legacy {
+			_, err := store.BeginSessionDestroy(id)
 			requireNoError(t, err)
+		}
+		want := core.SessionStateDestroying
+		switch id {
+		case ids[1]:
+			record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+			_, err := store.SaveFailedClose(&record, false)
+			requireNoError(t, err)
+		case settled, legacy:
+			want = core.SessionStateError
+			record.State = want
+			record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+			requireNoError(t, store.SaveLifecycleSession(&record))
 		}
 		hold, err := store.SessionRecoveryHold(id)
 		requireNoError(t, err)
-		if hold != core.RecoveryHoldFailedDestroy {
+		if (hold == core.RecoveryHoldFailedDestroy) != (id != legacy) {
 			t.Errorf("%s: interrupted destroy hold = %v", id, hold)
 		}
-	}
-
-	for _, id := range ids {
-		if got := resumeDurableRecord(t, id).State; got != core.SessionStateDestroying {
-			t.Fatalf("%s: before startup = %v", id, got)
+		if got := resumeDurableRecord(t, id).State; got != want {
+			t.Fatalf("%s: before startup = %v, want %v", id, got, want)
 		}
 	}
 	skipReplay, err := prepareFailedDestroys()
@@ -414,14 +444,17 @@ func TestInterruptedDestroyRequiresExplicitRetry(t *testing.T) {
 	if got := interruptedSuspendSessionIDs(active); len(got) != 0 {
 		t.Errorf("automatic closes = %v", got)
 	}
-	if got := interruptedDestroySessionIDs(t, active); len(got) != 0 {
-		t.Errorf("automatic destroys = %v", got)
+	if _, got := state.partitionRestarts(active, nil, skipReplay); !slices.Equal(got, []string{legacy}) {
+		t.Errorf("automatic destroys = %v, want only %s", got, legacy)
 	}
 	for _, id := range ids {
 		if _, skip := skipReplay[id]; !skip {
 			t.Errorf("%s: stale operations may replay", id)
 		}
 		record := resumeDurableRecord(t, id)
+		if id == settled && (record.FailureKind() != core.SessionFailureDestruction || *record.LastError != "destroy failed") {
+			t.Errorf("settled failure changed: %+v", record.LastFailureFact())
+		}
 		if record.State != core.SessionStateError {
 			t.Errorf("%s: after startup = %v", id, record.State)
 		}

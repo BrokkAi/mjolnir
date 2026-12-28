@@ -197,25 +197,31 @@ func RestartWithRecoveryHold(sessionID string) (*SessionRestartIntent, core.Reco
 // evidence from BeginSessionDestroy. Retirement and old failure stamps alone
 // are ambiguous.
 func recoveryHoldWith(q Queryer, sessionID string) (bool, core.RecoveryHold, error) {
+	var destroyStarted bool
 	var storedState string
 	var phase, storedKind, owner, environmentPhase *string
-	err := q.QueryRow(`SELECT r.phase,s.state,s.close_kind,e.owner_session_id,e.phase
+	err := q.QueryRow(`SELECT s.destroy_started,r.phase,s.state,s.close_kind,e.owner_session_id,e.phase
 FROM sessions s
 LEFT JOIN session_restart_intents r ON s.session_id=r.session_id AND r.container_upgrade_json IS NOT NULL
 LEFT JOIN environment_bindings b ON b.session_id=s.session_id
 LEFT JOIN environments e ON e.environment_id=b.environment_id
-WHERE s.session_id=?1 AND (r.phase IS NOT NULL OR s.destroy_started=1)`, sessionID).Scan(&phase, &storedState, &storedKind, &owner, &environmentPhase)
+WHERE s.session_id=?1 AND (r.phase IS NOT NULL OR s.destroy_started=1)`, sessionID).Scan(&destroyStarted, &phase, &storedState, &storedKind, &owner, &environmentPhase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, "", nil
 	}
 	if err != nil {
 		return false, "", err
 	}
-	// With no upgrade, only BeginSessionDestroy can have matched this row.
-	// It owns recovery even if teardown never reached its Error transition.
-	if phase == nil {
+	// BeginSessionDestroy supersedes even an uncommitted upgrade. Keep
+	// its intent and image pin until the owner explicitly retries Destroy.
+	if destroyStarted {
+		if phase != nil {
+			return true, core.RecoveryHoldHeldUpgrade, nil
+		}
 		return true, core.RecoveryHoldFailedDestroy, nil
 	}
+	// Only an upgrade can match an unmarked row. Older stores have no
+	// Destroy marker, so retain their teardown rules.
 	state, ok := core.SessionStateFromStored(storedState)
 	if !ok {
 		return false, "", fmt.Errorf("session %s has an unknown state %q", sessionID, storedState)

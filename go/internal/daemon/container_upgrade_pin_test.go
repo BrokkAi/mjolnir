@@ -379,26 +379,30 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 	)
 	type recovery struct{ replay, hold, destroy bool }
 	cases := []struct {
-		id                string
-		state             core.SessionState
-		kind              core.CloseKind
-		intent            string
-		stamped, retiring bool
-		want              recovery
+		id       string
+		state    core.SessionState
+		kind     core.CloseKind
+		intent   string
+		stamped  bool
+		teardown string
+		want     recovery
 	}{
-		{"test-refused", failed, "", "committed", true, false, recovery{replay: true}},
-		{"accepted", failed, "", "committed", true, true, recovery{hold: true}},
-		{"unstamped", failed, "", "committed", false, false, recovery{replay: true}},
-		{"before-stamp", failed, "", "committed", false, true, recovery{hold: true}},
-		{"targetless", failed, "", "pending", true, true, recovery{hold: true}},
-		{"test-close", destroying, closeKind, "committed", false, false, recovery{replay: true}},
-		{"test-destroy", destroying, closeKind, "committed", false, true, recovery{hold: true}},
-		{"test-suspend", destroying, core.CloseKindSuspend, "committed", false, true, recovery{replay: true}},
-		{"missing-kind", destroying, "", "committed", false, true, recovery{replay: true}},
-		{"test-pending", destroying, closeKind, "pending", false, true, recovery{replay: true}},
-		{"test-running", core.SessionStateRunning, "", "committed", false, false, recovery{replay: true}},
-		{"test-plain", failed, "", "restart", true, true, recovery{replay: true, destroy: true}},
-		{"no-intent", failed, "", "", true, true, recovery{destroy: true}},
+		{"test-refused", failed, "", "committed", true, "", recovery{replay: true}},
+		{"accepted", failed, "", "committed", true, "destroy", recovery{hold: true}},
+		{"unstamped", failed, "", "committed", false, "", recovery{replay: true}},
+		{"before-stamp", failed, "", "committed", false, "destroy", recovery{hold: true}},
+		{"targetless", failed, "", "pending", true, "destroy", recovery{hold: true}},
+		{"test-close", destroying, closeKind, "committed", false, "", recovery{replay: true}},
+		{"test-destroy", destroying, closeKind, "committed", false, "destroy", recovery{hold: true}},
+		{"test-suspend", destroying, core.CloseKindSuspend, "committed", false, "retire", recovery{replay: true}},
+		{"missing-kind", destroying, "", "committed", false, "retire", recovery{replay: true}},
+		{"marked-pending", destroying, closeKind, "pending", false, "destroy", recovery{hold: true}},
+		{"test-pending", destroying, closeKind, "pending", false, "retire", recovery{replay: true}},
+		{"test-running", core.SessionStateRunning, "", "committed", false, "", recovery{replay: true}},
+		{"test-plain", failed, "", "restart", true, "destroy", recovery{}},
+		{"legacy-plain", failed, "", "restart", true, "retire", recovery{replay: true, destroy: true}},
+		{"legacy-no-intent", failed, "", "", true, "retire", recovery{destroy: true}},
+		{"no-intent", failed, "", "", true, "destroy", recovery{}},
 	}
 	for _, tc := range cases {
 		session := runtimeTestSession(tc.id, core.DefaultWorkspaceID, core.SessionStateRunning)
@@ -424,12 +428,13 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 				}
 			}
 		}
-		if tc.retiring && tc.state == destroying && tc.kind != closeKind {
+		switch tc.teardown {
+		case "retire":
 			env, err := store.SessionEnvironment(tc.id)
 			resumeMust(t, err)
 			_, _, err = store.BeginEnvironmentRetirement(env.ID)
 			resumeMust(t, err)
-		} else if tc.retiring {
+		case "destroy":
 			_, err := store.BeginSessionDestroy(tc.id)
 			resumeMust(t, err)
 		}
@@ -449,9 +454,10 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 		resumeMust(t, err)
 		intents, err := store.LoadSessionRestarts()
 		resumeMust(t, err)
-		state := testRuntimeStateLoadingTheStore(t)
-		replay, destroys, err := state.partitionRestarts(t.Context(), saved.Sessions.Values(), intents)
+		skipReplay, err := prepareFailedDestroys()
 		resumeMust(t, err)
+		state := testRuntimeStateLoadingTheStore(t)
+		replay, destroys := state.partitionRestarts(withOwner(state, (*runtimeStateOwner).activeRecords), intents, skipReplay)
 		notices := strings.Join(resumeNoticeTexts(state), "\n")
 		for _, tc := range cases {
 			t.Run(tc.id, func(t *testing.T) {

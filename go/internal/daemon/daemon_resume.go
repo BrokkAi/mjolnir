@@ -1458,17 +1458,19 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 var errNoPendingDestroy = errors.New("no pending destroy to recover")
 
 func checkPendingDestroy(sessionID string) error {
-	retired, err := store.LoadRetiredHarnessSession(sessionID)
+	// A deferred recovery may have waited while a fresh Destroy failed.
+	// Recheck the record and its hold together under lifecycle admission.
+	committed, err := recoverySnapshot()
 	if err != nil {
 		return err
 	}
-	if retired != nil {
+	// The projection includes every upgrade intent, even pending ones,
+	// and every accepted Destroy. Neither authorizes automatic deletion.
+	if committed.RecoveryHolds.ContainsKey(sessionID) {
 		return errNoPendingDestroy
 	}
-	session, err := store.ReadDurableSessionRecord(sessionID)
-	if err != nil {
-		return err
-	}
+	// Retired harnesses have no typed session record.
+	session := committed.State.Sessions.GetShared(sessionID)
 	if session == nil || (session.State != core.SessionStateDestroying && !isInterruptedDestroy(session)) {
 		return errNoPendingDestroy
 	}
