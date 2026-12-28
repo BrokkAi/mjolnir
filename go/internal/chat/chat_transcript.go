@@ -64,9 +64,9 @@ type CachedEntry struct {
 }
 
 type toolRowRange struct {
-	start, end int
-	startSeq   uint64
-	toggle     bool
+	start, bodyStart, end int
+	startSeq              uint64
+	toggle                bool
 }
 
 // TranscriptScrollbarState is the primary transcript scrollbar. Its geometry
@@ -1052,9 +1052,10 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 			appendText("  "+part, style)
 		}
 	}
+	bodyStart := len(c.lines)
 	if open {
 		detail := cache.detailEntry(e, client.EntryCollapse{Kind: client.EntryCollapseExpanded})
-		c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, len(c.lines))...)
+		c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, bodyStart)...)
 		if notice := cache.toolNotice(e); notice != "" {
 			appendText("  "+core.SanitizeTerminalLine(notice), Muted())
 		}
@@ -1062,8 +1063,9 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 		for _, stat := range e.ToolDiffstats {
 			appendText("  "+sanitizeTerminalText(stat), Muted())
 		}
+		bodyStart = len(c.lines)
 	}
-	c.tools = append(c.tools, toolRowRange{start: start, end: len(c.lines), startSeq: e.StartSeq})
+	c.tools = append(c.tools, toolRowRange{start: start, bodyStart: bodyStart, end: len(c.lines), startSeq: e.StartSeq})
 }
 
 // collapsedStreakHeadLines draws the streak head: the newest thought (if any),
@@ -1075,7 +1077,7 @@ func collapsedStreakHeadLines(entries *client.EntryList, index int, cache *Trans
 	w := cache.streakWindow(entries, index)
 	if w.thought >= 0 {
 		thought := entries.At(w.thought)
-		c.lines = renderEntryTracking(&thought, width, cache.mode, ToolViewSummary{}, track)
+		c.lines, _ = renderEntryTracking(&thought, width, cache.mode, ToolViewSummary{}, track)
 	}
 	if w.firstVisible < 0 {
 		return c
@@ -1151,20 +1153,21 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	}
 	detailEntry := cache.detailEntry(&entry, collapse)
 	var rows []Line
+	var bodyStart int
 	switch collapse.Kind {
 	case client.EntryCollapseNone:
-		rows = renderTranscriptEntryWithOptions(detailEntry, width, cache.mode, cache.tools.view())
+		rows, bodyStart = renderEntryTracking(detailEntry, width, cache.mode, cache.tools.view(), nil)
 	case client.EntryCollapseHidden, client.EntryCollapseOmitted:
 		rows = nil
 	case client.EntryCollapseExpanded:
-		rows = renderTranscriptEntryExpanded(detailEntry, width)
+		rows, bodyStart = renderEntryTracking(detailEntry, width, cache.mode, ToolViewExpanded{}, nil)
 	case client.EntryCollapseSummary:
 		return collapsedStreakHeadLines(entries, index, cache)
 	case client.EntryCollapseGroupMember:
 		return collapsedStreakMemberLines(entries, index, collapse.Head, cache)
 	}
-	if len(rows) > 0 &&
-		(cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded) {
+	showDetails := cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded
+	if len(rows) > 0 && showDetails {
 		if notice := cache.toolNotice(&entry); notice != "" {
 			blank := len(rows) - 1
 			rows = slices.Insert(rows, blank, WrapStyledLine(
@@ -1178,7 +1181,11 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	// A standalone tool occupies the whole entry. Keep its range and identity
 	// just as for grouped calls so an anchor can follow it across regrouping.
 	if entry.Role == core.ChatRoleTool && len(rows) > 0 {
-		cached.tools = []toolRowRange{{end: len(rows), startSeq: entry.StartSeq}}
+		// The final blank separator alone does not constitute a detail body.
+		if !showDetails || bodyStart == len(rows)-1 {
+			bodyStart = len(rows)
+		}
+		cached.tools = []toolRowRange{{bodyStart: bodyStart, end: len(rows), startSeq: entry.StartSeq}}
 	}
 	return cached
 }
@@ -1998,8 +2005,8 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 	if !ok || anchor.Entry >= len(previous) || anchor.Entry >= s.entries.Len() {
 		return
 	}
-	// A thought or fold toggle can move above the tool. Keep the same row
-	// within the call, leaving anchors on the prefix itself alone.
+	// A thought or toggle can move above the tool, and the tool header
+	// can rewrap. Keep the offset within the header or the detail body.
 	seq := s.entries.At(anchor.Entry).StartSeq
 	old, ok := previous[anchor.Entry].toolRows(seq)
 	if !ok || anchor.Row < old.start || anchor.Row >= old.end {
@@ -2007,8 +2014,18 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 	}
 	cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
 	current, ok := s.renderCache.entries[anchor.Entry].toolRows(seq)
-	if ok && current.start != old.start {
-		anchor.Row = min(current.start+(anchor.Row-old.start), current.end-1)
+	if !ok {
+		return
+	}
+	from, to, end := old.start, current.start, current.end
+	if anchor.Row >= old.bodyStart && current.bodyStart < current.end {
+		from, to = old.bodyStart, current.bodyStart
+	} else if current.bodyStart > current.start {
+		end = current.bodyStart
+	}
+	row := min(to+(anchor.Row-from), end-1)
+	if row != anchor.Row {
+		anchor.Row = row
 		s.anchor = anchor
 	}
 }

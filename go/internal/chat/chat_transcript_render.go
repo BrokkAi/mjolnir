@@ -270,16 +270,9 @@ func renderTranscriptEntry(entry *core.ChatEntry, width int, mode client.Transcr
 	return renderTranscriptEntryWithOptions(entry, width, mode, ToolViewSummary{})
 }
 
-// renderTranscriptEntryExpanded renders a completed tool after the user
-// opens it from a compact Rich row. The header keeps the active transcript
-// mode, while the body uses the full provider title and attached details
-// just like Raw mode.
-func renderTranscriptEntryExpanded(entry *core.ChatEntry, width int) []Line {
-	return renderTranscriptEntryWithOptions(entry, width, client.TranscriptRenderModeRich, ToolViewExpanded{})
-}
-
 func renderTranscriptEntryWithOptions(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, tool ToolView) []Line {
-	return renderEntryTracking(entry, width, mode, tool, nil)
+	rows, _ := renderEntryTracking(entry, width, mode, tool, nil)
+	return rows
 }
 
 // trackTranscriptEntry is what rendering one entry with the given options
@@ -465,16 +458,15 @@ func inlineOutput(entry *core.ChatEntry, limit int) []string {
 	return rows
 }
 
-// renderEntryTracking renders one entry, and records its link cells and row
-// copies when track is not nil. Every caller shares this so what it records
-// matches the drawn rows.
-func renderEntryTracking(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, tool ToolView, track *RowTrack) []Line {
+// renderEntryTracking returns the rendered rows and the row where the body
+// begins. It records link cells and row copies when track is not nil.
+func renderEntryTracking(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, tool ToolView, track *RowTrack) ([]Line, int) {
 	if mode == client.TranscriptRenderModeRich {
 		if rows, mailboxTrack, ok := renderDisclosureEntry(entry, width, nil); ok {
 			if track != nil {
 				*track = mailboxTrack
 			}
-			return rows
+			return rows, len(rows)
 		}
 	}
 	if inline, ok := tool.(ToolViewInline); ok &&
@@ -489,7 +481,7 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 		if track != nil {
 			track.Copies = append(track.Copies, rowCopy{})
 		}
-		return out
+		return out, len(out)
 	}
 	visual := entryVisual(entry)
 	out, headerCopies := entryHeaderRows(entry, &visual, width, tool)
@@ -509,7 +501,7 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 	if track != nil {
 		track.Copies = append(track.Copies, rowCopy{})
 	}
-	return out
+	return out, headerRowCount
 }
 
 // entryHeaderRows is the rows of an entry's mark, label and time.
