@@ -899,6 +899,26 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				if reason, ok := core.RefusalOf(resumeErr); !ok || !reason.Equal(lostHistoryOnlyCheckoutRefusal()) {
 					t.Fatalf("Resume lost its origin refusal: %v", resumeErr)
 				}
+				if name == "raw-copy-missing" {
+					// A temporary archive read failure must keep Restart retryable.
+					archiveDirectory := t.TempDir()
+					unreadable := WriteCheckpointGateArchive(archiveDirectory, id, 3)
+					unreadable.ArchivePath = filepath.Join(archiveDirectory, "unreadable.tar")
+					recordWithArchive := *record
+					recordWithArchive.Checkpoint = &unreadable
+					selectionWithArchive, readErr := selectRestoreSource(&recordWithArchive, &c.Config, restoreScopeFullRestore, nil)
+					requireNoError(t, readErr)
+					_, bothErr := selectionWithArchive.intoSource()
+					if bothErr == nil {
+						t.Fatal("unreadable archive with originless mirror: want an error, got nil")
+					}
+					if _, refused := core.RefusalOf(bothErr); refused {
+						t.Fatalf("unreadable archive with originless mirror: want a plain aggregate, got %T: %v", bothErr, bothErr)
+					}
+					if !strings.Contains(bothErr.Error(), unreadable.ArchivePath) || !strings.Contains(bothErr.Error(), errHistoryOnlyOrigin.Error()) {
+						t.Fatalf("unreadable archive with originless mirror: want both causes, got %v", bothErr)
+					}
+				}
 			}
 			if name == "before-failure" || name == "mismatch" {
 				intent, loadErr := store.LoadSuspendGeneration(id)

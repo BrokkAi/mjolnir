@@ -1096,17 +1096,22 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	if err := executor.BeginResumableWork(); err != nil {
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)
 	}
-	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, selection)
-	var failure error
-	if syncErr != nil {
-		failure = fmt.Errorf("final suspend live sync failed: %w", syncErr)
-	} else {
-		selection.Exclusion = receipt.SyncExclusion
-		// Recovery treats a pin as accepted. Recheck the live checkout while
-		// admission is still yielded, before the pin can survive a handoff.
-		if historyOnly {
-			failure = ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config, executor)
+	if historyOnly {
+		// A legacy folder may become a checkout during transfer. Reject the
+		// new copy before publication replaces the last mirror containing Git.
+		selection.ValidateBeforePublish = func() error {
+			err := ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config, executor)
+			if executor.ShutdownInterrupted() {
+				return core.OperationCancelled("final suspend sync interrupted by daemon shutdown")
+			}
+			return err
 		}
+	}
+	receipt, failure := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, selection)
+	if failure == nil {
+		selection.Exclusion = receipt.SyncExclusion
+	} else if _, refused := core.RefusalOf(failure); !refused {
+		failure = fmt.Errorf("final suspend live sync failed: %w", failure)
 	}
 	if err := executor.EndResumableWork("record final suspend sync"); err != nil {
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)

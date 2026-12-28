@@ -331,6 +331,11 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			hook.started <- struct{}{}
 			<-hook.release
 		}
+		if inputs.validation != nil {
+			if err := inputs.validation.await(ctx); err != nil {
+				return nil, err
+			}
+		}
 		// An error after submission can mean the commit succeeded. Let the
 		// startup sweep decide from the durable row in that case.
 		keepBuild = true
@@ -419,20 +424,20 @@ func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[
 	if err := projection.Send(ProjectionRequest{Ordinal: ordinal, Final: final, Reply: reply}); err != nil {
 		return errors.New("session actor stopped before projection rendezvous")
 	}
-	return recvProjectionRendezvous(ctx, applied)
+	return recvSyncRendezvous(ctx, applied, "session actor dropped projection rendezvous")
 }
 
-func recvProjectionRendezvous(ctx context.Context, applied *async.OneshotReceiver[error]) error {
+func recvSyncRendezvous(ctx context.Context, applied *async.OneshotReceiver[error], droppedMessage string) error {
 	result, err := applied.Recv(ctx)
 	if err != nil {
 		if errors.Is(err, async.ErrChannelClosed) {
-			return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: err}
+			return &liveSyncContextError{context: droppedMessage, cause: err}
 		}
-		// Cancellation ended the wait; if the actor already delivered a failure
+		// Cancellation ended the wait; if the sender already delivered a failure
 		// or dropped the reply, report that failure instead of a quiet preemption.
 		if delivered, pending, tryErr := applied.TryRecv(); !pending {
 			if tryErr != nil {
-				return &liveSyncContextError{context: "session actor dropped projection rendezvous", cause: tryErr}
+				return &liveSyncContextError{context: droppedMessage, cause: tryErr}
 			}
 			if delivered != nil {
 				return delivered
@@ -443,7 +448,7 @@ func recvProjectionRendezvous(ctx context.Context, applied *async.OneshotReceive
 	if result != nil {
 		return result
 	}
-	// A successful catch-up must not enter PublishGeneration after preemption.
+	// A successful acknowledgment must not enter PublishGeneration after preemption.
 	if err := syncCancelled(ctx); err != nil {
 		return err
 	}
@@ -500,4 +505,43 @@ func SyncCheckpointTime(sessionID string) (*time.Time, error) {
 		checkpointTime = &parsed
 	}
 	return checkpointTime, nil
+}
+
+// The detached sync can only request validation. The lifecycle caller owns
+// the callback and its state until it replies.
+type publishValidation struct {
+	caller  context.Context
+	request chan *async.OneshotSender[error]
+}
+
+func (v *publishValidation) serve(finished <-chan struct{}, validate func() error) {
+	select {
+	case reply := <-v.request:
+		err := syncCancelled(v.caller)
+		if err == nil {
+			err = validate()
+		}
+		if err == nil {
+			err = syncCancelled(v.caller)
+		}
+		reply.Send(err)
+	case <-finished:
+	case <-v.caller.Done():
+	}
+}
+
+func (v *publishValidation) await(ctx context.Context) error {
+	reply, ack := async.NewOneshot[error]()
+	select {
+	case v.request <- reply:
+	case <-ctx.Done():
+		return errSyncCancelled
+	case <-v.caller.Done():
+		return errSyncCancelled
+	}
+	if err := recvSyncRendezvous(ctx, ack, "caller dropped publication validation"); err != nil {
+		return err
+	}
+	// The job context follows caller cancellation via an asynchronous AfterFunc.
+	return syncCancelled(v.caller)
 }

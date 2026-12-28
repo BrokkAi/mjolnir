@@ -116,7 +116,8 @@ func (failures restoreFailures) historyOnlyOriginFailure() error {
 }
 
 func (failures restoreFailures) noCopyError() error {
-	if failures.historyOnlyOriginFailure() != nil {
+	// An archive that failed verification may still work on retry.
+	if len(failures) == 1 && failures.historyOnlyOriginFailure() != nil {
 		return lostHistoryOnlyCheckoutRefusal()
 	}
 	return fmt.Errorf("no recovery copy verifies: %s", failures.text())
