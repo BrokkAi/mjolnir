@@ -1022,8 +1022,13 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 	track := &c.groupTrack
 	start := len(c.lines)
 	glyph, label, style := toolRowPresentation(e)
-	title := entryDisplayText(e, client.TranscriptRenderModeRich)
-	parts := strings.Split(sanitizeTerminalText(title), "\n")
+	title := entryDisplayParts(e, client.TranscriptRenderModeRich)
+	parts := strings.Split(sanitizeTerminalText(title[0]), "\n")
+	for _, output := range title[1:] {
+		for line := range strings.SplitSeq(output, "\n") {
+			parts = append(parts, line)
+		}
+	}
 	if e.EndedAfterInterrupt {
 		parts[len(parts)-1] += ThemeGlyphs().FooterSeparator + label
 	}

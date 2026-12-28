@@ -332,6 +332,72 @@ func TestConversationHelpAndInvalidCallFollowLanguageChanges(t *testing.T) {
 	}
 }
 
+func TestLargeTerminalOutputKeepsItsRowsAcrossLanguageChanges(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
+	const line = "compiling dependency 123456789"
+	const count = 2300 // Over 64 KiB even after removing color.
+	failed := terminalRecord(transcriptPtr(uint32(3)), nil)
+	failed.Output = core.NewPackedText(strings.Repeat("\x1b[31m"+line+"\x1b[0m\n", count) + "build stopped")
+	session := fallbackTerminalSession(t, failed)
+	tool := session.Transcript[0].Body.(core.TranscriptBodyTool)
+	tool.TerminalOutputs = append(tool.TerminalOutputs, core.TerminalOutputRecord{
+		TerminalID: "term-2", Signal: transcriptPtr("TERM"),
+	})
+	session.Transcript[0].Body = tool
+	standalone := terminalRecord(transcriptPtr(uint32(7)), nil)
+	standalone.TerminalID = "term-3"
+	standalone.Output = core.NewPackedText(strings.Repeat("\x1b[32m"+line+"\x1b[0m\n", count) + standaloneOutput)
+	session.Transcript = append(session.Transcript, terminalOutputItem(2, standalone))
+	entries := client.MaterializedChatEntries(session)
+	clean := strings.Repeat(line+"\n", count)
+	if output := entries[0].TerminalOutput; len(output) != 3 || output[0].Text != clean+"build stopped" {
+		t.Fatal("the failed command should be prepared as sanitized output and two statuses")
+	}
+	en := []string{"exited 3", "killed by TERM", "exited 7"}
+	fr := []string{"code de sortie 3", "arrêté par TERM", "code de sortie 7"}
+	for _, mode := range []client.TranscriptRenderMode{client.TranscriptRenderModeRaw, client.TranscriptRenderModeRich} {
+		for _, lang := range []string{"en", "fr", "en"} {
+			l10n.Configure(lang)
+			want, stale := en, fr
+			if lang == "fr" {
+				want, stale = fr, en
+			}
+			for _, width := range []int{40, 80} {
+				var rows []string
+				for i := range entries {
+					entry := &entries[i]
+					parts := entryBodyParts(entry, mode)
+					if i == 0 && (len(parts) < 4 || parts[1] != entries[0].TerminalOutput[0].Text) ||
+						i == 1 && (len(parts) != 2 || parts[0] != clean+standaloneOutput) {
+						t.Fatalf("entry %d merged its output with a title or status", i)
+					}
+					estimated := estimatedEntryRows(entry, width, mode, ToolViewSummary{})
+					drawn := renderTranscriptEntryWithOptions(entry, width, mode, ToolViewSummary{})
+					if delta := estimated - len(drawn); delta < -1 || delta > 1 {
+						t.Errorf("%v %s width %d entry %d estimated %d rows, drew %d", mode, lang, width, i, estimated, len(drawn))
+					}
+					rows = append(rows, lineText(drawn)...)
+				}
+				text := strings.Join(rows, "\n")
+				for _, token := range append([]string{"build stopped", standaloneOutput}, want...) {
+					if got := strings.Count(text, token); got != 1 {
+						t.Errorf("%v %s width %d rendered %q %d times", mode, lang, width, token, got)
+					}
+				}
+				if got := strings.Count(text, line); got != 2*count {
+					t.Errorf("%v %s width %d rendered %d of %d output lines", mode, lang, width, got, 2*count)
+				}
+				for _, token := range append([]string{"\x1b"}, stale...) {
+					if strings.Contains(text, token) {
+						t.Errorf("%v %s width %d retained %q", mode, lang, width, token)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestAFailedFallbackTerminalToolRemainsVisible(t *testing.T) {
 	session := fallbackTerminalSession(t, terminalRecord(transcriptPtr(uint32(3)), nil))
 	entries := client.MaterializedChatEntries(session)
