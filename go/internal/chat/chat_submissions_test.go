@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -581,6 +583,55 @@ func TestARefusedPromptThatDoesNotFitTheDraftStaysAsAReceipt(t *testing.T) {
 				t.Fatalf("a prompt that fits left %d images and %d receipts", len(fits.inputImages), len(fits.pendingSubmissions))
 			}
 		})
+	}
+}
+
+// Resending a refused prompt to recover it for editing could send it.
+func TestEditRefusedPromptAfterMakingRoom(t *testing.T) {
+	refused := promptWithImages(t, "refused ", 6)
+	chat := newSubmissionChat()
+	chat.setInputPayload(promptWithImages(t, "newer ", 6))
+	chat.refusePrompt("original", refused, "not now")
+	reopened := newSubmissionChat()
+	reopened.restoreDraft(chat.encodedDraft())
+	edit := tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl | tea.ModAlt}
+	if screen := submissionScreen(reopened); !strings.Contains(screen, "Ctrl-Alt-E edit") {
+		t.Fatal(screen)
+	}
+	before := reopened.encodedDraft()
+	reopened.HandleKey(edit)
+	if reopened.encodedDraft() != before {
+		t.Fatal("editing without room changed the draft or receipt")
+	}
+	requireNotice(t, reopened, "A prompt can contain at most 10 images")
+
+	reopened.HandleKey(ctrl('u'))
+	if action := reopened.HandleKey(edit); action != (ChatActionNone{}) {
+		t.Fatalf("editing requested %T", action)
+	}
+	if got := reopened.draftPayload(); !got.Equal(&refused) || len(reopened.pendingSubmissions) != 0 {
+		t.Fatalf("after making room and pressing Ctrl-Alt-E, draft = %q with %d images, %d receipts remain:\n%s", got.Text, len(got.Images), len(reopened.pendingSubmissions), submissionScreen(reopened))
+	}
+}
+
+// Editing a receipt creates a new command on the next submit. A lost reply
+// must never make that possible, even with a refusal just behind it.
+func TestEditOnlyTargetsTheDisplayedRefusal(t *testing.T) {
+	chat := newSubmissionChat()
+	chat.RetainUnsentPrompt(StartupPrompt{CommandID: "first", Payload: PromptPayloadText("first")}, "not now")
+	submit(chat, "uncertain", "maybe sent")
+	chat.unconfirmSubmission("uncertain", "connection lost")
+	chat.setInput("newer")
+	edit := tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl | tea.ModAlt}
+	before := chat.encodedDraft()
+	chat.HandleKey(edit)
+	if chat.encodedDraft() != before || strings.Contains(submissionScreen(chat), "Ctrl-Alt-E") {
+		t.Fatal(submissionScreen(chat))
+	}
+	chat.dismissSubmission("uncertain")
+	chat.HandleKey(edit)
+	if chat.input != "first\n\nnewer" || len(chat.pendingSubmissions) != 0 {
+		t.Fatalf("draft = %q, receipts = %d", chat.input, len(chat.pendingSubmissions))
 	}
 }
 

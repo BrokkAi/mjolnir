@@ -8115,6 +8115,11 @@
         "internal/tui/login_terminal.go"
       ]
     },
+    "Ctrl-Alt-E edit · Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": {
+      "in": [
+        "internal/chat/chat_submissions.go"
+      ]
+    },
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": {
       "in": [
         "internal/chat/chat_submissions.go"

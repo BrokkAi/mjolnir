@@ -1930,6 +1930,7 @@
     "Credential sync for profile %s failed: %s": "La sincronización de credenciales del perfil %s falló: %s",
     "Credentials in config.toml": "Credenciales en config.toml",
     "Ctrl+] cancels · Ctrl+Q quits": "Ctrl+] cancelar · Ctrl+Q salir",
+    "Ctrl-Alt-E edit · Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-E editar · Ctrl-Alt-R reenviar · Ctrl-Alt-D descartar",
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-R reenviar · Ctrl-Alt-D descartar",
     "Ctrl-C exits now; drafts may not be saved. Saving drafts…": "Ctrl-C sale ahora; es posible que los borradores no se guarden. Guardando los borradores…",
     "Ctrl-C exits now; read status may not be saved. Saving read status…": "Ctrl-C sale ahora; es posible que el estado de lectura no se guarde. Guardando el estado de lectura…",
