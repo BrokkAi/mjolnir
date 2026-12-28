@@ -361,36 +361,36 @@ describe('grouped tools', () => {
     expect(screen.getAllByTestId('tool-card')).toHaveLength(4);
   });
 
-  it('rolls the last six forward and keeps earlier detail open across appends', async () => {
+  it('rolls the last four forward and keeps earlier detail open across appends', async () => {
     const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
     const release = vi.fn();
     const view = (count: number) => feed(tools.slice(0, count), release);
     const labels = () => screen.getAllByText(/^Read file/).map(node => node.textContent);
-    const { rerender } = render(view(8));
+    const { rerender } = render(view(6));
     const toggle = screen.getByTestId('tool-group-toggle');
     expect(toggle).toHaveTextContent('2 earlier tool calls');
-    expect(labels()).toEqual(tools.slice(2, 8).map(item => item.lines[0]));
-    rerender(view(9));
+    expect(labels()).toEqual(tools.slice(2, 6).map(item => item.lines[0]));
+    rerender(view(7));
     expect(toggle).toHaveTextContent('3 earlier tool calls');
-    expect(labels()).toEqual(tools.slice(3, 9).map(item => item.lines[0]));
+    expect(labels()).toEqual(tools.slice(3, 7).map(item => item.lines[0]));
     fireEvent.click(toggle);
     expect(release).toHaveBeenCalledTimes(1);
     expect(toggle).toHaveTextContent('Hide earlier');
-    expect(labels()).toHaveLength(9);
+    expect(labels()).toHaveLength(7);
     fireEvent.click(toggle);
-    expect(labels()).toEqual(tools.slice(3, 9).map(item => item.lines[0]));
+    expect(labels()).toEqual(tools.slice(3, 7).map(item => item.lines[0]));
     fireEvent.click(toggle);
     expect(fetchMock.calls).toHaveLength(0);
     fireEvent.click(screen.getByText('Read file1'));
     expect(release).toHaveBeenCalledTimes(3);
     await screen.findByText('hello from terminal');
-    rerender(view(10));
-    expect(screen.getAllByTestId('tool-card')).toHaveLength(10);
+    rerender(view(8));
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(8);
     expect(screen.getAllByTestId('tool-card')[0]).toContainElement(screen.getByTestId('tool-card-body'));
     expect(fetchMock.calls).toHaveLength(1);
-    // Hiding earlier collapses an opened earlier call cleanly back to the newest six.
+    // Hiding earlier collapses an opened earlier call cleanly back to the newest four.
     fireEvent.click(screen.getByTestId('tool-group-toggle'));
-    expect(labels()).toEqual(tools.slice(4, 10).map(item => item.lines[0]));
+    expect(labels()).toEqual(tools.slice(4, 8).map(item => item.lines[0]));
     expect(screen.queryByTestId('tool-card-body')).toBeNull();
   });
 
@@ -398,26 +398,26 @@ describe('grouped tools', () => {
     const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
     const view = (count: number) => feed(tools.slice(0, count));
     const labels = () => screen.getAllByText(/^Read file/).map(node => node.textContent);
-    const { rerender } = render(view(6));
+    const { rerender } = render(view(4));
     const firstButton = screen.getByRole('button', { name: /Read file1, expand/ });
     firstButton.focus();
     fireEvent.click(firstButton);
     await screen.findByText('hello from terminal');
 
-    // Tool 7 and 8 arrive while tool 1 is open: tool 1 stays mounted, open, and focused.
-    rerender(view(8));
+    // Tool 5 and 6 arrive while tool 1 is open: tool 1 stays mounted, open, and focused.
+    rerender(view(6));
     expect(screen.getByRole('button', { name: /Read file1, collapse/ })).toBe(firstButton);
     expect(document.activeElement).toBe(firstButton);
     expect(screen.getByTestId('tool-card-body')).toHaveTextContent('hello from terminal');
-    expect(screen.getAllByTestId('tool-card')).toHaveLength(8);
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(6);
     expect(screen.queryByTestId('tool-group-toggle')).toBeNull();
     expect(fetchMock.calls).toHaveLength(1);
 
-    // Closing tool 1 restores the newest-6 fold cleanly.
+    // Closing tool 1 restores the newest-4 fold cleanly.
     fireEvent.click(firstButton);
     expect(screen.queryByTestId('tool-card-body')).toBeNull();
     expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('2 earlier tool calls');
-    expect(labels()).toEqual(tools.slice(2, 8).map(item => item.lines[0]));
+    expect(labels()).toEqual(tools.slice(2, 6).map(item => item.lines[0]));
   });
 
   it('preserves repeated spaces in compact tool titles', () => {
@@ -441,7 +441,7 @@ describe('grouped tools', () => {
       lines: ['Read file2'],
     });
     const release = vi.fn();
-    const initial = [tools[0], approval, ...tools.slice(2, 8)];
+    const initial = [tools[0], approval, ...tools.slice(2, 6)];
     const { rerender } = render(feed(initial, release));
     expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
 
@@ -450,11 +450,11 @@ describe('grouped tools', () => {
     fireEvent.click(screen.getByRole('button', { name: /Read file3, expand/ }));
     await waitFor(() => expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2));
 
-    // Resolving approval merges both lists into one (with 6 newer calls after tool-2) using fresh objects.
+    // Resolving approval merges both lists into one (with 4 newer calls after tool-2) using fresh objects.
     const resolved = [
       { ...tools[0] },
       { ...approval, tone: 'running', tool_status: 'running', updated_seq: 9 },
-      ...tools.slice(2, 8).map(item => ({ ...item })),
+      ...tools.slice(2, 6).map(item => ({ ...item })),
     ];
     rerender(feed(resolved, release));
     expect(screen.getAllByTestId('tool-call-list')).toHaveLength(1);
@@ -476,7 +476,7 @@ describe('grouped tools', () => {
     expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
     expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
 
-    // Closing tool-2 after re-merge restores the newest-6 fold while keeping tool-3 open.
+    // Closing tool-2 after re-merge restores the newest-4 fold while keeping tool-3 open.
     rerender(feed(resolved, release));
     fireEvent.click(screen.getByRole('button', { name: /Read file2, collapse/ }));
     expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('2 earlier tool calls');
