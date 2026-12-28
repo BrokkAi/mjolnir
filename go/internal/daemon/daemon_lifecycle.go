@@ -699,7 +699,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before another lifecycle operation")
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
 	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {

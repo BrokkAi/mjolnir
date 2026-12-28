@@ -3141,3 +3141,13 @@ func TestAdoptionRefusesAProjectSavedAgainFromAMovedCheckoutBeforeInstall(t *tes
 		})
 	}
 }
+
+func TestRecoveryDestroyCommandLeadingDashInstance(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-qa")
+	resource := "worker one"
+	got := RecoveryDestroyCommand("abc", "bare", &resource, true)
+	want := "mj --instance=-qa recover destroy --session 'abc' --target 'bare' --confirm 'abc' --resource 'worker one' --all-instances"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
