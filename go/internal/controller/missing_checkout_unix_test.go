@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -1031,7 +1032,21 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	for _, kind := range []string{"plain", "unborn", "git-unavailable", "broken-link", "git", "missing"} {
+	for _, tc := range []struct {
+		kind              string
+		withoutGit, allow bool
+	}{
+		{kind: "plain", allow: true},
+		{kind: "plain-unavailable", withoutGit: true, allow: true},
+		{kind: "unborn", allow: true},
+		{kind: "git"},
+		{kind: "git-unavailable", withoutGit: true},
+		{kind: "nested", withoutGit: true},
+		{kind: "broken-link"},
+		{kind: "loop", withoutGit: true},
+		{kind: "missing"},
+	} {
+		kind := tc.kind
 		t.Run(kind, func(t *testing.T) {
 			id := "legacy-" + kind
 			ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
@@ -1040,6 +1055,10 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 			switch kind {
 			case "git", "git-unavailable":
 				path = CommittedRepository(t)
+			case "nested":
+				path = filepath.Join(CommittedRepository(t), "nested")
+			case "loop":
+				requireNoError(t, os.Symlink(".git", filepath.Join(path, ".git")))
 			case "unborn":
 				store.TestGit(path, []string{"init", "-q"})
 			case "broken-link":
@@ -1053,31 +1072,35 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 			record.State = core.SessionStateRunning
 			PersistControllerFixture(&ctl)
 			ctl.State.EnvironmentOwners.Insert(id, id)
-			if kind == "git-unavailable" {
+			if tc.withoutGit {
 				t.Setenv("PATH", t.TempDir())
 			}
 			executor := core.ProcessExecutor{}
-			pre, publicErr := ctl.SuspendPreflight(id, false, false, true, executor)
-			_, actualErr := ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
-			results := map[string]error{"public": publicErr, "actual": actualErr}
-			if kind == "git" {
-				_, results["dry run"] = ctl.SuspendPreflight(id, true, false, true, executor)
+			results := map[string]error{}
+			for stage, dryRun := range map[string]bool{"public": false, "dry run": true} {
+				pre, err := ctl.SuspendPreflight(id, dryRun, false, true, executor)
+				results[stage] = err
+				if tc.allow && pre.HasBlockers() {
+					t.Errorf("%s: blocked: %+v", stage, pre.Blockers)
+				}
 			}
+			_, results["actual"] = ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
 			if kind == "plain" {
 				results["nil executor"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, nil)
 			}
-			wantRefusal := kind == "git" || kind == "missing"
 			for stage, err := range results {
-				if wantRefusal || stage == "nil executor" {
+				switch {
+				case kind == "loop":
+					if !errors.Is(err, syscall.ELOOP) {
+						t.Errorf("%s: expected ELOOP, got %v", stage, err)
+					}
+				case !tc.allow || stage == "nil executor":
 					if reason, ok := core.RefusalOf(err); !ok || !strings.Contains(reason.Message(), "no recorded network origin") {
 						t.Errorf("%s: expected missing origin refusal, got %v", stage, err)
 					}
-				} else if err != nil {
-					t.Errorf("%s: plain directory refused: %v", stage, err)
+				case err != nil:
+					t.Errorf("%s: unexpected refusal: %v", stage, err)
 				}
-			}
-			if !wantRefusal && len(pre.Blockers) > 0 {
-				t.Errorf("plain directory blocked: %+v", pre.Blockers)
 			}
 		})
 	}

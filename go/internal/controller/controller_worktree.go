@@ -1592,22 +1592,32 @@ func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config
 		return nil
 	}
 	_, err := rawHistoryOnlyMirrorMetadata(session, config)
-	if errors.Is(err, errHistoryOnlyOrigin) {
-		// Older sessions did not record plain folders. Only a local bare
-		// target accepts one, and a missing folder proves nothing.
-		if session.Project == nil && executor != nil && localAttachedCheckout(session, config) {
-			resolved, probeErr := core.ResolveLocalDirectory(checkout.Path, executor)
-			var missing core.RepositoryUnavailableDirectory
-			if probeErr != nil && !errors.As(probeErr, &missing) && !core.PathAbsent(probeErr) {
-				return probeErr
-			}
-			if probeErr == nil && resolved.IsPlain() {
+	if !errors.Is(err, errHistoryOnlyOrigin) {
+		return err
+	}
+	// Older local sessions did not record plain folders. A folder can be
+	// opened as plain even when missing Git or a broken link hides a checkout.
+	if session.Project == nil && executor != nil && localAttachedCheckout(session, config) {
+		resolved, probeErr := core.ResolveLocalDirectory(checkout.Path, executor)
+		var missing core.RepositoryUnavailableDirectory
+		if probeErr != nil && !errors.As(probeErr, &missing) && !core.PathAbsent(probeErr) {
+			return probeErr
+		}
+		if probeErr == nil {
+			switch resolved.Plain {
+			case core.PlainDirectoryNoRepository, core.PlainDirectoryNoCommit:
 				return nil
+			case core.PlainDirectoryGitUnavailable:
+				found, lookupErr := core.HasLocalGitEntry(resolved.CheckoutRoot, executor)
+				if lookupErr != nil || !found {
+					return lookupErr
+				}
+			case "", core.PlainDirectoryRepositoryUnusable, core.PlainDirectoryUnrecorded:
+				// A committed checkout or an inconclusive probe still requires an origin.
 			}
 		}
-		return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.").Final().Wrap(err)
 	}
-	return err
+	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.").Final().Wrap(err)
 }
 
 func localAttachedCheckout(session *core.SessionRecord, config *core.Config) bool {

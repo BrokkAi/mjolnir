@@ -426,10 +426,7 @@ func ReadLocalGitRepositoryAbsence(ctx context.Context, directory string, status
 	if absence := ReadGitRepositoryAbsence(status, stderr); absence != GitRepositoryNone {
 		return absence, nil
 	}
-	mountPoint := gitMountPoint(stderr)
-	entry, err := FileReadOffRuntime(ctx, "look for a .git Git skipped", func() (string, error) {
-		return nearestGitEntry(directory, mountPoint)
-	})
+	entry, err := readNearestGitEntry(ctx, directory, gitMountPoint(stderr))
 	if err != nil {
 		return GitRepositoryNotAbsent, err
 	}
@@ -452,6 +449,21 @@ func ReadLocalGitRepositoryAbsence(ctx context.Context, directory string, status
 		return GitRepositoryNotAbsent, &UnusableGitDirectoryError{Path: entry}
 	}
 	return GitRepositoryNotAbsent, fmt.Errorf("check %s: %s", entry, strings.TrimSpace(fromUTF8Lossy(probe.Stderr)))
+}
+
+// HasLocalGitEntry checks for a .git file or directory at or above directory
+// when Git cannot run. The search respects Git's configured ceilings.
+func HasLocalGitEntry(directory string, executor CommandExecutor) (found bool, err error) {
+	ctx, finish := CommandExecutorContext(context.Background(), executor, "check for a local Git repository")
+	defer finish(&err)
+	entry, err := readNearestGitEntry(ctx, directory, "")
+	return entry != "", err
+}
+
+func readNearestGitEntry(ctx context.Context, directory, mountPoint string) (string, error) {
+	return FileReadOffRuntime(ctx, "look for a .git entry", func() (string, error) {
+		return nearestGitEntry(directory, mountPoint)
+	})
 }
 
 // gitMountPoint is the directory Git names when it stops at another file
