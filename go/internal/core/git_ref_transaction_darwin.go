@@ -39,8 +39,8 @@ func liveRefProcesses() (map[uint32]refProcess, error) {
 	return live, nil
 }
 
-func (tree refProcessTree) stopRefHelper(member WorkerIdentity) error {
-	if match, err := tree.matchesRefHelper(member); err != nil || !match {
+func (*targetChild) stopRefHelper(member WorkerIdentity) error {
+	if match, err := liveRefHelper(member); err != nil || !match {
 		return err
 	}
 	return refHelperError(unix.Kill(int(member.Pid), unix.SIGKILL))

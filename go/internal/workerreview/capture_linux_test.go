@@ -3,6 +3,7 @@ package workerreview
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,52 @@ func TestCancellingTheSessionStartWithEscapedHook(t *testing.T) {
 	checkSessionStartCancellation(t, escapedRefHook, func(_, _ string, cancel context.CancelFunc, result <-chan error) error {
 		cancel()
 		return waitForStartCancellation(t, result)
+	})
+}
+
+func TestCancellingTheSessionStartWithChildEscapedFromHook(t *testing.T) {
+	hook := `setsid sh -c 'echo "$$ $PPID" > held; exec sleep 60' & wait $!`
+	checkSessionStartCancellation(t, hook, func(raw, _ string, cancel context.CancelFunc, result <-chan error) error {
+		var childPID, hookPID uint32
+		if _, err := fmt.Sscan(raw, &childPID, &hookPID); err != nil {
+			t.Fatalf("held marker %q: %v", raw, err)
+		}
+		child, present, err := core.ReadProcStat(childPID)
+		if err != nil || !present {
+			t.Fatalf("escaped child %d is not live: %+v, %v", childPID, child, err)
+		}
+		parent, present, err := core.ReadProcStat(hookPID)
+		if err != nil || !present {
+			t.Fatalf("hook %d is not live: %+v, %v", hookPID, parent, err)
+		}
+		if child.Ppid != hookPID || child.Pgrp != childPID || child.Pgrp == parent.Pgrp {
+			t.Fatalf("child did not escape while remaining hook-parented: hook %+v, child %+v", parent, child)
+		}
+		fd, err := unix.PidfdOpen(int(childPID), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd) //nolint:errcheck // pidfd
+		defer func() {
+			if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+				t.Errorf("clean up escaped child: %v", err)
+			}
+		}()
+
+		cancel()
+		outcome := waitForStartCancellation(t, result)
+		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		for {
+			ready, err := unix.Poll(poll, 5000)
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			if err != nil || ready == 0 {
+				t.Errorf("escaped child %d did not exit after cancellation: poll=%d err=%v", childPID, ready, err)
+			}
+			break
+		}
+		return outcome
 	})
 }
 

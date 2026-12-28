@@ -37,28 +37,28 @@ func liveRefProcesses() (map[uint32]refProcess, error) {
 	return live, nil
 }
 
-func (tree refProcessTree) stopRefHelper(member WorkerIdentity) error {
+func (*targetChild) stopRefHelper(member WorkerIdentity) error {
 	fd, err := unix.PidfdOpen(int(member.Pid), 0)
 	if err != nil {
-		return tree.retryRefHelperByPID(member, err)
+		return retryRefHelperByPID(member, err)
 	}
 	defer unix.Close(fd) //nolint:errcheck // pidfd
-	if match, err := tree.matchesRefHelper(member); err != nil || !match {
+	if match, err := liveRefHelper(member); err != nil || !match {
 		return err
 	}
 	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
-		return tree.retryRefHelperByPID(member, err)
+		return retryRefHelperByPID(member, err)
 	}
 	return nil
 }
 
 // An older kernel or a syscall filter may deny either pidfd operation.
-// Recheck birth and ownership immediately before the unpinned signal.
-func (tree refProcessTree) retryRefHelperByPID(member WorkerIdentity, cause error) error {
+// Recheck birth immediately before the unpinned signal.
+func retryRefHelperByPID(member WorkerIdentity, cause error) error {
 	if cause != unix.ENOSYS && cause != unix.EPERM {
 		return refHelperError(cause)
 	}
-	if match, err := tree.matchesRefHelper(member); err != nil || !match {
+	if match, err := liveRefHelper(member); err != nil || !match {
 		return err
 	}
 	return refHelperError(unix.Kill(int(member.Pid), unix.SIGKILL))

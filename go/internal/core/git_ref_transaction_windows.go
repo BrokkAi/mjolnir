@@ -1,6 +1,9 @@
 package core
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 var errMissingRefJob = errors.New("Git ref transaction has no Windows job")
 
@@ -11,16 +14,18 @@ func (c *targetChild) watchRefExit() {
 
 func (c *targetChild) finishRefExit() { c.releaseTree() }
 
-func (c *targetChild) refMembers() (refSnapshot, error) {
+func (c *targetChild) refMembers(owners []WorkerIdentity) ([]WorkerIdentity, error) {
 	if c.tree.job == nil {
-		return refSnapshot{}, errMissingRefJob
+		return nil, errMissingRefJob
 	}
 	ids, err := c.tree.job.WorkerProcessIDs()
 	if err != nil {
-		return refSnapshot{}, err
+		return nil, err
 	}
 	members, err := c.tree.job.WorkerMembers(ids)
-	return refSnapshot{members: members, stop: c.stopRefHelper}, err
+	return slices.DeleteFunc(members, func(member WorkerIdentity) bool {
+		return slices.Contains(owners, member)
+	}), err
 }
 
 func (c *targetChild) stopRefHelper(member WorkerIdentity) error {

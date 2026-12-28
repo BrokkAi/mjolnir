@@ -5,6 +5,7 @@ package core
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -45,19 +46,35 @@ type refProcessTree struct {
 	live  map[uint32]refProcess
 }
 
-func (c *targetChild) refMembers() (refSnapshot, error) {
+func (c *targetChild) refMembers(owners []WorkerIdentity) ([]WorkerIdentity, error) {
 	live, err := liveRefProcesses()
 	if err != nil {
-		return refSnapshot{}, err
+		return nil, err
 	}
 	tree := refProcessTree{group: uint32(c.pid()), live: live}
-	snapshot := refSnapshot{stop: tree.stopRefHelper}
+	var members []WorkerIdentity
+	var first error
 	for pid, process := range live {
-		if tree.path(pid) != nil {
-			snapshot.members = append(snapshot.members, WorkerIdentity{Pid: pid, Start: process.start})
+		path := tree.path(pid)
+		member := WorkerIdentity{Pid: pid, Start: process.start}
+		if path == nil || slices.Contains(owners, member) {
+			continue
 		}
+		// At admission, record all owners. During cancellation, verify
+		// every helper before stopping any. Stopping a parent can erase
+		// the only link between Git and a child in another session.
+		if owners != nil {
+			match, err := tree.matchesRefHelper(path)
+			if err != nil && first == nil {
+				first = err
+			}
+			if !match {
+				continue
+			}
+		}
+		members = append(members, member)
 	}
-	return snapshot, nil
+	return members, first
 }
 
 // path follows live parents to the pinned process group. A chain longer
@@ -83,12 +100,7 @@ func (tree refProcessTree) path(pid uint32) []uint32 {
 }
 
 // Recheck every link against the scan, ending with the candidate itself.
-// A moved or reparented helper can be reconsidered on the next pass.
-func (tree refProcessTree) matchesRefHelper(member WorkerIdentity) (bool, error) {
-	path := tree.path(member.Pid)
-	if path == nil || tree.live[member.Pid].start != member.Start {
-		return false, nil
-	}
+func (tree refProcessTree) matchesRefHelper(path []uint32) (bool, error) {
 	for i := len(path) - 1; i >= 0; i-- {
 		pid := path[i]
 		if current, found, err := lookupRefProcess(pid); err != nil || !found || current != tree.live[pid] {
@@ -96,4 +108,11 @@ func (tree refProcessTree) matchesRefHelper(member WorkerIdentity) (bool, error)
 		}
 	}
 	return true, nil
+}
+
+// Once verified, a helper remains ours even if its parent exits or it
+// changes groups. Check only that the PID still names the same process.
+func liveRefHelper(member WorkerIdentity) (bool, error) {
+	current, found, err := lookupRefProcess(member.Pid)
+	return found && current.start == member.Start, err
 }

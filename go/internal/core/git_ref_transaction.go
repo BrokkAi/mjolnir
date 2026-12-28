@@ -8,15 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"time"
 )
-
-// A snapshot pairs the members with the ownership checks for that scan.
-type refSnapshot struct {
-	members []WorkerIdentity
-	stop    func(WorkerIdentity) error
-}
 
 // CaptureGitRefTransaction runs update-ref --stdin with plain ref edits.
 // Before start: ok, even a stuck launcher can be stopped as a unit. After
@@ -49,9 +42,7 @@ func CaptureGitRefTransaction(ctx context.Context, command *exec.Cmd, edits []by
 	case <-ready:
 		// Include non-exec launchers as well as Git. No transaction hook
 		// can have started because no edit has been sent yet.
-		var snapshot refSnapshot
-		snapshot, err = child.refMembers()
-		owners = snapshot.members
+		owners, err = child.refMembers(nil)
 		if err == nil && len(owners) == 0 {
 			err = errors.New("cannot identify the Git transaction owner")
 		}
@@ -131,15 +122,13 @@ func (c *targetChild) stopRefHelpers(owners []WorkerIdentity) error {
 	defer ticker.Stop()
 	var first error
 	for {
-		snapshot, err := c.refMembers()
+		helpers, err := c.refMembers(owners)
 		if err != nil && first == nil {
 			first = err
 		}
-		for _, member := range snapshot.members {
-			if !slices.Contains(owners, member) {
-				if err := snapshot.stop(member); err != nil && first == nil {
-					first = err
-				}
+		for _, member := range helpers {
+			if err := c.stopRefHelper(member); err != nil && first == nil {
+				first = err
 			}
 		}
 		select {
