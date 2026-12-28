@@ -395,25 +395,32 @@ func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) 
 // the words cannot disagree with the state.
 func TestMissingWorkspaceErrorIsWordedFromTheCopyThatDecidesItsState(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
-	word := func(hasRecoveryCopy, restoresFromCopy bool) string {
-		if !restoresFromCopy {
-			return "parent's checkout"
-		}
-		if hasRecoveryCopy {
+	word := func(recovery WorkspaceRecovery) string {
+		switch recovery {
+		case WorkspaceFromCopy:
 			return "rebuild it from the copy"
+		case WorkspaceAttached:
+			return "restore the directory"
+		default:
+			return "no copy"
 		}
-		return "no copy"
 	}
 	for _, test := range []struct {
-		id        string
-		published bool
-		state     core.SessionState
-		detail    string
+		id                  string
+		published, attached bool
+		state               core.SessionState
+		detail              string
 	}{
-		{"without-copy", false, core.SessionStateLost, "no copy"},
-		{"mirror-after-observation", true, core.SessionStateError, "rebuild it from the copy"},
+		{"without-copy", false, false, core.SessionStateLost, "no copy"},
+		{"mirror-after-observation", true, false, core.SessionStateError, "rebuild it from the copy"},
+		{"attached", false, true, core.SessionStateError, "restore the directory"},
+		{"attached-with-mirror", true, true, core.SessionStateError, "restore the directory"},
 	} {
 		live := session(test.id, "project-1")
+		if test.attached {
+			live.ProjectDirectory = dtPtr("/srv/project-1")
+			live.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + test.id}
+		}
 		live.State = core.SessionStateRunning
 		live.Checkpoint = nil
 		live.UpdatedAt = "2026-12-27T00:00:00Z"

@@ -489,7 +489,7 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 	}
 	if checkoutMissing {
 		// Resume would end in recoverMissingCheckout; answer as it does.
-		if err := missingCheckoutRestoreError(&selection); err != nil {
+		if err := c.missingCheckoutRestoreError(sessionID, &selection); err != nil {
 			return nil, err
 		}
 	}
