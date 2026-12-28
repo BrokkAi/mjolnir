@@ -717,7 +717,10 @@ describe('resume and session history', () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  it('searches the wiki, renders the brief and highlighted hits, and restores a session', async () => {
+  it.each([
+    { notice: undefined, kind: 'success' },
+    { notice: 'Session created. Check your saved projects before the next launch.', kind: 'info' },
+  ])('searches the wiki, renders the brief and hits, and restores with toast kind $kind', async ({ notice, kind }) => {
     seedStore([]);
     const restoreBodies: Record<string, unknown>[] = [];
     const searches: string[] = [];
@@ -733,7 +736,7 @@ describe('resume and session history', () => {
       '/api/v1/wiki/sessions/wiki-1/hits': () => jsonResponse(WIKI_HITS),
       '/api/v1/wiki/sessions/wiki-1/restore': (_url, init) => {
         restoreBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return jsonResponse({ session_id: 'restored-1' });
+        return jsonResponse({ session_id: 'restored-1', notice });
       },
     });
 
@@ -766,6 +769,9 @@ describe('resume and session history', () => {
       target_id: 't1',
     });
     expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 'restored-1' });
+    expect(useUiStore.getState().toasts).toMatchObject([
+      { kind, text: notice ?? 'Restored the archived session.' },
+    ]);
   });
 
   it('opens the wiki tab directly when the route carries a wiki id', async () => {

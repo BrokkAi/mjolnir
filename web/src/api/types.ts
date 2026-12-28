@@ -2086,6 +2086,7 @@ export interface WikiRestoreBody {
 
 export interface WikiRestoreResponse {
   session_id: string;
+  notice?: string;
   registered?: JsonObject;
 }
 
