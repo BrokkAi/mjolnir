@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -440,5 +441,24 @@ func TestResolveRepositoryRefusesOnlyWhatThePersonCanFixInALocalCheckout(t *test
 		if refusal.Kind() != RefusalKindPrecondition || refusal.Message() != generic {
 			t.Errorf("%s: refusal = %q", name, refusal.Message())
 		}
+	}
+}
+
+func TestGitURLsInResumeAndMovePreviews(t *testing.T) {
+	fetch := "https://git.example.com/project.git?access_token=private#fragment"
+	push := "https://git.example.com/fork.git?access_token=private"
+	repository := ProjectRepository{Github: &fetch}
+	preview := RawConversionPreview{FetchURL: fetch, PushURLs: []string{push}, UnpushedCommits: 1}
+	wire, err := json.Marshal(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{repository.SourceLabel(), preview.SummaryLine(), strings.Join(preview.WarningLines(), " "), string(wire)} {
+		if strings.Contains(text, "private") || strings.Contains(text, "fragment") || !strings.Contains(text, "https://git.example.com/project.git") {
+			t.Errorf("unexpected display %q", text)
+		}
+	}
+	if preview.FetchURL != fetch || preview.PushURLs[0] != push {
+		t.Fatal("display changed the URLs used for move confirmation")
 	}
 }

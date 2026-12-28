@@ -96,7 +96,7 @@ type GitOutput struct {
 	Stderr []byte
 }
 
-// RunnerGitEnv is the environment every GitCommandRunner gives its Git
+// runnerGitEnv is the environment every GitCommandRunner gives its Git
 // commands.
 //
 // No command has an operator watching its terminal - a checkpoint export
@@ -111,9 +111,7 @@ type GitOutput struct {
 // their pathspecs are read: Git refuses --literal-pathspecs beside an
 // inherited GIT_ICASE_PATHSPECS or GIT_GLOB_PATHSPECS, and an inherited
 // GIT_LITERAL_PATHSPECS makes `:/` match nothing.
-var RunnerGitEnv = [...][2]string{
-	{"GIT_TERMINAL_PROMPT", "0"},
-	{"GIT_NO_LAZY_FETCH", "1"},
+var runnerGitEnv = [...][2]string{
 	{"GIT_DIFF_OPTS", ""},
 	{"GIT_LITERAL_PATHSPECS", "0"},
 	{"GIT_GLOB_PATHSPECS", "0"},
@@ -133,7 +131,7 @@ type SystemGit struct {
 }
 
 func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error) {
-	process := prepareGitCommand(repository, command)
+	process := g.prepareGitCommand(repository, command)
 	var output core.ProcessOutput
 	var err error
 	switch {
@@ -150,7 +148,7 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 // RunToFile runs Git with its stdout written directly to output. The caller
 // keeps owning output.
 func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.File) (GitOutput, error) {
-	process := prepareGitCommand(repository, command)
+	process := g.prepareGitCommand(repository, command)
 	var result core.ProcessOutput
 	var err error
 	if g.Context != nil {
@@ -202,27 +200,26 @@ func HostGitArguments(arguments []string) []string {
 // started it waits in a call the Go runtime cannot interrupt. If the
 // directory's file system does not answer, the start cannot be cancelled and
 // the next garbage collection stops the whole process (#2356).
-func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
+func (g SystemGit) prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	arguments := append([]string{"-c", core.GitRefLockWaitConfig}, command.Arguments...)
 	if repository != "" {
 		arguments = append([]string{"-C", repository}, arguments...)
 	}
-	process := exec.Command("git", HostGitArguments(arguments)...)
-	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
-	process.Env = os.Environ()
-	for _, pair := range RunnerGitEnv {
-		process.Env = append(process.Env, pair[0]+"="+pair[1])
-	}
+	spec := core.NewCommandSpec("git", HostGitArguments(arguments))
+	PrepareRunnerGit(&spec)
 	for _, pair := range command.Env {
-		process.Env = append(process.Env, pair[0]+"="+pair[1])
+		spec.Env[pair[0]] = pair[1]
 	}
-	ownSSHCommand := slices.ContainsFunc(command.Env, func(pair [2]string) bool {
-		return pair[0] == "GIT_SSH_COMMAND"
-	})
-	if ssh, ok := core.LocalGitSSHCommand(false); ok && !ownSSHCommand {
-		process.Env = append(process.Env, "GIT_SSH_COMMAND="+ssh)
+	return spec.CaptureCommand(g.Context != nil)
+}
+
+// PrepareRunnerGit applies the common environment before per-command
+// overrides such as allowing a snapshot to hydrate promised objects.
+func PrepareRunnerGit(spec *core.CommandSpec) {
+	core.UnattendedGitEnvironment(spec)
+	for _, pair := range runnerGitEnv {
+		spec.Env[pair[0]] = pair[1]
 	}
-	return process
 }
 
 // syntheticGitIdentity is a stable identity for internal commits and
@@ -6213,7 +6210,7 @@ func trimOutput(output []byte, action string) (string, error) {
 
 func gitFailure(action string, output *GitOutput) error {
 	stderr := gitFromUTF8Lossy(output.Stderr)
-	return fmt.Errorf("%s failed with status %d: %s", action, output.Status, strings.TrimSpace(stderr))
+	return fmt.Errorf("%s failed with status %d: %s", action, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(stderr)))
 }
 
 // gitDecodeUTF8 is Rust's `std::str::from_utf8`, failing with the text of
@@ -7835,7 +7832,7 @@ func PushBranch(runner GitCommandRunner, repository string, branch string) (Push
 	destination := "refs/heads/" + branch
 	// --porcelain reports each ref's outcome on standard output in a fixed
 	// form, which is how a rejected ref is told from any other failure.
-	pushed, err := runner.Run(repository, &GitCommand{
+	pushed, err := runNetworkGit(runner, repository, &GitCommand{
 		Arguments: []string{"push", "--porcelain", remote, "HEAD:" + destination},
 		Env:       [][2]string{{"LC_ALL", "C"}},
 	})
@@ -7846,7 +7843,7 @@ func PushBranch(runner GitCommandRunner, repository string, branch string) (Push
 		failure := gitFailure("push the session branch", &pushed)
 		// --porcelain moves each ref's outcome from standard error to here.
 		if report := strings.TrimSpace(gitFromUTF8Lossy(pushed.Stdout)); report != "" {
-			failure = fmt.Errorf("%w\n%s", failure, report)
+			failure = fmt.Errorf("%w\n%s", failure, core.RedactGitDiagnostic(report))
 		}
 		if pushRejectedAsBehind(pushed.Stdout, destination) {
 			return PushedBranch{}, PushBranchErrorNonFastForward{Remote: remote, Branch: branch, Err: failure}

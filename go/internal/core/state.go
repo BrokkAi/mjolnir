@@ -4589,7 +4589,7 @@ func (r *SessionRecord) MessageName() string {
 // repository, else the bundle id.
 func (r *SessionRecord) ProjectName(config *Config) string {
 	if r.Project != nil {
-		return r.Project.Name()
+		return r.Project.DisplayName()
 	}
 	switch checkout := r.RecordCheckout().Effective().(type) {
 	case CheckoutManagedWorktree:
@@ -4635,9 +4635,9 @@ func (r *SessionRecord) ProjectSource(config *Config) ProjectSourceIdentity {
 		}
 		full := make([]string, 0, len(r.Project.Identities))
 		for _, name := range slices.Sorted(maps.Keys(r.Project.Identities)) {
-			full = append(full, r.Project.Identities[name].Key())
+			full = append(full, DisplayRepositoryIdentity(r.Project.Identities[name]).Key())
 		}
-		return ProjectSourceIdentity{Key: key, Short: r.Project.Name(), Full: strings.Join(full, " + ")}
+		return ProjectSourceIdentity{Key: key, Short: r.Project.DisplayName(), Full: strings.Join(full, " + ")}
 	}
 	switch checkout := r.RecordCheckout().Effective().(type) {
 	case CheckoutManagedWorktree:

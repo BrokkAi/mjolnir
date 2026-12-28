@@ -5182,3 +5182,25 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 		})
 	}
 }
+
+// A submodule clone cannot read the parent repository's core.sshCommand.
+func TestRestoreSubmoduleUsesParentSSHCommand(t *testing.T) {
+	t.Setenv("GIT_SSH_COMMAND", "")
+	snapMustDo(os.Unsetenv("GIT_SSH_COMMAND"))
+	t.Setenv("GIT_SSH", "false")
+	root, module := newSnapRepo(t), newSnapRepo(t)
+	addSubmodule(root, module)
+	parent := root.provision("parent")
+	snapGit(parent, "reset", "--hard", "HEAD")
+	snapGit(parent, "config", "submodule.sub.url", "ssh://snapshot.invalid/module")
+	t.Setenv("MODULE_SOURCE", module.origin)
+	snapGit(parent, "config", "core.sshCommand", `sh -c 'exec git-upload-pack "$MODULE_SOURCE"'`)
+	var notices []string
+	snapMustDo(updateSubmodules(SystemGit{}, parent, []SnapshotSubmodule{{Path: "sub", Commit: snapGit(module.checkout, "rev-parse", "HEAD")}}, &notices))
+	if len(notices) != 0 {
+		t.Fatal(notices)
+	}
+	if snapGit(filepath.Join(parent, "sub"), "rev-parse", "HEAD") != snapGit(module.checkout, "rev-parse", "HEAD") {
+		t.Fatal("wrong submodule HEAD")
+	}
+}

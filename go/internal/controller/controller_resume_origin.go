@@ -131,7 +131,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 			BundleID:         bundleID,
 			RepositoryID:     repositoryID,
 			MissingCommit:    missingCommit,
-			ArchivedOrigin:   archived.Metadata.Origin,
+			ArchivedOrigin:   core.DisplayURL(archived.Metadata.Origin),
 			ConfiguredOrigin: replacementSource.SourceLabel(),
 		}}, nil
 	}
@@ -463,7 +463,7 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 			if sourceDoesNotHaveCommit(stderr) {
 				return commit, true, nil
 			}
-			return "", false, fmt.Errorf("could not check configured source %s: %s", core.RustDebugString(configured.SourceLabel()), strings.TrimSpace(stderr))
+			return "", false, fmt.Errorf("could not check configured source %s: %s", core.RustDebugString(configured.SourceLabel()), core.RedactGitDiagnostic(strings.TrimSpace(stderr)))
 		}
 	}
 	// Do not re-index the bundle against this deliberately shallow probe: the

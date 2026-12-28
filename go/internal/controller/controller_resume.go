@@ -980,7 +980,7 @@ func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verifi
 					BundleID:         session.BundleID,
 					RepositoryID:     repository.ID,
 					MissingCommit:    missingCommit,
-					ArchivedOrigin:   archived.Metadata.Origin,
+					ArchivedOrigin:   core.DisplayURL(archived.Metadata.Origin),
 					ConfiguredOrigin: repository.SourceLabel(),
 				}}
 			}

@@ -1092,33 +1092,27 @@ func (g captureGit) prepareCommand(repository string, command *GitCommand) (GitC
 	return prepared, nil
 }
 
-// honorRepositorySSH preserves a user-selected identity or proxy before the
-// runner supplies its default SSH command. The explicit process environment
-// still wins.
-func honorRepositorySSH(runner GitCommandRunner, repository string, command *GitCommand) error {
-	return honorSSHCommand(runner, repository, command, configuredSSHCommand)
+// runNetworkGit forwards the repository's SSH command to child Git
+// processes, including submodule clones that cannot read the parent config.
+func runNetworkGit(runner GitCommandRunner, repository string, command *GitCommand) (GitOutput, error) {
+	if err := honorSSHCommand(runner, repository, command, configuredSSHCommand); err != nil {
+		return GitOutput{}, err
+	}
+	return runner.Run(repository, command)
 }
 
-// honorSSHCommand is honorRepositorySSH with the repository's configured
-// command read by lookup.
+// Capture shares one lookup across all commands that can hydrate objects.
 func honorSSHCommand(
 	runner GitCommandRunner,
 	repository string,
 	command *GitCommand,
 	lookup func(GitCommandRunner, string, [][2]string) (*string, error),
 ) error {
-	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
-		return nil
-	}
-	if slices.ContainsFunc(command.Env, func(pair [2]string) bool { return pair[0] == "GIT_SSH_COMMAND" }) {
-		return nil
-	}
-	value, err := lookup(runner, repository, command.Env)
-	if err != nil || value == nil {
-		return err
-	}
-	command.Env = append(command.Env, [2]string{"GIT_SSH_COMMAND", *value})
-	return nil
+	env, err := core.ForwardGitSSHCommand(command.Env, func() (*string, error) {
+		return lookup(runner, repository, command.Env)
+	})
+	command.Env = env
+	return err
 }
 
 // configuredSSHCommand is the core.sshCommand Git reads in repository, nil
@@ -6138,10 +6132,7 @@ func updateSubmodules(runner GitCommandRunner, checkout string, modules []Snapsh
 		// pattern no checkout file can match (`:` is not a Windows file name
 		// character), and Git still reads the path literally.
 		command := GitCommand{Arguments: []string{"submodule", "update", "--init", "--", ":(literal)" + filepath.ToSlash(relative)}}
-		if err := honorRepositorySSH(runner, parentDirectory, &command); err != nil {
-			return err
-		}
-		output, err := runner.Run(parentDirectory, &command)
+		output, err := runNetworkGit(runner, parentDirectory, &command)
 		switch {
 		case err != nil:
 			*notices = append(*notices, fmt.Sprintf("submodule %s was not initialized: %v", module.Path, err))
@@ -6182,10 +6173,7 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 			},
 			Stdin: []byte(strings.Join(missing, "\n") + "\n"),
 		}
-		if err := honorRepositorySSH(runner, checkout, &command); err != nil {
-			return err
-		}
-		output, err := runner.Run(checkout, &command)
+		output, err := runNetworkGit(runner, checkout, &command)
 		if err != nil {
 			return err
 		}
@@ -6280,7 +6268,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		recorded, err = ResolveRecordedOrigin(*metadata.OriginURL, originBase)
 		if err != nil {
 			return nil, fmt.Errorf("resolve snapshot origin %s against %s: %w",
-				core.RustDebugString(*metadata.OriginURL), originBase, err)
+				core.RustDebugString(core.DisplayURL(*metadata.OriginURL)), originBase, err)
 		}
 	}
 	if metadata.HistoryCutoff {
@@ -6316,7 +6304,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		if recorded != nil {
 			origin = recorded.URL()
 		}
-		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(origin), err)
+		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(core.DisplayURL(origin)), err)
 	}
 	// Before any ref or HEAD moves.
 	relatives := make([]string, 0, len(metadata.Worktrees))

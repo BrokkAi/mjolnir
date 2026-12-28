@@ -1390,6 +1390,12 @@ func UnattendedGitEnvironment(command *CommandSpec) {
 	unattendedGitEnvironment(command, true)
 }
 
+// UnattendedRemoteGitEnvironment applies the prompt guard on another host
+// without inheriting the controller's askpass settings.
+func UnattendedRemoteGitEnvironment(command *CommandSpec) {
+	unattendedGitEnvironment(command, false)
+}
+
 // unattendedGitEnvironment is UnattendedGitEnvironment. With
 // inheritOperatorAskpass false, Git runs on another machine, which does not
 // inherit this process's SSH_ASKPASS_REQUIRE, so only the command's own
@@ -1399,6 +1405,7 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 		command.Env = map[string]string{}
 	}
 	command.Env["GIT_TERMINAL_PROMPT"] = "0"
+	command.Env["GCM_INTERACTIVE"] = "never"
 	command.Env["GIT_NO_LAZY_FETCH"] = "1"
 	operator := false
 	if inheritOperatorAskpass {
@@ -1413,11 +1420,34 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 	*command = command.WithoutControllingTerminal()
 }
 
+// UnattendedGitClone lets Git read core.sshCommand in the repository it
+// creates, including destination-specific includeIf rules. Only GIT_SSH
+// ranks below that setting. It takes an executable, without arguments.
+// staging is private to the caller on the machine running Git.
+func UnattendedGitClone(command *CommandSpec, staging string) error {
+	UnattendedGitEnvironment(command)
+	if gitSSHProvided(command, true) {
+		return nil
+	}
+	ssh, err := filepath.Abs(filepath.Join(staging, "ssh"))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(ssh, []byte("#!/bin/sh\nexec "+NonInteractiveGitSSHCommand+" \"$@\"\n"), 0o700); err != nil {
+		return err
+	}
+	// Git for Windows resolves #!/bin/sh through its own interpreter lookup
+	// (compat/mingw.c, mingw_spawnvpe). It passes the script path to sh
+	// directly, without cmd.exe to interpret a batch file.
+	command.Env["GIT_SSH"] = filepath.ToSlash(ssh)
+	return nil
+}
+
 // UnattendedNetworkGit prepares command, a Git command that may reach a
 // remote, to run through executor with no one present: UnattendedGitEnvironment,
 // then the SSH command, decided where Git runs. A GIT_SSH_COMMAND that the
 // command itself sets wins; then one set in the environment Git inherits on
-// its machine; then a core.sshCommand Git finds there; otherwise
+// its machine; then a core.sshCommand Git finds there; then GIT_SSH; otherwise
 // NonInteractiveGitSSHCommand. On this machine that environment is this
 // process's. Through a RemoteHostGitExecutor both are the host's, and the
 // controller's own GIT_SSH_COMMAND never travels there (#3140), and neither
@@ -1427,17 +1457,12 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
 	remote, isRemote := executor.(RemoteHostGitExecutor)
 	unattendedGitEnvironment(command, !isRemote)
-	if _, set := command.Env["GIT_SSH_COMMAND"]; set {
+	if gitSSHProvided(command, !isRemote) {
 		return nil
 	}
-	var execute func(*CommandSpec) (CommandOutput, error)
+	execute := executor.Execute
 	if isRemote {
 		execute = remote.ExecuteSSHCommandRead
-	} else {
-		if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
-			return nil
-		}
-		execute = executor.Execute
 	}
 	configured, err := gitSSHCommandConfigured(command, execute)
 	if err != nil {
@@ -1453,7 +1478,7 @@ func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error 
 // whose environment and configuration, not this process's, decide Git's SSH
 // command there. ExecuteSSHCommandRead runs read, gitSSHCommandConfigured's
 // `git config --get core.sshCommand`, on that machine with read's EnvRemove
-// applied, and answers status 0 without running it when GIT_SSH_COMMAND is
+// applied, and answers status 0 without running it when GIT_SSH_COMMAND or GIT_SSH is
 // set in the environment Git inherits there: either way Git has its own
 // command. It is one round trip.
 type RemoteHostGitExecutor interface {
@@ -1512,16 +1537,44 @@ func gitSSHCommandConfigured(command *CommandSpec, execute func(*CommandSpec) (C
 // trusts a host key on first use and gives up on a host that does not answer.
 const NonInteractiveGitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
 
-// LocalGitSSHCommand is how Git that Mjolnir starts on this machine reaches
-// an SSH remote: the operator's `GIT_SSH_COMMAND` when it is set, then the
-// core.sshCommand Git finds when configured is true (#3103), otherwise
-// NonInteractiveGitSSHCommand. false means Git's own choice applies and the
-// child inherits it byte for byte; true returns the default to set.
-func LocalGitSSHCommand(configured bool) (string, bool) {
-	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set || configured {
-		return "", false
+// ForwardGitSSHCommand carries a repository's SSH command to child Git
+// processes that cannot read its configuration, such as submodule clones.
+// Unlike UnattendedNetworkGit we need the value even if GIT_SSH is set,
+// because core.sshCommand takes precedence over that executable.
+func ForwardGitSSHCommand(env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
+	has := func(key string) bool {
+		_, inherited := os.LookupEnv(key)
+		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return pair[0] == key })
 	}
-	return NonInteractiveGitSSHCommand, true
+	if has("GIT_SSH_COMMAND") {
+		return env, nil
+	}
+	configured, err := lookup()
+	if err != nil {
+		return env, err
+	}
+	if configured != nil {
+		return append(env, [2]string{"GIT_SSH_COMMAND", *configured}), nil
+	}
+	if has("GIT_SSH") {
+		return env, nil
+	}
+	return append(env, [2]string{"GIT_SSH_COMMAND", NonInteractiveGitSSHCommand}), nil
+}
+
+// Only the host running Git can check inherited variables.
+func gitSSHProvided(command *CommandSpec, local bool) bool {
+	_, cmd := command.Env["GIT_SSH_COMMAND"]
+	_, executable := command.Env["GIT_SSH"]
+	return cmd || executable || (local && !command.ClearEnv && GitSSHEnvironmentSet())
+}
+
+// GitSSHEnvironmentSet reports whether Git inherits an SSH command or
+// executable on this machine. Git ranks core.sshCommand above GIT_SSH.
+func GitSSHEnvironmentSet() bool {
+	_, command := os.LookupEnv("GIT_SSH_COMMAND")
+	_, executable := os.LookupEnv("GIT_SSH")
+	return command || executable
 }
 
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {

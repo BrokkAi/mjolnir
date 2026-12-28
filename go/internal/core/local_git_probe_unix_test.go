@@ -141,6 +141,7 @@ func TestDefaultBranchProbeCannotWaitOnTheCallersTerminal(t *testing.T) {
 			return nil
 		}},
 		{"an operator's GIT_SSH_COMMAND", func(string) []string { return []string{"GIT_SSH_COMMAND=" + ssh} }},
+		{"an operator's GIT_SSH", func(string) []string { return []string{"GIT_SSH=" + ssh} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checkout := initializedTestRepository(t)

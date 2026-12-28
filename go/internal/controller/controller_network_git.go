@@ -64,7 +64,7 @@ func networkGitRunners(executor core.CommandExecutor, backend *core.TargetsTarge
 			return "", err
 		}
 		if output.Status != 0 {
-			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, arguments[0], strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, arguments[0], core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(output.Stderr))))
 		}
 		stdout, err := stringFromUTF8(output.Stdout)
 		if err != nil {
@@ -297,7 +297,7 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 	// The script exits 0 whatever its probes did, so another status means the
 	// shell or the connection failed before the probes could speak.
 	if output.Status != 0 {
-		return fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		return fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(output.Stderr))))
 	}
 	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
 	answer := func(name string) (core.CommandOutput, error) {
@@ -313,7 +313,7 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 			return "", err
 		}
 		if probe.Status != 0 {
-			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, verb, strings.TrimSpace(core.LossyUTF8(probe.Stderr)))
+			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, verb, core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(probe.Stderr))))
 		}
 		stdout, err := stringFromUTF8(probe.Stdout)
 		if err != nil {
@@ -538,7 +538,7 @@ func executeCommandWithTransportRetry(executor core.CommandExecutor, sessionID s
 			"session_id", sessionID, "purpose", purpose,
 			"attempt", attempts, "status", output.Status,
 			"delay_ms", uint64(delay/time.Millisecond),
-			"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+			"stderr", core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(output.Stderr))))
 		if !core.SleepUnlessCancelled(delay, executor.CancellationRequested) {
 			return false, fmt.Errorf("%w while %s", core.ErrOperationCancelled, command.Purpose)
 		}
