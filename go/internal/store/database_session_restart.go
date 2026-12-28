@@ -11,29 +11,17 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // sessionRestartNow is Utc::now().to_rfc3339().
 func sessionRestartNow() string {
 	return core.FormatChronoRFC3339(time.Now())
-}
-
-// sessionStateDebug is a session state as Rust's Debug writes it: the
-// variant name, "DestroyedWithDataLoss" for "destroyed-with-data-loss".
-func sessionStateDebug(state core.SessionState) string {
-	parts := strings.Split(state.AsStr(), "-")
-	for index, part := range parts {
-		if part != "" {
-			parts[index] = strings.ToUpper(part[:1]) + part[1:]
-		}
-	}
-	return strings.Join(parts, "")
 }
 
 // sessionRestartRowsAffected is rusqlite's execute count.
@@ -718,6 +706,21 @@ type environmentPeer struct {
 	upgradePhase     *string
 }
 
+func (peer environmentPeer) upgradeBlocker() l10n.Message {
+	var format l10n.Text = "child session %s (%s)"
+	if peer.kind != nil {
+		switch core.SubagentKind(*peer.kind) {
+		case core.SubagentKindWorker:
+			format = "worker session %s (%s)"
+		case core.SubagentKindReviewer:
+			format = "reviewer session %s (%s)"
+		case core.SubagentKindOracle:
+			format = "oracle session %s (%s)"
+		}
+	}
+	return l10n.Msg(format, peer.id, peer.state.LabelMessage())
+}
+
 // BoundEnvironmentMemberIDs is the operational sessions currently bound to
 // the same environment as the member.
 func BoundEnvironmentMemberIDs(member string) ([]string, error) {
@@ -770,7 +773,7 @@ type ContainerUpgradeCommitCommitted struct{}
 
 // ContainerUpgradeCommitWaiting is the descriptions captured by the same
 // transaction that refused replacement.
-type ContainerUpgradeCommitWaiting struct{ Value []string }
+type ContainerUpgradeCommitWaiting struct{ Value []l10n.Message }
 
 func (ContainerUpgradeCommitCommitted) isContainerUpgradeCommit() {}
 func (ContainerUpgradeCommitWaiting) isContainerUpgradeCommit()   {}
@@ -804,7 +807,7 @@ func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (
 		if err != nil {
 			return nil, err
 		}
-		blockers := []string{}
+		var blockers []l10n.Message
 		pendingDelegation := false
 		for _, peer := range peers {
 			moving, err := loadMoveOperationWith(tx, peer.id)
@@ -812,15 +815,11 @@ func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (
 				return nil, err
 			}
 			if moving != nil && moving.IsActive() {
-				blockers = append(blockers, fmt.Sprintf("moving session %s", peer.id))
+				blockers = append(blockers, l10n.Msg("moving session %s", peer.id))
 			}
 			if peer.id != sessionID && (peer.restartingWorker || slices.Contains(waking, peer.id) ||
 				(peer.state != core.SessionStateParked && (peer.state.HasLiveWorker() || peer.hasTarget))) {
-				kind := "child"
-				if peer.kind != nil {
-					kind = *peer.kind
-				}
-				blockers = append(blockers, fmt.Sprintf("%s session %s (%s)", kind, peer.id, sessionStateDebug(peer.state)))
+				blockers = append(blockers, peer.upgradeBlocker())
 			}
 			pending, err := hasPendingMutatingDelegationsWith(tx, peer.id)
 			if err != nil {
@@ -829,7 +828,7 @@ func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (
 			pendingDelegation = pendingDelegation || pending
 		}
 		if pendingDelegation {
-			blockers = append(blockers, "accepted delegation requests")
+			blockers = append(blockers, l10n.Msg("accepted delegation requests"))
 		}
 		if len(blockers) > 0 {
 			return ContainerUpgradeCommitWaiting{Value: blockers}, nil

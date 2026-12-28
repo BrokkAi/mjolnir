@@ -1308,13 +1308,12 @@ func TestAProfileThatCannotStartDoesNotRefuseTheReplacement(t *testing.T) {
 	config, err := core.ConfigLoadFrom(path)
 	check(t, err)
 	err = config.Profiles["codex"].EnsureReadyAt("codex", core.ProfileOnlySite(core.ThisMachineOS()))
-	if err == nil || !strings.Contains(err.Error(), `MJ_TEST_UNSET_PROVIDER_KEY = { from_secret = "MJ_TEST_UNSET_PROVIDER_KEY" }`) {
+	if err == nil || !strings.Contains(err.Error(), "using `from_secret` and secrets.toml") || strings.Contains(err.Error(), "MJ_TEST_UNSET_PROVIDER_KEY") {
 		t.Fatalf("%v", err)
 	}
 	err = config.Profiles["other"].EnsureReadyAt("other", core.ProfileOnlySite(core.ThisMachineOS()))
-	// The words name the key and the secret; the entry and the secrets file
-	// are the cause.
-	if err == nil || !strings.Contains(err.Error(), "FAKE_TOKEN needs the secret its entry names, which secrets.toml does not supply") {
+	// Only the cause names the entry.
+	if err == nil || !strings.Contains(err.Error(), "a `from_secret` reference in `environment` names a secret that secrets.toml does not supply") || strings.Contains(err.Error(), "FAKE_TOKEN") {
 		t.Fatalf("%v", err)
 	}
 	if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, "FAKE_TOKEN = { from_secret") || !strings.Contains(cause, "secrets.toml") {

@@ -1462,7 +1462,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err
 				}
-				if err := loaded.CleanupStoppedTargetResumable(ctx, sessionID, &executor, liveSync); err != nil {
+				if err := loaded.CleanupStoppedTargetBeforeDestroy(ctx, sessionID, &executor, liveSync); err != nil {
 					return nil, err
 				}
 			}

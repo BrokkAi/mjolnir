@@ -24,6 +24,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -208,10 +209,10 @@ func (s *originRemoteShell) CancellationRequestedWithoutDeadline() bool {
 	return s.CancellationRequested()
 }
 
-func (s *originRemoteShell) NotifyNotice(notice string) {
+func (s *originRemoteShell) NotifyNotice(notice l10n.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.notices = append(s.notices, notice)
+	s.notices = append(s.notices, notice.English())
 }
 
 func (s *originRemoteShell) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
@@ -931,7 +932,7 @@ func TestStopNoticeUsesOnlyCurrentWorkerProgress(t *testing.T) {
 		WaitingForWriters: true,
 	}
 	const waiting = "Waiting for the session's processes to stop"
-	if got := attempt.stopNotice(progress); got != waiting+". The worker is waiting for writes to finish. Check that the target filesystem is responding." {
+	if got := attempt.stopNotice(progress).English(); got != waiting+". The worker is waiting for writes to finish. Check that the target filesystem is responding." {
 		t.Fatalf("pending writes without PIDs: %q", got)
 	}
 
@@ -942,12 +943,12 @@ func TestStopNoticeUsesOnlyCurrentWorkerProgress(t *testing.T) {
 	progress.KernelWaitPids = []uint32{9003}
 	const restarting = "Restarting after the previous agent exits"
 	want := restarting + " (PIDs 9002, 9003). Waiting for the mise installation in /remote/my project to stop. Uninterruptible kernel wait on the target (PIDs 9003). Check that the target filesystem is responding."
-	if got := attempt.stopNotice(progress); got != want {
+	if got := attempt.stopNotice(progress).English(); got != want {
 		t.Fatalf("installer and kernel wait: %q", got)
 	}
 
 	progress.Operation = "previous"
-	if got := attempt.stopNotice(progress); got != restarting {
+	if got := attempt.stopNotice(progress).English(); got != restarting {
 		t.Fatalf("stale progress: %q", got)
 	}
 }

@@ -581,6 +581,17 @@ func TestLegacyRawConversionPacksAgainstSelectedNonOriginRemote(t *testing.T) {
 	head := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
 	store.TestGit(checkout, []string{"push", "origin", "HEAD:main"})
 
+	// The unused origin rewrites to a relative path; its absolute spelling
+	// rewrites to a decoy if resolved before Git applies insteadOf.
+	decoy := filepath.Join(temp, "decoy.git")
+	store.TestGit(temp, []string{"init", "--bare", "-b", "main", decoy})
+	relativeOrigin := filepath.Join("..", "origin.git")
+	store.TestGit(checkout, []string{"remote", "set-url", "origin", "alias:repo"})
+	store.TestGit(checkout, []string{"config", "url." + relativeOrigin + ".insteadOf", "alias:repo"})
+	relocatedOrigin, err := filepath.EvalSymlinks(filepath.Join(checkout, relativeOrigin))
+	requireNoError(t, err)
+	store.TestGit(checkout, []string{"config", "url." + decoy + ".insteadOf", relocatedOrigin})
+
 	source := core.NetworkGitSource{
 		FetchURL: upstream,
 		PushURLs: []string{upstream},
@@ -594,6 +605,9 @@ func TestLegacyRawConversionPacksAgainstSelectedNonOriginRemote(t *testing.T) {
 	store.TestGit(temp, []string{"clone", "-c", "core.autocrlf=false", upstream, restored})
 	if captured.repository.Metadata.OriginDelta == nil {
 		t.Fatal("origin_delta metadata")
+	}
+	if got := captured.repository.Metadata.OriginDelta.OriginURL; got == nil || *got != upstream {
+		t.Fatalf("snapshot origin URL = %v, want selected upstream %q", got, upstream)
 	}
 	snapshot := checkpoint.WorkspaceSnapshot{
 		Metadata: *captured.repository.Metadata.OriginDelta,

@@ -181,3 +181,28 @@ func TestATransferChunkIsDecompressedOnlyToItsDeclaredLength(t *testing.T) {
 		t.Fatalf("a length past the block size: %v", err)
 	}
 }
+
+func TestHelloAckSharedRootsCompatibility(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		header, err := core.SerdeJSON(ResponseHelloAck{Value: &HelloAck{
+			DestinationStatus: DestinationStatusEmpty{},
+			SessionwikiStatus: SessionWikiStatusAbsent,
+			SharedRoots:       shared,
+		}})
+		requireNoError(t, err)
+		response, err := UnmarshalResponse(header)
+		requireNoError(t, err)
+		ack := response.(ResponseHelloAck).Value
+		if !ack.reportsSharedRoots || ack.SharedRoots != shared {
+			t.Errorf("shared roots %v lost in %s", shared, header)
+		}
+	}
+
+	legacy := `{"type":"hello_ack","mj_version":"1","schema_version":1,"protocol_version":1,"os_family":"unix","home_dir":"/home","data_dir":"/data","config_dir":"/config","sessionwiki_db":"/wiki","destination_status":{"status":"empty"},"sessionwiki_status":"absent"}`
+	response, err := UnmarshalResponse([]byte(legacy))
+	requireNoError(t, err)
+	ack := response.(ResponseHelloAck).Value
+	if ack.reportsSharedRoots || ack.SharedRoots {
+		t.Error("legacy receiver reported shared roots capability")
+	}
+}

@@ -358,7 +358,7 @@ func TestAnAPIKeyCodexProfileNeedsItsKeyInTheProfileEnvironment(t *testing.T) {
 	if err == nil {
 		t.Fatal("a missing key leaves the profile unusable")
 	}
-	configTestContains(t, err.Error(), "ZAI_API_KEY = { from_secret")
+	configTestContains(t, err.Error(), "env_key")
 	configTestContains(t, err.Error(), "[profiles.glm.environment]")
 
 	withKey := configTestZaiProfile(t, home, map[string]string{"ZAI_API_KEY": "secret"})
@@ -501,8 +501,8 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 	if err == nil {
 		t.Fatal("no key anywhere")
 	}
-	configTestContains(t, err.Error(), "export ZAI_API_KEY")
-	configTestContains(t, err.Error(), "from_secret")
+	configTestContains(t, err.Error(), "env_key")
+	configTestContains(t, err.Error(), "[profiles.glm.environment]")
 }
 
 // A DSH profile authenticates with the key saved in DSH itself first, then
@@ -919,13 +919,13 @@ func TestEnvironmentReferencesResolveFromTheSecretsFileAndSurviveASave(t *testin
 
 // Test-and-fix C-8 reported a missing secret as a TOML parse error with a
 // caret hundreds of columns wide. Now the configuration loads, and the
-// profile names the entry and the file in one line where it is used.
+// profile identifies the field once while the cause keeps every reference.
 // Hard-won: 871a4d9b: one unresolved profile secret prevented daemon startup
 func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	padding := strings.Repeat("X", 400)
 	configTestWrite(t, path, fmt.Sprintf("version = %d\n\n[profiles.codex]\nkind = \"codex\"\nhome = \"/home/me/.codex\"\n\n"+
-		"[profiles.codex.environment]\nFAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" }\nPAD = \"%s\"\n", ConfigVersion, padding))
+		"[profiles.codex.environment]\nFAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" }\nSECOND_KEY = { from_secret = \"SECOND_SECRET\" }\nPAD = \"%s\"\n", ConfigVersion, padding))
 	config := configTestLoad(t, path)
 	err := config.Profiles["codex"].EnsureReadyAt("codex", ProfileOnlySite(ThisMachineOS()))
 	if err == nil {
@@ -940,14 +940,19 @@ func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 		t.Fatalf("refusal kind %v", refusal.Kind())
 	}
 	message := err.Error()
-	if message != "profile \"codex\": FAKE_TOKEN needs the secret its entry names, which secrets.toml does not supply; run `"+MjCommand("doctor")+"` to see why" {
-		t.Fatal(message)
+	configTestLacks(t, message, "FAKE_TOKEN")
+	configTestContains(t, message, `profile "codex"`)
+	configTestLacks(t, message, "SECOND_")
+	if strings.Count(message, "from_secret") != 1 {
+		t.Fatalf("expected one remedy for both missing secrets: %s", message)
 	}
+	configTestContains(t, message, MjCommand("doctor"))
 	// The entry and the file it needs are the cause, not the words.
 	cause := strings.Join(ErrorChain(err), ": ")
 	if !strings.Contains(cause, "FAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" } needs ") {
 		t.Fatal(cause)
 	}
+	configTestContains(t, cause, `SECOND_KEY = { from_secret = "SECOND_SECRET" }`)
 	configTestContains(t, cause, SecretsFile)
 	configTestLacks(t, cause, "\n")
 }
@@ -3855,6 +3860,41 @@ func TestLaunchedAWSProviderUsesTheLaunchEnvironment(t *testing.T) {
 	env["ANTHROPIC_AUTH_TOKEN"] = "token"
 	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsWindows); got != "" {
 		t.Fatalf("gateway launch recorded AWS provider %q", got)
+	}
+}
+
+func TestWorkerLaunchConfigWorkerAWSRecognizesStagedAWSFiles(t *testing.T) {
+	const windows = `.local\share\hel\profiles\session1`
+	const posix = ".local/share/hel/profiles/session1"
+	for _, tc := range []struct {
+		name                                string
+		target                              SshHostOs
+		home, config, credentials, provider string
+	}{
+		{"Windows SSH mixed separators", SshHostOsWindows, windows, windows + "/aws-config", windows + "/aws-empty-credentials", LaunchCodexAWS},
+		{"Windows SSH slash-only paths", SshHostOsWindows, windows, posix + "/aws-config", posix + "/aws-empty-credentials", LaunchCodexAWS},
+		{"wrong directory", SshHostOsWindows, windows, `.local\share\hel\profiles\other\aws-config`, windows + `\aws-empty-credentials`, LaunchExternal},
+		{"mismatched filename", SshHostOsWindows, windows, windows + `\aws-config`, windows + `\aws-credentials`, LaunchExternal},
+		{"POSIX backslash path", SshHostOsPosix, posix, posix + `\aws-config`, posix + "/aws-empty-credentials", LaunchExternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launch := WorkerLaunchConfig{
+				Harness: HarnessKindCodex, HarnessHome: tc.home,
+				Environment: map[string]string{
+					"AWS_PROFILE":                 "staged-profile",
+					"AWS_CONFIG_FILE":             tc.config,
+					"AWS_SHARED_CREDENTIALS_FILE": tc.credentials,
+				},
+			}
+			got := launch.WorkerAWS(tc.target)
+			if provider, _ := derefString(got.LaunchedAwsProvider); provider != tc.provider {
+				t.Errorf("provider = %q, want %q", provider, tc.provider)
+			}
+			profile, staged := derefString(got.StagedAwsProfile)
+			if staged != (tc.provider == LaunchCodexAWS) || (staged && profile != "staged-profile") {
+				t.Errorf("profile = %q, staged = %t", profile, staged)
+			}
+		})
 	}
 }
 

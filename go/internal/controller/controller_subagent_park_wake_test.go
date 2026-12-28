@@ -39,6 +39,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type failedBootMarker int
@@ -796,10 +797,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		requireNoError(t, err)
 		launch, err := staged.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 		requireNoError(t, err)
-		if launch.Environment == nil {
-			launch.Environment = map[string]string{}
-		}
-		launch.Environment["AWS_PROFILE"] = "destination-aws"
+		workerstaging.ApplyAwsLaunchEnvironment(launch.Environment, launch.HarnessHome, &core.AwsCredentialSource{Environment: map[string]string{"AWS_PROFILE": "destination-aws"}}, backend.HostOS())
 		parkedMove := core.ParkedMoveLaunch{
 			OperationID:            operation.OperationID,
 			DiscardNativeSessionID: nil,

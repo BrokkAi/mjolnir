@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -241,78 +242,28 @@ func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
 			stall.arrange(t, &launch)
 			path := stall.path(&launch)
 			relay := preparationTestRelay(t, root)
-			var storeID string
-			relay.Write(func(guard *DurableRelay) {
-				storeID = *guard.OperationalState().StoreID
-				_ = guard.Handle(core.RelayRequestEnvelope{
-					RequestID:       "hold",
-					ProtocolVersion: core.RelayProtocolVersion,
-					Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
-				})
-			})
-			endpoint, endpointErr := credentialEndpoint(&launch)
-			credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
-			commands := newCommandChannel(1)
-			reload := func(reads harnessPreparationReads) core.RelayResponseEnvelope {
-				// A reload that wrongly reaches the coordinator would wait for it.
-				ctx, stop := context.WithTimeout(context.Background(), ioTimeout)
-				defer stop()
-				return restartHarnessInPlaceResponseWith(ctx, core.RelayRequestEnvelope{
-					RequestID:       "reload",
-					ProtocolVersion: 90,
-					Request: core.RelayRequestRestartHarnessInPlace{
-						OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
-					},
-				}, commands, relay, credentials, root, &sharedSubagents{}, nil, reads)
+			storeID := RelayReadValue(relay, func(guard *DurableRelay) string { return *guard.OperationalState().StoreID })
+			stagedReloadHold(t, relay, storeID)
+			request := core.RelayRequestEnvelope{
+				RequestID:       "reload",
+				ProtocolVersion: 90,
+				Request: core.RelayRequestRestartHarnessInPlace{
+					OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
+				},
 			}
-
 			stalled := newStalledRead(t, path)
 			stalled.contentsOnly = stall.where == "recipe contents"
-			reads := stalled.reads()
-			// Long enough for the Git commands that run before the stall.
-			reads.workspaceTimeout = 5 * time.Second
-			response := reload(reads)
-			refused, ok := response.Body.(core.RelayResponseBodyError)
-			if !ok || refused.Error.Detail != nil || !strings.Contains(refused.Error.Message, path) || !strings.Contains(refused.Error.Message, "did not respond") {
-				t.Fatalf("response = %#v, want a refusal that names %s", response.Body, path)
-			}
-			select {
-			case <-commands.rx.Ready():
-				t.Fatal("the refused reload reached the coordinator, which commits it")
-			default:
-			}
-			if message := RelayReadValue(relay, func(guard *DurableRelay) string {
-				message, _ := guard.failedAfterCommitReloadMessage()
-				return message
-			}); message != "" {
-				t.Fatalf("the reload was recorded as failed after its commit: %s", message)
-			}
-			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
-				t.Fatalf("the live profile home was written: %v (%v)", entries, err)
-			}
-			// No keep directory was created before the stall. When the keep lookup is the one
-			// that stalls, the git-sandbox step before it may already have
-			// created missing Git directories (#2285).
-			if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !stall.keepComesFirst() && !os.IsNotExist(err) {
-				t.Fatalf("the refused reload created the keep directory: %v", err)
-			}
-
-			// The first read is still stuck; the next reload applies.
-			applied := make(chan error, 1)
-			go func() {
-				request := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
-				_, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, request.OnRestart)
-				request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
-				request.Leases.Release()
-				applied <- err
-			}()
-			response = reload(launchPreparationReads())
-			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
-				t.Fatalf("the next reload was refused: %#v", response.Body)
-			}
-			if err := <-applied; err != nil {
-				t.Fatal(err)
-			}
+			checkStalledReload(t, root, relay, request, stalled, func() {
+				if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+					t.Fatalf("the live profile home was written: %v (%v)", entries, err)
+				}
+				// No keep directory was created before the stall. When the keep lookup is the one
+				// that stalls, the git-sandbox step before it may already have
+				// created missing Git directories (#2285).
+				if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !stall.keepComesFirst() && !os.IsNotExist(err) {
+					t.Fatalf("the refused reload created the keep directory: %v", err)
+				}
+			})
 			if info, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); err != nil || !info.IsDir() {
 				t.Fatalf("the next reload prepared no keep directory: %v", err)
 			}
@@ -321,9 +272,104 @@ func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
 					t.Fatalf("protected = %q", protected)
 				}
 			}
-			stalled.finish(t, relay.preparationWriter)
 		})
 	}
+}
+
+// A staged reload must leave its candidate private until the Git lookup
+// succeeds. Retry the same candidate while the original read is still stuck.
+func TestStalledGitDirectoryRefusesStagedReload(t *testing.T) {
+	t.Parallel()
+	root, home, additional, launch := gitSandboxLaunch(t, core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals)
+	relay, source, store := stagedReloadSetup(t, root)
+	launch.SessionID = source.SessionID
+	launch.AcceptedReloadOperationID = source.AcceptedReloadOperationID
+	stagedReloadHold(t, relay, store)
+	stagedReloadStage(t, root, launch, store)
+	candidate := "candidate"
+	request := stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
+		OperationID: "move", ExpectedStoreID: store, CandidateID: &candidate, LaunchConfig: source,
+	})
+	gitDir := filepath.Join(additional, ".git")
+	before := stagedReloadLiveBytes(t, root)
+	checkStalledReload(t, root, relay, request, newStalledRead(t, gitDir), func() {
+		if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); !os.IsNotExist(err) {
+			t.Fatalf("pending reload after refusal: %v", err)
+		}
+		if !reflect.DeepEqual(stagedReloadLiveBytes(t, root), before) {
+			t.Fatal("the refused reload changed the live files")
+		}
+		if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+			t.Fatalf("candidate profile home after refusal = %v (%v)", entries, err)
+		}
+	})
+	config, err := readStagedTOML(filepath.Join(home, "config.toml"), "parse the committed profile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config["model"] != "destination" {
+		t.Fatalf("the staged profile was not applied: model = %v", config["model"])
+	}
+	protected := gitSandboxProtected(t, launch.Harness, home)
+	for _, name := range []string{"hooks", "config"} {
+		if path := filepath.Join(gitDir, name); !slices.Contains(protected, path) {
+			t.Errorf("%s is writable: %q", path, protected)
+		}
+	}
+}
+
+func checkStalledReload(t *testing.T, root string, relay *RelayCell, request core.RelayRequestEnvelope, stalled *stalledRead, checkRefused func()) {
+	t.Helper()
+	path := stalled.path
+	launch := request.Request.(core.RelayRequestRestartHarnessInPlace).LaunchConfig
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	commands := newCommandChannel(1)
+	reload := func(reads harnessPreparationReads) core.RelayResponseEnvelope {
+		// A reload that wrongly reaches the coordinator would wait for it.
+		ctx, stop := context.WithTimeout(context.Background(), ioTimeout)
+		defer stop()
+		return restartHarnessInPlaceResponseWith(ctx, request, commands, relay, credentials, root, &sharedSubagents{}, nil, reads)
+	}
+
+	reads := stalled.reads()
+	// Long enough for the Git commands that run before the stall.
+	reads.workspaceTimeout = 5 * time.Second
+	response := reload(reads)
+	refused, ok := response.Body.(core.RelayResponseBodyError)
+	if !ok || refused.Error.Detail != nil || !strings.Contains(refused.Error.Message, path) || !strings.Contains(refused.Error.Message, "did not respond") {
+		t.Fatalf("response = %#v, want a refusal that names %s", response.Body, path)
+	}
+	select {
+	case <-commands.rx.Ready():
+		t.Fatal("the refused reload reached the coordinator, which commits it")
+	default:
+	}
+	if message := RelayReadValue(relay, func(guard *DurableRelay) string {
+		message, _ := guard.failedAfterCommitReloadMessage()
+		return message
+	}); message != "" {
+		t.Fatalf("the reload was recorded as failed after its commit: %s", message)
+	}
+	checkRefused()
+
+	// The first read is still stuck; the next reload applies.
+	applied := make(chan error, 1)
+	go func() {
+		request := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
+		_, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, request.OnRestart)
+		request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+		request.Leases.Release()
+		applied <- err
+	}()
+	response = reload(launchPreparationReads())
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("the next reload was refused: %#v", response.Body)
+	}
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	stalled.finish(t, relay.preparationWriter)
 }
 
 // Cancelling a preparation during a stalled read ends it at once, long before
