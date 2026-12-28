@@ -2390,6 +2390,15 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 // configured spelling, redacted, except that a local path with `..` resolves
 // as Git resolves it.
 func recordedOrigin(checkout string, value string) (string, error) {
+	resolved, err := resolvedSnapshotOrigin(checkout, value)
+	if err != nil {
+		return "", err
+	}
+	return redactSnapshotURL(resolved)
+}
+
+// resolvedSnapshotOrigin is the spelling restore will use before redaction.
+func resolvedSnapshotOrigin(checkout, value string) (string, error) {
 	resolved, err := absoluteConfigURL(checkout, value)
 	if err != nil {
 		return "", err
@@ -2427,11 +2436,11 @@ func recordedOrigin(checkout string, value string) (string, error) {
 				if !snapshotValidUTF8(canonical) {
 					return "", errors.New("Git origin is not UTF-8")
 				}
-				return redactSnapshotURL(canonical)
+				return canonical, nil
 			}
 		}
 	}
-	return redactSnapshotURL(resolved)
+	return resolved, nil
 }
 
 // RecordedOrigin is a recorded snapshot origin after resolving which kind of
@@ -3337,10 +3346,34 @@ func captureOrigin(runner GitCommandRunner, checkout string) (*string, error) {
 		return nil, err
 	}
 	effective := core.GitOutputLine(string(output))
-	if relativeLocalRemote(effective) || relativeLocalRemote(*configured) {
-		return &effective, nil
+	value := *configured
+	relocated := relativeLocalRemote(effective) || relativeLocalRemote(value)
+	if relocated {
+		value = effective
 	}
-	return configured, nil
+	resolved, err := resolvedSnapshotOrigin(checkout, value)
+	if err != nil {
+		return nil, err
+	}
+	if relocated || resolved != *configured {
+		// Git rewrites once per input. The new spelling can match a second
+		// rule, invalidating the pack exclusions. Check before redaction and
+		// keep any credentials off the command line.
+		probe, err := runner.Run(checkout, &GitCommand{
+			Arguments: []string{"--config-env=remote.mj-snapshot-origin.url=MJ_SNAPSHOT_ORIGIN", "ls-remote", "--get-url", "mj-snapshot-origin"},
+			Env:       [][2]string{{"MJ_SNAPSHOT_ORIGIN", resolved}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if probe.Status != 0 {
+			return nil, errors.New("cannot verify the relocated checkpoint origin")
+		}
+		if core.GitOutputLine(string(probe.Stdout)) != resolved {
+			return nil, errors.New("Git rewrites the relocated origin to a different destination")
+		}
+	}
+	return &resolved, nil
 }
 
 // LiveCheckoutHasOrigin reports whether the checkout has a configured fetch URL.

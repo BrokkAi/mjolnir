@@ -4232,13 +4232,19 @@ func anchoredCloneURL(target core.ManagedWorktreeTarget, source, url string) str
 // the configured URL before this step loses pushInsteadOf matches, including
 // rules from the user's global configuration.
 func cloneOriginURLs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, push bool) (core.RemoteURLs, error) {
-	args := []string{"remote", "get-url", "--all"}
-	if push {
-		args = append(args, "--push")
+	read := func(all bool) (core.CommandOutput, error) {
+		args := []string{"remote", "get-url"}
+		if all {
+			args = append(args, "--all")
+		}
+		if push {
+			args = append(args, "--push")
+		}
+		command := managedGitCommand(core.SshTrafficClassControl, target, repository, append(args, "origin"), "resolve clone destinations")
+		command.SensitiveOutput = true
+		return executor.Execute(&command)
 	}
-	command := managedGitCommand(core.SshTrafficClassControl, target, repository, append(args, "origin"), "resolve clone destinations")
-	command.SensitiveOutput = true
-	output, err := executor.Execute(&command)
+	output, err := read(true)
 	if err != nil {
 		return nil, err
 	}
@@ -4247,6 +4253,24 @@ func cloneOriginURLs(executor core.CommandExecutor, target core.ManagedWorktreeT
 	}
 	if output.Status != 0 {
 		return nil, errors.New("cannot resolve the source checkout's origin URLs")
+	}
+	// Git prints embedded line feeds verbatim. Only the first URL alone
+	// can tell us whether an apparent list is really one path.
+	if bytes.Count(output.Stdout, []byte("\n")) > 1 {
+		first, err := read(false)
+		if err != nil {
+			return nil, err
+		}
+		if first.Status != 0 {
+			return nil, errors.New("cannot resolve the source checkout's first origin URL")
+		}
+		if bytes.Equal(first.Stdout, output.Stdout) {
+			url, err := stringFromUTF8(first.Stdout)
+			if err != nil {
+				return nil, err
+			}
+			return core.RemoteURLs{core.GitOutputLine(url)}, nil
+		}
 	}
 	return core.ParseEffectiveRemoteURLs(output.Stdout)
 }

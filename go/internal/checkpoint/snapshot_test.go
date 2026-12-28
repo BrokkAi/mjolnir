@@ -1228,28 +1228,54 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 
 func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
 	t.Parallel()
-	r := newSnapRepo(t)
-	snapGit(r.checkout, "remote", "set-url", "origin", "mirror:origin.git")
-	snapGit(r.checkout, "config", "url.../.insteadOf", "mirror:")
-	if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "../origin.git" {
-		t.Fatalf("Git resolved origin to %q", got)
-	}
-	want := snapMust(core.Canonicalize(r.origin))
-	check := func(name string, snapshot WorkspaceSnapshot, err error) {
-		if err != nil {
-			t.Errorf("%s capture: %v", name, err)
-			return
+	for _, rewrite := range []string{"relative", "self", "redirect"} {
+		for _, live := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/live=%t", rewrite, live), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				origin := snapMust(core.Canonicalize(r.origin))
+				snapGit(r.checkout, "remote", "set-url", "origin", "mirror:origin.git")
+				snapGit(r.checkout, "config", "url.../.insteadOf", "mirror:")
+				if rewrite != "relative" {
+					destination := origin
+					if rewrite == "redirect" {
+						destination = origin + ".other"
+					}
+					snapGit(r.checkout, "config", "url."+destination+".insteadOf", origin)
+				}
+				if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "../origin.git" {
+					t.Fatalf("Git resolved origin to %q", got)
+				}
+				dir := filepath.Join(r.temp, "snapshot")
+				var snapshot WorkspaceSnapshot
+				var err error
+				if live {
+					snapshot, err = CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, dir, nil, nil)
+				} else {
+					snapshot, err = CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), dir, anyConsent(), nil)
+				}
+				if rewrite == "redirect" {
+					const reason = "Git rewrites the relocated origin to a different destination"
+					if err == nil || !strings.Contains(err.Error(), reason) {
+						t.Fatalf("capture error %v, want %q", err, reason)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := snapshot.Metadata.OriginURL; got == nil {
+					t.Fatal("capture omitted origin")
+				} else if *got != origin {
+					t.Fatalf("capture recorded %q, want %q", *got, origin)
+				}
+				restored := r.restore(snapshot)
+				if got := snapMust(core.Canonicalize(snapGit(restored, "remote", "get-url", "origin"))); got != origin {
+					t.Fatalf("restored origin %q, want %q", got, origin)
+				}
+			})
 		}
-		if got := snapshot.Metadata.OriginURL; got == nil {
-			t.Errorf("%s capture omitted origin", name)
-		} else if *got != want {
-			t.Errorf("%s capture recorded %q, want %q", name, *got, want)
-		}
 	}
-	live, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
-	check("live", live, err)
-	full, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "full"), anyConsent(), nil)
-	check("full", full, err)
 }
 
 func TestRecordedOriginResolutionKeepsNetworkURLsVerbatim(t *testing.T) {
