@@ -848,10 +848,10 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	if len(seed.QueuedPrompts) != 1 || seed.QueuedPrompts[0].CommandID != id || strings.Contains(strings.Join(notices, "\n"), "missing its interrupted task") {
 		t.Fatalf("missing interrupted image: queue = %+v, notices = %v", seed.QueuedPrompts, notices)
 	}
-	images, _, err := queuedAttachments(&seed.QueuedPrompts[0], nil)
+	groups, err := parentAttachments(&seed)
 	requireNoError(t, err)
-	if len(images) != 1 {
-		t.Fatalf("expected one interrupted image, got %v", images)
+	if len(groups) != 1 || groups[0].promptID != id || len(groups[0].images) != 1 {
+		t.Fatalf("expected one interrupted image, got %v", groups)
 	}
 	path := attachmentRecoveryPath(t, fixture)
 	if !core.PathStartsWith(path, core.CurrentDataLayout().MirrorArchiveTempDir()) {

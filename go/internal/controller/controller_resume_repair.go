@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -1150,14 +1151,18 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 				return false, err
 			}
 			seed = &decoded
-			if !discardQueue {
-				for _, prompt := range seed.QueuedPrompts {
-					if prompt.Kind.Kind != core.CanonicalQueuedCommandKindPrompt {
-						continue
-					}
-					if err := c.noteMissingQueuedAttachments(ctx, sessionID, executor, relay, &prompt, seed.Mailbox); err != nil {
-						return false, err
-					}
+			if discardQueue {
+				// A retry can clear the queue after the receipt was written.
+				// The worker still retains the interrupted quota input.
+				seed.QueuedPrompts = nil
+			}
+			groups, err := parentAttachments(seed)
+			if err != nil {
+				return false, err
+			}
+			for _, group := range groups {
+				if err := group.reportMissing(ctx, sessionID, executor, relay, seed.EventFrontierDigest); err != nil {
+					return false, err
 				}
 			}
 		}
@@ -1256,50 +1261,86 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 	}
 }
 
-// The worker resolves references in the command and in the interrupted
-// input claimed by that command. Check the same set before and after repair.
-func queuedAttachments(prompt *core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) ([]core.AttachmentRef, []core.FileAttachmentRef, error) {
-	if !prompt.Kind.IsPrompt() {
-		return nil, nil, nil
-	}
-	content := prompt.Content
-	if mailbox != nil && len(mailbox.QuotaInput.Claimed[prompt.CommandID]) != 0 {
-		content = slices.Concat(content, mailbox.QuotaInput.Claimed[prompt.CommandID])
-	}
-	blocks := make([]acp.ContentBlock, 0, len(content))
-	for _, raw := range content {
-		var block acp.ContentBlock
-		if err := json.Unmarshal(raw, &block); err != nil {
-			return nil, nil, err
+type parentAttachmentGroup struct {
+	promptID string // empty for retained quota input
+	images   []core.AttachmentRef
+	files    []core.FileAttachmentRef
+}
+
+// Archive selection and the recovery receipt must cover exactly the input
+// the worker retains after queue selection. Quota input can span multiple
+// turns, so check each reference without imposing a single message's limits.
+func parentAttachments(seed *core.RestoredRelaySeed) ([]parentAttachmentGroup, error) {
+	var groups []parentAttachmentGroup
+	collect := func(id string, content []json.RawMessage) error {
+		group := parentAttachmentGroup{promptID: id}
+		for _, raw := range content {
+			var block acp.ContentBlock
+			if err := json.Unmarshal(raw, &block); err != nil {
+				return err
+			}
+			switch {
+			case block.Image != nil:
+				ref, err := core.ImageReference(block.Image)
+				if err != nil {
+					return err
+				}
+				if ref != nil {
+					group.images = append(group.images, *ref)
+				}
+			case block.ResourceLink != nil:
+				ref, err := core.FileReference(block.ResourceLink)
+				if err != nil {
+					return err
+				}
+				if ref != nil {
+					group.files = append(group.files, *ref)
+				}
+			}
 		}
-		blocks = append(blocks, block)
+		if len(group.images)+len(group.files) != 0 {
+			groups = append(groups, group)
+		}
+		return nil
 	}
-	images, err := core.References(blocks)
-	if err != nil {
-		return nil, nil, err
+	for _, q := range seed.QueuedPrompts {
+		if q.Kind.IsPrompt() {
+			if err := collect(q.CommandID, q.Content); err != nil {
+				return nil, err
+			}
+		}
 	}
-	files, err := core.FileReferences(blocks)
-	return images, files, err
+	if seed.Mailbox != nil {
+		if err := collect("", seed.Mailbox.QuotaInput.Blocks()); err != nil {
+			return nil, err
+		}
+	}
+	return groups, nil
+}
+
+func (r parentRecoveryCopy) attachmentArchive(seed *core.RestoredRelaySeed) (string, error) {
+	if r.openArchive == nil {
+		return "", nil
+	}
+	groups, err := parentAttachments(seed)
+	if err != nil || len(groups) == 0 {
+		return "", err
+	}
+	archive, err := r.openArchive()
+	return archive.ArchivePath, err
 }
 
 // Report missing images and files after trying the controller’s file store.
-func (c *Controller) noteMissingQueuedAttachments(ctx context.Context, sessionID string, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession, prompt *core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) error {
-	images, files, err := queuedAttachments(prompt, mailbox)
-	if err != nil {
-		return err
-	}
+func (g parentAttachmentGroup) reportMissing(ctx context.Context, sessionID string, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession, frontier string) error {
+	images, files := g.images, g.files
 	imagePresence, _, err := relay.Client.AttachmentPresence(ctx, images, nil)
 	if err != nil {
 		return err
 	}
 	missing := slices.Contains(imagePresence, false)
-	attachmentKind := "image"
-	if len(files) != 0 {
-		attachmentKind = "attachment"
-	}
 	for i := range files {
 		if err := relay.EnsureFileAttachment(ctx, &files[i]); err != nil {
-			slog.Warn("could not recover queued file attachment",
+			slog.Warn("could not recover file attachment",
 				"session_id", sessionID, "attachment", files[i].Sha256, "error", err.Error())
 			missing = true
 		}
@@ -1308,14 +1349,23 @@ func (c *Controller) noteMissingQueuedAttachments(ctx context.Context, sessionID
 		return nil
 	}
 	var words l10n.Message
-	if attachmentKind == "image" {
-		words = l10n.Msg("Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.", prompt.CommandID)
+	var id string
+	if g.promptID == "" {
+		words = l10n.Msg("Some attachments from an interrupted turn could not be recovered. Please send them again.")
+		id = "resume-missing-quota-" + frontier
 	} else {
-		words = l10n.Msg("Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.", prompt.CommandID)
+		attachmentKind := "image"
+		if len(files) == 0 {
+			words = l10n.Msg("Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.", g.promptID)
+		} else {
+			attachmentKind = "attachment"
+			words = l10n.Msg("Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.", g.promptID)
+		}
+		digest := sha256.Sum256([]byte(g.promptID))
+		id = fmt.Sprintf("resume-missing-%s-%s", attachmentKind, core.LowerHex(digest[:]))
 	}
 	executor.NotifyNotice(words.English())
-	digest := sha256.Sum256([]byte(prompt.CommandID))
-	_, err = relay.Submit(ctx, fmt.Sprintf("resume-missing-%s-%s", attachmentKind, core.LowerHex(digest[:])), core.RecordNoticeOf(words))
+	_, err = relay.Submit(ctx, id, core.RecordNoticeOf(words))
 	return err
 }
 
@@ -2020,7 +2070,38 @@ const (
 	parentRestartHandoff
 )
 
-func (r parentRecoveryCopy) wakePrompt(queuedID string, restart parentRestartContext) []json.RawMessage {
+// A capture can supply prepared input, but only the projection decides
+// which commands remain queued and in what order.
+func (r parentRecoveryCopy) restorePreparedRestart(q *core.CanonicalQueuedPrompt) error {
+	if !q.Kind.IsPrompt() || !core.IsRestartContinuation(q.CommandID) {
+		return nil
+	}
+	command, err := q.RelayCommand()
+	if err != nil || !core.RelayCommandAcceptsPromptContext(command) {
+		return err
+	}
+	blocks, _ := core.RelayCommandPromptBlocks(command)
+	if _, ok := preparedRestartTask(blocks); ok {
+		q.PreparedRestart = true
+		return nil
+	}
+	var saved []core.CanonicalQueuedPrompt
+	if r.archived != nil {
+		saved = r.archived.QueuedPrompts
+	} else if r.fields != nil && r.fields.QueuedPrompts != nil {
+		saved = *r.fields.QueuedPrompts
+	}
+	for _, candidate := range saved {
+		if candidate.CommandID == q.CommandID && candidate.Kind.IsPrompt() && candidate.PreparedRestart && len(candidate.Content) > 0 {
+			q.Content = slices.Clone(candidate.Content)
+			q.PreparedRestart = true
+			break
+		}
+	}
+	return nil
+}
+
+func (r parentRecoveryCopy) wakePrompt(queuedID string, restart parentRestartContext) ([]json.RawMessage, bool) {
 	matches := func(savedID string) bool {
 		if core.CarriedCommand(savedID) != core.CarriedCommand(queuedID) {
 			return false
@@ -2031,7 +2112,7 @@ func (r parentRecoveryCopy) wakePrompt(queuedID string, restart parentRestartCon
 	if r.archived != nil {
 		for _, candidate := range r.archived.QueuedPrompts {
 			if len(candidate.Content) != 0 && matches(candidate.CommandID) {
-				return slices.Clone(candidate.Content)
+				return slices.Clone(candidate.Content), candidate.PreparedRestart && core.IsRestartContinuation(queuedID)
 			}
 		}
 	}
@@ -2039,11 +2120,11 @@ func (r parentRecoveryCopy) wakePrompt(queuedID string, restart parentRestartCon
 		prompts := r.fields.Mailbox.WakePrompts
 		for _, id := range slices.Sorted(maps.Keys(prompts)) {
 			if len(prompts[id]) != 0 && matches(id) {
-				return slices.Clone(prompts[id])
+				return slices.Clone(prompts[id]), false
 			}
 		}
 	}
-	return nil
+	return nil, false
 }
 
 // The parent's queue and frontier, from the daemon's projection when it has
@@ -2073,16 +2154,23 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, rest
 	var lost []string
 	kept := canonical.QueuedPrompts[:0]
 	for _, queued := range canonical.QueuedPrompts {
-		if len(queued.Content) != 0 || !core.CarriesMailboxWake(queued.CommandID) {
-			kept = append(kept, queued)
+		if len(queued.Content) == 0 && core.CarriesMailboxWake(queued.CommandID) {
+			if restart == parentRestartUnavailable && core.IsRestartContinuation(queued.CommandID) {
+				lost = append(lost, queued.CommandID)
+				continue
+			}
+			queued.Content, queued.PreparedRestart = recovery.wakePrompt(queued.CommandID, restart)
+		}
+		if !queued.PreparedRestart {
+			if err := recovery.restorePreparedRestart(&queued); err != nil {
+				return core.CanonicalSessionSnapshot{}, nil, err
+			}
+		}
+		if len(queued.Content) == 0 && core.CarriesMailboxWake(queued.CommandID) {
+			lost = append(lost, queued.CommandID)
 			continue
 		}
-		if prompt := recovery.wakePrompt(queued.CommandID, restart); prompt != nil {
-			queued.Content = prompt
-			kept = append(kept, queued)
-			continue
-		}
-		lost = append(lost, queued.CommandID)
+		kept = append(kept, queued)
 	}
 	canonical.QueuedPrompts = kept
 	if err := restoreSteeringHold(sessionID, &canonical, canonical.EventFrontier, archived, nil); err != nil {
@@ -2160,6 +2248,24 @@ func interruptedInput(canonical *core.CanonicalSessionSnapshot, id string) []jso
 	return nil
 }
 
+// Only the exact envelope produced below survives an untyped round trip.
+func preparedRestartTask(blocks []acpschema.ContentBlock) (string, bool) {
+	if len(blocks) < 2 || blocks[0].Resource == nil {
+		return "", false
+	}
+	history := blocks[0].Resource.Resource.TextResourceContents
+	note := blocks[len(blocks)-1].Text
+	if history == nil || history.URI != core.HiddenPromptContextURI || note == nil || note.Text != core.RestartRecoveryNote {
+		return "", false
+	}
+	for _, block := range blocks[1 : len(blocks)-1] {
+		if block.Text != nil {
+			return "", false
+		}
+	}
+	return history.Text, true
+}
+
 // A queued slash command keeps its routing. Text recovered from history,
 // even a slash command, is only context for the agent handling the note.
 func prepareParentRestart(q *core.CanonicalQueuedPrompt, canonical *core.CanonicalSessionSnapshot) (taskBytes int, missing bool, err error) {
@@ -2170,13 +2276,13 @@ func prepareParentRestart(q *core.CanonicalQueuedPrompt, canonical *core.Canonic
 	blocks, _ := core.RelayCommandPromptBlocks(command)
 	content := q.Content
 	endsWithNote := len(blocks) != 0 && blocks[len(blocks)-1].Text != nil && blocks[len(blocks)-1].Text.Text == core.RestartRecoveryNote
-	// The materialized queue and the mirror's wake map keep only ACP
-	// blocks. A second repair may receive the prepared input without its flag.
-	if endsWithNote && blocks[0].Resource != nil {
-		if history := blocks[0].Resource.Resource.TextResourceContents; history != nil && history.URI == core.HiddenPromptContextURI {
-			q.PreparedRestart = true
-			return len(history.Text), false, nil
-		}
+	if task, ok := preparedRestartTask(blocks); ok {
+		q.PreparedRestart = true
+		return len(task), false, nil
+	}
+	// A typed capture is authoritative even if it used a different envelope.
+	if q.PreparedRestart {
+		return 0, false, nil
 	}
 	if !core.CarriesMailboxWake(q.CommandID) && (len(blocks) == 0 || (len(blocks) == 1 && endsWithNote)) {
 		original := *q
@@ -2229,7 +2335,11 @@ func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalS
 	var longest int
 	for i := range seed.QueuedPrompts {
 		q := &seed.QueuedPrompts[i]
-		if q.PreparedRestart || !q.Kind.IsPrompt() || !core.IsRestartContinuation(q.CommandID) {
+		if !q.Kind.IsPrompt() || !core.IsRestartContinuation(q.CommandID) {
+			continue
+		}
+		// A projection may retain the task without the shared handoff.
+		if q.PreparedRestart && seed.PendingPromptContext != nil {
 			continue
 		}
 		size, unavailable, err := prepareParentRestart(q, canonical)
@@ -2327,22 +2437,9 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 		HarnessHome:   restoreTargetPath(&backend, targets.TargetProfileHome(&backend, sessionID, &profile)),
 		QueuePolicy:   queuePolicy,
 	}
-	var archivePath string
-	if recovery.openArchive != nil {
-		for i := range seed.QueuedPrompts {
-			images, files, err := queuedAttachments(&seed.QueuedPrompts[i], seed.Mailbox)
-			if err != nil {
-				return core.MaterializedSession{}, err
-			}
-			if len(images)+len(files) != 0 {
-				archive, err := recovery.openArchive()
-				if err != nil {
-					return core.MaterializedSession{}, err
-				}
-				archivePath = archive.ArchivePath
-				break
-			}
-		}
+	archivePath, err := recovery.attachmentArchive(&seed)
+	if err != nil {
+		return core.MaterializedSession{}, err
 	}
 	if err := restoreParentRelay(executor, &backend, sessionID, root, spec, &seed, archivePath, nil); err != nil {
 		return core.MaterializedSession{}, err

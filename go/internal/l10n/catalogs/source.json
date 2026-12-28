@@ -18183,6 +18183,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Some attachments from an interrupted turn could not be recovered. Please send them again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Some child sessions could not resume. %s": {
       "in": [
         "internal/daemon/daemon_resume.go"

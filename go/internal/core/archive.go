@@ -1547,17 +1547,22 @@ func (m *CanonicalMailbox) IsEmpty() bool {
 		m.QuotaInput.IsEmpty()
 }
 
+// Blocks returns all retained input, including input that returns to
+// pending if a queued command is removed. It can span multiple messages.
+func (q CanonicalQuotaInput) Blocks() []json.RawMessage {
+	blocks := slices.Clone(q.Pending)
+	for _, byCommand := range []map[string][]json.RawMessage{q.Claimed, q.Steered} {
+		for _, id := range slices.Sorted(maps.Keys(byCommand)) {
+			blocks = append(blocks, byCommand[id]...)
+		}
+	}
+	return blocks
+}
+
 // Validate checks the shape the worker's own admission guarantees, again
 // before an archive or seed can become relay state.
 func (m *CanonicalMailbox) Validate() error {
-	blocks := slices.Clone(m.QuotaInput.Pending)
-	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Claimed)) {
-		blocks = append(blocks, m.QuotaInput.Claimed[commandID]...)
-	}
-	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Steered)) {
-		blocks = append(blocks, m.QuotaInput.Steered[commandID]...)
-	}
-	for _, block := range blocks {
+	for _, block := range m.QuotaInput.Blocks() {
 		var decoded acpschema.ContentBlock
 		if err := json.Unmarshal(block, &decoded); err != nil {
 			return fmt.Errorf("invalid archived quota input block: %w", err)

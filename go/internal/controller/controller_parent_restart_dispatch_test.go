@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -37,11 +38,17 @@ func TestParentRestartDispatch(t *testing.T) {
 	requireNoError(t, err)
 	slash := []json.RawMessage{json.RawMessage(`{"type":"text","text":"/review"}`)}
 	task := json.RawMessage(`{"type":"text","text":"inspect this"}`)
+	restartID := core.RestartContinuationID("original")
+	earlier := json.RawMessage(`{"type":"text","text":"earlier quota input"}`)
+	claimedText := core.CanonicalQuotaInput{Claimed: map[string][]json.RawMessage{restartID: {earlier}}}
+	taskMedia := []json.RawMessage{task, imageBlock, fileBlock}
+	media := []json.RawMessage{earlier, imageBlock, fileBlock}
 	for _, tc := range []struct {
 		name                   string
 		input                  []json.RawMessage
 		fromHistory, wantSlash bool
 		drop, wantText         string
+		quota                  core.CanonicalQuotaInput
 		wantImages, wantFiles  int
 	}{
 		{name: "queued slash", input: slash, wantSlash: true},
@@ -49,14 +56,21 @@ func TestParentRestartDispatch(t *testing.T) {
 		{name: "text", input: []json.RawMessage{task}, wantText: "inspect this"},
 		{name: "text and image", input: []json.RawMessage{task, imageBlock}, wantText: "inspect this", wantImages: 1},
 		{name: "file alone in history", input: []json.RawMessage{fileBlock}, fromHistory: true, wantFiles: 1},
-		{name: "remove", drop: "remove"},
-		{name: "cancel", drop: "cancel"},
-		{name: "discard", drop: "discard"},
+		{name: "remove", drop: "remove", input: taskMedia, quota: claimedText},
+		{name: "cancel", drop: "cancel", input: taskMedia, quota: claimedText},
+		{name: "discard", drop: "discard", input: taskMedia, quota: claimedText},
+		{name: "discard task media without debt", drop: "discard", input: taskMedia},
+		{name: "pending media without queue", drop: "empty", quota: core.CanonicalQuotaInput{Pending: media}, wantImages: 1, wantFiles: 1},
+		{name: "remove with steered media", drop: "remove", input: []json.RawMessage{task}, quota: core.CanonicalQuotaInput{Steered: map[string][]json.RawMessage{restartID: media}}, wantImages: 1, wantFiles: 1},
+		{name: "discard with claimed and steered media", drop: "discard", input: []json.RawMessage{task}, quota: core.CanonicalQuotaInput{
+			Claimed: map[string][]json.RawMessage{restartID: {earlier, imageBlock}},
+			Steered: map[string][]json.RawMessage{restartID: {fileBlock}},
+		}, wantImages: 1, wantFiles: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prior := resumeOriginClaudePriorSnapshot()
 			prior.Transcript[0].Body = core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"shared prior turn"}`)}}
-			id := core.RestartContinuationID("original")
+			id := restartID
 			q := core.CanonicalQueuedPrompt{CommandID: id, Content: tc.input}
 			if tc.fromHistory || tc.wantSlash {
 				prior.Transcript[0].StableID = "user:original"
@@ -65,23 +79,22 @@ func TestParentRestartDispatch(t *testing.T) {
 			if tc.fromHistory {
 				q.Content = []json.RawMessage{note}
 			}
-			if tc.drop != "" {
-				input := []json.RawMessage{task, imageBlock, fileBlock}
+			if tc.drop != "" && tc.drop != "empty" {
 				interrupted := prior.Transcript[0]
 				interrupted.StableID = "user:original"
 				interrupted.Position = prior.Transcript[len(prior.Transcript)-1].Position + 1
-				interrupted.Body = core.CanonicalTranscriptBodyUser{Content: input}
+				interrupted.Body = core.CanonicalTranscriptBodyUser{Content: tc.input}
 				prior.Transcript = append(prior.Transcript, interrupted)
-				q.Content = input
 				if tc.drop == "cancel" {
 					q.Content = []json.RawMessage{note}
 				}
-				earlier := json.RawMessage(`{"type":"text","text":"earlier quota input"}`)
-				prior.Mailbox = &core.CanonicalMailbox{QuotaInput: core.CanonicalQuotaInput{
-					Claimed: map[string][]json.RawMessage{id: {earlier}},
-				}}
 			}
-			prior.QueuedPrompts = []core.CanonicalQueuedPrompt{q}
+			if !tc.quota.IsEmpty() {
+				prior.Mailbox = &core.CanonicalMailbox{QuotaInput: tc.quota}
+			}
+			if tc.drop != "empty" {
+				prior.QueuedPrompts = []core.CanonicalQueuedPrompt{q}
+			}
 			seed, err := checkpoint.RelaySeedForRestore(&prior, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			missing, err := seedParentRestarts(&seed, &prior, 8192)
@@ -103,17 +116,37 @@ func TestParentRestartDispatch(t *testing.T) {
 				seed, err = checkpoint.RelaySeedForRestore(&prior, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyDiscard)
 				requireNoError(t, err)
 			}
+			if tc.drop == "discard" && tc.wantImages > 0 {
+				if len(seed.QueuedPrompts) != 0 || seed.Mailbox == nil || !reflect.DeepEqual(seed.Mailbox.QuotaInput.Pending, media) {
+					t.Fatal("discard did not move quota attachments to pending input")
+				}
+			}
 			archive := CheckpointArchiveInput(strings.Repeat("a", 32), prior.EventFrontier, nil, artifacts)
 			archive.CanonicalSession.Transcript = prior.Transcript
+			archivePath := filepath.Join(t.TempDir(), "parent.hel.zip")
+			wantPath := ""
+			if tc.wantImages+tc.wantFiles > 0 || tc.drop == "remove" || tc.drop == "cancel" {
+				wantPath = archivePath
+			}
+			recovery := parentRecoveryCopy{openArchive: func() (verifiedResumeArchive, error) {
+				if wantPath == "" {
+					t.Fatal("opened archive without surviving attachments")
+				}
+				_, err := checkpoint.WriteArchiveAtomic(archivePath, &archive)
+				return verifiedResumeArchive{ArchivePath: archivePath}, err
+			}}
+			path, err := recovery.attachmentArchive(&seed)
+			requireNoError(t, err)
+			if path != wantPath {
+				t.Fatalf("selected archive %q, want %q", path, wantPath)
+			}
 			spec := checkpoint.CheckpointRestoreSpec{
-				ArchivePath:        filepath.Join(t.TempDir(), "parent.hel.zip"),
+				ArchivePath:        path,
 				WorkspaceRoot:      t.TempDir(),
 				RelayRoot:          t.TempDir(),
-				RestoreAttachments: true,
+				RestoreAttachments: path != "",
 				QueuePolicy:        checkpoint.QueueRestorePolicyRestore,
 			}
-			_, err = checkpoint.WriteArchiveAtomic(spec.ArchivePath, &archive)
-			requireNoError(t, err)
 			_, err = checkpoint.RestoreMissingParentCheckpoint(&spec, nil, &seed)
 			requireNoError(t, err)
 			relay, err := worker.DurableRelayOpenForHarness(spec.RelayRoot, archive.Session.ID, "1.0.0", archive.Session.HarnessKind, nil)
@@ -175,8 +208,11 @@ func TestParentRestartDispatch(t *testing.T) {
 					if line == "/review" {
 						t.Fatal("reissued slash command")
 					}
-					text = append(text, line)
-					if strings.HasPrefix(line, "Attached file: task.txt ") {
+					isFile := strings.HasPrefix(line, "Attached file: task.txt ")
+					if !isFile || tc.drop == "" {
+						text = append(text, line)
+					}
+					if isFile {
 						files++
 						_, path, _ := strings.Cut(line, " at ")
 						data, err := os.ReadFile(path)
@@ -189,12 +225,20 @@ func TestParentRestartDispatch(t *testing.T) {
 					t.Fatalf("unexpected block %+v", block)
 				}
 			}
-			if !strings.Contains(history, mjimport.HandoffPreamble) || !strings.Contains(history, tc.wantText) || strings.Contains(history, "interrupted task is unavailable") {
+			if tc.drop == "empty" {
+				if history != "" {
+					t.Fatalf("unexpected history %q", history)
+				}
+			} else if !strings.Contains(history, mjimport.HandoffPreamble) || !strings.Contains(history, tc.wantText) || strings.Contains(history, "interrupted task is unavailable") {
 				t.Fatalf("unexpected history %q", history)
 			}
 			if tc.drop != "" {
-				if !strings.Contains(history, "shared prior turn") || strings.Contains(history, "inspect this") || images+files != 0 || !slices.Equal(text, []string{core.QuotaReplayNote, "earlier quota input", "next task"}) {
-					t.Fatalf("history %q, images %d, text %q", history, images, text)
+				want := []string{"next task"}
+				if !tc.quota.IsEmpty() {
+					want = []string{core.QuotaReplayNote, "earlier quota input", "next task"}
+				}
+				if tc.drop != "empty" && !strings.Contains(history, "shared prior turn") || strings.Contains(history, "inspect this") || images != tc.wantImages || files != tc.wantFiles || !slices.Equal(text, want) {
+					t.Fatalf("history %q, images %d, files %d, text %q", history, images, files, text)
 				}
 				return
 			}
@@ -202,5 +246,22 @@ func TestParentRestartDispatch(t *testing.T) {
 				t.Fatalf("dispatched %d images, %d files, text %q", images, files, text)
 			}
 		})
+	}
+}
+
+// Quota retries accumulate multiple turns. The per-message image limit
+// must never prevent a recovery receipt from checking all their blobs.
+func TestParentAttachmentsIncludeRetainedTurns(t *testing.T) {
+	image, err := json.Marshal(projectedImagePrompt().Content[0])
+	requireNoError(t, err)
+	seed := core.RestoredRelaySeed{Mailbox: &core.CanonicalMailbox{QuotaInput: core.CanonicalQuotaInput{
+		Pending: slices.Repeat([]json.RawMessage{image}, core.MaxImages),
+		Claimed: map[string][]json.RawMessage{"first": {image}},
+		Steered: map[string][]json.RawMessage{"second": {image}},
+	}}}
+	groups, err := parentAttachments(&seed)
+	requireNoError(t, err)
+	if len(groups) != 1 || groups[0].promptID != "" || len(groups[0].images) != core.MaxImages+2 {
+		t.Fatalf("retained attachments = %+v", groups)
 	}
 }

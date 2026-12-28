@@ -3965,6 +3965,7 @@
     "Skipped older records in %s because their session could not be determined.": "Des enregistrements anciens dans %s ont été ignorés car leur session n’a pas pu être déterminée.",
     "Skipped worker logs because the worker restarted during the trace.": "Les journaux du worker ont été ignorés car le worker a redémarré pendant la trace.",
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": "Omis : config.toml a été écrit par un Mjolnir plus récent (version de configuration %d ; ce build prend en charge la %d). Mettez Mjolnir à niveau vers ce build ou un plus récent.",
+    "Some attachments from an interrupted turn could not be recovered. Please send them again.": "Certaines pièces jointes d’un tour interrompu n’ont pas pu être récupérées. Veuillez les renvoyer.",
     "Some child sessions could not resume. %s": "Certaines sessions enfants n'ont pas pu reprendre. %s",
     "Some child sessions could not suspend. %s": "Certaines sessions enfants n'ont pas pu être suspendues. %s",
     "Some models or efforts could not be loaded: %s": "Certains modèles ou efforts n'ont pas pu être chargés : %s",
