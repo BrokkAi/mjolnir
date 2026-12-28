@@ -93,12 +93,13 @@ func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
 	if _, err := setSessionContainerSettingsTo(database, record.ID, &deferred, record.UpdatedAt); err == nil {
 		t.Fatal("accepted competing desired edit")
 	}
+	failure := ContainerResizeFailure{Notice: core.RefusalPreconditionf("resize failed")}
 	stale := reservation
 	stale.Change.ForgottenMountSources = nil
-	if err := endContainerResizeTo(database, record.ID, stale, nil); err == nil {
+	if err := endContainerResizeTo(database, record.ID, stale, failure); err == nil {
 		t.Fatal("released another edit")
 	}
-	dtOK(t, endContainerResizeTo(database, record.ID, reservation, nil))
+	dtOK(t, endContainerResizeTo(database, record.ID, reservation, failure))
 	released := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
 	dtEqual(t, released.TargetRuntime.ContainerSettings.UnconfirmedResize, runtime.ContainerSettings.UnconfirmedResize)
 	dtEqual(t, core.CountedContainerAllocation(&released), runtime.ContainerSettings.ResourceAllocation)
@@ -112,7 +113,7 @@ func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
 		t.Fatal("accepted a different applied size")
 	}
 	dtMust(setSessionContainerSettingsTo(database, record.ID, &settings, record.UpdatedAt))
-	if err := endContainerResizeTo(database, record.ID, reservation, nil); err == nil {
+	if err := endContainerResizeTo(database, record.ID, reservation, failure); err == nil {
 		t.Fatal("released settled edit")
 	}
 	state := dtMust(LoadStateFrom(database))
@@ -131,6 +132,39 @@ func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
 	id := dtQuery[string](t, conn, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", record.ID)
 	env := dtMust(readEnvironment(conn, id))
 	dtEqual(t, env.Placement.Runtime.ContainerSettings, loaded.TargetRuntime.ContainerSettings)
+}
+
+func TestPendingResizeDefersSettingsWhenContainerDisappears(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.State = core.SessionStateParked
+	record.ResourceAllocation = dtContainerAllocation(4, 8<<30)
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	applied := core.ContainerSettingsRequested(&record)
+	runtime.ContainerSettings = &applied
+	record.TargetRuntime = &runtime
+	dtOK(t, SaveSessionTo(database, &record))
+	host := "local"
+	dtOK(t, rememberSources(database, host, []string{"/host/cache"}))
+
+	// The accepted edit cleared the override to use a concrete target default.
+	pending := core.PendingContainerResize{ContainerID: "gone", Change: core.ContainerSettingsChange{ForgottenMountSources: []string{"/host/cache"}}}
+	save := ValidatedContainerSettings{
+		Baseline: ContainerSettingsBaselineOf(&record), Change: pending.Change,
+		MountHistoryHost: &host, CompletingContainerID: pending.ContainerID,
+	}
+	size := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	dtOK(t, beginContainerResizeTo(database, record.ID, save.Baseline, size, pending))
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &save, record.UpdatedAt))
+	state := dtMust(LoadStateFrom(database))
+	loaded := dtSessionOf(state, record.ID)
+	if loaded.ResourceAllocation != nil || state.MountHistory.ContainsKey(host) {
+		t.Fatal("deferred resize lost the accepted edit")
+	}
+	snapshot := loaded.TargetRuntime.ContainerSettings
+	if snapshot.PendingResize != nil || snapshot.UnconfirmedResize != nil || snapshot.ResourceAllocation != applied.ResourceAllocation {
+		t.Fatalf("deferred resize left snapshot %+v", snapshot)
+	}
 }
 
 func TestLiveResizeClearsOverrideAndChargesTargetDefault(t *testing.T) {

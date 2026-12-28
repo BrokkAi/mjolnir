@@ -4060,9 +4060,15 @@ func beginContainerResizeTo(path, sessionID string, baseline ContainerSettingsBa
 	return err
 }
 
+// ContainerResizeFailure keeps the charge only when an engine update
+// could still affect this container.
+type ContainerResizeFailure struct {
+	Notice      core.Refusal
+	Unconfirmed bool
+}
+
 // EndContainerResize stops retries and records a failure notice together.
-// A nil failure means the container is gone and its charge can be released.
-func EndContainerResize(sessionID string, pending core.PendingContainerResize, failure *core.Refusal) error {
+func EndContainerResize(sessionID string, pending core.PendingContainerResize, failure ContainerResizeFailure) error {
 	pending.Change = cloneSettingsChange(pending.Change)
 	_, err := submitDatabaseWrite("end_container_resize", func(*Connection) ([]string, error) {
 		return nil, endContainerResizeTo(DatabasePath(), sessionID, pending, failure)
@@ -4070,18 +4076,17 @@ func EndContainerResize(sessionID string, pending core.PendingContainerResize, f
 	return err
 }
 
-func endContainerResizeTo(path, sessionID string, pending core.PendingContainerResize, failure *core.Refusal) error {
+func endContainerResizeTo(path, sessionID string, pending core.PendingContainerResize, failure ContainerResizeFailure) error {
 	_, err := updateSessionContainerSettingsTo(path, sessionID, func(tx *Transaction, record *core.SessionRecord) ([]string, error) {
 		applied, err := resizeSnapshot(record, &pending)
 		if err != nil {
 			return nil, err
 		}
 		applied.PendingResize = nil
-		if failure == nil {
+		if !failure.Unconfirmed {
 			applied.UnconfirmedResize = nil
-			return nil, nil
 		}
-		words := failure.Words()
+		words := failure.Notice.Words()
 		_, err = insertSessionNotice(tx, sessionID, words.English(), &words)
 		return nil, err
 	}, true)
@@ -4112,25 +4117,30 @@ func setSessionContainerSettingsTo(path string, sessionID string, settings *Vali
 	if settings.CompletingContainerID != "" {
 		pending = &core.PendingContainerResize{ContainerID: settings.CompletingContainerID, Change: settings.Change}
 	}
+	// A pending edit whose container disappeared becomes a deferred save.
+	// Clear its charge and commit the desired settings in one transaction.
+	writeRuntime := settings.AppliedSize != nil || pending != nil
 	return updateSessionContainerSettingsTo(path, sessionID, func(tx *Transaction, record *core.SessionRecord) ([]string, error) {
 		if err := requireNoContainerSettingsRestart(tx, sessionID); err != nil {
 			return nil, err
 		}
 
-		if settings.AppliedSize != nil {
+		if writeRuntime {
 			applied, err := resizeSnapshot(record, pending)
 			if err != nil {
 				return nil, err
 			}
-			if pending != nil && settings.AppliedSize != *applied.UnconfirmedResize {
-				return nil, containerSettingsChanged()
+			if settings.AppliedSize != nil {
+				if pending != nil && settings.AppliedSize != *applied.UnconfirmedResize {
+					return nil, containerSettingsChanged()
+				}
+				applied.ResourceAllocation = settings.AppliedSize
 			}
 			applied.PendingResize = nil
-			applied.ResourceAllocation = settings.AppliedSize
 			applied.UnconfirmedResize = settings.UnconfirmedResize
 		}
 		return writeValidatedContainerSettings(tx, record, settings, updatedAt)
-	}, settings.AppliedSize != nil)
+	}, writeRuntime)
 }
 
 func updateSessionContainerSettingsTo(path, sessionID string, edit func(*Transaction, *core.SessionRecord) ([]string, error), writeRuntime bool) ([]string, error) {

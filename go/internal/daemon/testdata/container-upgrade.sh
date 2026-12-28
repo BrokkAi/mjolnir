@@ -40,7 +40,15 @@ case "$MJ_TEST_MODE $*" in
         echo '{"cgroupVersion":"v2","cgroupControllers":["cpu","memory"]}'
         exit ;;
     parked-resize-sample*" exec source-container sh -c "*memory.current*)
+        if [ "$MJ_TEST_MODE" = parked-resize-sample-late ] && [ ! -f preflight ]; then
+            touch preflight
+            echo 1048576
+            exit
+        fi
         touch sampling; hold unstall
+        echo 9663676416
+        exit ;;
+    parked-resize-recover-usage" exec source-container sh -c "*memory.current*)
         echo 9663676416
         exit ;;
     parked-resize-*" exec source-container sh -c "*memory.current*)
@@ -72,7 +80,7 @@ case "$MJ_TEST_MODE $*" in
                 case "$MJ_TEST_MODE" in
                     parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
                     parked-resize-cpu|parked-resize-disconnect-error) memory=8589934592 ;;
-                    parked-resize-overcommitted|parked-resize-shrink|parked-resize-sample*) cpu=3000000000 memory=17179869184 ;;
+                    parked-resize-overcommitted|parked-resize-shrink|parked-resize-recover-usage|parked-resize-sample*) cpu=3000000000 memory=17179869184 ;;
                 esac
                 if [ -f entered ] || [ -f updated ]; then
                     touch readback

@@ -190,6 +190,8 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
+	// Drop observes the writer's publication under the same owner lock
+	// that admits launches, so the pending size already covers the lease.
 	capacity.Drop()
 	if err := r.ReloadController(context.Background()); err != nil {
 		// The edit is already durable. Settlement will refresh the cache again.
@@ -238,18 +240,11 @@ func (r *RuntimeState) recoverContainerResize(ctx context.Context, sessionID str
 }
 
 func prepareResizeReplay(loaded *controller.Controller, record *core.SessionRecord, id string, size core.SessionResourceAllocationContainer, executor core.CommandExecutor) (*targets.ContainerResize, error) {
-	if !core.SessionOwnsContainer(record) || !core.ContainerSettingsUpgradeSupported(record) {
-		return nil, targets.ErrRetainedContainerMissing
-	}
 	backend, err := targets.BackendLocator(record.Target, record, &loaded.Config)
 	if err != nil {
 		return nil, err
 	}
-	update, err := targets.PreparePendingContainerResize(&backend, record.ID, id, size, executor)
-	if err != nil {
-		return nil, err
-	}
-	return update, targets.CheckContainerResizeMemory(update, executor)
+	return targets.PreparePendingContainerResize(&backend, record.ID, id, size, executor)
 }
 
 // The foreground hold serializes this container. Only local transactions
@@ -263,10 +258,18 @@ func (r *RuntimeState) reconcileContainerResize(loaded *controller.Controller, r
 	defer stop()
 	engine := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(run).WithShutdownCancellation(r.shutdown)
 	var err error
-	if replay {
+	discard := replay && (!core.SessionOwnsContainer(record) || !core.ContainerSettingsUpgradeSupported(record))
+	if discard {
+		err = core.RefusalPreconditionf("The session no longer owns a supported container. The pending size change was discarded.")
+	} else if replay {
 		update, err = prepareResizeReplay(loaded, record, pending.ContainerID, size, engine)
 	}
 	if err == nil {
+		// The preflight sample can go stale during persistence and reload.
+		err = targets.CheckContainerResizeMemory(update, engine)
+	}
+	dispatched := err == nil
+	if dispatched {
 		err = targets.ApplyContainerResize(update, engine)
 	}
 	if run.Err() != nil || core.UpgradeIsDraining() || engine.ShutdownInterrupted() {
@@ -281,34 +284,50 @@ func (r *RuntimeState) reconcileContainerResize(loaded *controller.Controller, r
 		return nil // The gate closed after dispatch.
 	}
 	defer admission.Release()
-	if errors.Is(err, targets.ErrRetainedContainerMissing) {
-		if err := store.EndContainerResize(sessionID, pending, nil); err != nil {
-			return err
+	missing := errors.Is(err, targets.ErrRetainedContainerMissing)
+	if err != nil && !missing {
+		// A failed first sample sent no update. On replay the previous
+		// daemon may already have sent one to this container.
+		notice, specific := core.RefusalOf(err)
+		if !specific || dispatched {
+			notice = core.RefusalPreconditionf("The container size change could not be confirmed. Save the settings again.")
+		} else {
+			err = nil // The refusal itself explains the failure.
 		}
-		return r.ReloadController(context.Background())
-	}
-	if err != nil {
-		return r.failContainerResize(record, pending, core.RefusalPreconditionf("The container size change could not be confirmed. Save the settings again."), err)
+		return r.failContainerResize(record, pending, store.ContainerResizeFailure{
+			Notice: notice, Unconfirmed: dispatched || (replay && !discard),
+		}, err)
 	}
 	save := store.ValidatedContainerSettings{
 		Baseline: store.ContainerSettingsBaselineOf(record), Change: pending.Change,
-		CompletingContainerID: pending.ContainerID, AppliedSize: size,
+		CompletingContainerID: pending.ContainerID,
 	}
-	if replay {
-		// An orphan can still set this same size. Keep later different
-		// sizes on the replacement path until this immutable ID retires.
-		save.UnconfirmedResize = &size
+	if !missing {
+		save.AppliedSize = size
+		if replay {
+			// An orphan can still set this same size. Keep later different
+			// sizes on the replacement path until this immutable ID retires.
+			save.UnconfirmedResize = &size
+		}
 	}
 	if err := loaded.SaveValidatedSessionContainerSettings(sessionID, save); err != nil {
-		return r.failContainerResize(record, pending, core.RefusalPreconditionf("The container limits changed, but the new size could not be saved. Save the settings again."), err)
+		if missing {
+			return r.failContainerResize(record, pending, store.ContainerResizeFailure{
+				Notice: core.RefusalPreconditionf("The container is gone and the new size could not be saved. Save the settings again."),
+			}, err)
+		}
+		return r.failContainerResize(record, pending, store.ContainerResizeFailure{
+			Notice:      core.RefusalPreconditionf("The container limits changed, but the new size could not be saved. Save the settings again."),
+			Unconfirmed: true,
+		}, err)
 	}
 	return r.ReloadController(context.Background())
 }
 
-func (r *RuntimeState) failContainerResize(record *core.SessionRecord, pending core.PendingContainerResize, failure core.Refusal, cause error) error {
+func (r *RuntimeState) failContainerResize(record *core.SessionRecord, pending core.PendingContainerResize, failure store.ContainerResizeFailure, cause error) error {
 	sessionID := record.ID
 	// Publish independently of the HTTP waiter, which can leave at any time.
-	if err := store.EndContainerResize(sessionID, pending, &failure); err != nil {
+	if err := store.EndContainerResize(sessionID, pending, failure); err != nil {
 		slog.Error("could not persist container resize failure", "session_id", sessionID, "error", err, "failure", errorChainText(cause))
 		cause = errors.Join(cause, err)
 	} else {
@@ -321,7 +340,7 @@ func (r *RuntimeState) failContainerResize(record *core.SessionRecord, pending c
 			spawnPendingNoticeDelivery(r, sessionID)
 		}
 	}
-	return failure.Wrap(cause)
+	return failure.Notice.Wrap(cause)
 }
 
 func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {

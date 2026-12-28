@@ -19791,6 +19791,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container is gone and the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container is using %d bytes. Free memory or choose a higher limit.": {
       "in": [
         "internal/targets/targets_container_resize.go"
@@ -20457,6 +20462,11 @@
     "The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "The session no longer owns a supported container. The pending size change was discarded.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "The session placement changed during suspension preparation; retry the suspension.": {
