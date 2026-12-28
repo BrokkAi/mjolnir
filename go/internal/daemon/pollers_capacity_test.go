@@ -29,24 +29,43 @@ import (
 )
 
 func TestGoldenAwsCapacityAggregatesRealProbeRowsAndRejectsOverflow(t *testing.T) {
-	// These are the key/value rows emitted by the EC2 capacity probe script.
-	first, err := targets.ParseAWSAllocatedCapacity(
-		[]byte("memory.total=17179869184\nlogical.cores=4\ndisk.total=42949672960\n"),
-		"i-0123456789abcdef0",
-	)
-	if err != nil {
-		t.Fatalf("first EC2 probe row: %v", err)
+	fleet := fleetTestTarget("one", "two")
+	sample := func(t *testing.T, second string) core.DeploymentCapacityUsage {
+		t.Helper()
+		run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+			first := probeStorageHost(command) == "one"
+			row := "memory.total=34359738368\nlogical.cores=8\ndisk.total=obsolete\n"
+			if first {
+				row = "memory.total=17179869184\nlogical.cores=4\ndisk.total=1\n"
+			}
+			if command.Program == "storage" {
+				row = "home=/home/ubuntu\n" + second
+				if first {
+					row = "home=/home/ubuntu\nstorage=1\t1000\t0\t/\t/tmp\n" +
+						"storage=1\t41943040\t0\t/home\t~/ws/one/\n" +
+						"storage=1\t41943040\t0\t/home\tws/other\n"
+				}
+			}
+			return core.CommandOutput{Stdout: []byte(row)}, nil
+		}
+		usage, found, err := newCapacityProbeState().sampleTargetWith(context.Background(), fleet, run)
+		if err != nil || !found || usage.LogicalCores != 12 || usage.MemoryTotalBytes != 51539607552 {
+			t.Fatalf("fleet capacity = %+v, found %t, err %v", usage, found, err)
+		}
+		return usage
 	}
-	second, err := targets.ParseAWSAllocatedCapacity(
-		[]byte("memory.total=34359738368\nlogical.cores=8\ndisk.total=85899345920\n"),
-		"i-0abcdef0123456789",
-	)
-	if err != nil {
-		t.Fatalf("second EC2 probe row: %v", err)
-	}
-	aggregate, err := AggregateAwsCapacity([]core.DeploymentCapacityUsage{first, second})
-	if err != nil {
-		t.Fatalf("fleet capacity totals: %v", err)
+	aggregate := sample(t, "storage=1\t83886080\t0\t/\t/home/ubuntu/ws/two\n")
+	for name, row := range map[string]string{
+		"missing":  "",
+		"ancestor": "storage=1\t1000\t0\t/\tws\n",
+		"sibling":  "storage=1\t1000\t0\t/\tws/two-more\n",
+		"overflow": "storage=1\t18014398509481983\t0\t/\tws/two\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if disk := sample(t, row).DiskTotalBytes; disk != nil {
+				t.Fatalf("fleet disk = %d, want unknown", *disk)
+			}
+		})
 	}
 	disk := uint64(0)
 	if aggregate.DiskTotalBytes != nil {
@@ -66,21 +85,15 @@ func TestGoldenAwsCapacityAggregatesRealProbeRowsAndRejectsOverflow(t *testing.T
 	)
 	core.AssertGolden(t, "testdata", "aws-capacity-aggregate", rendered)
 
-	usage := func(memoryTotalBytes, logicalCores, diskTotalBytes uint64) core.DeploymentCapacityUsage {
-		return core.DeploymentCapacityUsage{
-			MemoryTotalBytes: memoryTotalBytes,
-			LogicalCores:     logicalCores,
-			DiskTotalBytes:   &diskTotalBytes,
-			Storage:          []core.HostStorageSample{},
-		}
+	usage := func(memoryTotalBytes, logicalCores uint64) core.DeploymentCapacityUsage {
+		return core.DeploymentCapacityUsage{MemoryTotalBytes: memoryTotalBytes, LogicalCores: logicalCores}
 	}
 	for _, test := range []struct {
 		samples  []core.DeploymentCapacityUsage
 		expected string
 	}{
-		{[]core.DeploymentCapacityUsage{usage(math.MaxUint64, 0, 0), usage(1, 0, 0)}, "aggregate EC2 RAM overflow"},
-		{[]core.DeploymentCapacityUsage{usage(0, math.MaxUint64, 0), usage(0, 1, 0)}, "aggregate EC2 core count overflow"},
-		{[]core.DeploymentCapacityUsage{usage(0, 0, math.MaxUint64), usage(0, 0, 1)}, "aggregate EC2 disk overflow"},
+		{[]core.DeploymentCapacityUsage{usage(math.MaxUint64, 0), usage(1, 0)}, "aggregate EC2 RAM overflow"},
+		{[]core.DeploymentCapacityUsage{usage(0, math.MaxUint64), usage(0, 1)}, "aggregate EC2 core count overflow"},
 	} {
 		_, err := AggregateAwsCapacity(test.samples)
 		if err == nil {
@@ -481,11 +494,7 @@ func TestCapacityProbePanicIsHeldUntilTheTargetOrRefreshChanges(t *testing.T) {
 }
 
 func TestFleetSubprobePanicCarriesAPanicDisposition(t *testing.T) {
-	target := core.DeploymentCapacityTarget{
-		ID:     "aws:fleet",
-		Kind:   core.DeploymentCapacityKindAwsFleet,
-		Probes: []core.CommandSpec{core.NewCommandSpec("probe", nil)},
-	}
+	target := fleetTestTarget("one")
 	_, _, err := collectCapacityWith(context.Background(), &target, func(context.Context, *core.CommandSpec) (core.CommandOutput, error) {
 		panic("fleet subprobe boom")
 	})
@@ -1691,8 +1700,9 @@ type fleetFixture struct {
 }
 
 type fleetInstance struct {
-	freeKiB uint64
-	delay   time.Duration
+	hangStorage bool
+	freeKiB     uint64
+	delay       time.Duration
 	// fails is the probe's error; "hang" leaves it to the probe's deadline.
 	fails string
 }
@@ -1702,8 +1712,16 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 	run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
 		host := probeStorageHost(command)
 		f.mu.Lock()
-		f.starts[host] = append(f.starts[host], int(time.Since(f.began)/time.Second))
 		instance := f.instances[host]
+		key := host
+		if command.Program == "storage" {
+			if instance.hangStorage {
+				instance.fails = "hang"
+			}
+		} else {
+			key = "capacity:" + host
+		}
+		f.starts[key] = append(f.starts[key], int(time.Since(f.began)/time.Second))
 		f.mu.Unlock()
 		if instance.fails == "hang" {
 			instance.delay = time.Hour
@@ -1716,7 +1734,10 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 		if instance.fails != "" {
 			return core.CommandOutput{}, errors.New(instance.fails)
 		}
-		return core.CommandOutput{Stdout: fmt.Appendf(nil, "memory.total=1000\nlogical.cores=4\ndisk.total=2000\nhome=/home/ubuntu\nstorage=%d\t1000000000\t0\t/\t/home/ubuntu\n", instance.freeKiB)}, nil
+		if command.Program != "storage" {
+			return core.CommandOutput{Stdout: []byte("memory.total=1000\nlogical.cores=4\n")}, nil
+		}
+		return core.CommandOutput{Stdout: fmt.Appendf(nil, "home=/home/ubuntu\nstorage=%d\t1000000000\t0\t/\tws/%s\n", instance.freeKiB, host)}, nil
 	}
 	targetsTx, reports, updates := spawnCapacityPollerWithState(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 		return f.probes.sampleTargetWith(ctx, target, run)
@@ -1749,15 +1770,23 @@ func (f *fleetFixture) set(host string, instance fleetInstance) {
 	f.instances[host] = instance
 }
 
-func (f *fleetFixture) publish(generation uint64, hosts ...string) {
+func fleetTestTarget(hosts ...string) core.DeploymentCapacityTarget {
 	fleet := core.DeploymentCapacityTarget{ID: "aws:fleet", Host: "fleet", TargetIDs: []string{"fleet"}, Kind: core.DeploymentCapacityKindAwsFleet}
 	for _, host := range hosts {
 		if host == "no address" {
 			fleet.ProbeError = &host
 			continue
 		}
-		fleet.Probes = append(fleet.Probes, core.NewCommandSpec("probe", nil).WithSSHSession(&core.SshTarget{Destination: "ubuntu@" + host}, core.SshTrafficClassControl))
+		ssh := &core.SshTarget{Destination: "ubuntu@" + host}
+		fleet.Probes = append(fleet.Probes, core.NewCommandSpec("probe", nil).WithSSHSession(ssh, core.SshTrafficClassControl))
+		fleet.StorageProbes = append(fleet.StorageProbes, core.NewCommandSpec("storage", nil).WithSSHSession(ssh, core.SshTrafficClassControl))
+		fleet.FleetWorkspaces = append(fleet.FleetWorkspaces, "ws/"+host)
 	}
+	return fleet
+}
+
+func (f *fleetFixture) publish(generation uint64, hosts ...string) {
+	fleet := fleetTestTarget(hosts...)
 	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{fleet}, refreshGeneration: generation})
 	synctest.Wait()
 }
@@ -1784,10 +1813,10 @@ func (f *fleetFixture) expectRoom(when, host string, want bool) {
 	if !known {
 		f.t.Fatalf("%s: nothing is known about %s", when, host)
 	}
-	if view.FilesystemFor("/home/ubuntu") == nil {
+	if view.FilesystemFor("/home/ubuntu/ws/"+host) == nil {
 		f.t.Fatalf("%s: %s was not measured", when, host)
 	}
-	if refusal, refused := view.RefuseWrite("/home/ubuntu", 0, "a file"); refused == want {
+	if refusal, refused := view.RefuseWrite("/home/ubuntu/ws/"+host, 0, "a file"); refused == want {
 		f.t.Errorf("%s: a write to %s was refused: %t %s", when, host, refused, refusal)
 	}
 }
@@ -1802,6 +1831,54 @@ func runFleetTest(t *testing.T, test func(t *testing.T, f *fleetFixture)) {
 	t.Helper()
 	isolateTestStore(t)
 	synctest.Test(t, func(t *testing.T) { test(t, newFleetFixture(t)) })
+}
+
+func TestFleetStorageTimeoutLeavesCapacityOnSchedule(t *testing.T) {
+	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+		fleet := fleetTestTarget("slow", "healthy")
+		check := func(second int, complete bool) {
+			t.Helper()
+			f.at(second)
+			state := f.reading()
+			usage := state.Usage
+			if usage == nil || usage.LogicalCores != 8 || usage.MemoryTotalBytes != 2000 {
+				t.Fatalf("fleet at %d = %+v", second, usage)
+			}
+			if disk := usage.DiskTotalBytes; (disk != nil) != complete || disk != nil && *disk != 2048000000000 {
+				t.Fatalf("fleet disk at %d = %v, want complete %t", second, disk, complete)
+			}
+			row := core.NewHostCapacityRow(&fleet, &state, targets.ViewsSnapshot().IntoInner())
+			if !slices.ContainsFunc(row.Filesystems, func(fs core.HostFilesystemRow) bool {
+				return fs.Host == "slow" && fs.Mount == "/" && fs.AvailableBytes == roomKiB*1024
+			}) {
+				t.Fatalf("missing slow filesystem at %d: %+v", second, row.Filesystems)
+			}
+		}
+		for _, host := range []string{"slow", "healthy"} {
+			f.set(host, fleetInstance{freeKiB: roomKiB})
+		}
+		f.publish(0, "slow", "healthy")
+		check(1, true)
+		f.set("slow", fleetInstance{hangStorage: true})
+		check(55, false)
+		check(85, false)
+
+		// The round due at 90 waits for this storage-only probe. It still
+		// counts as the round the slow connection should sit out.
+		f.set("healthy", fleetInstance{freeKiB: roomKiB, delay: 10 * time.Second})
+		targets.ObserveNoSpace("healthy", fleetConnection("healthy"), "No space left on device")
+		f.at(91)
+		f.set("healthy", fleetInstance{freeKiB: roomKiB})
+		check(96, false)
+		for _, host := range []string{"slow", "healthy"} {
+			f.expectStarts("capacity:"+host, 0, 30, 60, 95)
+		}
+		f.expectStarts("healthy", 0, 30, 60, 85, 95)
+		f.expectStarts("slow", 0, 30, 60)
+		f.set("slow", fleetInstance{freeKiB: roomKiB})
+		check(121, true)
+		f.expectStarts("slow", 120)
+	})
 }
 
 func TestAnUnavailableInstanceDoesNotHideTheStorageOfTheOthers(t *testing.T) {
@@ -1958,21 +2035,18 @@ func TestEachInstanceOfAnOfflineFleetHasItsOwnWait(t *testing.T) {
 		f.expectStarts("second", 719, 720, 750, 780, 810, 840, 870, 900, 930)
 		f.expectStarts("first", 930)
 	})
-	fleet := func(hosts ...string) core.DeploymentCapacityTarget {
-		target := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
-		for _, host := range hosts {
-			target.Probes = append(target.Probes, core.NewCommandSpec("probe", nil).WithSSHSession(&core.SshTarget{Destination: "ubuntu@" + host}, core.SshTrafficClassControl))
-		}
-		return target
-	}
 	probes := newCapacityProbeState()
-	probes.settle(fleet("left", "stays"), 0, nil, errors.New("no route to host"))
-	probes.settle(fleet("stays", "joined"), 0, nil, errors.New("no route to host"))
-	waits := map[string]int{}
-	for host, wait := range probes.outages["aws:fleet"].instances {
-		waits[host] = wait.failures
+	for _, fleet := range []core.DeploymentCapacityTarget{fleetTestTarget("left", "stays"), fleetTestTarget("stays", "joined")} {
+		probes.reconcile([]core.DeploymentCapacityTarget{fleet}, 0)
+		for i := range fleet.StorageProbes {
+			probes.settleFreeSpace(&fleet, &fleet.StorageProbes[i], errors.New("no route to host"), false)
+		}
 	}
-	if want := map[string]int{"stays": 2, "joined": 1}; !maps.Equal(waits, want) {
+	waits := map[string]int{}
+	for source, wait := range probes.freeSpace {
+		waits[source.connection] = wait.failures
+	}
+	if want := map[string]int{fleetConnection("stays"): 2, fleetConnection("joined"): 1}; !maps.Equal(waits, want) {
 		t.Errorf("failures of the instances = %v, want %v", waits, want)
 	}
 }

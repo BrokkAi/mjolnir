@@ -1920,6 +1920,20 @@ func TestHostCapacityCountsZfsArcAboveItsMinimumAsAvailableMemory(t *testing.T) 
 	}
 }
 
+// Run the remote words locally rather than over SSH.
+func runRemoteProbe(t *testing.T, remote core.CommandSpec) []byte {
+	t.Helper()
+	command := core.NewCommandSpec("sh", []string{"-c", lastArg(&remote)}).WithPurpose("test host probe")
+	output, err := core.ProcessExecutor{}.Execute(&command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatalf("%d: %s", output.Status, output.Stderr)
+	}
+	return output.Stdout
+}
+
 // The host probes sample CPU and memory and measure storage, each by its own
 // command, so a `df` that hangs on one path cannot cost the host its CPU and
 // memory reading, and the storage paths cannot reach the resource script's
@@ -1929,27 +1943,14 @@ func TestHostCapacityProbeMeasuresStorageBesideCPUAndMemory(t *testing.T) {
 	skipUnlessLinux(t)
 	directory := t.TempDir()
 	ssh := core.SshTarget{Destination: "host", SSHArgs: []string{}}
-	// Run the remote words locally rather than over SSH.
-	runRemote := func(remote core.CommandSpec) []byte {
-		t.Helper()
-		command := core.NewCommandSpec("sh", []string{"-c", lastArg(&remote)}).WithPurpose("test host probe")
-		output, err := core.ProcessExecutor{}.Execute(&command)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if output.Status != 0 {
-			t.Fatalf("%d: %s", output.Status, output.Stderr)
-		}
-		return output.Stdout
-	}
-	usage, err := ParseHostCapacity(runRemote(SSHHostCapacityCommand(&ssh)))
+	usage, err := ParseHostCapacity(runRemoteProbe(t, SSHHostCapacityCommand(&ssh)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if usage.MemoryTotalBytes == 0 {
 		t.Fatalf("%+v", usage)
 	}
-	storage := StorageSamples(runRemote(SSHHostStorageCommand(&ssh, []string{filepath.Join(directory, "missing"), ".cache/mjolnir"})), "host")
+	storage := StorageSamples(runRemoteProbe(t, SSHHostStorageCommand(&ssh, []string{filepath.Join(directory, "missing"), ".cache/mjolnir"})), "host")
 	if len(storage) == 0 || storage[0].Filesystems[0].TotalBytes == 0 {
 		t.Fatalf("%+v", storage)
 	}

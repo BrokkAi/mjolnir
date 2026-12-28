@@ -1127,9 +1127,8 @@ func (v *TargetStorageView) failedWriteWords() l10n.Message {
 }
 
 // CapacityStorageHosts are the storage hosts a capacity row stands for: the
-// host itself, or each instance a fleet's last reading measured. A row with no
-// reading has none: storage is kept by host name, so what is known for that
-// name can be from another machine the name reached before.
+// host itself or each live instance. A storage timeout leaves the board's
+// last reading in view even when the fleet has no fresh disk total.
 func CapacityStorageHosts(target *DeploymentCapacityTarget, usage *DeploymentCapacityUsage) []string {
 	if usage == nil {
 		return nil
@@ -1137,9 +1136,9 @@ func CapacityStorageHosts(target *DeploymentCapacityTarget, usage *DeploymentCap
 	if target.Kind == DeploymentCapacityKindHost {
 		return []string{target.Host}
 	}
-	hosts := make([]string, 0, len(usage.Storage))
-	for _, sample := range usage.Storage {
-		hosts = append(hosts, sample.Host)
+	hosts := make([]string, 0, len(target.StorageProbes))
+	for _, probe := range target.StorageProbes {
+		hosts = append(hosts, StorageHostOfDestination(probe.SSHDestination))
 	}
 	return hosts
 }

@@ -425,7 +425,7 @@ func (l liveStorage) routesTo(name string) liveRoutes {
 	return out
 }
 
-// addFleetProbes gives an AWS fleet one probe per live instance, measuring the
+// addFleetProbes gives an AWS fleet paired probes per live instance, measuring the
 // paths of every session on it through the locator of a workspace owner on it
 // whose locator resolves, or else of the first other session whose locator
 // does; an instance none of them reaches is the fleet's ProbeError. Sessions
@@ -462,8 +462,11 @@ func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, se
 		err := known.err
 		if known.locator != nil {
 			var command core.CommandSpec
-			if command, err = AWSAllocatedCapacityCommand(known.locator, known.sessionID, known.paths); err == nil {
+			if command, err = AWSAllocatedCapacityCommand(known.locator, known.sessionID); err == nil {
+				paths := sortedDedup(slices.Concat(ec2StoragePaths[:], known.paths, []string{known.locator.Workspace}))
 				host.Probes = append(host.Probes, command)
+				host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(known.locator.SSH, paths))
+				host.FleetWorkspaces = append(host.FleetWorkspaces, known.locator.Workspace)
 				continue
 			}
 		}
