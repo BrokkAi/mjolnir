@@ -105,7 +105,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error)
 	// (Rust provides a default body.)
-	CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportCheckpoint, error)
+	CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportSource, error)
 	// ResumeWithoutRestore is RuntimeState.ResumeWithoutRestore.
 	ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error)
 	// StoppedCheckoutKept is controller.Controller.StoppedCheckoutKept for
@@ -294,7 +294,7 @@ func (r *RuntimeState) SubmitHumanPrompt(ctx context.Context, handle *client.Ses
 }
 
 // CheckpointForExport runs inside the blocking task that consumes the archive.
-func (r *RuntimeState) CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportCheckpoint, error) {
+func (r *RuntimeState) CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportSource, error) {
 	return withStoredCopiesHeld(ctx, r, sessionID, (*controller.Controller).CheckpointForExport)
 }
 
@@ -6803,31 +6803,27 @@ func (a *ApiBackend) checkpointExportGithubToken(ctx context.Context, sessionID 
 }
 
 func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (server.ExportPatch, error) {
-	_, live, found := a.exports.CheckoutRecord(sessionID)
-	if !found {
-		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
-	}
-	if live {
-		layout, err := exportLayout(ctx, sessionID)
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		arguments, err := sessionDiffArguments(&layout, server.DiffOptions{})
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		arguments = append(arguments, "--patch")
-		bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		return server.ExportPatch{Bytes: bytes, Notice: nil}, nil
-	}
-	patch, notice, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointPatch)
+	patch, notice, stored, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointPatch)
 	if err != nil {
 		return server.ExportPatch{}, err
 	}
-	return server.ExportPatch{Bytes: patch.Bytes, Notice: patch.Notice, RecoveryNotice: notice}, nil
+	if stored {
+		return server.ExportPatch{Bytes: patch.Bytes, Notice: patch.Notice, RecoveryNotice: notice}, nil
+	}
+	layout, err := exportLayout(ctx, sessionID)
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	arguments, err := sessionDiffArguments(&layout, server.DiffOptions{})
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	arguments = append(arguments, "--patch")
+	bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	return server.ExportPatch{Bytes: bytes}, nil
 }
 
 // Rust: `SubagentBackend::read_file`.
@@ -7053,23 +7049,13 @@ func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.Bundl
 }
 
 func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.BundleExport, error) {
-	_, live, found := a.exports.CheckoutRecord(sessionID)
-	if !found {
-		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
+	bundle, notice, stored, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointBundle)
+	if err != nil {
+		return server.BundleExport{}, err
 	}
-	// A session with no checkout has only its stored checkpoint, which
-	// is rebuilt into a scratch checkout and bundled from there, unless its
-	// target may hold work the checkpoint lacks (CheckpointForExport refuses).
-	if !live {
-		bundle, notice, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointBundle)
-		if err != nil {
-			return server.BundleExport{}, err
-		}
+	if stored {
 		return server.BundleExport{Repository: bundle.Repository, Bytes: bundle.Bytes, RecoveryNotice: notice}, nil
 	}
-	// A live session's committed history is in its checkout, so Git
-	// writes the bundle there. No checkpoint is taken, so the export
-	// neither waits for nor competes with the session's own lifecycle.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
 		return server.BundleExport{}, err
@@ -7092,22 +7078,38 @@ func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.B
 	return server.BundleExport{Repository: repository, Bytes: bytes}, nil
 }
 
-// Rebuild a stopped session's work from its stored checkpoint in a scratch
-// checkout, which can take minutes for a large repository. It is blocking
-// work that owns nothing the daemon must wait for at handoff, so it holds no
-// admission; dropping this future (the client left, or the server is
-// stopping) cancels its archive reads and Git processes.
-func exportFromCheckpoint[T any](ctx context.Context, a *ApiBackend, sessionID string, export func(*core.SessionRecord, core.CommandExecutor, core.GithubTokenSource) (T, error)) (T, l10n.Message, error) {
+// exportFromCheckpoint returns stored=false to use the live worker.
+// A live checkout can bypass the sync slot without interrupting a turn
+// sync. Only the record read under the slot can select a stored copy.
+// Rebuilding it may take minutes, so this cancellable read holds no
+// upgrade admission.
+func exportFromCheckpoint[T any](ctx context.Context, a *ApiBackend, sessionID string, export func(*core.SessionRecord, core.CommandExecutor, core.GithubTokenSource) (T, error)) (T, l10n.Message, bool, error) {
+	var zero T
+	_, live, found := a.exports.CheckoutRecord(sessionID)
+	if !found {
+		return zero, l10n.Message{}, false, core.RefusalPreconditionf("unknown session %s", sessionID)
+	}
+	if live {
+		return zero, l10n.Message{}, false, nil
+	}
 	type exported struct {
+		stored bool
 		value  T
 		notice l10n.Message
 	}
 	// Selection and consumption share one task so even a cancelled request
 	// releases the transient mirror archive only after the reader finishes.
 	result, err := exportBlocking(ctx, "checkpoint export", func() (exported, error) {
-		selected, err := a.exports.CheckpointForExport(ctx, sessionID)
+		source, err := a.exports.CheckpointForExport(ctx, sessionID)
 		if err != nil {
 			return exported{}, err
+		}
+		var selected controller.ExportCheckpoint
+		switch source := source.(type) {
+		case controller.ExportSourceLiveCheckout:
+			return exported{}, nil
+		case controller.ExportSourceStoredCopy:
+			selected = source.Checkpoint
 		}
 		if selected.Archive != nil {
 			defer func() {
@@ -7122,7 +7124,7 @@ func exportFromCheckpoint[T any](ctx context.Context, a *ApiBackend, sessionID s
 		}
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
 		value, err := export(&selected.Record, &executor, githubToken)
-		return exported{value, selected.Notice}, err
+		return exported{stored: true, value: value, notice: selected.Notice}, err
 	})
 	if err != nil {
 		var refused controller.CheckpointExportErrorRefused
@@ -7134,7 +7136,7 @@ func exportFromCheckpoint[T any](ctx context.Context, a *ApiBackend, sessionID s
 			err = server.ExportErrorFailed{Err: failed.Value}
 		}
 	}
-	return result.value, result.notice, err
+	return result.value, result.notice, result.stored, err
 }
 
 func refreshedProfileChoices(ctx context.Context, model *string, discover func(context.Context, *string) (core.ProfileConfig, error)) (core.ProfileConfig, *string, error) {

@@ -209,3 +209,87 @@ func TestCheckpointExportNotices(t *testing.T) {
 		})
 	}
 }
+
+func TestExportDuringTurnSync(t *testing.T) {
+	if !inIsolatedLiveParentTest(t, "export_during_turn_sync") {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, kind := range []string{"patch", "bundle"} {
+		for j, phase := range []string{"resume", "live"} {
+			t.Run(kind+"/"+phase, func(t *testing.T) {
+				id := strings.Repeat(string("1234"[2*i+j]), 32)
+				session := controller.ManagedCloneSession(controller.CommittedRepository(t), id)
+				archive := localGitCheckpointArchive(t, id)
+				session.Checkpoint = &archive
+				root := filepath.Join(t.TempDir(), id)
+				liveMust(t, os.MkdirAll(root, 0755))
+				core.InstallScriptOnlyFake(root, "hel", "printf live-"+kind)
+				saveLive := func() {
+					session.State = core.SessionStateRunning
+					session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+					liveMust(t, store.SaveSession(&session))
+				}
+				if phase == "resume" {
+					session.State = core.SessionStateStopped
+					session.Target = nil
+					liveMust(t, store.SaveSession(&session))
+				} else {
+					saveLive()
+				}
+				state := testRuntimeStateLoadingTheStore(t)
+				committed, err := store.SubscribeCommittedState()
+				liveMust(t, err)
+				state.committed = committed
+				api := NewApiBackend(client.SessionControl{}, nil, delegationExports{state})
+				guard, turn, started := state.sessionGate().ProjectMemorySyncSlot(id).StartTurn()
+				if !started {
+					t.Fatal("turn sync slot busy")
+				}
+				defer guard.Release()
+				ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+				defer cancel()
+				type result struct {
+					body   []byte
+					notice bool
+					err    error
+				}
+				done := make(chan result, 1)
+				go func() {
+					if kind == "patch" {
+						p, err := api.exportPatch(ctx, id)
+						done <- result{p.Bytes, p.Notice != nil || !p.RecoveryNotice.IsZero(), err}
+					} else {
+						b, err := api.bundle(ctx, id)
+						done <- result{b.Bytes, !b.RecoveryNotice.IsZero(), err}
+					}
+				}()
+				cancelled := turn.Done()
+				if phase == "resume" {
+					// Checkpoint has cancelled the turn but cannot read the copy until release.
+					select {
+					case <-cancelled:
+						cancelled = nil
+						saveLive()
+						guard.Release()
+					case got := <-done:
+						t.Fatalf("export finished before waiting for sync: %v", got.err)
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				select {
+				case got := <-done:
+					liveMust(t, got.err)
+					if string(got.body) != "live-"+kind || got.notice {
+						t.Errorf("want live %s without notice, got %.80q, notice=%v", kind, got.body, got.notice)
+					}
+				case <-cancelled:
+					t.Fatal("live export cancelled turn sync")
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			})
+		}
+	}
+}

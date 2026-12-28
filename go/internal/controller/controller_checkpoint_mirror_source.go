@@ -364,40 +364,54 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 	return *archive, nil
 }
 
+// ExportSource is the decision made while publication is excluded.
+//
+//sumtype:decl
+type ExportSource interface{ isExportSource() }
+
+type ExportSourceLiveCheckout struct{}
+type ExportSourceStoredCopy struct{ Checkpoint ExportCheckpoint }
+
+func (ExportSourceLiveCheckout) isExportSource() {}
+func (ExportSourceStoredCopy) isExportSource()   {}
+
 type ExportCheckpoint struct {
 	Record  core.SessionRecord
 	Archive *checkpoint.TransientArchive
 	Notice  l10n.Message
 }
 
-// CheckpointForExport selects the stored source while publication is excluded and stages a mirror
-// as the existing archive format. The returned archive owns its temp files.
-// A stopped session whose target may still hold a checkout no verified
-// recovery copy covers is refused (StoppedCheckoutKept): its checkpoint may
-// lack work that only that checkout holds.
-func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (ExportCheckpoint, error) {
+// CheckpointForExport chooses the source and any notice from the same
+// snapshot. Resume may have restored a live checkout while the caller
+// waited for the sync slot. Otherwise stage a mirror as an archive owned
+// by the caller, or use the existing archive. StoppedCheckoutKept protects
+// a retained checkout that no verified recovery copy covers.
+func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (ExportSource, error) {
+	if record.HasLiveCheckout(&c.Config) {
+		return ExportSourceLiveCheckout{}, nil
+	}
 	kept, err := c.StoppedCheckoutKept(record)
 	if err != nil {
-		return ExportCheckpoint{}, err
+		return nil, err
 	}
 	if kept {
-		return ExportCheckpoint{}, record.KeptCheckoutRefusal()
+		return nil, record.KeptCheckoutRefusal()
 	}
 	exported := ExportCheckpoint{Record: *record}
 	selection, err := selectRestoreSource(&exported.Record, &c.Config, restoreScopeGitOnly, nil)
 	if err != nil {
-		return ExportCheckpoint{}, err
+		return nil, err
 	}
 	source, err := selection.intoSource()
 	if err != nil {
-		return ExportCheckpoint{}, err
+		return nil, err
 	}
 	switch source := source.(type) {
 	case restoreSourceMirror:
 		generation := source.value
 		archive, err := c.mirrorRepairArchiveSelected(&exported.Record, &generation, true, &selection)
 		if err != nil {
-			return ExportCheckpoint{}, err
+			return nil, err
 		}
 		exported.Archive = &archive
 		exported.Record.Checkpoint = &core.CheckpointMetadata{
@@ -411,14 +425,14 @@ func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusi
 		exported.Record.Checkpoint = &checkpointMetadata
 	case restoreSourceNone:
 		exported.Record.Checkpoint = nil
-		return exported, nil
+		return ExportSourceStoredCopy{Checkpoint: exported}, nil
 	}
 	createdAt := exported.Record.Checkpoint.CreatedAt
 	switch {
 	case selection.HistoryOnlyFallback:
 		exported.Notice = l10n.Msg("The latest checkpoint contains only session history. This export uses an older recovery copy from %s. Later work may be missing.", createdAt)
-	case record.State == core.SessionStateLost || (record.State.IsActive() && !record.HasLiveCheckout(&c.Config)):
+	case record.State == core.SessionStateLost || record.State.IsActive():
 		exported.Notice = l10n.Msg("This export uses the recovery copy from %s. Later work may be missing.", createdAt)
 	}
-	return exported, nil
+	return ExportSourceStoredCopy{Checkpoint: exported}, nil
 }

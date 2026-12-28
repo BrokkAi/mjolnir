@@ -56,8 +56,8 @@ func (e controllerAnswerExports) CheckoutRecord(sessionID string) (core.SessionR
 
 func (controllerAnswerExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
 
-func (e controllerAnswerExports) CheckpointForExport(context.Context, string) (controller.ExportCheckpoint, error) {
-	return controller.ExportCheckpoint{}, e.err
+func (e controllerAnswerExports) CheckpointForExport(context.Context, string) (controller.ExportSource, error) {
+	return nil, e.err
 }
 
 // A suspend preflight, a fix of suspend blockers, a container upgrade

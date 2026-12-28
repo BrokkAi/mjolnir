@@ -415,8 +415,8 @@ func fakeCheckoutRecord(record core.SessionRecord, found bool) (core.SessionReco
 }
 
 // The default `checkpoint_for_export`: the record as it is, with no archive.
-func (s stoppedExports) CheckpointForExport(context.Context, string) (controller.ExportCheckpoint, error) {
-	return controller.ExportCheckpoint{Record: s.record}, nil
+func (s stoppedExports) CheckpointForExport(context.Context, string) (controller.ExportSource, error) {
+	return controller.ExportSourceStoredCopy{Checkpoint: controller.ExportCheckpoint{Record: s.record}}, nil
 }
 
 // A stopped session whose cleanup is deferred keeps its locator. Its work is
