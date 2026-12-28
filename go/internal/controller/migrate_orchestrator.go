@@ -17,7 +17,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -123,13 +122,6 @@ func RunReceive(startDaemon StartDaemon) error {
 	return RunReceiver(context.Background(), config, os.Stdin, os.Stdout)
 }
 
-func bytesToPath(bytesArg []byte) string {
-	if runtime.GOOS == "windows" {
-		return core.LossyUTF8(bytesArg)
-	}
-	return string(bytesArg)
-}
-
 func openDb(path string) (*store.Connection, error) {
 	return store.OpenConnectionReadOnly(path)
 }
@@ -154,7 +146,12 @@ func configFingerprintsEqual(left *[]byte, right []byte, rightPresent bool) bool
 	return bytes.Equal(*left, right)
 }
 
-func copiedSSHCredentials(ssh *core.SshConnection, oldConfig string, oldHome string) (bool, error) {
+func (l migrationSourceLayout) checkSourceSSHArgs(args []string, oldHome string, destination HelloAck) error {
+	paths := append(core.ExtractSSHIdentityArgPaths(args), core.ExtractSSHKnownHostsArgPaths(args)...)
+	return l.checkEC2SSHAliases(paths, oldHome, destination)
+}
+
+func copiedSSHCredentials(ssh *core.SshConnection, layout migrationSourceLayout, oldHome string) (bool, error) {
 	var identities []string
 	if ssh.IdentityFile != nil {
 		identities = append(identities, *ssh.IdentityFile)
@@ -165,19 +162,16 @@ func copiedSSHCredentials(ssh *core.SshConnection, oldConfig string, oldHome str
 		if err != nil {
 			return false, err
 		}
-		if relative, ok := core.StripNormalPrefix(path, oldConfig); ok && !core.PathStartsWith(relative, "instances") {
+		if _, ok := core.ConfigRelativeCredential(path, layout.configDir, layout.configAlias()); ok {
 			return true, nil
 		}
 		if _, ok := core.StripNormalPrefix(path, oldHome); ok {
 			return true, nil
 		}
 	}
+	paths := layout.sshPaths(oldHome)
 	for _, path := range core.ExtractSSHKnownHostsArgPaths(ssh.ExtraArgs) {
-		path, err := core.ExpandHome(path, &oldHome)
-		if err != nil {
-			return false, err
-		}
-		if _, ok := core.StripNormalPrefix(path, core.PathPush(oldConfig, "ec2")); ok {
+		if _, _, ok := paths.ManagedEC2Path(path); ok {
 			return true, nil
 		}
 	}
@@ -238,15 +232,28 @@ func localPlacementRequirements(inventory *store.StoreMigrationInventory) (bool,
 	return hasLocal, engines
 }
 
+func (hello HelloAck) checkSpace(dataSize, configSize uint64, resuming bool) error {
+	if hello.sharedRoots() {
+		// Both readings describe the same capacity. Each staging tree
+		// contributes its own credit against the combined inventory.
+		available := hello.AvailableBytesData
+		if other := hello.AvailableBytesConfig; other != nil && (available == nil || *other < *available) {
+			available = other
+		}
+		staged := saturatingAdd(hello.StagedBytesData, hello.StagedBytesConfig)
+		return checkMigrationSpace("data and config", available, staged, saturatingAdd(dataSize, configSize), resuming)
+	}
+	if err := checkMigrationSpace("data", hello.AvailableBytesData, hello.StagedBytesData, dataSize, resuming); err != nil {
+		return err
+	}
+	return checkMigrationSpace("config", hello.AvailableBytesConfig, hello.StagedBytesConfig, configSize, resuming)
+}
+
 func checkMigrationSpace(label string, available *uint64, staged uint64, required uint64, resuming bool) error {
 	if available == nil {
 		return nil
 	}
-	total := *available + staged
-	if total < staged {
-		total = ^uint64(0)
-	}
-	if total >= required {
+	if saturatingAdd(*available, staged) >= required {
 		return nil
 	}
 	if resuming {
@@ -480,8 +487,6 @@ func runStream(ctx context.Context, args *MigrateOptions, source sourceSnapshot,
 		return errors.New("locate source home")
 	}
 	newHome := hello.HomeDir
-	newData := hello.DataDir
-	newConfig := hello.ConfigDir
 	inspectHost := sourceHost
 	type inspected struct {
 		preflight MigrationPreflight
@@ -494,7 +499,7 @@ func runStream(ctx context.Context, args *MigrateOptions, source sourceSnapshot,
 		}
 		defer connection.Close()
 		cache := map[string]bool{}
-		preflight, err := InspectPreflight(connection, &sourceConfig, oldData, oldConfig, oldHome, newHome, newData, newConfig, inspectHost,
+		preflight, err := InspectPreflight(connection, &sourceConfig, oldData, oldConfig, oldHome, newHome, hello, inspectHost, args.IncludeLogs,
 			func(path string) (bool, error) {
 				key := pathSetKey(path)
 				if value, ok := cache[key]; ok {
@@ -570,6 +575,9 @@ wait:
 		(sourceUser != nil && (*sourceUser == "" || strings.Contains(*sourceUser, "@"))) {
 		return errors.New("invalid --source-host SSH destination")
 	}
+	if err := preflight.checkSourceSSHArgs(args.SourceSSHArg, oldHome, hello); err != nil {
+		return err
+	}
 	sourceSSH := core.SshConnection{
 		Host:         sourceName,
 		User:         sourceUser,
@@ -620,7 +628,7 @@ wait:
 	thirdHosts := []core.SshTarget{}
 	for _, id := range sortedKeys(config.Machines) {
 		if machine, ok := config.Machines[id].(core.MachineSsh); ok {
-			copied, err := copiedSSHCredentials(&machine.SSH, oldConfig, oldHome)
+			copied, err := copiedSSHCredentials(&machine.SSH, preflight.migrationSourceLayout, oldHome)
 			if err != nil {
 				return err
 			}
@@ -713,10 +721,7 @@ wait:
 			configSize += entry.SizeBytes
 		}
 	}
-	if err := checkMigrationSpace("data", hello.AvailableBytesData, hello.StagedBytesData, dataSize, resuming != nil); err != nil {
-		return err
-	}
-	if err := checkMigrationSpace("config", hello.AvailableBytesConfig, hello.StagedBytesConfig, configSize, resuming != nil); err != nil {
+	if err := hello.checkSpace(dataSize, configSize, resuming != nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Destination data: %s\nDestination config: %s\nDestination home: %s\nSession history travels in mj.sqlite3. External indexes are left untouched.\n",
@@ -740,13 +745,9 @@ wait:
 		return fmt.Errorf("locate migration pin helper: %w", err)
 	}
 	plan := SenderPlan{
-		DataDir:                data.Root(),
-		ConfigDir:              configLayout.Root(),
-		SessionwikiDb:          preflight.SessionwikiDb,
-		HomeCopies:             slices.Clone(preflight.HomeCopies),
-		DereferenceConfigPaths: preflight.DereferenceConfigPaths,
-		IncludeLogs:            args.IncludeLogs,
-		WarmBasePass:           true,
+		migrationSourceLayout: preflight.migrationSourceLayout,
+		HomeCopies:            slices.Clone(preflight.HomeCopies),
+		WarmBasePass:          true,
 		PinCommand: func(path string) *exec.Cmd {
 			return exec.Command(executable, "migrate-pin", "--db", path)
 		},
@@ -833,7 +834,7 @@ type hooks[D MigrationDaemonControl] struct {
 	stoppedDaemon       bool
 	startGuard          any /* D::StartGuard */
 	storeGuard          *ControllerStoreGuard
-	workerRoots         []string
+	localBareWorkerIDs  map[string]struct{}
 }
 
 // dropStartGuard is `self.start_guard.take()`: the guard is dropped, which
@@ -895,7 +896,7 @@ func (h *hooks[D]) StopAndLock(ctx context.Context) error {
 }
 
 // Rust: `CutoverHooks::recheck`.
-func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
+func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64, layout *migrationSourceLayout) error {
 	digest, present, err := configFingerprint(h.configLayout.ConfigTOML())
 	if err != nil {
 		return err
@@ -941,6 +942,10 @@ func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
 	if len(check.Blockers) != 0 {
 		return fmt.Errorf("migration is blocked at cutover:\n%s", strings.Join(check.Blockers, "\n"))
 	}
+	if err := layout.setLocalWorkers(check.LocalBareWorkerIDs); err != nil {
+		return err
+	}
+	h.localBareWorkerIDs = check.LocalBareWorkerIDs
 	// Complete the source import under the controller guard before fencing.
 	// A resumed publication already includes the completion marker.
 	if h.resuming == nil {
@@ -1038,32 +1043,6 @@ func (h *hooks[D]) BuildCommit(ctx context.Context, fence *store.StoreFenceRecor
 		return CommitPublication{}, err
 	}
 	remoteTemplates := unionSets(h.remoteTemplates, inventory.RemoteTemplateIDs)
-	rows, err := connection.Query("SELECT session_id,workspace FROM session_targets WHERE kind='local-bare' " +
-		"UNION SELECT worker_session_id,workspace FROM environment_workers WHERE kind='local-bare'")
-	if err != nil {
-		return CommitPublication{}, err
-	}
-	defer rows.Close()
-	var workerRoots []string
-	for rows.Next() {
-		var id string
-		var workspace any
-		if err := rows.Scan(&id, &workspace); err != nil {
-			return CommitPublication{}, err
-		}
-		switch value := workspace.(type) {
-		case nil:
-			workerRoots = append(workerRoots, h.data.WorkerRoot(id))
-		case []byte:
-			workerRoots = append(workerRoots, bytesToPath(value))
-		default:
-			return CommitPublication{}, errors.New("invalid column type at index: 1, name: workspace")
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return CommitPublication{}, err
-	}
-	h.workerRoots = workerRoots
 	home, ok := core.UserHome()
 	if !ok {
 		return CommitPublication{}, errors.New("locate source home")
@@ -1114,7 +1093,8 @@ func (h *hooks[D]) Rollback(ctx context.Context) error {
 
 // Rust: `CutoverHooks::activated`.
 func (h *hooks[D]) Activated(ctx context.Context, summary *PublicationSummary) error {
-	for _, root := range h.workerRoots {
+	for id := range h.localBareWorkerIDs {
+		root := h.data.WorkerRoot(id)
 		if _, err := DetachCodexAuthSymlink(root); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not detach Codex login at %s: %s\n", root, strings.Join(core.ErrorChain(err), ": "))
 		}
