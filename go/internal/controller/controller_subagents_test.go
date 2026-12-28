@@ -624,6 +624,18 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 		Directory:  &workdir,
 		Allocation: nil,
 	}
+	t.Run("orchestrator without delegation", func(t *testing.T) {
+		controller.Config.Profiles["muse"] = core.NewHarnessProfile(core.HarnessKindMuse, workdir)
+		request := makeRequest("primary-enabled", "unsupported", core.SubagentKindWorker, true)
+		request.ProfileID = "muse"
+		harness := core.HarnessKindMuse
+		request.ExpectedHarness = &harness
+		_, err := controller.RegisterOrchestratorWithManager(request, placement, nil)
+		requireUnusableRefusal(t, err, harness.DisplayName()+" does not support Mjolnir delegation. Choose an orchestrator profile that supports delegation.")
+		if refusal, _ := core.RefusalOf(err); refusal.Words().IsZero() {
+			t.Fatal("missing localized delegation refusal")
+		}
+	})
 	// The stale controller sees only the first child. Once the owner
 	// commits, the writer must refuse a second launch at the same cap.
 	staleController := &Controller{Config: cloneConfigForTest(controller.Config), State: controller.State}

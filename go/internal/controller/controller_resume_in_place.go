@@ -550,9 +550,9 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 	if err != nil {
 		return inPlaceRestorePlan{}, err
 	}
-	targetTemplate, ok := c.Config.Targets[targetTemplateID]
-	if !ok {
-		return inPlaceRestorePlan{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetTemplateID))
+	targetTemplate, err := c.Config.ConfiguredTarget(targetTemplateID)
+	if err != nil {
+		return inPlaceRestorePlan{}, err
 	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {

@@ -658,12 +658,7 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 	} {
 		lookup := func(string) (*core.HostContainerSize, error) { return limits.size, nil }
 		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, lookup, nil)
-		if err == nil {
-			t.Fatalf("clearing onto a host with totals %+v must be refused", limits.size)
-		}
-		if !strings.Contains(alternateErrorText(err), limits.want) {
-			t.Fatalf("totals %+v: %s", limits.size, alternateErrorText(err))
-		}
+		requireUnusableRefusal(t, err, limits.want)
 	}
 }
 
