@@ -24,6 +24,7 @@ import (
 // Resume must start before it probes the worker inside.
 type appleEngine struct {
 	ctlTestExecutor
+	owner     string
 	container string
 	remote    bool
 	mu        sync.Mutex
@@ -32,8 +33,8 @@ type appleEngine struct {
 	commands  []string
 }
 
-func newAppleEngine(container string, remote bool, running bool, failStart bool) *appleEngine {
-	engine := &appleEngine{container: container, remote: remote, running: running, failStart: failStart}
+func newAppleEngine(owner, container string, remote bool, running bool, failStart bool) *appleEngine {
+	engine := &appleEngine{owner: owner, container: container, remote: remote, running: running, failStart: failStart}
 	engine.execute = engine.run
 	return engine
 }
@@ -49,12 +50,11 @@ func (e *appleEngine) run(command *core.CommandSpec) (core.CommandOutput, error)
 	var stdout string
 	switch command.Purpose {
 	case "check retained Apple container":
-		status, stdout = 0, e.container+"\n"
-	case "list running Apple containers":
-		status = 0
+		state := "stopped"
 		if e.running {
-			stdout = e.container + "\n"
+			state = "running"
 		}
+		stdout = fmt.Sprintf(`[{"id":%q,"configuration":{"id":%q,"labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"status":{"state":%q}}]`, e.container, e.container, e.owner, state)
 	case "start retained Apple container":
 		if e.failStart {
 			status = 1
@@ -139,7 +139,7 @@ func TestResumeStartsRetainedAppleContainersBeforeProbingTheirWorker(t *testing.
 			controller := &Controller{Config: config}
 			controller.State.EnvironmentOwners.Insert(id, id)
 			controller.State.Sessions.Insert(id, session)
-			engine := newAppleEngine(containerID, remote, running, failStart)
+			engine := newAppleEngine(id, containerID, remote, running, failStart)
 			ctx := context.Background()
 
 			if running {

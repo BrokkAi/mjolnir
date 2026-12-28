@@ -412,6 +412,12 @@ func TestRecoveryAfterAnInterruptedPodmanStopOrRemoval(t *testing.T) {
 				t.Fatalf("recovery: %v after %q", err, changes())
 			}
 		})
+		t.Run(version+" removing container of another session", func(t *testing.T) {
+			_, changes := engine(t, "removing", "another-session", "")
+			if state, err := parked.State(core.ProcessExecutor{}); err == nil || changes() != "" {
+				t.Fatalf("state = %v, %v after %q", state, err, changes())
+			}
+		})
 		t.Run(version+" removing", func(t *testing.T) {
 			_, changes := engine(t, "removing", testSession, "")
 			if state, err := parked.State(core.ProcessExecutor{}); err != nil || state != ContainerStateRemovalInterrupted {

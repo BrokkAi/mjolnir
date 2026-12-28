@@ -64,10 +64,10 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if local.Exists.Program != "sh" {
 		t.Fatal(local.Exists.Program)
 	}
-	if lastArg(&local.Exists) != name {
+	if !slices.Equal(local.Exists.Args[2:], []string{"mj-podman-exists", name, testSession}) {
 		t.Fatalf("%q", local.Exists.Args)
 	}
-	if !strings.Contains(local.Exists.Args[1], "resource_exists podman container \"$1\"") {
+	if !strings.Contains(local.Exists.Args[1], "resource_exists podman container \"$container\"") {
 		t.Fatalf("%q", local.Exists.Args)
 	}
 	if !slices.Equal(local.Inspect.Args, []string{"container", "inspect", name}) {
@@ -95,7 +95,7 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if !strings.Contains(remoteExists, "resource_exists podman container") {
 		t.Fatal(remoteExists)
 	}
-	if !strings.HasSuffix(remoteExists, fmt.Sprintf("'mj-podman-exists' '%s'", name)) {
+	if !strings.HasSuffix(remoteExists, fmt.Sprintf("'mj-podman-exists' '%s' '%s'", name, testSession)) {
 		t.Fatal(remoteExists)
 	}
 	if remote.Inspect.Program != "ssh" {
@@ -1769,19 +1769,27 @@ func TestApplePullPolicyPreparesMutableAndPinnedImages(t *testing.T) {
 func TestAppleCleanupConfirmsAbsenceByTheExactProvisionedContainerID(t *testing.T) {
 	containerID := mustResourceName(t, testSession)
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: containerID}
-	stillLive := newPodmanPreflightExecutor(podmanOutput(fmt.Sprintf("unrelated-id\n%s\n", containerID)))
+	const row = `{"configuration":{"id":%q,"labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"status":{"state":"running"}}`
+	unrelated := fmt.Sprintf(row, "unrelated-id", testSession)
+	owned := fmt.Sprintf(row, containerID, testSession)
+	stillLive := newPodmanPreflightExecutor(podmanOutput("[" + unrelated + "," + owned + "]"))
 
 	absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, stillLive)
 	if err != nil || absent {
 		t.Fatalf("%v %v", absent, err)
 	}
-	if !slices.Equal(stillLive.seen[0].Args, []string{"list", "--all", "--quiet"}) {
+	if !slices.Equal(stillLive.seen[0].Args, []string{"list", "--all", "--format", "json"}) {
 		t.Fatalf("%q", stillLive.seen[0].Args)
 	}
 
-	gone := newPodmanPreflightExecutor(podmanOutput("unrelated-id\n"))
+	gone := newPodmanPreflightExecutor(podmanOutput("[" + unrelated + "]"))
 	if absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, gone); err != nil || !absent {
 		t.Fatalf("%v %v", absent, err)
+	}
+
+	malformed := newPodmanPreflightExecutor(podmanOutput(fmt.Sprintf(`[{"id":%q}]`, containerID)))
+	if absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, malformed); err == nil || absent {
+		t.Fatalf("malformed listing: absent = %v, err = %v", absent, err)
 	}
 
 	failed := newPodmanPreflightExecutor(core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte("service unavailable")})
@@ -2663,5 +2671,63 @@ func TestBareProjectPlanLeavesProjectValidationToDialogAndLaunch(t *testing.T) {
 	}
 	if strings.Contains(lastArg(&close.Scripts()[0]), "/srv/project") {
 		t.Fatal(lastArg(&close.Scripts()[0]))
+	}
+}
+
+func TestAppleParkedContainerRequiresOwnership(t *testing.T) {
+	id := mustResourceName(t, testSession)
+	owner := testSession
+	parked, err := ParkedContainerOf(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: id, BorrowedFrom: &owner}, borrowedChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		labels any
+		owned  bool
+	}{
+		{"owned", map[string]string{core.ManagedLabel: "true", core.SessionLabel: testSession}, true},
+		{"another session", map[string]string{core.ManagedLabel: "true", core.SessionLabel: borrowedChild}, false},
+		{"unmanaged", map[string]string{core.ManagedLabel: "false", core.SessionLabel: testSession}, false},
+		{"missing labels", nil, false},
+		{"unreadable session", map[string]any{core.ManagedLabel: "true", core.SessionLabel: 42}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]any{"id": id}
+			if tc.labels != nil {
+				config["labels"] = tc.labels
+			}
+			started := false
+			executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Args[0] {
+				case "start":
+					started = true
+					return core.CommandOutput{}, nil
+				case "list":
+					if slices.Contains(cmd.Args, "--quiet") {
+						if started || slices.Contains(cmd.Args, "--all") {
+							return podmanOutput(id + "\n"), nil
+						}
+						return podmanOutput(""), nil
+					}
+					status := "stopped"
+					if started {
+						status = "running"
+					}
+					data, err := json.Marshal([]any{map[string]any{"configuration": config, "status": status}})
+					return core.CommandOutput{Stdout: data}, err
+				default:
+					t.Fatalf("unexpected command %v", cmd)
+					return core.CommandOutput{}, nil
+				}
+			}}
+			state, err := parked.StateWithoutExec(executor)
+			if (err == nil) != tc.owned || (tc.owned && state != ContainerStateStopped) {
+				t.Errorf("StateWithoutExec = (%v, %v), owned = %v", state, err, tc.owned)
+			}
+			if err := parked.Start(executor); (err == nil) != tc.owned || started != tc.owned {
+				t.Errorf("Start = %v, issued start = %v, owned = %v", err, started, tc.owned)
+			}
+		})
 	}
 }

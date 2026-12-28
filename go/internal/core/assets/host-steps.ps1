@@ -121,11 +121,15 @@ function Test-MjResource([string]$Engine, [string]$Kind, [string]$Name, [string[
     return 'absent'
 }
 
+function Test-MjOwnedContainer([string]$Engine, [string]$Container, [string]$Session) {
+    Test-MjResource $Engine 'container' $Container @('--filter', 'label=dev.mj.managed=true', '--filter', "label=dev.mj.session=$Session")
+}
+
 # Assert-MjOwnContainer is whether the container exists and is this session's;
 # it fails on one that is someone else's.
 function Assert-MjOwnContainer([string]$Engine, [string]$Container, [string]$Session) {
     $name = Get-MjEngineName $Engine
-    $state = Test-MjResource $Engine 'container' $Container @('--filter', 'label=dev.mj.managed=true', '--filter', "label=dev.mj.session=$Session")
+    $state = Test-MjOwnedContainer $Engine $Container $Session
     if ($state -eq 'absent') {
         $state = Test-MjResource $Engine 'container' $Container
         if ($state -eq 'absent') { return $false }
@@ -403,7 +407,13 @@ function Invoke-MjStep([string]$Op, $Step) {
             $engine = [string]$Step.engine
             $null = Get-MjEngineName $engine
             switch (Test-MjResource $engine 'container' ([string]$Step.container)) {
-                'present' { if ($engine -ceq 'podman' -and $script:MjState -ceq 'removing') { Stop-MjStep 3 '' } }
+                'present' {
+                    if ($engine -ceq 'podman' -and $script:MjState -ceq 'removing') {
+                        $owned = Test-MjOwnedContainer $engine ([string]$Step.container) ([string]$Step.session)
+                        if ($owned -ne 'present' -or $script:MjState -cne 'removing') { Stop-MjStep 125 '' }
+                        Stop-MjStep 3 ''
+                    }
+                }
                 'absent' { Stop-MjStep 1 '' }
                 default { Stop-MjStep 125 '' }
             }

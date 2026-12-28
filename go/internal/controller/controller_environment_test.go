@@ -447,26 +447,44 @@ func TestMovePreparationWireOmitsRecoveryFieldForOlderClients(t *testing.T) {
 }
 
 func TestRunningMissingContainerIsDistinctFromADisconnectedWorker(t *testing.T) {
-	skipWhenUnported(t, func() {
-		sessionID := "0123456789abcdef0123456789abcdef"
-		controller := StoppedPodmanCleanupController(sessionID)
-		controller.State.Sessions.IndexMut(sessionID).State = core.SessionStateRunning
-		deferred := func(status int32) core.CommandExecutor {
-			fixture := &DeferredCleanupExecutor{}
-			fixture.Statuses.With(func(statuses *[]int32) { *statuses = []int32{status} })
-			return fixture
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	c.State.Sessions.IndexMut(id).State = core.SessionStateRunning
+	classified, err := ClassifyTargetLoss(&c, id, preflightProbe(1))
+	requireNoError(t, err)
+	if _, ok := classified.(TargetLossClassificationMissing); !ok {
+		t.Fatalf("%#v", classified)
+	}
+	classified, err = ClassifyTargetLoss(&c, id, retainedPodmanContainer(t, id))
+	requireNoError(t, err)
+	if _, ok := classified.(TargetLossClassificationReachable); !ok {
+		t.Fatalf("%#v", classified)
+	}
+}
+
+func TestClassifyTargetLossRejectsForeignContainerWithSameName(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	classification, err := ClassifyTargetLoss(&c, id, retainedPodmanContainer(t, "fedcba9876543210fedcba9876543210"))
+	if err == nil || !strings.Contains(err.Error(), "another session") || classification != nil {
+		t.Fatalf("foreign container classified as %T, err = %v, want unknown with an ownership error", classification, err)
+	}
+}
+
+func retainedPodmanContainer(t *testing.T, owner string) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		switch cmd.Purpose {
+		case "check for Mjolnir session container":
+			return core.CommandOutput{}, nil
+		case "inspect Mjolnir session container":
+			return core.CommandOutput{Stdout: fmt.Appendf(nil,
+				`[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"running"}}]`,
+				core.ManagedLabel, core.SessionLabel, owner)}, nil
+		default:
+			t.Fatalf("unexpected command during classification: %s", cmd.Purpose)
+			return core.CommandOutput{}, nil
 		}
-		classified, err := ClassifyTargetLoss(&controller, sessionID, deferred(1))
-		requireNoError(t, err)
-		if _, ok := classified.(TargetLossClassificationMissing); !ok {
-			t.Fatalf("%#v", classified)
-		}
-		classified, err = ClassifyTargetLoss(&controller, sessionID, deferred(0))
-		requireNoError(t, err)
-		if _, ok := classified.(TargetLossClassificationReachable); !ok {
-			t.Fatalf("%#v", classified)
-		}
-	})
+	}}
 }
 
 // isolatedEnvironmentChild runs the calling test alone in a child with its

@@ -84,11 +84,7 @@ func collectManagedSessions(value any, sessions *[]ManagedSession) {
 			if !ok {
 				continue
 			}
-			managed, ok := labelValue(labels, core.ManagedLabel)
-			if !ok || managed != "true" {
-				continue
-			}
-			if session, ok := labelValue(labels, core.SessionLabel); ok {
+			if session, err := managedContainerOwner(labels); err == nil {
 				entry := ManagedSession{SessionID: session, Container: containerListedName(value)}
 				if instance, ok := labelValue(labels, core.InstanceLabel); ok {
 					entry.Instance = &instance
@@ -144,6 +140,33 @@ func labelValue(labels any, key string) (string, bool) {
 	return "", false
 }
 
+// Listings may encode labels as comma-separated text. Inspections require
+// the engine's label map before applying the same ownership rules.
+func managedContainerOwner(labels any) (string, error) {
+	if managed, _ := labelValue(labels, core.ManagedLabel); managed != "true" {
+		return "", errors.New("container target Mjolnir does not own")
+	}
+	session, ok := labelValue(labels, core.SessionLabel)
+	if !ok || session == "" {
+		return "", errors.New("container session target has no readable session label")
+	}
+	return session, nil
+}
+
+func checkContainerOwnership(labels map[string]any, sessionID string) error {
+	if labels == nil {
+		return errors.New("container session target has no ownership labels")
+	}
+	owner, err := managedContainerOwner(labels)
+	if err != nil {
+		return err
+	}
+	if owner != sessionID {
+		return errors.New("container target owned by another session")
+	}
+	return nil
+}
+
 type TargetAvailability int
 
 const (
@@ -152,90 +175,77 @@ const (
 	TargetAvailabilityUnreachable
 )
 
-// AppleContainerAvailability checks the exact retained Apple container ID.
-// Restart and Resume can start a confirmed retained container. Read-only
-// probes only list containers.
-func AppleContainerAvailability(endpoint core.ContainerEndpoint, executor core.CommandExecutor, start bool) (TargetAvailability, error) {
-	retained, err := appleContainerRetained(endpoint, executor)
-	if err != nil || !start || retained != TargetAvailabilityReachable {
-		return retained, err
-	}
-	current, err := appleContainerRunning(endpoint, executor)
-	if err != nil || current != TargetAvailabilityMissing {
-		return current, err
-	}
-	started, err := retainedAppleContainerCommand(endpoint, executor, []string{"start", endpoint.ContainerID}, "start retained Apple container")
-	if err != nil {
-		return 0, err
-	}
-	if started == nil {
-		return TargetAvailabilityUnreachable, nil
-	}
-	current, err = appleContainerRunning(endpoint, executor)
-	if err != nil {
-		return 0, err
-	}
-	if current == TargetAvailabilityMissing {
-		return 0, errors.New("retained Apple container did not become running")
-	}
-	return current, nil
-}
+var errAppleHostUnreachable = errors.New("the container's host is unreachable")
 
-// appleContainerState is the container's state, without starting it.
-func appleContainerState(endpoint core.ContainerEndpoint, executor core.CommandExecutor) (ContainerState, error) {
-	unreachable := errors.New("the container's host is unreachable")
-	retained, err := appleContainerRetained(endpoint, executor)
-	switch {
-	case err != nil:
-		return 0, err
-	case retained == TargetAvailabilityUnreachable:
-		return 0, unreachable
-	case retained == TargetAvailabilityMissing:
-		return ContainerStateMissing, nil
-	}
-	running, err := appleContainerRunning(endpoint, executor)
-	switch {
-	case err != nil:
-		return 0, err
-	case running == TargetAvailabilityUnreachable:
-		return 0, unreachable
-	case running == TargetAvailabilityMissing:
-		return ContainerStateStopped, nil
-	}
-	return ContainerStateRunning, nil
-}
-
-func appleContainerRetained(endpoint core.ContainerEndpoint, executor core.CommandExecutor) (TargetAvailability, error) {
-	return appleContainerListed(endpoint, executor, []string{"list", "--all", "--quiet"}, "check retained Apple container")
-}
-
-// appleContainerRunning: the default list includes only running containers.
-func appleContainerRunning(endpoint core.ContainerEndpoint, executor core.CommandExecutor) (TargetAvailability, error) {
-	return appleContainerListed(endpoint, executor, []string{"list", "--quiet"}, "list running Apple containers")
-}
-
-func appleContainerListed(endpoint core.ContainerEndpoint, executor core.CommandExecutor, args []string, purpose string) (TargetAvailability, error) {
-	stdout, err := retainedAppleContainerCommand(endpoint, executor, args, purpose)
-	if err != nil {
-		return 0, err
-	}
-	if stdout == nil {
-		return TargetAvailabilityUnreachable, nil
-	}
-	listed, err := libFromUTF8(stdout)
-	if err != nil {
-		return 0, fmt.Errorf("decode Apple container list: %w", err)
-	}
-	for _, id := range libLines(listed) {
-		if strings.TrimSpace(id) == endpoint.ContainerID {
-			return TargetAvailabilityReachable, nil
+func (p *ParkedContainer) appleContainerAvailability(executor core.CommandExecutor, start bool) (TargetAvailability, error) {
+	state, err := p.appleContainerState(executor)
+	if err == nil && start && state == ContainerStateStopped {
+		if _, err = retainedAppleContainerCommand(p.endpoint, executor, []string{"start", p.endpoint.ContainerID}, "start retained Apple container"); err == nil {
+			state, err = p.appleContainerState(executor)
+			if err == nil && state != ContainerStateRunning {
+				return 0, errors.New("retained Apple container did not become running")
+			}
 		}
 	}
-	return TargetAvailabilityMissing, nil
+	switch {
+	case errors.Is(err, errAppleHostUnreachable):
+		return TargetAvailabilityUnreachable, nil
+	case err != nil:
+		return 0, err
+	case state == ContainerStateMissing:
+		return TargetAvailabilityMissing, nil
+	default:
+		return TargetAvailabilityReachable, nil
+	}
 }
 
-// retainedAppleContainerCommand returns the command's stdout; nil when SSH could not
-// reach the host.
+// Read the ID, ownership and state from the same listing. Recovery scans
+// discard unmanaged rows, but here only an absent ID proves absence.
+func (p *ParkedContainer) appleContainerState(executor core.CommandExecutor) (ContainerState, error) {
+	stdout, err := retainedAppleContainerCommand(p.endpoint, executor, []string{"list", "--all", "--format", "json"}, "check retained Apple container")
+	if err != nil {
+		return 0, err
+	}
+	var rows []struct {
+		Configuration struct {
+			ID     string
+			Labels map[string]any
+		}
+		Status any
+	}
+	if err := json.Unmarshal(stdout, &rows); err != nil {
+		return 0, fmt.Errorf("parse Apple container list: %w", err)
+	}
+	if rows == nil {
+		return 0, errors.New("expected an Apple container list")
+	}
+	for _, row := range rows {
+		if row.Configuration.ID == "" {
+			return 0, errors.New("Apple container listing has no configuration ID")
+		}
+		if row.Configuration.ID != p.endpoint.ContainerID {
+			continue
+		}
+		if err := checkContainerOwnership(row.Configuration.Labels, p.owner); err != nil {
+			return 0, err
+		}
+		// Apple container 1.0 moved the status string to status.state.
+		status, ok := row.Status.(string)
+		if !ok {
+			status, _ = recoveryJSONPointer(row.Status, "state").(string)
+		}
+		switch status {
+		case "running":
+			return ContainerStateRunning, nil
+		case "stopped":
+			return ContainerStateStopped, nil
+		default:
+			return 0, fmt.Errorf("unexpected Apple container state %q", status)
+		}
+	}
+	return ContainerStateMissing, nil
+}
+
 func retainedAppleContainerCommand(endpoint core.ContainerEndpoint, executor core.CommandExecutor, args []string, purpose string) ([]byte, error) {
 	command := endpoint.HostCommand(core.SshTrafficClassControl,
 		core.NewCommandSpec("container", args).WithPurpose(purpose))
@@ -244,14 +254,11 @@ func retainedAppleContainerCommand(endpoint core.ContainerEndpoint, executor cor
 		return nil, fmt.Errorf("%s: %w", command.Purpose, err)
 	}
 	if output.Status == 255 && endpoint.SSH != nil {
-		return nil, nil
+		return nil, errAppleHostUnreachable
 	}
 	if output.Status != 0 {
 		return nil, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status,
 			strings.TrimSpace(lossyText(output.Stderr)))
-	}
-	if output.Stdout == nil {
-		return []byte{}, nil
 	}
 	return output.Stdout, nil
 }

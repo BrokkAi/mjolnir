@@ -73,6 +73,7 @@ type HostInitHome struct {
 // does not, 125 when the engine cannot say, and
 // ContainerExistsRemovalInterrupted.
 type HostContainerExists struct {
+	Session   string `json:"session,omitempty"`
 	Engine    string `json:"engine"`
 	Container string `json:"container"`
 }

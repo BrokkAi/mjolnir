@@ -389,13 +389,15 @@ resource_absent() {
 }
 `
 
+const podmanOwnedContainerExists = `resource_exists podman container "$container" --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$session"`
+
 // podmanContainerIdentityScript ends the script when the container is absent
 // or is not this session's.
 const podmanContainerIdentityScript = `set -eu
 container=$1
 session=$2
 status=0
-resource_exists podman container "$container" --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$session" || status=$?
+` + podmanOwnedContainerExists + ` || status=$?
 if [ "$status" -eq 1 ]; then
     status=0
     resource_exists podman container "$container" || status=$?
@@ -782,7 +784,8 @@ func CleanupTargetIsConfirmedAbsent(locator *core.TargetsTargetLocator, sessionI
 		return false, errors.New("refusing to operate on a target borrowed from another session; act on the owning session instead")
 	}
 	if endpoint, ok := locator.ContainerEndpoint(); ok && endpoint.Engine == "container" {
-		availability, err := AppleContainerAvailability(endpoint, executor, false)
+		container := ParkedContainer{endpoint: endpoint, owner: sessionID}
+		availability, err := container.appleContainerAvailability(executor, false)
 		if err != nil {
 			return false, err
 		}

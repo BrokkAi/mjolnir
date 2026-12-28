@@ -289,6 +289,7 @@ left volume-mj-018f9dd2a3b4-d0f791-workspace
 == exists after an interrupted removal ==
 -- check for Mjolnir session container: status 3
 podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
+podman [container] [ls] [--all] [--no-trunc] [--filter] [label=dev.mj.managed=true] [--filter] [label=dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
 left container-mj-018f9dd2a3b4-d0f791
 left state-mj-018f9dd2a3b4-d0f791
 left volume-mj-018f9dd2a3b4-d0f791-tmp

@@ -173,12 +173,19 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	case "podman":
 		exists = core.NewCommandSpec("sh", []string{
 			"-c",
-			resourceExistsScript + fmt.Sprintf("resource_exists podman container \"$1\" || exit\n[ \"$mj_state\" != removing ] || exit %d\n", core.ContainerExistsRemovalInterrupted),
+			resourceExistsScript + fmt.Sprintf(`container=$1
+session=$2
+resource_exists podman container "$container" || exit
+[ "$mj_state" = removing ] || exit 0
+`+podmanOwnedContainerExists+` || exit 125
+[ "$mj_state" = removing ] || exit 125
+exit %d
+`, core.ContainerExistsRemovalInterrupted),
 			"mj-podman-exists",
-			containerID,
+			containerID, ownerID,
 		}).
 			WithPurpose("check for Mjolnir session container").
-			WithWindowsHostSteps(core.HostContainerExists{Engine: "podman", Container: containerID})
+			WithWindowsHostSteps(core.HostContainerExists{Engine: "podman", Container: containerID, Session: ownerID})
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
 		probeCmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", ":"}).
@@ -332,6 +339,7 @@ func acquireContainerRecoveryLock(key string, executor core.CommandExecutor) (fu
 // own or one it borrows. No worker of it runs while it is parked, so nothing
 // else restarts the container when it stops.
 type ParkedContainer struct {
+	owner    string
 	endpoint core.ContainerEndpoint
 	// plan is nil for an Apple container, which has no inspection plan.
 	plan *core.TargetRecoveryPlan
@@ -350,7 +358,58 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 	if locator.BorrowedFrom != nil {
 		owner = *locator.BorrowedFrom
 	}
-	return &ParkedContainer{endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
+	return &ParkedContainer{owner: owner, endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
+}
+
+// Availability checks retention without entering the container unless
+// start requests recovery. Only an owned container can be reachable.
+func (p *ParkedContainer) Availability(executor core.CommandExecutor, start bool) (TargetAvailability, error) {
+	if p.plan == nil {
+		return p.appleContainerAvailability(executor, start)
+	}
+	presence, err := p.presence(executor)
+	if err != nil || presence != TargetAvailabilityReachable {
+		return presence, err
+	}
+	if !start {
+		if _, err := inspectRecoveryTarget(executor, p.plan); err != nil {
+			return 0, err
+		}
+		return TargetAvailabilityReachable, nil
+	}
+	outcome, err := EnsureRecoveryTargetRunning(executor, p.plan)
+	if errors.Is(err, ErrContainerRemovalInterrupted) || outcome == core.TargetRecoveryOutcomeMissing {
+		return TargetAvailabilityMissing, nil
+	}
+	return TargetAvailabilityReachable, err
+}
+
+// ConfirmedMissing needs only negative evidence. A failed checkout read
+// must not wait for a recovery lock or an inspection of a present target.
+func (p *ParkedContainer) ConfirmedMissing(executor core.CommandExecutor) (bool, error) {
+	presence, err := p.presence(executor)
+	return err == nil && presence == TargetAvailabilityMissing, err
+}
+
+func (p *ParkedContainer) presence(executor core.CommandExecutor) (TargetAvailability, error) {
+	if p.plan == nil {
+		return p.appleContainerAvailability(executor, false)
+	}
+	output, err := executor.Execute(&p.plan.Exists)
+	if err != nil {
+		return 0, fmt.Errorf("check retained target before Restart: %w", err)
+	}
+	switch {
+	case output.Status == 0:
+		return TargetAvailabilityReachable, nil
+	case output.Status == 1, output.Status == core.ContainerExistsRemovalInterrupted:
+		return TargetAvailabilityMissing, nil
+	case output.Status == 125, output.Status == 255 && p.endpoint.SSH != nil:
+		return TargetAvailabilityUnreachable, nil
+	default:
+		return 0, fmt.Errorf("could not confirm retained target availability before Restart (status %d): %s",
+			output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
 }
 
 // StateWithoutExec checks ownership and engine state without entering a
@@ -372,7 +431,7 @@ func (p ParkedContainer) StateWithoutExec(executor core.CommandExecutor) (Contai
 // lifecycle, which excludes a stop by Mjolnir that is still running.
 func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, error) {
 	if p.plan == nil {
-		return appleContainerState(p.endpoint, executor)
+		return p.appleContainerState(executor)
 	}
 	unlock, err := acquireContainerRecoveryLock(recoveryLockKey(p.plan), executor)
 	if err != nil {
@@ -391,7 +450,7 @@ func (p *ParkedContainer) Start(executor core.CommandExecutor) error {
 		}
 		return err
 	}
-	availability, err := AppleContainerAvailability(p.endpoint, executor, true)
+	availability, err := p.appleContainerAvailability(executor, true)
 	if err == nil && availability != TargetAvailabilityReachable {
 		return errors.New("the container became unavailable before it was started")
 	}
@@ -692,15 +751,9 @@ func inspectRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecov
 		return "", fmt.Errorf("container inspection returned %d targets instead of one", len(values))
 	}
 	target := values[0]
-	labels, ok := recoveryJSONPointer(target, "Config", "Labels").(map[string]any)
-	if !ok {
-		return "", errors.New("container session target has no ownership labels")
-	}
-	if managed, _ := labels[core.ManagedLabel].(string); managed != "true" {
-		return "", errors.New("refusing to start a container target Mjolnir does not own")
-	}
-	if owner, ok := labels[core.SessionLabel].(string); !ok || owner != plan.SessionID {
-		return "", errors.New("refusing to start a container target owned by another session")
+	labels, _ := recoveryJSONPointer(target, "Config", "Labels").(map[string]any)
+	if err := checkContainerOwnership(labels, plan.SessionID); err != nil {
+		return "", err
 	}
 	state, ok := recoveryJSONPointer(target, "State", "Status").(string)
 	if !ok {
