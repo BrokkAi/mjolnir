@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -203,5 +204,41 @@ func TestDshLegacySDKResolvesOuterPackage(t *testing.T) {
 	}
 	if got := readFixture(t, filepath.Join(sdk, "../../..", pkg)); got != manifest {
 		t.Errorf("outer package = %q", got)
+	}
+}
+
+func TestDshProfileValidatesSelectedBundlePatches(t *testing.T) {
+	for _, tc := range []struct{ name, bundles, patch, want string }{
+		{"single", `"bundle"`, `"reserved.yml"`, "subagent"},
+		{"plugin subpath", `"bundle/plugin"`, `"layers/mine.yml"`, "bundle/plugin"},
+		{"already copied", `"first","bundle"`, `["./layers/mine.yml","reserved.yml"]`, "subagent"},
+		{"ordinary dependency", `"first"`, `"reserved.yml"`, ""},
+		{"allowed", `"bundle"`, `"./layers/mine.yml"`, ""},
+		{"escape", `"first","bundle"`, ` "../first/outside.yml"`, "outside.yml"},
+		{"pinned base", `"@deepseek-ai/dsh-base"`, `"reserved.yml"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			for path, content := range map[string]string{
+				"package.json":                                    `{"dsh":{"profile":{"bundles":[` + tc.bundles + `]}}}`,
+				"node_modules/first/outside.yml":                  "[]",
+				"node_modules/first/package.json":                 `{"dependencies":{"bundle":"*"}}`,
+				"node_modules/bundle/package.json":                `{"dsh":{"bundle":{"patch":` + tc.patch + `}}}`,
+				"node_modules/bundle/layers/mine.yml":             "- insert: [{id: mine, name: plugin}]",
+				"node_modules/bundle/reserved.yml":                "- insert: [{id: subagent, name: plugin}]",
+				"node_modules/@deepseek-ai/dsh-base/package.json": `{"dsh":{"bundle":{"patch":"reserved.yml"}}}`,
+				"node_modules/@deepseek-ai/dsh-base/reserved.yml": "- insert: [{id: agent-instructions, name: plugin}]",
+			} {
+				writeFixture(t, filepath.Join(home, core.DshSdkDirectory, path), []byte(content))
+			}
+			_, err := stageDshPackageFixture(t, home)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error mentioning %q, got %v", tc.want, err)
+			}
+		})
 	}
 }

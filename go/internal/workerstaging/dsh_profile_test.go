@@ -232,3 +232,54 @@ func TestDshProfileRefusesInsertsShadowingLaunchPolicy(t *testing.T) {
 		}
 	}
 }
+
+// DSH anchors inserts beside the patch, then compares names literally.
+// The worker's absolute SDK directory is unknown until after transfer.
+func TestDshProfileKeepsOnlyUnmatchedNameAssertionsAfterTransfer(t *testing.T) {
+	home := t.TempDir()
+	sdk := filepath.Join(home, core.DshSdkDirectory)
+	writeFixture(t, filepath.Join(sdk, "a #~.mjs"), []byte("export default 1"))
+	path := filepath.ToSlash(sdk)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	url := "file://" + strings.NewReplacer(" ", "%20", "~", "%7E").Replace(path) + "/a%20%23%7E.mjs"
+	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte(`- insert:
+    - id: group
+      group: true
+      config:
+        - {id: local, name: './a #~.mjs'}
+- id: local
+  name: '`+url+`'
+  config: {value: sdk}
+- id: group
+  insert: [{id: explicit, name: '`+url+`'}]
+`))
+	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte(`- {id: local, name: '`+url+`', disabled: true}
+- {id: explicit, name: '`+url+`', disabled: true}
+- {id: local, name: '`+url+`?wrong', disabled: false}
+- insert: [{id: local, name: different-package}]
+- {id: local, name: '`+url+`', disabled: true}
+- id: missing-group
+  insert: [{id: local, name: '`+url+`'}]
+- {id: local, name: '`+url+`', disabled: true}
+`))
+	staged, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := readFixture(t, filepath.Join(staged, core.DshHomePatchFile))
+	var rows []struct {
+		Name     string
+		Disabled bool
+		Config   struct{ Value string }
+	}
+	if err := yaml.Unmarshal([]byte(patch), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 10 || rows[1].Name != "" || rows[1].Config.Value != "sdk" ||
+		rows[3].Name != "" || !rows[3].Disabled || rows[4].Name != "" || !rows[4].Disabled ||
+		rows[5].Name != url+"?wrong" || rows[7].Name != url || rows[9].Name != url {
+		t.Fatal(patch)
+	}
+}

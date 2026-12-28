@@ -38,7 +38,67 @@ func (p dshPackages) stageBundles(sdkSource string) error {
 		}
 	}
 	for _, name := range manifest.Dsh.Profile.Bundles {
-		if err := p.stageInsert(name); err != nil {
+		// DSH always loads its base bundle from the pinned installation.
+		if name == "@deepseek-ai/dsh-base" || strings.HasPrefix(name, "node:") {
+			continue
+		}
+		target, err := p.stage(name, p.roots, false)
+		if err != nil {
+			return err
+		}
+		if target == "" {
+			continue
+		}
+		if err := p.validateBundle(target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A selected bundle may already have been copied as an ordinary dependency.
+// Only the SDK's bundle list activates its patches.
+func (p dshPackages) validateBundle(target string) error {
+	file := filepath.Join(target, "package.json")
+	data, err := readDshFile(p.destination.stage, file)
+	if err != nil {
+		return err
+	}
+	var manifest struct {
+		Dsh struct {
+			Bundle struct{ Patch json.RawMessage }
+		}
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return fmt.Errorf("read %s: %w", file, err)
+	}
+	raw := manifest.Dsh.Bundle.Patch
+	if raw == nil {
+		return nil
+	}
+	var paths []string
+	if raw[0] == '"' {
+		paths = make([]string, 1)
+		err = json.Unmarshal(raw, &paths[0])
+	} else {
+		err = json.Unmarshal(raw, &paths)
+	}
+	if err != nil {
+		return fmt.Errorf("read %s dsh.bundle.patch: %w", file, err)
+	}
+	for _, path := range paths {
+		if err := validateDshPath(path); err != nil {
+			return fmt.Errorf("invalid DSH bundle patch %q in %s: %w", path, file, err)
+		}
+		patch := filepath.Join(target, path)
+		data, err := readDshFile(p.destination.stage, patch)
+		if err != nil {
+			return err
+		}
+		if data == nil {
+			return fmt.Errorf("missing DSH bundle patch %s", patch)
+		}
+		if _, err := parseDshProfilePatch(patch, data); err != nil {
 			return err
 		}
 	}
@@ -66,26 +126,27 @@ func (p dshPackages) stageInsert(name string) error {
 	if strings.HasPrefix(name, "node:") {
 		return nil
 	}
-	return p.stage(name, p.roots, true)
+	_, err := p.stage(name, p.roots, true)
+	return err
 }
 
 // Search the declaring package's node_modules first, then each enclosing
 // installation. Track paths because nested packages can have different versions.
-func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool) error {
+func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool) (string, error) {
 	parts := strings.Split(name, "/")
 	count := 1
 	if strings.HasPrefix(name, "@") {
 		count++
 	}
 	if len(parts) < count || (!allowSubpath && len(parts) != count) {
-		return fmt.Errorf("invalid DSH dependency %q", name)
+		return "", fmt.Errorf("invalid DSH dependency %q", name)
 	}
 	for i, part := range parts {
 		if err := core.ValidateWorkerRootFileName(part); err != nil {
-			return err
+			return "", err
 		}
 		if i < count && (strings.HasPrefix(part, ".") || strings.EqualFold(part, "node_modules")) {
-			return fmt.Errorf("invalid DSH package %q", name)
+			return "", fmt.Errorf("invalid DSH package %q", name)
 		}
 	}
 	name = filepath.Join(parts[:count]...)
@@ -93,11 +154,11 @@ func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool
 		path := filepath.Join(root.source, name)
 		target := filepath.Join(root.target, name)
 		if p.staged[path] {
-			return nil
+			return target, nil
 		}
 		dir, err := p.source.OpenDir(path)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if dir == nil {
 			continue
@@ -108,7 +169,7 @@ func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool
 		}
 		dir.Close() //nolint:errcheck // read-only handle
 		if err != nil {
-			return err
+			return "", err
 		}
 		if manifest == nil {
 			continue
@@ -117,21 +178,21 @@ func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool
 			Dependencies, PeerDependencies, OptionalDependencies map[string]json.RawMessage
 		}
 		if err := json.Unmarshal(manifest, &pkg); err != nil {
-			return fmt.Errorf("read %s/package.json: %w", path, err)
+			return "", fmt.Errorf("read %s/package.json: %w", path, err)
 		}
 		p.staged[path] = true
 		nested := dshModuleRoot{filepath.Join(path, "node_modules"), filepath.Join(target, "node_modules")}
 		search := append([]dshModuleRoot{nested}, roots[i:]...)
 		for _, deps := range []map[string]json.RawMessage{pkg.Dependencies, pkg.PeerDependencies, pkg.OptionalDependencies} {
 			for dep := range deps {
-				if err := p.stage(dep, search, false); err != nil {
-					return err
+				if _, err := p.stage(dep, search, false); err != nil {
+					return "", err
 				}
 			}
 		}
-		return nil
+		return target, nil
 	}
-	return nil // DSH handles packages that aren't installed locally.
+	return "", nil // DSH handles packages that aren't installed locally.
 }
 
 func copyDshPackage(source, destination *core.ConfinedDir, path string) error {
