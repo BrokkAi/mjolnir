@@ -1859,8 +1859,16 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 	}
 	if step.GroupID != nil {
 		var rejected *startupRejected
+		if errors.As(err, &rejected) {
+			return true
+		}
 		_, apiPrompt := decoded.(store.StartupStepApiPrompt)
-		return errors.As(err, &rejected) || (apiPrompt && step.Phase == "delivering" && errors.Is(err, client.Refused{}))
+		if apiPrompt && step.Phase == "delivering" && errors.Is(err, client.Refused{}) {
+			// A worker clearing its context can refuse a valid prompt until it is ready.
+			var refusalCode sessionruntime.SubmitRefusalCode
+			return !errors.As(err, &refusalCode) || refusalCode.Code == core.RelayErrorCodeInvalidRequest
+		}
+		return false
 	}
 	if _, isPrompt := decoded.(store.StartupStepPrompt); !isPrompt {
 		return false

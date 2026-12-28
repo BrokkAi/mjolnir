@@ -438,67 +438,6 @@ func TestOnlyFailedDeliveriesUseUpAStartupStep(t *testing.T) {
 	startupTestCancelAndJoin(t, state)
 }
 
-func groupedAPIPrompt(t *testing.T) (*RuntimeState, *testRemoteManager, store.StartupDelivery) {
-	t.Helper()
-	const id = "session-1"
-	manager := newTestRemoteManager(t, id)
-	state := testRuntimeStateWithManager(t, manager)
-	insertStartingSession(t, state, "")
-	startupTestPublish(t, manager, id, readyStartupView())
-
-	group := "api-brief"
-	payload, err := core.SerdeJSON(store.StartupStepApiPrompt{Text: "open the brief"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{
-		SessionID: id, GroupID: &group, CommandID: group, StepJSON: string(payload), Phase: "pending",
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return state, manager, steps[0]
-}
-
-func TestGroupedAPIPromptFailsOnFirstWorkerRefusal(t *testing.T) {
-	if !startupPromptTestStore(t) {
-		return
-	}
-	state, manager, delivery := groupedAPIPrompt(t)
-	const reason = "the harness refused the brief"
-	// Drain exactly once so a retry cannot stand in for the worker's answer.
-	ctx := t.Context()
-	drained := make(chan error, 1)
-	go func() {
-		drained <- state.drainStartupStep(ctx, delivery.SessionID, "", ctx, &delivery, &startupRetry{})
-	}()
-	submit := nextRawSubmit(t, manager)
-	answerStartupSubmit(t, submit.Reply, replyFailed(refused(reason)))
-	if err := <-drained; err != nil {
-		t.Fatalf("worker refusal returned for retry: %v", err)
-	}
-	step, err := store.LoadStartupDelivery(delivery.CommandID)
-	if err != nil || step == nil || step.Phase != "failed" || step.Error == nil || !strings.Contains(*step.Error, reason) {
-		t.Fatalf("delivery = %+v, %v, want failed with %q", step, err, reason)
-	}
-}
-
-func TestGroupedAPIPromptRetriesUnconfirmedDeliveryWithSameID(t *testing.T) {
-	if !startupPromptTestStore(t) {
-		return
-	}
-	state, manager, delivery := groupedAPIPrompt(t)
-	state.startPersistedStartupDelivery(delivery)
-	defer startupTestCancelAndJoin(t, state)
-	submit := nextRawSubmit(t, manager)
-	answerStartupSubmit(t, submit.Reply, replyFailed(unconfirmed("lost reply")))
-	retry := nextRawSubmit(t, manager)
-	if submit.CommandID != delivery.CommandID || retry.CommandID != delivery.CommandID {
-		t.Fatalf("command IDs = %q then %q, want %q both times", submit.CommandID, retry.CommandID, delivery.CommandID)
-	}
-	answerStartupSubmit(t, retry.Reply, replyAccepted(1))
-}
-
 // What follows from an accepted step is saved with the acceptance: a failed
 // save leaves neither behind, and a step that is accepted has nothing left to
 // apply to what came after it.

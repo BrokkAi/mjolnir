@@ -10,6 +10,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -449,6 +450,120 @@ func TestASessionMessageWhileStartingIsReturnedWhenStartupFails(t *testing.T) {
 	if !manager.noRequestWithin(300 * time.Millisecond) {
 		t.Fatal("the undelivered message was submitted")
 	}
+}
+
+func groupedAPIPrompt(t *testing.T) (*RuntimeState, *testRemoteManager, store.StartupDelivery) {
+	t.Helper()
+	const id = "session-1"
+	manager := newTestRemoteManager(t, id)
+	state := testRuntimeStateWithManager(t, manager)
+	insertStartingSession(t, state, "")
+	startupTestPublish(t, manager, id, readyStartupView())
+
+	group := "api-brief"
+	payload, err := core.SerdeJSON(store.StartupStepApiPrompt{Text: "open the brief"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{
+		SessionID: id, GroupID: &group, CommandID: group, StepJSON: string(payload), Phase: "pending",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state, manager, steps[0]
+}
+
+// The remote test manager's client reply drops relay codes. Keep its ready
+// view but answer the actor directly so PendingRelaySubmit.Wait sees the code.
+func groupedAPIDrain(t *testing.T) (string, func(sessionruntime.SubmitReply) error) {
+	t.Helper()
+	state, manager, delivery := groupedAPIPrompt(t)
+	handle, err := manager.control.Session(t.Context(), delivery.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, lookups := async.NewMpsc[sessionruntime.ManagerCommand](1)
+	commands, actor := async.NewMpsc[sessionruntime.ActorCommand](1)
+	state.sessionManager.Commands = sessions
+	handle.Commands = commands
+	var retry startupRetry
+	return delivery.CommandID, func(answer sessionruntime.SubmitReply) error {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		drained := make(chan error, 1)
+		go func() { drained <- state.drainStartupStep(ctx, delivery.SessionID, "", ctx, &delivery, &retry) }()
+		lookup, ok := lookups.Recv(ctx)
+		if !ok {
+			t.Fatal("missing session lookup")
+		}
+		lookup.(sessionruntime.ManagerCommandSession).Reply.Send(handle.Clone())
+		command, ok := actor.Recv(ctx)
+		if !ok {
+			t.Fatal("missing prompt submit")
+		}
+		submit := command.(sessionruntime.ActorCommandSubmit)
+		if submit.CommandID != delivery.CommandID {
+			t.Errorf("command ID = %q, want %q", submit.CommandID, delivery.CommandID)
+		}
+		if !submit.Reply.Send(answer) {
+			t.Fatal("submit abandoned")
+		}
+		return <-drained
+	}
+}
+
+func TestGroupedAPIPromptRetriesInvalidStateWithSameID(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	id, drain := groupedAPIDrain(t)
+	code := core.RelayErrorCodeInvalidState
+	err := drain(sessionruntime.SubmitReply{Failure: &sessionruntime.SubmitFailure{Failure: refused("/clear is in progress"), Code: &code}})
+	if !errors.Is(err, client.Refused{}) || !errors.Is(err, sessionruntime.SubmitRefusalCode{Code: code}) {
+		t.Fatalf("first drain = %v, want invalid state refusal for retry", err)
+	}
+	if err := drain(sessionruntime.SubmitReply{Ordinal: 1}); err != nil {
+		t.Fatal(err)
+	}
+	step, err := store.LoadStartupDelivery(id)
+	if err != nil || step == nil || step.Phase != "done" || step.AcceptedOrdinal == nil || *step.AcceptedOrdinal != 1 {
+		t.Fatalf("delivery = %+v, %v, want done with ordinal 1", step, err)
+	}
+}
+
+func TestGroupedAPIPromptFailsOnFirstWorkerRefusal(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	id, drain := groupedAPIDrain(t)
+	const reason = "the harness refused the brief"
+	code := core.RelayErrorCodeInvalidRequest
+	err := drain(sessionruntime.SubmitReply{Failure: &sessionruntime.SubmitFailure{Failure: refused(reason), Code: &code}})
+	if err != nil {
+		t.Fatalf("worker refusal returned for retry: %v", err)
+	}
+	step, err := store.LoadStartupDelivery(id)
+	if err != nil || step == nil || step.Phase != "failed" || step.Error == nil || !strings.Contains(*step.Error, reason) {
+		t.Fatalf("delivery = %+v, %v, want failed with %q", step, err, reason)
+	}
+}
+
+func TestGroupedAPIPromptRetriesUnconfirmedDeliveryWithSameID(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	state, manager, delivery := groupedAPIPrompt(t)
+	state.startPersistedStartupDelivery(delivery)
+	defer startupTestCancelAndJoin(t, state)
+	submit := nextRawSubmit(t, manager)
+	answerStartupSubmit(t, submit.Reply, replyFailed(unconfirmed("lost reply")))
+	retry := nextRawSubmit(t, manager)
+	if submit.CommandID != delivery.CommandID || retry.CommandID != delivery.CommandID {
+		t.Fatalf("command IDs = %q then %q, want %q both times", submit.CommandID, retry.CommandID, delivery.CommandID)
+	}
+	answerStartupSubmit(t, retry.Reply, replyAccepted(1))
 }
 
 // A restored session's hand-off is queued ahead of any prompt, so the prompt
