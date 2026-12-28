@@ -570,7 +570,7 @@ func testGateUnixOwner(pid int) (shell, python string) {
     case "${mj_stat##*) }" in Z*|X*|x*) false ;; *) true ;; esac
 } 2>/dev/null`, pid)
 		python = fmt.Sprintf(`with open("/proc/%d/stat", "rb") as stat:
-    if stat.read().rsplit(b") ", 1)[1][:1] in (b"Z", b"X", b"x"):
+    if stat.read().rpartition(b") ")[2][:1] in (b"", b"Z", b"X", b"x"):
         raise SystemExit(1)`, pid)
 		return shell, python
 	}
@@ -585,13 +585,15 @@ import subprocess
 ps = "/bin/ps" if os.access("/bin/ps", os.X_OK) else "ps"
 result = subprocess.run([ps, "-o", "stat=", "-p", "%[1]d"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 state = result.stdout.strip()
-if result.returncode or not state or state.startswith(b"Z"):
+if result.returncode or not state or b"Z" in state:
     raise SystemExit(1)`, pid)
 	return shell, python
 }
 
 // TestShellWait holds a fake command while the shell condition is true.
 // Losing the test must abort the command, never act as a successful release.
+// Exit 1 ends only the shell running the loop, so callers that use a
+// subshell must propagate its status.
 func TestShellWait(t TestHelper, condition string) string {
 	t.Helper()
 	owner, _ := testGateOwner(t)
