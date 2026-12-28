@@ -1898,7 +1898,11 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 	// checks refuse such a URL in words the caller can act on.
 	urls := rustLines(text)
 	if len(urls) == 0 {
-		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
+		detail := fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
+		if push {
+			return nil, RefusalUnusablef("A Git remote has no push URL. Check `git remote -v` and set a network URL for pushing.").Wrap(detail)
+		}
+		return nil, RefusalUnusablef("A Git remote has no fetch URL. Check `git remote -v` and set a network URL for fetching.").Wrap(detail)
 	}
 	return urls, nil
 }

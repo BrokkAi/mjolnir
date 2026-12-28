@@ -624,6 +624,37 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 	}
 }
 
+func TestRemoteURLMissingFromSuccessfulGitOutput(t *testing.T) {
+	for _, push := range []bool{false, true} {
+		_, err := remoteURLs("/private/checkout", "private-remote", push, failingGit(0, ""))
+		refusal, ok := RefusalOf(err)
+		if !ok || refusal.Kind() != RefusalKindUnusable || refusal.Words().IsZero() || strings.Contains(refusal.Message(), "private") {
+			t.Errorf("push=%t: expected a path-free refusal, got %v", push, err)
+		} else if !strings.Contains(fmt.Sprint(errors.Unwrap(err)), "private-remote") {
+			t.Errorf("push=%t: missing diagnostic for the remote", push)
+		}
+		_, err = remoteURLs("/private/checkout", "private-remote", push, failingGit(128, "failed"))
+		if _, refused := RefusalOf(err); err == nil || refused {
+			t.Errorf("push=%t: expected a Git failure, got %v", push, err)
+		}
+	}
+}
+
+func TestInvalidProjectIdentityKeepsTheCheckoutPrivate(t *testing.T) {
+	path := initializedTestRepository(t)
+	// The scp spelling is accepted, but removing the login leaves the
+	// reserved file: transport, which cannot identify a network project.
+	runTestGit(t, path, "remote", "add", "origin", "git@file:private.git")
+	_, err := directoryIdentity(path, nil, path, ProcessExecutor{})
+	refusal, ok := RefusalOf(err)
+	if !ok || refusal.Kind() != RefusalKindUnusable || refusal.Words().IsZero() || strings.Contains(refusal.Message(), path) || strings.Contains(refusal.Message(), "private.git") {
+		t.Fatalf("expected an unusable identity refusal, got %v", err)
+	}
+	if !strings.Contains(fmt.Sprint(errors.Unwrap(err)), path) {
+		t.Errorf("checkout missing from private cause: %v", errors.Unwrap(err))
+	}
+}
+
 // Integration: Git prints a remote's URLs as they are set, including an empty
 // one or one holding a space, and uses them unchanged. Such a URL, and a
 // default branch that tracks a missing remote or one off the network, are
