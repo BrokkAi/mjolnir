@@ -854,11 +854,8 @@ func TestSuspendLeavesPendingParkedMoveToRecovery(t *testing.T) {
 	}
 }
 
-func TestChildCloseLeavesPendingParkedMoveToRecovery(t *testing.T) {
-	if !fencedIsolatedOnEachPlacement(t) {
-		return
-	}
-	installFencedWriter(t)
+func pendingParkedMoveChild(t *testing.T, parentState core.SessionState) (*RuntimeState, *pendingParkedMove, core.SessionRecord, core.SessionRecord) {
+	t.Helper()
 	move := newPendingParkedMove(t)
 	id := move.source.ID
 	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", move.source.WorkspaceID, core.SessionStateRunning)
@@ -875,13 +872,26 @@ func TestChildCloseLeavesPendingParkedMoveToRecovery(t *testing.T) {
 	}
 	relation := runtimeTestSubagent(id, parent.ID)
 	fencedMustNoError(t, "save child", store.SaveSubagentSession(&child, &relation))
+	if parentState == core.SessionStateClosing {
+		parent.State = parentState
+		fencedMustNoError(t, "accept parent suspension", store.SaveLifecycleSession(&parent))
+	}
 	var err error
 	move.loaded.State, err = store.LoadState()
 	fencedMustNoError(t, "load child", err)
-	state := moveTestRuntime(t, move.loaded, move.manager)
+	return moveTestRuntime(t, move.loaded, move.manager), move, parent, child
+}
+
+func TestChildCloseLeavesPendingParkedMoveToRecovery(t *testing.T) {
+	if !fencedIsolatedOnEachPlacement(t) {
+		return
+	}
+	installFencedWriter(t)
+	state, move, parent, child := pendingParkedMoveChild(t, core.SessionStateRunning)
+	id := child.ID
 	before := pendingBoot(t, id)
 	// A cascade must refuse before the parent enters Closing.
-	err = state.SuspendSessionWithConsent(t.Context(), parent.ID, core.SuspendConsent{Interrupt: true, HistoryOnly: true})
+	err := state.SuspendSessionWithConsent(t.Context(), parent.ID, core.SuspendConsent{Interrupt: true, HistoryOnly: true})
 	if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), id) {
 		t.Fatalf("parent Suspend returned %v, want refusal naming the child's pending Move", err)
 	}
@@ -901,5 +911,26 @@ func TestChildCloseLeavesPendingParkedMoveToRecovery(t *testing.T) {
 	fencedMustNoError(t, "read child after close", checkErr)
 	if current := loaded.Sessions.GetShared(id); !refused || !pending || !reflect.DeepEqual(before, after) || current == nil || current.State != child.State {
 		t.Fatalf("child close returned %v, recovery pending = %v, boot before %+v, after %+v, child %+v", err, pending, before, after, current)
+	}
+}
+
+func TestParentSuspendRecoveryLeavesPendingParkedMoveToRecovery(t *testing.T) {
+	if !fencedIsolatedOnEachPlacement(t) {
+		return
+	}
+	installFencedWriter(t)
+	state, move, parent, child := pendingParkedMoveChild(t, core.SessionStateClosing)
+	before := pendingBoot(t, child.ID)
+	_, err := state.recoverSuspension(t.Context(), parent.ID, nil)
+	fencedMustNoError(t, "finish parent Suspend recovery", err)
+	current, err := store.ReadDurableSessionRecord(parent.ID)
+	fencedMustNoError(t, "read recovered parent", err)
+	if current == nil || current.State != core.SessionStateStopped {
+		t.Fatalf("expected stopped parent, got %+v", current)
+	}
+	operation, pending, err := unsettledMove(child.ID, move.operation.OperationID)
+	fencedMustNoError(t, "check child Move", err)
+	if after := pendingBoot(t, child.ID); !pending || operation.Phase != move.operation.Phase || !reflect.DeepEqual(before, after) {
+		t.Fatalf("child Move pending = %v, phase = %v, boot before %+v, after %+v", pending, operation.Phase, before, after)
 	}
 }
