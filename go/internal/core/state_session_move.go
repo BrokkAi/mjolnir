@@ -518,6 +518,9 @@ func (f *SuspendPreflightFailure) DisplayNotice() string {
 }
 
 type MovePreparation struct {
+	// ContainerResize saves the selected size without a Move lifecycle.
+	// It never interrupts the harness, transfers files or touches the queue.
+	ContainerResize   bool                     `json:"container_resize,omitempty"`
 	ContainerUpgrade  *ContainerUpgradePreview `json:"container_upgrade,omitempty"`
 	DestinationChecks DestinationChecks        `json:"destination_checks"`
 	RoutePreview      *RoutePreview            `json:"route_preview,omitempty"`
@@ -689,6 +692,12 @@ func (r *MoveSessionRequest) UnmarshalJSON(data []byte) error {
 	*r = MoveSessionRequest{Preparation: decoded.Preparation, Queue: decoded.Queue, AcknowledgeInterruption: decoded.AcknowledgeInterruption, ExpectedProvider: provider}
 	return nil
 }
+
+const (
+	MoveContainerResizeDeferred           = "container-resize-deferred"
+	MoveResizeDeferredNotice    l10n.Text = "Size saved for the next container."
+	MoveResizeInterruptedNotice l10n.Text = "The resize was accepted and will continue when the daemon resumes."
+)
 
 type MoveOutcome struct {
 	OperationID      string  `json:"operation_id"`

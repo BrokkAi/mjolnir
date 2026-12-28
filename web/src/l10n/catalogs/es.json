@@ -625,6 +625,7 @@
     "Container settings": "Configuración del contenedor",
     "Container settings saved.": "Configuración del contenedor guardada.",
     "Container settings…": "Configuración del contenedor…",
+    "Container size change accepted": "Cambio de tamaño del contenedor aceptado",
     "Container size is committed on the host before the session starts.": "El tamaño del contenedor se reserva en el host antes de que se inicie la sesión.",
     "Container upgrade cancellation requested.": "Cancelación de la actualización del contenedor solicitada.",
     "Container: %d CPU · %s GiB RAM": {
@@ -1314,7 +1315,9 @@
     "Reset due": "Reinicio pendiente",
     "Reset time unavailable": "Hora de reinicio no disponible",
     "Resets in %s": "Se reinicia en %s",
+    "Resize container": "Redimensionar contenedor",
     "Resize conversations": "Cambiar el tamaño de las conversaciones",
+    "Resize without interrupting work or stopping sub-agents.": "Cambia el tamaño sin interrumpir el trabajo ni detener los subagentes.",
     "Resource overrides": "Reemplazo de recursos",
     "Resource sizing": "Dimensionamiento de recursos",
     "Resources": "Recursos",

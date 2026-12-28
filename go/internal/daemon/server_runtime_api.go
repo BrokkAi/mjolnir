@@ -402,7 +402,11 @@ func (r *RuntimeState) PreviewContainerUpgrade2(ctx context.Context, sessionID s
 
 // Rust: `ExportRuntime::set_container_settings`.
 func (r *RuntimeState) SetContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error) {
-	return r.setContainerSettings(ctx, sessionID, settings)
+	result, err := r.setContainerSettings(ctx, sessionID, settings, nil)
+	if result.preview != nil {
+		return *result.preview, true, nil
+	}
+	return core.ContainerUpgradePreview{}, false, err
 }
 
 // Rust: `ExportRuntime::project_catalog`.
@@ -1747,7 +1751,13 @@ func subagentToolOutcomeResult(request *core.SubagentToolRequest, outcome any, o
 			Message:       errorChainText(outcomeErr),
 		}
 	}
-	message, err := core.SerdeJSONPretty(outcome)
+	// The parent's MCP server parses a listing and lays it out again, so
+	// indentation would only fill the relay frame (#1871).
+	encode := core.SerdeJSONPretty
+	if _, listing := request.Action.(core.SubagentToolActionListAgents); listing {
+		encode = core.SerdeJSON
+	}
+	message, err := encode(outcome)
 	if err != nil {
 		compact, compactErr := core.SerdeJSON(outcome)
 		if compactErr != nil {

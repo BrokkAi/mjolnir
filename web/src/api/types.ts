@@ -1709,6 +1709,7 @@ export interface MoveSelection {
 }
 
 export interface MovePreparation {
+  container_resize?: boolean;
   recovery_hint?: string | null;
   container_upgrade?: ContainerUpgradePreview;
   destination_checks?: DestinationChecks;
@@ -2361,7 +2362,7 @@ export type ControllerAction =
       response: ElicitationResponse;
     };
 
-/** Accepted actions can carry a launch notice or a container preview. */
+/** Accepted actions can carry a notice or a container preview. */
 export interface ActionResult {
   accepted: true;
   notice?: string;

@@ -12,15 +12,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// CapacityHosts groups the configured targets by the host or AWS fleet they
-// deploy to. It is the one owner of which capacity entry a target belongs to:
-// the poller, the published capacity and launch admission each group the
-// configuration they are working from with it. It does no I/O, and the
-// entries have no probes or storage paths yet.
+// CapacityHosts groups the configuration into probe routes, one per
+// SSH connection, local machine or AWS fleet. The daemon can tell which
+// routes share one host only from their measurements. A single route to
+// a name keeps its ssh:<host> ID. Several use their connection digests.
 //
-// activeRecords are the live sessions. They decide only whether a disabled
-// target still draws on its host's memory.
+// Active records decide whether disabled targets still draw on RAM.
+// An entry's NitroPool is whether every non-Nitro target on its connection is
+// disabled with no live session, even when it has no Nitro target and the
+// flag then decides nothing here: the caller that groups connections by
+// machine resolves it across them. An entry samples the Nitro pool when its
+// connection has a Nitro target.
 func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionRecord]) []core.DeploymentCapacityTarget {
+	return capacityGroups(config, activeRecords, true)
+}
+
+// routeCapacityID is the capacity entry of a connection that is not its
+// host name's only one, and of one only a live session uses.
+func routeCapacityID(ssh *core.SshTarget) string { return "ssh-route:" + core.StorageConnectionOf(ssh) }
+
+func capacityGroups(config *core.Config, activeRecords iter.Seq[*core.SessionRecord], byRoute bool) []core.DeploymentCapacityTarget {
 	hosts := map[string]*core.DeploymentCapacityTarget{}
 	for _, targetID := range sortedKeys(config.Targets) {
 		template := config.Targets[targetID]
@@ -37,6 +48,10 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 				continue
 			}
 			host.ID, host.Host = core.SSHCapacityHostID(ssh.Host), ssh.Host
+			if byRoute {
+				connection := core.SshTargetFromSshConnection(&ssh)
+				host.ID = routeCapacityID(&connection)
+			}
 		case core.TargetTemplateAwsEc2:
 			host.ID, host.Host, host.Kind = awsFleetID(targetID), targetID, core.DeploymentCapacityKindAwsFleet
 		case nil:
@@ -80,13 +95,25 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 		}
 	}
 	grouped := make([]core.DeploymentCapacityTarget, 0, len(hosts))
-	for _, id := range sortedKeys(hosts) {
-		entry := hosts[id]
-		if entry.StableIdentity != nil && !entry.StableIdentity.SamplesNitroPool() {
+	connectionsOf := map[string]int{}
+	for _, entry := range hosts {
+		if entry.StableIdentity != nil && !entry.Local {
+			connectionsOf[entry.Host]++
+		}
+	}
+	for _, entry := range hosts {
+		switch {
+		case entry.StableIdentity == nil || entry.Local:
+		case byRoute:
+			if connectionsOf[entry.Host] == 1 {
+				entry.ID = core.SSHCapacityHostID(entry.Host)
+			}
+		case !entry.StableIdentity.SamplesNitroPool():
 			entry.StableIdentity.NitroPool = false
 		}
 		grouped = append(grouped, *entry)
 	}
+	slices.SortFunc(grouped, func(a, b core.DeploymentCapacityTarget) int { return strings.Compare(a.ID, b.ID) })
 	return grouped
 }
 
@@ -173,10 +200,12 @@ func StoredTargets(config *core.Config) core.Config {
 	})
 }
 
-// DeploymentCapacityTargets adds the probes and storage paths to CapacityHosts.
+// DeploymentCapacityTargets is doctor's free-space plan. Doctor runs no
+// CPU probes to identify machines, so reports all paths under the configured
+// host name. The daemon uses DeploymentCapacityRoutes below.
 // readLocalStoragePaths supplies the local mbx paths and must not be nil.
 //
-// Every host CapacityHosts groups keeps its own paths. A runtime's own paths
+// Every configured host keeps its own paths. A runtime's own paths
 // (worker roots, workspace prefix, build cache) are measured while
 // StoredTargets keeps it. A live session brings the paths it writes to
 // whatever its target is configured as now (core.StateState.SessionStorage,
@@ -193,14 +222,31 @@ func StoredTargets(config *core.Config) core.Config {
 // elsewhere) is measured through an entry of its own, which has no targets and
 // is not published.
 func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
-	hosts := CapacityHosts(config, state.Sessions.Values())
+	return deploymentCapacity(config, state, readLocalStoragePaths, false)
+}
+
+// DeploymentCapacityRoutes is DeploymentCapacityTargets for the entries
+// CapacityHosts groups: one SSH connection each, with one CPU and memory
+// probe (the Nitro one when the connection has a Nitro target) and the storage
+// probe of that connection alone. A connection only a live session uses, which
+// no configured target reaches, has an entry of its own with no targets and
+// the ordinary POSIX probe, so the daemon can still tell which machine the
+// retained session is on. A Windows connection has none. A session whose
+// connection cannot be resolved has its absolute paths measured through every
+// connection to its host.
+func DeploymentCapacityRoutes(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
+	return deploymentCapacity(config, state, readLocalStoragePaths, true)
+}
+
+func deploymentCapacity(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error), byRoute bool) []core.DeploymentCapacityTarget {
+	hosts := capacityGroups(config, state.Sessions.Values(), byRoute)
 	stored := StoredTargets(config)
 	measured := func(targetID string) bool {
 		_, offered := stored.Targets[targetID]
 		return offered
 	}
 	live := liveSessionStorage(state, config)
-	hosts = append(hosts, live.uncoveredHosts(hosts, config)...)
+	hosts = append(hosts, live.uncoveredHosts(hosts, byRoute)...)
 	var routes []storageRoute
 	for index := range hosts {
 		host := &hosts[index]
@@ -211,7 +257,7 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 		case host.Local:
 			addLocalStoragePaths(host, config, live.local, measured, readLocalStoragePaths)
 		default:
-			addSSHHostConnections(host, index, config, measured, &routes)
+			addSSHHostConnections(host, index, config, measured, byRoute, &routes)
 		}
 	}
 	addLiveRoutes(hosts, live, &routes)
@@ -304,9 +350,12 @@ func liveSessionStorage(state *core.StateState, config *core.Config) liveStorage
 // uncoveredHosts are the entries for hosts that live sessions write to and no
 // entry of hosts probes: the local machine when no configured target is local,
 // each SSH host no configured connection reaches, and each fleet EC2 sessions
-// launched into that is no longer an AWS target.
-func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, config *core.Config) []core.DeploymentCapacityTarget {
-	localCovered, sshCovered, fleetCovered := false, map[string]bool{}, map[string]bool{}
+// launched into that is no longer an AWS target. byRoute makes an entry of
+// each connection a live session runs through that no entry has, even when its
+// host has other connections: then hosts holds one connection per entry, and
+// each entry here does too.
+func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, byRoute bool) []core.DeploymentCapacityTarget {
+	localCovered, sshCovered, routeCovered, fleetCovered := false, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for index := range hosts {
 		host := &hosts[index]
 		switch {
@@ -315,39 +364,48 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 		case host.Kind == core.DeploymentCapacityKindHost:
 			for _, connection := range host.StableIdentity.Connections {
 				sshCovered[core.SSHHostName(connection.SSH.Destination)] = true
+				routeCovered[core.StorageConnectionOf(&connection.SSH)] = true
 			}
 		default:
 			fleetCovered[host.ID] = true
 		}
 	}
-	extra := []core.DeploymentCapacityTarget{}
-	if len(l.local) != 0 && !localCovered {
-		extra = append(extra, core.DeploymentCapacityTarget{
-			ID: core.LocalCapacityHostID, Host: "local", Local: true, Kind: core.DeploymentCapacityKindHost,
-			TargetIDs: []string{},
+	untargeted := func(id, name string) core.DeploymentCapacityTarget {
+		return core.DeploymentCapacityTarget{
+			ID: id, Host: name, Kind: core.DeploymentCapacityKindHost, TargetIDs: []string{},
 			StableIdentity: &core.HostCapacityIdentity{
 				Connections: []core.HostCapacityConnection{}, LocalTemplatePaths: []string{},
 			},
-		})
+		}
+	}
+	extra := []core.DeploymentCapacityTarget{}
+	if len(l.local) != 0 && !localCovered {
+		host := untargeted(core.LocalCapacityHostID, "local")
+		host.Local = true
+		extra = append(extra, host)
 	}
 	for _, name := range sortedKeys(l.ssh) {
+		routes := l.routesTo(name)
+		if byRoute {
+			for _, route := range routes.routes {
+				if !routeCovered[core.StorageConnectionOf(&route.ssh)] {
+					host := untargeted(routeCapacityID(&route.ssh), name)
+					host.StableIdentity.Connections = append(host.StableIdentity.Connections, core.HostCapacityConnection{SSH: route.ssh})
+					extra = append(extra, host)
+				}
+			}
+		}
 		if sshCovered[name] {
 			continue
 		}
-		host := core.DeploymentCapacityTarget{
-			ID: core.SSHCapacityHostID(name), Host: name, Kind: core.DeploymentCapacityKindHost, TargetIDs: []string{},
-			StableIdentity: &core.HostCapacityIdentity{
-				Connections: []core.HostCapacityConnection{}, LocalTemplatePaths: []string{},
-			},
-		}
-		routes := l.routesTo(name)
+		host := untargeted(core.SSHCapacityHostID(name), name)
 		switch {
 		case !routes.resolved:
 			message := fmt.Sprintf("live sessions write to %s, whose SSH connection is unknown: %s", name, strings.Join(routes.failures, "; "))
 			host.ProbeError = &message
-		case len(routes.routes) == 0:
+		case len(routes.routes) == 0 || byRoute:
 			// The capacity probe is a POSIX script, as for a configured
-			// Windows host.
+			// Windows host; or the entries of its routes are made above.
 			continue
 		default:
 			for _, route := range routes.routes {
@@ -509,8 +567,10 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 // read, against its own home and quota: the common SSH host paths, the runtime
 // paths of the targets that connect through it, and the paths of the live
 // sessions that run through it. A host no configured target reaches publishes
-// no CPU and memory, so it gets storage probes only.
-func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, config *core.Config, measured func(targetID string) bool, routes *[]storageRoute) {
+// no CPU and memory, so it gets storage probes only, unless byRoute: a
+// connection only a live session uses is then sampled like any other, which
+// tells what machine it reaches.
+func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, config *core.Config, measured func(targetID string) bool, byRoute bool, routes *[]storageRoute) {
 	connections := host.StableIdentity.Connections
 	for _, targetID := range host.TargetIDs {
 		template := config.Targets[targetID]
@@ -529,7 +589,7 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 			*routes = append(*routes, storageRoute{ssh: connection.SSH, paths: append(sshHostStoragePaths(), connection.Paths...), owner: index})
 		}
 		switch {
-		case len(host.TargetIDs) == 0:
+		case len(host.TargetIDs) == 0 && !byRoute:
 		case host.StableIdentity.SamplesNitroPool():
 			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
 		default:

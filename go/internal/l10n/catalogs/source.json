@@ -7149,7 +7149,8 @@
     },
     "Container settings saved for %s.": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/cli/dashboard_io.go",
+        "internal/cli/main.go"
       ]
     },
     "Container size and mounts apply to container targets only.": {
@@ -12800,7 +12801,8 @@
     },
     "Move confirmation expired; prepare the move again.": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/controller/controller_move_session_prepare.go"
       ]
     },
     "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {
@@ -16363,6 +16365,17 @@
         "internal/tui/actions.go"
       ]
     },
+    "Resize the container without restarting the session.": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Resizing ignores --queue and leaves queued work unchanged.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Resolve the problem below, then Retry launch with the same settings.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -18572,6 +18585,13 @@
     "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Size saved for the next container.": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/core/state_session_move.go",
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "Sizing: %s": {
@@ -20811,6 +20831,13 @@
     "The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The resize was accepted and will continue when the daemon resumes.": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/core/state_session_move.go",
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
@@ -27827,7 +27854,10 @@
     },
     "operation cancelled": {
       "in": [
-        "internal/cli/dashboard_io_spawn.go"
+        "internal/cli/dashboard_io_spawn.go",
+        "internal/cli/main.go",
+        "internal/daemon/daemon_container_upgrade.go",
+        "internal/daemon/server_runtime_run.go"
       ]
     },
     "operation observation is unavailable; check session status": {

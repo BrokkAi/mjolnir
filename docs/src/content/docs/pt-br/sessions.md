@@ -552,11 +552,15 @@ clonado, a branch, os commits sem push, os arquivos sem commit que são copiados
 e se a cópia de trabalho fica para trás. `mj move` exibe essas linhas antes da
 pergunta dele, e também com `--yes`.
 
-O visualizador mantém fixos o dimensionamento de recursos e os diretórios
-anexados do espaço de trabalho de origem. Ele oferece uma confirmação explícita
-para limpar o dimensionamento de recursos herdado e usar os padrões do destino;
-use o assistente de Mover no terminal quando precisar alterar os recursos
-anexados.
+Para alterar apenas a CPU ou a memória, mantenha o mesmo destino, perfil,
+diretórios anexados e configurações dos subagentes em **Mover**. A prévia
+indica quando o Mjolnir pode redimensionar o contêiner Podman ou Docker
+atual. A confirmação dessa alteração preserva o turno atual, os subagentes
+e o trabalho na fila. Uma sessão estacionada continua estacionada.
+
+O visualizador oferece uma confirmação explícita para limpar o dimensionamento
+de recursos herdado e usar os padrões do destino. Use o assistente de Mover
+no terminal quando precisar alterar os diretórios anexados.
 
 Se a inicialização no destino falhar, a sessão continua suspensa com o ponto de
 controle verificado dela, e a interface oferece tentar novamente ou retomar com
