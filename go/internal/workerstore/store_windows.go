@@ -290,7 +290,7 @@ func collectWindowsEntries(ctx context.Context, store string, now time.Time) (ui
 			continue
 		}
 		dir := filepath.Join(store, e.Name())
-		if strings.HasPrefix(e.Name(), ".upload-") {
+		if IsTransferDirectory(e.Name()) {
 			info, err := e.Info()
 			if errors.Is(err, os.ErrNotExist) {
 				continue

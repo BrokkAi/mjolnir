@@ -317,10 +317,19 @@ for upload in "$store"/.upload-* "$store"/.transport-*; do
     [ -n "$(find "$upload" -prune -mmin +1440 -print)" ] || continue
     rm -rf -- "$upload"
 done
+remove_retired_worker() {
+    if [ "$2" = bytes ]; then size=$(wc -c < "$1") || size=0; fi
+    rm -f -- "$1" || return 1
+    if [ "$2" = bytes ]; then freed=$((freed + size)); fi
+}
 for retired in "$store"/.gc-*; do
-    [ -f "$retired/hel" ] || continue
+    [ -d "$retired" ] || continue
+    if [ ! -e "$retired/hel" ]; then
+        rmdir -- "$retired" 2>/dev/null || true
+        continue
+    fi
     [ -n "$(find "$retired/hel" -type f -mmin +1440 -links 1 -print)" ] || continue
-    rm -f -- "$retired/hel"
+    remove_retired_worker "$retired/hel" "${3-}"
     rmdir -- "$retired"
 done
 for file in "$store"/*/hel; do
@@ -333,8 +342,7 @@ for file in "$store"/*/hel; do
     retired="$store/.gc-$name-$$"
     mv -- "$dir" "$retired" 2>/dev/null || continue
     if [ -n "$(find "$retired/hel" -type f -links 1 -print)" ]; then
-        if [ "${3-}" = bytes ]; then size=$(wc -c < "$retired/hel") || size=0; fi
-        if rm -f -- "$retired/hel" && [ "${3-}" = bytes ]; then freed=$((freed + size)); fi
+        remove_retired_worker "$retired/hel" "${3-}"
     else
         mkdir -p -- "$dir"
         if [ ! -e "$dir/hel" ]; then

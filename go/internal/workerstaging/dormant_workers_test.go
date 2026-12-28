@@ -127,3 +127,13 @@ func TestDormantLegacyCachePreservesUnknownPins(t *testing.T) {
 		t.Fatalf("uncertain pin inventory: reclaimed %d bytes, err=%v", n, err)
 	}
 }
+
+func TestDormantStoreRetiredFile(t *testing.T) {
+	layout := core.DataLayoutAt(t.TempDir())
+	store, _ := storeDirectory(layout.PinnedWorkersDir())
+	file := filepath.Join(store, ".retired-worker")
+	writeFixture(t, file, []byte("recent"))
+	if n, err := CollectDormantWorkerBinaries(t.Context(), layout); err != nil || n != 0 || !fixtureExists(file) {
+		t.Fatalf("recent retired file: reclaimed %d bytes, err=%v", n, err)
+	}
+}
