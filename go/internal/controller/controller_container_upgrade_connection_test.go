@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -29,7 +30,11 @@ import (
 func TestContainerUpgradeClosesOrHandsOnItsWorkerConnection(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	const childCase = "MJ_TEST_UPGRADE_CONNECTION_CHILD"
 	cases := map[string]upgradeConnectionCase{
-		"no reservation":                         {},
+		"committed retry, healthy worker":        {},
+		"committed retry, failed harness":        {retryFailed: true},
+		"committed retry, needs preparation":     {retryFailed: true, needsPreparation: true},
+		"committed retry, missing image worker":  {retryFailed: true, missingImage: true},
+		"committed retry, stop fails":            {retryFailed: true, stopFails: true},
 		"no reservation, harness fails":          {harnessFails: true},
 		"no reservation, finishing record fails": {finishFails: true},
 		"reserved":                               {reserved: true},
@@ -87,9 +92,13 @@ func TestFinishedReplacementClosesItsConnectionWhenTheActorHasStopped(t *testing
 }
 
 type upgradeConnectionCase struct {
-	reserved     bool // The source worker is reserved while idle, so there is a lease.
-	harnessFails bool // The replacement's harness never becomes ready.
-	finishFails  bool // The store refuses to finish the worker restart.
+	reserved         bool // The source worker is reserved while idle, so there is a lease.
+	retryFailed      bool // A previous boot failed, but the next boot will succeed.
+	needsPreparation bool
+	missingImage     bool
+	stopFails        bool
+	harnessFails     bool // The replacement's harness never becomes ready.
+	finishFails      bool // The store refuses to finish the worker restart.
 }
 
 func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
@@ -119,11 +128,22 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	requireNoError(t, store.SaveSession(saved))
 	controller, err := ControllerLoad()
 	requireNoError(t, err)
+	if !tc.reserved {
+		controller.Config = launchRegistrationConfig(t)
+	}
 	record := controller.State.Sessions.GetMut(id)
 	plan := targets.ContainerUpgradeTestPlan(id)
 	plan.SourceID = fixtureEngineID
+	plan.ControlStateRestored = !tc.reserved
 	_, err = store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
 	requireNoError(t, err)
+	if !tc.reserved {
+		committed, err := store.TryCommitContainerUpgrade(id, plan.OperationID, nil)
+		requireNoError(t, err)
+		if !committed.IsCommitted() {
+			t.Fatal("the upgrade did not commit")
+		}
+	}
 	backend, err := targets.BackendLocator(record.Target, record, &controller.Config)
 	requireNoError(t, err)
 	workerRoot, err := core.WorkerRoot(&backend, id)
@@ -131,16 +151,19 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
 
-	if tc.harnessFails {
+	preparation := filepath.Join(target.Spec.Env[core.LeasedRelayRoot], "preparation.json")
+	if tc.harnessFails || tc.retryFailed {
 		failed, err := core.SerdeJSON(core.HarnessPreparationFailed{Step: "prepare", Error: "broken harness", AtMs: 1})
 		requireNoError(t, err)
-		requireNoError(t, os.WriteFile(filepath.Join(target.Spec.Env[core.LeasedRelayRoot], "preparation.json"), failed, 0o666))
+		requireNoError(t, os.WriteFile(preparation, failed, 0o666))
 	}
-	if tc.finishFails {
+	if tc.retryFailed || tc.finishFails {
 		owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
 		requireNoError(t, err)
 		requireNoError(t, owner.BeginRestart(owner.Scope(ctx), record.Target, ""))
 		owner.Release()
+	}
+	if tc.finishFails {
 		db, err := store.OpenConnection(store.DatabasePath())
 		requireNoError(t, err)
 		_, err = db.Exec(`CREATE TRIGGER refuse_finish BEFORE DELETE ON worker_restart_intents BEGIN SELECT RAISE(ABORT, 'injected'); END`)
@@ -151,9 +174,31 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	// Without a reservation the replacement already exists: this is the
 	// upgrade that a restarted daemon recovers.
 	replaced := !tc.reserved
+	var actions []string
+	alive := !tc.harnessFails
 	engine := &checkpointTestsExecutor{}
 	engine.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
-		if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		switch command.Purpose {
+		case "read the container image's worker build":
+			return core.CommandOutput{Stdout: []byte("absent\n")}, nil
+		case "inspect worker launch state":
+			return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
+		case "stop Mjolnir worker daemon":
+			actions = append(actions, "stop")
+			if tc.stopFails {
+				return core.CommandOutput{}, errors.New("injected stop failure")
+			}
+			alive = tc.reserved // The reserved case stops the source worker only.
+		case "start detached Mjolnir worker":
+			actions = append(actions, "start")
+			alive = true
+			if tc.retryFailed {
+				return core.CommandOutput{}, os.Remove(preparation)
+			}
+		case "probe Mjolnir worker daemon liveness":
+			if !alive {
+				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+			}
 			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
 		}
 		container := plan.SourceID
@@ -192,14 +237,29 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		control = &manager.Control
 		before = handle.CurrentView().ConnectionGeneration
 	}
+	executor := newFenceFixtureExecutor(t, engine)
+	replacement := LifecycleWorker{Request: errors.New("prepare replacement worker")}
+	if !tc.needsPreparation {
+		replacement.Prepared = &PreparedWorker{Backend: backend, ImageWorker: tc.missingImage}
+	}
 	var upgraded bool
 	// An attempt gives way to a sync that is running.
 	for !upgraded && err == nil && ctx.Err() == nil {
-		upgraded, err = controller.upgradeContainerWorkerAttempt(ctx, &admission, record, record.Target, &backend, workerRoot, &target.Spec, &plan, true, engine, control, commit,
-			LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, ImageWorker: true}, Request: errors.New("the test already prepared a worker")})
+		upgraded, err = controller.upgradeContainerWorkerAttempt(ctx, &admission, record, record.Target, &backend, workerRoot, &target.Spec, &plan, true, executor, control, commit, replacement)
 	}
+	var wantActions []string
 	switch {
+	case tc.needsPreparation || tc.missingImage:
+		if upgraded || !errors.Is(err, replacement.Request) {
+			t.Fatalf("the upgrade returned %v, %v; want the preparation request", upgraded, err)
+		}
+	case tc.stopFails:
+		wantActions = []string{"stop"}
+		if upgraded || err == nil || !strings.Contains(err.Error(), "injected stop failure") {
+			t.Fatalf("the upgrade returned %v, %v; want the stop failure", upgraded, err)
+		}
 	case tc.harnessFails:
+		wantActions = []string{"start"}
 		if err == nil || !strings.Contains(err.Error(), "broken harness") {
 			t.Fatalf("the upgrade returned %v, %v; want the harness failure", upgraded, err)
 		}
@@ -209,6 +269,11 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		}
 	case err != nil || !upgraded:
 		t.Fatalf("the upgrade returned %v, %v", upgraded, err)
+	case tc.retryFailed:
+		wantActions = []string{"stop", "start"}
+	}
+	if !tc.reserved && !slices.Equal(actions, wantActions) {
+		t.Fatalf("replacement worker actions = %v, want %v", actions, wantActions)
 	}
 	if tc.reserved {
 		if err == nil {
