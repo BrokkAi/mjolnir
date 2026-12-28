@@ -1701,17 +1701,17 @@ func (r *RuntimeState) armFencedMoveAdmissionWakeup(sessionID string, operationI
 // Cancel the running lifecycle, or, when none runs, recover a dormant
 // fenced in-place Move so its controller can settle the fence.
 func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
-	outcome, restart, err := r.requestLifecycleOrDormantMoveCancel(ctx, sessionID)
-	if restart != nil {
-		if err = r.persistRestartCancellation(ctx, sessionID, restart); err != nil {
+	outcome, cancel, err := r.requestLifecycleOrDormantMoveCancel(ctx, sessionID)
+	if cancel != nil {
+		if err := r.persistLifecycleCancellation(ctx, sessionID, cancel); err != nil {
 			return 0, err
 		}
 	}
 	return outcome, err
 }
 
-// Select the operation before returning. Only a Restart or upgrade can
-// still need persistence before the caller answers the cancellation.
+// Select the operation before returning. Return any persistence work the
+// caller must finish before acknowledging the cancellation.
 func (r *RuntimeState) requestLifecycleOrDormantMoveCancel(ctx context.Context, sessionID string) (cancelLifecycleOutcome, *acceptedLifecycleCancel, error) {
 	// Never mark a dormant Move when a different lifecycle owns the session.
 	checkMove := withOwner(r, func(owner *runtimeStateOwner) bool {
@@ -1731,7 +1731,7 @@ func (r *RuntimeState) requestLifecycleOrDormantMoveCancel(ctx context.Context, 
 		return 0, nil, err
 	}
 	if cancel != nil {
-		if cancel.restart {
+		if cancel.restart || cancel.recordSuspendCancel != nil {
 			return cancelLifecycleOutcomeCancelledActive, cancel, nil
 		}
 		return cancelLifecycleOutcomeCancelledActive, nil, nil

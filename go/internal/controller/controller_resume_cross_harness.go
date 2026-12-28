@@ -114,8 +114,8 @@ func (c *crossHarnessProvisionExecutor[E]) NotifyNotice(notice l10n.Message) {
 	c.inner.NotifyNotice(notice)
 }
 
-func (c *crossHarnessProvisionExecutor[E]) NotifySessionNotice(notice l10n.Message) {
-	core.NotifySessionNotice(c.inner, notice)
+func (c *crossHarnessProvisionExecutor[E]) ReportSessionNotice(notice core.SessionNotice) {
+	notice.ReportTo(c.inner)
 }
 
 // Rust: `CommandExecutor::execute_with_stdin`.

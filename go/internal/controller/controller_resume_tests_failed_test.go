@@ -611,8 +611,8 @@ type rollbackNoticeRecorder struct {
 	retained []string
 }
 
-func (r *rollbackNoticeRecorder) NotifySessionNotice(notice l10n.Message) {
-	r.retained = append(r.retained, notice.English())
+func (r *rollbackNoticeRecorder) ReportSessionNotice(notice core.SessionNotice) {
+	r.retained = append(r.retained, notice.Words.English())
 }
 
 func TestRollbackNoticesThroughExecutorViews(t *testing.T) {

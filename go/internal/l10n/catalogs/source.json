@@ -10301,6 +10301,16 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. In the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. On %s, in the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Git not found: this conversation edits the folder directly.": {
       "in": [
         "internal/daemon/daemon_create.go"
@@ -10579,7 +10589,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
+    "Grouped shows the latest 4 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -20211,6 +20221,11 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The existing worker only serves checkpoints. Restarting it with the harness.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
@@ -22550,6 +22565,16 @@
     "When this subscription profile has used up its quota for a model, let load balancing still pick it and spend its paid credits. Off: it is skipped until the quota resets. Does not affect a session you pin to this profile.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "When you no longer need the data, run `git worktree unlock %s` and then `git worktree remove %s`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "When you no longer need the submodule repositories in `modules/`, run `git worktree remove %s`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple container when you want the agent isolated from your normal host account.": {

@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = launchedAwsProviderRevision
+const minimumCompatibleVersion int64 = closingCancelRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2842,7 +2842,9 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= moveRefusalRevision && version < launchedAwsProviderRevision {
+	if version >= launchedAwsProviderRevision && version < closingCancelRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", launchedAwsProviderRevision)
+	} else if version >= moveRefusalRevision && version < launchedAwsProviderRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", moveRefusalRevision)
 	} else if version >= mirrorManifestRevision && version < moveRefusalRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
@@ -6682,4 +6684,19 @@ func TestDestroyStartedRequiresExplicitBeginAfterMigration(t *testing.T) {
 	if got := schemaTestInt(t, db, query); got != 1 {
 		t.Fatalf("destroy_started after BeginSessionDestroy = %d, want 1", got)
 	}
+}
+
+func TestClosingCancelForwardMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, destroyStartedRevision)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), destroyStartedRevision, launchedAwsProviderRevision)
+	schemaTestMust(t, db.Close())
+
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(destroyStartedRevision), minimumCompatibleVersion)
 }

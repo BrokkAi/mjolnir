@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1231,5 +1232,146 @@ func TestInstallWorkerFilesUsesCutoverLayout(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, core.WorkerRootLayouts(false).Settings)); !os.IsNotExist(err) {
 		t.Fatalf("legacy settings exist or cannot be inspected: %v", err)
+	}
+}
+
+func TestDormantStoreYieldsToPublisher(t *testing.T) {
+	store := t.TempDir()
+	local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	guard := StoreGateFor(&local, store).TryLock("test", "upload and collect worker builds")
+	if guard == nil {
+		t.Fatal("could not claim store")
+	}
+	defer guard.Release()
+	if n, err := collectDormantStore(t.Context(), store); n != 0 || err == nil {
+		t.Fatalf("collection during publication: %d bytes, %v", n, err)
+	}
+}
+
+func TestDormantStoreDebris(t *testing.T) {
+	for _, kind := range []string{"recent", "old", "empty", "empty-digest", "aged-upload-next", "metadata", "transfers", "symlink", "redirect", "digest-redirect", "unexpected"} {
+		t.Run(kind, func(t *testing.T) {
+			layout := core.DataLayoutAt(t.TempDir())
+			store, _ := storeDirectory(layout.PinnedWorkersDir())
+			age := func(path string) {
+				t.Helper()
+				then := time.Now().Add(-48 * time.Hour)
+				if err := os.Chtimes(path, then, then); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obsolete := filepath.Join(store, strings.Repeat("a", 64), "hel")
+			writeFixture(t, obsolete, []byte("obsolete"))
+			age(obsolete)
+			var preserved []string
+			var link, target string
+			want := uint64(len("obsolete"))
+			gc := filepath.Join(store, ".gc-interrupted")
+			file := filepath.Join(gc, "hel")
+			removed := []string{obsolete}
+			switch kind {
+			case "recent", "old", "empty":
+				makeFixtureDir(t, gc)
+				if kind != "empty" {
+					writeFixture(t, file, []byte("retired"))
+				}
+				if kind == "old" {
+					age(file)
+					want += uint64(len("retired"))
+				}
+				if kind != "recent" {
+					removed = append(removed, gc)
+				}
+			case "empty-digest":
+				makeFixtureDir(t, filepath.Join(store, strings.Repeat("b", 64)))
+			case "aged-upload-next":
+				dir := filepath.Join(store, ".upload-abandoned")
+				writeFixture(t, filepath.Join(dir, "hel.next"), []byte("partial"))
+				age(dir)
+				removed = append(removed, dir)
+			case "metadata":
+				preserved = append(preserved, filepath.Join(layout.WorkersDir(), ".DS_Store"))
+			case "transfers":
+				for _, name := range []string{".upload-old", ".transport-old"} {
+					dir := filepath.Join(store, name)
+					leaf := "hel"
+					if name == ".transport-old" {
+						leaf = "hel.hel.store-link-interrupted"
+					}
+					writeFixture(t, filepath.Join(dir, leaf), []byte("partial"))
+					age(dir)
+					removed = append(removed, dir)
+				}
+				preserved = append(preserved, filepath.Join(store, ".upload-pending", "hel"), filepath.Join(store, "unexpected"))
+			case "symlink", "redirect", "digest-redirect":
+				target = t.TempDir()
+				link = gc
+				if kind == "symlink" {
+					makeFixtureDir(t, gc)
+					link = file
+					target = obsolete
+				} else {
+					if kind == "digest-redirect" {
+						link = filepath.Join(store, strings.Repeat("c", 64))
+					}
+					preserved = append(preserved, filepath.Join(target, "hel"))
+				}
+				storeMust(t, os.Symlink(target, link))
+			case "unexpected":
+				preserved = append(preserved, filepath.Join(gc, "other"))
+			}
+			for _, path := range preserved {
+				writeFixture(t, path, []byte("untouched"))
+				age(path)
+			}
+			for _, expected := range []uint64{want, 0} {
+				if n, err := CollectDormantWorkerBinaries(t.Context(), layout); err != nil || n != expected {
+					t.Fatalf("reclaimed %d bytes, want %d, err=%v", n, expected, err)
+				}
+			}
+			for _, path := range preserved {
+				if readFixture(t, path) != "untouched" {
+					t.Errorf("modified %s", path)
+				}
+			}
+			if link != "" {
+				if got, err := os.Readlink(link); err != nil || got != target {
+					t.Errorf("link %s became %q, err=%v", link, got, err)
+				}
+			}
+			for _, path := range removed {
+				if fixtureExists(path) {
+					t.Errorf("left %s", path)
+				}
+			}
+			if kind == "recent" && readFixture(t, file) != "retired" {
+				t.Error("changed recent binary")
+			}
+		})
+	}
+}
+
+func TestDormantWorkerControlSocket(t *testing.T) {
+	layout := core.DataLayoutAt(core.ShortTempDir(t))
+	root := layout.WorkerRoot("testsession")
+	makeFixtureDir(t, root)
+	store, _ := storeDirectory(layout.PinnedWorkersDir())
+	obsolete := filepath.Join(store, strings.Repeat("a", 64), "hel")
+	writeFixture(t, obsolete, []byte("obsolete"))
+	then := time.Now().Add(-48 * time.Hour)
+	storeMust(t, os.Chtimes(obsolete, then, then))
+	socket := filepath.Join(root, "control.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	storeMust(t, err)
+	listener.SetUnlinkOnClose(false)
+	if n, err := CollectDormantWorkerBinaries(t.Context(), layout); err == nil || n != 0 || !fixtureExists(obsolete) {
+		t.Errorf("live socket: reclaimed %d bytes, err=%v", n, err)
+	}
+	storeMust(t, listener.Close())
+	if !fixtureExists(socket) {
+		t.Fatal("missing stale socket")
+	}
+	if n, err := CollectDormantWorkerBinaries(t.Context(), layout); err != nil || n != uint64(len("obsolete")) || fixtureExists(obsolete) {
+		t.Errorf("stale socket: reclaimed %d bytes, err=%v", n, err)
 	}
 }

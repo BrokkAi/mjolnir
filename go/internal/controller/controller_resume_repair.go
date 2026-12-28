@@ -439,9 +439,8 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		}
 		var attached *sessionruntime.StandaloneSession
 		if _, live := workerState.(retainedWorkerLive); live {
-			// A lost handshake cannot prove death. Only the worker's terminal
-			// preparation failure permits replacing an otherwise live worker:
-			// that boot has no coordinator and can never dispatch ACP work.
+			// A lost handshake cannot prove death. Replace a live worker
+			// only if it confirms that this boot cannot run a harness.
 			discard, err := discardQueuedPrompts()
 			if err != nil {
 				return core.MaterializedSession{}, err
@@ -458,16 +457,26 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				Messages:             &repair,
 			})
 			var preparationFailure sessiontypes.HarnessPreparationFailure
+			var restartNotice l10n.Message
 			switch {
+			case err == nil && observed.OperationalState().CheckpointOnly:
+				// A cancelled close can hand off before its worker exits.
+				observed.Close()
+				restartNotice = l10n.Msg("The existing worker only serves checkpoints. Restarting it with the harness.")
 			case err == nil:
 				attached = &observed
 			case errors.As(err, &preparationFailure):
+				restartNotice = l10n.Msg(
+					"The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.",
+					workerstaging.FailureLine(err))
+			default:
+				return core.MaterializedSession{}, err
+			}
+			if attached == nil {
 				if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 					return core.MaterializedSession{}, err
 				}
-				executor.NotifyNotice(l10n.Msg(
-					"The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.",
-					workerstaging.FailureLine(err)))
+				executor.NotifyNotice(restartNotice)
 				intent, err := store.LoadWorkerRestart(sessionID)
 				if err != nil {
 					return core.MaterializedSession{}, err
@@ -477,8 +486,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 						return core.MaterializedSession{}, err
 					}
 				}
-			default:
-				return core.MaterializedSession{}, err
 			}
 		}
 		if attached == nil && c.State.Sessions.Index(sessionID).NativeSessionID != nil {

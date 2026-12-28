@@ -4,14 +4,61 @@
 package worker
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
+
+func TestDormantWorkerLegacyControlSocketLiveChecksBirthBeforeDial(t *testing.T) {
+	root := t.TempDir()
+	socket := filepath.Join(root, "control.sock")
+	listener := testListenLocal(t, socket)
+	defer listener.Close()
+
+	contents, err := os.ReadFile(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, birth, ok := core.DescriptorOwner(socket)
+	if !ok {
+		t.Fatal("listener has no valid descriptor owner")
+	}
+	mismatched := bytes.Replace(contents, []byte(birth), []byte("win:1"), 1)
+	if bytes.Equal(contents, mismatched) {
+		t.Fatal("could not replace descriptor birth")
+	}
+	if err := os.WriteFile(socket, mismatched, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			_ = conn.Close()
+		}
+		accepted <- err
+	}()
+	if live, err := LegacyControlSocketLive(root); err != nil || live {
+		t.Fatalf("mismatched birth: LegacyControlSocketLive() = %v, %v; want false, nil", live, err)
+	}
+	if err := os.WriteFile(socket, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if live, err := LegacyControlSocketLive(root); err != nil || !live {
+		t.Fatalf("matching birth: LegacyControlSocketLive() = %v, %v; want true, nil", live, err)
+	}
+	if err := <-accepted; err != nil {
+		t.Fatalf("authenticated listener accept: %v", err)
+	}
+}
 
 // startLockCopyHolder starts a child that holds an inherited handle to
 // file until its input ends, as Rust's ForkedPreExecChild holds the forked

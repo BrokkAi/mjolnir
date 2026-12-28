@@ -56,12 +56,12 @@ func TestClosingConsentReadsLegacyRowsAndRoundTripsAcceptedOrigins(t *testing.T)
 		if err := json.Unmarshal([]byte(legacy), &consent); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(decoded.Consent, consent) {
-			t.Fatalf("%s: consent %+v, want %+v", legacy, decoded.Consent, consent)
+		if !reflect.DeepEqual(decoded.Consent, &consent) {
+			t.Fatalf("%s: consent %+v, want %+v", legacy, decoded.Consent, &consent)
 		}
 	}
 	record := closingConsentRecord{
-		Consent: core.SuspendConsent{},
+		Consent: &core.SuspendConsent{},
 		AcceptedOrigins: map[string]core.AcceptedOrigin{
 			"repo": {Kind: core.AcceptedOriginKindURL, URL: "https://example.test/repo"},
 		},
@@ -903,4 +903,36 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestClosingCancelRequested(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	r := session("cancel", "project")
+	r.State = core.SessionStateClosing
+	dtOK(t, SaveSession(&r))
+	stale := r
+	stale.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/other")}
+	dtOK(t, RecordClosingCancelRequested(&stale))
+	stale = r
+	stale.Checkpoint = &core.CheckpointMetadata{}
+	dtOK(t, RecordClosingCancelRequested(&stale))
+	dtTrue(t, !dtMust(LoadClosingCancelRequested(r.ID)))
+	dtOK(t, RecordClosingCancelRequested(&r))
+	dtTrue(t, dtMust(LoadClosingCancelRequested(r.ID)))
+	dtTrue(t, dtMust(LoadClosingConsent(r.ID)) == nil)
+	origins := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(r.ID, origins)), map[string]core.AcceptedOrigin{})
+	full := &core.SuspendConsent{Interrupt: true}
+	dtOK(t, SaveSuspensionIntentWithOrigins(&r, nil, full, nil, false, nil, core.CloseKindSuspend))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(r.ID, origins)), origins)
+	dtOK(t, SaveSuspensionIntentWithOrigins(&r, nil, nil, nil, false, nil, core.CloseKindSuspend))
+	dtTrue(t, dtMust(LoadClosingCancelRequested(r.ID)))
+	dtEqual(t, dtMust(LoadClosingAcceptedOrigins(r.ID)), origins)
+	dtEqual(t, dtMust(LoadClosingConsent(r.ID)), full)
+	r.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&r))
+	dtOK(t, RecordClosingCancelRequested(&r))
+	dtTrue(t, !dtMust(LoadClosingCancelRequested(r.ID)))
 }

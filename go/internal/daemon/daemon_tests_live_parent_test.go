@@ -101,6 +101,11 @@ func (p *liveParent) transcript(t *testing.T) string {
 	return string(encoded)
 }
 
+func restartableLatchProxy(relayRoot string) string {
+	return "[ \"$2\" = proxy ] && { root=$(dirname \"$0\"); settings=$root/launch.json; [ ! -f \"$root/" + core.WorkerLaunchStateFile + "\" ] || settings=$root/" + core.FencedWorkerSettingsFile + "; grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$settings\" && unset " + core.LatchCheckpointOnly + "; " +
+		controller.LatchRelayProxyCommand(relayRoot) + "; exit 0; }\n"
+}
+
 // liveParentWithAWorkingSubAgent is `live_parent_with_a_working_sub_agent`: a
 // live parent with one Mjolnir sub-agent at work ("Review the docs"), served
 // by the stand-in relay of the checkpoint suite. A suspend takes a real
@@ -125,8 +130,7 @@ func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCop
 			"[ \"$2\" = prepare-harness ] && exit 0\n"+
 			"[ \"$2\" = run ] && exit 0\n"+
 			"[ \"$2\" = stop ] && exit 0\n"+
-			"[ \"$2\" = proxy ] && { root=$(dirname \"$0\"); settings=$root/launch.json; [ ! -f \"$root/"+core.WorkerLaunchStateFile+"\" ] || settings=$root/"+core.FencedWorkerSettingsFile+"; grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$settings\" && unset "+core.LatchCheckpointOnly+"; "+
-			controller.LatchRelayProxyCommand(relayRoot)+"; exit 0; }\n"+
+			restartableLatchProxy(relayRoot)+
 			"cat >/dev/null\necho 'No space left on device' >&2\nexit 1\n")
 
 	workspace, err := store.CreateWorkspace("Parent suspension")
