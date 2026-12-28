@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path"
@@ -22,6 +23,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -363,6 +365,8 @@ func (e *gitCacheExchange) answer() {
 		// A panic fails this preparation, as it would on this computer.
 		defer func() {
 			if payload := recover(); payload != nil {
+				panicked := async.CapturePanic(payload)
+				slog.Error("the GitHub token lookup panicked", "panic", panicked.Error(), "stack", panicked.Stack)
 				failure = fmt.Errorf("the GitHub token lookup panicked: %s", core.CommandThreadPanicMessage(payload))
 			}
 		}()

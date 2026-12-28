@@ -219,6 +219,7 @@ type ExportRuntime interface {
 	WorkspaceSession(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error)
 	// (Rust provides a default body.)
 	SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
+	ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error)
 	// (Rust provides a default body.)
 	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error)
 	// (Rust provides a default body.)
@@ -6518,6 +6519,11 @@ func (a *ApiBackend) WikiRestore(ctx context.Context, request client.WikiRestore
 		return nil, err
 	}
 	return &registered, nil
+}
+
+func (a *ApiBackend) ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error) {
+	record, err := a.exports.ReplaySubagent(ctx, parent, kind, key)
+	return record, retryDelegationAfterHandoff(err)
 }
 
 // Rust: `SubagentBackend::start_subagent`.

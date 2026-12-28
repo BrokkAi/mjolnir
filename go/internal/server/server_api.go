@@ -51,6 +51,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // APIVersionHeader is the response header naming the contract version this
@@ -101,9 +103,9 @@ func runAdmittedMutation[T any](ctx context.Context, state *serverState, label s
 		defer func() {
 			// A panicking task is the join error Rust's `.context(label)`
 			// reports, not a crashed daemon.
-			if recovered := recover(); recovered != nil {
-				slog.Error("daemon HTTP mutation panicked", "label", label, "panic", recovered)
-				result = outcome{err: fmt.Errorf("%s: task panicked: %v", label, recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("daemon HTTP mutation panicked", "label", label, "panic", p.Error(), "stack", p.Stack)
+				result = outcome{err: fmt.Errorf("%s: task panicked: %v", label, p.Value)}
 			}
 			done <- result
 		}()

@@ -1577,16 +1577,16 @@ func (r *finishedKeyRetirements) start(ctx context.Context, id string, state *co
 	r.mu.Unlock()
 	go func() {
 		defer func() {
-			panicValue := recover()
+			p := async.CapturePanic(recover())
 			r.mu.Lock()
 			delete(r.inFlight, id)
-			if panicValue != nil {
+			if p != nil {
 				if r.panicked == nil {
 					r.panicked = map[string]*core.RelayOperationalState{}
 				}
 				r.panicked[id] = state
 				r.mu.Unlock()
-				slog.Error("finished key retirement task panicked", "session_id", id, "panic", panicValue)
+				slog.Error("finished key retirement task panicked", "session_id", id, "panic", p.Error(), "stack", p.Stack)
 				return
 			}
 			delete(r.panicked, id)

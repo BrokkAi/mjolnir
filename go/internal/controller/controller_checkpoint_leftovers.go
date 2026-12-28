@@ -410,8 +410,8 @@ func SweepExpiredHostSnapshotCache(executor core.CommandExecutor, now time.Time,
 		go func() {
 			defer group.Done()
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					slog.Error("host snapshot cache sweep panicked", "panic", core.CommandThreadPanicMessage(recovered))
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("host snapshot cache sweep panicked", "panic", p.Error(), "stack", p.Stack)
 				}
 			}()
 			results[index] = sweepHostSnapshotGroup(host, groups[host], executor, now, stop)

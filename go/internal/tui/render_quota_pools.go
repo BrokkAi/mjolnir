@@ -7,12 +7,14 @@ package tui
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -118,7 +120,8 @@ func spawnProviderTask(profile core.HarnessProfile) *providerTaskHandle {
 	go func() {
 		defer close(handle.done)
 		defer func() {
-			if recover() != nil {
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("quota provider discovery panicked", "panic", p.Error(), "stack", p.Stack)
 				handle.panicked = true
 			}
 		}()

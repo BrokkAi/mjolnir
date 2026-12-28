@@ -628,10 +628,10 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	// commits, the writer must refuse a second launch at the same cap.
 	staleController := &Controller{Config: cloneConfigForTest(controller.Config), State: controller.State}
 	staleController.Config.Subagents.MaxConcurrent = 2
-	owner, err := controller.registerSubagentInner(makeRequest("primary-enabled", "owning", core.SubagentKindWorker, true), &placement, nil)
+	owner, _, err := controller.registerSubagentInner(makeRequest("primary-enabled", "owning", core.SubagentKindWorker, true), &placement, nil)
 	requireNoError(t, err)
 	requireNoError(t, staleController.ensureSubagentSlotAvailable("primary-enabled", core.SubagentKindWorker, nil))
-	_, err = staleController.registerSubagentInner(
+	_, _, err = staleController.registerSubagentInner(
 		makeRequest("primary-enabled", "over-cap", core.SubagentKindWorker, true),
 		&OrchestratorPlacement{
 			TargetID:   "localhost",
@@ -918,7 +918,7 @@ func TestStandaloneOrchestratorRefusesAProjectRemovedBeforeItIsRecorded(t *testi
 	}
 	placement := OrchestratorPlacement{TargetID: "podman", BundleID: "project", Bundle: &bundle, Project: &project}
 	registerChild := func(task string) error {
-		_, err := c.registerSubagentInner(sessiontypes.RegisterSubagentRequest{
+		_, _, err := c.registerSubagentInner(sessiontypes.RegisterSubagentRequest{
 			ParentSessionID: parent.ID, TaskName: task, ProfileID: "codex", WorkingDirectory: dir,
 			InitialPrompt: "do work", RequestKey: "req-" + task,
 			Kind: core.SubagentKindWorker, Orchestrator: true, Category: "orchestrator",

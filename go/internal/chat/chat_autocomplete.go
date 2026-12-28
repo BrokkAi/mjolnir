@@ -434,15 +434,23 @@ func optionalStringsEqual(a, b *string) bool {
 	return *a == *b
 }
 
-func (c *ChatState) showHelp() {
-	lines := make([]string, 0, len(c.commandChoices))
-	for _, command := range c.commandChoices {
+// helpCommands is local to the terminal's /help row. Keep the choices
+// that were available then, and format their descriptions on each draw.
+type helpCommands []commandChoice
+
+func (commands helpCommands) String() string {
+	lines := make([]string, 0, len(commands))
+	for _, command := range commands {
 		lines = append(lines, fmt.Sprintf("/%s%s — %s [%s]",
 			command.name, commandHint(command.inputHint), command.description, commandSourceLabel(command.source)))
 	}
-	entry := core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, l10n.F(
+	return strings.Join(lines, "\n")
+}
+
+func (c *ChatState) showHelp() {
+	entry := core.ChatEntryWorded(c.latestSeq, core.ChatRoleSystem, l10n.Msg(
 		"Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s",
-		PasteShortcut, strings.Join(lines, "\n")))
+		PasteShortcut, helpCommands(slices.Clone(c.commandChoices))))
 	id := fmt.Sprintf("%shelp:%020d", viewRowIDPrefix, c.entries.Revision())
 	entry.MessageID = &id
 	c.entries.Append(entry)

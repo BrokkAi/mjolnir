@@ -39,6 +39,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -171,9 +172,9 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 	defer stopCollecting()
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Warn("could not collect project instructions", "target", "mj_guardian",
-					"tool_call_id", toolCallID, "error", fmt.Sprint(recovered))
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("could not collect project instructions", "target", "mj_guardian",
+					"tool_call_id", toolCallID, "panic", p.Error(), "stack", p.Stack)
 				result <- collected{failed: true}
 			}
 		}()
