@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -534,10 +535,11 @@ func TestCompletedStopStaysVisibleUntilCleanupTakesOwnership(t *testing.T) {
 		return struct{}{}
 	})
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
-		owner.lifecycle["cleanup-gap"].phase = lifecyclePhaseCompleted{value: lifecycleResult{Value: daemonLifecycleResultDeferredCleanup{}}}
+		outcome := lifecycleResult{Value: daemonLifecycleResultDeferredCleanup{}}
+		owner.completeLifecycle("cleanup-gap", "closing-operation", outcome)
+		complete.SendReplace(&outcome)
 		return struct{}{}
 	})
-	complete.SendReplace(&lifecycleResult{Value: daemonLifecycleResultDeferredCleanup{}})
 	state.removeCompletedLifecycle(result)
 	view := state.ActiveLifecycles()
 	if len(view) != 1 {
@@ -564,6 +566,11 @@ func TestCompletedStopStaysVisibleUntilCleanupTakesOwnership(t *testing.T) {
 	}
 	if view[0].OperationID == "closing-operation" {
 		t.Fatal("the cleanup kept the stop's operation id")
+	}
+	receipt := client.LifecycleReceipt{SessionID: "cleanup-gap", OperationID: "closing-operation"}
+	completion, err := state.waitSessionLifecycle(ctx, receipt)
+	if _, done := completion.(client.LifecycleCompletionDone); err != nil || !done {
+		t.Fatalf("stop receipt during cleanup = %#v, %v, want Done", completion, err)
 	}
 	close(release)
 	waitLifecycleDone(t, ctx, cleanup)
@@ -630,6 +637,11 @@ func TestLifecycleIdentitySurvivesJoinButChangesForNextOperation(t *testing.T) {
 	waitLifecycleDone(t, ctx, first.Clone())
 	waitLifecycleDone(t, ctx, joined)
 	state.removeCompletedLifecycle(first)
+	receipt := client.LifecycleReceipt{SessionID: "identity", OperationID: firstID}
+	completion, err := state.waitSessionLifecycle(ctx, receipt)
+	if _, done := completion.(client.LifecycleCompletionDone); err != nil || !done {
+		t.Fatalf("receipt after the joined waiter finished = %#v, %v, want Done", completion, err)
+	}
 	releaseSecond := make(chan struct{})
 	second, err := state.startOrJoinLifecycle(ctx, "identity", lifecycleKindResume, closeTestWaiter(releaseSecond))
 	if err != nil {
