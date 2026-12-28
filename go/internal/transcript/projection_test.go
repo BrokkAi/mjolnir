@@ -5460,6 +5460,36 @@ func TestOlderStoredToolRowWithoutErrorSnippetDrawsFailureOnce(t *testing.T) {
 	}
 }
 
+func TestFlatRowsRedactStoredErrorSnippetWithoutRecutting(t *testing.T) {
+	const secret = "sk-abcdef012345678901234567890123"
+	const diagnostic = "patch rejected: " + secret
+	const redacted = "apply_patch\npatch rejected: [redacted:openai]"
+	// A decoded JSON message can be longer than the plain first-line cap.
+	long := strings.Repeat("context ", 20) + "missing line"
+	for _, test := range []struct{ name, stored, want string }{
+		{"plain credential", diagnostic, redacted},
+		{"colored credential", strings.Replace(diagnostic, "abc", "abc\x1b[31m", 1) + "\x1b[0m", redacted},
+		{"decoded JSON message", long, "apply_patch\n" + long},
+		{"controls only", "\x1b[31m \x1b[0m", "apply_patch"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			p := core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: new(test.stored)}
+			item := core.TranscriptItem{Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+					ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed),
+				})),
+				Presentation: &p,
+			}}
+			if got := TranscriptItemDrawnText(&item); got != test.want {
+				t.Errorf("got %q, want %q", got, test.want)
+			}
+			if p.ErrorSnippet == nil || *p.ErrorSnippet != test.stored {
+				t.Error("rendering changed the stored snippet")
+			}
+		})
+	}
+}
+
 func TestFlatRowsOmitSuccessfulEditAndPrivateToolText(t *testing.T) {
 	for _, test := range []struct {
 		title  string

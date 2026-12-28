@@ -2262,10 +2262,16 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 	if diagnostic == nil {
 		return details
 	}
+	// Older snippets could contain credentials split by terminal escapes.
+	// Redact the visible text without cutting a stored JSON message again.
+	display := core.RedactHistorySecrets(core.SanitizeTerminalText(*diagnostic))
+	if strings.TrimSpace(display) == "" {
+		return details
+	}
 
 	matches := func(text string) bool {
 		snippet, ok := ToolErrorSnippet(text)
-		return ok && snippet == *diagnostic
+		return ok && snippet == display
 	}
 	for _, detail := range details {
 		source := detail.Text
@@ -2283,7 +2289,7 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 			}
 		}
 	}
-	return append(details, core.ToolDetail{Text: *diagnostic})
+	return append(details, core.ToolDetail{Text: display})
 }
 
 // ToolErrorDetail reads a textual diagnostic from an ACP provider-specific
