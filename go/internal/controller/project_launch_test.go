@@ -195,3 +195,60 @@ func TestLaunchProjectAdmissionPreservesUnrelatedRegistrationsAndImages(t *testi
 		t.Fatalf("lost concurrent image edits: %+v", fresh.Images)
 	}
 }
+
+func TestLaunchProjectCanonicalCollision(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_LAUNCH_PROJECT_COLLISION") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	prepare := func(owner string) *LaunchProject {
+		p, err := PrepareLaunchProject(config, []string{"https://github.com/" + owner + "/widget.git"}, false)
+		requireNoError(t, err)
+		if p.BundleID != "widget" {
+			t.Fatalf("predicted %q", p.BundleID)
+		}
+		return p
+	}
+	old := prepare("old")
+	id, err := store.StoreDirectoryProject(&old.Project)
+	requireNoError(t, err)
+	if id != "widget" {
+		t.Fatalf("allocated %q", id)
+	}
+	c := launchController(t, old.Config)
+	sid, err := c.RegisterSessionWithResources("codex", id, "podman", "old", launchOptions(nil))
+	requireNoError(t, err)
+	saveBundles(t, config.Bundles)
+
+	// A bare launch takes the next available ID after explicit preparation.
+	p := prepare("new")
+	winner, err := store.StoreDirectoryProject(&p.Project)
+	requireNoError(t, err)
+	if winner != "widget-2" {
+		t.Fatalf("bare launch allocated %q", winner)
+	}
+	_, err = store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
+		return struct{}{}, p.storeProjects(tx, nil)
+	})
+	if _, ok := core.RefusalOf(err); !ok {
+		t.Fatalf("expected refusal, got %v", err)
+	}
+	for want, project := range map[string]*LaunchProject{id: old, winner: p} {
+		got, _, found, err := store.CatalogProjectByKey(project.projectKey)
+		requireNoError(t, err)
+		if !found || got != want {
+			t.Errorf("catalog ID %q, want %q", got, want)
+		}
+		aliases, err := store.ProjectAliasesOf(want)
+		requireNoError(t, err)
+		if len(aliases) != 0 {
+			t.Errorf("unexpected aliases for %s: %v", want, aliases)
+		}
+	}
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	if s, ok := state.Sessions.Get(sid); !ok || s.BundleID != id {
+		t.Error("old session lost its project")
+	}
+}

@@ -307,7 +307,7 @@ func TestDirectoryDiscoveryKeepsTheSavedTransportForAnExistingIdentity(t *testin
 	saved, err := CreateQuickBundleInConfig(&config, "ssh://git@github.com/BrokkAi/hel.git")
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
-	discovered, _, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true)
+	discovered, _, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true, &core.ProcessExecutor{})
 	requireNoError(t, err)
 	if discovered != saved {
 		t.Fatalf("discovered %q, saved %q", discovered, saved)
@@ -324,7 +324,7 @@ func TestProjectSelectionRefusesADifferentSSHLoginOnTheSameIdentity(t *testing.T
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
 	for _, discovered := range []bool{false, true} {
-		_, _, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered)
+		_, _, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered, &core.ProcessExecutor{})
 		if err == nil {
 			t.Fatal("a different login was accepted")
 		}

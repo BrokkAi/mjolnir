@@ -46,7 +46,7 @@ func TestControllerGitPathReadersKeepLineBreaksAndTrailingSpaces(t *testing.T) {
 
 	// A typed local source is a path as it is: its spaces and line breaks
 	// belong to the name.
-	interpreted, err := interpretRepositorySource(main)
+	interpreted, err := interpretRepositorySource(main, &core.ProcessExecutor{})
 	if err != nil {
 		t.Errorf("interpret the source %q: %v", main, err)
 	} else if local, ok := interpreted.kind.(repositorySourceKindLocal); !ok || local.value != main {

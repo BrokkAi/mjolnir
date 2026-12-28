@@ -64,7 +64,7 @@ func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core
 	return requested
 }
 
-func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults, initial ...startupStepWithID) (client.RegisteredSession, error) {
+func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults, initial ...store.StartupStepEntry) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
 	var placementNotices []l10n.Message
@@ -724,7 +724,7 @@ func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, relation *co
 		return err
 	}
 	if delivery != nil {
-		r.startPersistedStartupDelivery(*delivery)
+		r.startPersistedStartupDelivery(childID)
 	}
 	if !needsProvisioning {
 		if launch := relation.ReviewerLaunch; launch != nil {
@@ -858,7 +858,7 @@ func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID str
 	}
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...startupStepWithID) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -1067,7 +1067,6 @@ prepareDestination:
 		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
 	var retryConfig core.Config
-	releaseStartup := func() {}
 	// Once admission starts, hold capacity until the writer answers even
 	// if the caller disconnects.
 	registration, err := blocking(context.WithoutCancel(ctx), func() (createRegistration, error) {
@@ -1124,15 +1123,9 @@ prepareDestination:
 			}
 			projectDirectory = &resolved
 		}
-		// Hold the queue only from the point the session can become visible
-		// until its initial steps are durable. Discovery and destination
-		// preparation must not block prompts for other sessions.
-		if len(initial) != 0 {
-			r.startupEnqueue.Lock()
-			releaseStartup = sync.OnceFunc(r.startupEnqueue.Unlock)
-		}
 		registration, err := loaded.RegisterSessionReportingReview(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
 			LaunchProject:         launchProject,
+			InitialStartup:        initial,
 			ProviderKey:           providerKey,
 			RememberLaunchChoices: request.RememberLaunchChoices,
 			SubagentPreference:    subagentPreference,
@@ -1202,7 +1195,6 @@ prepareDestination:
 		}, nil
 	})
 	if err != nil {
-		releaseStartup()
 		upgradeWork.Release()
 		containerAdmission.Drop()
 		if errors.Is(err, destinationChanged) {
@@ -1218,7 +1210,6 @@ prepareDestination:
 	}
 	defer containerAdmission.Drop()
 	defer upgradeWork.Release()
-	defer releaseStartup()
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
@@ -1260,9 +1251,7 @@ prepareDestination:
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	if len(initial) != 0 {
-		if err := r.queueStartupStepsAdmitted(context.WithoutCancel(ctx), sessionID, initial, nil); err != nil {
-			return client.RegisteredSession{}, nil, nil, err
-		}
+		r.startPersistedStartupDelivery(sessionID)
 	}
 	return registered, registration.reviewNotice, notices, nil
 }

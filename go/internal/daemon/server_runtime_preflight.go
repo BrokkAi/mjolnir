@@ -242,7 +242,7 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 	// resolve. A bare directory always belongs to its target.
 	if target, ok := config.Targets[request.TargetID]; ok && !core.IsBareProjectTarget(target) && request.BundleID == "" && request.ProjectDirectory != nil {
 		c := controller.ConfigOnlyController(config)
-		id, err := preflightProject(&c, "", request.ProjectDirectory)
+		id, err := preflightProject(&c, "", request.ProjectDirectory, executor)
 		if err != nil {
 			return client.PreflightNew{}, err
 		}

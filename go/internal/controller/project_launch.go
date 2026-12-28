@@ -37,8 +37,17 @@ func cloneProjectConfig(config core.Config) core.Config {
 // PrepareLaunchProject resolves the sources and predicts the catalog's
 // canonical ID without saving either the config or the catalog.
 func PrepareLaunchProject(original core.Config, sources []string, discovered bool) (*LaunchProject, error) {
+	return prepareLaunchProject(original, sources, discovered, &core.ProcessExecutor{}, projectCatalogExecutor)
+}
+
+// PrepareLaunchProjectWithExecutor shares one preflight budget across discovery and both snapshots.
+func PrepareLaunchProjectWithExecutor(original core.Config, sources []string, discovered bool, executor core.CommandExecutor) (*LaunchProject, error) {
+	return prepareLaunchProject(original, sources, discovered, executor, func() core.CommandExecutor { return executor })
+}
+
+func prepareLaunchProject(original core.Config, sources []string, discovered bool, executor core.CommandExecutor, snapshotExecutor func() core.CommandExecutor) (*LaunchProject, error) {
 	config := cloneProjectConfig(original)
-	id, notices, err := addProjectSources(&config, sources, discovered)
+	id, notices, err := addProjectSources(&config, sources, discovered, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -49,13 +58,13 @@ func PrepareLaunchProject(original core.Config, sources []string, discovered boo
 	p := &LaunchProject{original: cloneProjectConfig(original), sourceID: id}
 	p.Notices = notices
 	if old, ok := original.Bundles[id]; ok && !bundle.SameRepositoryDefinition(old) {
-		accepted, err := mjimport.Snapshot(&old, projectCatalogExecutor(), true)
+		accepted, err := mjimport.Snapshot(&old, snapshotExecutor(), true)
 		if err != nil {
 			return nil, err
 		}
 		p.previous = &accepted
 	}
-	project, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
+	project, err := mjimport.Snapshot(&bundle, snapshotExecutor(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +83,7 @@ func PrepareLaunchProject(original core.Config, sources []string, discovered boo
 	} else {
 		configured, isConfigured := config.Bundles[canonical]
 		if isConfigured {
-			if err := checkBundleSSHLogins(canonical, &configured, &project.Bundle); err != nil {
+			if err := checkBundleSSHLogins(canonical, &configured, &project.Bundle, executor); err != nil {
 				return nil, err
 			}
 		}
@@ -177,17 +186,17 @@ func (p *LaunchProject) register(tx *store.Transaction, session *core.SessionRec
 	if key != p.projectKey {
 		return p.changed()
 	}
-	return p.storeProjects(tx.StoreCatalogProject, session.Project)
+	return p.storeProjects(tx, session.Project)
 }
 
-func (p *LaunchProject) storeProjects(save func(string, *core.ProjectBundleSnapshot, bool) (string, error), launch *core.ProjectBundleSnapshot) error {
+func (p *LaunchProject) storeProjects(tx *store.Transaction, launch *core.ProjectBundleSnapshot) error {
 	if p.previous != nil {
-		if _, err := save(p.sourceID, p.previous, true); err != nil {
+		if _, err := tx.StoreCatalogProject(p.sourceID, p.previous, true); err != nil {
 			return err
 		}
 	}
 	register := func(id string, project *core.ProjectBundleSnapshot) error {
-		canonical, err := save(id, project, true)
+		canonical, err := tx.StoreCatalogProject(id, project, true)
 		if err != nil {
 			return err
 		}

@@ -592,19 +592,22 @@ func initialStartupDeliveries(relation *core.SubagentRecord, fastMode bool) ([]s
 		FastMode: fastMode,
 		Prompt:   &relation.InitialPrompt,
 	})
+	return encodeStartupDeliveries(relation.ChildSessionID, &groupID, steps)
+}
+
+func encodeStartupDeliveries(sessionID string, groupID *string, steps []store.StartupStepEntry) ([]store.StartupDelivery, error) {
 	deliveries := make([]store.StartupDelivery, 0, len(steps))
 	for _, step := range steps {
 		stepJSON, err := core.SerdeJSON(step.Step)
 		if err != nil {
 			return nil, err
 		}
-		group := groupID
 		deliveries = append(deliveries, store.StartupDelivery{
-			SessionID:       relation.ChildSessionID,
+			SessionID:       sessionID,
 			CommandID:       step.CommandID,
 			StepJSON:        string(stepJSON),
 			Phase:           "pending",
-			GroupID:         &group,
+			GroupID:         groupID,
 			AcceptedOrdinal: nil,
 			Error:           nil,
 		})

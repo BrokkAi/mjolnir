@@ -21,14 +21,14 @@ import (
 // A Go launch can ask about tracking before its project is saved. Resolve
 // the same candidate again on confirmation, then check each proposed repair
 // against the current checkout as for any saved project.
-func preflightProject(c *controller.Controller, bundleID string, directory *string) (string, error) {
+func preflightProject(c *controller.Controller, bundleID string, directory *string, executor core.CommandExecutor) (string, error) {
 	if bundleID != "" || directory == nil {
 		return bundleID, nil
 	}
 	if err := core.ValidateAbsoluteInput(*directory); err != nil {
 		return "", err
 	}
-	p, err := controller.PrepareLaunchProject(c.Config, []string{*directory}, false)
+	p, err := controller.PrepareLaunchProjectWithExecutor(c.Config, []string{*directory}, false, executor)
 	if err != nil {
 		return "", err
 	}
@@ -43,7 +43,7 @@ func (r *RuntimeState) NewSessionRemoteRepairs(ctx context.Context, request clie
 	})
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) ([]core.LocalRemoteRepair, error) {
-		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory)
+		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, executor)
 		if err != nil {
 			return nil, err
 		}
@@ -61,7 +61,8 @@ func (r *RuntimeState) RepairRepositoryRemotes(ctx context.Context, request clie
 		return controller.ConfigOnlyController(*config)
 	})
 	if _, err := terminalBlocking(ctx, func() (struct{}, error) {
-		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory)
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(30 * time.Second)
+		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, &executor)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -69,7 +70,6 @@ func (r *RuntimeState) RepairRepositoryRemotes(ctx context.Context, request clie
 		if !found {
 			return struct{}{}, errors.New("unknown bundle")
 		}
-		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(30 * time.Second)
 		return struct{}{}, core.ApplyRepositoryRemoteRepairs(&bundle, request.Repairs, &executor)
 	}); err != nil {
 		return err

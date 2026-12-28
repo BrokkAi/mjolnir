@@ -125,6 +125,7 @@ const (
 type RegisterProject func(*Transaction, *core.SessionRecord) error
 
 type NewSessionPreferences struct {
+	Startup               []StartupDelivery
 	RegisterProject       RegisterProject
 	RememberLaunchChoices bool
 	RememberContainerSize bool
@@ -193,6 +194,10 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 		return saved, err
 	}
 	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
+		return saved, err
+	}
+	// Publish initial work with the session so no later prompt can precede it.
+	if _, err := enqueueStartupDeliveriesWith(tx, preferences.Startup); err != nil {
 		return saved, err
 	}
 	// Seed a dismissed ordinal-0 baseline in the top-level registration

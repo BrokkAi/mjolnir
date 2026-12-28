@@ -584,7 +584,7 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
-	handoff := startupStepWithID{commandID, store.StartupStepInstallHandoff{Value: &archived.Snapshot}}
+	handoff := store.StartupStepEntry{CommandID: commandID, Step: store.StartupStepInstallHandoff{Value: &archived.Snapshot}}
 	registered, err := r.startCreateSessionWithDefaults(ctx, create, createDefaultsHarness, handoff)
 	if err != nil {
 		return client.RegisteredSession{}, false, err
@@ -1162,7 +1162,7 @@ func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID 
 		return err
 	}
 	for _, delivery := range inserted {
-		r.startPersistedStartupDelivery(delivery)
+		r.startPersistedStartupDelivery(delivery.SessionID)
 	}
 	return nil
 }
@@ -1187,7 +1187,7 @@ func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context) error {
 		return err
 	}
 	for _, delivery := range deliveries {
-		r.startPersistedStartupDelivery(delivery)
+		r.startPersistedStartupDelivery(delivery.SessionID)
 	}
 	return nil
 }
@@ -1196,8 +1196,7 @@ func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context) error {
 // running or the queues are stopped. A queue only ever runs under the queues'
 // stop: the check and the registration share the lock that stopStartupQueues
 // fires under, so no queue starts after it.
-func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDelivery) {
-	sessionID := delivery.SessionID
+func (r *RuntimeState) startPersistedStartupDelivery(sessionID string) {
 	// Read before the queues' lock, which is never held while taking the
 	// owner's: the queue keeps the profile for a record that is gone by the
 	// time a refusal settles.

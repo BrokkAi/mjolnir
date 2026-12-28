@@ -274,7 +274,10 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 		if err != nil {
 			return QuickBundleCreation{}, err
 		}
-		if err := p.storeProjects(store.StoreCatalogProject, nil); err != nil {
+		_, err = store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
+			return struct{}{}, p.storeProjects(tx, nil)
+		})
+		if err != nil {
 			return QuickBundleCreation{}, err
 		}
 		*config = p.Config
@@ -397,11 +400,11 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 // interpretation is shared with the persisted [`create_bundle_from_sources`]
 // entry point and the legacy quick-bundle helper.
 func CreateBundleFromSourcesInConfig(config *core.Config, sources []string) (string, error) {
-	id, _, err := addProjectSources(config, sources, false)
+	id, _, err := addProjectSources(config, sources, false, &core.ProcessExecutor{})
 	return id, err
 }
 
-func addProjectSources(config *core.Config, sources []string, discovered bool) (string, []l10n.Message, error) {
+func addProjectSources(config *core.Config, sources []string, discovered bool, executor core.CommandExecutor) (string, []l10n.Message, error) {
 	var notices []l10n.Message
 	interpreted := make([]interpretedRepositorySource, 0, len(sources))
 	for _, source := range sources {
@@ -410,7 +413,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		if discovered {
 			result, err = interpretNetworkSource(source, core.ShorthandRejected)
 		} else {
-			result, err = interpretRepositorySource(source)
+			result, err = interpretRepositorySource(source, executor)
 		}
 		if err != nil {
 			return "", nil, err
@@ -433,7 +436,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		identities[key] = struct{}{}
 	}
 
-	existing, found, err := exactConfiguredBundle(config, interpreted)
+	existing, found, err := exactConfiguredBundle(config, interpreted, executor)
 	if err != nil {
 		return "", nil, err
 	}
@@ -447,7 +450,10 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		repositories := slices.Clone(bundle.Repositories)
 		for i := range repositories {
 			repository := &repositories[i]
-			identity := mjimport.ConfiguredRepositoryIdentityForLookup(existing, repository)
+			identity, err := mjimport.ConfiguredRepositoryIdentityForLookup(existing, repository, executor)
+			if err != nil {
+				return "", nil, err
+			}
 			if identity == nil {
 				continue
 			}
@@ -547,7 +553,7 @@ func (i *interpretedRepositorySource) intoProjectRepository(id string) core.Proj
 
 // Interpret a source once, including local Git canonicalization and GitHub
 // parsing, so all creation paths use exactly the same source semantics.
-func interpretRepositorySource(source string) (interpretedRepositorySource, error) {
+func interpretRepositorySource(source string, executor core.CommandExecutor) (interpretedRepositorySource, error) {
 	// The source is a local path exactly as given, since a name may end in
 	// spaces or line breaks (#3297). The dashboard and the web viewer trim
 	// what a person typed, and core.ProjectSource trims a URL or shorthand.
@@ -563,8 +569,7 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 	_, statErr := os.Stat(expanded)
 	switch {
 	case statErr == nil:
-		// Local Git reads only; like `root_identity`, they get no deadline.
-		resolved, err := core.ResolveDirectory(expanded, nil, &core.ProcessExecutor{})
+		resolved, err := core.ResolveDirectory(expanded, nil, executor)
 		var unavailable core.RepositoryUnavailable
 		switch {
 		case errors.As(err, &unavailable):
@@ -626,7 +631,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 	}, nil
 }
 
-func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.ProjectBundle) error {
+func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.ProjectBundle, executor core.CommandExecutor) error {
 	for i := range requested.Repositories {
 		source := &requested.Repositories[i]
 		if source.Github == nil {
@@ -635,7 +640,7 @@ func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.
 		for j := range saved.Repositories {
 			existing := &saved.Repositories[j]
 			if existing.Destination == source.Destination {
-				if err := checkSSHLogin(id, existing, *source.Github); err != nil {
+				if err := checkSSHLogin(id, existing, *source.Github, executor); err != nil {
 					return err
 				}
 				break
@@ -645,7 +650,7 @@ func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.
 	return nil
 }
 
-func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) error {
+func checkSSHLogin(id string, saved *core.ProjectRepository, requested string, executor core.CommandExecutor) error {
 	if _, network := core.RepositoryIdentityFromRemote(requested).(core.RepositoryIdentityNetwork); !network {
 		return nil
 	}
@@ -653,7 +658,7 @@ func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) e
 	if !ok {
 		return nil
 	}
-	source, err := core.ResolveRepository(saved, &core.ProcessExecutor{})
+	source, err := core.ResolveRepository(saved, executor)
 	if err != nil {
 		return err
 	}
@@ -671,7 +676,7 @@ func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) e
 	return nil
 }
 
-func exactConfiguredBundle(config *core.Config, requested []interpretedRepositorySource) (string, bool, error) {
+func exactConfiguredBundle(config *core.Config, requested []interpretedRepositorySource, executor core.CommandExecutor) (string, bool, error) {
 	if len(requested) == 0 {
 		return "", false, errors.New("no repository sources")
 	}
@@ -698,7 +703,10 @@ func exactConfiguredBundle(config *core.Config, requested []interpretedRepositor
 		identities := make([]core.RepositoryIdentity, 0, len(bundle.Repositories))
 		missing := false
 		for i := range bundle.Repositories {
-			identity := mjimport.ConfiguredRepositoryIdentityForLookup(id, &bundle.Repositories[i])
+			identity, err := mjimport.ConfiguredRepositoryIdentityForLookup(id, &bundle.Repositories[i], executor)
+			if err != nil {
+				return "", false, err
+			}
 			if identity == nil {
 				missing = true
 				continue
@@ -726,7 +734,7 @@ func exactConfiguredBundle(config *core.Config, requested []interpretedRepositor
 						continue
 					}
 					if network, ok := source.kind.(repositorySourceKindNetwork); ok {
-						if err := checkSSHLogin(id, &bundle.Repositories[i], network.value); err != nil {
+						if err := checkSSHLogin(id, &bundle.Repositories[i], network.value, executor); err != nil {
 							return "", false, err
 						}
 					}
@@ -769,7 +777,8 @@ type SessionRegistration struct {
 }
 
 type SessionLaunchOptions struct {
-	LaunchProject *LaunchProject
+	InitialStartup []store.StartupStepEntry
+	LaunchProject  *LaunchProject
 	// The provider preference key resolved alongside the admitted profile.
 	ProviderKey *string
 	// Allow this interactive launch to seed later new-session forms.
@@ -1490,11 +1499,16 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.RememberLaunchChoices {
 		preferenceKey = providerKey
 	}
+	startup, err := encodeStartupDeliveries(record.ID, nil, options.InitialStartup)
+	if err != nil {
+		return SessionRegistration{}, err
+	}
 	var saved store.SavedLaunchPreferences
 	save := func(register store.RegisterProject) (bool, error) {
 		var err error
 		saved, err = store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
 			RegisterProject:       register,
+			Startup:               startup,
 			RememberLaunchChoices: options.RememberLaunchChoices,
 			RememberContainerSize: options.RememberContainerSize,
 			SubagentPolicy:        options.SubagentPreference,
