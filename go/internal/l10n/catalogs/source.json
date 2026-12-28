@@ -4554,6 +4554,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "A container resize is in progress. Wait for it to finish before changing the container.": {
+      "in": [
+        "internal/core/state_target_runtime.go"
+      ]
+    },
     "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
@@ -7083,6 +7088,7 @@
     },
     "Container settings": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/tui/actions.go"
       ]
     },
@@ -7106,7 +7112,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Container settings saved for %s; applies when it is next recreated.": {
+    "Container settings saved for %s.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -10716,6 +10722,7 @@
     },
     "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
       "in": [
+        "internal/targets/targets_container_resize.go",
         "internal/targets/targets_preflight.go"
       ]
     },
@@ -16126,11 +16133,6 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "Replace the container where supported, or save for its next creation.": {
-      "in": [
-        "internal/tui/dialogs_container.go"
-      ]
-    },
     "Replace the file if it already exists": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18467,6 +18469,11 @@
         "internal/tui/go.go"
       ]
     },
+    "Size changes can apply live. Changing mounts or removing limits may replace the container. Other changes may wait until recreation.": {
+      "in": [
+        "internal/tui/dialogs_container.go"
+      ]
+    },
     "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -20063,6 +20070,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container is gone and the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container is using %d bytes. Free memory or choose a higher limit.": {
+      "in": [
+        "internal/targets/targets_container_resize.go"
+      ]
+    },
+    "The container limits changed, but the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -20109,6 +20131,11 @@
       ]
     },
     "The container settings or their preservation check changed since you confirmed them. Review the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container size change could not be confirmed. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
       ]
@@ -20739,6 +20766,11 @@
     "The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "The session no longer owns a supported container. The pending size change was discarded.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "The session placement changed during suspension preparation; retry the suspension.": {
@@ -24646,6 +24678,7 @@
     },
     "container settings changed while saving; review them and save again": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/store/database_sessions.go"
       ]
     },
