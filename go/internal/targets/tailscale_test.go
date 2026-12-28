@@ -111,13 +111,16 @@ func TestDiscoversDomainAndMintsExpectedCertificate(t *testing.T) {
 }
 
 func TestMissingCertificateDomainsHasActionableGuidance(t *testing.T) {
-	executor := newTailscaleFakeExecutor([]core.CommandOutput{tailscaleOutput(0, `{"BackendState":"Running"}`, "")}, false)
-	_, err := discoverWithBinary("tailscale", executor)
-	if err == nil {
-		t.Fatal("discovery without certificate domains succeeded")
-	}
-	if !strings.Contains(err.Error(), "MagicDNS") || !strings.Contains(err.Error(), "mj daemon restart") {
-		t.Fatal(err)
+	for instance, restart := range map[string]string{
+		"":      "`mj daemon restart`",
+		"-work": "`mj --instance=-work daemon restart`",
+	} {
+		t.Setenv("MJ_INSTANCE", instance)
+		executor := newTailscaleFakeExecutor([]core.CommandOutput{tailscaleOutput(0, `{"BackendState":"Running"}`, "")}, false)
+		_, err := discoverWithBinary("tailscale", executor)
+		if err == nil || !strings.Contains(err.Error(), "MagicDNS") || !strings.Contains(err.Error(), restart) {
+			t.Errorf("instance %q: %v", instance, err)
+		}
 	}
 }
 

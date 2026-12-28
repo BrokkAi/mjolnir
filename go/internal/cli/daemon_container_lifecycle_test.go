@@ -1048,6 +1048,7 @@ func TestForceStopRemovesUnreadableOwnerButPreservesValidOwnerOnEngineFailure(t 
 	if fakePodman(t, "MJ_TEST_CLEAR_UNREADABLE_CONTAINER_OWNER") {
 		return
 	}
+	t.Setenv("MJ_INSTANCE", "")
 	ctx := context.Background()
 	listener, metadata := fakeDaemon(t, 0)
 	listener.Close()
@@ -1115,6 +1116,7 @@ func TestLegacyContainerStopRefusesSilenceAndSeedsAnAnsweringOwner(t *testing.T)
 	if fakePodman(t, "MJ_TEST_LEGACY_CONTAINER_STOP") {
 		return
 	}
+	t.Setenv("MJ_INSTANCE", "")
 	ctx := context.Background()
 	listener, metadata := fakeDaemon(t, 0)
 	listener.Close()
