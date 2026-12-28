@@ -776,7 +776,7 @@ func updateSchemaToolCall(call *schema.ToolCall, fields *schema.ToolCallUpdate) 
 		call.RawInput = fields.RawInput
 	}
 	if fields.RawOutput != nil {
-		call.RawOutput = fields.RawOutput
+		call.RawOutput = updatedRawOutput(call.RawOutput, fields.RawOutput)
 	}
 }
 

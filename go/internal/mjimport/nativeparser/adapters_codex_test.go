@@ -3,6 +3,8 @@
 package nativeparser
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -793,7 +795,7 @@ func TestCodexRollout(t *testing.T) {
 	var r CodexRollout
 	begin := func() {
 		t.Helper()
-		if err := r.Begin(home, "thread"); err != nil {
+		if err := r.Begin(t.Context(), home, "thread"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -807,6 +809,15 @@ func TestCodexRollout(t *testing.T) {
 	begin()
 	if calls, err := r.Results(t.Context()); err != nil || len(calls) != 0 {
 		t.Fatalf("no rollout yet: expected no results or warning, got %+v %v", calls, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Begin(ctx, home, "thread"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Begin: %v", err)
+	}
+	begin()
+	if _, err := r.Results(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Results: %v", err)
 	}
 	begin()
 	write(header + pair)
@@ -845,7 +856,38 @@ func TestCodexRollout(t *testing.T) {
 		t.Fatalf("replaced: %+v %v", calls, err)
 	}
 	write(strings.Replace(header, "thread", "other", 1) + pair)
-	if err := r.Begin(home, "thread"); err == nil {
+	if err := r.Begin(t.Context(), home, "thread"); err == nil {
 		t.Fatal("accepted another thread")
+	}
+}
+
+func TestCodexRolloutFileChange(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var r CodexRollout
+	if err := r.Begin(t.Context(), home, "thread"); err != nil {
+		t.Fatal(err)
+	}
+	data := `{"type":"session_meta","payload":{"id":"thread"}}` + "\n"
+	for _, status := range []string{"failed", "declined"} {
+		data += fmt.Sprintf(`{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"%[1]s","input":"patch"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"%[1]s","output":"done"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"%[1]s","status":"%[1]s"}}}
+`, status)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rollout-date-thread.jsonl"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := r.Results(t.Context())
+	if err != nil || len(calls) != 2 {
+		t.Fatalf("got %v, %v", calls, err)
+	}
+	for _, call := range calls {
+		if call.Status == nil || *call.Status != "failed" {
+			t.Errorf("%s FileChange should mark neutral output failed", call.ToolCallID)
+		}
 	}
 }

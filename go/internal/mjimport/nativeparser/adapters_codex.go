@@ -383,7 +383,7 @@ func (a *Codex) ReconcileScope() (string, bool) {
 // codexWalk is walkdir's default walk of root: the root first, then its
 // entries without following symlinks (a symlinked root is followed). visit
 // gets each entry, and errors go to onError.
-func codexWalk(root string, visit func(path string, entry fs.DirEntry), onError func()) {
+func codexWalk(ctx context.Context, root string, visit func(path string, entry fs.DirEntry), onError func()) {
 	walkRoot := root
 	if info, err := os.Lstat(root); err == nil && core.ModeIsLink(info.Mode()) {
 		if target, err := os.Stat(root); err == nil && target.IsDir() {
@@ -393,6 +393,9 @@ func codexWalk(root string, visit func(path string, entry fs.DirEntry), onError 
 	// The error is reported through onError and the walk goes on, as
 	// walkdir's `filter_map(ok_or_flag)` does.
 	_ = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return fs.SkipAll
+		}
 		if err != nil {
 			onError()
 			return nil
@@ -402,7 +405,9 @@ func codexWalk(root string, visit func(path string, entry fs.DirEntry), onError 
 	})
 }
 
-func (a *Codex) Discover() Discovered {
+func (a *Codex) Discover() Discovered { return a.discover(context.Background()) }
+
+func (a *Codex) discover(ctx context.Context) Discovered {
 	root, ok := a.Root()
 	if !ok {
 		return Discovered{}
@@ -412,7 +417,7 @@ func (a *Codex) Discover() Discovered {
 	}
 	var files []string
 	hadError := false
-	codexWalk(root, func(path string, entry fs.DirEntry) {
+	codexWalk(ctx, root, func(path string, entry fs.DirEntry) {
 		if !entry.Type().IsRegular() {
 			return
 		}
@@ -435,12 +440,18 @@ type CodexRollout struct {
 	active             bool
 }
 
-func (r *CodexRollout) discover() error {
-	found := CodexInHome(r.home).Discover()
+func (r *CodexRollout) discover(ctx context.Context) error {
+	found := CodexInHome(r.home).discover(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if found.HadError {
 		return errors.New("incomplete Codex rollout discovery")
 	}
 	for _, path := range found.Files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		stem, ok := strings.CutSuffix(filepath.Base(path), ".jsonl")
 		if !ok {
 			continue
@@ -470,17 +481,20 @@ func (r *CodexRollout) validate(f *os.File) error {
 }
 
 // Begin snapshots EOF. Codex may create the file during the first prompt.
-func (r *CodexRollout) Begin(home, threadID string) error {
+func (r *CodexRollout) Begin(ctx context.Context, home, threadID string) error {
 	path, previous := r.path, r.before
 	if home != r.home || threadID != r.thread {
 		path, previous = "", nil
 	}
 	*r = CodexRollout{home: home, thread: threadID, path: path}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if home == "" || threadID == "" {
 		return errors.New("missing Codex home or thread ID")
 	}
 	if path == "" {
-		if err := r.discover(); err != nil {
+		if err := r.discover(ctx); err != nil {
 			r.path = ""
 			return err
 		}
@@ -502,6 +516,9 @@ func (r *CodexRollout) Begin(home, threadID string) error {
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.active = true
 	return nil
 }
@@ -518,7 +535,7 @@ func (r *CodexRollout) Results(ctx context.Context) ([]schema.ToolCall, error) {
 		return nil, err
 	}
 	if r.path == "" {
-		if err := r.discover(); err != nil {
+		if err := r.discover(ctx); err != nil {
 			r.path = ""
 			return nil, err
 		}
@@ -569,6 +586,9 @@ func (r *CodexRollout) Results(ctx context.Context) ([]schema.ToolCall, error) {
 	}
 	session := CodexInHome(r.home).readLines(r.path, lines, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	r.before = now
@@ -638,6 +658,16 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 			continue
 		}
 
+		route, valid := decodeCodexRouting(v)
+		var tags codexTags
+		if valid {
+			tags = route.tags()
+			// The result text alone may not say the edit was declined.
+			if tags.kind == "event_msg" && tags.payloadIs("item_completed") && tags.itemIs("FileChange") {
+				item := route.payload.item
+				evidence.fileChange(v, item.id, item.status)
+			}
+		}
 		if customOnly {
 			// ACP already owns dialogue and ordinary tools. Keep only the
 			// enclosing script result, distinct from any nested commands.
@@ -655,9 +685,7 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 		observeTimestamp(ts)
 
 		evidence.observe(v)
-		route, valid := decodeCodexRouting(v)
 		if valid {
-			tags := route.tags()
 			if codexDialogueRoute(tags) {
 				if row, ok := decodeCodexStreamedDialogue(v); ok {
 					if dialogue, turn, ok := row.project(tags); ok {
@@ -668,10 +696,6 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 					}
 				}
 				continue
-			}
-			if tags.kind == "event_msg" && tags.payloadIs("item_completed") && tags.itemIs("FileChange") {
-				item := route.payload.item
-				evidence.fileChange(line, item.id, item.status)
 			}
 			if route.payload != nil {
 				if turn, ok := codexTurnBoundary(tags.kind, tags.payload, route.payload.turnID); ok {
@@ -1298,16 +1322,12 @@ func (e *codexEvidence) observe(record any) {
 
 // fileChange records one FileChange item: its failure, and for a completed
 // one the paths it changed, read from the whole record.
-func (e *codexEvidence) fileChange(line string, id, status *string) {
+func (e *codexEvidence) fileChange(record any, id, status *string) {
 	e.hasFileChange = true
 	if id != nil && status != nil && (*status == "failed" || *status == "declined") {
 		e.patches.failed[*id] = true
 	}
 	if status == nil || *status != "completed" {
-		return
-	}
-	record, ok := jsParse(line)
-	if !ok {
 		return
 	}
 	// CompletedChange { payload: { item: { changes: <map> } } }

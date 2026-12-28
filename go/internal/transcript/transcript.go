@@ -362,7 +362,26 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 		// serde_json's Map::remove under preserve_order is swap_remove.
 		object.SwapDelete("rawInput")
 		// A bounded native result may be the only record of a rejected patch.
-		if protected || jsonMember(jsonMember(object, "rawOutput"), "type") != "custom_tool_call_output" {
+		raw := jsonMember(object, "rawOutput")
+		result, custom := customResultText(raw)
+		custom = custom && !protected
+		terminal, hasTerminal := transcriptGetString(raw, "formatted_output")
+		if custom {
+			var kept jsonvalue.Object
+			kept.Set("type", customResultType)
+			// Match the native parser's maxToolOutputBytes for both text fields.
+			const limit = 8 * 1024
+			core.TruncateStringStart(&result, limit)
+			kept.Set("output", result)
+			if hasTerminal && len(ids) > 0 {
+				core.TruncateStringStart(&terminal, limit)
+				kept.Set("formatted_output", terminal)
+				if code, ok := jsonAsI64(jsonMember(raw, "exit_code")); ok {
+					kept.Set("exit_code", code)
+				}
+			}
+			object.Set("rawOutput", kept)
+		} else {
 			object.SwapDelete("rawOutput")
 		}
 		object.SwapDelete("_meta")
@@ -381,12 +400,18 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 		// into the counts formatDiffstat reads before dropping them.
 		retained := make([]any, 0, len(content))
 		for _, item := range content {
-			if kind, ok := transcriptGetString(item, "type"); ok && kind == "diff" {
-				retained = append(retained, item)
+			switch jsonMember(item, "type") {
+			case "terminal":
+				if !custom || !hasTerminal {
+					continue
+				}
+			case "diff":
+				dropDiffBody(&item)
+			default:
+				continue
 			}
-		}
-		for i := range retained {
-			dropDiffBody(&retained[i])
+
+			retained = append(retained, item)
 		}
 		object.Set("content", retained)
 		*value = object
@@ -591,8 +616,67 @@ func toolCallStatus(call *acp.ToolCall) acp.ToolCallStatus {
 	return *call.Status
 }
 
+const customResultType = "custom_tool_call_output"
+
+func customResultText(value any) (string, bool) {
+	if jsonMember(value, "type") != customResultType {
+		return "", false
+	}
+	return transcriptGetString(value, "output")
+}
+
+func customResult(raw json.RawMessage) (jsonvalue.Object, string) {
+	if !bytes.Contains(raw, []byte(`"`+customResultType+`"`)) {
+		return nil, ""
+	}
+	object := commandObject(raw)
+	text, ok := customResultText(object)
+	if !ok {
+		return nil, ""
+	}
+	return object, text
+}
+
+// A native patch result supplements the provider's output. Keep the
+// provider object readable by terminal and summary consumers. Preserve a
+// scalar, array or conflicting provider value intact inside the envelope.
+func updatedRawOutput(previous, update json.RawMessage) json.RawMessage {
+	if len(previous) == 0 {
+		return update
+	}
+	result, _ := customResult(update)
+	if result == nil {
+		return update
+	}
+	old, err := jsonvalue.Parse(previous)
+	if err != nil {
+		return update
+	}
+	object, ok := old.(jsonvalue.Object)
+	if !ok {
+		result.Set("rawOutput", old)
+		return mustProjectionJSON(result, "combined tool result")
+	}
+	var displaced jsonvalue.Object
+	_, custom := customResultText(old)
+	for _, member := range result {
+		if value, exists := object.Get(member.Key); exists && !custom {
+			displaced.Set(member.Key, value)
+		}
+		object.Set(member.Key, member.Value)
+	}
+	if len(displaced) > 0 {
+		if value, exists := object.Get("rawOutput"); exists {
+			displaced.Set("rawOutput", value)
+		}
+		object.Set("rawOutput", displaced)
+	}
+	return mustProjectionJSON(object, "combined tool result")
+}
+
 // UpdateToolCall applies a partial ACP update to a complete call: each field
-// present in the update replaces the call's. It is the Rust ACP crate's
+// present replaces the call's except for supplemental native results.
+// It is the Rust ACP crate's
 // ToolCall::update, which acp-go does not provide.
 func UpdateToolCall(call *acp.ToolCall, fields *acp.ToolCallUpdate) {
 	if fields.Title != nil {
@@ -620,7 +704,7 @@ func UpdateToolCall(call *acp.ToolCall, fields *acp.ToolCallUpdate) {
 		call.RawInput = fields.RawInput
 	}
 	if fields.RawOutput != nil {
-		call.RawOutput = fields.RawOutput
+		call.RawOutput = updatedRawOutput(call.RawOutput, fields.RawOutput)
 	}
 }
 
@@ -2177,12 +2261,8 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 		return d
 	}
 	details := []core.ToolDetail{}
-	if bytes.Contains(rawOutput, []byte(`"custom_tool_call_output"`)) {
-		if raw, err := jsonvalue.Parse(rawOutput); err == nil && jsonMember(raw, "type") == "custom_tool_call_output" {
-			if text, ok := transcriptGetString(raw, "output"); ok {
-				details = append(details, core.ToolDetail{Text: text})
-			}
-		}
+	if result, text := customResult(rawOutput); result != nil {
+		details = append(details, core.ToolDetail{Text: text})
 	}
 	var referenced []string
 	for _, item := range content {
@@ -2511,6 +2591,16 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 		if rawInput != nil {
 			entry.ToolInput = normalizedRaw(rawInput)
 			presentationChanged = true
+		}
+		if fields.Content == nil {
+			if result, text := customResult(rawOutput); result != nil {
+				// Match ToolContentDetails order on replay. This result supplements
+				// the provider's details and does not replace its summary inputs.
+				if !slices.ContainsFunc(entry.ToolContent, func(detail core.ToolDetail) bool { return detail.Text == text }) {
+					entry.ToolContent = slices.Insert(entry.ToolContent, 0, core.ToolDetail{Text: text})
+				}
+				rawOutput = nil
+			}
 		}
 		if rawOutput != nil {
 			entry.ToolError = ToolErrorDetail(rawOutput)

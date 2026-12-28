@@ -1173,3 +1173,27 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 
 	assertTranscriptGolden(t, "transcript-tool-row-summary", output.String())
 }
+
+func TestCodexPatchResultPreservesLiveChat(t *testing.T) {
+	var entries []core.ChatEntry
+	var call acp.ToolCall
+	if err := json.Unmarshal([]byte(`{"toolCallId":"patch","title":"Run command","kind":"execute","status":"failed",
+ "content":[{"type":"terminal","terminalId":"remote"}],
+ "rawOutput":{"command":"git apply","error":"provider error","formatted_output":"terminal diagnostic","exit_code":7}}`), &call); err != nil {
+		t.Fatal(err)
+	}
+	ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{Kind: acp.SessionUpdateKindToolCall, ToolCall: &call})
+	entry := &entries[0]
+	summary := *entry.ToolSummary
+	update := acp.SessionUpdate{Kind: acp.SessionUpdateKindToolCallUpdate, ToolCallUpdate: &acp.ToolCallUpdate{
+		ToolCallID: "patch", RawOutput: json.RawMessage(`{"type":"custom_tool_call_output","output":"patch rejected"}`),
+	}}
+	ApplySessionUpdateToEntries(&entries, 2, nil, update)
+	ApplySessionUpdateToEntries(&entries, 3, nil, update)
+	if entry.ToolError == nil || *entry.ToolError != "provider error" || entry.ToolUpdateState.OutputCommand == nil || *entry.ToolSummary != summary {
+		t.Errorf("lost error or summary inputs: %+v", entry)
+	}
+	if len(entry.ToolContent) != 2 || entry.ToolContent[0].Text != "patch rejected" || entry.ToolContent[1].Text != "terminal diagnostic" || !strings.Contains(entry.ToolContent[1].English(), "exited 7") {
+		t.Errorf("chat details: %+v", entry.ToolContent)
+	}
+}
