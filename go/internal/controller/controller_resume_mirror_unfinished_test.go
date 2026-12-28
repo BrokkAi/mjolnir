@@ -258,3 +258,54 @@ func TestMirrorRestoreKeepsTheRestartOfAnOpenClearInOnePage(t *testing.T) {
 		t.Fatalf("the retry wrote or changed something: frontier %d -> %d, retry %+v", saved.AppliedEventOrdinal, after.AppliedEventOrdinal, retry)
 	}
 }
+
+// Revision 237 could settle the turn before a failed install. Migration
+// 238 then identified open shell and /clear commands for the next restore.
+func TestMirrorRestoreSweepsControlsAfterAnOlderSettlement(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_MIRROR_PRIOR_CHILD", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, id := range []string{"older-turn", "older-restart"} {
+		t.Run(id, func(t *testing.T) {
+			state := core.NewStateState()
+			state.Sessions.Insert(id, store.CheckpointTestSession(id))
+			requireNoError(t, store.SaveState(&state))
+			projection := core.MaterializedSessionEmpty(id)
+			requireNoError(t, store.SaveMaterializedSession(&projection))
+			fields := core.SyncWorkerFields{QueuedPrompts: &[]core.CanonicalQueuedPrompt{}}
+			var prior core.RelayObservation = core.RelayObservationSessionRestarted{}
+			var wantContinuation string
+			if id == "older-turn" {
+				active := "first-prompt"
+				mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: active, Command: core.RelayCommandPrompt{Prompt: textPrompt("work")}, CreatedAtMs: 100})
+				mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: active, StartedAtMs: 101})
+				fields.ActivePromptID = &active
+				wantContinuation = core.RestartContinuationID(active)
+				reason := core.OutcomeReasonWorkerRestarted
+				prior = core.RelayObservationCommandInterrupted{CommandID: active, Command: core.RelayCommandKindPrompt, Message: mirrorRestoreInterruptedMessage, Reason: &reason}
+			}
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "clear", Command: core.RelayCommandClearContext{}, CreatedAtMs: 102})
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "clear", StartedAtMs: 103})
+			cut := mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "shell", Command: core.RelayCommandRunUserShell{Command: "echo work"}, CreatedAtMs: 104})
+			fields.Ordinal = cut
+			current, generation, err := store.LoadMaterializedSessionWithGeneration(id)
+			requireNoError(t, err)
+			_, _, err = applyMirrorSettlements(id, generation, *current, []core.RelayObservation{prior}, true, mirrorRestoreEventCommandID)
+			requireNoError(t, err)
+
+			for range 2 {
+				result, err := prepareMirrorCanonicalWithFields(id, fields, true)
+				requireNoError(t, err)
+				terminals := acceptedCommandTerminals(t, id)
+				if fields.ActivePromptID != nil && terminals[*fields.ActivePromptID] != cut+1 {
+					t.Fatalf("turn settled twice: %v", terminals)
+				}
+				if terminals["clear"] != cut+2 || terminals["shell"] != cut+3 || !result.EvidenceDowngraded ||
+					result.Canonical.EventFrontier != cut+3 || result.ContinuationID != wantContinuation {
+					t.Fatalf("terminals %v, frontier %d, continuation %q, downgraded %v", terminals, result.Canonical.EventFrontier, result.ContinuationID, result.EvidenceDowngraded)
+				}
+			}
+		})
+	}
+}

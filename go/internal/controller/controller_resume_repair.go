@@ -1431,11 +1431,9 @@ func pathHasParentDir(path string) bool {
 	return slices.Contains(parts, "..")
 }
 
-// missingCheckoutRestoreError is why a lost checkout cannot be restored from
-// selection, or nil when a recovery copy was selected. No copy, or only
-// history-only ones, decides that the files are gone: a final refusal. Any
-// other failure, such as a read error, does not, so it stays plain.
-func missingCheckoutRestoreError(selection *restoreSelection) error {
+// A missing attached directory can return even when no copy holds its files.
+// Verification errors still take precedence over either refusal.
+func (c *Controller) missingCheckoutRestoreError(sessionID string, selection *restoreSelection) error {
 	if _, none := selection.Source.(restoreSourceNone); !none {
 		return nil
 	}
@@ -1443,6 +1441,13 @@ func missingCheckoutRestoreError(selection *restoreSelection) error {
 		if !errors.Is(failure.err, errHistoryOnlyMirrorHasNoGit) {
 			return fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 		}
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return err
+	}
+	if _, attached := checkout.(core.CheckoutAttached); attached {
+		return core.RefusalPreconditionf("The attached directory is missing. Restore it at its original path")
 	}
 	return checkoutUnrestorableRefusal()
 }
@@ -1475,7 +1480,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	}
 	record := *current
 	source := selection.Source
-	if err := missingCheckoutRestoreError(selection); err != nil {
+	if err := c.missingCheckoutRestoreError(sessionID, selection); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	// A container upgrade reaches here without Resume's check.
@@ -2067,37 +2072,48 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, nati
 		lost = append(lost, queued.CommandID)
 	}
 	canonical.QueuedPrompts = kept
-	// The recovery copy's hold describes the frontier it was cut at, which can
-	// be older than the queue restored from the projection. Use the steering
-	// the projection recorded for this exact frontier when it has one; fall
-	// back to the copy only when no projection covered that frontier.
-	projected, err := store.LoadSessionSteering(sessionID)
-	if err != nil {
+	if err := restoreSteeringHold(sessionID, &canonical, canonical.EventFrontier, archived, nil); err != nil {
 		return core.CanonicalSessionSnapshot{}, nil, err
 	}
-	if projected != nil && (projected.ThroughOrdinal != canonical.EventFrontier || projected.ThroughDigest != canonical.EventFrontierDigest) {
-		projected = nil
+	return canonical, lost, nil
+}
+
+// restoreSteeringHold uses the exact settled frontier, falling back to an
+// archive only if the projection does not cover it. A mirror rolls native
+// state back to the capture, so a later steer cannot have reached it.
+func restoreSteeringHold(sessionID string, canonical *core.CanonicalSessionSnapshot, capture uint64, archived *core.CanonicalSessionSnapshot, renames map[string]string) error {
+	projected, err := store.LoadSessionSteering(sessionID)
+	if err != nil {
+		return err
 	}
-	queuedPromptHeld := func(queuedPromptID string) bool {
-		return slices.ContainsFunc(canonical.QueuedPrompts, func(queued core.CanonicalQueuedPrompt) bool {
-			return queued.CommandID == queuedPromptID
-		})
-	}
-	canonical.UncertainSteering = nil
-	if projected != nil {
-		if steering := projected.Steering; steering != nil && steering.HoldsQueue() && queuedPromptHeld(steering.QueuedPromptID) {
-			canonical.UncertainSteering = &core.CanonicalUncertainSteering{
-				CommandID:      steering.CommandID,
-				ActivePromptID: steering.ActivePromptID,
-				QueuedPromptID: steering.QueuedPromptID,
-				Message:        steering.Message,
-			}
+	var hold *core.CanonicalUncertainSteering
+	if projected != nil && projected.ThroughOrdinal == canonical.EventFrontier && projected.ThroughDigest == canonical.EventFrontierDigest {
+		if steering := projected.Steering; steering != nil && steering.HoldsQueue() && projected.AcceptedOrdinal <= capture {
+			held := core.CanonicalUncertainSteeringFrom(steering)
+			hold = &held
 		}
-	} else if archived != nil && archived.UncertainSteering != nil && queuedPromptHeld(archived.UncertainSteering.QueuedPromptID) {
-		held := core.DeepClone(*archived.UncertainSteering)
+	} else if archived != nil {
+		hold = archived.UncertainSteering
+	}
+	attachSteeringHold(canonical, hold, renames)
+	return nil
+}
+
+// A hold follows the replay ID of its prompt only if that prompt survived
+// queue selection. Never rename the copy a later retry starts from.
+func attachSteeringHold(canonical *core.CanonicalSessionSnapshot, hold *core.CanonicalUncertainSteering, renames map[string]string) {
+	if hold == nil {
+		return
+	}
+	held := core.DeepClone(*hold)
+	if replay, ok := renames[held.QueuedPromptID]; ok {
+		held.QueuedPromptID = replay
+	}
+	if slices.ContainsFunc(canonical.QueuedPrompts, func(queued core.CanonicalQueuedPrompt) bool {
+		return queued.Kind.IsPrompt() && queued.CommandID == held.QueuedPromptID
+	}) {
 		canonical.UncertainSteering = &held
 	}
-	return canonical, lost, nil
 }
 
 // Tell the person which queued mailbox wakes a recovered parent left out.

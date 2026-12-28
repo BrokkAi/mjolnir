@@ -1739,3 +1739,33 @@ func TestParkedWindowsSSHChildInPlaceMoveIsRefusedBeforeMutation(t *testing.T) {
 		t.Fatalf("Move intent after refusal = %+v, %v", operation, err)
 	}
 }
+
+func TestMoveConfirmationPreservesConversionDestinations(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	preview := core.RawConversionPreview{
+		FetchURL: "git@github.com:o/r.git",
+		PushURLs: []string{"https://github.com/o/r.git?token=x"},
+	}
+	fingerprint := func() string {
+		_, _, value, err := fixture.Controller.moveConfirmation(&operation.Selection, &preview)
+		requireNoError(t, err)
+		return value
+	}
+	before := fingerprint()
+	_ = preview.SummaryLine()
+	_, err := json.Marshal(preview)
+	requireNoError(t, err)
+	if fingerprint() != before {
+		t.Fatal("display changed the confirmation fingerprint")
+	}
+	preview.PushURLs[0] = "https://github.com/o/r.git?token=y"
+	if fingerprint() == before {
+		t.Fatal("confirmation ignored a change hidden by redaction")
+	}
+}

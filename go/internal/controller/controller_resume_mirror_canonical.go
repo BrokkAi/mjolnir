@@ -83,7 +83,8 @@ type mirrorCut struct {
 	queue []core.CanonicalQueuedPrompt
 	// unfinished lists the accepted commands the projection has not seen
 	// finish, in acceptance order.
-	unfinished []store.UnfinishedCommand
+	unfinished []store.CutCommand
+	atFrontier []store.CutCommand
 	// harnessTouch is the ordinal of the last projected event that may have
 	// reached the harness.
 	harnessTouch uint64
@@ -117,7 +118,7 @@ func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (mirrorCut, 
 		_, done := loaded.Settled[queued.CommandID]
 		return done && !queued.Kind.IsPrompt()
 	})
-	return mirrorCut{projection: loaded.Projection, generation: loaded.Generation, queue: queue, unfinished: loaded.Unfinished, harnessTouch: loaded.HarnessTouchOrdinal}, nil
+	return mirrorCut{projection: loaded.Projection, generation: loaded.Generation, queue: queue, unfinished: loaded.Unfinished, atFrontier: loaded.AtFrontier, harnessTouch: loaded.HarnessTouchOrdinal}, nil
 }
 
 func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
@@ -177,11 +178,11 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	// commit as one page, so a retry sees all of them or none. The sweep's
 	// interruption of a /clear idles the session, which would hide the
 	// running state the restart decision reads.
-	priorSettled, settledCommandID := priorMirrorSettlement(&projection)
+	prior, settledCommandID := priorMirrorSettlement(&projection, cut.atFrontier)
 	originalFrontier := projection.AppliedEventOrdinal
 	var interrupted bool
 	var observation core.RelayObservation
-	if !priorSettled {
+	if prior == 0 {
 		active := projection.ActiveTurn
 		interrupted = active != nil
 		orphaned := false
@@ -221,34 +222,21 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			observation = core.RelayObservationSessionRestarted{}
 		}
 	}
-	// The lost target never finished the control commands the projection still
-	// holds, and a new worker neither has nor replays them: settle each as
-	// interrupted, in acceptance order, ahead of the settlement above. A
-	// prior settlement committed in the same page as its sweep, so with one
-	// there is nothing left to sweep.
+	// Revision 237 could settle the turn before migration 238 identified
+	// open shell and /clear commands. Sweep whatever is still open even
+	// on a retry, without interrupting the turn twice.
 	var settlements []core.RelayObservation
-	if priorSettled {
-		if originalFrontier > 0 {
-			originalFrontier--
+	for _, command := range cut.unfinished {
+		if core.RelayCommandKindSettlesWhenTargetLost(command.Kind) {
+			settlements = append(settlements, mirrorControlInterruption(command))
 		}
+	}
+	// Keep the frontier just before the turn settlement on every retry.
+	eventID := mirrorRestoreEventCommandID
+	if prior != 0 {
+		originalFrontier = prior - 1
+		eventID = mirrorSweepAfter(settledCommandID)
 	} else {
-		for _, command := range cut.unfinished {
-			if !core.RelayCommandKindSettlesWhenTargetLost(command.Kind) {
-				continue
-			}
-			reason := core.OutcomeReasonWorkerRestarted
-			words := mirrorRestoreUnfinishedCommandMessage
-			settlements = append(settlements, core.RelayObservationCommandInterrupted{
-				CommandID: command.CommandID,
-				Command:   command.Kind,
-				Message:   words.English(),
-				Reason:    &reason,
-				Words:     &words,
-			})
-		}
-		// The frontier counts the swept commands and not the final event, so
-		// the first run and a retry (which sees that event as already applied)
-		// agree on it.
 		originalFrontier += uint64(len(settlements))
 	}
 	// The native session counts as used past the cut when an event after it
@@ -268,13 +256,17 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		settlements = append(settlements, observation)
 	}
 	if len(settlements) != 0 {
-		settled, touch, err := applyMirrorSettlements(sessionID, generation, projection, settlements, observation != nil)
+		settled, touch, err := applyMirrorSettlements(sessionID, generation, projection, settlements, observation != nil, eventID)
 		if err != nil {
 			return MirrorCanonical{}, err
 		}
 		projection, harnessTouch = settled, touch
 	}
-	evidenceDowngraded := fields.ActivePromptID != nil || min(harnessTouch, originalFrontier) > fields.Ordinal
+	// A late /clear can reach the harness even beyond the prior marker.
+	if harnessTouch == prior {
+		harnessTouch = min(harnessTouch, originalFrontier)
+	}
+	evidenceDowngraded := fields.ActivePromptID != nil || harnessTouch > fields.Ordinal
 	canonical, err := transcript.CanonicalSessionFromMaterializedOwned(projection)
 	if err != nil {
 		return MirrorCanonical{}, err
@@ -339,8 +331,16 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		}
 	}
 	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, activeToSettle)
+	var renames map[string]string
 	if fields.QueuedPrompts != nil {
-		dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox)
+		renames = dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox)
+	}
+	// An acknowledgment after capture can retire a hold in the projection
+	// even though the captured native session may already contain the steer.
+	if fields.Steering != nil {
+		attachSteeringHold(&canonical, fields.Steering.Uncertain, renames)
+	} else if err := restoreSteeringHold(sessionID, &canonical, fields.Ordinal, nil, renames); err != nil {
+		return MirrorCanonical{}, err
 	}
 	droppedMailboxKeys := []string{}
 	if len(droppedWakes) != 0 {
@@ -402,7 +402,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 // control plane. That event reports only that the target is gone, so it does
 // not count as reaching the harness: the restore settles or continues the
 // turn from the cut, which is what the native session holds.
-func applyMirrorSettlements(sessionID string, generation uint64, projection core.MaterializedSession, observations []core.RelayObservation, settlesLostTurn bool) (core.MaterializedSession, uint64, error) {
+func applyMirrorSettlements(sessionID string, generation uint64, projection core.MaterializedSession, observations []core.RelayObservation, settlesLostTurn bool, eventID string) (core.MaterializedSession, uint64, error) {
 	recordedAtMs := time.Now().UnixMilli()
 	if projection.LastActivityAtMs != nil {
 		recordedAtMs = max(recordedAtMs, *projection.LastActivityAtMs)
@@ -417,7 +417,7 @@ func applyMirrorSettlements(sessionID string, generation uint64, projection core
 	}
 	prepared := make([]preparedEvent, 0, len(observations))
 	for position, observation := range observations {
-		event, err := mirrorSettlementEvent(projection.AppliedEventOrdinal+1, recordedAtMs, observation)
+		event, err := mirrorSettlementEvent(eventID, projection.AppliedEventOrdinal+1, recordedAtMs, observation)
 		if err != nil {
 			return core.MaterializedSession{}, 0, err
 		}
@@ -449,8 +449,7 @@ func applyMirrorSettlements(sessionID string, generation uint64, projection core
 	return projection, touch, err
 }
 
-func mirrorSettlementEvent(ordinal uint64, recordedAtMs int64, observation core.RelayObservation) (core.RelayEvent, error) {
-	commandID := mirrorRestoreEventCommandID
+func mirrorSettlementEvent(commandID string, ordinal uint64, recordedAtMs int64, observation core.RelayObservation) (core.RelayEvent, error) {
 	event := core.RelayEvent{
 		Format:       core.RelayEventFormatV2,
 		Ordinal:      ordinal,
@@ -466,34 +465,58 @@ func mirrorSettlementEvent(ordinal uint64, recordedAtMs int64, observation core.
 	return event, nil
 }
 
-func priorMirrorSettlement(projection *core.MaterializedSession) (bool, string) {
-	if projection.AppliedEventOrdinal == 0 || projection.LastActivityAtMs == nil {
-		return false, ""
+func mirrorControlInterruption(command store.CutCommand) core.RelayObservationCommandInterrupted {
+	reason := core.OutcomeReasonWorkerRestarted
+	words := mirrorRestoreUnfinishedCommandMessage
+	return core.RelayObservationCommandInterrupted{
+		CommandID: command.CommandID, Command: command.Kind, Message: words.English(), Reason: &reason, Words: &words,
 	}
-	recordedAtMs := *projection.LastActivityAtMs
-	if projection.LastTurnOutcome != nil && projection.LastTurnOutcome.CompletedOrdinal == projection.AppliedEventOrdinal {
+}
+
+// The envelope of a late sweep binds its digest to the earlier settlement.
+// The observation still names the actual control command.
+func mirrorSweepAfter(settledID string) string {
+	return mirrorRestoreEventCommandID + ":after:" + settledID
+}
+
+func priorMirrorSettlement(projection *core.MaterializedSession, atFrontier []store.CutCommand) (uint64, string) {
+	tip := projection.AppliedEventOrdinal
+	if tip == 0 || projection.LastActivityAtMs == nil {
+		return 0, ""
+	}
+	matches := func(id string, observation core.RelayObservation) bool {
+		candidate, err := mirrorSettlementEvent(id, tip, *projection.LastActivityAtMs, observation)
+		return err == nil && candidate.Digest == projection.AppliedEventDigest
+	}
+	turn := projection.LastTurnOutcome
+	if turn != nil && turn.CompletedOrdinal == tip {
 		reason := core.OutcomeReasonWorkerRestarted
-		candidate, err := mirrorSettlementEvent(
-			projection.AppliedEventOrdinal,
-			recordedAtMs,
-			core.RelayObservationCommandInterrupted{
-				CommandID:      projection.LastTurnOutcome.CommandID,
-				Command:        core.RelayCommandKindPrompt,
-				Message:        mirrorRestoreInterruptedMessage,
-				Reason:         &reason,
-				ContinuationID: nil,
-			},
-		)
-		if err == nil && candidate.Digest == projection.AppliedEventDigest {
-			return true, projection.LastTurnOutcome.CommandID
+		if matches(mirrorRestoreEventCommandID, core.RelayObservationCommandInterrupted{
+			CommandID: turn.CommandID, Command: core.RelayCommandKindPrompt, Message: mirrorRestoreInterruptedMessage, Reason: &reason,
+		}) {
+			return tip, turn.CommandID
 		}
 	}
-	candidate, err := mirrorSettlementEvent(
-		projection.AppliedEventOrdinal,
-		recordedAtMs,
-		core.RelayObservationSessionRestarted{},
-	)
-	return err == nil && candidate.Digest == projection.AppliedEventDigest, ""
+	if matches(mirrorRestoreEventCommandID, core.RelayObservationSessionRestarted{}) {
+		return tip, ""
+	}
+	for _, command := range atFrontier {
+		if !core.RelayCommandKindSettlesWhenTargetLost(command.Kind) {
+			continue
+		}
+		control := mirrorControlInterruption(command)
+		if turn != nil && matches(mirrorSweepAfter(turn.CommandID), control) {
+			return turn.CompletedOrdinal, turn.CommandID
+		}
+		if matches(mirrorSweepAfter(""), control) {
+			for _, item := range slices.Backward(projection.Transcript) {
+				if strings.HasPrefix(item.StableID, core.SessionRestartItemPrefix) {
+					return item.Position, ""
+				}
+			}
+		}
+	}
+	return 0, ""
 }
 
 func cloneCanonicalQueuedPrompts(prompts []core.CanonicalQueuedPrompt) []core.CanonicalQueuedPrompt {
@@ -612,13 +635,13 @@ func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **str
 // deterministic, collision-free command ID so replaying it on the restored
 // worker never collides with immutable transcript item identity fields in
 // upsertTranscriptItem. Per-command mailbox entries move with the renamed ID.
-func dedupeMirrorReplayQueuedPrompts(projection *core.MaterializedSession, queuedPrompts []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) {
+func dedupeMirrorReplayQueuedPrompts(projection *core.MaterializedSession, queuedPrompts []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) map[string]string {
 	if len(queuedPrompts) == 0 || projection == nil {
-		return
+		return nil
 	}
 	used := projectionUsedCommandIDs(projection)
 	if len(used) == 0 {
-		return
+		return nil
 	}
 	reserved := maps.Clone(used)
 	for i := range queuedPrompts {
@@ -638,6 +661,7 @@ func dedupeMirrorReplayQueuedPrompts(projection *core.MaterializedSession, queue
 		renames[oldID] = newID
 	}
 	rekeyMirrorMailboxCommands(mailbox, renames)
+	return renames
 }
 
 func projectionUsedCommandIDs(projection *core.MaterializedSession) map[string]struct{} {

@@ -544,38 +544,12 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	// session a managed clone. Only a session registered before plain folders
 	// were recorded (nil Project) has its folder classified now.
 	plain, recordedPlain := session.Project.PrimaryPlainDirectory()
-	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare && session.Project == nil {
-		backend, err := targets.BackendLocator(locator, session, &c.Config)
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local && session.Project == nil {
+		resolved, err := core.ResolveLocalDirectory(selected, executor)
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
-		// Git exits 0 and prints `false` where there is no work tree: in a
-		// folder whose `.git` is a bare repository, below it, or inside a
-		// Git directory. Only `true` is a checkout.
-		command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID,
-			[]string{"sh", "-c", "if command -v git >/dev/null 2>&1 && out=$(git -C \"$1\" rev-parse --is-inside-work-tree 2>/dev/null) && [ \"$out\" = true ]; then exit 0; else exit 1; fi", "mj-project-check", core.Text(selected)},
-			"check whether retained project is a Git checkout")
-		if err != nil {
-			return preparedManagedCheckout{}, false, err
-		}
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return preparedManagedCheckout{}, false, err
-		}
-		if output.Status != 0 && output.Status != 1 {
-			return preparedManagedCheckout{}, false, fmt.Errorf("could not inspect retained project: %s", strings.TrimSpace(lossyText(output.Stderr)))
-		}
-		if output.Status == 1 {
-			plain = core.PlainDirectoryUnrecorded
-		}
-	} else if session.Project == nil {
-		if _, local := target.(core.ManagedWorktreeTargetLocal); local {
-			resolved, err := core.ResolveLocalDirectory(selected, executor)
-			if err != nil {
-				return preparedManagedCheckout{}, false, err
-			}
-			plain = resolved.Plain
-		}
+		plain = resolved.Plain
 	}
 	if plain != "" {
 		// A session registered before admission refused `branch` here ran
@@ -1212,7 +1186,7 @@ func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTa
 
 func commandStdout(output core.CommandOutput, purpose string) (string, error) {
 	if output.Status != 0 {
-		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
 	}
 	stdout, err := stringFromUTF8(output.Stdout)
 	if err != nil {
@@ -2158,21 +2132,12 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	if !local && (len(command.Stdin) != 0 || len(command.Env) != 0) {
 		return checkpoint.GitOutput{}, errors.New("a target Git command takes no standard input or extra environment")
 	}
-	environment := make([][2]string, 0, len(checkpoint.RunnerGitEnv)+1)
-	for _, entry := range checkpoint.RunnerGitEnv {
-		environment = append(environment, entry)
-	}
-	if sshCommand, ok := core.LocalGitSSHCommand(false); ok {
-		environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
-	}
 	args := append([]string{"git", "-C", repository}, command.Arguments...)
 	var spec core.CommandSpec
 	switch location := e.location.(type) {
 	case executorGitLocationLocal:
 		spec = core.NewCommandSpec("git", args[1:]).WithPurpose("inspect local Git checkout")
-		for _, entry := range environment {
-			spec.Env[entry[0]] = entry[1]
-		}
+		checkpoint.PrepareRunnerGit(&spec)
 		for _, entry := range command.Env {
 			if !utf8.ValidString(entry[0]) {
 				return checkpoint.GitOutput{}, errors.New("Git environment name is not UTF-8")
@@ -2199,12 +2164,7 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 		if err != nil {
 			return checkpoint.GitOutput{}, err
 		}
-		if built.Env == nil {
-			built.Env = map[string]string{}
-		}
-		for _, entry := range environment {
-			built.Env[entry[0]] = entry[1]
-		}
+		checkpoint.PrepareRunnerGit(&built)
 		spec = built
 	}
 	output, err := e.executor.Execute(&spec)

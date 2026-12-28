@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -440,5 +441,52 @@ func TestResolveRepositoryRefusesOnlyWhatThePersonCanFixInALocalCheckout(t *test
 		if refusal.Kind() != RefusalKindPrecondition || refusal.Message() != generic {
 			t.Errorf("%s: refusal = %q", name, refusal.Message())
 		}
+	}
+}
+
+func TestGitURLsInResumeAndMovePreviews(t *testing.T) {
+	const ssh = "git@github.com:o/r.git"
+	const https = "https://github.com/o/r.git"
+	const private = "https://user:password@github.com/o/r.git?token=x#fragment"
+	source := private
+	repository := ProjectRepository{Github: &source}
+	if got := repository.SourceLabel(); got != https {
+		t.Errorf("source label = %q", got)
+	}
+	push := []string{ssh, https + "?token=x", private}
+	want := []string{"github.com:o/r.git", https, https}
+	for fetch, displayed := range map[string]string{ssh: "github.com:o/r.git", private: https} {
+		preview := RawConversionPreview{FetchURL: fetch, PushURLs: slices.Clone(push), UnpushedCommits: 1}
+		summary := preview.SummaryLine()
+		warning := strings.Join(preview.WarningLines(), " ")
+		if !strings.Contains(summary, "Clone "+displayed+" ") || !strings.HasSuffix(summary, strings.Join(want, ", ")+".") || !strings.Contains(warning, displayed+" ") {
+			t.Errorf("unexpected summary %q or warning %q", summary, warning)
+		}
+		wire, err := json.Marshal(preview)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []string{summary, warning, string(wire)} {
+			if strings.Contains(value, "user:") || strings.Contains(value, "password") || strings.ContainsAny(value, "?#") {
+				t.Errorf("unsanitized display %q", value)
+			}
+		}
+		var decoded RawConversionPreview
+		if err := json.Unmarshal(wire, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.FetchURL != displayed || !slices.Equal(decoded.PushURLs, want) {
+			t.Errorf("unexpected preview %s", wire)
+		}
+		if preview.FetchURL != fetch || !slices.Equal(preview.PushURLs, push) {
+			t.Fatal("display changed the URLs used for move confirmation")
+		}
+	}
+	wire, err := json.Marshal(RawConversionPreview{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"push_urls":[]`) {
+		t.Errorf("expected empty push list in %s", wire)
 	}
 }

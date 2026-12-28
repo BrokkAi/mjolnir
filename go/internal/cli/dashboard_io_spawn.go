@@ -1592,7 +1592,7 @@ func spawnConfigRename(
 // the daemon has confirmed; applyStoredMetadataRead applies the answer. The
 // read is bounded on its own and decides no change's result.
 func (c *dashboardContext) spawnStoredMetadataRead(label string, answer func(storedMetadataRead) dashboardIoUpdate) {
-	spawnBoundedRead(label, c.dashboardIoTx, saveAckTimeout, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
+	spawnBoundedRead(label, c.dashboardIoTx, saveAckTimeout, storedSessionMetadata, func(metadata client.StoredSessionMetadata, err error) dashboardIoUpdate {
 		return answer(storedMetadataRead{metadata: metadata, err: err})
 	})
 }

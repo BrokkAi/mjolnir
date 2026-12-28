@@ -96,7 +96,7 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	// as it runs.
 	guard.WaitDelay = ioDrainTimeout
 	// A signal to this process's group must not end the guard early.
-	prepareOwnedGroup(guard)
+	targetsSetProcessGroup(guard, command.SysProcAttr != nil && command.SysProcAttr.Setsid)
 	err = SpawnChild(guard)
 	_ = input.Close()
 	_ = reportWrite.Close()

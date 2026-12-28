@@ -64,7 +64,9 @@ func (m *QuotaManager) Probe(ctx context.Context, requests []QuotaRefreshRequest
 		go func() { results <- check(ctx) }()
 	}
 	for range requests {
-		onReport(m.FinishProbe(<-results))
+		result := <-results
+		m.FinishProbe(&result)
+		onReport(result.Outcome)
 	}
 }
 

@@ -206,7 +206,7 @@ func checkedPreflightGit(executor core.CommandExecutor, command core.CommandSpec
 		return core.CommandOutput{}, err
 	}
 	if output.Status != 0 {
-		return core.CommandOutput{}, fmt.Errorf("%s: %s", command.Purpose, strings.TrimSpace(lossyText(output.Stderr)))
+		return core.CommandOutput{}, fmt.Errorf("%s: %s", command.Purpose, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
 	}
 	return output, nil
 }

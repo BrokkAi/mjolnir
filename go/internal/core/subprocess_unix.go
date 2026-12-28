@@ -31,6 +31,9 @@ func prepareOwnedGroup(command *exec.Cmd) {
 	if command.SysProcAttr == nil {
 		command.SysProcAttr = &syscall.SysProcAttr{}
 	}
+	if command.SysProcAttr.Setsid {
+		return
+	}
 	command.SysProcAttr.Setpgid = true
 	command.SysProcAttr.Pgid = 0
 }

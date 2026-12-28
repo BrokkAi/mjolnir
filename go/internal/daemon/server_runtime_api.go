@@ -196,6 +196,7 @@ type ExportRuntime interface {
 	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
 	// configuration held in the same snapshot.
 	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
+	SessionTransitioning(sessionID string) (bool, error)
 	// ObserveFailedCheckoutRead looks for a failed session's managed target
 	// after a read of its checkout failed, and reports whether it recorded the
 	// target as missing, so the session no longer has a live checkout.
@@ -3563,9 +3564,21 @@ func (a *ApiBackend) checkoutLost(ctx context.Context, sessionID string, err err
 	return checkoutReadFailed(ctx, err, false) && a.exports.ObserveFailedCheckoutRead(ctx, sessionID)
 }
 
-// Refuse a push while the agent is still working. A push mid-turn would
-// publish a tree the agent is in the middle of changing.
-func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) error {
+func pushTurnActive(session *core.MaterializedSession) bool {
+	_, running := session.Execution.(core.MaterializedExecutionStateRunning)
+	return running || session.ActiveTurn != nil
+}
+
+// Check the daemon's transition decision even before the worker or record
+// reflects it. The worker snapshot still owns the latest turn state.
+func (a *ApiBackend) requirePushReady(ctx context.Context, sessionID string) error {
+	transitioning, err := a.exports.SessionTransitioning(sessionID)
+	if err != nil {
+		return err
+	}
+	if transitioning {
+		return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
+	}
 	handle, err := a.sessions.Session(ctx, sessionID)
 	if err != nil {
 		return nil
@@ -3574,8 +3587,7 @@ func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) erro
 	if snapshot == nil {
 		return nil
 	}
-	_, running := snapshot.Materialized.Execution.(core.MaterializedExecutionStateRunning)
-	if running || snapshot.Materialized.ActiveTurn != nil {
+	if pushTurnActive(&snapshot.Materialized) {
 		return core.RefusalPreconditionf("this session is running a turn; cancel or wait for it before pushing")
 	}
 	return nil
@@ -6946,7 +6958,7 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
-	if err := a.requireIdleTurn(ctx, sessionID); err != nil {
+	if err := a.requirePushReady(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
 	record, found := a.exports.SessionRecord(sessionID)

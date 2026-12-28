@@ -17,6 +17,7 @@ func TestRemoteGitUsesHostSSHSettings(t *testing.T) {
 		global, operator, misleading, controller, wantDefault bool
 	}{
 		{"global", true, false, false, false, false},
+		{"executable", false, false, false, false, false},
 		{"operator", false, true, false, false, false},
 		{"GIT_CONFIG", false, false, true, false, true},
 		{"controller", false, false, false, true, true},
@@ -39,6 +40,10 @@ func TestRemoteGitUsesHostSSHSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1"}
+			t.Setenv("GIT_SSH", "controller")
+			if tc.name == "executable" {
+				env = append(env, "GIT_SSH=host")
+			}
 			if tc.operator {
 				env = append(env, "GIT_SSH_COMMAND=")
 			}

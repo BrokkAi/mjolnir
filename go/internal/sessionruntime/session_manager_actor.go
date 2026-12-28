@@ -2195,26 +2195,21 @@ func WorkspaceMissingDetail(sessionID string) string {
 	return fmt.Sprintf("the worker working directory is missing; run `%s` on the computer that runs Mjolnir to see which directory is missing", core.MjCommand("trace --session "+sessionID))
 }
 
-// RecordedWorkspaceMissingDetail is the session's error for a missing working
-// directory, worded from whether the session has a recovery copy and whether
-// Resume may restore the session from a copy of its own
-// (core.RestoresFromRecoveryCopy). The store words it in the transaction that
-// reads both facts and chooses Error or Lost from them
-// (store.MarkSessionWorkspaceMissingIfCurrent). Resume rebuilds a checkout
-// Mjolnir manages when the copy holds its files, and refuses to recreate a
-// directory the person attached. A sub-agent that works in its parent's
-// checkout is never restored from a copy of its own
-// (core.BorrowedRecoveryRefusal), whether or not it has one, so it is kept and
-// told to wait for that checkout.
-func RecordedWorkspaceMissingDetail(sessionID string, hasRecoveryCopy, restoresFromCopy bool) string {
-	trace := core.MjCommand("trace --session " + sessionID)
-	if !restoresFromCopy {
-		return fmt.Sprintf("the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory for it; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+// RecordedWorkspaceMissingDetail words the remedy the store chose when it
+// recorded the failure. Only the trace may reveal the missing path.
+func RecordedWorkspaceMissingDetail(sessionID string, recovery store.WorkspaceRecovery) string {
+	var detail string
+	switch recovery {
+	case store.WorkspaceAttached:
+		detail = "the attached directory is missing; restore it at its original path, then resume the session"
+	case store.WorkspaceBorrowed:
+		detail = "the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory for it; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work"
+	case store.WorkspaceFromCopy:
+		detail = "the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it"
+	case store.WorkspaceUnrecoverable:
+		detail = "the worker working directory is missing, and the session has no recovery copy to rebuild it from"
 	}
-	if hasRecoveryCopy {
-		return fmt.Sprintf("the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it; if you attached the directory yourself, restore it at its original path before you resume; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
-	}
-	return fmt.Sprintf("the worker working directory is missing, and the session has no recovery copy to rebuild it from; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+	return fmt.Sprintf("%s; run `%s` on the computer that runs Mjolnir to see which directory is missing", detail, core.MjCommand("trace --session "+sessionID))
 }
 
 // isClearContext is whether command asks to clear the conversation, as a

@@ -471,7 +471,8 @@ func TestTheCloneCacheReachesSshRemotesWithTheControllersSshCommand(t *testing.T
 		"GIT_CONFIG_GLOBAL":   "/dev/null",
 		"GIT_CONFIG_NOSYSTEM": "1",
 	})
-	cache := filepath.Join(temporary, "cache")
+	cache := filepath.Join(temporary, "cache with spaces")
+	unsetenv(t, "GIT_SSH")
 	for _, check := range []struct{ operator, chosen string }{
 		{"", "StrictHostKeyChecking=accept-new"},
 		{"ssh -o StrictHostKeyChecking=yes", "StrictHostKeyChecking=yes"},
@@ -851,13 +852,14 @@ func cancellableGitExecutor(environment map[string]string, cancelled *atomic.Boo
 
 func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
 	// included is a core.sshCommand that only the mirror gets, from an
-	// includeIf rule on condition, which the refresh reads in the mirror.
+	// includeIf rule on condition, which clone and refresh both read.
 	// relative names the fake SSH by a path that resolves from the helper's
 	// working directory.
 	for _, tc := range []struct {
 		name, config, condition, included, env, want string
-		relative                                     bool
+		relative, system                             bool
 	}{
+		{name: "system include", system: true, config: "ssh -i system", want: "-i system"},
 		{name: "global", config: "ssh -i global", want: "-i global"},
 		{name: "environment", config: "ssh -i global", env: "ssh -i host", want: "-i host"},
 		{name: "default", want: "BatchMode=yes"},
@@ -872,7 +874,13 @@ func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
 			f := newSSHCacheFixture(t)
 			f.url = "ssh://git.example.invalid/app.git"
 			f.key = repositoryCacheKey(f.url)
-			if tc.config != "" {
+			if tc.system {
+				unsetenv(t, "GIT_CONFIG_NOSYSTEM")
+				system := filepath.Join(f.home, "system")
+				t.Setenv("GIT_CONFIG_SYSTEM", system)
+				gitIn(t, f.home, "config", "--file", system, "include.path", "included")
+				gitIn(t, f.home, "config", "--file", filepath.Join(f.home, "included"), "core.sshCommand", tc.config)
+			} else if tc.config != "" {
 				gitIn(t, f.home, "config", "--global", "core.sshCommand", tc.config)
 			}
 			if tc.included != "" {
@@ -900,11 +908,9 @@ exec git-upload-pack "$HOME/source"
 					t.Fatal(err)
 				}
 				defaulted := tc.config == "" && tc.included == "" && tc.env == ""
-				// The clone's own configuration is not read before it (#3168).
-				coldConditional := tc.included != "" && session == "clone"
 				if !strings.HasPrefix(string(data), "force ") || strings.Contains(string(data), "-i controller") {
 					t.Errorf("%s: want prompt guard and not the controller's command, got %s", session, data)
-				} else if !coldConditional && (!strings.Contains(string(data), tc.want) || defaulted != strings.Contains(string(data), "StrictHostKeyChecking=accept-new")) {
+				} else if !strings.Contains(string(data), tc.want) || defaulted != strings.Contains(string(data), "StrictHostKeyChecking=accept-new") {
 					t.Errorf("%s: want %s, got %s", session, tc.want, data)
 				}
 				if err := os.Remove(log); err != nil {
