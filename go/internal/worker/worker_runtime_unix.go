@@ -1890,6 +1890,77 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 }
 
+func clearUnusedClaudeLogin(root string, launch *core.WorkerLaunchConfig) error {
+	target := core.ThisMachineOS()
+	if launch.Harness != core.HarnessKindClaude || launch.HarnessHome == "" || launch.LaunchCredentials(target) == core.LaunchNativeLogin {
+		return nil
+	}
+	if core.HasParentDirForSSH(target, launch.HarnessHome) {
+		return nil
+	}
+	home, err := filepath.Abs(launch.HarnessHome)
+	if err != nil {
+		return err
+	}
+	anchor, expected := filepath.Dir(home), root
+	parts := []string{filepath.Base(home)}
+	if parts[0] != "profile" {
+		workers, id := filepath.Dir(root), filepath.Base(root)
+		if filepath.Base(workers) != "workers" || core.ValidateSessionID(id) != nil || filepath.Base(anchor) != "profiles" || parts[0] != id {
+			return nil
+		}
+		anchor, expected = filepath.Dir(anchor), filepath.Dir(workers)
+		parts = []string{"profiles", id}
+	}
+	err = removeStagedLogin(expected, anchor, parts, launch.Harness.CredentialFileName())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// Ancestor links are allowed when both paths name the same directory.
+// Below it, keep removal bound to the directories we checked, even if a
+// profile is replaced with a link to the user's personal home.
+func removeStagedLogin(expected, anchor string, parts []string, filename string) error {
+	parent, err := os.OpenRoot(expected)
+	if err != nil {
+		return err
+	}
+	defer parent.Close() //nolint:errcheck // read-only directory handle
+	actual, err := os.OpenRoot(anchor)
+	if err != nil {
+		return err
+	}
+	defer actual.Close() //nolint:errcheck // read-only directory handle
+	want, err := parent.Stat(".")
+	if err != nil {
+		return err
+	}
+	got, err := actual.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(want, got) {
+		return nil
+	}
+	for _, part := range parts {
+		info, err := parent.Lstat(part)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || core.ModeIsLink(info.Mode()) {
+			return nil
+		}
+		parent, err = core.OpenCheckedDirectory(parent, part, info)
+		if err != nil {
+			return err
+		}
+		defer parent.Close() //nolint:errcheck // read-only directory handle
+	}
+	return parent.Remove(filename)
+}
+
 func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) (runErr error) {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
@@ -1917,8 +1988,14 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		return err
 	}
 	root = resolveRelativeWorkerRoot(root, startupDirectory)
-	initializeLaunchEnvironment(&config, startupDirectory)
 	checkpointOnly := config.RunMode == core.WorkerRunModeCheckpointOnly
+	if !checkpointOnly {
+		// Check the configured home before environment initialization cleans its path.
+		if err := clearUnusedClaudeLogin(root, &config); err != nil {
+			return fmt.Errorf("clear unused Claude login: %w", err)
+		}
+	}
+	initializeLaunchEnvironment(&config, startupDirectory)
 	RecordStartupStep(root, "policy")
 	if !checkpointOnly {
 		if err := enforceExecutionPolicy(&config); err != nil {

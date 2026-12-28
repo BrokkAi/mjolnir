@@ -3221,8 +3221,9 @@ type SessionRecord struct {
 	// StagedAwsProfile is the AWS profile selected when this worker's AWS
 	// configuration was staged.
 	StagedAwsProfile *string `json:"staged_aws_profile,omitempty"`
-	// LaunchedAwsProvider is the accepted Claude launch's canonical AWS
-	// switch. Empty means no Claude AWS provider, nil predates tracking.
+	// LaunchedAwsProvider holds the accepted launch's credential selection
+	// (WorkerLaunchConfig.LaunchCredentials). Legacy rows hold a Claude AWS
+	// switch, an empty string for other launches, or nil before tracking.
 	LaunchedAwsProvider *string `json:"launched_aws_provider,omitempty"`
 	BundleID            string  `json:"bundle_id"`
 	// Project is the accepted bundle for every target, including a raw

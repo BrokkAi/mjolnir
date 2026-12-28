@@ -829,6 +829,16 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	activate(pinned)
 	begin()
 	activate(pinned)
+	// A settings-only reboot changes login custody without restaging AWS.
+	for _, env := range []map[string]string{nil, {"CLAUDE_CODE_USE_VERTEX": "1"}} {
+		launch := core.WorkerLaunchConfig{Harness: core.HarnessKindClaude, HarnessHome: "profile", Environment: env}
+		choice := launch.LaunchCredentials(core.SshHostOsPosix)
+		begin()
+		must(RecordWorkerRestartAWS(ctx, id, op, nil, choice))
+		check(pinned)
+		pinned.LaunchedAwsProvider = &choice
+		activate(pinned)
+	}
 	var clear *string
 	begin()
 	must(RecordWorkerRestartAWS(ctx, id, op, &clear, ""))
