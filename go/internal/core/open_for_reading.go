@@ -9,7 +9,7 @@ import "io"
 // Windows. The error is the open or read error unwrapped, so errors.Is
 // against fs.ErrNotExist works as it does for os.ReadFile.
 func ReadSharedFile(path string) ([]byte, error) {
-	file, err := openForReading(path)
+	file, err := OpenForReading(path)
 	if err != nil {
 		return nil, err
 	}

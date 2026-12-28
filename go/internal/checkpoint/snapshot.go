@@ -1982,7 +1982,7 @@ var errCheckoutMoved = errors.New("HEAD or index changed during capture; retry t
 
 // A checkout without an index needs an absent private index too.
 func openIndex(path string) (*os.File, error) {
-	input, err := os.Open(path)
+	input, err := core.OpenForReading(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -4451,10 +4451,14 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			return SnapshotWorktree{}, nil, err
 		}
 		// Only managed restores without a history cutoff fetch submodules.
-		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, managed && !historyCutoff)
+		inspectModules := managed && !historyCutoff
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, inspectModules)
 		if errors.Is(err, errCheckoutMoved) {
 			unstable = true
-			return SnapshotWorktree{Head: head, RelativePath: relative}, nil, nil
+			// Working state is skipped, but restore still needs the live gitlinks.
+			tree = SnapshotWorktree{Head: head, RelativePath: relative}
+			err = captureTreeSubmodules(runner, directory, &tree, inspectModules)
+			return tree, nil, err
 		}
 		return tree, conflicts, err
 	}
@@ -4846,6 +4850,22 @@ func scopedValues[T any](entries []Scoped[T]) []T {
 	return values
 }
 
+func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *SnapshotWorktree, inspectModules bool) error {
+	if !inspectModules {
+		tree.InitializedSubmodules = []SnapshotSubmodule{}
+		links, err := snapshotIndexGitlinks(runner, directory)
+		tree.IndexGitlinks = links
+		return err
+	}
+	modules, err := inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false)
+	if err != nil {
+		return err
+	}
+	tree.InitializedSubmodules = snapshotNonNil(modules.initialized)
+	tree.IndexGitlinks = snapshotNonNil(modules.indexGitlinks)
+	return nil
+}
+
 // The primary checkout and linked worktrees each have their own index.
 // Read gitlinks and tracked edits from the same copy, even during live sync.
 func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool) (SnapshotWorktree, []string, error) {
@@ -4855,19 +4875,8 @@ func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, direc
 	}
 	defer frozen.index.remove()
 	tree := SnapshotWorktree{Head: head, RelativePath: relative}
-	if inspectModules {
-		modules, err := inspectSnapshotSubmodules(frozen, directory, CheckoutKey{CheckoutPath: relative}, nil, false)
-		if err != nil {
-			return SnapshotWorktree{}, nil, err
-		}
-		tree.InitializedSubmodules = snapshotNonNil(modules.initialized)
-		tree.IndexGitlinks = snapshotNonNil(modules.indexGitlinks)
-	} else {
-		tree.InitializedSubmodules = []SnapshotSubmodule{}
-		tree.IndexGitlinks, err = snapshotIndexGitlinks(frozen, directory)
-		if err != nil {
-			return SnapshotWorktree{}, nil, err
-		}
+	if err := captureTreeSubmodules(frozen, directory, &tree, inspectModules); err != nil {
+		return SnapshotWorktree{}, nil, err
 	}
 	state, conflicts, err := frozen.workingState()
 	if err != nil {

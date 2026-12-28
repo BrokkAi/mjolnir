@@ -1772,7 +1772,12 @@ func collectBundle[B repositoryPayloadBody](f *frozenCheckout, revisions gitRevi
 			return empty, err
 		}
 		defer core.RemoveAllLeftover(dir, core.LeftoverScratch)
-		if err := os.WriteFile(filepath.Join(dir, "commondir"), []byte(common+"\n"), 0600); err != nil {
+		// Git trims trailing CR/LF from commondir. A final "." component
+		// keeps whitespace inside the path without changing the directory.
+		if !os.IsPathSeparator(common[len(common)-1]) {
+			common += "/"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "commondir"), []byte(common+".\n"), 0600); err != nil {
 			return empty, err
 		}
 		// Git needs a HEAD to recognize the directory. Let its ref backend

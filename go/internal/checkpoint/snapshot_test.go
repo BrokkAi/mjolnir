@@ -5802,21 +5802,28 @@ func (w *checkoutRaceWriter) Run(repo string, command *GitCommand) (GitOutput, e
 
 func TestCaptureHeadIndexRace(t *testing.T) {
 	t.Parallel()
-	testCaptureHeadIndexRace(t, "clean", "dirty")
-}
-
-func testCaptureHeadIndexRace(t *testing.T, changes ...string) {
-	t.Helper()
 	for _, mode := range []string{"live", "prepared"} {
-		for _, change := range changes {
+		for _, change := range []string{"clean", "dirty", "replace index"} {
 			for _, tree := range []string{"primary", "linked"} {
 				t.Run(mode+"/"+change+"/"+tree, func(t *testing.T) {
 					t.Parallel()
-					r := newSnapRepo(t)
+					r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+					managed := mode == "live" && change == "replace index"
+					var modules []SnapshotSubmodule
+					var links []SnapshotGitlink
+					if managed {
+						sub := addSubmodule(r, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+						commit := snapGit(sub, "rev-parse", "HEAD")
+						modules = []SnapshotSubmodule{{Path: "sub", Commit: commit}}
+						links = []SnapshotGitlink{{Path: "sub", Commit: commit}}
+					}
 					target := r.checkout
 					if tree == "linked" {
 						target = filepath.Join(r.checkout, "lane")
 						snapGit(r.checkout, "worktree", "add", "-b", "lane", target)
+						if managed {
+							snapGit(target, "submodule", "update", "--init")
+						}
 					}
 					w := &checkoutRaceWriter{target: target, dirty: change == "dirty", replaceIndex: change == "replace index"}
 					if w.replaceIndex {
@@ -5841,22 +5848,28 @@ func testCaptureHeadIndexRace(t *testing.T, changes ...string) {
 						}
 						return
 					}
-					m := snapMust(CaptureLiveWorkspaceSnapshot(w, r.checkout, pack, nil, nil)).Metadata
+					m := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(w, r.checkout, pack, nil, nil, nil, false, managed)).Metadata
 					if !w.changed.Load() {
 						t.Fatal("writer did not run")
 					}
 					if !w.replaceIndex && !w.returned.Load() {
 						t.Fatal("writer did not return to the original branch")
 					}
-					if !m.WorkingStateSkipped || m.WorkingState != nil || !slices.Contains(m.Notices, "HEAD or refs changed during capture; tracked working state was omitted.") || len(m.IndexGitlinks)+len(m.InitializedSubmodules) != 0 {
+					if !m.WorkingStateSkipped || m.WorkingState != nil || !slices.Contains(m.Notices, "HEAD or refs changed during capture; tracked working state was omitted.") || !m.HasUncommittedState {
 						t.Errorf("expected omission, got %+v", m)
+					}
+					if managed && (!slices.Equal(m.IndexGitlinks, links) || !slices.Equal(m.InitializedSubmodules, modules) || !slices.Contains(m.Notices, "Submodule sub commits, including unpushed commits, were omitted.")) {
+						t.Errorf("missing primary submodule metadata or notice: %+v", m)
 					}
 					if tree == "linked" {
 						if len(m.Worktrees) != 1 {
 							t.Fatalf("worktrees: %+v", m.Worktrees)
 						}
 						lane := m.Worktrees[0]
-						if !lane.WorkingStateSkipped || lane.WorkingState != nil || len(lane.IndexGitlinks)+len(lane.InitializedSubmodules) != 0 {
+						if managed && (!slices.Equal(lane.IndexGitlinks, links) || !slices.Equal(lane.InitializedSubmodules, modules)) {
+							t.Errorf("missing linked submodule metadata: %+v", lane)
+						}
+						if !lane.WorkingStateSkipped || lane.WorkingState != nil || !lane.HasUncommittedState {
 							t.Errorf("expected linked omission, got %+v", lane)
 						}
 					}
