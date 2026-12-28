@@ -37,7 +37,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
 )
+
+func TestMain(m *testing.M) {
+	// Fixtures install this test binary as a session's worker, so it runs
+	// worker commands as the worker does and never runs its suite for one.
+	if len(os.Args) >= 2 && os.Args[1] == "worker" {
+		os.Exit(workerbin.Main())
+	}
+	os.Exit(sessionruntime.RunWithAWSHelperFixture(m.Run))
+}
 
 // preemptActiveLifecycle is `RuntimeState::preempt_active_lifecycle`, a
 // `cfg(test)` item of resume.rs: cancel any in-flight lifecycle for the
@@ -288,7 +298,7 @@ func resumeStoreRuntimeWithManager(t *testing.T, ids ...string) (*RuntimeState, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return runtimeStateNewWithControllerLoader(manager.control, loaded, gate, upgrades.Observer(), nil, controller.ControllerLoad), manager
+	return runtimeStateNewWithControllerLoader(manager.control, loaded, gate, upgrades.Observer(), controller.ControllerLoad), manager
 }
 
 // resumeMust fails the test on an error Rust's `unwrap()` turns into a panic.
@@ -477,6 +487,39 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 		if err == nil || !strings.HasSuffix(err.Error(), test.refusal) {
 			t.Errorf("%v: Resume = %v, want %q", test.view, err, test.refusal)
 		}
+	}
+}
+
+// Hard-won: #3184: Resume exposed an internal cleanup failure without saying where to recover the checkout.
+func TestResumeNamesTheStoppedCheckoutToCopyBeforeDestroy(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	var container core.ContainerTemplate
+	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
+	target := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test", ExtraArgs: []string{}}, ContainerTemplate: container}
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["remote"] = target
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := runtimeTestSession(strings.Repeat("1", 32), core.DefaultWorkspaceID, core.SessionStateStopped)
+	session.TargetTemplateID = "remote"
+	settings := core.TargetRuntimeSettingsFromTemplate(target)
+	session.TargetRuntime = &settings
+	containerID, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID))
+	if want := session.KeptCheckoutRefusal().Error(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Resume = %v, want guidance %q", err, want)
+	}
+	stored := resumeDurableRecord(t, session.ID)
+	if stored.State != core.SessionStateStopped || !reflect.DeepEqual(stored.Target, session.Target) {
+		t.Fatalf("Resume left %s with target %#v, want the stopped container retained", stored.State, stored.Target)
 	}
 }
 
@@ -2869,7 +2912,7 @@ func resumeStartDeferredCleanupTest(t *testing.T, root string) (*RuntimeState, *
 	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
 	current, err := controller.ControllerLoad()
 	resumeMust(t, err)
-	return runtimeStateNewWithControllerLoader(remote.Control, current, recovery, upgrades.Observer(), nil, controller.ControllerLoad), upgrades
+	return runtimeStateNewWithControllerLoader(remote.Control, current, recovery, upgrades.Observer(), controller.ControllerLoad), upgrades
 }
 
 // resumeWaitForCleanupRemoval is `wait_for_cleanup_removal`: the process ids

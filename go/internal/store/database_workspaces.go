@@ -290,6 +290,10 @@ func ListWorkspacesListingFrom(path string) (WorkspaceListing, error) {
 		return WorkspaceListing{}, err
 	}
 	defer tx.Rollback()
+	return workspaceListingWith(tx)
+}
+
+func workspaceListingWith(tx Queryer) (WorkspaceListing, error) {
 	workspaces, err := queryWorkspacesWith(tx, "")
 	if err != nil {
 		return WorkspaceListing{}, err

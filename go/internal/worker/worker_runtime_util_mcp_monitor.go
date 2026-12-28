@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,6 +95,15 @@ func utilMCPExitDebug(state *exec.ExitError, err error) string {
 	return "Ok(" + utilMCPSuccessStatusDebug + ")"
 }
 
+const (
+	monitorReadSize       = 4096
+	monitorFlushThreshold = 16384
+)
+
+func monitorOutputPrefix(taskID, description string) string {
+	return fmt.Sprintf("[mj-util monitor %s: %s]\n", taskID, description)
+}
+
 // utilMCPMonitorStart starts a monitor and answers its description, which has
 // the ID that stops it. starting ends with the service, and earlier when nobody
 // waits for that answer any more. The start then ends too. A monitor that has
@@ -106,6 +116,14 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 	command, err := utilMCPRequired(arguments, "command")
 	if err != nil {
 		return nil, err
+	}
+	taskID := utilMCPID()
+	prefix := monitorOutputPrefix(taskID, description)
+	// One read can push a batch just below the threshold over it.
+	// NUL expands to six JSON bytes, the most any input byte can cost.
+	const maxBatch = monitorFlushThreshold - 1 + monitorReadSize
+	if err := validateUtilityWake(prefix + strings.Repeat("\x00", maxBatch)); err != nil {
+		return nil, fmt.Errorf("shorten the monitor description: %w", err)
 	}
 	var timeout uint64
 	if persistent, _ := utilMCPBool(arguments, "persistent"); !persistent {
@@ -149,7 +167,6 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		return nil, errors.New("relay session is quiescing")
 	}
 	defer guard.release()
-	taskID := utilMCPID()
 	s.monitorsMu.Lock()
 	if s.ctx.Err() != nil {
 		s.monitorsMu.Unlock()
@@ -248,7 +265,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			chunks := make(chan []byte)
 			go func() {
 				defer close(chunks)
-				buffer := make([]byte, 4096)
+				buffer := make([]byte, monitorReadSize)
 				// Until the command exits, the reader waits for delivery, which
 				// holds the command back. Afterwards it reads what the pipe
 				// still holds without waiting, so the time allowed for that is
@@ -307,9 +324,9 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 				if ctx.Err() != nil {
 					return
 				}
-				if end || len(batch) >= 16384 || flush {
+				if end || len(batch) >= monitorFlushThreshold || flush {
 					if chunk, ok := utilMCPTakeUTF8Chunk(&batch, end); ok {
-						text := fmt.Sprintf("[mj-util monitor %s: %s]\n%s", taskID, description, chunk)
+						text := prefix + chunk
 						// The retry runs every second until the relay takes
 						// the wake: report a failure when it is new and when
 						// it clears, not on every attempt.
@@ -344,7 +361,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 								return
 							}
 							if err != nil {
-								if reason := monitorWakeFailureReason(err); reason == failing {
+								if reason := wakeFailureReason(err); reason == failing {
 									slog.Debug("monitor output wake still not accepted", "task_id", taskID, "error", err)
 								} else {
 									failing = reason
@@ -516,7 +533,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 					break
 				}
 				if err != nil {
-					if reason := monitorWakeFailureReason(err); reason == failing {
+					if reason := wakeFailureReason(err); reason == failing {
 						slog.Debug("monitor completion wake still not accepted", "task_id", taskID, "error", err)
 					} else {
 						failing = reason
@@ -574,16 +591,4 @@ func utilMCPMonitorStop(ctx context.Context, s *utilMCPService, id string) (any,
 		return nil, errors.New("monitor already finished")
 	}
 	return jsonvalue.Object{{Key: "task_id", Value: id}, {Key: "stopped", Value: true}}, nil
-}
-
-// monitorWakeFailureReason is what a repeated wake failure is compared by: a
-// refusal's code and message, which unlike its text do not name the
-// attempt's key, or else the error's text. A refusal such as a full mailbox
-// or a quiesced relay clears by itself, so every failure is retried.
-func monitorWakeFailureReason(err error) string {
-	var refused *mailboxEventRefusal
-	if errors.As(err, &refused) {
-		return string(refused.refusal.Code) + ": " + refused.refusal.Message
-	}
-	return err.Error()
 }

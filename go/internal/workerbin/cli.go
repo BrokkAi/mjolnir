@@ -615,6 +615,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var suspendOrigins workerCommandSuspendOrigins
 	var pollSuspendWorker workerCommandPollSuspendWorker
 	var windowsGit workerCommandWindowsGit
+	var publicationRefs workerCommandPublicationRefs
 	var windowsMemorySeed workerCommandWindowsMemorySeed
 	var stop workerCommandStop
 	var quiesce workerCommandQuiesce
@@ -747,6 +748,12 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			nil, func() workerCommand { return workerCommandBuildID{} }),
 		leaf("git-cache", "Run one operation on this host's Git clone cache, read as JSON from standard input", true,
 			nil, func() workerCommand { return workerCommandGitCache{} }),
+		leaf("publication-refs", "Verify a repository origin and return publication refs", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &publicationRefs.Repository, "repository", "")
+				flag(flags, &publicationRefs.HostSSH, "host_ssh", "Use host SSH configuration", false)
+				flag(flags, &publicationRefs.VerifyOnly, "verify_only", "Check origin without contacting it", false)
+			}, func() workerCommand { return publicationRefs }),
 		leaf("discover-config", "Discover profile model choices without submitting a prompt", false,
 			func(flags *pflag.FlagSet) { path(flags, &discoverConfig.spec, "spec", "") },
 			func() workerCommand { return discoverConfig }),

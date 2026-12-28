@@ -1656,7 +1656,12 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 		}
 		return l10n.T(" Interrupt work to suspend? "), lines
 	case ConfirmationCloseFailed:
-		lines := []chat.Line{sessionLine(c.SessionID, sessionName, width), chat.RawLine("")}
+		lines := []chat.Line{
+			sessionLine(c.SessionID, sessionName, width),
+			chat.RawLine(""),
+			chat.StyledLine(l10n.T("Without a checkpoint, work stored only in the deleted environment is lost forever."), warning),
+			chat.RawLine(""),
+		}
 		lines = append(lines, dialogsMessageLines(l10n.F("Suspension failed: %s", c.Error), warning)...)
 		if nestedRepositoryCheckpointFailure(c.Error) {
 			lines = append(lines,

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -13,28 +14,43 @@ func (r *RuntimeState) priorityAction(ctx context.Context, req core.PriorityActi
 	if req.SessionID == "" || req.ItemID == "" {
 		return core.PriorityActionResult{}, core.RefusalUnusablef("session and item are required")
 	}
-	if req.Action == core.PriorityActionAcknowledgeWork {
+	var err error
+	switch req.Action {
+	case core.PriorityActionAcknowledgeWork:
 		if req.EpisodeID == "" {
 			return core.PriorityActionResult{}, core.RefusalUnusablef("episode is required")
 		}
-		changed, err := blocking(ctx, func() (bool, error) {
-			return store.DismissWorkComplete(req.SessionID, req.EpisodeID, core.EpochMillis())
-		})
-		if err != nil {
-			return core.PriorityActionResult{}, err
-		}
-		if changed {
-			r.publishRevision()
-		}
-		return r.priorityActionResult()
-	}
-	if req.Action != core.PriorityActionDismiss {
+		err = r.dismissPriorityWork(ctx, req.SessionID, req.EpisodeID)
+	case core.PriorityActionDismiss:
+		err = r.dismissPriorityFollowUp(ctx, req.SessionID, req.ItemID)
+	default:
 		return core.PriorityActionResult{}, core.RefusalUnusablef("invalid priority action")
 	}
-	if err := r.dismissPriorityFollowUp(ctx, req.SessionID, req.ItemID); err != nil {
+	if err != nil {
 		return core.PriorityActionResult{}, err
 	}
-	return r.priorityActionResult()
+
+	// The dismissal is saved. If we cannot project it, zero revisions tell
+	// clients there is no marker to wait for on either feed.
+	result := core.PriorityActionResult{Incarnation: r.activity.incarnation}
+	view, err := r.runtimePublication()
+	if err != nil {
+		slog.Warn("could not refresh priority views after a dismissal", "session_id", req.SessionID, "error", err)
+		return result, nil
+	}
+	if notifications := view.PriorityNotifications; notifications != nil {
+		if notifications.Incarnation != "" {
+			result.Incarnation = notifications.Incarnation
+		}
+		result.NotificationsRevision = notifications.Revision
+	}
+	if activity := view.PriorityActivity; activity != nil {
+		if activity.Incarnation != "" {
+			result.Incarnation = activity.Incarnation
+		}
+		result.ActivityRevision = activity.Revision
+	}
+	return result, nil
 }
 
 func (r *RuntimeState) dismissPriorityFollowUp(ctx context.Context, sessionID, itemID string) error {
@@ -88,28 +104,15 @@ func (r *RuntimeState) dismissPriorityFollowUp(ctx context.Context, sessionID, i
 		})
 		return err
 	}
-	changed, err := blocking(ctx, func() (bool, error) { return store.DismissWorkComplete(sessionID, id, core.EpochMillis()) })
-	if err != nil {
-		return err
-	}
-	if changed {
-		r.publishRevision()
-	}
-	return nil
+	return r.dismissPriorityWork(ctx, sessionID, id)
 }
 
-func (r *RuntimeState) priorityActionResult() (core.PriorityActionResult, error) {
-	if _, err := r.captureRuntime(); err != nil {
-		return core.PriorityActionResult{}, err
+func (r *RuntimeState) dismissPriorityWork(ctx context.Context, sessionID, episodeID string) error {
+	changed, err := blocking(ctx, func() (bool, error) {
+		return store.DismissWorkComplete(sessionID, episodeID, core.EpochMillis())
+	})
+	if err == nil && changed {
+		r.publishRevision()
 	}
-	history := r.feed.Lock()
-	defer r.feed.Unlock()
-	result := core.PriorityActionResult{Incarnation: history.incarnation}
-	if history.full.PriorityNotifications != nil {
-		result.NotificationsRevision = history.full.PriorityNotifications.Revision
-	}
-	if history.full.PriorityActivity != nil {
-		result.ActivityRevision = history.full.PriorityActivity.Revision
-	}
-	return result, nil
+	return err
 }

@@ -654,17 +654,26 @@ func chatRemoteResultFailureMessage(result chatRemoteResult) (string, bool) {
 	return err.Error(), true
 }
 
+func logDetachedChatFailure(result chatRemoteResult, stage string) {
+	message, failed := chatRemoteResultFailureMessage(result)
+	if !failed {
+		return
+	}
+	level := slog.LevelError
+	if _, sync := result.(chatRemoteResultSync); sync {
+		// Cold-open sync is automatic. The session actor logs its own failure.
+		level = slog.LevelDebug
+	}
+	slog.Log(context.Background(), level, "detached chat operation failed", "stage", stage, "error", message)
+}
+
 func publishChatRemoteResult(results *async.Unbounded[chatRemoteResult], attached *atomic.Bool, result chatRemoteResult) {
 	if !attached.Load() {
-		if message, ok := chatRemoteResultFailureMessage(result); ok {
-			slog.Error("detached chat operation failed", "error", message)
-		}
+		logDetachedChatFailure(result, "detached")
 		return
 	}
 	if err := results.Send(result); err != nil {
-		if message, ok := chatRemoteResultFailureMessage(result); ok {
-			slog.Error("chat operation failed after its UI closed", "error", message)
-		}
+		logDetachedChatFailure(result, "UI closed")
 	}
 }
 
@@ -734,9 +743,7 @@ func (r *remoteResults) close() {
 		if !ok {
 			return
 		}
-		if message, failed := chatRemoteResultFailureMessage(result); failed {
-			slog.Error("chat operation failed while detaching", "error", message)
-		}
+		logDetachedChatFailure(result, "detaching")
 	}
 }
 
@@ -825,9 +832,7 @@ func (s *chatRemoteSupervisor) transferResults(updates *async.Unbounded[composer
 				return
 			}
 			if err := updates.Send(composerIoUpdateRemote{result: result}); err != nil {
-				if message, failed := chatRemoteResultFailureMessage(result); failed {
-					slog.Error("chat operation failed after its composer closed", "error", message)
-				}
+				logDetachedChatFailure(result, "composer closed")
 				return
 			}
 		}

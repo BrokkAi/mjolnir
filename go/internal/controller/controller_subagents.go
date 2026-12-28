@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -18,9 +19,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+type OrchestratorRegistration struct {
+	Relation           core.SubagentRecord
+	Created            bool
+	ProjectNoticeWords *l10n.Message
+}
+
 type OrchestratorPlacement struct {
-	TargetID string
-	BundleID string
+	projectNoticeWords *l10n.Message
+	LaunchProject      *LaunchProject
+	TargetID           string
+	BundleID           string
 	// Bundle is the saved definition of BundleID when the spawn created or
 	// reused that project, checked under the config lock as the child is
 	// recorded (lockSavedBundle). It is nil when BundleID is the parent's,
@@ -182,12 +191,12 @@ func (c *Controller) RegisterSubagentWithManager(request sessiontypes.RegisterSu
 	return c.registerSubagentInner(request, nil, manager)
 }
 
-func (c *Controller) RegisterOrchestratorWithManager(request sessiontypes.RegisterSubagentRequest, placement OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, error) {
+func (c *Controller) RegisterOrchestratorWithManager(request sessiontypes.RegisterSubagentRequest, placement OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (OrchestratorRegistration, error) {
 	if !request.Orchestrator {
-		return core.SubagentRecord{}, errors.New("owning child must be an orchestrator")
+		return OrchestratorRegistration{}, errors.New("owning child must be an orchestrator")
 	}
-	record, _, err := c.registerSubagentInner(request, &placement, manager)
-	return record, err
+	record, created, err := c.registerSubagentInner(request, &placement, manager)
+	return OrchestratorRegistration{Relation: record, Created: created, ProjectNoticeWords: placement.projectNoticeWords}, err
 }
 
 func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagentRequest, placement *OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, bool, error) {
@@ -469,25 +478,24 @@ func (c *Controller) registerSubagentAfterLookup(request sessiontypes.RegisterSu
 		defer registration.Close()
 	}
 	maximum := c.Config.Subagents.MaxConcurrent
-	winner, created, err := func() (core.SubagentRecord, bool, error) {
-		if placement != nil && placement.Bundle != nil {
-			guard, err := lockSavedBundle(placement.BundleID, *placement.Bundle)
-			if err != nil {
-				return core.SubagentRecord{}, false, err
-			}
-			defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-		}
-		return store.RegisterSubagentWithStartupAdmitted(
-			&session,
-			&relation,
-			startup,
-			reportDir,
-			&category,
-			ownsEnvironment,
-			&maximum,
-			request.ReplacesOracle,
+	var winner core.SubagentRecord
+	var created bool
+	save := func(register store.RegisterProject) (bool, error) {
+		var err error
+		winner, created, err = store.RegisterSubagentWithProject(
+			&session, &relation, startup, reportDir, &category, ownsEnvironment,
+			&maximum, request.ReplacesOracle, register,
 		)
-	}()
+		return created, err
+	}
+	switch {
+	case placement != nil && placement.LaunchProject != nil:
+		placement.projectNoticeWords, err = admitLaunchProject(placement.LaunchProject, &session, save)
+	case placement != nil && placement.Bundle != nil:
+		err = recordLaunch(*placement.Bundle, &session, save)
+	default:
+		_, err = save(nil)
+	}
 	if err != nil {
 		// The registration write counted the live children itself; its
 		// refusal names exactly those, not what this older view remembers.
@@ -593,19 +601,22 @@ func initialStartupDeliveries(relation *core.SubagentRecord, fastMode bool) ([]s
 		FastMode: fastMode,
 		Prompt:   &relation.InitialPrompt,
 	})
+	return encodeStartupDeliveries(relation.ChildSessionID, &groupID, steps)
+}
+
+func encodeStartupDeliveries(sessionID string, groupID *string, steps []store.StartupStepEntry) ([]store.StartupDelivery, error) {
 	deliveries := make([]store.StartupDelivery, 0, len(steps))
 	for _, step := range steps {
 		stepJSON, err := core.SerdeJSON(step.Step)
 		if err != nil {
 			return nil, err
 		}
-		group := groupID
 		deliveries = append(deliveries, store.StartupDelivery{
-			SessionID:       relation.ChildSessionID,
+			SessionID:       sessionID,
 			CommandID:       step.CommandID,
 			StepJSON:        string(stepJSON),
 			Phase:           "pending",
-			GroupID:         &group,
+			GroupID:         groupID,
 			AcceptedOrdinal: nil,
 			Error:           nil,
 		})

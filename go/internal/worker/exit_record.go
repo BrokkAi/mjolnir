@@ -15,6 +15,7 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,7 +40,11 @@ const ReservedExitRecordBytes = 16 * 1024
 //
 // The failure is logged first so the record's recent log carries it.
 func RecordWorkerError(root string, err error) {
-	slog.Error("Mjolnir worker exited with an error", "error", err.Error())
+	level := slog.LevelError
+	if errors.Is(err, context.Canceled) {
+		level = slog.LevelDebug
+	}
+	slog.Log(context.Background(), level, "Mjolnir worker exited with an error", "error", err.Error())
 	if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
 		return
 	}

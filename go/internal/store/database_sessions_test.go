@@ -936,3 +936,45 @@ func TestClosingCancelRequested(t *testing.T) {
 	dtOK(t, RecordClosingCancelRequested(&r))
 	dtTrue(t, !dtMust(LoadClosingCancelRequested(r.ID)))
 }
+
+func TestStoppedSuspendRetainsOnlyOriginalDiscardConsent(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+
+	confirmed := &core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true}
+	unconfirmed := &core.SuspendConsent{WithoutCheckpoint: true}
+	for _, tc := range []struct {
+		id       string
+		accepted *core.SuspendConsent
+		retry    *core.SuspendConsent
+		want     *core.SuspendConsent
+	}{
+		{"resume", confirmed, unconfirmed, confirmed},
+		{"cleanup", confirmed, nil, confirmed},
+		{"unconfirmed", unconfirmed, confirmed, nil},
+	} {
+		record := session(tc.id, "project")
+		record.State = core.SessionStateRunning
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + tc.id)}
+		dtOK(t, SaveSession(&record))
+		dtOK(t, SaveSuspensionIntent(&record, nil, tc.accepted))
+		record.State = core.SessionStateStopped
+		dtOK(t, SaveSuspendedSession(&record))
+		dtOK(t, RecordClosingCancelRequested(&record))
+		dtTrue(t, !dtMust(LoadClosingCancelRequested(record.ID)))
+		dtOK(t, SaveSession(&record))
+		dtOK(t, SaveLifecycleSession(&record))
+		dtOK(t, SaveSuspensionIntent(&record, nil, tc.retry))
+		dtEqual(t, dtMust(LoadClosingConsent(record.ID)), tc.want, tc.id)
+
+		if tc.id == "cleanup" {
+			record.Target = nil
+			dtOK(t, SaveLifecycleSession(&record))
+		} else {
+			record.State = core.SessionStateRunning
+			dtOK(t, SaveSession(&record))
+		}
+		dtTrue(t, dtMust(LoadClosingConsent(record.ID)) == nil)
+	}
+}

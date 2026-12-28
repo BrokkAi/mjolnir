@@ -10,8 +10,9 @@
 // of (ultraviolet's cancellable reader and terminal reader), with the ESC
 // bytes that are the Escape key decided as crossterm decides them.
 //
-// Terminal modes are written as crossterm writes them (same sequences, same
-// order), so a terminal sees the same session from either build.
+// Terminal modes use crossterm's sequences, except the Kitty keyboard
+// enhancement push happens after entering the alternate screen so it lands
+// on the alternate screen's own flag stack (matching restoreLocked's pop).
 
 package cli
 
@@ -219,15 +220,9 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 	if termination.Err() != nil {
 		return errTerminalEntryInterrupted
 	}
-	// Legacy terminal input encodes Ctrl+I as the same byte as Tab. Ask
-	// capable terminals to report them distinctly so both bindings work.
-	if supportsKeyboardEnhancement(termination, g) {
-		if err := take(func() error {
-			g.keyboardEnhancement = true
-			return g.writeLocked(keyboardEnhancementPush)
-		}); err != nil {
-			return l10n.Errorf("enable unambiguous terminal key reporting: %w", err)
-		}
+	keyboardEnhancement := supportsKeyboardEnhancement(termination, g)
+	if termination.Err() != nil {
+		return errTerminalEntryInterrupted
 	}
 	// Capture stays on for every surface: the app owns wheel scrolling
 	// because terminal scrollback repaints whole TUI frames and is unusably
@@ -239,6 +234,19 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 		return g.writeLocked(enterAlternateScreen + enableMouseCapture + enableBracketedPaste)
 	}); err != nil {
 		return l10n.Errorf("enter alternate screen and enable terminal input modes: %w", err)
+	}
+	// Legacy terminal input encodes Ctrl+I as Tab and Shift+Enter as plain
+	// Enter. Push Kitty disambiguation after entering the alternate screen
+	// because terminals keep independent Kitty flag stacks for the main and
+	// alternate screens: pushing before 1049h left the alternate screen in
+	// legacy mode and leaked flag 1 onto the main shell on exit.
+	if keyboardEnhancement {
+		if err := take(func() error {
+			g.keyboardEnhancement = true
+			return g.writeLocked(keyboardEnhancementPush)
+		}); err != nil {
+			return l10n.Errorf("enable unambiguous terminal key reporting: %w", err)
+		}
 	}
 	if termination.Err() != nil {
 		return errTerminalEntryInterrupted

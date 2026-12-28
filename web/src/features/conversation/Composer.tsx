@@ -219,6 +219,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     () => getDraftSaveError(session.id) !== null,
   );
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingSelectionRef = useRef<number | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -227,6 +228,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
   // Cleanup flushes unsaved text so leaving the session never loses an edit.
   useEffect(() => {
     const id = session.id;
+    pendingSelectionRef.current = null;
     setText(getPendingDraft(id) ?? '', false);
     const unsubscribe = subscribeDraftClear(id, () => setText('', false));
     let cancelled = false;
@@ -252,6 +254,11 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
   useLayoutEffect(() => {
     const element = textareaRef.current;
     if (!element) return;
+    if (pendingSelectionRef.current !== null) {
+      const caret = Math.min(pendingSelectionRef.current, element.value.length);
+      pendingSelectionRef.current = null;
+      element.setSelectionRange(caret, caret);
+    }
     element.style.height = 'auto';
     const height = Math.min(
       Math.max(element.scrollHeight || MIN_TEXTAREA_HEIGHT_PX, MIN_TEXTAREA_HEIGHT_PX),
@@ -537,6 +544,38 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     [interruptPending],
   );
 
+  const insertNewline = (target: HTMLTextAreaElement) => {
+    if (!canType) return;
+    // execCommand('insertText') keeps the browser's native undo stack and
+    // caret scroll in Chromium/Electron, firing React's onChange synchronously.
+    // Fall back to controlled state + layout-effect caret restore where it is
+    // unavailable (e.g. jsdom).
+    if (document.activeElement === target && typeof document.execCommand === 'function') {
+      const beforeStart = target.selectionStart;
+      document.execCommand('insertText', false, '\n');
+      if (target.selectionStart !== beforeStart) {
+        setPaletteDismissed(false);
+        setError(null);
+        return;
+      }
+    }
+    const current = textRef.current;
+    const pending = pendingSelectionRef.current;
+    const start = pending ?? Math.min(target.selectionStart ?? current.length, current.length);
+    const end = pending ?? Math.min(Math.max(target.selectionEnd ?? start, start), current.length);
+    const next = `${current.slice(0, start)}\n${current.slice(end)}`;
+    const caret = start + 1;
+    if (next === current) {
+      pendingSelectionRef.current = null;
+      target.setSelectionRange(caret, caret);
+    } else {
+      pendingSelectionRef.current = caret;
+      setText(next);
+    }
+    setPaletteDismissed(false);
+    setError(null);
+  };
+
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Tab' && (event.ctrlKey || event.metaKey)) return;
@@ -551,7 +590,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
         setPaletteIndex(index => (index - 1 + matches.length) % matches.length);
         return;
       }
-      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey)) {
+      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey)) {
         event.preventDefault();
         if (event.key === 'Enter' && event.repeat) { event.stopPropagation(); return; }
         acceptPalette(matches[selectedPaletteIndex]);
@@ -564,13 +603,25 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
       }
     }
     if (event.key !== 'Enter') return;
-    // Leave newlines native. Cmd/Ctrl+Enter sends even on a touch device.
-    const modified = event.metaKey || event.ctrlKey;
-    if (!modified && (event.shiftKey || coarsePointer)) return;
-    event.preventDefault();
-    // A held shortcut can outlive this composer and reach the next one.
-    if (event.repeat) { event.stopPropagation(); return; }
-    void submit(Boolean(event.shiftKey && onSendAndNext));
+    // Ctrl+Shift+Enter / Cmd+Shift+Enter runs Send & Next (desktop), and
+    // Cmd+Enter sends even on a touch device.
+    const sendAndNext = (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey;
+    const cmdSend = event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+    const plainSend = !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !coarsePointer;
+    if (sendAndNext || cmdSend || plainSend) {
+      event.preventDefault();
+      // A held shortcut can outlive this composer and reach the next one.
+      if (event.repeat) { event.stopPropagation(); return; }
+      void submit(Boolean(sendAndNext && onSendAndNext));
+      return;
+    }
+    // Leave plain Enter on touch devices and Shift+Enter native.
+    if (!event.ctrlKey && !event.altKey && !event.metaKey) return;
+    // Browsers/Electron do not insert a newline natively on Ctrl+Enter or Alt+Enter.
+    if (!event.metaKey) {
+      event.preventDefault();
+      insertNewline(event.currentTarget);
+    }
   };
 
   const onSendButtonKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
@@ -898,6 +949,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
               value={text}
               disabled={!canType}
               onChange={event => {
+                pendingSelectionRef.current = null;
                 setText(event.target.value);
                 setPaletteDismissed(false);
                 setError(null);

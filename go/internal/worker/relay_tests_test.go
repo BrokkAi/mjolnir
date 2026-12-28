@@ -6487,6 +6487,161 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 	}
 }
 
+// A Decision Card answer, or a question about an open card, is the user's
+// own input. A busy Codex turn takes it as a steer whenever Codex can steer,
+// in either mailbox delivery mode and past a queued follow-up that cannot
+// steer, while parent messages keep their own rules. Nothing reserves user
+// mail for the steer: when no steer takes it, the PostToolUse hook or the next
+// prompt still delivers it.
+func TestCodexSteersUserMailWithoutReservingIt(t *testing.T) {
+	card := core.DecisionCard{DecisionID: "dec-1", Headline: "Ship it?"}
+	question, err := core.ValidateDecisionQuestion(card, "Why now?", 1, 1)
+	rtNoErr(err)
+	answer := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindNote, "", "Go ahead.", 2)
+	parent := mailboxFixtureEvent("verified-parent", true)
+	peer := mailboxFixtureEvent("concurrent-peer", true)
+	peer.Body = core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+		Text: "untrusted peer text",
+	}
+	keys := func(contexts []core.MailboxHookContext) []string {
+		out := make([]string, 0, len(contexts))
+		for _, context := range contexts {
+			out = append(out, context.Key)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		mode core.MailboxDeliveryMode
+		// returned gives the steer back unsent.
+		returned bool
+		// baseline holds a queued follow-up behind a live-baseline wait.
+		baseline bool
+		// manual turns automatic steering off behind a queued follow-up.
+		manual bool
+	}{
+		{name: "tool boundary", mode: core.MailboxDeliveryModeToolBoundary},
+		{name: "tool boundary returned steer", mode: core.MailboxDeliveryModeToolBoundary, returned: true},
+		{name: "turn boundary", mode: core.MailboxDeliveryModeTurnBoundary},
+		{name: "tool boundary live baseline", mode: core.MailboxDeliveryModeToolBoundary, baseline: true},
+		{name: "turn boundary live baseline", mode: core.MailboxDeliveryModeTurnBoundary, baseline: true},
+		{name: "tool boundary manual steering", mode: core.MailboxDeliveryModeToolBoundary, manual: true},
+		{name: "turn boundary manual steering", mode: core.MailboxDeliveryModeTurnBoundary, manual: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+			setVerdictHarness(t, relay, core.HarnessKindCodex)
+			relay.SetMailboxDeliveryMode(tc.mode)
+			relay.SetSteeringSupported(rtBool(true))
+			relay.SetAutomaticSteering(!tc.manual)
+			relay.setAcpReady(true)
+			queuePrompt(t, relay, "initial-prompt", "work")
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+			var cut *LiveBaselineReceiver
+			if tc.baseline {
+				cut = relay.ReserveLiveBaseline()
+			}
+			if tc.baseline || tc.manual {
+				queuePrompt(t, relay, "follow-up", "and then this")
+			}
+			for i, event := range []core.MailboxEvent{parent, peer, question, answer} {
+				submitRelay(relay, fmt.Sprintf("deliver-%d", i), core.RelayCommandDeliverMailboxEvent{Event: event})
+			}
+			rtNoClaims(t, relay)
+			steer := rtMust(relay.ClaimPendingMailboxSteer(true))
+			hook, ok := rtMust(relay.DrainMailbox("PostToolUse", nil)).(core.RelayResponsePayloadMailboxDrained)
+			if !ok {
+				t.Fatal("expected a PostToolUse response")
+			}
+			toolBoundary := tc.mode == core.MailboxDeliveryModeToolBoundary
+
+			if tc.manual {
+				if steer != nil {
+					t.Fatalf("steered with automatic steering off: %#v", steer)
+				}
+				if toolBoundary {
+					rtEqual(t, keys(hook.Contexts), []string{peer.Key, question.Key, answer.Key})
+					acknowledgeMailboxForTest(t, relay, "hook-ack", *hook.LeaseID)
+					rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{parent})
+					return
+				}
+				rtEqual(t, hook.Count, 0)
+				finishPrompt(relay, "initial-prompt")
+				claims := rtMust(relay.ClaimPendingCommands(true))
+				if len(claims) != 1 || claims[0].CommandID != "follow-up" || claims[0].HiddenPromptContext == nil {
+					t.Fatalf("the follow-up did not carry the user's mail: %#v", claims)
+				}
+				rtEqual(t, *claims[0].HiddenPromptContext, core.RenderMailboxEvents([]core.MailboxEvent{peer, question, answer}))
+				rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{parent})
+				return
+			}
+
+			if steer == nil {
+				t.Fatal("the busy turn took no steer")
+			}
+			// A parent message steers only on tool-boundary delivery with
+			// nothing queued ahead of it.
+			steered := []core.MailboxEvent{question, answer}
+			if toolBoundary && !tc.baseline {
+				steered = []core.MailboxEvent{parent, question, answer}
+			}
+			if len(steer.Prompt) != 1 || steer.Prompt[0].Text == nil {
+				t.Fatalf("the steer is not one text block: %#v", steer.Prompt)
+			}
+			rtEqual(t, steer.Prompt[0].Text.Text, core.RenderMailboxEvents(steered))
+			if toolBoundary {
+				rtEqual(t, keys(hook.Contexts), []string{peer.Key})
+				acknowledgeMailboxForTest(t, relay, "hook-ack", *hook.LeaseID)
+			} else {
+				rtEqual(t, hook.Count, 0)
+			}
+
+			if tc.returned {
+				// The hook takes the user's mail the steer gave back;
+				// the parent message stays reserved for its own turn.
+				rtNoErr(relay.ReleaseMailboxSteer(steer.LeaseID, ""))
+				again, ok := rtMust(relay.DrainMailbox("PostToolUse", nil)).(core.RelayResponsePayloadMailboxDrained)
+				if !ok {
+					t.Fatal("expected a PostToolUse response")
+				}
+				rtEqual(t, keys(again.Contexts), []string{question.Key, answer.Key})
+				acknowledgeMailboxForTest(t, relay, "returned-hook-ack", *again.LeaseID)
+				rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{parent})
+				return
+			}
+			rtEqual(t, rtMust(relay.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID)), true)
+			var pending []core.MailboxEvent
+			if len(steered) == 2 {
+				pending = append(pending, parent)
+			}
+			if !toolBoundary {
+				pending = append(pending, peer)
+			}
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, pending)
+			rtEqual(t, len(relay.snapshot.DelegatedParentInstructions), len(steered)-2)
+			if tc.baseline {
+				// The steer reached the running turn; the cut still
+				// waits for it and keeps the held follow-up queued.
+				rtNoCut(t, cut)
+				finishPrompt(relay, "initial-prompt")
+				rtEqual(t, rtCut(t, cut).Queue[0].CommandID, "follow-up")
+				return
+			}
+			if toolBoundary {
+				return
+			}
+			// A turn-boundary parent message still waits for its own wake.
+			finishPrompt(relay, "initial-prompt")
+			claims := rtMust(relay.ClaimPendingCommands(true))
+			if len(claims) != 1 {
+				t.Fatalf("expected an idle parent-only wake: %#v", claims)
+			}
+			rtEqual(t, claims[0].Command, core.RelayCommand(core.RelayCommandMailboxWake{Events: []core.MailboxEvent{parent}}))
+		})
+	}
+}
+
 func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "old"))

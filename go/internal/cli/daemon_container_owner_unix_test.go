@@ -23,12 +23,13 @@ const engineOwnerVariable = "MJ_TEST_ENGINE_OWNER"
 // blockingEngineScript is an engine whose command named by engineOwnerVariable
 // runs until the test creates the file "release". Its ps lists the container
 // MJ_TEST_ENGINE_LISTED, which is not running.
-const blockingEngineScript = `#!/bin/sh
+func blockingEngineScript(t *testing.T) string {
+	return `#!/bin/sh
 trap '' TERM HUP INT
 if [ "$1" = "$MJ_TEST_ENGINE_OWNER" ]; then
   echo $$ > "$MJ_TEST_ENGINE_ROOT/started.new"
   mv "$MJ_TEST_ENGINE_ROOT/started.new" "$MJ_TEST_ENGINE_ROOT/started"
-  until [ -e "$MJ_TEST_ENGINE_ROOT/release" ]; do sleep 0.02; done
+  ` + core.TestShellGate(t, `"$MJ_TEST_ENGINE_ROOT/release"`) + `
   echo > "$MJ_TEST_ENGINE_ROOT/finished"
   exit 0
 fi
@@ -39,6 +40,7 @@ case "$*" in
   'ps '*) [ -z "$MJ_TEST_ENGINE_LISTED" ] || printf 'id\t%s\n' "$MJ_TEST_ENGINE_LISTED" ;;
 esac
 `
+}
 
 // A killed mj leaves no engine command running that only reads or pulls. One
 // that changes a container still finishes: Podman cannot start a container
@@ -87,7 +89,7 @@ func TestOnlyEngineCommandsThatChangeAContainerOutliveAKilledOwner(t *testing.T)
 	for name, command := range commands {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			core.InstallFakeCommand(root, "podman", blockingEngineScript)
+			core.InstallFakeCommand(root, "podman", blockingEngineScript(t))
 			owner := exec.Command(self, "-test.run=^TestOnlyEngineCommandsThatChangeAContainerOutliveAKilledOwner$")
 			owner.Env = append(os.Environ(),
 				engineOwnerVariable+"="+name,
