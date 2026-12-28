@@ -33,11 +33,23 @@ type moveKeepChoice struct {
 // Negative IDs keep these indexed checkboxes separate from recent projects.
 func skipKeepControl(index int) WizardControl { return -1 - WizardControl(index) }
 
-// review takes over what preparation found and the consent it carries.
-func (c *moveConsent) review(wizard *ResumeWizard, preparation *core.MovePreparation) {
+func (c *moveConsent) keepChoice(id WizardControl) *moveKeepChoice {
+	for i := range c.keep {
+		if id == skipKeepControl(i) {
+			return &c.keep[i]
+		}
+	}
+	return nil
+}
+
+// reviewMoveConsent takes over what preparation found and the consent it carries.
+func (w *ResumeWizard) reviewMoveConsent(d *DashboardState, preparation *core.MovePreparation) {
+	c := &w.consent
 	previous := c.keep
+	focused, _ := w.form.Focused()
+	selected := c.keepChoice(focused)
 	c.given, c.found, c.keep = preparation.Selection.Consent, nil, nil
-	if wizard.destinationLocked() && preparation.OperationID == wizard.retry.OperationID {
+	if w.destinationLocked() && preparation.OperationID == w.retry.OperationID {
 		return
 	}
 	c.found = preparation.SuspendPreflight
@@ -46,7 +58,7 @@ func (c *moveConsent) review(wizard *ResumeWizard, preparation *core.MovePrepara
 	}
 
 	// A retained Move has a fixed file selection.
-	if wizard.destinationLocked() {
+	if w.destinationLocked() {
 		return
 	}
 	choices := make(map[string]bool)
@@ -60,12 +72,25 @@ func (c *moveConsent) review(wizard *ResumeWizard, preparation *core.MovePrepara
 	for _, path := range preparation.Selection.SkipKeepPaths {
 		choices[path] = true
 	}
-	for _, path := range slices.Sorted(maps.Keys(choices)) {
+	paths := slices.Sorted(maps.Keys(choices))
+	for _, path := range paths {
 		c.keep = append(c.keep, moveKeepChoice{path, choices[path]})
 	}
-	// A press on the old list must never release on a different path.
-	if !slices.Equal(previous, c.keep) {
-		wizard.form.CancelPointer()
+	if slices.Equal(previous, c.keep) {
+		return
+	}
+	// The same row can now name a different path. Discard old hitboxes
+	// and resolve keyboard focus by name before the next viewport layout.
+	w.form.CancelPointer()
+	w.form.ResetGeometry()
+	if selected != nil {
+		next := WizardControlCancel
+		if i := slices.Index(paths, selected.path); i >= 0 {
+			next = skipKeepControl(i)
+		}
+		declareWizardControls(d, w)
+		w.form.Focus(next)
+		w.form.RevealFocused()
 	}
 }
 
@@ -161,13 +186,10 @@ func (c *moveConsent) lossLines(id WizardControl) []chat.Line {
 
 // toggleMoveConsent changes an answer, which prepares the Move again.
 func (w *ResumeWizard) toggleMoveConsent(id WizardControl) {
-	for i := range w.consent.keep {
-		if id == skipKeepControl(i) {
-			choice := &w.consent.keep[i]
-			choice.skip = !choice.skip
-			w.dropMovePreparation()
-			return
-		}
+	if choice := w.consent.keepChoice(id); choice != nil {
+		choice.skip = !choice.skip
+		w.dropMovePreparation()
+		return
 	}
 	for _, box := range w.consent.questions() {
 		if box.id != id {

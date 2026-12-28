@@ -323,3 +323,73 @@ func TestMoveReviewSkipsNamedKeepPaths(t *testing.T) {
 		t.Fatalf("Move must submit only the reviewed exclusions: %+v", move)
 	}
 }
+
+func moveSkipPreparation(paths ...string) core.MovePreparation {
+	p := movePreparation()
+	p.SuspendPreflight = &core.SuspendPreflight{SessionID: "session-1", Blockers: []core.SuspendBlocker{{
+		Kind: core.SuspendBlockerUncopyableKeepFiles, Paths: paths, SkipPaths: paths,
+	}}}
+	return p
+}
+
+func TestMoveSkipFocusAfterInsertion(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	if !d.ApplyMovePreparation(openMoveReview(t, d), moveSkipPreparation("target")) {
+		t.Fatal("initial preparation rejected")
+	}
+	edit := answerMoveQuestion(t, d, skipKeepControl(0))
+	p := moveSkipPreparation("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l")
+	p.Selection = edit.MoveSelection
+	if !d.ApplyMovePreparation(*edit.PreparationRequestID, p) {
+		t.Fatal("edited preparation rejected")
+	}
+	lines := drawn(d, 60, 20)
+	if id, _ := resumeWizard(d).form.Focused(); id != skipKeepControl(12) || !strings.Contains(strings.Join(lines, "\n"), "Skip target") {
+		t.Errorf("expected focus on visible target, got %v:\n%s", id, strings.Join(lines, "\n"))
+	}
+	readyKey(d, key(tea.KeySpace))
+	check, _ := d.TakePrerequisiteCheck()
+	undo, ok := check.(DashboardActionMoveSession)
+	if !ok || len(undo.SkipKeepPaths) != 0 {
+		t.Fatalf("Space must undo target, got %q", undo.SkipKeepPaths)
+	}
+}
+
+func TestMoveSkipFocusAfterRemoval(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	if !d.ApplyMovePreparation(openMoveReview(t, d), moveSkipPreparation("a", "b", "c")) {
+		t.Fatal("initial preparation rejected")
+	}
+	edit := answerMoveQuestion(t, d, skipKeepControl(0))
+	drawn(d, 60, 20)
+	readyKey(d, key(tea.KeyTab))
+	p := moveSkipPreparation("c")
+	p.Selection = edit.MoveSelection
+	if !d.ApplyMovePreparation(*edit.PreparationRequestID, p) {
+		t.Fatal("edited preparation rejected")
+	}
+	drawn(d, 60, 20)
+	if id, _ := resumeWizard(d).form.Focused(); id != WizardControlCancel {
+		t.Errorf("expected Cancel after b vanished, got %v", id)
+	}
+	readyKey(d, key(tea.KeySpace))
+	if check, ok := d.TakePrerequisiteCheck(); ok {
+		t.Fatalf("Space changed another path: %s", wzDebug(check))
+	}
+}
+
+func TestMoveSkipASCIIWrap(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	ascii := core.SymbolSetAscii
+	d.config.Mut().Advanced.Symbols = &ascii
+	name := strings.Repeat("x", 39) + "suffix"
+	if !d.ApplyMovePreparation(openMoveReview(t, d), moveSkipPreparation(name)) {
+		t.Fatal("initial preparation rejected")
+	}
+	lines := drawn(d, 60, 32)
+	text := strings.Join(lines, "\n")
+	_, control, found := strings.Cut(text, "[ ] Skip")
+	if !found || !strings.HasPrefix(strings.NewReplacer("|", "", " ", "", "\n", "").Replace(control), name) {
+		t.Fatalf("missing end of skip label:\n%s", text)
+	}
+}
