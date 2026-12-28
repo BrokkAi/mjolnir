@@ -55,6 +55,11 @@ func (h *ClientSessionHandle) TranscriptHistory(ctx context.Context, before *cor
 		if page == nil {
 			return nil, errors.New("session history is unavailable")
 		}
+		if name := h.Handle.nameHistoryMessages; name != nil {
+			if err := name(page.Items); err != nil {
+				return nil, err
+			}
+		}
 		return page, nil
 	})
 	if err != nil {
@@ -152,8 +157,8 @@ func (h *ClientSessionHandle) StopBackgroundTask(ctx context.Context, background
 	return h.Handle.StopBackgroundTask(ctx, backgroundTaskID)
 }
 
-func (h *ClientSessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
-	return h.Handle.SyncGithubToken(ctx, token)
+func (h *ClientSessionHandle) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
+	return h.Handle.SyncGithubToken(ctx, token, writeRoot)
 }
 
 func (h *ClientSessionHandle) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (client.SubagentRequestClaim, error) {
@@ -286,7 +291,16 @@ func (c SessionManagerControl) FindSession(ctx context.Context, sessionID string
 	if err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
-	return handle, nil
+	return c.withHistoryNames(handle), nil
+}
+
+func (c SessionManagerControl) withHistoryNames(handle *ManagedSessionHandle) *ManagedSessionHandle {
+	if handle == nil || c.NameHistoryMessages == nil {
+		return handle
+	}
+	local := *handle
+	local.nameHistoryMessages = c.NameHistoryMessages
+	return &local
 }
 
 // WaitForSessionReady waits until the session manager has a live actor
@@ -301,7 +315,7 @@ func (c SessionManagerControl) WaitForSessionReady(ctx context.Context, sessionI
 	if err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
-	return ready.Value, ready.Err
+	return c.withHistoryNames(ready.Value), ready.Err
 }
 
 func (c SessionManagerControl) WaitForSession(ctx context.Context, sessionID string, timeout time.Duration) (*ManagedSessionHandle, error) {

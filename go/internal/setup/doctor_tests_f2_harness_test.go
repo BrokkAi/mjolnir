@@ -310,6 +310,19 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 		checks = append(checks, awsScopeCheck("mixed-case", mixedCase, hosts, probes)...)
 	}
 
+	// Same login but different default session policies require separate probes.
+	for _, env := range []map[string]string{
+		{"claude_code_use_bedrock": "1", "CLAUDE_CODE_USE_MANTLE": "1"},
+		{"claude_code_use_bedrock": "1", "CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "ws"},
+	} {
+		mixedProvider := profile(newRole())
+		mixedProvider.Environment = core.EnvironmentFromMap(env)
+		probes := newFakeExecutor(respond(output(granted)), respond(output(granted)))
+		if got := awsScopeCheck("mixed", mixedProvider, hosts, probes); len(got) != 2 || got[0].Status != CheckStatusReady || got[1].Status != CheckStatusReady || len(probes.seen()) != 2 {
+			t.Fatalf("role checks for %v: %+v", env, got)
+		}
+	}
+
 	// A target's credentials may come from a reference. One that does not
 	// resolve keeps sessions off the target, so nothing is said about them.
 	referring := func(secrets map[string]string) core.TargetTemplate {
@@ -399,9 +412,9 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"a token, and Bedrock without AWS on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_bedrock": "1"}, "", "", noLogin, []string{"ready harness.profile:claude", "warning harness.profile.target:claude:winbox"}},
 		{"a token beside Vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
 		{"a stored token beside Foundry", map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, "token", windows, noLogin, []string{"warning harness.profile:claude"}},
-		{"no login beside Claude Platform on AWS", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
+		{"no login beside Claude Platform on AWS", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, "", windows, noLogin, []string{"fixable harness.profile:claude"}},
 		{"no login beside Claude Platform on Google Cloud", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
-		{"no login beside Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
+		{"no login beside Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "", windows, noLogin, []string{"fixable harness.profile:claude"}},
 		{"a gateway beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"ready harness.profile:claude"}},
 		{"a gateway switch without its URL beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"fixable harness.profile:claude"}},
 		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.profile:claude"}},
@@ -482,6 +495,8 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 	plain := core.TargetTemplateLocalPodman{ContainerTemplate: container("example.test/dev:1")}
 	token := map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}
 	bedrock := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}
+	mantle := claude(map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"})
+	noProbe := func() core.CommandExecutor { return newFakeExecutor() }
 	awsWorks := func() core.CommandExecutor {
 		return newFakeExecutor(respond(output(`{"Account":"123456789012"}`)))
 	}
@@ -493,6 +508,18 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 		want     []string
 		detail   string
 	}{
+		{"workspace required even with a key", claude(map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_API_KEY": "key"}), map[string]core.TargetTemplate{"box": plain}, noProbe,
+			[]string{"fixable harness.profile:agent"}, "requires a workspace"},
+		{"workspace required even with skip auth on target", claude(nil), map[string]core.TargetTemplate{"box": box(map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH": "1"})}, noProbe,
+			[]string{"fixable harness.profile:agent"}, "requires a workspace"},
+		{"target supplies the workspace", claude(map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_API_KEY": "key"}), map[string]core.TargetTemplate{"box": box(map[string]string{"ANTHROPIC_AWS_WORKSPACE_ID": "ws"})}, noProbe,
+			[]string{"ready harness.profile:agent"}, "An API key for Claude Platform on AWS"},
+		{"Mantle skips auth", claude(map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}), map[string]core.TargetTemplate{"box": plain}, noProbe,
+			[]string{"ready harness.profile:agent"}, "skips AWS authentication"},
+		{"Claude Platform on AWS identity", claude(map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "ws"}), map[string]core.TargetTemplate{"box": plain}, awsWorks,
+			[]string{"ready harness.profile:agent"}, "AWS credential chain is available"},
+		{"Mantle identity", mantle, map[string]core.TargetTemplate{"box": plain}, awsWorks,
+			[]string{"ready harness.profile:agent"}, "AWS credential chain is available"},
 		{"a target selects Bedrock", claude(token), map[string]core.TargetTemplate{"box": box(bedrock)}, alwaysFailingExecutor,
 			[]string{"warning harness.profile:agent"}, "environment of target box selects Amazon Bedrock"},
 		{"a target selects Bedrock with an API key", claude(token),
@@ -552,7 +579,7 @@ func TestDoctorReadsTheTargetEnvironmentAlongsideTheProfile(t *testing.T) {
 			[]string{"fixable harness.profile:agent"}, "MINIMAX_API_KEY"},
 		{"a target supplies a bearer key for a Bedrock profile", claude(bedrock),
 			map[string]core.TargetTemplate{"box": box(map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_BEARER_TOKEN_BEDROCK": "key"})}, alwaysFailingExecutor,
-			[]string{"ready harness.profile:agent"}, "An Amazon Bedrock API key is available"},
+			[]string{"ready harness.profile:agent"}, "An API key for Amazon Bedrock is available"},
 		{"sites share one successful AWS probe", claude(bedrock),
 			map[string]core.TargetTemplate{"a-plain": plain, "b-plain": box(map[string]string{"TZ": "UTC"})}, awsWorks,
 			[]string{"ready harness.profile:agent"}, "AWS credential chain is available"},
@@ -636,7 +663,7 @@ func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
 	fixture := func() *fakeExecutor {
 		return newFakeExecutor(respondErr(fmt.Errorf("helper: %w", targets.ErrAWSProfileMFA)))
 	}
-	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, core.ProfileOnlySite(core.ThisMachineOS()), fixture(), make(map[core.SshHostOs]error))}
+	checks := []DoctorCheck{awsHarnessAuthenticationCheck("bedrock", &profile, core.ProfileOnlySite(core.ThisMachineOS()), core.BedrockAWS(), fixture(), make(map[core.SshHostOs]error))}
 	checks = append(checks, awsScopeCheck("bedrock", &profile, map[string]core.TargetTemplate{
 		"podman": core.TargetTemplateLocalPodman{ContainerTemplate: container("ghcr.io/example/dev:1")},
 	}, fixture())...)

@@ -117,7 +117,9 @@ func prepareRecoveringCreateHosts(ctx context.Context, session *core.SessionReco
 		if err != nil {
 			return hosts, err
 		}
-		if err := checked.ValidateRetryLaunchPlacement(session); err != nil {
+		if _, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, checked.ValidateRetryLaunchPlacement(session)
+		}); err != nil {
 			return hosts, err
 		}
 		prepareErr := prepareWindowsCreateHosts(ctx, hosts, control)

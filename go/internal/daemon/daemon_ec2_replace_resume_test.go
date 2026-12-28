@@ -178,7 +178,7 @@ func testReplacementResumeRollback(t *testing.T, shutdown bool) {
 						control.cancelForShutdown()
 					}
 					executor := newDaemonStageReportingExecutor(control.executor(), state, id)
-					failure, err := c.RollbackFailedResume(ctx, id, &previous, source, false, errors.New("upload interrupted"), executor.ShutdownInterrupted())
+					failure, err := c.RollbackFailedResume(ctx, id, &previous, source, false, errors.New("upload interrupted"), executor.ShutdownInterrupted(), executor.NotifySessionNotice)
 					return nil, errors.Join(failure, err)
 				}
 				current.State = core.SessionStateRunning

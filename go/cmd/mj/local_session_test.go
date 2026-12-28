@@ -7,6 +7,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // localSessionWait bounds each wait for the session to change state. It is a
@@ -42,6 +44,11 @@ type localSession struct {
 }
 
 func newLocalSession(t *testing.T, setup func(root, project string) (string, string)) localSession {
+	t.Helper()
+	return newLocalSessionWithOwner(t, setup, nil)
+}
+
+func newLocalSessionWithOwner(t *testing.T, setup func(root, project string) (string, string), owner *child) localSession {
 	t.Helper()
 	root := newTempRoot(t, "mj-local-session-")
 	data := filepath.Join(root, "data")
@@ -114,6 +121,9 @@ environment = { PATH = `+quoted(path)+`, LocalAppData = `+quoted(localAppData)+`
 		t.Helper()
 		command := mjCommand(t, append([]string{"--instance", "local-session"}, args...)...)
 		ownTestDaemons(command)
+		if owner != nil {
+			setEnv(command, daemonOwnerEnv, fmt.Sprint(owner.id()))
+		}
 		agentIsolationUnder(t, root).apply(command)
 		setEnv(command, "LocalAppData", localAppData)
 		setEnv(command, "XDG_CACHE_HOME", cacheHome)
@@ -352,6 +362,107 @@ func TestASessionStartedBeforeTheFirstCommitStillShowsItsChangesAfterIt(t *testi
 		}
 	}
 	local.storage.close()
+}
+
+// A detached launch can first run after the daemon has died and worker
+// stop has observed an unlocked root. Run it before close removes the root.
+func TestFixtureDelayedWorkerLaunch(t *testing.T) {
+	for _, scenario := range []string{"owner exited", "fixture closed"} {
+		t.Run(scenario, func(t *testing.T) {
+			storage := upgradeStorage(t)
+			root := core.DataLayoutAt(storage.data).WorkerRoot("delayed")
+			settings := []byte(`{"session_id":"018f9dd2-a3b4-7c8d-9000-123456789abc","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
+			result, err := worker.PublishSettingsLaunch(root, 0, "", "worker-owner-delayed", mjExecutable(t).workerBuildID(), settings, fmt.Sprintf("%x", sha256.Sum256(settings)))
+			if err != nil || result != worker.LaunchPublished {
+				t.Fatalf("publish: %s %v", result, err)
+			}
+			record, err := worker.ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Fail fast after acceptance even on a broken build.
+			mustWrite(t, record.BootInputs, []byte("{"), 0600)
+			command := ownTestDaemons(newCommand(workerExecutable(t), "worker", "run", "--root", root, "--config", record.BootInputs, "--launch-id", record.OperationID, "--launch-revision", fmt.Sprint(record.Revision)))
+			run := func() error {
+				output := runCaptured(t, command)
+				after, err := worker.ReadLaunchRecord(root)
+				if err != nil {
+					return err
+				}
+				if after.State == worker.LaunchAccepted || output.Status.Success() {
+					t.Errorf("delayed worker: launch %s, %s: %s", after.State, output.Status, output.Stderr)
+				}
+				return nil
+			}
+			if scenario == "owner exited" {
+				owner := spawn(t, mjCommand(t, "--version"))
+				owner.wait()
+				setEnv(command, daemonOwnerEnv, fmt.Sprint(owner.id()))
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				storage.onceStopped(run)
+				storage.close()
+			}
+		})
+	}
+}
+
+func TestLocalWorkerExitsWhenDaemonOwnerDies(t *testing.T) {
+	if os.Getenv(rerunVariable) == "1" {
+		time.Sleep(localSessionWait)
+		return
+	}
+	t.Parallel()
+	owner := spawn(t, rerunTest(t, t.Name()))
+	local := newLocalSessionWithOwner(t, nil, owner)
+	var job uint32
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		local.answer("start-background-job")
+		data, err := os.ReadFile(filepath.Join(local.workerRoot, "profile", "background-pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Sscan(string(data), &job); err != nil {
+			t.Fatal(err)
+		}
+		process, err := os.FindProcess(int(job))
+		if err != nil || !client.ProcessIsAlive(job) {
+			t.Fatalf("expected live background job %d: %v", job, err)
+		}
+		t.Cleanup(func() {
+			if client.ProcessIsAlive(job) {
+				_ = process.Kill()
+			}
+			_ = process.Release()
+		})
+	} else {
+		local.answer("before owner death")
+	}
+	pid := workerPID(t, local.workerRoot)
+	body, err := os.ReadFile(filepath.Join(local.workerRoot, "profile", "stand-in-pids"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var supervisor, harness uint32
+	if _, err := fmt.Sscan(string(body), &supervisor, &harness); err != nil {
+		t.Fatal(err)
+	}
+	if owner.tryWait() != nil || !client.ProcessIsAlive(pid) || !client.ProcessIsAlive(supervisor) || !client.ProcessIsAlive(harness) {
+		t.Fatal("expected a live owner, worker, supervisor and harness before owner death")
+	}
+
+	// Check before fixture teardown can stop the worker itself.
+	owner.kill()
+	waitForDaemonExit(t, func() bool {
+		return !client.ProcessIsAlive(pid) && !client.ProcessIsAlive(supervisor) && !client.ProcessIsAlive(harness)
+	}, "local worker tree outlived the daemon owner")
+	if job != 0 {
+		waitUntil(t, time.Now().Add(worker.TermGrace+10*time.Second), 20*time.Millisecond, func() bool {
+			return !client.ProcessIsAlive(job)
+		}, "detached job %d outlived the fixture worker", job)
+	}
 }
 
 // A worker outlives its daemon, so the fixture's teardown has to stop it

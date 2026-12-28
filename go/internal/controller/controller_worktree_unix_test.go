@@ -449,6 +449,11 @@ func TestDeletingAnSSHWorktreeRespectsBranchesHeldByGitOperations(t *testing.T) 
 	checkDeletingAWorktreeRespectsBranchesHeldByGitOperations(t, SSHWorktreeTarget())
 }
 
+func TestManagedWorktreeBranchInUseThroughSymbolicRefsOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedWorktreeBranchInUseThroughSymbolicRefs(t, SSHWorktreeTarget())
+}
+
 func TestTheBranchInUseCheckOnAnSSHHostAgreesWithGitOnWorktreeStates(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t, SSHWorktreeTarget())

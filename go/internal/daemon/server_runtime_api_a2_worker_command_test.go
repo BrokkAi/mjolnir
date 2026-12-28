@@ -387,7 +387,7 @@ type stoppedExports struct {
 	record core.SessionRecord
 }
 
-func (stoppedExports) SessionTransitioning(string) (bool, error) { return false, nil }
+func (stoppedExports) CheckPushLifecycle(string) error { return nil }
 
 func (stoppedExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
 
@@ -415,8 +415,8 @@ func fakeCheckoutRecord(record core.SessionRecord, found bool) (core.SessionReco
 }
 
 // The default `checkpoint_for_export`: the record as it is, with no archive.
-func (s stoppedExports) CheckpointForExport(_ context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	return record, nil, nil
+func (s stoppedExports) CheckpointForExport(context.Context, string) (controller.ExportSource, error) {
+	return controller.ExportSourceStoredCopy{Checkpoint: controller.ExportCheckpoint{Record: s.record}}, nil
 }
 
 // A stopped session whose cleanup is deferred keeps its locator. Its work is
@@ -631,7 +631,7 @@ func TestPushBranchOffer(t *testing.T) {
 		} else {
 			runtime.Sessions.Insert(id, *view)
 		}
-		if got := pushBranchOffer(&runtime, id, live, false); got != want {
+		if got := pushBranchOffer(&runtime, id, live, wiretypes.SessionOfferReady); got != want {
 			t.Fatalf("push branch offer = %v, want %v", got, want)
 		}
 	}

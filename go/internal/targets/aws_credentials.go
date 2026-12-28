@@ -17,19 +17,23 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// hasCredentialSource is whether a process on host finds AWS credentials in
-// environment.
-func hasCredentialSource(environment map[string]string, host core.SshHostOs) bool {
-	for _, key := range []string{
+func awsCredentialKeys(scheme core.AuthSchemeAws) []string {
+	return []string{
 		"AWS_ACCESS_KEY_ID",
 		"AWS_SECRET_ACCESS_KEY",
-		"AWS_BEARER_TOKEN_BEDROCK",
+		scheme.APIKey,
 		"AWS_CONFIG_FILE",
 		"AWS_SHARED_CREDENTIALS_FILE",
 		"AWS_WEB_IDENTITY_TOKEN_FILE",
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI",
-	} {
+	}
+}
+
+// hasCredentialSource is whether a process on host finds AWS credentials in
+// environment.
+func hasCredentialSource(environment map[string]string, host core.SshHostOs, scheme core.AuthSchemeAws) bool {
+	for _, key := range awsCredentialKeys(scheme) {
 		if value, _ := core.LookupEnvironmentForTarget(environment, key, host); value != "" {
 			return true
 		}
@@ -81,10 +85,10 @@ func SessionHostFromTargetTemplate(template core.TargetTemplate) SessionHost {
 }
 
 // TargetEnvironmentOverridesAWS reports whether the target provides its own AWS credential source or profile.
-func TargetEnvironmentOverridesAWS(targetEnvironment map[string]string, targetOS core.SshHostOs) bool {
+func TargetEnvironmentOverridesAWS(targetEnvironment map[string]string, targetOS core.SshHostOs, scheme core.AuthSchemeAws) bool {
 	_, ownProfile := core.LookupEnvironmentForTarget(targetEnvironment, "AWS_PROFILE", targetOS)
 	_, ownDefaultProfile := core.LookupEnvironmentForTarget(targetEnvironment, "AWS_DEFAULT_PROFILE", targetOS)
-	return hasCredentialSource(targetEnvironment, targetOS) || ownProfile || ownDefaultProfile
+	return hasCredentialSource(targetEnvironment, targetOS, scheme) || ownProfile || ownDefaultProfile
 }
 
 // CredentialsWithheld is why a session on this profile and host does not
@@ -94,9 +98,9 @@ func TargetEnvironmentOverridesAWS(targetEnvironment map[string]string, targetOS
 type CredentialsWithheld int
 
 const (
-	// CredentialsWithheldNotBedrock: the profile does not authenticate with
+	// CredentialsWithheldNotAWS: the profile does not authenticate with
 	// the AWS credential chain.
-	CredentialsWithheldNotBedrock CredentialsWithheld = iota
+	CredentialsWithheldNotAWS CredentialsWithheld = iota
 	CredentialsWithheldRawLocal
 	CredentialsWithheldEc2
 	// CredentialsWithheldTargetEnvironment: the target's environment names
@@ -105,14 +109,23 @@ const (
 	// CredentialsWithheldProfileEnvironment: the profile's environment names
 	// an AWS credential source.
 	CredentialsWithheldProfileEnvironment
+	CredentialsWithheldSkipAuth
+	CredentialsWithheldMissingWorkspace
+	CredentialsWithheldProviderChanged
 )
 
 // WhyARoleCannotApply is what to say about a `[profiles.<id>.aws]` table
 // that therefore cannot apply, in terms of what the session uses instead.
 func (w CredentialsWithheld) WhyARoleCannotApply() string {
 	switch w {
-	case CredentialsWithheldNotBedrock:
-		return "the profile does not authenticate with the AWS credential chain (Amazon Bedrock)"
+	case CredentialsWithheldNotAWS:
+		return "the profile does not authenticate with the AWS credential chain"
+	case CredentialsWithheldSkipAuth:
+		return "Claude is configured to skip AWS authentication"
+	case CredentialsWithheldMissingWorkspace:
+		return "the AWS provider requires a workspace ID"
+	case CredentialsWithheldProviderChanged:
+		return "the target changes which provider Claude uses"
 	case CredentialsWithheldRawLocal:
 		return "raw local sessions read the host's own AWS files directly, so a role cannot limit them"
 	case CredentialsWithheldEc2:
@@ -133,64 +146,72 @@ func CredentialsWithheldFor(profile *core.HarnessProfile, host SessionHost, targ
 }
 
 func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host SessionHost, targetOS core.SshHostOs, targetEnvironment map[string]string, resolver *core.CodexProviderResolver) (CredentialsWithheld, bool) {
-	if !isBedrockWithResolver(profile, resolver, targetOS) {
-		return CredentialsWithheldNotBedrock, true
+	_, reason, withheld := awsSelection(profile, host, targetOS, targetEnvironment, resolver, core.WorkerAWS{})
+	return reason, withheld
+}
+
+// Only the profile may request forwarding. The target can still change the
+// effective provider or supply its own credentials, including on refresh.
+func awsSelection(profile *core.HarnessProfile, host SessionHost, targetOS core.SshHostOs, targetEnvironment map[string]string, resolver *core.CodexProviderResolver, worker core.WorkerAWS) (core.AuthSchemeAws, CredentialsWithheld, bool) {
+	scheme, ok := awsScheme(profile, resolver, targetOS, worker.StagedAwsProfile != nil)
+	if !ok {
+		return scheme, CredentialsWithheldNotAWS, true
 	}
 	switch host {
 	case SessionHostRawLocal:
-		return CredentialsWithheldRawLocal, true
+		return scheme, CredentialsWithheldRawLocal, true
 	case SessionHostEc2:
-		return CredentialsWithheldEc2, true
+		return scheme, CredentialsWithheldEc2, true
 	case SessionHostIsolated:
 	}
-	if TargetEnvironmentOverridesAWS(targetEnvironment, targetOS) {
-		return CredentialsWithheldTargetEnvironment, true
+	if worker.KnownCredentialLaunch() && (*worker.LaunchedAwsProvider == core.LaunchNativeLogin || *worker.LaunchedAwsProvider == core.LaunchExternal) {
+		return scheme, CredentialsWithheldTargetEnvironment, true
 	}
-	if hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS) {
-		return CredentialsWithheldProfileEnvironment, true
+	if profile.Kind == core.HarnessKindClaude {
+		site := core.LaunchSite{OS: targetOS, Environment: targetEnvironment}
+		if profile.AuthSchemeAt(resolver, site) != scheme {
+			return scheme, CredentialsWithheldProviderChanged, true
+		}
+		env := profile.EnvironmentAt(site)
+		if scheme.SkipsAuth(env, targetOS) {
+			return scheme, CredentialsWithheldSkipAuth, true
+		}
+		// A managed launch validated its workspace, including target references.
+		if !worker.KnownCredentialLaunch() && scheme.MissingWorkspace(env, targetOS) {
+			return scheme, CredentialsWithheldMissingWorkspace, true
+		}
 	}
-	return 0, false
+	if TargetEnvironmentOverridesAWS(targetEnvironment, targetOS, scheme) {
+		return scheme, CredentialsWithheldTargetEnvironment, true
+	}
+	if hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS, scheme) {
+		return scheme, CredentialsWithheldProfileEnvironment, true
+	}
+	return scheme, 0, false
 }
 
-// IsBedrock reports whether a session on this machine would authenticate with
-// the AWS credential chain. `mj doctor` asks it only when no target is
-// configured; a question about a target or a session is
-// CredentialsWithheldFor's.
-func IsBedrock(profile *core.HarnessProfile) bool {
-	return isBedrockWithResolver(profile, nil, core.ThisMachineOS())
+// UsesAWS reports whether this profile uses the AWS credential chain locally.
+func UsesAWS(profile *core.HarnessProfile) bool {
+	_, ok := awsScheme(profile, nil, core.ThisMachineOS(), false)
+	return ok
 }
 
-// isBedrockWithResolver reports whether sessions of this profile on targetOS
-// authenticate with the AWS credential chain. Other code that reads AuthScheme
-// for other reasons does not ask it. A profile whose configuration cannot be
-// read is unknown, and with a role it is treated as Bedrock (see
-// unreadableProvider). It decides whether credentials are minted, never
-// whether a configured role withdraws the ones a session holds.
-//
-// The profile's own environment decides, not the target's: a target that only
-// selects Bedrock (CLAUDE_CODE_USE_BEDROCK) is not a request for credentials,
-// and the target's own AWS source withholds them in CredentialsWithheldFor.
-func isBedrockWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver, targetOS core.SshHostOs) bool {
-	if _, chain := profile.AuthSchemeAt(resolver, core.ProfileOnlySite(targetOS)).(core.AuthSchemeAwsCredentialChain); chain {
-		return true
+// A pinned Codex session keeps its original AWS selection even if the
+// controller can no longer read it. Legacy role sync still needs withdrawal.
+func awsScheme(profile *core.HarnessProfile, resolver *core.CodexProviderResolver, targetOS core.SshHostOs, pinned bool) (core.AuthSchemeAws, bool) {
+	if pinned && profile.Kind == core.HarnessKindCodex {
+		return core.BedrockAWS(), true
 	}
-	_, unreadable := unreadableProviderWithResolver(profile, resolver)
-	return unreadable
-}
-
-// unreadableProvider is why the profile's Codex configuration cannot be
-// read, when a role is configured and it cannot. Unreadable is unknown, not
-// "not Bedrock": the worker still runs the configuration it was staged with.
-// A fresh launch reports the selection error, and legacy sync keeps the
-// session managed for withdrawal.
-func unreadableProviderWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver) (string, bool) {
-	if profile.AWS == nil || profile.Kind != core.HarnessKindCodex {
-		return "", false
+	if scheme, ok := profile.AuthSchemeAt(resolver, core.ProfileOnlySite(targetOS)).(core.AuthSchemeAws); ok {
+		return scheme, true
 	}
-	if _, err := profile.CodexProviderWithResolver(resolver); err != nil {
-		return err.Error(), true
+	// An unreadable Codex provider with a role must report its selection
+	// error on launch, and keep managing the installed credentials on sync.
+	if profile.AWS != nil && profile.Kind == core.HarnessKindCodex {
+		_, err := profile.CodexProviderWithResolver(resolver)
+		return core.BedrockAWS(), err != nil
 	}
-	return "", false
+	return core.BedrockAWS(), false
 }
 
 // UnusedRoleNotice is what to tell the person when a profile has a
@@ -208,18 +229,7 @@ func UnusedRoleNotice(profileID string, profile *core.HarnessProfile, host Sessi
 // Source is the AWS credential source for a session; nil when explicit
 // target credentials or an EC2 instance role stay target-owned.
 func Source(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string) (*core.AwsCredentialSource, error) {
-	return sourceWithResolver(profile, backend, targetEnvironment, nil)
-}
-
-func sourceWithResolver(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, resolver *core.CodexProviderResolver) (*core.AwsCredentialSource, error) {
-	if _, withheld := CredentialsWithheldForWithResolver(profile, SessionHostFromTargetLocator(backend), backend.HostOS(), targetEnvironment, resolver); withheld {
-		return nil, nil
-	}
-	source, err := SelectedSource(profile, backend.HostOS())
-	if err != nil {
-		return nil, err
-	}
-	return &source, nil
+	return SourceForStagedProfile(profile, backend, targetEnvironment, nil)
 }
 
 // SourceForStagedProfile rebuilds a launch using the AWS profile already
@@ -229,59 +239,112 @@ func SourceForStagedProfile(profile *core.HarnessProfile, backend *core.TargetsT
 }
 
 func SourceForStagedProfileWithResolver(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string, resolver *core.CodexProviderResolver) (*core.AwsCredentialSource, error) {
-	if stagedAwsProfile == nil {
-		return sourceWithResolver(profile, backend, targetEnvironment, resolver)
+	source, err := sessionSource(profile, backend, targetEnvironment, core.WorkerAWS{StagedAwsProfile: stagedAwsProfile}, resolver, "")
+	if source != nil && !source.Mints {
+		return nil, err
 	}
-	if SessionHostFromTargetLocator(backend) != SessionHostIsolated {
-		return nil, nil
-	}
-	source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile, backend.HostOS(), core.ThisMachineOS())
-	if !source.Mints {
-		return nil, nil
-	}
-	return &source, nil
+	return source, err
 }
 
-// SyncSource is the credential sync's source. A configured role keeps the
-// session managed for withdrawal, even when explicit credentials take
-// precedence or the legacy selection is unreadable.
-func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string) (*core.AwsCredentialSource, error) {
-	if profile.AWS == nil {
-		return SourceForStagedProfile(profile, backend, targetEnvironment, stagedAwsProfile)
+// LegacySyncEnvironment limits reconstruction to references that can affect
+// credentials. Keep the login decision available if only the AWS inputs fail.
+func LegacySyncEnvironment(profile *core.HarnessProfile, settings *core.TargetRuntimeSettings) (map[string]string, error) {
+	site := *settings
+	site.EnvironmentReferences = map[string]core.EnvironmentValue{}
+	include := func(keys ...string) {
+		for _, key := range keys {
+			if name, ref, ok := core.LookupEnvironmentKeyForTarget(settings.EnvironmentReferences, key, settings.HostOS()); ok {
+				site.EnvironmentReferences[name] = ref
+			}
+		}
 	}
+	if profile.Kind == core.HarnessKindClaude {
+		include(core.ClaudeCloudProviderVariables...)
+		include("CLAUDE_CODE_USE_GATEWAY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+	}
+	login, err := site.LaunchEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	if profile.Kind != core.HarnessKindClaude && profile.Kind != core.HarnessKindCodex {
+		return login, nil
+	}
+	scheme, _ := awsScheme(profile, nil, settings.HostOS(), false)
+	clear(site.EnvironmentReferences)
+	site.Environment = login
+	include(awsCredentialKeys(scheme)...)
+	include("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_EC2_METADATA_DISABLED", scheme.SkipAuth, scheme.Workspace)
+	environment, err := site.LaunchEnvironment()
+	if err != nil {
+		return login, err
+	}
+	return environment, nil
+}
+
+// SyncSource keeps configured roles managed for withdrawal when minting stops.
+func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, worker core.WorkerAWS) (*core.AwsCredentialSource, error) {
+	if worker.KnownCredentialLaunch() {
+		// Only old launches need to reconstruct the target's contribution.
+		targetEnvironment = nil
+	}
+	var defaultPolicy string
+	if worker.LaunchedAwsProvider != nil {
+		if launched, ok := worker.LaunchedClaudeAWS(); ok {
+			defaultPolicy = launched.DefaultPolicy
+		}
+	} else if worker.StagedAwsProfile != nil {
+		// Sessions staged before we recorded the provider used Bedrock.
+		defaultPolicy = core.BedrockAWS().DefaultPolicy
+	}
+	source, err := sessionSource(profile, backend, targetEnvironment, worker, nil, defaultPolicy)
+	// Selection failed, but the configured role still governs withdrawal.
+	if err != nil && source != nil {
+		return source, nil
+	}
+	return source, err
+}
+
+func sessionSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, worker core.WorkerAWS, resolver *core.CodexProviderResolver, defaultPolicy string) (*core.AwsCredentialSource, error) {
 	host := SessionHostFromTargetLocator(backend)
 	if host != SessionHostIsolated {
 		return nil, nil
 	}
-	if stagedAwsProfile != nil {
-		source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile, backend.HostOS(), core.ThisMachineOS())
-		return &source, nil
+	targetOS := backend.HostOS()
+	stagedAwsProfile := worker.StagedAwsProfile
+	scheme, _, withheld := awsSelection(profile, host, targetOS, targetEnvironment, resolver, worker)
+	if withheld && profile.AWS == nil {
+		return nil, nil
 	}
-	if _, withheld := CredentialsWithheldFor(profile, host, backend.HostOS(), targetEnvironment); !withheld {
-		if source, err := SelectedSource(profile, backend.HostOS()); err == nil {
+	// Eligibility follows the live profile. Only the implicit role policy
+	// follows the provider running on the worker.
+	if defaultPolicy != "" {
+		scheme.DefaultPolicy = defaultPolicy
+	}
+	controllerOS := core.ThisMachineOS()
+	if stagedAwsProfile != nil {
+		return &core.AwsCredentialSource{
+			Environment: awsHelperEnvironment(profile, *stagedAwsProfile, controllerOS),
+			Role:        awsRole(profile.AWS, scheme),
+			Mints:       !withheld,
+		}, nil
+	}
+	var err error
+	if !withheld {
+		var source core.AwsCredentialSource
+		source, err = selectedSource(profile, targetOS, controllerOS, scheme)
+		if err == nil {
 			return &source, nil
 		}
 	}
-	return &core.AwsCredentialSource{
-		Environment: awsProfileEnvironment(profile, core.ThisMachineOS()),
-		Role:        awsCloneRole(profile.AWS),
-		Mints:       false,
-	}, nil
-}
-
-// pinnedSource is the source for the AWS profile already on the worker. The
-// session's host decides whether it brings credentials of its own; the
-// credential helper reads the source's environment on the controller.
-func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]string, pinned string, targetOS, controllerOS core.SshHostOs) core.AwsCredentialSource {
-	return core.AwsCredentialSource{
-		Environment: awsHelperEnvironment(profile, pinned, controllerOS),
-		Role:        awsCloneRole(profile.AWS),
-		Mints:       !TargetEnvironmentOverridesAWS(targetEnvironment, targetOS) && !hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS),
+	if profile.AWS == nil {
+		return nil, err
 	}
+	return &core.AwsCredentialSource{
+		Environment: awsProfileEnvironment(profile, controllerOS),
+		Role:        awsRole(profile.AWS, scheme),
+	}, err
 }
 
-// awsHelperEnvironment is the credential helper's own environment, in which
-// the helper on the controller reads selected and no other AWS profile name.
 func awsHelperEnvironment(profile *core.HarnessProfile, selected string, controllerOS core.SshHostOs) map[string]string {
 	environment := awsProfileEnvironment(profile, controllerOS)
 	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
@@ -299,7 +362,16 @@ func awsProfileEnvironment(profile *core.HarnessProfile, controllerOS core.SshHo
 	return environment
 }
 
-// awsCloneRole is `profile.aws.clone()`.
+// Resolve the default on a copy so STS, the cache, and scope reconciliation
+// all see the same policy without changing the configured role.
+func awsRole(role *core.AwsRoleConfig, scheme core.AuthSchemeAws) *core.AwsRoleConfig {
+	clone := awsCloneRole(role)
+	if clone != nil && clone.SessionPolicy == nil && len(clone.SessionPolicyARNs) == 0 {
+		clone.SessionPolicy = &scheme.DefaultPolicy
+	}
+	return clone
+}
+
 func awsCloneRole(role *core.AwsRoleConfig) *core.AwsRoleConfig {
 	if role == nil {
 		return nil
@@ -322,12 +394,13 @@ func awsParseTOMLValue(text string) (map[string]any, error) {
 // SelectedSource resolves the host identity used by the credential helper for fresh
 // staging. Callers have already decided that the profile receives synced
 // credentials. The profile's own choice is the one a session on targetOS
-// reads, as it decides whether the session uses Bedrock at all.
+// reads, as it decides which provider the session uses.
 func SelectedSource(profile *core.HarnessProfile, targetOS core.SshHostOs) (core.AwsCredentialSource, error) {
-	return selectedSource(profile, targetOS, core.ThisMachineOS())
+	scheme, _ := awsScheme(profile, nil, targetOS, false)
+	return selectedSource(profile, targetOS, core.ThisMachineOS(), scheme)
 }
 
-func selectedSource(profile *core.HarnessProfile, targetOS, controllerOS core.SshHostOs) (core.AwsCredentialSource, error) {
+func selectedSource(profile *core.HarnessProfile, targetOS, controllerOS core.SshHostOs, scheme core.AuthSchemeAws) (core.AwsCredentialSource, error) {
 	selected, ok := profile.Environment.Get("AWS_PROFILE", targetOS)
 	if !ok {
 		selected, ok = profile.Environment.Get("AWS_DEFAULT_PROFILE", targetOS)
@@ -363,7 +436,7 @@ func selectedSource(profile *core.HarnessProfile, targetOS, controllerOS core.Ss
 	}
 	return core.AwsCredentialSource{
 		Environment: awsHelperEnvironment(profile, selected, controllerOS),
-		Role:        awsCloneRole(profile.AWS),
+		Role:        awsRole(profile.AWS, scheme),
 		Mints:       true,
 	}, nil
 }

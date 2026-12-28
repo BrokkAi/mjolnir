@@ -103,11 +103,7 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 	retained.Git = core.GitCaptureRetained{Checkout: checkout}
 	retained.GitOrdinal = nil
 	retained.RetainedCheckouts = map[string]string{"project": checkout}
-	type retainedOwner = struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
-	owner := &retainedOwner{V0: worktree.Target, V1: checkout}
+	owner := &mirrorCheckoutOwner{worktree.Target, checkout}
 	requireNoError(t, validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", executor))
 	err = validateMirrorGitPreflight(mirror, &retained, worktree, nil, owner, "local-mirror", executor)
 	if err == nil {
@@ -182,10 +178,7 @@ func TestRetainedCheckoutPreflightIgnoresTheRepositoryAroundIt(t *testing.T) {
 	} {
 		check := func(checkout string) error {
 			checkout = on.path(checkout)
-			owner := &struct {
-				V0 core.ManagedWorktreeTarget
-				V1 string
-			}{on.target, checkout}
+			owner := &mirrorCheckoutOwner{on.target, checkout}
 			origin := snapshotOriginRetained{checkout: checkout, owner: owner, ownerName: on.name}
 			return validateSnapshotOrigin(origin, nil, nil, on.target, on.executor)
 		}

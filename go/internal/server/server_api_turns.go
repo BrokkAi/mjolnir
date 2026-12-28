@@ -614,7 +614,7 @@ const promptReadinessWait = 60 * time.Second
 // Each case is one whole message, worded in the language of the request it
 // answers.
 func promptRefusal(session *ViewerSession) *ApiFailure {
-	if refusal := upgradeRefusal(session); refusal != nil {
+	if refusal := recoveryRefusal(session); refusal != nil {
 		return refusal
 	}
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
@@ -938,7 +938,7 @@ func resolveSuspendBlockers(ctx context.Context, state *serverState, r *http.Req
 	if err != nil {
 		return nil, err
 	}
-	resolved.Preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	resolved.Preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, resolved), nil
 }
 
@@ -960,7 +960,7 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 	if err != nil {
 		return nil, err
 	}
-	preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, preflight), nil
 }
 

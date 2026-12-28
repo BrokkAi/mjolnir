@@ -879,20 +879,7 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 	hold := status.InPlaceMoveHold
 	reconciliation := core.ReloadReconciliationOf(operation, hold)
 	if reconciliation.Kind == core.ReloadReconciliationFailedAfterCommit {
-		launch, found, err := c.committedInPlaceLaunch(operation, executor)
-		if err != nil {
-			return nil, err
-		}
-		var awsProfile *string
-		if found {
-			if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-				awsProfile = &profile
-			}
-		}
-		if err := c.settleInPlaceReloadFailure(operation, committedReloadFailure{
-			message:    reconciliation.Message,
-			awsProfile: awsProfile,
-		}); err != nil {
+		if err := c.settleRecoveredReloadFailure(operation, executor, reconciliation.Message); err != nil {
 			return nil, err
 		}
 		RestoreMoveQueueHold(operation)
@@ -941,10 +928,7 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 		}
 		if found {
 			session := c.State.Sessions.IndexMut(id)
-			session.StagedAwsProfile = nil
-			if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-				session.StagedAwsProfile = &profile
-			}
+			launch.WorkerAWS(session.HostOS(&c.Config)).Apply(session)
 		}
 		if err := c.adoptInPlaceDestination(operation, &previous, nativeContinuity); err != nil {
 			return nil, err

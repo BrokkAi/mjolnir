@@ -319,6 +319,12 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 	presentation := *tool.Presentation
 	presentation.Source = core.PackedText{}
 	presentation.DetailTrimmed = true
+	if protected && identity.CanonicalTitle() == "mj-agents.send_message" && toolCallStatus(call) != acp.ToolCallStatusFailed {
+		recipients := callMessageRecipients(call)
+		if recipients.First[0].ID != "" || recipients.First[1].ID != "" {
+			presentation.MessageRecipients = &recipients
+		}
+	}
 	tool.Presentation = &presentation
 	refs := slices.Clone(tool.TerminalRefs)
 	ids := slices.Clone(tool.Call.TerminalIDs())
@@ -738,7 +744,9 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 		(effectiveInput != nil || !(previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput)) {
 		return presentationFromSource(outputSource, core.ToolSummarySourceKindRawOutput, nextKind, title)
 	}
-	if previous != nil && previous.ToolKind == acp.ToolKindExecute &&
+	// Replay retains command sources. Its previous summary might instead
+	// be a result label from a tool that has since changed identity.
+	if !state.TrackedOutput && previous != nil && previous.ToolKind == acp.ToolKindExecute &&
 		((rawInput == nil && previous.SourceKind == core.ToolSummarySourceKindRawInput) ||
 			(rawInput == nil && rawOutput == nil && previous.SourceKind == core.ToolSummarySourceKindRawOutput)) {
 		kept := *previous
@@ -2454,17 +2462,13 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *call.Name
 			callName = &name
 		}
-		state := core.ToolUpdateState{
+		entry.ToolUpdateState = core.ToolUpdateState{
 			Name:          callName,
 			LocationPaths: toolLocationPaths(call.Locations),
 			OutputCommand: commandSource(call.RawOutput),
 			TrackedOutput: true,
 		}
-		if tool, protected := ResolveMjolnirMCPCall(call); protected && mjToolUsesOutput(tool) {
-			state.OutputTarget = mjolnirOutputTargetFor(call.RawOutput, nil, tool)
-			state.ContentTarget = mjolnirOutputTargetFor(nil, call.Content, tool)
-		}
-		entry.ToolUpdateState = state
+		trackMjolnirOutput(&entry.ToolUpdateState, call.RawOutput, call.Content)
 		*entries = append(*entries, entry)
 	case update.ToolCallUpdate != nil:
 		fields := update.ToolCallUpdate
@@ -2540,28 +2544,9 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *fields.Name
 			entry.ToolUpdateState.Name = &name
 		}
-		if rawOutput != nil || fields.Content != nil || statusFailedChanged {
+		if trackMjolnirOutput(&entry.ToolUpdateState, rawOutput, fields.Content) || statusFailedChanged {
 			identity := &acp.ToolCall{Name: entry.ToolUpdateState.Name, Title: entry.Text, RawInput: entry.ToolInput}
-			if tool, protected := ResolveMjolnirMCPCall(identity); protected && mjToolUsesOutput(tool) {
-				entry.ToolUpdateState.TrackedOutput = true
-				if rawOutput != nil {
-					next := mjolnirOutputTargetFor(rawOutput, nil, tool)
-					if next != entry.ToolUpdateState.OutputTarget {
-						entry.ToolUpdateState.OutputTarget = next
-						presentationChanged = true
-					}
-				}
-				if fields.Content != nil {
-					next := mjolnirOutputTargetFor(nil, fields.Content, tool)
-					if next != entry.ToolUpdateState.ContentTarget {
-						entry.ToolUpdateState.ContentTarget = next
-						presentationChanged = true
-					}
-				}
-				if statusFailedChanged {
-					presentationChanged = true
-				}
-			}
+			presentationChanged = presentationChanged || callUsesMjolnirOutput(identity)
 		}
 		if presentationChanged {
 			failed := entry.ToolStatus != nil && *entry.ToolStatus == core.ToolStatusFailed

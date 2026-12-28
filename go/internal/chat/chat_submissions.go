@@ -300,6 +300,12 @@ func (p *PendingSubmission) canResend() bool {
 	return p.isInline() && p.startupOrigin == nil
 }
 
+// Only a known refusal can become a new draft. An unconfirmed submission
+// might already have gone through and must keep its original ID on retry.
+func (p *PendingSubmission) canEdit() bool {
+	return p.status.kind == pendingNotSent
+}
+
 // isContextClear is whether this is a /clear the relay runs as a context
 // reset, not as a prompt.
 func (p *PendingSubmission) isContextClear() bool {
@@ -370,7 +376,7 @@ func (s *ChatState) retainReceipt(id string, payload PromptPayload, status pendi
 
 // refusePrompt hands back a prompt that was not sent, and reports whether the
 // draft now holds it. A prompt whose attachments do not fit there stays as a
-// receipt that the user can send again. One the session already shows was sent
+// receipt the user can edit or resend. One the session already shows was sent
 // after all, so nothing is handed back.
 func (s *ChatState) refusePrompt(id string, payload PromptPayload, reason string) bool {
 	if slices.ContainsFunc(s.pendingSubmissions, func(pending PendingSubmission) bool {
@@ -472,11 +478,18 @@ func (s *ChatState) beginSubmission(id string, kind SubmissionKind, payload Prom
 	s.invalidateRenderCache()
 }
 
-func (s *ChatState) recoverableSubmissionID() (string, bool) {
+func (s *ChatState) recoverableSubmission() *PendingSubmission {
 	for index := len(s.pendingSubmissions) - 1; index >= 0; index-- {
 		if s.pendingSubmissions[index].canResend() {
-			return s.pendingSubmissions[index].id, true
+			return &s.pendingSubmissions[index]
 		}
+	}
+	return nil
+}
+
+func (s *ChatState) recoverableSubmissionID() (string, bool) {
+	if pending := s.recoverableSubmission(); pending != nil {
+		return pending.id, true
 	}
 	return "", false
 }
@@ -488,6 +501,14 @@ func (s *ChatState) removeReceiptPreparation(id string) {
 		delete(s.composerRuntime.receiptPreparations, id)
 		forwarder.drop()
 	}
+}
+
+func (s *ChatState) editSubmission(pending *PendingSubmission) {
+	if err := restoreUnsentPrompt(s, pending.payload); err != nil {
+		s.SetNotice(err.Error())
+		return
+	}
+	s.dismissSubmission(pending.id)
 }
 
 func (s *ChatState) dismissSubmission(id string) {
@@ -686,7 +707,7 @@ func (s *ChatState) syncInlineSubmissions() {
 		position = &current
 	}
 	removed := s.entryIndex(isInlineSubmissionEntry) >= 0
-	recoverable, hasRecoverable := s.recoverableSubmissionID()
+	recoverable := s.recoverableSubmission()
 	var inline []core.ChatEntry
 	for index := range s.pendingSubmissions {
 		pending := &s.pendingSubmissions[index]
@@ -702,8 +723,12 @@ func (s *ChatState) syncInlineSubmissions() {
 			status = l10n.T("Delivery unconfirmed: preparing images…")
 		}
 		text = text + "\n\n" + status
-		if !s.standby && hasRecoverable && recoverable == pending.id {
-			text += "\n" + l10n.T("Ctrl-Alt-R resend · Ctrl-Alt-D dismiss")
+		if !s.standby && pending == recoverable {
+			if pending.canEdit() {
+				text += "\n" + l10n.T("Ctrl-Alt-E edit · Ctrl-Alt-R resend · Ctrl-Alt-D dismiss")
+			} else {
+				text += "\n" + l10n.T("Ctrl-Alt-R resend · Ctrl-Alt-D dismiss")
+			}
 		}
 		var submittedAfter uint64
 		if pending.submittedAfter != nil {

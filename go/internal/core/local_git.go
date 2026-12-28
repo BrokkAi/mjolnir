@@ -24,6 +24,30 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
+// GitStatusProblem is empty when Git read the checkout.
+type GitStatusProblem string
+
+const (
+	GitStatusPlainFolder      GitStatusProblem = "plain_folder"
+	GitStatusBareRepository   GitStatusProblem = "bare_repository"
+	GitStatusDubiousOwnership GitStatusProblem = "dubious_ownership"
+	GitStatusUnreadable       GitStatusProblem = "unreadable"
+)
+
+func (p GitStatusProblem) MessageIn(l l10n.Localizer) string {
+	switch p {
+	case "":
+		return ""
+	case GitStatusPlainFolder:
+		return l.T("Not a Git checkout")
+	default:
+		if refusal, ok := p.checkoutRefusal(); ok {
+			return refusal.MessageIn(l)
+		}
+		return l.T("Git could not read this checkout.")
+	}
+}
+
 // SessionGitStatus is what a session's checkout looks like right now: the
 // branch, how far it is from its upstream, and the files that differ from
 // HEAD. Produced by the controller from the target's own `git`, consumed by
@@ -31,7 +55,8 @@ import (
 type SessionGitStatus struct {
 	Checkout string `json:"checkout"`
 	// The branch name, `detached HEAD`, or a short reason there is none.
-	Branch string `json:"branch"`
+	Branch  string           `json:"branch"`
+	Problem GitStatusProblem `json:"problem,omitempty"`
 	// Commits ahead of and behind the upstream, when there is one.
 	Ahead   *uint32       `json:"ahead"`
 	Behind  *uint32       `json:"behind"`
@@ -63,7 +88,7 @@ func (s *SessionGitStatus) RowText() string { return s.RowTextWith(false) }
 // RowTextWith is RowText with plain ASCII markers when `ascii` is set:
 // `br main +1 -2 ~4`.
 func (s *SessionGitStatus) RowTextWith(ascii bool) string {
-	if s.Branch == "" || strings.HasPrefix(s.Branch, "not a git") || strings.HasPrefix(s.Branch, "unavailable") {
+	if s.Branch == "" || s.Problem != "" {
 		return ""
 	}
 	branch, ahead, behind, changed := "⎇", "↑", "↓", "±"
@@ -344,28 +369,39 @@ func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
 	return GitRepositoryNotAbsent
 }
 
-// gitCheckoutRefusal is the refusal for a Git failure that the caller fixes
-// by choosing another directory or changing Git's settings: the directory has
-// no checkout because it is a bare repository or inside a Git directory, or
-// Git will not use the repository because of who owns it. The words name no
-// path, which may be one the requester never gave (an expanded ~); Git's
-// diagnostic stays on the cause. Like ReadGitRepositoryAbsence it reads every
-// line, because a remote shell may print lines of its own before Git's.
-func gitCheckoutRefusal(status int, stderr []byte) (Refusal, bool) {
+// ReadGitStatusProblem classifies a failed checkout probe run with LC_ALL=C.
+// Remote shells may print a banner before Git's diagnostic.
+func ReadGitStatusProblem(status int, stderr []byte) GitStatusProblem {
+	if ReadGitRepositoryAbsence(status, stderr) == GitRepositoryNone {
+		return GitStatusPlainFolder
+	}
 	if status != 128 {
-		return Refusal{}, false
+		return GitStatusUnreadable
 	}
 	for line := range bytes.Lines(stderr) {
 		switch {
 		// The second wording is Git's with safe.bareRepository=explicit.
 		case bytes.HasPrefix(line, []byte("fatal: this operation must be run in a work tree")),
 			bytes.HasPrefix(line, []byte("fatal: cannot use bare repository ")):
-			return RefusalUnusablef("the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout"), true
+			return GitStatusBareRepository
 		case bytes.HasPrefix(line, []byte("fatal: detected dubious ownership in repository")):
-			return RefusalUnusablef("Git will not use this repository because of who owns it (dubious ownership); choose a checkout you own, or add its repository to Git's safe.directory setting"), true
+			return GitStatusDubiousOwnership
 		}
 	}
-	return Refusal{}, false
+	return GitStatusUnreadable
+}
+
+// checkoutRefusal gives discovery and status the same path-free guidance.
+// Discovery keeps Git's original diagnostic on the cause.
+func (p GitStatusProblem) checkoutRefusal() (Refusal, bool) {
+	switch p {
+	case GitStatusBareRepository:
+		return RefusalUnusablef("the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout"), true
+	case GitStatusDubiousOwnership:
+		return RefusalUnusablef("Git will not use this repository because of who owns it (dubious ownership); choose a checkout you own, or add its repository to Git's safe.directory setting"), true
+	default:
+		return Refusal{}, false
+	}
 }
 
 // UnusableGitDirectoryError names a .git entry Git skipped during discovery.

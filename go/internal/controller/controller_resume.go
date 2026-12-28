@@ -115,6 +115,7 @@ func (failures restoreFailures) text() string {
 
 // A verified recovery copy, its repository coverage, and rejected candidates.
 type restoreSelection struct {
+	HistoryOnlyFallback bool
 	Source              restoreSource
 	MissingRepositories []string
 	Failures            restoreFailures
@@ -147,15 +148,8 @@ func ResumeMoveRecoverySource(controller *Controller, sessionID string) (MoveRec
 	return moveRecoverySourceOf(controller, sessionID)
 }
 
-func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
-	V0 core.ManagedWorktreeTarget
-	V1 string
-}, ownerName string, executor core.CommandExecutor) error {
-	return validateMirrorGitPreflightOf(sessionDir, manifest, worktree, destination, retainedOwner, ownerName, executor)
-}
-
 func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
-	return validateMirrorRestoreLocationOf(session, config, targetID, manifest, executor)
+	return validateMirrorLocation(session, config, session.RecordCheckout(), mirrorTarget(config, targetID), manifest, executor)
 }
 
 //sumtype:decl
@@ -169,11 +163,8 @@ type snapshotOriginConfigured struct {
 }
 
 type snapshotOriginRetained struct {
-	checkout string
-	owner    *struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
+	checkout  string
+	owner     *mirrorCheckoutOwner
 	ownerName string
 }
 
@@ -528,19 +519,25 @@ func AdvisoryResumeRepositoryReceipt(session *core.SessionRecord) core.ResumeRep
 	}
 }
 
-// ValidateResumeWorker checks only launches that can be decided locally.
-// Retained environments may reattach without installing anything. Provisioning
-// resolves the actual host platform and worker before paid compaction.
-func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
-	session := c.State.Sessions.GetShared(sessionID)
+// ValidateResumeLaunch checks local prerequisites before any preparation.
+// Retained environments may reattach without launching a profile or installing
+// a worker. Provisioning still resolves the actual platform and worker.
+func (c *Controller) ValidateResumeLaunch(session *core.SessionRecord, profileID, targetID string, holds AccountHolds) error {
 	if session == nil || resumeClassifiesEnvironment(session) {
 		return nil
+	}
+	if err := holds.Refusal(profileID); err != nil {
+		return err
 	}
 	template, err := c.Config.EnsureTargetEnabled(targetID)
 	if err != nil {
 		// Destination validation owns unavailable runtimes.
 		return nil
 	}
+	return c.validateResumeWorker(session, targetID, template)
+}
+
+func (c *Controller) validateResumeWorker(session *core.SessionRecord, targetID string, template core.TargetTemplate) error {
 	if template.Container() != nil && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
 		arches, err := workerstaging.PreflightArchitectures(template)
 		if err != nil {
@@ -565,16 +562,9 @@ func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
 // the Move's own transfer may resume into its destination while held.
 func ValidateResumeMove(move *core.MoveOperation) error {
 	if move != nil && move.HoldsSourceEnvironment() {
-		return UnfinishedMoveResumeRefusal()
+		return core.MoveEnvironmentHeldRefusal()
 	}
 	return nil
-}
-
-// UnfinishedMoveResumeRefusal is the answer for a session whose cross-target
-// Move has not finished and still holds its environment: only a retry of
-// that Move recovers it (core.MoveOperation.HoldsSourceEnvironment).
-func UnfinishedMoveResumeRefusal() core.Refusal {
-	return core.RefusalPreconditionf("Retry Move to recover this session.").Final()
 }
 
 func (c *Controller) preflightRepositorySources(sessionID string, targetID string, githubToken core.GithubTokenSource, scope restoreScope, observeCheckout func() resumeObservation, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
@@ -671,19 +661,6 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	if err != nil {
 		return nil, err
 	}
-	// A target that does not name a managed-worktree host is no destination
-	// to check (Rust: `managed_worktree_target(..).ok()`).
-	managedTarget := func(templateID string) core.ManagedWorktreeTarget {
-		template, found := c.Config.Targets[templateID]
-		if !found {
-			return nil
-		}
-		target, err := client.ManagedWorktreeTarget(template)
-		if err != nil {
-			return nil
-		}
-		return target
-	}
 	conversionWorkspace := func() (string, error) {
 		if session.ContainerWorkspace != nil {
 			return *session.ContainerWorkspace, nil
@@ -731,27 +708,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			manifest.GitOrdinal = nil
 		}
 		sessionDir := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
-		destination := managedTarget(targetID)
-		ownerTarget := managedTarget(session.TargetTemplateID)
-		var retainedOwner *struct {
-			V0 core.ManagedWorktreeTarget
-			V1 string
-		}
-		if ownerCheckout, raw := checkout.ProjectDirectory(); raw && ownerTarget != nil {
-			retainedOwner = &struct {
-				V0 core.ManagedWorktreeTarget
-				V1 string
-			}{ownerTarget, ownerCheckout}
-		}
-		if err := validateMirrorGitPreflight(
-			sessionDir,
-			&manifest,
-			checkout.ManagedWorktree(),
-			destination,
-			retainedOwner,
-			session.TargetTemplateID,
-			executor,
-		); err != nil {
+		if err := validateMirrorLocation(session, &c.Config, checkout, mirrorTarget(&c.Config, targetID), &manifest, executor); err != nil {
 			return nil, err
 		}
 		receipt := core.ResumeRepositorySourceReceipt{
@@ -894,10 +851,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	}
 	checkpointMetadata := legacy.value
 
-	legacyKey := restoreSourceIdReceiptKey(restoreSourceIdLegacyArchive{
-		sha256:    checkpointMetadata.Sha256,
-		createdAt: checkpointMetadata.CreatedAt,
-	})
+	legacyKey := restoreSourceIdReceiptKey(resumeRestoreSourceId(source))
 	if _, raw := checkout.ProjectDirectory(); raw {
 		// A raw session resumes from its live checkout. Its accepted
 		// snapshot can outlive its configuration entry, so raw preflight
@@ -975,7 +929,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			snapshotOriginConfigured{value: *delta.OriginURL, objectFormat: delta.ObjectFormat},
 			delta.Prerequisites,
 			checkout.ManagedWorktree(),
-			managedTarget(targetID),
+			mirrorTarget(&c.Config, targetID),
 			executor,
 		); err != nil {
 			return nil, err

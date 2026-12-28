@@ -28,8 +28,12 @@ import (
 func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		for _, oldHost := range []bool{false, true} {
-			for _, mode := range []string{"normal", "repointed", "preparation-failure", "destroy-race"} {
-				repointed := mode == "repointed"
+			for _, mode := range []string{"normal", "repointed", "repointed-after-capacity", "preparation-failure", "destroy-race"} {
+				afterCapacity := mode == "repointed-after-capacity"
+				if afterCapacity && (replay || oldHost) {
+					continue
+				}
+				repointed := mode == "repointed" || afterCapacity
 				failedPreparation := mode == "preparation-failure"
 				destroyRace := mode == "destroy-race"
 				if destroyRace && (!replay || oldHost) {
@@ -48,7 +52,7 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 					name += "-no-old-host"
 				}
 				if repointed {
-					name += "-repointed"
+					name += "-" + mode
 				}
 				if failedPreparation {
 					name += "-preparation-failure-retry"
@@ -76,10 +80,13 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 						t.Setenv("MJ_TEST_FAIL_CREATE_PREPARATION", "1")
 					}
 					t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+					hook := "windows_create_prepared"
+					if afterCapacity {
+						hook = "failed_create_retry_after_capacity"
+					}
 					if repointed || destroyRace {
 						core.EnableTestHooks()
 						t.Setenv("MJ_CHAOS_ISOLATED", "1")
-						hook := "windows_create_prepared"
 						if destroyRace {
 							hook = "windows_create_replay_before_admission"
 						}
@@ -170,8 +177,7 @@ esac
 						cancelRecovery()
 						for _, name := range []string{
 							"allow",
-							"windows_create_prepared.continue",
-							"windows_create_replay_before_admission.continue",
+							hook + ".continue",
 							"windows_create_settle_before_admission.continue",
 						} {
 							_ = os.WriteFile(filepath.Join(root, name), nil, 0o600)
@@ -317,17 +323,24 @@ esac
 						}
 						return
 					}
+					var failed *core.SessionRecord
+					if !replay && repointed {
+						failed, err = store.ReadFailedLaunchRecord(session.ID)
+						if err != nil || failed == nil {
+							t.Fatalf("failed launch before retry admission: %+v, %v", failed, err)
+						}
+					}
 					expectedHost := "new"
 					if repointed {
 						pollDaemonTest(t, 10*time.Second, "prepared destination", func() bool {
-							_, err := os.Stat(filepath.Join(root, "windows_create_prepared.reached"))
+							_, err := os.Stat(filepath.Join(root, hook+".reached"))
 							return err == nil
 						})
 						config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "next.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 						if err := config.Save(); err != nil {
 							t.Fatal(err)
 						}
-						if err := os.WriteFile(filepath.Join(root, "windows_create_prepared.continue"), nil, 0600); err != nil {
+						if err := os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600); err != nil {
 							t.Fatal(err)
 						}
 						expectedHost = "next"
@@ -335,8 +348,12 @@ esac
 					if !replay && repointed {
 						select {
 						case err := <-retryDone:
-							if err == nil || !strings.Contains(err.Error(), "Destroy the session and create it again") {
-								t.Fatalf("repointed retry: %v", err)
+							if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "Target access settings changed before provisioning") {
+								t.Errorf("expected target access refusal, got %v", err)
+							}
+							record, err := store.ReadFailedLaunchRecord(session.ID)
+							if err != nil || !reflect.DeepEqual(record, failed) {
+								t.Fatalf("retry changed failed launch: got %+v, %v, want %+v", record, err, failed)
 							}
 						case <-ctx.Done():
 							t.Fatal("repointed retry did not refuse")
@@ -1074,10 +1091,18 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	if err != nil || len(intents) != 1 {
 		t.Fatalf("create intent: %+v, %v", intents, err)
 	}
+	var failed *core.SessionRecord
 	if !replay {
+		core.InstallScriptOnlyFake(root, "ssh", "#!/bin/sh\nexit 1\n")
+		t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+		session.Target = core.TargetLocatorSshBare{Host: template.SSH.Host, Workspace: template.WorkspacePrefix + "/" + session.ID}
 		session.State = core.SessionStateStartupCleanup
 		if err := store.SaveLifecycleSession(&session); err != nil {
 			t.Fatal(err)
+		}
+		failed, err = store.ReadFailedLaunchRecord(session.ID)
+		if err != nil || failed == nil || failed.Target == nil {
+			t.Fatalf("failed launch fixture: %+v, %v", failed, err)
 		}
 	}
 	state := testRuntimeStateLoadingTheStore(t)
@@ -1107,6 +1132,10 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	if removeProfile {
 		delete(config.Profiles, "codex")
 	} else {
+		if !replay {
+			// Changed access must take precedence over a missing worker.
+			t.Setenv("MJ_WORKER_BINARY", filepath.Join(root, "missing-worker"))
+		}
 		template.SSH.Host = "new.test"
 		config.Targets["box"] = template
 	}
@@ -1118,7 +1147,21 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	}
 	select {
 	case startErr := <-done:
-		if replay && startErr != nil {
+		if !replay {
+			want := "Target access settings changed before provisioning"
+			if removeProfile {
+				want = `unknown profile "codex"`
+			}
+			if refusal, ok := core.RefusalOf(startErr); !ok || !strings.Contains(refusal.Message(), want) {
+				t.Errorf("retry admission: got %v, want refusal containing %q", startErr, want)
+			}
+			record, err := store.ReadFailedLaunchRecord(session.ID)
+			if err != nil || !reflect.DeepEqual(record, failed) {
+				t.Fatalf("retry changed failed launch: got %+v, %v, want %+v", record, err, failed)
+			}
+			return
+		}
+		if startErr != nil {
 			t.Fatalf("replay admission: %v", startErr)
 		}
 	case <-ctx.Done():

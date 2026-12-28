@@ -128,6 +128,19 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 	return nil
 }
 
+func (c *Controller) settleRecoveredReloadFailure(operation *core.MoveOperation, executor core.CommandExecutor, message string) error {
+	launch, found, err := c.committedInPlaceLaunch(operation, executor)
+	if err != nil {
+		return err
+	}
+	failure := committedReloadFailure{message: message}
+	if found {
+		session := c.State.Sessions.Index(operation.Selection.SessionID)
+		failure.aws = launch.WorkerAWS(session.HostOS(&c.Config))
+	}
+	return c.settleInPlaceReloadFailure(operation, failure)
+}
+
 // Publish the new profile and the worker's commitment together. Recovery
 // must know the switch happened even if the worker disappears immediately.
 func (c *Controller) adoptInPlaceDestination(operation *core.MoveOperation, previous *core.SessionRecord, nativeContinuity bool) error {
@@ -180,7 +193,7 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 	session.State = core.SessionStateError
 	lastError := failure.message
 	session.LastError = &lastError
-	session.StagedAwsProfile = failure.awsProfile
+	failure.aws.Apply(session)
 	if err := store.SaveResumedSession(session, nil); err != nil {
 		c.State.Sessions.Insert(sessionID, previous)
 		return err
@@ -316,11 +329,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if !found {
 		return committedReloadFailure{}, false, nil
 	}
-	var awsProfile *string
-	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-		awsProfile = &profile
-	}
-	return committedReloadFailure{message: failure.Message, awsProfile: awsProfile}, true, nil
+	return committedReloadFailure{message: failure.Message, aws: launch.WorkerAWS(backend.HostOS())}, true, nil
 }
 
 // Close takes over only after the Move owner has actually stopped. A

@@ -91,13 +91,20 @@ func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t 
 	state.EnvironmentOwners.Insert(id, id)
 	state.Sessions.Insert(id, session)
 	controller := &Controller{Config: config, State: state}
-	skipWhenUnported(t, func() {
-		preflight, err := controller.ReplaceResumeRepositoryOrigin(t.Context(), id, "project", "acme/moved", sourceExists)
-		requireNoError(t, err)
-		if _, ready := preflight.(core.ResumeRepositorySourcePreflightReady); !ready {
-			t.Fatalf("preflight = %#v", preflight)
-		}
-	})
+	preflight, err := controller.ReplaceResumeRepositoryOrigin(t.Context(), id, "project", "acme/moved", sourceExists)
+	requireNoError(t, err)
+	ready, ok := preflight.(core.ResumeRepositorySourcePreflightReady)
+	if !ok {
+		t.Fatalf("preflight = %#v", preflight)
+	}
+	if !controller.repositorySourceReceiptIsCurrent(id, &ready.Value, nil) {
+		t.Fatalf("replacement receipt rejected for current archive: %q", ready.Value.CheckpointSha256)
+	}
+	newer := archive
+	newer.CreatedAt = "2099-01-01T00:00:00Z"
+	if controller.repositorySourceReceiptIsCurrent(id, &ready.Value, restoreSourceLegacyArchive{value: newer}) {
+		t.Fatal("replacement receipt accepted for a different archive with the same digest")
+	}
 	reloaded, err := store.LoadSessionRecord(id)
 	requireNoError(t, err)
 	if reloaded == nil || reloaded.Project == nil {
@@ -584,6 +591,7 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"pull", "2", true},
 		{"shallow", "2", true},
 		{"shallow tip", "2", false},
+		{"local bare hidden private branch", "2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GIT_CONFIG_COUNT", "1")
@@ -665,6 +673,22 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 				repairGit(t, root, "clone", "--depth=1", fileURL(source), shallow)
 				source = shallow
 				git("config", "uploadpack.allowFilter", "true")
+			case "local bare hidden private branch":
+				git("branch", "private", base)
+				git("checkout", "--orphan", "public-main")
+				git("commit", "--allow-empty", "-qm", "unrelated public root")
+				git("branch", "-M", "main")
+				bare := filepath.Join(root, "private-source.git")
+				repairGit(t, root, "clone", "--bare", source, bare)
+				source = bare
+				resolvedBare, err := filepath.EvalSymlinks(bare)
+				requireNoError(t, err)
+				global := filepath.Join(root, "gitconfig")
+				hidden := filepath.Join(root, "hidden-config")
+				condition := filepath.ToSlash(resolvedBare) + "/"
+				requireNoError(t, os.WriteFile(global, []byte("[includeIf \"gitdir:"+condition+"\"]\n\tpath = "+filepath.ToSlash(hidden)+"\n"), 0600))
+				requireNoError(t, os.WriteFile(hidden, []byte("[uploadpack]\n\thideRefs = refs/heads/private\n"), 0600))
+				t.Setenv("GIT_CONFIG_GLOBAL", global)
 			default:
 				switch tc.name {
 				case "branch":

@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -912,13 +911,11 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		if owningSuspend {
 			missing = c.missingCheckout(sessionID, executor)
+			if refusal := c.suspendCheckoutRefusal(sessionID, missing); refusal != nil {
+				return *refusal
+			}
 		}
 		var policy checkpointExportPolicy
-		// Suspend never removes an attached directory. For managed
-		// checkouts a mistaken absence would authorize destructive teardown.
-		if missing != nil && !attempt.attached {
-			return c.missingManagedCheckoutRefusal(sessionID, missing, nil)
-		}
 		if missing == nil {
 			policy, err = c.exportPolicyWithDirectory(sessionID, executor)
 			if err != nil {
@@ -950,7 +947,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		if len(acceptedOrigins) != 0 {
 			return labelAcceptedOrigins(live, acceptedOrigins)
 		}
-		specs, err := c.suspendRepositorySpecs(sessionID, &policy, executor)
+		specs, err := c.suspendRepositorySpecs(sessionID, policy)
 		if err != nil {
 			return err
 		}
@@ -1213,10 +1210,16 @@ func (c *Controller) SuspendWaitIsWorkerOwned(sessionID string) bool {
 }
 
 func (c *Controller) explicitSuspendExportPolicyWithExecutor(sessionID string, executor core.CommandExecutor) (checkpointExportPolicy, error) {
-	if c.missingCheckout(sessionID, executor) != nil {
-		return checkpointExportPolicyMissingCheckout, nil
+	policy, _, err := c.suspendExportPolicy(sessionID, executor)
+	return policy, err
+}
+
+func (c *Controller) suspendExportPolicy(sessionID string, executor core.CommandExecutor) (checkpointExportPolicy, *missingDirectory, error) {
+	if missing := c.missingCheckout(sessionID, executor); missing != nil {
+		return checkpointExportPolicyMissingCheckout, missing, nil
 	}
-	return c.exportPolicyWithDirectory(sessionID, executor)
+	policy, err := c.exportPolicyWithDirectory(sessionID, executor)
+	return policy, nil, err
 }
 
 func (c *Controller) exportPolicyWithDirectory(sessionID string, executor core.CommandExecutor) (checkpointExportPolicy, error) {
@@ -1272,7 +1275,7 @@ func (c *Controller) explicitSuspendExportPolicy(sessionID string) (checkpointEx
 }
 
 // Preflight and remediation must inspect the same repository set.
-func (c *Controller) suspendRepositorySpecs(sessionID string, policy *checkpointExportPolicy, executor core.CommandExecutor) ([]core.WorkerPreflightRepo, error) {
+func (c *Controller) suspendRepositorySpecs(sessionID string, exportPolicy checkpointExportPolicy) ([]core.WorkerPreflightRepo, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, errors.New("unknown session")
@@ -1281,14 +1284,6 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, policy *checkpoint
 	if err != nil {
 		return nil, err
 	}
-	if policy == nil {
-		chosen, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
-		if err != nil {
-			return nil, err
-		}
-		policy = &chosen
-	}
-	exportPolicy := *policy
 	var repoSpecs []core.WorkerPreflightRepo
 	switch exportPolicy {
 	case checkpointExportPolicyOriginDelta:
@@ -1403,7 +1398,11 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, policy *checkpoint
 }
 
 func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.CommandExecutor) (core.ResolveSuspendBlockersResponse, error) {
-	repositories, err := c.suspendRepositorySpecs(sessionID, nil, executor)
+	policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	repositories, err := c.suspendRepositorySpecs(sessionID, policy)
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
@@ -1555,12 +1554,33 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		return preflight, nil, nil
 	}
 
+	// A missing directory leaves no repositories for the worker to check.
+	// Report the same refusal as final capture before asking it for Git facts.
+	if capture.policy == nil {
+		policy, missing, err := c.suspendExportPolicy(sessionID, executor)
+		if err != nil {
+			return core.SuspendPreflight{}, nil, err
+		}
+		if moveKeep == nil {
+			if refusal := c.suspendCheckoutRefusal(sessionID, missing); refusal != nil {
+				words := refusal.Words()
+				preflight.Blockers = []core.SuspendBlocker{{
+					Kind:          core.SuspendBlockerMissingManagedCheckout,
+					Remedy:        refusal.Message(),
+					RemedyMessage: &words,
+				}}
+				return preflight, nil, nil
+			}
+		}
+		capture.policy = &policy
+	}
+
 	isRemoteTarget := false
 	if session.Target != nil {
 		_, local := session.Target.(core.TargetLocatorLocalBare)
 		isRemoteTarget = !local
 	}
-	repoSpecs, err := c.suspendRepositorySpecs(sessionID, capture.policy, executor)
+	repoSpecs, err := c.suspendRepositorySpecs(sessionID, *capture.policy)
 	if err != nil {
 		return core.SuspendPreflight{}, nil, err
 	}
@@ -1678,7 +1698,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 			dir.TitleMessage = &msg
 		}
 	}
-	preflight.LocalizeKeepDirs(l10n.For(l10n.English))
+	preflight.Localize(l10n.For(l10n.English))
 	return preflight, workerResult.SkipKeepSizes, nil
 }
 
@@ -2378,11 +2398,27 @@ func controllerClearSuspendRecords(attempt *originDeltaSuspend, executor core.Co
 	return cleared
 }
 
+// Suspend can keep prior Git for an absent attached checkout. Removing a
+// managed workspace could discard changes beside the missing directory.
+func (c *Controller) suspendCheckoutRefusal(sessionID string, missing *missingDirectory) *core.Refusal {
+	if missing == nil {
+		return nil
+	}
+	if _, attached := c.State.Sessions.Index(sessionID).RecordCheckout().(core.CheckoutAttached); attached {
+		return nil
+	}
+	refusal := c.missingManagedCheckoutRefusal(sessionID, missing)
+	return &refusal
+}
+
 // A retained checkout alone cannot rebuild a missing working directory. The
 // refusal names each way on, so it is final. Its words reach every client,
 // so they name the SSH host but no path; the trace they point to has it.
-// next is the failure that needed the directory, if any.
-func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *missingDirectory, next error) error {
+func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *missingDirectory) core.Refusal {
+	return core.RefusalPreconditionMsg(c.missingManagedCheckoutAdvice(sessionID, missing)).WithCode(core.SuspendBlockerMissingManagedCheckout).Final()
+}
+
+func (c *Controller) missingManagedCheckoutAdvice(sessionID string, missing *missingDirectory) l10n.Message {
 	saved := c.State.Sessions.Index(sessionID).Checkpoint != nil
 	if !saved {
 		mirror, err := store.LoadPublishedGeneration(sessionID)
@@ -2396,13 +2432,13 @@ func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *mi
 		}
 	}
 	if saved {
-		return core.RefusalPreconditionf("This session's working directory is missing. Run `%s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.", core.MjCommand("resume --session "+sessionID)).Final().Wrap(next)
+		return l10n.Msg("This session's working directory is missing. Run `%s` to rebuild it from the saved copy. Or run Suspend with --history-only to save the conversation alone. Git changes in the workspace and in the saved copy are then lost.", core.MjCommand("resume --session "+sessionID))
 	}
 	trace := missing.traceCommand(sessionID)
 	if missing.sshHost != "" {
-		return core.RefusalPreconditionf("This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace).Final().Wrap(next)
+		return l10n.Msg("This session's working directory on %s is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
 	}
-	return core.RefusalPreconditionf("This session's working directory is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace).Final().Wrap(next)
+	return l10n.Msg("This session's working directory is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 }
 
 // missingCheckoutRefusal wraps next, the failure that needed the directory,
@@ -2411,7 +2447,7 @@ func (c *Controller) missingManagedCheckoutRefusal(sessionID string, missing *mi
 // advice.
 func (c *Controller) missingCheckoutRefusal(sessionID string, missing *missingDirectory, attached bool, next error) error {
 	if !attached {
-		return c.missingManagedCheckoutRefusal(sessionID, missing, next)
+		return c.missingManagedCheckoutRefusal(sessionID, missing).Wrap(next)
 	}
 	trace := missing.traceCommand(sessionID)
 	if missing.sshHost != "" {
@@ -3750,6 +3786,23 @@ func (c *Controller) CleanupStoppedTarget(ctx context.Context, sessionID string,
 	return c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession)
 }
 
+// CleanupStoppedTargetBeforeDestroy revokes grants while the bare SSH worker
+// is still available. Ordinary stopped cleanup, including Resume, does not
+// depend on reaching previous Move peers.
+func (c *Controller) CleanupStoppedTargetBeforeDestroy(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
+	if _, err := store.Require(ctx, sessionID); err != nil {
+		return err
+	}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.State != core.SessionStateStopped {
+		return fmt.Errorf("session %s is not stopped", sessionID)
+	}
+	if _, err := c.prepareStoppedMoveForDestroy(session, executor); err != nil {
+		return err
+	}
+	return c.CleanupStoppedTargetResumable(ctx, sessionID, executor, syncExclusion)
+}
+
 // Deferred cleanup can restart from the stopped locator. Only the final
 // session-record write needs daemon admission.
 func (c *Controller) CleanupStoppedTargetResumable(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
@@ -3938,6 +3991,14 @@ func (c *Controller) DestroySessionControlledWithCheckoutAndLoss(ctx context.Con
 	return retained.path, retained.kept, err
 }
 
+func (c *Controller) prepareStoppedMoveForDestroy(session *core.SessionRecord, executor core.CommandExecutor) (*core.MoveOperation, error) {
+	operation, err := store.LoadMoveOperation(session.ID)
+	if err != nil {
+		return nil, err
+	}
+	return operation, c.revokeMoveCredentialsForDestroy(session.ID, session.TargetTemplateID, nil, operation, executor, nil)
+}
+
 func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
@@ -3950,7 +4011,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if err := retainHistoryBeforeDestroy(sessionID, session.Checkpoint, false); err != nil {
 		return "", false, err
 	}
-	operation, err := store.LoadMoveOperation(sessionID)
+	operation, err := c.prepareStoppedMoveForDestroy(&session, executor)
 	if err != nil {
 		return "", false, err
 	}
@@ -3996,9 +4057,6 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	}
 	if executor.CancellationRequested() {
 		return "", false, errors.New("destroy cancelled before removing session data")
-	}
-	if operation != nil {
-		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 	}
 	if err := c.DeleteSessionKeepFromS3(ctx, sessionID, executor); err != nil {
 		slog.Warn("could not delete EC2 keep S3 data during Destroy; the session and its durable record were retained for retry", "session_id", sessionID, "error", err)
@@ -4134,7 +4192,7 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 		if err != nil {
 			return err
 		}
-		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+		if err := c.revokeMoveCredentialsForDestroy(id, retired.TargetTemplateID, environments, operation, executor, nil); err != nil {
 			return err
 		}
 		if err := retireRestartForDestroy(id, executor, nil); err != nil {
@@ -4155,7 +4213,6 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 			return err
 		}
 		if operation != nil {
-			operation.GrantedKeys = nil
 			if err := c.CleanupPreparedMoveDestination(scoped, operation, executor); err != nil {
 				return err
 			}
@@ -4214,7 +4271,7 @@ func (c *Controller) stopRetiredBorrower(ctx context.Context, retired *store.Ret
 		if err != nil {
 			return struct{}{}, err
 		}
-		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+		if err := c.revokeMoveCredentialsForDestroy(id, retired.TargetTemplateID, environments, operation, executor, nil); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, finishRetiredSessionDestroy(id, current)
@@ -4222,8 +4279,9 @@ func (c *Controller) stopRetiredBorrower(ctx context.Context, retired *store.Ret
 	return err
 }
 
-func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessSession, environments []store.EnvironmentRecord, operation *core.MoveOperation, executor core.CommandExecutor) error {
-	id := retired.SessionID
+// Revoke before retiring either host. Only explicit best-effort destroy can
+// discard pending grants, and must tell the caller which ones may remain.
+func (c *Controller) revokeMoveCredentialsForDestroy(id, templateID string, environments []store.EnvironmentRecord, operation *core.MoveOperation, executor core.CommandExecutor, warnings *DestroyOutcome) error {
 	granted, err := store.LoadMoveGrantedKeys(id)
 	if err != nil {
 		return err
@@ -4232,6 +4290,12 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 		return nil
 	}
 	operationID, grantedKeys := granted.OperationID, granted.Keys
+	if environments == nil {
+		environments, err = store.WorkerEnvironments(id)
+		if err != nil {
+			return err
+		}
+	}
 
 	resolve := func(target core.TargetLocator, template string, machine *core.MachineID, runtime *core.TargetRuntimeSettings) *core.TargetsTargetLocator {
 		backend, err := targets.RecordedBackendLocator(target, id, template, runtime, machine, &c.Config)
@@ -4269,7 +4333,7 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 			destination = prepared.Target()
 		}
 		if destination != nil {
-			template := retired.TargetTemplateID
+			template := templateID
 			if operation.Selection.TargetTemplateID != nil {
 				template = *operation.Selection.TargetTemplateID
 			}
@@ -4295,7 +4359,26 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 		return err
 	}
 	if len(remaining) != 0 {
-		return fmt.Errorf("could not revoke all temporary Move SSH credentials for session %s", id)
+		var keys []string
+		for _, key := range remaining {
+			host := key.Host
+			if key.SSHTarget != nil {
+				if name := core.SSHHostName(key.SSHTarget.Destination); name != "" && name != host {
+					host = fmt.Sprintf("%s (%s)", name, host)
+				}
+			}
+			entry := fmt.Sprintf("%s on %s", key.Comment, host)
+			if key.AuthorizedKeysPath != nil && *key.AuthorizedKeysPath != "" {
+				entry += " in " + *key.AuthorizedKeysPath
+			}
+			keys = append(keys, entry)
+		}
+		err := fmt.Errorf("could not revoke all temporary Move SSH credentials for session %s: %s", id, strings.Join(keys, ", "))
+		if warnings == nil || executor.CancellationRequested() {
+			return err
+		}
+		slog.Warn("Destroy is proceeding with unresolved Move SSH credentials", "session_id", id, "error", err)
+		warnings.Warnings = append(warnings.Warnings, err.Error())
 	}
 	return nil
 }
@@ -4441,6 +4524,13 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err != nil {
 			return DestroyOutcome{}, err
 		}
+		var warnings *DestroyOutcome
+		if cleanup == destroyCleanupBestEffort {
+			warnings = &outcome
+		}
+		if err := c.revokeMoveCredentialsForDestroy(sessionID, session.TargetTemplateID, nil, operation, executor, warnings); err != nil {
+			return DestroyOutcome{}, err
+		}
 		if operation != nil {
 			moveCleanup := c.CleanupPreparedMoveDestination(ctx, operation, executor)
 			if _, err := outcome.cleanup(
@@ -4515,9 +4605,6 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		}
 		if _, err := outcome.cleanup(keepErr, &session, resource, cleanup, executor); err != nil {
 			return DestroyOutcome{}, err
-		}
-		if operation != nil {
-			CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 		}
 		if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
 			return DestroyOutcome{}, err
@@ -4773,7 +4860,8 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 	if err != nil {
 		return nil, refuse(err)
 	}
-	if err := validateSuspendManifest(sessionID, c.State.Sessions.Index(sessionID), &c.Config, verified, false, executor, projection); err != nil {
+	// A missing directory cannot supply the Git checkout. Require a portable copy.
+	if err := validateSuspendManifest(c.State.Sessions.Index(sessionID), &c.Config, verified, false, executor, projection, nil); err != nil {
 		return nil, refuse(err)
 	}
 	prior, err := sessionruntime.InheritableGit(manifest, repos, cutoff)
@@ -4792,10 +4880,10 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	if err != nil {
 		return err
 	}
-	return validateSuspendManifest(sessionID, record, config, verified, historyOnly, executor, projection)
+	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, mirrorOwnerTarget(record, config))
 }
 
-func validateSuspendManifest(sessionID string, record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession) error {
+func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, destination core.ManagedWorktreeTarget) error {
 	manifest := verified.Manifest()
 	if manifest.HistoryOnly != historyOnly {
 		return errors.New("mirror history-only intent does not match suspend")
@@ -4809,46 +4897,13 @@ func validateSuspendManifest(sessionID string, record *core.SessionRecord, confi
 			return errors.New("history-only mirror contains Git")
 		}
 	}
-	directory := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
 	if projection == nil {
 		return errors.New("mirror session projection is missing")
 	}
 	if projection.AppliedEventOrdinal < verified.fields.Ordinal {
 		return errors.New("mirror projection does not cover worker fields")
 	}
-	worktree := record.ManagedWorktree
-	var destination core.ManagedWorktreeTarget
-	if template, ok := config.Targets[record.TargetTemplateID]; ok {
-		if target, err := client.ManagedWorktreeTarget(template); err == nil {
-			destination = target
-		}
-	}
-	var ownerCheckout *string
-	switch {
-	case record.ProjectDirectory != nil:
-		ownerCheckout = record.ProjectDirectory
-	case worktree != nil:
-		ownerCheckout = &worktree.WorktreeRoot
-	}
-	var retainedOwner *struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
-	if destination != nil && ownerCheckout != nil {
-		retainedOwner = &struct {
-			V0 core.ManagedWorktreeTarget
-			V1 string
-		}{destination, *ownerCheckout}
-	}
-	if err := validateMirrorGitPreflight(
-		directory,
-		manifest,
-		worktree,
-		destination,
-		retainedOwner,
-		record.TargetTemplateID,
-		executor,
-	); err != nil {
+	if err := validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, executor); err != nil {
 		return err
 	}
 	if !historyOnly {

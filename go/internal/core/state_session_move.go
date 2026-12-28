@@ -1652,6 +1652,11 @@ func (o *MoveOperation) QueueAdmissionIncomplete() bool {
 	return o.QueueAdmissionStarted && !o.QueueAdmissionFinished
 }
 
+// MoveQueueHeldRefusal directs the caller to finish the accepted Move.
+func MoveQueueHeldRefusal() Refusal {
+	return RefusalPreconditionf("Move has not finished transferring queued input. Retry Move with the same destination.").Final()
+}
+
 // HoldsRetryState reports whether a retry must repeat the sealed selection
 // of this Move, which then also supplies the retry's defaults.
 func (o *MoveOperation) HoldsRetryState() bool {
@@ -1675,6 +1680,11 @@ func (o *MoveOperation) OffersRetry() bool {
 // worker's fence (AwaitsWorkerReload) is the only state a retry resumes.
 func (o *MoveOperation) HoldsSourceEnvironment() bool {
 	return !o.InPlace && o.RetainsSourceEnvironment() && !o.IsResolved() && o.RecoverySession != nil
+}
+
+// MoveEnvironmentHeldRefusal applies while a Move holds its source for a retry.
+func MoveEnvironmentHeldRefusal() Refusal {
+	return RefusalPreconditionf("Move still holds this environment. Retry Move with the same destination.").Final()
 }
 
 func (o *MoveOperation) IsActive() bool {

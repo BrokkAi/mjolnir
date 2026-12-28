@@ -463,10 +463,10 @@ func (r *RuntimeState) startResumeSessionWithParent(ctx context.Context, request
 }
 
 func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool) (startedLifecycle, error) {
-	// A held container upgrade leaves only Destroy. Say so before a failed
+	// Once teardown begins, only Destroy can continue. Say so before a failed
 	// first launch checks or prepares its hosts; admission asks again.
 	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, refuseHeldContainerUpgrade(request.SessionID)
+		return struct{}{}, refuseAfterTeardown(request.SessionID)
 	}); err != nil {
 		return startedLifecycle{}, err
 	}
@@ -521,10 +521,10 @@ const (
 	resumeInspectLoss
 )
 
-// decideOrdinaryResume runs after the parked and failed-launch decisions.
+// decideOrdinaryResume checks local launch prerequisites only for a restore.
 // Preflight supplies published attachment evidence. Admission asks the live
 // manager on every pass under the permit, including after preparation.
-func decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, targetID string, connected bool) (resumeRoute, error) {
+func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, profileID, targetID string, connected bool) (resumeRoute, error) {
 	remote := core.LocatorNeedsConnection(session.Target)
 	running := session.State == core.SessionStateRunning && (!remote || connected)
 	if running && remote {
@@ -561,7 +561,7 @@ func decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord,
 			return resumeInspectLoss, nil
 		}
 	}
-	return resumeRestore, nil
+	return resumeRestore, c.ValidateResumeLaunch(session, profileID, targetID, r.accountHolds())
 }
 
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
@@ -735,7 +735,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					if err != nil {
 						return 0, err
 					}
-					return decideOrdinaryResume(&checked, session, move, effectiveTarget, connected)
+					return state.decideOrdinaryResume(&checked, session, move, request.ProfileID, effectiveTarget, connected)
 				})
 				if err != nil {
 					return nil, err
@@ -825,8 +825,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
 					return nil, err
 				}
+				// Check after loss inspection, or recheck a restore against
+				// the configuration loaded after preparation and capacity waits.
 				if _, err := blocking(ctx, func() (struct{}, error) {
-					return struct{}{}, loaded.ValidateResumeWorker(sessionID, effectiveTarget)
+					current := loaded.State.Sessions.GetShared(sessionID)
+					return struct{}{}, loaded.ValidateResumeLaunch(current, request.ProfileID, effectiveTarget, state.accountHolds())
 				}); err != nil {
 					return nil, err
 				}
@@ -1456,7 +1459,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err
 				}
-				if err := loaded.CleanupStoppedTargetResumable(ctx, sessionID, &executor, liveSync); err != nil {
+				if err := loaded.CleanupStoppedTargetBeforeDestroy(ctx, sessionID, &executor, liveSync); err != nil {
 					return nil, err
 				}
 			}
@@ -1509,17 +1512,19 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 var errNoPendingDestroy = errors.New("no pending destroy to recover")
 
 func checkPendingDestroy(sessionID string) error {
-	retired, err := store.LoadRetiredHarnessSession(sessionID)
+	// A deferred recovery may have waited while a fresh Destroy failed.
+	// Recheck the record and its hold together under lifecycle admission.
+	committed, err := recoverySnapshot()
 	if err != nil {
 		return err
 	}
-	if retired != nil {
+	// The projection includes every upgrade intent, even pending ones,
+	// and every accepted Destroy. Neither authorizes automatic deletion.
+	if committed.RecoveryHolds.ContainsKey(sessionID) {
 		return errNoPendingDestroy
 	}
-	session, err := store.ReadDurableSessionRecord(sessionID)
-	if err != nil {
-		return err
-	}
+	// Retired harnesses have no typed session record.
+	session := committed.State.Sessions.GetShared(sessionID)
 	if session == nil || (session.State != core.SessionStateDestroying && !isInterruptedDestroy(session)) {
 		return errNoPendingDestroy
 	}

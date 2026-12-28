@@ -5,7 +5,7 @@ import type { ContainerUpgradePreview, ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { ContainerUpgradeHoldNotice } from './ContainerUpgradeHold';
+import { RecoveryHoldNotice } from './ContainerUpgradeHold';
 import { ContainerUpgradeReview, upgradeContainerAction } from './ContainerUpgradeReview';
 import { DialogButton, ModalFrame } from './ModalFrame';
 
@@ -91,7 +91,7 @@ export function RetryContainerUpgradeDialog({
     >
       <div className="flex flex-col gap-3.5">
         {!retry ? (
-          <ContainerUpgradeHoldNotice session={session} />
+          <RecoveryHoldNotice session={session} />
         ) : preview ? (
           <ContainerUpgradeReview
             preview={preview}

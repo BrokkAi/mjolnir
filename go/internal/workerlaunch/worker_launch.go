@@ -40,27 +40,34 @@ import (
 // AwsCredentialSource is where this session's AWS credentials come from;
 // nil when it receives none.
 func AwsCredentialSource(config *core.Config, state *core.StateState, sessionID string) (*core.AwsCredentialSource, error) {
-	profile, backend, environment, err := AwsSessionInputs(config, state, sessionID)
+	profile, backend, environment, err := awsSessionInputs(config, state, sessionID, false)
 	if err != nil {
 		return nil, err
 	}
 	return targets.Source(profile, &backend, environment)
 }
 
-// AwsCredentialSyncSource is AwsCredentialSource for the credential sync:
-// the same for a profile without a role, and for one with a role every
-// session that may hold Mjolnir's credentials stays managed (see
-// targets.SyncSource). It also returns the launch site it resolved, the
-// same one a launch builds, so the sync reads the target's environment once.
+// AwsCredentialSyncSource uses the accepted launch. Only workers whose launch
+// predates credential tracking need their provider reconstructed.
 func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessionID string) (*core.AwsCredentialSource, core.LaunchSite, error) {
-	profile, backend, environment, err := AwsSessionInputs(config, state, sessionID)
-	if err != nil {
+	profile, backend, environment, err := awsSessionInputs(config, state, sessionID, true)
+	if profile == nil {
 		return nil, core.LaunchSite{}, err
 	}
 	session := state.Sessions.Index(sessionID)
 	site := core.LaunchSite{OS: backend.HostOS(), Environment: environment, NoGithubCredentials: session.NoGithubCredentials}
-	source, err := targets.SyncSource(profile, &backend, environment, session.StagedAwsProfile)
-	return source, site, err
+	if err != nil && profile.AWS == nil {
+		return nil, site, err
+	}
+	source, selectionErr := targets.SyncSource(profile, &backend, environment, session.WorkerAWS())
+	if err != nil {
+		// A role still governs withdrawal when a legacy reference fails.
+		if source != nil {
+			source.Mints = false
+		}
+		return source, site, err
+	}
+	return source, site, selectionErr
 }
 
 // AwsRoleNotice is a notice for the person when the profile's
@@ -68,7 +75,7 @@ func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessio
 // target is raw local or EC2, or sets its own AWS credentials, or the profile
 // is not a Bedrock one. ok is false when there is nothing to say.
 func AwsRoleNotice(config *core.Config, state *core.StateState, sessionID string) (notice string, ok bool, err error) {
-	profile, backend, environment, err := AwsSessionInputs(config, state, sessionID)
+	profile, backend, environment, err := awsSessionInputs(config, state, sessionID, false)
 	if err != nil {
 		return "", false, err
 	}
@@ -77,9 +84,9 @@ func AwsRoleNotice(config *core.Config, state *core.StateState, sessionID string
 	return notice, ok, nil
 }
 
-// AwsSessionInputs is what decides whether this session receives synced AWS
-// credentials: its profile, its backend locator and its target environment.
-func AwsSessionInputs(config *core.Config, state *core.StateState, sessionID string) (*core.HarnessProfile, core.TargetsTargetLocator, map[string]string, error) {
+// Only a launch needs every environment reference. A legacy sync can still
+// use the login environment when an AWS-only reference fails.
+func awsSessionInputs(config *core.Config, state *core.StateState, sessionID string, sync bool) (*core.HarnessProfile, core.TargetsTargetLocator, map[string]string, error) {
 	fail := func(err error) (*core.HarnessProfile, core.TargetsTargetLocator, map[string]string, error) {
 		return nil, core.TargetsTargetLocator{}, nil, err
 	}
@@ -98,15 +105,19 @@ func AwsSessionInputs(config *core.Config, state *core.StateState, sessionID str
 	if err != nil {
 		return fail(err)
 	}
+	if sync && session.WorkerAWS().KnownCredentialLaunch() {
+		return &profile, backend, nil, nil
+	}
 	runtime, err := session.TargetRuntimeSettings(config)
 	if err != nil {
 		return fail(err)
 	}
-	environment, err := runtime.LaunchEnvironment()
-	if err != nil {
-		return fail(err)
+	if sync {
+		environment, err := targets.LegacySyncEnvironment(&profile, runtime)
+		return &profile, backend, environment, err
 	}
-	return &profile, backend, environment, nil
+	environment, err := runtime.LaunchEnvironment()
+	return &profile, backend, environment, err
 }
 
 // WorkerPlacement is where this session's worker lives: its backend locator

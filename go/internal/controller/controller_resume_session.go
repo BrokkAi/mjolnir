@@ -586,6 +586,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		return none, remoteRawRecoveryRefusal(&previous, classification)
 	}
+	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
 	var verifiedArchive verifiedResumeArchive
 	if moveOperation != nil && moveOperation.SourceSnapshot != nil {
@@ -611,16 +612,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			CanonicalSession: &canonical,
 		}
 	} else {
-		// A receipt for an isolated destination says nothing about a host
-		// checkout. Explicit moves to raw execution must check that source.
-		movingToRaw := false
-		if previousProjectDirectory == nil {
-			if template, ok := c.Config.Targets[targetID]; ok && core.IsBareProjectTarget(template) {
-				movingToRaw = true
-			}
-		}
+		// A repository receipt identifies the snapshot, not the destination.
+		// Recheck an attached checkout's host and any move to raw execution.
+		movingToRaw := previousProjectDirectory == nil && core.IsBareProjectTarget(targetTemplate)
 		if !transferringWorkspace &&
-			(movingToRaw || !(repositoryPreflight != nil && c.repositorySourceReceiptIsCurrent(sessionID, repositoryPreflight, selectedSource))) {
+			(movingToRaw || isAttachedCheckout || repositoryPreflight == nil || !c.repositorySourceReceiptIsCurrent(sessionID, repositoryPreflight, selectedSource)) {
 			err := func() error {
 				phase := newResumePhaseTimer(sessionID, "preflight repository sources")
 				defer phase.Drop()
@@ -674,8 +670,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				conversionSource = &historyConversion.source.Network
 			}
 			// A full mirror of a managed checkout keeps its repository IDs.
-			_, attached := checkout.Effective().(core.CheckoutAttached)
-			remapRaw := historyConversion != nil || (convertingRaw && attached)
+			remapRaw := historyConversion != nil || (convertingRaw && isAttachedCheckout)
 			prepared, err := c.prepareMirrorArchive(&previous, &selection, remapRaw, conversionSource, syncExclusion, options.FromHostReplacement)
 			if err != nil {
 				return none, err
@@ -724,7 +719,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		plan = client.ResumePlanRawToWorkspace
 	}
-	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	isHistoryCutoffOriginDelta := false
 	if manifestHasHistoryCutoffOriginDelta(archiveManifest) {
 		_, hasCutoff, err := sessionHistoryCutoff(&previous)
@@ -1696,6 +1690,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		recreatedManagedWorktree,
 		resultErr,
 		preserveSourceOnShutdown,
+		func(notice string) { core.NotifySessionNotice(executor, notice) },
 	)
 	if err != nil {
 		return none, err
@@ -1787,7 +1782,7 @@ func (c *Controller) keepStartedResumeAfterFailure(sessionID string, errorArg er
 // Go: ctx carries the worker permit that Rust reads from its task-local
 // owner; the target teardown below requires it. The first result is Rust's
 // `Ok(error)`, the second its `Err`.
-func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, preserveSourceOnShutdown bool) (error, error) {
+func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, preserveSourceOnShutdown bool, notify func(string)) (error, error) {
 	hasBootOwner, err := c.resumeRuntimeHasBootOwner(sessionID)
 	if err != nil {
 		return nil, err
@@ -1800,6 +1795,11 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
 	current := *shared
+	cleanupExecutor := func() core.CancellableProcessExecutor {
+		e := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+		e.OnNotice = notify
+		return e
+	}
 	// An environment that still has its original runtime is not owned by
 	// this attempt. A new generation or a previously empty placement is.
 	var cleanup error
@@ -1820,7 +1820,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 				ctx,
 				&current,
 				&c.Config,
-				core.CancellableProcessExecutorWithTimeout(15*time.Second),
+				cleanupExecutor(),
 			)
 		}
 	}
@@ -1865,7 +1865,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 				ctx,
 				owners[0],
 				&c.Config,
-				core.CancellableProcessExecutorWithTimeout(15*time.Second),
+				cleanupExecutor(),
 				branch,
 				CheckoutDispositionRemove,
 			)
