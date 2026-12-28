@@ -5356,6 +5356,7 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 		{"identical terminal", failure + "\n", failure},
 		{"multiline terminal", failure + "\nmore context", " "},
 		{"one-line raw error printed by terminal with stack", failure + "\nmore context\n at demo.go:42", failure},
+		{"error after progress lines with stack", "checking patch\nlocating lines to replace\n" + failure + "\n at demo.go:42", failure},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			session := core.MaterializedSessionEmpty("session-1")
@@ -5391,6 +5392,70 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 			body.TerminalOutputs = terminals
 			item.Body = body
 			check("rejoined")
+		})
+	}
+}
+
+func TestOlderStoredToolRowWithoutErrorSnippetDrawsFailureOnce(t *testing.T) {
+	const secret = "sk-abcdef012345678901234567890123"
+	const failure = "apply_patch verification failed"
+	colored := failure + " " + strings.Replace(secret, "abc", "abc\x1b[31m", 1) + "\x1b[0m"
+	redacted := core.RedactHistorySecrets(failure + " " + secret)
+	raw := transcriptTestJSON(map[string]any{"error": colored})
+	rawExit := transcriptTestJSON(map[string]any{"error": colored, "exit_code": 7})
+	legacy := core.ToolCallPresentation{DetailTrimmed: true, FirstErrorLine: &colored}
+	stored := legacy
+	stored.ErrorSnippet = new("stored diagnostic")
+	for _, test := range []struct {
+		name                                    string
+		presentation                            core.ToolCallPresentation
+		rawOutput                               json.RawMessage
+		protected, content, terminal, completed bool
+		want                                    string
+	}{
+		{name: "compacted first error line", presentation: legacy, want: redacted},
+		{name: "compacted protected tool", presentation: legacy, protected: true},
+		{name: "untrimmed raw error", rawOutput: raw, want: redacted},
+		{name: "untrimmed edit content", content: true, want: redacted},
+		{name: "untrimmed protected tool", content: true, protected: true},
+		{name: "completed failing terminal", completed: true, terminal: true, rawOutput: raw, want: redacted},
+		{name: "completed raw exit code", completed: true, rawOutput: rawExit, want: redacted},
+		{name: "stored snippet wins", presentation: stored, want: *stored.ErrorSnippet},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			call := schema.ToolCall{
+				ToolCallID: "patch", Title: "apply_patch", Kind: new(schema.ToolKindEdit),
+				Status: projectionStatus(schema.ToolCallStatusFailed), RawOutput: test.rawOutput,
+			}
+			if test.protected {
+				call.Title = "mj-agents.send_message"
+			}
+			if test.completed {
+				call.Status = projectionStatus(schema.ToolCallStatusCompleted)
+			}
+			if test.content {
+				call.Content = []schema.ToolCallContent{{
+					Kind:    schema.ToolCallContentKindContent,
+					Content: &schema.Content{Content: textBlock(colored)},
+				}}
+			}
+			body := core.TranscriptBodyTool{
+				Call:         core.OpaqueToolCallFromValue(transcriptTestJSON(call)),
+				Presentation: &test.presentation,
+			}
+			if test.terminal {
+				body.TerminalOutputs = []core.TerminalOutputRecord{{TerminalID: "term", ExitCode: new(uint32(7))}}
+			}
+			text := TranscriptItemDrawnText(&core.TranscriptItem{StableID: "patch", Body: body})
+			if strings.Contains(text, secret) || (test.want != redacted && strings.Contains(text, failure)) {
+				t.Errorf("unexpected diagnostic in %q", text)
+			}
+			if test.want != "" && strings.Count(text, test.want) != 1 {
+				t.Errorf("want one %q in %q", test.want, text)
+			}
+			if test.terminal && strings.Count(text, "exited 7") != 1 {
+				t.Errorf("missing exit in %q", text)
+			}
 		})
 	}
 }

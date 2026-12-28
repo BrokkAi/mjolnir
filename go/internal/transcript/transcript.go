@@ -132,12 +132,23 @@ func ToolErrorSnippet(output string) (string, bool) {
 	return "", false
 }
 
-// toolErrorSnippet is ToolErrorSnippet for a settled tool presentation:
-// nil when the tool did not fail or printed nothing.
-func toolErrorSnippet(output string, isError bool) *string {
+// Settlement and untrimmed rows written before ErrorSnippet use the same
+// diagnostic. A provider's explicit error takes precedence over progress
+// text or an exit status from a terminal.
+func settledToolErrorSnippet(call *acp.ToolCall, terminals []core.TerminalOutputRecord, isError bool) *string {
 	if !isError {
 		return nil
 	}
+	if _, protected := HistoryToolName(call); protected {
+		return nil
+	}
+	if diagnostic := ToolErrorDetail(call.RawOutput); diagnostic != nil && !core.VisibleTextBlank(*diagnostic) {
+		return toolErrorSnippet(*diagnostic)
+	}
+	return toolErrorSnippet(ToolOutput(call, terminals))
+}
+
+func toolErrorSnippet(output string) *string {
 	snippet, ok := ToolErrorSnippet(output)
 	if !ok {
 		return nil
@@ -224,13 +235,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	lineCount := uint64(len(rustLines(output)))
 	presentation.OutputLineCount = &lineCount
 	presentation.OutputIsError = &isError
-	snippetSource := output
-	if isError {
-		if diagnostic := ToolErrorDetail(call.RawOutput); diagnostic != nil && !core.VisibleTextBlank(*diagnostic) {
-			snippetSource = *diagnostic
-		}
-	}
-	presentation.ErrorSnippet = toolErrorSnippet(snippetSource, isError)
+	presentation.ErrorSnippet = settledToolErrorSnippet(&call, tool.TerminalOutputs, isError)
 	presentation.FirstErrorLine = nil
 	presentation.EditSnippets = nil
 	presentation.ExitCode = outcome.ExitCode
@@ -242,9 +247,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	}
 	presentation.CommandPreview = boundedCommandPreview(&call, tool.Presentation)
 	name, protected := HistoryToolName(&call)
-	if protected {
-		presentation.ErrorSnippet = nil
-	} else if presentation.ToolKind == acp.ToolKindExecute && strings.HasPrefix(presentation.Summary, "gh ") {
+	if !protected && presentation.ToolKind == acp.ToolKindExecute && strings.HasPrefix(presentation.Summary, "gh ") {
 		// A late terminal can replace a provisional result or report failure.
 		presentation.Summary = strings.TrimSuffix(presentation.Summary, presentation.GithubItemSuffix)
 		presentation.GithubItemSuffix = ""
@@ -2241,19 +2244,46 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 	status := toolCallStatus(call)
 	details := ToolContentDetails(content, terminals, call.RawOutput, core.ToolStatusOf(status))
 	failed := status == acp.ToolCallStatusFailed || (p.OutputIsError != nil && *p.OutputIsError)
-	if !failed || p.ErrorSnippet == nil {
+	if !failed && p.OutputIsError == nil && !p.DetailTrimmed {
+		failed = ToolOutputIsError(call, terminals)
+	}
+	if !failed {
 		return details
+	}
+	diagnostic := p.ErrorSnippet
+	if diagnostic == nil && !p.DetailTrimmed {
+		diagnostic = settledToolErrorSnippet(call, terminals, true)
+	}
+	if diagnostic == nil && p.FirstErrorLine != nil {
+		if _, protected := HistoryToolName(call); !protected {
+			diagnostic = toolErrorSnippet(*p.FirstErrorLine)
+		}
+	}
+	if diagnostic == nil {
+		return details
+	}
+
+	matches := func(text string) bool {
+		snippet, ok := ToolErrorSnippet(text)
+		return ok && snippet == *diagnostic
 	}
 	for _, detail := range details {
 		source := detail.Text
 		if core.VisibleTextBlank(source) {
 			source = detail.English()
 		}
-		if snippet, ok := ToolErrorSnippet(source); ok && snippet == *p.ErrorSnippet {
+		// Check a complete JSON envelope as well as diagnostics printed
+		// after progress lines. Keep the terminal's exit words intact.
+		if strings.Contains(source, "\n") && matches(source) {
 			return details
 		}
+		for line := range strings.Lines(source) {
+			if strings.TrimSpace(line) != "" && matches(line) {
+				return details
+			}
+		}
 	}
-	return append(details, core.ToolDetail{Text: *p.ErrorSnippet})
+	return append(details, core.ToolDetail{Text: *diagnostic})
 }
 
 // ToolErrorDetail reads a textual diagnostic from an ACP provider-specific
