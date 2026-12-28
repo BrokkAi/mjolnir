@@ -17571,6 +17571,7 @@
     },
     "Session mode: %s": {
       "in": [
+        "internal/transcript/projection_observation.go",
         "internal/worker/relay_commands.go"
       ]
     },
