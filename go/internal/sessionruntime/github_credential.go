@@ -134,12 +134,12 @@ func readGithubCredential(ctx context.Context) (*GithubCredential, error) {
 	return &GithubCredential{Token: token, Source: GithubTokenSourceGhCli}, nil
 }
 
-// LookPath skips inaccessible and non-executable entries too. Only
-// confirmed absence permits withdrawal. Lstat keeps a broken link visible.
+// LookPath skips inaccessible and non-executable entries too. Check each
+// candidate for broken links, including those in the PATH directory itself.
 func githubCLIAbsent() bool {
 	for candidate := range core.ProgramPathCandidates("gh", os.Getenv("PATH")) {
-		_, err := os.Lstat(candidate)
-		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		present, err := core.DirectoryPresent(candidate)
+		if present || (err != nil && !errors.Is(err, syscall.ENOTDIR)) {
 			return false
 		}
 	}

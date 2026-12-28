@@ -51,6 +51,7 @@ func TestGithubTokenSyncUnixPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	nested, repair := danglingGithubParent(t)
 	first, second := t.TempDir(), t.TempDir()
 	core.InstallFakeCommand(first, "gh", `/bin/rm "$PATH_FIRST_GH" || exit 2
 echo 'no oauth token found for github.com' >&2
@@ -64,6 +65,7 @@ exit 1`)
 		{"not a directory", file, false},
 		{"non-executable", fileDir, true},
 		{"dangling symlink", dangling, true},
+		{"dangling parent", nested, true},
 		{"directory named gh", directory, true},
 		{"symlink loop", loop, true},
 		{"gh disappears before config", first + ":" + second, true},
@@ -75,6 +77,11 @@ exit 1`)
 				t.Fatalf("token present=%t, err=%v, want error=%t", token != nil, err, tc.wantError)
 			}
 		})
+	}
+	repair()
+	t.Setenv("PATH", nested)
+	if token, err := githubTokenForSync(t.Context(), "session", core.DefaultGithubConfig()); token != nil || err != nil {
+		t.Fatalf("repaired parent without gh: token present=%t, err=%v", token != nil, err)
 	}
 }
 
@@ -92,4 +99,22 @@ func TestPeriodicGithubDanglingTokenPath(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+
+	nested, repair := danglingGithubParent(t)
+	path = filepath.Join(nested, "pat")
+	checkGithubWithdrawal(t, log, &path, repair)
+}
+
+func danglingGithubParent(t *testing.T) (string, func()) {
+	t.Helper()
+	root := t.TempDir()
+	current := filepath.Join(root, "current")
+	if err := os.Symlink("missing", current); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(current, "nested"), func() {
+		if err := os.MkdirAll(filepath.Join(root, "missing", "nested"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

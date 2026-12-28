@@ -1567,8 +1567,8 @@ func (AwsSyncUnavailable) isAwsSync() {}
 func githubTokenForSync(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
 	token, err := GithubTokenForSession(ctx, sessionID, github)
 	if read, ok := errors.AsType[*os.PathError](err); ok && github.SessionTokenPath != nil && errors.Is(read, os.ErrNotExist) {
-		// Inspect the resolved entry itself. A dangling symlink is still configured.
-		if _, statErr := os.Lstat(read.Path); errors.Is(statErr, os.ErrNotExist) {
+		// Only confirmed absence permits withdrawal. A link anywhere in the path may be broken.
+		if present, probeErr := core.DirectoryPresent(read.Path); !present && probeErr == nil {
 			return nil, nil
 		}
 	}
