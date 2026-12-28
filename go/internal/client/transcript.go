@@ -268,6 +268,9 @@ func BrowserHistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer, d
 		AppliedEventOrdinal: page.Frontier,
 		PendingElicitations: page.PendingElicitations,
 	}, diffstats)
+	if page.TailTurnInterruptedAtMs != nil {
+		markToolsEndedAfterInterruptFrom(entries, page.TailTurnInterruptedAtMs)
+	}
 	for i := range entries {
 		if entries[i].Role == core.ChatRoleTool {
 			tool := browserEntryWithDisplay(&entries[i], display, nil).WordedIn(l)
@@ -459,7 +462,11 @@ func hideExplainedHarnessTurnMarkers(entries []core.ChatEntry) {
 // when its item last changed after that turn's "Interrupted" marker was
 // recorded.
 func MarkToolsEndedAfterInterrupt(entries []core.ChatEntry) {
-	var interruptedAt *int64
+	markToolsEndedAfterInterruptFrom(entries, nil)
+}
+
+func markToolsEndedAfterInterruptFrom(entries []core.ChatEntry, initialInterruptedAt *int64) {
+	interruptedAt := initialInterruptedAt
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := &entries[i]
 		item := entry.Source.Item

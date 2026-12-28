@@ -463,6 +463,8 @@ export interface ToolCallListProps {
   onBeforeExpand: () => void;
   expandedTools: ReadonlySet<string>;
   onToggleTool: (key: string) => void;
+  showAll: boolean;
+  onToggleGroup: (items: BrowserTranscriptEntry[], showAll: boolean) => void;
   onCloseTools: (keys: ReadonlySet<string>) => void;
 }
 
@@ -472,9 +474,10 @@ export const ToolCallList = memo(function ToolCallList({
   onBeforeExpand,
   expandedTools,
   onToggleTool,
+  showAll,
+  onToggleGroup,
   onCloseTools,
 }: ToolCallListProps) {
-  const [showAll, setShowAll] = useState(false);
   const cutoff = Math.max(0, items.length - DEFAULT_VISIBLE_TOOL_GROUP_SIZE);
   let visibleStart = showAll ? 0 : cutoff;
   if (!showAll) {
@@ -491,13 +494,9 @@ export const ToolCallList = memo(function ToolCallList({
   const Chevron = showAll ? ChevronDown : ChevronRight;
 
   const toggleGroup = () => {
-    if (!showAll) {
-      onBeforeExpand();
-      setShowAll(true);
-      return;
-    }
-    setShowAll(false);
-    if (cutoff > 0) {
+    if (!showAll) onBeforeExpand();
+    onToggleGroup(items, !showAll);
+    if (showAll && cutoff > 0) {
       onCloseTools(new Set(items.slice(0, cutoff).map(entryKey)));
     }
   };
@@ -540,6 +539,8 @@ export const ToolCallList = memo(function ToolCallList({
     prev.sessionId !== next.sessionId ||
     prev.onBeforeExpand !== next.onBeforeExpand ||
     prev.onToggleTool !== next.onToggleTool ||
+    prev.showAll !== next.showAll ||
+    prev.onToggleGroup !== next.onToggleGroup ||
     prev.onCloseTools !== next.onCloseTools ||
     prev.items.length !== next.items.length
   ) {

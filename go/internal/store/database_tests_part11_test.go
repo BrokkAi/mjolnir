@@ -2840,3 +2840,42 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserHistoryInterruptAcrossPages(t *testing.T) {
+	for _, kind := range []string{"user", "harness"} {
+		t.Run(kind, func(t *testing.T) {
+			path := dtDatabase(t, "history.sqlite3")
+			full := MaterializedSession("session-1")
+			boundary, agent, tool := full.Transcript[0], full.Transcript[1], full.Transcript[2]
+			agent.LatestContentEventOrdinal = dtPtr(uint64(4))
+			if kind == "harness" {
+				boundary.StableID = core.HarnessTurnItemPrefix + "2"
+				boundary.Body = core.TranscriptBodySystem{Text: core.HarnessTurnText}
+			}
+			early := *tool
+			early.StableID = "tool:earlier"
+			interrupt := func(id string, at int64) *core.TranscriptItem {
+				return &core.TranscriptItem{StableID: core.TurnInterruptedItemPrefix + id, CreatedAtMs: at, LastChangedAtMs: at, Body: core.TranscriptBodySystem{Text: "Interrupted"}}
+			}
+			// Both tools finished at 1400, between the two interruptions.
+			full.Transcript = []*core.TranscriptItem{&early, boundary, tool, agent, interrupt("1", 1300), interrupt("2", 1500)}
+			for i, item := range full.Transcript {
+				item.Position = uint64(i + 1)
+			}
+			record := session(full.SessionID, "project-1")
+			dtOK(t, SaveSessionTo(path, &record))
+			dtOK(t, SaveMaterializedSessionTo(path, &full))
+			live := client.MaterializedChatEntries(&full)
+			dtTrue(t, !live[0].EndedAfterInterrupt && live[2].EndedAfterInterrupt)
+			for _, size := range []int{1, 3} {
+				before := core.TranscriptCursorOf(full.Transcript[size])
+				page := dtMust(loadTranscriptHistoryFrom(path, full.SessionID, &before, size))
+				history := client.BrowserHistoryEntries(page, l10n.Localizer{}, client.DefaultBrowserToolDisplay())
+				dtEqual(t, len(history), size)
+				for i := 0; i < size; i += 2 {
+					dtEqual(t, *history[i].Tool.ToolStatus, client.ToolStateName(&live[i]))
+				}
+			}
+		})
+	}
+}

@@ -2423,6 +2423,21 @@ func loadTranscriptHistoryFrom(path string, sessionID string, before *core.Trans
 		cursor := core.TranscriptCursorOf(items[0])
 		page.Before = &cursor
 	}
+	if len(items) != 0 {
+		// Seed the browser's backward scan from the first relevant row beyond
+		// the page. Like MarkToolsEndedAfterInterrupt, count every user row
+		// as a boundary, including elicitation replies excluded by turnStartSQL.
+		last := items[len(items)-1]
+		err := connection.QueryRow(`SELECT CASE WHEN item_kind='system' AND stable_id GLOB ?4 THEN created_at_ms END
+			FROM materialized_transcript_items
+			WHERE session_id=?1 AND (position,stable_id)>(?2,?3)
+			  AND (item_kind='user' OR (item_kind='system' AND (stable_id GLOB ?4 OR stable_id GLOB ?5)))
+			ORDER BY position,stable_id LIMIT 1`, sessionID, last.Position, last.StableID,
+			core.TurnInterruptedItemPrefix+"*", core.HarnessTurnItemPrefix+"*").Scan(&page.TailTurnInterruptedAtMs)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
 	return page, nil
 }
 

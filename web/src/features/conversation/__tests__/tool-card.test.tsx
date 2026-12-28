@@ -376,8 +376,16 @@ describe('grouped tools', () => {
     expect(screen.getByText('Read file2')).toHaveClass('text-muted');
     rerender(view(stored));
     expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('1 earlier tool call');
+    fireEvent.click(screen.getByTestId('tool-group-toggle'));
     rerender(view(stored, [tools[stored.length]]));
     expect(screen.getAllByTestId('tool-call-list')).toHaveLength(1);
+    expect(screen.getByTestId('tool-group-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(stored.length + 1);
+    expect(screen.getByText('Read file1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide earlier' }));
+    expect(screen.getByTestId('tool-group-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(DEFAULT_VISIBLE_TOOL_GROUP_SIZE);
+    expect(screen.queryByText('Read file1')).toBeNull();
     expect(screen.queryByText('Read file2')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '2 earlier tool calls' }));
     expect(screen.getByText('Read file1')).toHaveClass('text-danger');

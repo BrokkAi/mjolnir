@@ -160,6 +160,20 @@ export function TranscriptFeed(props: TranscriptFeedProps) {
 function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoadEarlier }: TranscriptFeedProps) {
   const inlineTools = useSessionStore(state => state.meta?.tool_output === 'inline');
   const [expandedTools, setExpandedTools] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleGroup = useCallback((items: BrowserTranscriptEntry[], showAll: boolean) => {
+    setExpandedGroups(prev => {
+      const next = new Set(prev);
+      if (showAll) {
+        // Either end can grow, and the first live call moves a stored list to a new parent.
+        next.add(entryKey(items[0]));
+        next.add(entryKey(items[items.length - 1]));
+      } else {
+        for (const item of items) next.delete(entryKey(item));
+      }
+      return next;
+    });
+  }, []);
   const toggleTool = useCallback((key: string) => {
     setExpandedTools(prev => {
       const next = new Set(prev);
@@ -186,8 +200,7 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
 
   function flushGroup() {
     if (!group.length) return;
-    // Anchor at the page boundary so prepending history and appending live
-    // calls both preserve the list's expanded state. Mixed lists stay live.
+    // Keep the list key stable as history prepends or live calls append.
     const rows = firstLive ? live : earlier;
     rows.push(
       <ToolCallList
@@ -197,6 +210,8 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
         onBeforeExpand={scroll.releaseFollow}
         expandedTools={expandedTools}
         onToggleTool={toggleTool}
+        showAll={group.some(item => expandedGroups.has(entryKey(item)))}
+        onToggleGroup={toggleGroup}
         onCloseTools={closeTools}
       />,
     );

@@ -411,6 +411,8 @@ func TranscriptCursorOf(item *TranscriptItem) TranscriptCursor {
 // TranscriptHistoryPage is a bounded historical read, independent of the
 // live projection window.
 type TranscriptHistoryPage struct {
+	// First interruption after this page in the last item's turn, if any.
+	TailTurnInterruptedAtMs *int64 `json:"-"`
 	// The web reader uses the same snapshot to mark tools awaiting approval.
 	PendingElicitations []ElicitationRequest `json:"-"`
 	Items               []*TranscriptItem    `json:"items"`

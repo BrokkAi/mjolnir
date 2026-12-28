@@ -1412,3 +1412,19 @@ func TestAClippedBrowserLineEndsInTheReadersLanguage(t *testing.T) {
 		check("tool error", language, shownError, diagnostic)
 	}
 }
+
+func TestBrowserHistoryLocalInterruptPrecedesTailInterrupt(t *testing.T) {
+	tool := transcriptItem(1, core.TranscriptBodyTool{
+		Call: transcriptCall(t, `{"toolCallId":"test","title":"Run","status":"completed","kind":"execute"}`),
+	})
+	tool.LastChangedAtMs = 3
+	marker := transcriptItem(2, core.TranscriptBodySystem{Text: "Interrupted"})
+	marker.StableID = core.TurnInterruptedItemPrefix + "2"
+	marker.CreatedAtMs = 2
+	tail := int64(4)
+	page := core.TranscriptHistoryPage{Items: []*core.TranscriptItem{tool, marker}, Frontier: 4, TailTurnInterruptedAtMs: &tail}
+	history := BrowserHistoryEntries(&page, l10n.Localizer{}, DefaultBrowserToolDisplay())
+	if got := *history[0].Tool.ToolStatus; got != ToolEndedAfterInterrupt {
+		t.Fatalf("tool state %q, want %q", got, ToolEndedAfterInterrupt)
+	}
+}
