@@ -616,6 +616,8 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		message = []chat.Line{chat.StyledLine(l10n.T("Reading the checkout")+chat.ThemeGlyphs().Ellipsis, chat.Muted())}
 	case status.Err != nil:
 		message = dialogsMessageLines(l10n.F("Could not read the checkout: %s", *status.Err), dialogsWarningStyle())
+	case status.Ok.Problem != "":
+		message = dialogsMessageLines(status.Ok.Problem.MessageIn(l10n.Current()), chat.Muted())
 	default:
 		files = status.Ok.Changed
 	}

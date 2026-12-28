@@ -130,18 +130,18 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 			))
 			continue
 		}
-		if check, ok := targetEnvironmentCheck(
+		scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
+		if check, ok := environmentAuthCheck(
 			checkID,
 			l10n.F("Harness profile %s on target %s", id, names),
-			profile, site); ok {
+			profile, site, scheme); ok {
 			checks = append(checks, check)
 			continue
 		}
 		// A ready or target-overridden main site may hide another site that
 		// needs AWS or selects a different unchecked cloud provider (#2825).
 		if !failed {
-			scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
-			_, chain := scheme.(core.AuthSchemeAwsCredentialChain)
+			_, chain := scheme.(core.AuthSchemeAws)
 			cloud, isCloud := scheme.(core.AuthSchemeCloudProvider)
 			if chain || (isCloud && !mainCoversProfileCloudProvider(profile, sites[mainIndex], main.Status, cloud.Provider)) {
 				check := checkAt(index)
@@ -245,31 +245,38 @@ func mainCoversProfileCloudProvider(profile *core.HarnessProfile, mainSite core.
 	if mainStatus != CheckStatusWarning {
 		return false
 	}
-	if _, targetOverride := targetEnvironmentCheck("", "", profile, mainSite); targetOverride {
+	scheme := profile.AuthSchemeAt(nil, mainSite.LaunchSite)
+	if _, targetOverride := environmentAuthCheck("", "", profile, mainSite, scheme); targetOverride {
 		return false
 	}
-	cloud, ok := profile.AuthSchemeAt(nil, mainSite.LaunchSite).(core.AuthSchemeCloudProvider)
+	cloud, ok := scheme.(core.AuthSchemeCloudProvider)
 	return ok && cloud.Provider == provider
 }
 
-// targetEnvironmentCheck says what a target's own environment changes about
-// how its sessions authenticate, which the profile's own check cannot see and
-// nothing here can verify: the target selecting a Claude cloud provider the
-// profile does not (HarnessProfile.TargetSelectedClaudeProvider), or setting
-// AWS variables for a profile that uses the AWS credential chain, so Mjolnir
-// forwards none there. False when the target's environment changes neither.
-// The values never appear in the check.
-func targetEnvironmentCheck(checkID, title string, profile *core.HarnessProfile, site core.SessionSite) (DoctorCheck, bool) {
+// environmentAuthCheck reports AWS prerequisites and overrides before any
+// host login probe. A target may select its own provider or credentials.
+func environmentAuthCheck(checkID, title string, profile *core.HarnessProfile, site core.SessionSite, auth core.AuthScheme) (DoctorCheck, bool) {
+	scheme, chain := auth.(core.AuthSchemeAws)
+	// Claude requires the workspace even with a key or when a gateway handles authentication.
+	if chain {
+		env := profile.EnvironmentAt(site.LaunchSite)
+		if scheme.MissingWorkspace(env, site.OS) {
+			return DoctorCheckFixable(checkID, title, l10n.F("%s requires a workspace.", scheme.Provider),
+				l10n.F("Set %s in the profile or target environment.", scheme.Workspace)), true
+		}
+		if scheme.SkipsAuth(env, site.OS) {
+			return doctorCheckReady(checkID, title, l10n.F("%s skips AWS authentication.", scheme.Provider)), true
+		}
+	}
 	if len(site.Environment) == 0 {
 		return DoctorCheck{}, false
 	}
 	names := strings.Join(site.TargetIDs, ", ")
-	hasBearer := profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site.LaunchSite)
 	if selected, ok := profile.TargetSelectedClaudeProvider(site.LaunchSite); ok {
 		provider := selected.Provider
-		if selected.Kind == core.ClaudeEnvironmentAuthBedrock {
-			provider = l10n.T("Amazon Bedrock")
-			if hasBearer {
+		if selected.Kind == core.ClaudeEnvironmentAuthAWS {
+			provider = selected.AWS.Provider
+			if profile.SuppliesAPIKey(selected.AWS.APIKey, site.LaunchSite) {
 				return doctorCheckReady(checkID, title, l10n.F(
 					"The environment of target %s selects %s, and an API key for it is available. A Claude login is not used.", names, provider)), true
 			}
@@ -279,7 +286,7 @@ func targetEnvironmentCheck(checkID, title string, profile *core.HarnessProfile,
 			l10n.F("Make sure the %s credentials work where sessions on %s run.", provider, names),
 		), true
 	}
-	if _, chain := profile.AuthSchemeAt(nil, core.ProfileOnlySite(site.OS)).(core.AuthSchemeAwsCredentialChain); chain && !hasBearer && targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS) {
+	if chain && !profile.SuppliesAPIKey(scheme.APIKey, site.LaunchSite) && targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS, scheme) {
 		return doctorCheckWarning(checkID, title,
 			l10n.F("This profile uses the AWS credential chain, and the environment of target %s sets AWS variables, so Mjolnir forwards no AWS credentials there. Checking this machine's AWS login cannot vouch for the credentials those sessions use.", names),
 			l10n.F("Make sure the AWS credentials that the profile's and the target's environments give sessions on %s work where they run.", names),
@@ -318,7 +325,7 @@ func profileSkillChecks(id string, profile core.HarnessProfile) []DoctorCheck {
 		l10n.T("Give skills distinct names even when ignoring case and check that their paths are accessible."))}
 }
 
-// What AWS credentials a Bedrock profile's sessions receive. Without a
+// What AWS credentials a profile forwards to sessions. Without a
 // `[profiles.<id>.aws]` role they receive the controller host's own
 // credentials; with one, credentials limited to the role, which is tested
 // here with a real `AssumeRole` call so a broken trust policy or policy
@@ -333,24 +340,24 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 	title := l10n.F("AWS credentials for profile %s", id)
 	role := profile.AWS
 	// Sessions run, without scoping; they are not refused.
-	notBedrockCheck := func(checkID, title string) DoctorCheck {
+	notAWSCheck := func(checkID, title string) DoctorCheck {
 		return doctorCheckWarning(
 			checkID,
 			title,
 			l10n.F(
 				"[profiles.%s.aws] names %s, but %s, so it has no effect. Sessions run without role-scoped credentials.",
-				id, role.RoleARN, targets.CredentialsWithheldNotBedrock.WhyARoleCannotApply(),
+				id, role.RoleARN, targets.CredentialsWithheldNotAWS.WhyARoleCannotApply(),
 			),
 			l10n.F(
-				"Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.",
+				"Remove `[profiles.%s.aws]`, or configure the AWS credential chain for this profile.",
 				id,
 			),
 		)
 	}
 	// The same question launch and the sync ask, per configured target. The
 	// target's system decides which of the profile's variables count, so one
-	// profile can use Bedrock on one target and not on another.
-	bedrock := len(targetsArg) == 0 && targets.IsBedrock(profile)
+	// profile can use AWS on one target and not on another.
+	usesAWS := len(targetsArg) == 0 && targets.UsesAWS(profile)
 	var receiving []string
 	type withheldTarget struct {
 		id     string
@@ -362,7 +369,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		// References resolved as the configuration was read, as a launch
 		// resolves them.
 		reason, refused := targets.CredentialsWithheldFor(profile, targets.SessionHostFromTargetTemplate(template), template.HostOS(), core.TargetTemplateEnvironment(template))
-		bedrock = bedrock || !refused || reason != targets.CredentialsWithheldNotBedrock
+		usesAWS = usesAWS || !refused || reason != targets.CredentialsWithheldNotAWS
 		if template.EnsureReady(targetID) != nil {
 			// No session starts here until the reference that did not resolve
 			// does, and it may name credentials. The target's own check reports it.
@@ -374,11 +381,11 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 			withheld = append(withheld, withheldTarget{targetID, reason})
 		}
 	}
-	if !bedrock {
+	if !usesAWS {
 		if role == nil {
 			return nil
 		}
-		return []DoctorCheck{notBedrockCheck(checkID, title)}
+		return []DoctorCheck{notAWSCheck(checkID, title)}
 	}
 	if role == nil {
 		if len(receiving) == 0 {
@@ -392,7 +399,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 				strings.Join(receiving, ", "),
 			),
 			l10n.F(
-				"Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.%s.aws] role_arn = \"arn:aws:iam::<account>:role/<name>\"`. Sessions then receive short-lived credentials limited to that role and to a Bedrock-only session policy.",
+				"Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.%s.aws] role_arn = \"arn:aws:iam::<account>:role/<name>\"`. Sessions then receive short-lived credentials limited to that role.",
 				id,
 			),
 		)}
@@ -403,21 +410,21 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		return l10n.F("AWS credentials for profile %s on target %s", id, targetIDs)
 	}
 	for _, entry := range withheld {
-		if entry.reason == targets.CredentialsWithheldNotBedrock {
-			checks = append(checks, notBedrockCheck(targetCheckID(entry.id), targetTitle(entry.id)))
+		if entry.reason == targets.CredentialsWithheldNotAWS {
+			checks = append(checks, notAWSCheck(targetCheckID(entry.id), targetTitle(entry.id)))
 			continue
 		}
 		checks = append(checks, doctorCheckWarning(
 			targetCheckID(entry.id),
 			targetTitle(entry.id),
 			l10n.F(
-				"[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s. Those sessions run with that target's own AWS identity, not role-scoped credentials.",
+				"[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s.",
 				id, role.RoleARN, entry.id, entry.reason.WhyARoleCannotApply(),
 			),
-			l10n.T("Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need."),
+			l10n.F("Check the AWS settings for profile %s and target %s.", id, entry.id),
 		))
 	}
-	// Targets whose sessions use the same AWS login share one probe.
+	// Targets with the same login and role policy share one probe.
 	type loginGroup struct {
 		source  core.AwsCredentialSource
 		targets []string
@@ -435,7 +442,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 			))
 		}
 		index := slices.IndexFunc(logins, func(login *loginGroup) bool {
-			return login.source.Environment["AWS_PROFILE"] == source.Environment["AWS_PROFILE"]
+			return login.source.Equal(&source)
 		})
 		if index < 0 {
 			logins = append(logins, &loginGroup{source: source})
@@ -572,12 +579,12 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 		)
 	}
 	// What the target's own environment selects is not the profile's to check.
-	if check, ok := targetEnvironmentCheck(checkID, title, profile, site); ok {
+	scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
+	if check, ok := environmentAuthCheck(checkID, title, profile, site, scheme); ok {
 		return check
 	}
-	scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
-	if _, chain := scheme.(core.AuthSchemeAwsCredentialChain); chain {
-		return awsHarnessAuthenticationCheck(id, profile, site.LaunchSite, executor, awsProbes)
+	if aws, chain := scheme.(core.AuthSchemeAws); chain {
+		return awsHarnessAuthenticationCheck(id, profile, site.LaunchSite, aws, executor, awsProbes)
 	}
 	if cloud, ok := scheme.(core.AuthSchemeCloudProvider); ok {
 		return doctorCheckWarning(
@@ -622,15 +629,11 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, site core.Sess
 	)
 }
 
-// Probe the AWS environment the profile gives a harness at site, without
-// requiring a native Claude or Codex login. A Bedrock API key anywhere in the
-// site's environment settles it; the probe runs on this machine and reads only
-// the profile's, never the target's.
-func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, site core.LaunchSite, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
+func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, site core.LaunchSite, scheme core.AuthSchemeAws, executor core.CommandExecutor, awsProbes map[core.SshHostOs]error) DoctorCheck {
 	checkID := doctorCheckID("harness.profile", id)
 	title := l10n.F("Harness profile %s", id)
-	if profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site) {
-		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
+	if profile.SuppliesAPIKey(scheme.APIKey, site) {
+		return doctorCheckReady(checkID, title, l10n.F("An API key for %s is available.", scheme.Provider))
 	}
 	// Only the system changes how the probe reads this profile's environment.
 	err, probed := awsProbes[site.OS]
@@ -680,8 +683,8 @@ func profileSummary(profile *core.HarnessProfile) string {
 // OpenAI login.
 func profileQuotaSource(profile *core.HarnessProfile) string {
 	switch scheme := profile.AuthScheme().(type) {
-	case core.AuthSchemeAwsCredentialChain:
-		return l10n.T("Amazon Bedrock usage billing")
+	case core.AuthSchemeAws:
+		return l10n.F("%s usage billing", scheme.Provider)
 	case core.AuthSchemeCloudProvider:
 		return l10n.F("%s usage billing", scheme.Provider)
 	default:

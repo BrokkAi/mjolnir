@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
@@ -471,4 +473,102 @@ func TestGithubConfigChangeInvalidatesPublishedCredentialTarget(t *testing.T) {
 	if current, err := r.credentialTargetIsCurrent(&target); err != nil || current {
 		t.Fatalf("after settings change: current = %v, err = %v", current, err)
 	}
+}
+
+// Recovery observes the replacement outside the controller that staged it.
+// The committed state alone must invalidate the previously published policy.
+func TestRecoveredAWSProviderInvalidatesCredentialTarget(t *testing.T) {
+	const child = "MJ_TEST_RECOVERED_AWS_PROVIDER"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	installFencedWriter(t)
+	const bedrock, mantle = "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE"
+	const id = "00000000000000000000000000000001"
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	profile.Environment.Insert(mantle, "1")
+	profile.Environment.Insert("AWS_PROFILE", "source")
+	profile.AWS = &core.AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/mj-bedrock"}
+	config := core.DefaultConfig()
+	config.Profiles["claude"] = profile
+	config.Targets["docker"] = core.TargetTemplateLocalDocker{}
+	config.Bundles["project"] = store.LocalBundle(t.TempDir())
+	record := store.CheckpointTestSession(id)
+	record.Target = core.TargetLocatorLocalDocker{ContainerID: id}
+	record.TargetTemplateID = "docker"
+	record.HarnessKind = core.HarnessKindClaude
+	record.LastProfile = "claude"
+	record.StagedAwsProfile = new("source")
+	record.LaunchedAwsProvider = new(bedrock)
+	requireNoError(t, store.SaveSession(&record))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	committed, err := store.SubscribeCommittedState()
+	requireNoError(t, err)
+	ctrl := controller.Controller{Config: config, State: state}
+	r := &RuntimeState{
+		ownerField:        async.NewMutex(newRuntimeStateOwner(ctrl, func(string, l10n.Message) {})),
+		credentialTargets: async.NewWatchCell([]core.CredentialSyncTarget{}),
+		committed:         committed,
+	}
+	publish := func(provider string) core.CredentialSyncTarget {
+		t.Helper()
+		inputs := withOwner(r, func(owner *runtimeStateOwner) *pollableWorkerInputs { return owner.pollableWorkerInputs() })
+		prepared := inputs.prepareCredentials(nil, inputs.stagedCredentialsWithCache(nil, nil, false))
+		if len(prepared) != 1 || prepared[0].SessionID != id {
+			t.Fatalf("expected one target for %s, got %+v", id, prepared)
+		}
+		source := prepared[0].AwsCredentials
+		scheme, _ := core.ClaudeAWSProvider(provider)
+		if source == nil || !source.Mints || source.Environment["AWS_PROFILE"] != "source" || source.Role == nil || source.Role.SessionPolicy == nil || *source.Role.SessionPolicy != scheme.DefaultPolicy {
+			t.Fatalf("expected %s role policy for source, got %+v", provider, source)
+		}
+		if !withOwner(r, func(owner *runtimeStateOwner) bool {
+			return owner.installCredentials(inputs, closingSnapshot{}, prepared, r.credentialTargets, nil)
+		}) {
+			t.Fatal("credential publication failed")
+		}
+		return prepared[0]
+	}
+	check := func(target core.CredentialSyncTarget, want bool) {
+		t.Helper()
+		current, err := r.credentialTargetIsCurrent(&target)
+		requireNoError(t, err)
+		if current != want {
+			t.Fatalf("credential target current = %v, want %v", current, want)
+		}
+	}
+	recoverBoot := func(operational core.RelayOperationalState) {
+		t.Helper()
+		const build = "replacement"
+		requireNoError(t, store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+			owner, err := store.Require(ctx, id)
+			requireNoError(t, err)
+			requireNoError(t, owner.BeginRestart(ctx, record.Target, build))
+			op := owner.OperationID()
+			requireNoError(t, store.AdvanceWorkerRestart(ctx, id, op, store.WorkerRestartPhaseSwapping))
+			requireNoError(t, store.RecordWorkerRestartAWS(ctx, id, op, nil, mantle))
+			return store.AdvanceWorkerRestart(ctx, id, op, store.WorkerRestartPhaseAwaitingReadiness)
+		}))
+		requireNoError(t, store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+			observer, err := store.Require(ctx, id)
+			requireNoError(t, err)
+			_, err = store.ObserveWorkerRestartOutcome(observer, record.Target, &core.ManagedSessionSnapshot{WorkerBuild: new(build), Operational: core.NewSharedSnapshot(operational)})
+			return err
+		}))
+		intent, err := store.LoadWorkerRestart(id)
+		requireNoError(t, err)
+		if intent != nil {
+			t.Fatalf("restart intent survived observation: %+v", intent)
+		}
+	}
+	check(publish(bedrock), true)
+	recoverBoot(core.RelayOperationalState{HarnessPreparation: core.HarnessPreparationFailed{Step: "login", Error: "refused"}})
+	old := publish(bedrock)
+	check(old, true)
+	recoverBoot(core.RelayOperationalState{NativeSessionID: record.NativeSessionID})
+	check(old, false)
+	check(publish(mantle), true)
+	check(old, false)
 }

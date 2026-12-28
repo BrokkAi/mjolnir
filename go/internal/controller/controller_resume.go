@@ -148,15 +148,8 @@ func ResumeMoveRecoverySource(controller *Controller, sessionID string) (MoveRec
 	return moveRecoverySourceOf(controller, sessionID)
 }
 
-func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
-	V0 core.ManagedWorktreeTarget
-	V1 string
-}, ownerName string, executor core.CommandExecutor) error {
-	return validateMirrorGitPreflightOf(sessionDir, manifest, worktree, destination, retainedOwner, ownerName, executor)
-}
-
 func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
-	return validateMirrorRestoreLocationOf(session, config, targetID, manifest, executor)
+	return validateMirrorLocation(session, config, session.RecordCheckout(), mirrorTarget(config, targetID), manifest, executor)
 }
 
 //sumtype:decl
@@ -170,11 +163,8 @@ type snapshotOriginConfigured struct {
 }
 
 type snapshotOriginRetained struct {
-	checkout string
-	owner    *struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
+	checkout  string
+	owner     *mirrorCheckoutOwner
 	ownerName string
 }
 
@@ -672,19 +662,6 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	if err != nil {
 		return nil, err
 	}
-	// A target that does not name a managed-worktree host is no destination
-	// to check (Rust: `managed_worktree_target(..).ok()`).
-	managedTarget := func(templateID string) core.ManagedWorktreeTarget {
-		template, found := c.Config.Targets[templateID]
-		if !found {
-			return nil
-		}
-		target, err := client.ManagedWorktreeTarget(template)
-		if err != nil {
-			return nil
-		}
-		return target
-	}
 	conversionWorkspace := func() (string, error) {
 		if session.ContainerWorkspace != nil {
 			return *session.ContainerWorkspace, nil
@@ -732,27 +709,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			manifest.GitOrdinal = nil
 		}
 		sessionDir := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
-		destination := managedTarget(targetID)
-		ownerTarget := managedTarget(session.TargetTemplateID)
-		var retainedOwner *struct {
-			V0 core.ManagedWorktreeTarget
-			V1 string
-		}
-		if ownerCheckout, raw := checkout.ProjectDirectory(); raw && ownerTarget != nil {
-			retainedOwner = &struct {
-				V0 core.ManagedWorktreeTarget
-				V1 string
-			}{ownerTarget, ownerCheckout}
-		}
-		if err := validateMirrorGitPreflight(
-			sessionDir,
-			&manifest,
-			checkout.ManagedWorktree(),
-			destination,
-			retainedOwner,
-			session.TargetTemplateID,
-			executor,
-		); err != nil {
+		if err := validateMirrorLocation(session, &c.Config, checkout, mirrorTarget(&c.Config, targetID), &manifest, executor); err != nil {
 			return nil, err
 		}
 		receipt := core.ResumeRepositorySourceReceipt{
@@ -895,10 +852,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	}
 	checkpointMetadata := legacy.value
 
-	legacyKey := restoreSourceIdReceiptKey(restoreSourceIdLegacyArchive{
-		sha256:    checkpointMetadata.Sha256,
-		createdAt: checkpointMetadata.CreatedAt,
-	})
+	legacyKey := restoreSourceIdReceiptKey(resumeRestoreSourceId(source))
 	if _, raw := checkout.ProjectDirectory(); raw {
 		// A raw session resumes from its live checkout. Its accepted
 		// snapshot can outlive its configuration entry, so raw preflight
@@ -976,7 +930,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			snapshotOriginConfigured{value: *delta.OriginURL, objectFormat: delta.ObjectFormat},
 			delta.Prerequisites,
 			checkout.ManagedWorktree(),
-			managedTarget(targetID),
+			mirrorTarget(&c.Config, targetID),
 			executor,
 		); err != nil {
 			return nil, err

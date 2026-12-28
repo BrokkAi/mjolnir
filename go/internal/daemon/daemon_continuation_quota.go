@@ -793,8 +793,9 @@ func waitCommandID(view *client.ManagedSessionView) (string, bool) {
 func admit(env *environment, id string) (*core.RecoveryAttempt, error) {
 	attempt, refusal := env.sessionGate.TryStart(id, core.BackgroundWorkQuotaScheduling)
 	if refusal != nil {
-		slog.Info("quota scheduling deferred", "session_id", id, "holders", debugStringList(refusal.Holders))
-		return nil, fmt.Errorf("quota scheduling deferred by %s", strings.Join(refusal.Holders, ", "))
+		holders := refusal.EnglishHolders()
+		slog.Info("quota scheduling deferred", "session_id", id, "holders", debugStringList(holders))
+		return nil, fmt.Errorf("quota scheduling deferred by %s", strings.Join(holders, ", "))
 	}
 	return attempt, nil
 }
