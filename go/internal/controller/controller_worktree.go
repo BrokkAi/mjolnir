@@ -3655,7 +3655,13 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 				return errors.New("invalid snapshot prerequisite object ID")
 			}
 		}
-		_, err := network(throughOrigin("fetch", "--update-shallow", "--no-write-fetch-head", "--no-tags", "--no-prune", "--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin", "origin"),
+		args := []string{"fetch", "--update-shallow", "--no-write-fetch-head", "--no-tags", "--no-prune", "--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin", "origin"}
+		if absoluteOnManagedTarget(checkout.Target, transport.url) || strings.HasPrefix(transport.url, "file://") {
+			// As in seedCloneFromSource, protocol v2 lets local upload-pack
+			// supply objects preflight found on disk even after a ref moved.
+			args = append([]string{"-c", "protocol.version=2"}, args...)
+		}
+		_, err := network(throughOrigin(args...),
 			[]byte(strings.Join(optional, "\n")+"\n"), "fetch snapshot prerequisites")
 		return err
 	}

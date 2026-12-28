@@ -6173,8 +6173,8 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 // SettleRecordedOrigin gives the clone at destination the origin a snapshot
 // recorded, and reports whether it replaced the clone's own. Capture saves
 // the origin with credentials redacted; the seed keeps its URL as
-// configured. Both are compared redacted, so an unchanged origin keeps the
-// seed's credentialed URL and its push settings. A seed that fetches origin
+// configured. Keep an exact match or a seed whose redacted URL matches the
+// recording, including its push settings. A seed that fetches origin
 // settles it first, so it fetches the session's origin (#3335).
 func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded RecordedOrigin) (bool, error) {
 	origin := recorded.URL()
@@ -6183,6 +6183,9 @@ func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded 
 		return false, err
 	}
 	if seeded != nil {
+		if *seeded == origin {
+			return false, nil
+		}
 		redacted, err := redactSnapshotURL(*seeded)
 		if err != nil {
 			return false, err

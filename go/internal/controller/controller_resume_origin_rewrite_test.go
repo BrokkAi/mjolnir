@@ -187,6 +187,12 @@ func (w *rewriteWorld) capture(t *testing.T) (checkpoint.WorkspaceSnapshot, stri
 // preflight that accepts must be followed by a restore that succeeds.
 func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 	type world = rewriteWorld
+	// Leave the base in the origin's object store but outside its advertised refs.
+	rewindUnderProtocolV0 := func(t *testing.T, w *world) {
+		store.TestGit(w.project, []string{"config", "--global", "protocol.version", "0"})
+		w.worktree.SourceRepository = filepath.Join(t.TempDir(), "gone")
+		store.TestGit(w.real, []string{"update-ref", "refs/heads/master", "master^", w.upstream})
+	}
 	cases := []struct {
 		name string
 		// global puts the rule in the user's configuration.
@@ -210,6 +216,20 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		// secret is text no preflight command or refusal may hold.
 		secret string
 	}{
+		{
+			name:          "local path with an unadvertised base under protocol v0",
+			global:        true,
+			arrange:       rewindUnderProtocolV0,
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:          "file URL with an unadvertised base under protocol v0",
+			shape:         originShorthandFileURL,
+			arrange:       rewindUnderProtocolV0,
+			wantPreflight: true,
+			wantRestore:   true,
+		},
 		{
 			name:          "checkout rule reaches the origin that holds the base",
 			arrange:       func(t *testing.T, w *world) {},

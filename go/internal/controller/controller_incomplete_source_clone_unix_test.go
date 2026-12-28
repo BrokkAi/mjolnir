@@ -700,7 +700,8 @@ func TestSnapshotCloneWithoutSourceAuthenticatesWithoutCredentialsInArgs(t *test
 	}
 	token := "session-token"
 	executor := &tokenRecordingExecutor{origin: recorded, redirect: originURL}
-	_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &snapshot, git: checkpoint.SystemGit{}}, core.FixedGithubToken(&token))
+	git := executorGitLocal(executor)
+	_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &snapshot, git: &git}, core.FixedGithubToken(&token))
 	if executor.leaked {
 		t.Error("managed clone exposed credentials in command arguments")
 	}
@@ -710,6 +711,9 @@ func TestSnapshotCloneWithoutSourceAuthenticatesWithoutCredentialsInArgs(t *test
 	requireNoError(t, err)
 	if got := store.TestGit(checkout.WorktreeRoot, []string{"rev-parse", "HEAD"}); got != head {
 		t.Errorf("restored unexpected HEAD %s", got)
+	}
+	if got := runGitForTest(t, checkout.WorktreeRoot, "symbolic-ref", "refs/remotes/origin/HEAD"); got.status != 0 || strings.TrimSpace(got.output) != "refs/remotes/origin/main" {
+		t.Errorf("origin/HEAD = %q (status %d), want refs/remotes/origin/main", strings.TrimSpace(got.output), got.status)
 	}
 	if got := runGitForTest(t, checkout.WorktreeRoot, "cat-file", "-e", dropped); got.status != 0 {
 		t.Errorf("restored clone lacks prerequisite %s: %s", dropped, got.output)
