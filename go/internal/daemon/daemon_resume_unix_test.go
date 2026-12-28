@@ -192,3 +192,99 @@ func TestMissingAttachedDirectoryResumesWhenRestored(t *testing.T) {
 	}
 	resumeMust(t, channels.Shutdown.Shutdown(t.Context()))
 }
+
+func TestParkedWakeRefusesHoldPublishedWhileQueued(t *testing.T) {
+	for _, action := range []string{"Resume", "Restart", "Unpark", "ResumeDuringMove"} {
+		t.Run(action, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			const id = core.LatchRelaySession
+			dir := fakeUpgradeEngine(t, id, "parked-stopped")
+			resumeMust(t, os.WriteFile(filepath.Join(dir, "continue"), nil, 0600))
+			configureTopLevel(t, core.HarnessKindCodex)
+			locator, template := upgradeTestTarget(t, id)
+			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				config.Targets["local"] = template
+				return struct{}{}, nil
+			})
+			resumeMust(t, err)
+			record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateParked)
+			record.Target = locator
+			runtime := core.TargetRuntimeSettingsFromTemplate(template)
+			record.TargetRuntime = &runtime
+			resumeSaveSession(t, &record)
+			state := testRuntimeStateLoadingTheStore(t)
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			ahead := &lifecycleIntent{state: state, sessionID: id, ticket: &lifecycleTicket{origin: core.LifecycleOriginAutomatic}}
+			withOwner(state, func(owner *runtimeStateOwner) struct{} { ahead.enqueueLocked(owner, false); return struct{}{} })
+			done := make(chan error, 1)
+			go func() {
+				switch action {
+				case "Restart":
+					done <- state.RestartSession(ctx, id, false)
+				case "Unpark":
+					done <- state.UnparkSession(ctx, id)
+				default:
+					done <- state.ResumeSession(ctx, resumeRequest(id, record.WorkspaceID, record.LastProfile, record.TargetTemplateID))
+				}
+			}()
+			lifecycleRegistryWait(t, "queued "+action, func() bool {
+				select {
+				case err := <-done:
+					t.Fatalf("ended before queuing: %v", err)
+				default:
+				}
+				return lifecycleRegistryIntents(state, id) == 2
+			})
+			if action == "ResumeDuringMove" {
+				operation := retainedStartupTestMove(&record)
+				operation.SourceTarget = record.Target
+				operation.Phase, operation.QueueAdmissionStarted = core.MovePhaseFailed, false
+				resumeMust(t, store.SaveMoveOperation(&operation))
+			} else {
+				holdForVerification(state, record.LastProfile)
+			}
+			ahead.Drop()
+			err = waitForResult(t, done, action)
+			if action == "ResumeDuringMove" {
+				if refusal, ok := core.RefusalOf(err); !ok || !refusal.Equal(core.MoveEnvironmentHeldRefusal()) {
+					t.Errorf("Resume returned %v, want unfinished Move refusal", err)
+				}
+				move, err := store.LoadMoveOperation(id)
+				resumeMust(t, err)
+				if move == nil || !move.HoldsSourceEnvironment() {
+					t.Error("Resume released the Move source")
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+				t.Errorf("%s returned %v, want mj quota --profile codex", action, err)
+			}
+			stored := resumeDurableRecord(t, id)
+			intent, err := store.LoadWorkerRestart(id)
+			resumeMust(t, err)
+			if notices := resumePublicNotices(state); stored.State != core.SessionStateParked || intent != nil || len(notices) != 0 {
+				t.Errorf("state %s, boot intent %+v, notices %v", stored.State, intent, notices)
+			}
+			for _, marker := range []string{"log", "started", "start"} {
+				if parkedFileExists(filepath.Join(dir, marker)) {
+					t.Errorf("unexpected Podman marker %s", marker)
+				}
+			}
+		})
+	}
+}
+
+func TestUnparkRunningSessionWithHeldProfile(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "running-held", core.SessionStateRunning)
+	state := testRuntimeStateLoadingTheStore(t)
+	holdForVerification(state, record.LastProfile)
+	resumeMust(t, state.UnparkSession(t.Context(), record.ID))
+	if got := resumeDurableRecord(t, record.ID); got.State != core.SessionStateRunning {
+		t.Fatalf("Unpark left running session %s", got.State)
+	}
+}

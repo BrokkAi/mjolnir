@@ -155,7 +155,8 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		} else if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
 			return err
 		}
-		return ActivateWorkerRestart(ctx, record.ID, intent.OperationID)
+		_, err = ActivateWorkerRestart(ctx, record.ID, intent.OperationID)
+		return err
 	}
 	mustRestart := func(record *core.SessionRecord, unpark bool) {
 		t.Helper()
@@ -503,10 +504,12 @@ func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
 		make func(owner *WorkerPermit, record *core.SessionRecord) error
 	}{
 		{"ready", func(owner *WorkerPermit, record *core.SessionRecord) error {
-			return ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)})
+			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)})
+			return err
 		}},
 		{"preparation-failed", func(owner *WorkerPermit, record *core.SessionRecord) error {
-			return ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)})
+			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)})
+			return err
 		}},
 		{"startup-failed", func(_ *WorkerPermit, record *core.SessionRecord) error {
 			_, err := FailUnreadySession(record.ID, "worker failed", record.State, record.UpdatedAt)
@@ -755,4 +758,90 @@ func TestAWakeReleasesOnlyAFinishedMovesHeldSource(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkerRestartAWSActivation(t *testing.T) {
+	const child = "MJ_TEST_RESTART_AWS"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestWorkerRestartAWSActivation")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("aws-session", "project")
+	record.State = core.SessionStateRunning
+	invalid := "unknown"
+	record.LaunchedAwsProvider = &invalid
+	if err := SaveSession(&record); err == nil {
+		t.Fatal("accepted invalid session provider")
+	}
+	record.LaunchedAwsProvider = nil
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(SaveSession(&record))
+	attempt, refusal := core.NewRecoveryGate().TryStart(record.ID, core.BackgroundWorkWorkerReplacement)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	defer attempt.Release()
+	permit, err := WorkerPermitAcquire(context.Background(), record.ID, attempt)
+	must(err)
+	defer permit.Release()
+	ctx := permit.ScopeBlocking(context.Background())
+	id, op := record.ID, permit.OperationID()
+	begin := func() {
+		t.Helper()
+		must(BeginWorkerRestart(ctx, id, &WorkerRestartIntent{OperationID: op, Target: record.Target}))
+		must(AdvanceWorkerRestart(ctx, id, op, WorkerRestartPhaseSwapping))
+	}
+	check := func(want core.WorkerAWS) {
+		t.Helper()
+		current, err := LoadSessionRecord(id)
+		must(err)
+		got := current.WorkerAWS()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("persisted AWS settings = %+v, want %+v", got, want)
+		}
+	}
+	activate := func(want core.WorkerAWS) {
+		t.Helper()
+		got, err := ActivateWorkerRestart(ctx, id, op)
+		must(err)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("activation = %+v, want %+v", got, want)
+		}
+		check(want)
+	}
+	begin()
+	if err := RecordWorkerRestartAWS(ctx, id, op, nil, invalid); err == nil {
+		t.Fatal("accepted invalid provider")
+	}
+	team, bedrock := "team", "CLAUDE_CODE_USE_BEDROCK"
+	pinned := core.WorkerAWS{StagedAwsProfile: &team, LaunchedAwsProvider: &bedrock}
+	must(RecordWorkerRestartAWS(ctx, id, op, &pinned.StagedAwsProfile, bedrock))
+	must(RecordWorkerRestartAWS(ctx, id, op, nil, bedrock))
+	check(core.WorkerAWS{})
+	activate(pinned)
+	begin()
+	activate(pinned)
+	var clear *string
+	begin()
+	must(RecordWorkerRestartAWS(ctx, id, op, &clear, ""))
+	must(FinishWorkerRestart(ctx, id, op))
+	check(pinned)
+	begin()
+	must(RecordWorkerRestartAWS(ctx, id, op, &clear, ""))
+	got, err := MarkSessionWorkerConnectedInWorkspace(ctx, id, nil, record.UpdatedAt, nil)
+	must(err)
+	unpinned := core.WorkerAWS{LaunchedAwsProvider: new(string)}
+	if !reflect.DeepEqual(got, unpinned) {
+		t.Fatalf("connected AWS settings = %+v", got)
+	}
+	check(unpinned)
+	activate(unpinned)
 }

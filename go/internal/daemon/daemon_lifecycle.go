@@ -75,6 +75,8 @@ type lifecycleStart struct {
 	// to replace, and joins a wake that is running (#2340). The admission
 	// decides, under the owner lock, so that no park or wake can come between.
 	wakesParked bool
+	// A fresh wake must still match the placement Resume asked for after waiting.
+	parkedResume *client.ResumeSessionRequest
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -697,7 +699,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before another lifecycle operation")
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
 	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {
@@ -1003,6 +1005,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	held.disarm()
 	task := &lifecycleTask{
 		state:                   r,
+		parkedResume:            start.parkedResume,
 		sessionID:               sessionID,
 		kind:                    kind,
 		origin:                  origin,
@@ -1151,6 +1154,7 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	parkedResume            *client.ResumeSessionRequest
 	state                   *RuntimeState
 	sessionID               string
 	kind                    lifecycleKind
@@ -1221,13 +1225,14 @@ func (t *lifecycleTask) run() {
 				}
 			}
 			if foregroundErr == nil {
-				label := kind.label()
+				label := kind.labelText()
 				if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
 					label = "automatic Move"
 				}
 				if t.settling {
 					// Only admission ignores the cancel. The work retains its real control.
-					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), core.ProcessExecutor{})
+					settlement := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, sessionID)
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), &settlement)
 				} else {
 					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
 				}
@@ -1433,8 +1438,12 @@ func (t *lifecycleTask) run() {
 			failure.refusal == nil && !cancelled && !cancelledForFailure && !stopped
 		// Every reader of the result gets this decision, not only this report.
 		failure.localStore = unsavedWake
+		// A policy refusal before BeginUnpark is returned to the caller.
+		// Only an actual wake failure also needs a conversation notice.
+		if kind == lifecycleKindUnpark && !failure.wakeRefused {
+			lifecycleWasAccepted = true
+		}
 	}
-	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
 	failureRecorded := false
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {

@@ -59,11 +59,11 @@ func TestApiSessionExposesALaunchFailureReasonOnlyWhenTheSessionErrored(t *testi
 // Hard-won: ce490a90: unusable workers appeared as unexplained wait timeouts.
 func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 	connected := liveView(t, "flash", []string{"high"})
-	if got, want := RelayHealthFrom(&connected), (RelayHealth{State: RelayStateConnected}); !reflect.DeepEqual(got, want) {
+	if got, want := RelayHealthFrom(&connected, l10n.Localizer{}), (RelayHealth{State: RelayStateConnected}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("RelayHealthFrom(connected) = %+v, want %+v", got, want)
 	}
 	// Not yet attached is not the same as a failure.
-	if got := RelayHealthFrom(&client.ManagedSessionView{}).State; got != RelayStateConnecting {
+	if got := RelayHealthFrom(&client.ManagedSessionView{}, l10n.Localizer{}).State; got != RelayStateConnecting {
 		t.Fatalf("state = %q, want connecting", got)
 	}
 
@@ -83,7 +83,7 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 		view := liveView(t, "flash", []string{"high"})
 		view.Error = &viewError
 		want := RelayHealth{State: attempt.expected, Detail: &detail}
-		if got := RelayHealthFrom(&view); !reflect.DeepEqual(got, want) {
+		if got := RelayHealthFrom(&view, l10n.Localizer{}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("RelayHealthFrom(%s) = %+v, want %+v", attempt.expected, got, want)
 		}
 	}
@@ -91,7 +91,7 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 	// the detail says what failed.
 	storeFailed := wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "database disk image is malformed"}
 	detail := storeFailed.Detail()
-	if got, want := RelayHealthFrom(&client.ManagedSessionView{Error: &storeFailed}), (RelayHealth{State: RelayStateConnecting, Detail: &detail}); !reflect.DeepEqual(got, want) {
+	if got, want := RelayHealthFrom(&client.ManagedSessionView{Error: &storeFailed}, l10n.Localizer{}), (RelayHealth{State: RelayStateConnecting, Detail: &detail}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("RelayHealthFrom(store_failed) = %+v, want %+v", got, want)
 	}
 }

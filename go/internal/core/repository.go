@@ -754,7 +754,7 @@ func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
 	}
 	if output.Status != 0 {
 		failure := fmt.Errorf("%s is not a Git repository with a readable checkout: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
-		if refusal, ok := gitCheckoutRefusal(output.Status, output.Stderr); ok {
+		if refusal, ok := ReadGitStatusProblem(output.Status, output.Stderr).checkoutRefusal(); ok {
 			return directoryRoots{}, refusal.Wrap(failure)
 		}
 		return directoryRoots{}, failure

@@ -1521,19 +1521,19 @@ func AcceptResumedSession(session *core.SessionRecord, requests *SessionResumeOp
 	sessionCopy := *session
 	requestsCopy := *requests
 	_, err := submitDatabaseWrite("accept resumed session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil, nil)
 	})
 	return err
 }
 
 func saveResumedSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice) error {
-	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil)
+	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil, nil)
 }
 
 func RestoreResumedSession(session *core.SessionRecord, environmentID string) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("restore resumed environment", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil, nil)
 	})
 	return err
 }
@@ -1555,7 +1555,7 @@ func settleSupersededMoveSourceInner(session *core.SessionRecord, environmentID 
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("settle superseded Move source", func(*Connection) (unitResult, error) {
 		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, environmentID, nil,
-			&closedMove{operationID: operationID, suspended: suspended}, closeKind)
+			&closedMove{operationID: operationID, suspended: suspended}, closeKind, nil)
 	})
 	return err
 }
@@ -1567,7 +1567,7 @@ type closedMove struct {
 	suspended   bool
 }
 
-func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind) error {
+func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind, adoptMove *core.MoveOperation) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -1674,6 +1674,11 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 	}
 	if closeMove != nil {
 		if err := resolveCancelledMoveForCloseWith(tx, session.ID, closeMove.operationID, session.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	if adoptMove != nil {
+		if err := saveMoveOperationWith(tx, adoptMove); err != nil {
 			return err
 		}
 	}
@@ -4099,19 +4104,19 @@ func setSessionACPTitleTo(path string, sessionID string, title *string) error {
 
 // MarkSessionWorkerConnected commits the successful handshake for a newly
 // provisioned worker without replacing checkpoint or display metadata owned
-// by other controller tasks, and returns the session's staged AWS profile.
-// When ctx carries the session's worker permit, the boot's pending staged
-// AWS profile is published in the same write.
-func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (*string, error) {
+// by other controller tasks, and returns the session's worker AWS settings.
+// When ctx carries the session's worker permit, the boot's pending
+// AWS settings are published in the same write.
+func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (core.WorkerAWS, error) {
 	return MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, nil)
 }
 
 // MarkSessionWorkerConnectedInWorkspace marks the worker connected and, when
 // workspaceID is set, moves the session and its detached drafts to that
 // workspace in the same transaction.
-func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string) (*string, error) {
+func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string) (core.WorkerAWS, error) {
 	ownsWorker := Current(ctx, sessionID) != nil
-	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (*string, error) {
+	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (core.WorkerAWS, error) {
 		return markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker, workspaceID)
 	})
 }
@@ -4135,55 +4140,48 @@ func adoptNativeSessionIDTo(path string, sessionID string, nativeSessionID strin
 	return updateOneSession(connection, sessionID, "UPDATE sessions SET native_session_id = ?2 WHERE session_id = ?1", sessionID, nativeSessionID)
 }
 
-func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (*string, error) {
+func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (core.WorkerAWS, error) {
 	return markSessionWorkerConnectedInWorkspaceTo(path, sessionID, nativeSessionID, updatedAt, ownsWorker, nil)
 }
 
-func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string) (*string, error) {
+func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string) (core.WorkerAWS, error) {
 	if isRustBlank(updatedAt) {
-		return nil, errors.New("worker connection timestamp is empty")
+		return core.WorkerAWS{}, errors.New("worker connection timestamp is empty")
 	}
 	connection, err := open(path)
 	if err != nil {
-		return nil, err
+		return core.WorkerAWS{}, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return nil, err
+		return core.WorkerAWS{}, err
 	}
 	defer tx.Rollback()
 	if workspaceID != nil {
 		if err := reassignResumableSessionWorkspaceTx(tx, sessionID, *workspaceID, false); err != nil {
-			return nil, err
+			return core.WorkerAWS{}, err
 		}
 	}
 	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt); err != nil {
-		return nil, err
+		return core.WorkerAWS{}, err
 	}
+	var boot *string
 	if ownsWorker {
-		var boot string
-		found, err := valuesOptional(tx.QueryRow("SELECT operation_id FROM worker_restart_intents WHERE session_id=?1 AND phase != 'prepared'", sessionID).Scan(&boot))
+		var id string
+		found, err := valuesOptional(tx.QueryRow("SELECT operation_id FROM worker_restart_intents WHERE session_id=?1 AND phase != 'prepared'", sessionID).Scan(&id))
 		if err != nil {
-			return nil, err
+			return core.WorkerAWS{}, err
 		}
 		if found {
-			if err := publishWorkerRestartAwsProfile(tx, sessionID, boot); err != nil {
-				return nil, err
-			}
+			boot = &id
 		}
 	}
-	var staged sql.NullString
-	if err := tx.QueryRow("SELECT staged_aws_profile FROM sessions WHERE session_id=?1", sessionID).Scan(&staged); err != nil {
-		return nil, err
+	aws, err := publishWorkerRestartAWS(tx, sessionID, boot)
+	if err != nil {
+		return core.WorkerAWS{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	if !staged.Valid {
-		return nil, nil
-	}
-	return &staged.String, nil
+	return aws, tx.Commit()
 }
 
 func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSessionID *string, updatedAt string) error {
@@ -4476,6 +4474,9 @@ func saveCheckpointedSessionTo(path string, session *core.SessionRecord) error {
 }
 
 func validateSessionRecord(session *core.SessionRecord) error {
+	if !core.ValidLaunchedAwsProvider(session.LaunchedAwsProvider) {
+		return errors.New("invalid launched AWS provider")
+	}
 	if session.StagedAwsProfile != nil && !core.AwsCredentialsValidProfileName(*session.StagedAwsProfile) {
 		return errors.New("invalid staged AWS profile name")
 	}

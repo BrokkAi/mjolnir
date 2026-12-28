@@ -47,7 +47,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 19
+const ToolSummaryVersion uint8 = 20
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -237,6 +237,14 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	name, protected := HistoryToolName(&call)
 	if protected {
 		presentation.ErrorSnippet = nil
+	} else if presentation.ToolKind == acp.ToolKindExecute && strings.HasPrefix(presentation.Summary, "gh ") {
+		// A late terminal can replace a provisional result or report failure.
+		presentation.Summary = strings.TrimSuffix(presentation.Summary, presentation.GithubItemSuffix)
+		presentation.GithubItemSuffix = ""
+		if !isError {
+			presentation.GithubItemSuffix = ghShellSuffix(presentation.Summary, &call, tool.TerminalOutputs)
+			presentation.Summary += presentation.GithubItemSuffix
+		}
 	}
 	if strings.HasPrefix(name, "spawn_") {
 		if params := core.HistorySpawnParams(call.RawInput); params != nil {
@@ -618,13 +626,17 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 	if kind != acp.ToolKindExecute {
 		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
 	}
-	if source := commandSource(call.RawInput); source != nil {
-		return presentationFromSource(source, core.ToolSummarySourceKindRawInput, kind, call.Title)
-	}
-	if source := commandSource(call.RawOutput); source != nil {
-		return presentationFromSource(source, core.ToolSummarySourceKindRawOutput, kind, call.Title)
+	if source, from := executeSource(call); source != nil {
+		return presentationFromSource(source, from, kind, call.Title)
 	}
 	return presentationFromTitle(call.Title, kind)
+}
+
+func executeSource(call *acp.ToolCall) (toolSummarySource, core.ToolSummarySourceKind) {
+	if source := commandSource(call.RawInput); source != nil {
+		return source, core.ToolSummarySourceKindRawInput
+	}
+	return commandSource(call.RawOutput), core.ToolSummarySourceKindRawOutput
 }
 
 // MaterializedToolCallPresentation uses cached presentation data when it was
@@ -635,6 +647,12 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 // Retention keeps the title but drops a finished call's raw input and output,
 // so only title-derived summaries can be rebuilt after retention.
 func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *acp.ToolCall) core.ToolCallPresentation {
+	return MaterializedToolCallPresentationWithTerminals(stored, call, nil)
+}
+
+// MaterializedToolCallPresentationWithTerminals uses already joined terminal
+// records to repair stale labels whose result was only captured by ACP.
+func MaterializedToolCallPresentationWithTerminals(stored *core.ToolCallPresentation, call *acp.ToolCall, terminals []core.TerminalOutputRecord) core.ToolCallPresentation {
 	if stored == nil {
 		return ToolCallPresentation(call)
 	}
@@ -658,7 +676,18 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 		rebuilt.Source = core.PackedText{}
 	}
 	presentation := *stored
-	presentation.Summary = rebuilt.Summary
+	// Pre-v20 calls can still have content or raw output even when no
+	// result label was recorded. A terminal failure can survive only in
+	// the presentation, so check that outcome as well.
+	if presentation.GithubItemSuffix == "" && rebuilt.ToolKind == acp.ToolKindExecute &&
+		strings.HasPrefix(rebuilt.Summary, "gh ") && toolCallStatus(call) == acp.ToolCallStatusCompleted {
+		outcome := ToolOutcome{ExitCode: stored.ExitCode, Signal: stored.Signal}
+		if _, protected := HistoryToolName(call); !protected && !outcome.IsError() &&
+			(stored.OutputIsError == nil || !*stored.OutputIsError) && !ToolOutputIsError(call, terminals) {
+			presentation.GithubItemSuffix = ghShellSuffix(rebuilt.Summary, call, terminals)
+		}
+	}
+	presentation.Summary = rebuilt.Summary + presentation.GithubItemSuffix
 	presentation.Source = rebuilt.Source
 	presentation.SourceKind = rebuilt.SourceKind
 	presentation.ToolKind = rebuilt.ToolKind
@@ -715,7 +744,9 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 		(effectiveInput != nil || !(previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput)) {
 		return presentationFromSource(outputSource, core.ToolSummarySourceKindRawOutput, nextKind, title)
 	}
-	if previous != nil && previous.ToolKind == acp.ToolKindExecute &&
+	// Replay retains command sources. Its previous summary might instead
+	// be a result label from a tool that has since changed identity.
+	if !state.TrackedOutput && previous != nil && previous.ToolKind == acp.ToolKindExecute &&
 		((rawInput == nil && previous.SourceKind == core.ToolSummarySourceKindRawInput) ||
 			(rawInput == nil && rawOutput == nil && previous.SourceKind == core.ToolSummarySourceKindRawOutput)) {
 		kept := *previous
@@ -1023,24 +1054,32 @@ func shellScriptIndex(arguments []string) (int, bool) {
 	return 0, false
 }
 
+func singleShellCall(command string) *syntax.CallExpr {
+	file, err := parseShell(command)
+	if err != nil || len(file.Stmts) != 1 {
+		return nil
+	}
+	stmt := file.Stmts[0]
+	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
+		return nil
+	}
+	// Only the name and its arguments: an environment assignment before the
+	// shell is part of what the command does.
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 {
+		return nil
+	}
+	return call
+}
+
 // wrappedShellScript is the script of a command that is nothing but a shell
 // running one `-c` script, such as `/bin/bash -lc "python3 x.py"`. Codex
 // reports some commands with the shell it wraps every command in, as one
 // string. The wrapper says no more there than it does in an argv call, which
 // drops it the same way.
 func wrappedShellScript(command string) (string, bool) {
-	file, err := parseShell(command)
-	if err != nil || len(file.Stmts) != 1 {
-		return "", false
-	}
-	stmt := file.Stmts[0]
-	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
-		return "", false
-	}
-	// Only the name and its arguments: an environment assignment before the
-	// shell is part of what the command does.
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 {
+	call := singleShellCall(command)
+	if call == nil {
 		return "", false
 	}
 	name, ok := shellExecutable(call.Args[0], command)
@@ -1530,20 +1569,28 @@ func summarizeCall(call *syntax.CallExpr, source string, nesting int) (string, b
 	if !ok {
 		return "", false
 	}
+	return summarizeInvocationWithLiterals(executable, shellInvocationArguments(call, source), nesting)
+}
+
+func shellInvocationArguments(call *syntax.CallExpr, source string) []invocationArgument {
 	arguments := make([]invocationArgument, len(call.Args)-1)
 	for i, argument := range call.Args[1:] {
 		text := strings.TrimSpace(wordText(argument, source))
 		arguments[i] = invocationArgument{word: argument, source: source, value: stripMatchingQuotes(text), literal: text != "" && !isDynamicWord(argument)}
 	}
-	return summarizeInvocationWithLiterals(executable, arguments, nesting)
+	return arguments
 }
 
 func summarizeInvocation(executable string, arguments []string) (string, bool) {
+	return summarizeInvocationWithLiterals(executable, literalInvocationArguments(arguments), 0)
+}
+
+func literalInvocationArguments(arguments []string) []invocationArgument {
 	literals := make([]invocationArgument, len(arguments))
 	for i, value := range arguments {
 		literals[i] = invocationArgument{value: value, literal: true}
 	}
-	return summarizeInvocationWithLiterals(executable, literals, 0)
+	return literals
 }
 
 func summarizeInvocationWithLiterals(executable string, arguments []invocationArgument, nesting int) (string, bool) {
@@ -1688,6 +1735,15 @@ invocations:
 					continue
 				}
 				words = append(words, argument.value)
+				if basename == "gh" && (firstVerb == "issue" || firstVerb == "pr") {
+					if argument.value == "view" {
+						if target, _ := ghView(arguments); target != "" {
+							words = append(words, target)
+						}
+					} else {
+						words = append(words, ghShellTargets(firstVerb, argument.value, arguments[index+2:])...)
+					}
+				}
 			}
 		}
 		break invocations
@@ -2406,17 +2462,13 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *call.Name
 			callName = &name
 		}
-		state := core.ToolUpdateState{
+		entry.ToolUpdateState = core.ToolUpdateState{
 			Name:          callName,
 			LocationPaths: toolLocationPaths(call.Locations),
 			OutputCommand: commandSource(call.RawOutput),
 			TrackedOutput: true,
 		}
-		if tool, protected := ResolveMjolnirMCPCall(call); protected && mjToolUsesOutput(tool) {
-			state.OutputTarget = mjolnirOutputTargetFor(call.RawOutput, nil, tool)
-			state.ContentTarget = mjolnirOutputTargetFor(nil, call.Content, tool)
-		}
-		entry.ToolUpdateState = state
+		trackMjolnirOutput(&entry.ToolUpdateState, call.RawOutput, call.Content)
 		*entries = append(*entries, entry)
 	case update.ToolCallUpdate != nil:
 		fields := update.ToolCallUpdate
@@ -2492,28 +2544,9 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *fields.Name
 			entry.ToolUpdateState.Name = &name
 		}
-		if rawOutput != nil || fields.Content != nil || statusFailedChanged {
+		if trackMjolnirOutput(&entry.ToolUpdateState, rawOutput, fields.Content) || statusFailedChanged {
 			identity := &acp.ToolCall{Name: entry.ToolUpdateState.Name, Title: entry.Text, RawInput: entry.ToolInput}
-			if tool, protected := ResolveMjolnirMCPCall(identity); protected && mjToolUsesOutput(tool) {
-				entry.ToolUpdateState.TrackedOutput = true
-				if rawOutput != nil {
-					next := mjolnirOutputTargetFor(rawOutput, nil, tool)
-					if next != entry.ToolUpdateState.OutputTarget {
-						entry.ToolUpdateState.OutputTarget = next
-						presentationChanged = true
-					}
-				}
-				if fields.Content != nil {
-					next := mjolnirOutputTargetFor(nil, fields.Content, tool)
-					if next != entry.ToolUpdateState.ContentTarget {
-						entry.ToolUpdateState.ContentTarget = next
-						presentationChanged = true
-					}
-				}
-				if statusFailedChanged {
-					presentationChanged = true
-				}
-			}
+			presentationChanged = presentationChanged || callUsesMjolnirOutput(identity)
 		}
 		if presentationChanged {
 			failed := entry.ToolStatus != nil && *entry.ToolStatus == core.ToolStatusFailed
@@ -2723,11 +2756,12 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 		if err != nil {
 			return InvalidToolCallWords.In(l)
 		}
-		text := MaterializedToolCallPresentation(body.Presentation, &call).Summary
+		terminals := outputs.ForTool(item.StableID)
+		text := MaterializedToolCallPresentationWithTerminals(body.Presentation, &call, terminals).Summary
 		if core.VisibleTextBlank(text) {
 			text = call.Title
 		}
-		for _, detail := range toolTerminalDetails(&call, outputs.ForTool(item.StableID)) {
+		for _, detail := range toolTerminalDetails(&call, terminals) {
 			if line := detail.Message().In(l); line != "" {
 				text += "\n" + line
 			}

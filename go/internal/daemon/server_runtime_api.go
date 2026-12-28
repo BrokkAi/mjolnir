@@ -105,7 +105,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error)
 	// (Rust provides a default body.)
-	CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error)
+	CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportSource, error)
 	// ResumeWithoutRestore is RuntimeState.ResumeWithoutRestore.
 	ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error)
 	// StoppedCheckoutKept is controller.Controller.StoppedCheckoutKept for
@@ -293,53 +293,38 @@ func (r *RuntimeState) SubmitHumanPrompt(ctx context.Context, handle *client.Ses
 	return r.submitHumanPrompt(ctx, handle.SessionID(), handle, commandID, prompt, historyText, nil)
 }
 
-// Rust: `ExportRuntime::checkpoint_for_export`.
-func (r *RuntimeState) CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	type prepared struct {
-		record  core.SessionRecord
-		archive *checkpoint.TransientArchive
-	}
-	result, err := withStoredCopiesHeld(ctx, r, record.ID, "prepare checkpoint export", func(current *controller.Controller, session *core.SessionRecord, guard *core.ProjectMemorySyncGuard) (prepared, error) {
-		record, archive, err := current.CheckpointForExport(session, guard)
-		return prepared{record, archive}, err
-	})
-	if err != nil {
-		return core.SessionRecord{}, nil, err
-	}
-	return result.record, result.archive, nil
+// CheckpointForExport runs inside the blocking task that consumes the archive.
+func (r *RuntimeState) CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportSource, error) {
+	return withStoredCopiesHeld(ctx, r, sessionID, (*controller.Controller).CheckpointForExport)
 }
 
 func (r *RuntimeState) StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error) {
-	return withStoredCopiesHeld(ctx, r, sessionID, "check a stopped session's checkout", func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
-		return current.StoppedCheckoutKept(session)
+	return apiBlocking(ctx, "check a stopped session's checkout", func() (bool, error) {
+		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
+			return current.StoppedCheckoutKept(session)
+		})
 	})
 }
 
-// withStoredCopiesHeld runs work on a blocking task against the session's
-// current record while its project-memory sync slot is held, so no
-// publication changes its recovery copies meanwhile.
-func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID, label string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
+// withStoredCopiesHeld reads the current session and excludes publication
+// while work selects a recovery copy. Its caller runs on a blocking task.
+func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
 	var zero T
 	slot := r.sessionGate().ProjectMemorySyncSlot(sessionID)
 	guard, err := slot.Checkpoint(ctx)
 	if err != nil {
 		return zero, err
 	}
+	defer guard.Release()
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		held := owner.controller()
 		return controller.Controller{Config: held.Config, State: held.State}
 	})
 	session, found := current.State.Sessions.Get(sessionID)
 	if !found {
-		guard.Release()
 		return zero, errors.New("session disappeared during export")
 	}
-	// The guard moves into the blocking work, as Rust moves it into the
-	// closure: it is held until the work ends, even when the caller gives up.
-	return apiBlocking(ctx, label, func() (T, error) {
-		defer guard.Release()
-		return work(&current, &session, guard)
-	})
+	return work(&current, &session, guard)
 }
 
 // Rust: `ExportRuntime::subscribe_github`.
@@ -456,7 +441,7 @@ func (r *RuntimeState) PushNoticef(sessionID string, format l10n.Text, args ...a
 
 // Rust: `ExportRuntime::workspace_admission`.
 func (r *RuntimeState) WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error) {
-	admission, err := r.sessionGate().EnterForeground(ctx, sessionID, "workspace file upload", core.LifecycleOriginPerson, cancelled, core.ProcessExecutor{})
+	admission, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "workspace file upload", cancelled.Load, r.sessionWait(sessionID))
 	if err != nil {
 		return core.SessionAdmission{}, err
 	}
@@ -700,11 +685,11 @@ func (r *RuntimeState) SessionWorkingContext(ctx context.Context, sessionID stri
 			return probed{}, nil
 		}
 		executor := core.CancellableProcessExecutorWithTimeout(workingContextTimeout)
-		cwd, branch, unread, err := current.SessionWorkingContext(sessionID, executor)
+		working, unread, err := current.SessionWorkingContext(sessionID, executor)
 		if err != nil {
 			return probed{}, err
 		}
-		return probed{client.SessionWorkingContext{Cwd: cwd, Branch: branch}, true, unread}, nil
+		return probed{working, true, unread}, nil
 	})
 	if checkoutReadFailed(ctx, err, result.unread) {
 		r.observeFailedCheckoutRead(ctx, sessionID, workingContextTimeout)
@@ -2564,12 +2549,7 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 		delete(byID, id)
 		obs := lifecycle[id]
 		record := obs.record
-		state, output, finished := subagentStatus(record, child.summary, starts[id], nil, obs.closeRequested, &child.progress, obs.isAutoSuspended())
-		state, output, finished = inputs.Status(id, record, struct {
-			V0 string
-			V1 *string
-			V2 bool
-		}{state, output, finished}, obs.isAutoSuspended())
+		state, output, finished := inputs.childStatus(id, obs, child.summary, starts[id], &child.progress, deliveries[id], a.accountRefusal)
 		var identity *core.SubagentFinishIdentity
 		if finished {
 			held := finishIdentity(state, output, &child.progress)
@@ -3788,7 +3768,7 @@ func statusProgress(progress *childProgress) core.Progress {
 		Answer:               progress.Answer,
 		WaitingForWorker:     waitingForWorker,
 		Failure:              failure,
-		WakeError:            progress.wakeError != nil,
+		WakeError:            progress.wakeError != nil || progress.accountHeld(),
 		ReportView:           reportView,
 	}
 }
@@ -3800,6 +3780,29 @@ func statusProgress(progress *childProgress) core.Progress {
 func finishIdentity(state string, output *string, progress *childProgress) core.SubagentFinishIdentity {
 	status := statusProgress(progress)
 	return core.FinishIdentity(state, output, &status)
+}
+
+// Queued input predicts a running child only if its wake can proceed.
+// Account holds can change without a write to the child's record or mail.
+func (i *inputProgress) childStatus(id string, obs childLifecycleObservation, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, progress *childProgress, deliveries []store.ProjectedMailboxDelivery, holds controller.AccountHolds) (string, *string, bool) {
+	auto := obs.isAutoSuspended()
+	_, pending := start.(sessionruntime.StartStatusPending)
+	_, failed := start.(sessionruntime.StartStatusFailed)
+	if !obs.closeRequested && !pending && !failed && obs.record != nil && obs.life != nil &&
+		(*obs.life == core.ChildLifeParked || *obs.life == core.ChildLifeAutoSuspended) &&
+		slices.ContainsFunc(deliveries, func(d store.ProjectedMailboxDelivery) bool { return d.WakesRecipient }) {
+		progress.memoryDependent = true
+		if reason, held := holds(obs.record.LastProfile); held {
+			progress.state = childStateFailed{state: "failed", reason: reason.English(), accountHeld: true}
+			return subagentStatus(obs.record, summary, start, nil, false, progress, auto)
+		}
+	}
+	state, output, finished := subagentStatus(obs.record, summary, start, nil, obs.closeRequested, progress, auto)
+	return i.Status(id, obs.record, struct {
+		V0 string
+		V1 *string
+		V2 bool
+	}{state, output, finished}, auto)
 }
 
 // subagentStatus classifies a child session and chooses the output its parent
@@ -3989,6 +3992,7 @@ type childStateFailed struct {
 	state           string
 	reason          string
 	providerFailure bool
+	accountHeld     bool
 }
 
 func (childStateNoFailure) isChildState()        {}
@@ -4553,6 +4557,11 @@ func markParkedObserved(entry any, observation childLifecycleObservation) {
 	}
 }
 
+func (c *childProgress) accountHeld() bool {
+	failure, ok := c.state.(childStateFailed)
+	return ok && failure.accountHeld
+}
+
 // Say in a notification or `list_agents` entry that a child whose last turn
 // failed or was interrupted can still be given work: `send_message` runs it
 // again. [`SessionState::can_receive_child_work`] decides this for every
@@ -4560,7 +4569,7 @@ func markParkedObserved(entry any, observation childLifecycleObservation) {
 // child whose login the provider refused is repaired first, so it is not
 // marked.
 func markPromptable(entry any, state string, progress *childProgress, record *core.SessionRecord, auto ...bool) {
-	if state != "failed" && state != "interrupted" {
+	if (state != "failed" && state != "interrupted") || progress.accountHeld() {
 		return
 	}
 	switch progress.state.(type) {
@@ -5064,8 +5073,8 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 }
 
 // Make a session hold token, or no token when it is nil, through its live
-// actor when one is attached and directly in its worker root otherwise. The
-// caller holds the session's delivery turn.
+// actor when attached. An unreachable worker's actor uses the same root
+// operation as a retained checkout. The caller holds the delivery turn.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there. A failure is the
@@ -5076,15 +5085,46 @@ func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionCont
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
 	}
-	if handle != nil {
-		if err := handle.SyncGithubToken(ctx, token); err != nil {
-			return server.ExportErrorFailed{Err: err}
+	writeRoot := func(actorCtx context.Context, admission *core.ForegroundAdmission) error {
+		runCtx := ctx
+		if actorCtx != nil && actorCtx != ctx {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(actorCtx, cancel)
+			defer stop()
 		}
-		return nil
+		// On cancellation, keep ownership until the target command exits.
+		var work sync.WaitGroup
+		defer work.Wait()
+		return core.TrackBlockingWork(runCtx, &work, func(ctx context.Context) error {
+			return writeSessionGithubToken(ctx, sessionID, layout, token, stager, admission)
+		})
 	}
+	if handle == nil {
+		return writeRoot(ctx, nil)
+	}
+	if err := handle.SyncGithubToken(ctx, token, writeRoot); err != nil {
+		return server.ExportErrorFailed{Err: err}
+	}
+	return nil
+}
+
+func writeSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager, admission *core.ForegroundAdmission) error {
 	root, err := core.WorkerRoot(&layout.Backend, sessionID)
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
+	}
+	if admission != nil {
+		owner, err := store.WorkerPermitAcquire(ctx, sessionID, admission)
+		if err != nil {
+			return err
+		}
+		defer owner.Release()
+		ctx = owner.Scope(ctx)
+		if err := workerstaging.VerifyLaunchPlacement(ctx, owner, &layout.Backend, root); err != nil {
+			return err
+		}
 	}
 	if token == nil {
 		// The worker that runs the push removes the copy, so the removal
@@ -6805,41 +6845,27 @@ func (a *ApiBackend) checkpointExportGithubToken(ctx context.Context, sessionID 
 }
 
 func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (server.ExportPatch, error) {
-	record, live, found := a.exports.CheckoutRecord(sessionID)
-	if !found {
-		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
-	}
-	if live {
-		layout, err := exportLayout(ctx, sessionID)
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		arguments, err := sessionDiffArguments(&layout, server.DiffOptions{})
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		arguments = append(arguments, "--patch")
-		bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		return server.ExportPatch{Bytes: bytes, Notice: nil}, nil
-	}
-	checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
-	if err != nil {
-		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
-	}
-	githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
-	if err != nil {
-		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
-	}
-	patch, err := exportFromCheckpoint(ctx, checkpointed, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointPatch, error) {
-		return controller.ExportCheckpointPatch(record, executor, githubToken)
-	})
+	patch, notice, stored, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointPatch)
 	if err != nil {
 		return server.ExportPatch{}, err
 	}
-	return server.ExportPatch{Bytes: patch.Bytes, Notice: patch.Notice}, nil
+	if stored {
+		return server.ExportPatch{Bytes: patch.Bytes, Notice: patch.Notice, RecoveryNotice: notice}, nil
+	}
+	layout, err := exportLayout(ctx, sessionID)
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	arguments, err := sessionDiffArguments(&layout, server.DiffOptions{})
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	arguments = append(arguments, "--patch")
+	bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	return server.ExportPatch{Bytes: bytes}, nil
 }
 
 // Rust: `SubagentBackend::read_file`.
@@ -7065,27 +7091,13 @@ func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.Bundl
 }
 
 func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.BundleExport, error) {
-	record, live, found := a.exports.CheckoutRecord(sessionID)
-	if !found {
-		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
+	bundle, notice, stored, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointBundle)
+	if err != nil {
+		return server.BundleExport{}, err
 	}
-	// A session with no checkout has only its stored checkpoint, which
-	// is rebuilt into a scratch checkout and bundled from there, unless its
-	// target may hold work the checkpoint lacks (CheckpointForExport refuses).
-	if !live {
-		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
-		if err != nil {
-			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
-		}
-		githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
-		if err != nil {
-			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
-		}
-		return bundleFromStoredCheckpoint(ctx, checkpointed, githubToken)
+	if stored {
+		return server.BundleExport{Repository: bundle.Repository, Bytes: bundle.Bytes, RecoveryNotice: notice}, nil
 	}
-	// A live session's committed history is in its checkout, so Git
-	// writes the bundle there. No checkpoint is taken, so the export
-	// neither waits for nor competes with the session's own lifecycle.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
 		return server.BundleExport{}, err
@@ -7108,49 +7120,65 @@ func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.B
 	return server.BundleExport{Repository: repository, Bytes: bytes}, nil
 }
 
-// Rebuild a stopped session's work from its stored checkpoint in a scratch
-// checkout, which can take minutes for a large repository. It is blocking
-// work that owns nothing the daemon must wait for at handoff, so it holds no
-// admission; dropping this future (the client left, or the server is
-// stopping) cancels its archive reads and Git processes.
-func exportFromCheckpoint[T any](ctx context.Context, record core.SessionRecord, export func(*core.SessionRecord, *core.CancellableProcessExecutor) (T, error)) (T, error) {
-	type exported struct {
-		value T
-		err   error
-	}
-	// Cancelling `ctx` (the client left, or the server is stopping) cancels
-	// the archive reads and Git processes.
-	joined, joinErr := core.SpawnBlockingIn(ctx, func() exported {
-		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
-		value, err := export(&record, &executor)
-		return exported{value, err}
-	}).Join(ctx)
+// exportFromCheckpoint returns stored=false to use the live worker.
+// A live checkout can bypass the sync slot without interrupting a turn
+// sync. Only the record read under the slot can select a stored copy.
+// Rebuilding it may take minutes, so this cancellable read holds no
+// upgrade admission.
+func exportFromCheckpoint[T any](ctx context.Context, a *ApiBackend, sessionID string, export func(*core.SessionRecord, core.CommandExecutor, core.GithubTokenSource) (T, error)) (T, l10n.Message, bool, error) {
 	var zero T
-	if joinErr != nil {
-		return zero, server.ExportErrorFailed{Err: fmt.Errorf("the checkpoint export task panicked: %w", joinErr)}
+	_, live, found := a.exports.CheckoutRecord(sessionID)
+	if !found {
+		return zero, l10n.Message{}, false, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if joined.err != nil {
-		var refused controller.CheckpointExportErrorRefused
-		if errors.As(joined.err, &refused) {
-			return zero, core.RefusalPreconditionMsg(refused.Words)
-		}
-		var failed controller.CheckpointExportErrorFailed
-		if errors.As(joined.err, &failed) {
-			return zero, server.ExportErrorFailed{Err: failed.Value}
-		}
-		return zero, server.ExportErrorFailed{Err: joined.err}
+	if live {
+		return zero, l10n.Message{}, false, nil
 	}
-	return joined.value, nil
-}
-
-func bundleFromStoredCheckpoint(ctx context.Context, record core.SessionRecord, githubToken core.GithubTokenSource) (server.BundleExport, error) {
-	bundle, err := exportFromCheckpoint(ctx, record, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointBundle, error) {
-		return controller.ExportCheckpointBundle(record, executor, githubToken)
+	type exported struct {
+		stored bool
+		value  T
+		notice l10n.Message
+	}
+	// Selection and consumption share one task so even a cancelled request
+	// releases the transient mirror archive only after the reader finishes.
+	result, err := exportBlocking(ctx, "checkpoint export", func() (exported, error) {
+		source, err := a.exports.CheckpointForExport(ctx, sessionID)
+		if err != nil {
+			return exported{}, err
+		}
+		var selected controller.ExportCheckpoint
+		switch source := source.(type) {
+		case controller.ExportSourceLiveCheckout:
+			return exported{}, nil
+		case controller.ExportSourceStoredCopy:
+			selected = source.Checkpoint
+		}
+		if selected.Archive != nil {
+			defer func() {
+				if err := selected.Archive.Close(); err != nil {
+					slog.Warn("could not remove the temporary export archive", "session_id", sessionID, "error", err)
+				}
+			}()
+		}
+		githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
+		if err != nil {
+			return exported{}, err
+		}
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+		value, err := export(&selected.Record, &executor, githubToken)
+		return exported{stored: true, value: value, notice: selected.Notice}, err
 	})
 	if err != nil {
-		return server.BundleExport{}, err
+		var refused controller.CheckpointExportErrorRefused
+		if errors.As(err, &refused) {
+			err = core.RefusalPreconditionMsg(refused.Words)
+		}
+		var failed controller.CheckpointExportErrorFailed
+		if errors.As(err, &failed) {
+			err = server.ExportErrorFailed{Err: failed.Value}
+		}
 	}
-	return server.BundleExport{Repository: bundle.Repository, Bytes: bundle.Bytes}, nil
+	return result.value, result.notice, result.stored, err
 }
 
 func refreshedProfileChoices(ctx context.Context, model *string, discover func(context.Context, *string) (core.ProfileConfig, error)) (core.ProfileConfig, *string, error) {

@@ -659,12 +659,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 							_, err = started.confirmAcceptance(ctx)
 						}
 						admissionSkipIfUnported(t, err)
-						if err == nil {
-							t.Fatal("a suspend with an incomplete Move queue admission was accepted")
-						}
-						if !strings.Contains(err.Error(), "Move queue admission") {
-							t.Fatalf("error = %v, want Move queue admission", err)
-						}
+						requireMoveRefusal(t, err, core.MoveQueueHeldRefusal())
 						unchanged := movesLoadSession(t, id)
 						if unchanged.State != movingState {
 							t.Fatalf("an unaccepted close cannot change another lifecycle's state: state = %v, want %v", unchanged.State, movingState)

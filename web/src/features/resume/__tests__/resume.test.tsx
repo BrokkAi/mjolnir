@@ -275,6 +275,47 @@ describe('resume and session history', () => {
     expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
   });
 
+  it('keeps failed launch retries on the recorded target and profile even when unlisted', async () => {
+    seedStore([suspendedSummary()], [viewerTarget('t1'), viewerTarget('t2')], [viewerProfile('p2')]);
+    const placement = { target_id: 't1', profile_id: 'p1' };
+    const checks: unknown[] = [];
+    const actions: unknown[] = [];
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({
+        revision: 1,
+        row: {
+          ...suspendedDetail(), state: 'error', lifecycle: 'failed', failed_launch_retry: true,
+          incompatible_resume_targets: [placement.target_id],
+          queued_prompts: [{ id: 'q', text: 'Continue', created_at: '2026-01-01T00:00:00Z' }],
+        },
+      } as SessionRowResponse),
+      '/api/v1/preflight/resume': (_url, init) => {
+        checks.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ kind: 'ready' });
+      },
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)));
+        return new Response('', { status: 202 });
+      },
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    await screen.findByText(/This resume keeps/);
+    expect(screen.queryByText(/Not compatible with this session/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Resource overrides')).not.toBeInTheDocument();
+    expect(screen.queryByText('Discard them')).not.toBeInTheDocument();
+    expect(checks).toEqual([expect.objectContaining(placement)]);
+    for (const [name, value] of [['Resume target', 't1'], ['Profile', 'p1']]) {
+      const picker = screen.getByRole('combobox', { name });
+      expect(picker).toHaveValue(value);
+      expect(picker).toBeDisabled();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Resume session' }));
+    await waitFor(() => expect(actions).toEqual([expect.objectContaining({ action: 'resume', queue: 'start', ...placement })]));
+    expect(actions[0]).not.toHaveProperty('additional_mounts');
+    expect(actions[0]).not.toHaveProperty('resource_allocation');
+  });
+
   it('checks the selected profile again and clears the repair refusal when switching back', async () => {
     seedStore([suspendedSummary()], undefined, [viewerProfile('p1'), viewerProfile('p2')]);
     const refusal = 'Resume with the recorded profile.';

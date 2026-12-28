@@ -379,9 +379,21 @@ func originDeltaSuspendApplies(controller *Controller, sessionID string, executo
 		git := executorGitForSession(executor, &backend, sessionID)
 		var origins []bool
 		for _, repository := range originPlanRepositories(plan) {
-			hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(&git, repository)
+			// A missing, replaced, or non-repository checkout exits nonzero
+			// (e.g. status 128) here; treat it as having no origin so Suspend
+			// still accepts and reaches its missing-checkout handling, matching
+			// ReadSuspendOrigins on remote targets.
+			output, err := git.Run(repository, &checkpoint.GitCommand{Arguments: core.RemoteURLArgs("origin")})
 			if err != nil {
 				return false, err
+			}
+			hasOrigin := false
+			if output.Status == 0 {
+				urls, err := core.ParseRemoteURLs((*core.CommandOutput)(&output))
+				if err != nil {
+					return false, err
+				}
+				hasOrigin = urls.FetchURL() != nil
 			}
 			origins = append(origins, hasOrigin)
 			if !hasOrigin {
@@ -1075,7 +1087,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		var connection sessionruntime.StandaloneSession
 		reattached := false
 		if existing != nil && existing.RunMode == runMode {
-			pending, err := store.LoadWorkerRestart(sessionID)
+			owner, err := store.Require(ctx, sessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -1093,11 +1105,9 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				return nil, observeErr
 			}
 			connection = observed
-			if pending != nil {
-				if err := store.FinishWorkerRestart(ctx, sessionID, pending.OperationID); err != nil {
-					connection.Close()
-					return nil, err
-				}
+			if err := controller.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
+				connection.Close()
+				return nil, err
 			}
 			// A worker checks its launch scope once, before it serves. One
 			// started without this scope proves nothing about the checkout, so
@@ -1137,7 +1147,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			}
 			owner, err := store.Require(ctx, sessionID)
 			if err == nil {
-				err = owner.FinishRestart(ctx)
+				err = controller.settleWorkerRestart(owner, restarted.Snapshot())
 			}
 			if err != nil {
 				restarted.Close()

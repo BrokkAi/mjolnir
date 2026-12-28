@@ -325,7 +325,7 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 			operation.UpdatedAt = now()
 			message := "in-place Move was cancelled before switching to the destination profile"
 			operation.Error = &message
-			if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+			if err := c.saveInPlaceMoveOutcome(operation, core.NoInPlaceMoveNotice); err != nil {
 				return core.ManagedSessionSnapshot{}, err
 			}
 		} else if err := releaseSettledHold(); err != nil {
@@ -374,6 +374,10 @@ func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor cor
 	// The destination harness started before its worker died. Its launch
 	// is the durable record that the switch committed; apply it before
 	// touching the source files.
+	continuity, err := c.moveNativeContinuity(operation)
+	if err != nil {
+		return false, err
+	}
 	previous := *c.State.Sessions.Index(sessionID)
 	if err := c.applyInPlaceDestination(operation); err != nil {
 		return false, err
@@ -382,32 +386,8 @@ func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor cor
 	if session == nil {
 		return false, errors.New("Move session missing")
 	}
-	session.StagedAwsProfile = nil
-	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-		session.StagedAwsProfile = &profile
-	}
-	if err := store.SaveResumedSession(session, nil); err != nil {
-		c.State.Sessions.Insert(sessionID, previous)
-		return false, err
-	}
-	continuity, err := c.moveNativeContinuity(operation)
-	if err != nil {
-		return false, err
-	}
-	if continuity {
-		// Same-harness repair resumes the destination directly. Record the
-		// commit durably so a crash or a recreated journal cannot regress
-		// to the source.
-		operation.InPlaceState.MarkHandoffComplete()
-	} else {
-		// A cross-harness prompt handoff is still owed on the restarted
-		// relay. Persist that the destination committed before worker
-		// files (including launch.json) are replaced, so a crash or
-		// recreated journal cannot lose the handoff.
-		operation.InPlaceState.MarkDestinationCommitted()
-	}
-	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
+	workerAWSFromLaunch(&launch, session.HostOS(&c.Config)).Apply(session)
+	if err := c.adoptInPlaceDestination(operation, &previous, continuity); err != nil {
 		return false, err
 	}
 	return true, nil

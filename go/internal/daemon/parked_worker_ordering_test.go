@@ -27,7 +27,7 @@ import (
 // Hard-won: #1991: uploading a parked worker held foreground admission.
 // Hard-won: #2340: Restart of a parked session waited for a worker it does not have.
 func TestParkedWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"wake", "preempt", "drain", "restart", "restart-drain"})
+	checkWorkerUploads(t, []string{"wake", "wake-held", "preempt", "drain", "restart", "restart-drain"})
 }
 
 // Hard-won: #1991: Restart held foreground admission and the worker permit during upload.
@@ -197,7 +197,7 @@ fi
 	}
 	if mode == "wake" {
 		// A review shares the session with a wake, so it must not delay one.
-		review, err := gate.ReserveWhenIdle(t.Context(), id)
+		review, err := gate.ReserveWhenIdle(t.Context(), id, nil)
 		fencedMustNoError(t, "hold review", err)
 		defer review.Release()
 	}
@@ -377,6 +377,18 @@ fi
 		t.Fatalf("upload held foreground %v", labels)
 	}
 	waitForUploadWithoutHandoffAdmission(t)
+	if mode == "wake-held" {
+		holdForVerification(state, s.LastProfile)
+		write("upload.release", nil)
+		err := waitForResult(t, done, "wake after a hold")
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile "+s.LastProfile) {
+			t.Fatalf("wake after private upload returned %v", err)
+		}
+		if len(read("promote")) != 0 || len(resumePublicNotices(state)) != 0 {
+			t.Fatal("a refused wake installed the candidate or reported an accepted failure")
+		}
+		return
+	}
 	if move {
 		op := fencedMustLoadMove(t)
 		if acceptance != nil {
@@ -589,4 +601,55 @@ func waitForUploadWithoutHandoffAdmission(t *testing.T) {
 	startupTestWaitUntil(t, daemonTestWait, "the blocked upload to hold no handoff admission", func() bool {
 		return len(core.UpgradeGate().ActiveLabels()) == 0
 	})
+}
+
+// A cancelled Move must still report what blocks settlement.
+func TestCancelledMoveReportsSettlementWait(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	state := testRuntimeState(t)
+	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
+	defer cancel()
+	const id = "move-settlement"
+	blocker := make(chan *core.RecoveryAttempt, 1)
+	var settled atomic.Bool
+	watch, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindMove,
+		func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			return nil, &lifecyclePreparation{
+				prepare: func(context.Context, *atomic.Bool) (*controller.PreparedWorker, error) {
+					// Relay recovery may overlap preparation but must yield to settlement.
+					attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkRelayRecovery)
+					if refusal != nil {
+						return nil, fmt.Errorf("relay recovery refused: %v", refusal)
+					}
+					control.RequestCancel("cancel during preparation")
+					blocker <- attempt
+					return nil, nil
+				},
+				settle: func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission, _ *controller.PreparedWorker) (daemonLifecycleResult, error) {
+					settled.Store(control.cancelAccepted())
+					return daemonLifecycleResultDone{}, nil
+				},
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case attempt := <-blocker:
+		defer attempt.Release()
+		awaitCondition(t, "Move settlement waiting for relay recovery", func() bool {
+			active := state.ActiveLifecycles()
+			return len(active) == 1 && active[0].SessionID == id &&
+				active[0].Notice != nil && *active[0].Notice == "Waiting for relay recovery to stop"
+		})
+		attempt.Release()
+	case <-ctx.Done():
+		t.Fatal("Move never entered preparation")
+	}
+	waitLifecycleDone(t, ctx, watch)
+	if !settled.Load() {
+		t.Fatal("settlement did not run with the cancelled control")
+	}
 }

@@ -782,7 +782,7 @@ const (
 	// Git finds a HEAD, but no work tree, in a folder whose .git is a bare
 	// repository, below it, and inside a Git directory; --show-toplevel
 	// refuses those as local registration does. LC_ALL=C keeps Git's words
-	// readable to gitCheckoutRefusal.
+	// readable to ReadGitStatusProblem.
 	bareProjectValidationScript = `[ -d "$1" ] || { echo __mj_missing_dir__ >&2; exit 44; }
 LC_ALL=C git -C "$1" rev-parse --show-toplevel >/dev/null || exit
 exec git -C "$1" rev-parse --verify HEAD
@@ -825,7 +825,7 @@ func ValidateBareProjectOutput(ssh *SshTarget, path string, output CommandOutput
 	}
 	if output.Status != 0 {
 		detail := strings.TrimSpace(sshLossy(output.Stderr))
-		if refusal, ok := gitCheckoutRefusal(output.Status, output.Stderr); ok {
+		if refusal, ok := ReadGitStatusProblem(output.Status, output.Stderr).checkoutRefusal(); ok {
 			return refusal.Wrap(fmt.Errorf("remote project directory %s is not a checkout: %s", path, detail))
 		}
 		if detail == "" {

@@ -108,7 +108,11 @@ func (r *RuntimeState) waitSessionLifecycle(ctx context.Context, receipt client.
 			return nil, ctx.Err()
 		}
 		failure := lifecycleFailureOf(err)
-		return client.LifecycleCompletionLifecycleFailed{Detail: failure.publicMessage(found.kind.failurePrefix(), receipt.OperationID)}, nil
+		completion := client.LifecycleCompletionLifecycleFailed{Detail: failure.publicMessage(found.kind.failurePrefix(), receipt.OperationID)}
+		if failure.refusal != nil {
+			completion.Code, _ = failure.refusal.Code()
+		}
+		return completion, nil
 	}
 	switch result := result.(type) {
 	case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:

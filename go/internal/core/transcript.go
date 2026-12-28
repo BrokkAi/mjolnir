@@ -298,6 +298,9 @@ type ToolCallPresentation struct {
 	DurationMs     *int64            `json:"duration_ms,omitempty"`
 	CommandPreview *string           `json:"command_preview,omitempty"`
 	RetainedParams json.RawMessage   `json:"retained_params,omitempty"`
+	// GithubItemSuffix is the part of a gh summary supplied by its result,
+	// including the number if the command did not name one.
+	GithubItemSuffix string `json:"github_item_suffix,omitempty"`
 }
 
 // DefaultToolCallPresentation is Rust's ToolCallPresentation::default: an
@@ -1589,6 +1592,13 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	return transcriptMarshal(p)
 }
 
+// ToolOutputTargets holds the bounded labels from the two result channels
+// for one tool. Either channel can be replaced independently.
+type ToolOutputTargets struct {
+	RawOutput string
+	Content   string
+}
+
 // ToolUpdateState keeps the original identity, raw location paths, and parsed
 // output command for partial ACP updates. Rendered location details may include
 // a line number.
@@ -1596,9 +1606,9 @@ type ToolUpdateState struct {
 	Name          *string
 	LocationPaths []string
 	OutputCommand any
-	TrackedOutput bool
-	OutputTarget  string
-	ContentTarget string
+	TrackedOutput bool // Channel labels are retained across partial updates.
+	SendMessage   ToolOutputTargets
+	GHSubscribe   ToolOutputTargets
 }
 
 func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }

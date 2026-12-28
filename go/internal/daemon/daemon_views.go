@@ -892,6 +892,14 @@ func (r *RuntimeState) pushPublicNotice(sessionID string, text string) {
 	r.pushSurfaceNotice(sessionID, text, &text)
 }
 
+// sessionWait reports gate blockers for requests without a lifecycle view.
+// Only operation labels from the gate are public.
+func (r *RuntimeState) sessionWait(sessionID string) func(l10n.Message) {
+	return func(blocker l10n.Message) {
+		r.pushPublicNoticef(sessionID, "Waiting for %s", blocker)
+	}
+}
+
 // pushNoticef is pushNotice for a notice each client's language words: format
 // and args are what l10n.F takes.
 func (r *RuntimeState) pushNoticef(sessionID string, format l10n.Text, args ...any) {
