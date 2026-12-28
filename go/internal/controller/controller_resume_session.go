@@ -235,8 +235,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err != nil {
 		return none, err
 	}
-	if storedMove != nil && !transferringWorkspace && storedMove.HoldsSourceEnvironment() {
-		return none, UnfinishedMoveResumeRefusal()
+	if !transferringWorkspace {
+		if err := ValidateResumeMove(storedMove); err != nil {
+			return none, err
+		}
 	}
 	additionalMounts := options.AdditionalMounts
 	resourceAllocation := options.ResourceAllocation
@@ -988,11 +990,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// requests, including probing the platform of an existing SSH host. A resume
 	// that could never install a worker fails here rather than after all
 	// that work has been thrown away.
-	workerTarget, err := SessionTarget(&c.Config, previous.BundleID, targetID, executor)
-	if err != nil {
-		return none, err
-	}
-	if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
+	if err := c.preflightLaunchWorker(targetID, previous.BundleID, executor); err != nil {
 		return none, err
 	}
 	nativeContinuity, err := c.Config.NativeContinuity(archiveManifest.Session.HarnessKind, archiveManifest.Session.ProfileID, profileID)

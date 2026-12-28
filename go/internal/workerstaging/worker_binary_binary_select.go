@@ -51,47 +51,42 @@ func DisplayPath(path string) string {
 	return strings.TrimSuffix(path, " (deleted)")
 }
 
-// TemplateArchitecture is the architecture a configured template names
-// outright, if it names one. A container `platform` such as `linux/arm64`
-// decides what the target runs whatever the controller's own machine is,
-// and it is the only architecture a configured target template can state:
-// the configured AwsEc2 variant names a launch template, whose instance
-// type is only discoverable through the AWS API.
-func TemplateArchitecture(template core.TargetTemplate) (string, bool) {
-	container := template.Container()
-	if container == nil || container.Platform == nil {
-		return "", false
-	}
-	// Platform strings appear as "linux/arm64", "arm64", or "linux/arm64/v8".
-	for _, part := range strings.Split(*container.Platform, "/") {
-		if arch, err := targets.NormalizeArchitecture(strings.TrimSpace(part)); err == nil {
-			return arch, true
-		}
-	}
-	return "", false
+// WorkerTarget keeps the architecture used to select a project image
+// alongside the template, without turning it into a runtime platform flag.
+type WorkerTarget struct {
+	Template     core.TargetTemplate
+	Architecture string
 }
 
-// PreflightArchitectures is the architectures a resume must be able to
-// serve, knowing only the configured template. Provisioning learns the real
-// answer by running `uname -m` on the live target; a resume has no target
-// yet, so this uses what is knowable without one: an architecture the
-// template names, else the controller's own architecture for a target that
-// runs on this machine, else either Linux architecture for a remote target.
-func PreflightArchitectures(template core.TargetTemplate) []string {
-	if arch, ok := TemplateArchitecture(template); ok {
-		return []string{arch}
+func configuredArchitecture(template core.TargetTemplate) (string, error) {
+	if _, local := template.(core.TargetTemplateLocalBare); local {
+		return rustArch(), nil
 	}
+	if host, container, ok := core.TargetTemplateImageHost(template); ok {
+		return targets.ConfiguredSessionImageArchitecture(host, container)
+	}
+	return "", nil
+}
+
+// PreflightArchitectures lists possible worker architectures before a live
+// target can report its platform. Any one available worker suffices for preview.
+func PreflightArchitectures(template core.TargetTemplate) ([]string, error) {
+	arch, err := configuredArchitecture(template)
+	if err != nil {
+		return nil, err
+	}
+	if arch != "" {
+		return []string{arch}, nil
+	}
+	arches := []string{"x86_64", "aarch64"}
 	switch template.(type) {
-	case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker,
-		core.TargetTemplateAppleContainer:
-		return []string{rustArch()}
-	case core.TargetTemplateSshAppleContainer:
-		// Apple container runs only native Apple-silicon images, so a remote
-		// one is arm64 by definition.
-		return []string{"aarch64"}
+	case core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker:
+		if rustArch() == arches[1] {
+			arches[0], arches[1] = arches[1], arches[0]
+		}
 	default:
-		return []string{"x86_64", "aarch64"}
 	}
+	return arches, nil
 }
 
 // workerRequirementForTemplate is the worker a template's sessions need
@@ -123,99 +118,125 @@ func ReleaseImageSuppliesWorker(template core.TargetTemplate) bool {
 	return container != nil && container.Image == core.ReleaseContainerImage
 }
 
-// PreflightWorkerBinary resolves the worker before expensive provisioning
-// or transcript compaction. Existing SSH bare hosts are probed; disposable
-// targets use their template.
-//
-// A resume compacts a cross-harness transcript before it provisions
-// anything, which costs minutes and paid model requests. Resolving the
-// worker binary is performed before target creation, so a resume that could
-// never install a worker must fail before spending any of that. Remote
-// sources are downloaded and verified here too, before provisioning can
-// create a container.
-func PreflightWorkerBinary(template core.TargetTemplate, executor core.CommandExecutor) error {
-	if ReleaseImageSuppliesWorker(template) {
-		return nil
-	}
-	return PreflightHostWorkerBinary(template, executor)
+// Preflight materializes the selected worker before provisioning or paid
+// transcript compaction. CheckSource makes the same choice without a download.
+func (t WorkerTarget) Preflight(executor core.CommandExecutor) error {
+	return t.check(executor, true)
 }
 
-// PreflightHostWorkerBinary is PreflightWorkerBinary without trusting a
-// release's image: a worker of this build must be available from the host.
-func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.CommandExecutor) (err error) {
+func (t WorkerTarget) CheckSource(executor core.CommandExecutor) error {
+	return t.check(executor, false)
+}
+
+func (t WorkerTarget) check(executor core.CommandExecutor, materialize bool) (err error) {
+	if ReleaseImageSuppliesWorker(t.Template) {
+		return nil
+	}
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
 	defer cancel(&err)
-	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
-		platform, err := sshPlatformProbe(executor, sshBare)
-		if err != nil {
-			return err
-		}
-		availability, err := workerBinaryForArch(ctx, platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
-		if err != nil {
-			return err
-		}
-		_, err = materializeWorkerSource(ctx, availability)
-		return err
+	// EC2 has no host to query until provisioning. Keep accepting either
+	// portable worker there, including when only one can be downloaded.
+	arches := []string{t.Architecture}
+	if _, ec2 := t.Template.(core.TargetTemplateAwsEc2); ec2 && t.Architecture == "" {
+		arches = []string{"x86_64", "aarch64"}
 	}
-	// Existing SSH bare hosts were resolved above. Containers and the
-	// disposable EC2 backend require portable Linux workers.
-	requirement := workerRequirementForTemplate(template)
 	var failure error
-	for _, arch := range PreflightArchitectures(template) {
-		availability, err := workerBinaryForArch(ctx, arch, requirement)
-		if err == nil {
-			_, err = materializeWorkerSource(ctx, availability)
+	for _, arch := range arches {
+		t.Architecture = arch
+		source, err := t.selectSource(ctx, executor, materialize)
+		if err == nil && materialize {
+			_, err = materializeWorkerSource(ctx, source)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if err == nil {
 			return nil
 		}
-		failure = err
+		failure = workerFailure(failure, err)
 	}
-	if failure != nil {
-		// The message is the one provisioning would have printed later, so
-		// the user reads the same fix, sooner.
-		return fmt.Errorf("preflight the worker binary before provisioning: %w", failure)
-	}
-	return nil
+	return fmt.Errorf("preflight the worker binary before provisioning: %w", failure)
 }
 
-// WorkerSourceProblem is why no worker binary could serve a session on this
-// target; false when one can (or when that cannot be told without a host
-// that does not answer).
-//
-// This is the resolution PreflightWorkerBinary performs, without the
-// download or the build check, so the daemon can refuse a launch up front
-// instead of admitting it and failing the session seconds later. An
-// existing SSH host is asked its platform; a host that does not answer, or
-// answers with a platform Mjolnir does not support, is not a worker-source
-// problem and is left to the launch to report.
-func WorkerSourceProblem(template core.TargetTemplate, executor core.CommandExecutor) (string, bool) {
-	if ReleaseImageSuppliesWorker(template) {
-		return "", false
-	}
-	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
-		platform, err := sshPlatformProbe(executor, sshBare)
+func (t WorkerTarget) selectSource(ctx context.Context, executor core.CommandExecutor, requireHost bool) (WorkerBinaryAvailability, error) {
+	if ssh, ok := t.Template.(core.TargetTemplateSshBare); ok {
+		platform, err := sshPlatformProbe(executor, ssh)
 		if err != nil {
-			return "", false
+			if !requireHost {
+				// Launch reports an unanswered SSH host separately.
+				return nil, nil
+			}
+			return nil, err
 		}
-		if _, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os)); err != nil {
-			return err.Error(), true
-		}
-		return "", false
+		return workerBinaryForArch(ctx, platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
 	}
-	requirement := workerRequirementForTemplate(template)
-	failure, failed := "", false
-	for _, arch := range PreflightArchitectures(template) {
-		if _, err := WorkerBinaryForArch(arch, requirement); err != nil {
-			failure, failed = err.Error(), true
-			continue
+	arch := t.Architecture
+	if arch == "" {
+		var err error
+		arch, err = configuredArchitecture(t.Template)
+		if err != nil {
+			return nil, err
 		}
-		return "", false
 	}
-	return failure, failed
+	requirement := workerRequirementForTemplate(t.Template)
+	if arch != "" {
+		return workerBinaryForArch(ctx, arch, requirement)
+	}
+
+	// Only query the engine when its architecture changes the choice.
+	amd, amdErr := workerBinaryForArch(ctx, "x86_64", requirement)
+	arm, armErr := workerBinaryForArch(ctx, "aarch64", requirement)
+	switch {
+	case amdErr != nil && armErr != nil:
+		return nil, workerFailure(amdErr, armErr)
+	case amdErr == nil && armErr == nil && amd == arm:
+		return arm, nil
+	}
+	arch, err := targets.SessionImageArchitecture(t.Template, executor)
+	if err != nil {
+		return nil, err
+	}
+	if arch == "x86_64" {
+		return amd, amdErr
+	}
+	return arm, armErr
+}
+
+// Missing sources explain failure only when every platform lacks a source.
+func workerFailure(previous, current error) error {
+	if _, missing := errors.AsType[*WorkerSourceError](current); missing && previous != nil {
+		return previous
+	}
+	return current
+}
+
+// CheckWorkerSourceReadOnly checks host sources after the caller has ruled
+// out an image-supplied worker. It neither probes hosts nor pins replacements.
+// Reject only if every possible platform fails.
+func CheckWorkerSourceReadOnly(template core.TargetTemplate) error {
+	arches, err := PreflightArchitectures(template)
+	if err != nil {
+		return err
+	}
+	requirements := []WorkerBinaryRequirement{workerRequirementForTemplate(template)}
+	if ssh, ok := template.(core.TargetTemplateSshBare); ok {
+		if ssh.HostOS().IsWindows() {
+			requirements = []WorkerBinaryRequirement{WorkerBinaryRequirementWindows}
+		} else {
+			requirements = []WorkerBinaryRequirement{WorkerBinaryRequirementPortableLinux, WorkerBinaryRequirementDarwin}
+		}
+	}
+	var failure error
+	for _, requirement := range requirements {
+		for _, arch := range arches {
+			if _, err := resolveWorkerSource(context.Background(), arch, requirement, false); err != nil {
+				failure = workerFailure(failure, err)
+				continue
+			}
+			return nil
+		}
+	}
+	return failure
 }
 
 // SSHWorkerPrerequisite is the worker an existing SSH host needs, with the

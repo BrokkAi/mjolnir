@@ -25,6 +25,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+const confirmedMoveBody = `{"action":"move","request":{"preparation":{"selection":{"session_id":"session-1","profile_id":"codex-1","target_template_id":"podman","clear_resource_allocation":false,"additional_mounts":null,"resource_allocation":null},"source_profile_id":"codex-1","source_target_template_id":"podman","cross_harness":false,"active":false,"queued_commands":[],"fingerprint":"fingerprint","operation_id":"move-1"},"queue":null,"acknowledge_interruption":false}}`
+
 func TestConfirmedMoveActionForwardsTheFingerprintedRequest(t *testing.T) {
 	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
 		snapshot.Sessions.Rows.GetMut("session-1").Capabilities.MoveSession = true
@@ -32,7 +34,7 @@ func TestConfirmedMoveActionForwardsTheFingerprintedRequest(t *testing.T) {
 	cookie := loginCookie(t, app.handler)
 	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions",
 		map[string]string{"Cookie": cookie, "Content-Type": "application/json"},
-		`{"action":"move","request":{"preparation":{"selection":{"session_id":"session-1","profile_id":"codex-1","target_template_id":"podman","clear_resource_allocation":false,"additional_mounts":null,"resource_allocation":null},"source_profile_id":"codex-1","source_target_template_id":"podman","cross_harness":false,"active":false,"queued_commands":[],"fingerprint":"fingerprint","operation_id":"move-1"},"queue":null,"acknowledge_interruption":false}}`)
+		confirmedMoveBody)
 	action := receiveAction(t, app.actions)
 	if _, ok := action.Action.(ControllerActionMove); !ok {
 		t.Fatalf("action = %#v, want Move", action.Action)

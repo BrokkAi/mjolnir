@@ -29,8 +29,8 @@ func TestBuildPinCaptureDoesNotRegisterUnscopedOverrideOrCacheSources(t *testing
 			if _, err := os.Stat(buildPinEntry(cache, core.WorkerBuildID(), key.Arch, key.Requirement)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("%s (%s) has a build pin: %v", key.Arch, key.Requirement, err)
 			}
-			if path, ok := lookupBuildPinnedWorker(cache, core.WorkerBuildID(), key.Arch, key.Requirement, isFile, core.VerifyWorkerBuild); ok {
-				t.Fatal(path)
+			if path, ok, err := lookupBuildPinnedWorker(cache, core.WorkerBuildID(), key.Arch, key.Requirement, isFile, core.VerifyWorkerBuild); err != nil || ok {
+				t.Fatalf("expected no pin, got %q, %v", path, err)
 			}
 		}
 	}
@@ -96,11 +96,11 @@ func TestBuildPinSurvivesInstallReplacementAndRejectsCorruption(t *testing.T) {
 	if local, ok := newer.(WorkerBinaryAvailabilityLocal); !ok || local.Path != worker {
 		t.Fatalf("newer = %#v", newer)
 	}
-	if path, ok := lookupBuildPinnedWorker(cache, "different-build", arch, requirement, isFile, verifyA); ok {
-		t.Fatal(path)
+	if path, ok, err := lookupBuildPinnedWorker(cache, "different-build", arch, requirement, isFile, verifyA); err != nil || ok {
+		t.Fatalf("expected no pin, got %q, %v", path, err)
 	}
-	if path, ok := lookupBuildPinnedWorker(cache, core.WorkerBuildID(), arch, WorkerBinaryRequirementPortableLinux, isFile, verifyA); ok {
-		t.Fatal(path)
+	if path, ok, err := lookupBuildPinnedWorker(cache, core.WorkerBuildID(), arch, WorkerBinaryRequirementPortableLinux, isFile, verifyA); err != nil || ok {
+		t.Fatalf("expected no pin, got %q, %v", path, err)
 	}
 	portableCache := filepath.Join(directory, "portable-cache")
 	WorkerBinarySourceSnapshotCapture(portableCache, func(_ string, req WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
@@ -109,15 +109,12 @@ func TestBuildPinSurvivesInstallReplacementAndRejectsCorruption(t *testing.T) {
 		}
 		return WorkerBinaryAvailabilityLocal{Path: worker, Source: "installed portable"}, nil
 	})
-	if path, ok := lookupBuildPinnedWorker(portableCache, core.WorkerBuildID(), arch, requirement, isFile, verifyB); ok {
-		t.Fatal(path)
+	if path, ok, err := lookupBuildPinnedWorker(portableCache, core.WorkerBuildID(), arch, requirement, isFile, verifyB); err != nil || ok {
+		t.Fatalf("expected no pin, got %q, %v", path, err)
 	}
-	if _, ok := lookupBuildPinnedWorker(portableCache, core.WorkerBuildID(), arch, WorkerBinaryRequirementPortableLinux, isFile, verifyB); !ok {
-		t.Fatal("the portable pin is found")
-	}
-	portablePin, ok := lookupBuildPinnedWorker(portableCache, core.WorkerBuildID(), arch, WorkerBinaryRequirementPortableLinux, isFile, verifyB)
-	if !ok {
-		t.Fatal("the portable pin is found")
+	portablePin, ok, err := lookupBuildPinnedWorker(portableCache, core.WorkerBuildID(), arch, WorkerBinaryRequirementPortableLinux, isFile, verifyB)
+	if err != nil || !ok {
+		t.Fatalf("expected a portable pin, got %v", err)
 	}
 	if err := os.Remove(controller); err != nil {
 		t.Fatal(err)
@@ -132,7 +129,7 @@ func TestBuildPinSurvivesInstallReplacementAndRejectsCorruption(t *testing.T) {
 	}
 	// A stamp verifier can still succeed after unrelated bytes are corrupted.
 	writeFixture(t, pinned, []byte("corrupted"+stamp))
-	if path, ok := lookupBuildPinnedWorker(cache, core.WorkerBuildID(), arch, requirement, isFile, core.VerifyWorkerBuild); ok {
-		t.Fatal(path)
+	if path, ok, err := lookupBuildPinnedWorker(cache, core.WorkerBuildID(), arch, requirement, isFile, core.VerifyWorkerBuild); err != nil || ok {
+		t.Fatalf("expected no pin, got %q, %v", path, err)
 	}
 }

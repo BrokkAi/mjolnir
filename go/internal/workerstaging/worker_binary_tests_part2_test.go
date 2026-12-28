@@ -710,6 +710,9 @@ func TestAReplacedControllerIsReportedInsteadOfAMissingWorker(t *testing.T) {
 		probed = append(probed, path)
 		return false
 	})
+	if source, ok := errors.AsType[*WorkerSourceError](err); !ok || source.Reason != WorkerSourceControllerReplaced {
+		t.Fatalf("expected replaced controller, got %v", err)
+	}
 	requireErrorContains(t, err, "was replaced or removed on disk", "restart the Mjolnir daemon",
 		// The path is named without the kernel's deletion marker.
 		"/src/.backup-vHXvCs/target/debug/mj)")
