@@ -449,7 +449,7 @@ func TestRepairNamesTheMissingNativeHistoryADyingWorkerRecorded(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	controller, err := observeStartupExit(t, t.TempDir(), noNativeHistory, noNativeHistory, false)
-	err = controller.settleRepairFailure(core.LatchRelaySession, err)
+	err = controller.settleRepairFailure(core.LatchRelaySession, core.ProcessExecutor{}, err)
 	if !isMissingNativeHistoryError(err) {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
@@ -483,7 +483,7 @@ func TestRepairNamesAHarnessStartupRefusalWithoutPromisingARetry(t *testing.T) {
 	installIsolatedWriter(t)
 	refusal := "select required ACP execution mode auto: auto mode unavailable for this model"
 	controller, err := observeStartupExit(t, t.TempDir(), refusal, refusal, false)
-	err = controller.settleRepairFailure(core.LatchRelaySession, err)
+	err = controller.settleRepairFailure(core.LatchRelaySession, core.ProcessExecutor{}, err)
 	var failure core.WorkerHarnessStartupFailure
 	if !errors.As(err, &failure) {
 		t.Fatalf("%s", alternateErrorText(err))
@@ -532,7 +532,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	fullDisk := "write the harness home: No space left on device (os error 28)"
 	reason := "ACP cleanup also failed\n" + fullDisk
 	controller, err := observeStartupExit(t, directory, reason, fullDisk, false)
-	_ = controller.settleRepairFailure(core.LatchRelaySession, err)
+	_ = controller.settleRepairFailure(core.LatchRelaySession, core.ProcessExecutor{}, err)
 	lastError := storedLastError()
 	if !strings.Contains(lastError, fullDisk) {
 		t.Fatalf("%s", lastError)
@@ -546,7 +546,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	split := strings.Replace(noNativeHistory, ". The session", ".\nThe session", 1)
 	reason = "ACP cleanup also failed: No space left on device\n" + split
 	controller, err = observeStartupExit(t, directory, reason, split, false)
-	err = controller.settleRepairFailure(core.LatchRelaySession, err)
+	err = controller.settleRepairFailure(core.LatchRelaySession, core.ProcessExecutor{}, err)
 	if !isMissingNativeHistoryError(err) {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
@@ -565,7 +565,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	if isMissingNativeHistoryError(err) {
 		t.Fatalf("stderr must not reclassify a disk-full startup failure: %s", alternateErrorText(err))
 	}
-	_ = controller.settleRepairFailure(core.LatchRelaySession, err)
+	_ = controller.settleRepairFailure(core.LatchRelaySession, core.ProcessExecutor{}, err)
 	lastError = storedLastError()
 	if !strings.Contains(lastError, fullDisk) {
 		t.Fatalf("%s", lastError)
@@ -579,7 +579,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	if isMissingNativeHistoryError(err) {
 		t.Fatalf("stderr must not reclassify an unrelated startup refusal: %s", alternateErrorText(err))
 	}
-	err = controller.settleRepairFailure(core.LatchRelaySession, err)
+	err = controller.settleRepairFailure(core.LatchRelaySession, core.ProcessExecutor{}, err)
 	if isMissingNativeHistoryError(err) {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
@@ -604,7 +604,7 @@ func TestRepairKeepsADiskFullHarnessStartupExitRetryable(t *testing.T) {
 	installIsolatedWriter(t)
 	refusal := "write the harness home: No space left on device (os error 28)"
 	controller, err := observeStartupExit(t, t.TempDir(), refusal, refusal, false)
-	err = controller.settleRepairFailure(core.LatchRelaySession, err)
+	err = controller.settleRepairFailure(core.LatchRelaySession, core.ProcessExecutor{}, err)
 	stored, loadErr := store.LoadSessionRecord(core.LatchRelaySession)
 	requireNoError(t, loadErr)
 	if stored == nil || stored.LastError == nil {

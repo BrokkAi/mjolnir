@@ -579,11 +579,11 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	}
 	// Only the recreated container can show which account the Move committed.
 	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	record = *c.State.Sessions.GetShared(sessionID)
 	if err := accountHolds.Refusal(record.LastProfile); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {
