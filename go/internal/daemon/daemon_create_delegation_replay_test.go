@@ -1496,3 +1496,15 @@ esac
 		}
 	}
 }
+
+func TestFailedLaunchRetryNoticeCommands(t *testing.T) {
+	for instance, prefix := range map[string]string{"": "mj", "-qa": "mj --instance=-qa"} {
+		t.Setenv(core.InstanceEnv, instance)
+		got := failedLaunchRetryNotice("abc", true).English()
+		for _, suffix := range []string{"", " --prompt-file ORIGINAL_PROMPT_FILE"} {
+			if want := "`" + prefix + " message --session abc" + suffix + "`"; !strings.Contains(got, want) {
+				t.Errorf("missing %q in %q", want, got)
+			}
+		}
+	}
+}

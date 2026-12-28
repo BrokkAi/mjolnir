@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1255,6 +1256,37 @@ func TestExportRefusalIsWordedInTheRequestsLanguage(t *testing.T) {
 		want := words.In(l10n.For(l10n.FromAcceptLanguage(language)))
 		if response.Code != http.StatusConflict || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Error != want || (language == "fr" && body.Error == words.English()) {
 			t.Errorf("%s: got %d %s, want localized conflict %q", language, response.Code, response.Body, want)
+		}
+	}
+}
+
+func TestExportRecoveryNoticesUseTheRequestLanguage(t *testing.T) {
+	recovery := l10n.Msg("session %s has no live target; resume it first", "session-1")
+	base := "relative to saved HEAD"
+	data := []byte{0, 0xff, 0x42}
+	app, _ := apiApp(t, &FakeBackend{
+		patch:  &ExportPatch{Bytes: data, Notice: &base, RecoveryNotice: recovery},
+		bundle: &BundleExport{Repository: "repo", Bytes: data, RecoveryNotice: recovery},
+	}, nil)
+	headers := map[string]string{"Authorization": "Bearer test-api-token", "Accept-Language": "es"}
+	translated := recovery.In(l10n.For(l10n.FromAcceptLanguage("es")))
+	for _, kind := range []string{"patch", "bundle"} {
+		response := postJSON(app, "/api/v1/sessions/session-1/export", headers, `{"kind":"`+kind+`"}`)
+		if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), data) {
+			t.Fatalf("%s: status %d, bytes %q", kind, response.Code, response.Body.Bytes())
+		}
+		want := translated
+		if kind == "patch" {
+			want += " " + base
+		} else if got := response.Header().Get("Content-Disposition"); got != `attachment; filename="session-1-repo.bundle"` {
+			t.Errorf("bundle disposition = %q", got)
+		}
+		values := response.Header().Values(ExportNoticeHeader)
+		if len(values) != 1 || !strings.HasPrefix(values[0], "=?utf-8?") {
+			t.Fatalf("%s: expected one MIME-encoded notice, got %q", kind, values)
+		}
+		if got, err := (&mime.WordDecoder{}).DecodeHeader(values[0]); err != nil || got != want {
+			t.Errorf("%s: notice %q, error %v, want %q", kind, got, err, want)
 		}
 	}
 }

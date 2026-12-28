@@ -1720,3 +1720,54 @@ func TestAWorkspaceRestoreOntoTheDestinationsOwnBranchChecksTheOtherWorktrees(t 
 		})
 	}
 }
+
+func TestRestoreOntoBranchKeepsArchivedHeadOverSavedBranch(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, path := checkpointFixture(t, temp)
+	repo := filepath.Join(spec.WorkspaceRoot, "app")
+	head := gitLine(repo, "rev-parse", "HEAD")
+	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: head}
+	gitLine(repo, "switch", "-c", "mj/session")
+	checkpointWriteFile(t, filepath.Join(repo, "other.txt"), []byte("only on the saved branch"))
+	gitLine(repo, "add", "other.txt")
+	gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-m", "other work")
+	saved := gitLine(repo, "rev-parse", "HEAD")
+	gitLine(repo, "switch", "-")
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(path))(t)
+	metadata := archive.Manifest.Repositories[0].Metadata
+	if metadata.HeadCommit != head || metadata.SavedRefs["refs/heads/mj/session"] != saved || saved == head {
+		t.Fatalf("expected archive HEAD %s and saved branch %s, got %+v", head, saved, metadata)
+	}
+
+	checkout := filepath.Join(temp, "session")
+	gitLine(repo, "worktree", "add", "-B", "mj/session", checkout, head)
+	notices := checkpointMust(RestoreSingleRepositoryOntoBranch(path, checkout, "mj/session", SystemGit{}))(t)
+	if got := gitLine(checkout, "rev-parse", "refs/heads/mj/session"); got != head {
+		t.Errorf("mj/session = %s, want archived HEAD %s (saved branch %s)", got, head, saved)
+	}
+	if staged := gitLine(checkout, "diff", "--cached", "--name-status"); staged != "" {
+		t.Errorf("clean checkpoint restored with staged changes %q", staged)
+	}
+	recovery := "refs/mj/recovery/" + archive.Manifest.Session.ID + "/" + saved
+	if !strings.Contains(strings.Join(notices, "\n"), recovery) || gitLine(checkout, "rev-parse", recovery) != saved {
+		t.Errorf("expected the displaced tip at %s and a notice, got %q", recovery, notices)
+	}
+}
+
+func TestEnsureBranchAvailableAllowsCurrentCheckoutSymbolicAliases(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	repository := filepath.Join(spec.WorkspaceRoot, "app")
+	gitLine(repository, "branch", "-m", "main")
+	gitLine(repository, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+	gitLine(repository, "symbolic-ref", "HEAD", "refs/heads/alias")
+
+	for _, branch := range []string{"main", "alias"} {
+		if err := ensureBranchAvailableForCheckout(SystemGit{}, repository, branch); err != nil {
+			t.Errorf("ensureBranchAvailableForCheckout(%q): %v", branch, err)
+		}
+	}
+}

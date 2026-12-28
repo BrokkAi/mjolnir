@@ -1087,7 +1087,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		var connection sessionruntime.StandaloneSession
 		reattached := false
 		if existing != nil && existing.RunMode == runMode {
-			pending, err := store.LoadWorkerRestart(sessionID)
+			owner, err := store.Require(ctx, sessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -1105,11 +1105,9 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				return nil, observeErr
 			}
 			connection = observed
-			if pending != nil {
-				if err := store.FinishWorkerRestart(ctx, sessionID, pending.OperationID); err != nil {
-					connection.Close()
-					return nil, err
-				}
+			if err := controller.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
+				connection.Close()
+				return nil, err
 			}
 			// A worker checks its launch scope once, before it serves. One
 			// started without this scope proves nothing about the checkout, so
@@ -1149,7 +1147,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			}
 			owner, err := store.Require(ctx, sessionID)
 			if err == nil {
-				err = owner.FinishRestart(ctx)
+				err = controller.settleWorkerRestart(owner, restarted.Snapshot())
 			}
 			if err != nil {
 				restarted.Close()

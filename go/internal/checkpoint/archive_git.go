@@ -4736,8 +4736,9 @@ func restoreGitSnapshotForSessionWithOptions(
 	// branch first leaves the old index and worktree staged against its new
 	// tip.
 	if cloneRefs {
-		// update-ref bypasses Git's worktree checks. Read holders after
-		// checkout so we discount the destination's new HEAD.
+		// update-ref bypasses Git's worktree checks. Count the destination
+		// too: the caller may have checked out the snapshot on a branch
+		// that the archive saved at a different commit.
 		var holders *branchHolders
 		for _, name := range gitSortedKeys(savedRefs) {
 			oid := savedRefs[name]
@@ -4768,12 +4769,12 @@ func restoreGitSnapshotForSessionWithOptions(
 			}
 			if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok {
 				if holders == nil {
-					holders, err = readBranchHolders(runner, repository)
+					holders, err = readBranchHolders(runner, repository, false)
 					if err != nil {
 						return nil, err
 					}
 				}
-				held, err := holders.held(branch, true)
+				held, err := holders.held(branch)
 				if err != nil {
 					return nil, err
 				}
@@ -4793,11 +4794,11 @@ func restoreGitSnapshotForSessionWithOptions(
 						if err != nil {
 							return nil, err
 						}
-						notice := fmt.Sprintf("Did not restore branch '%s' at its saved commit %s (saved at %s) because it is checked out in another worktree.", branch, oid, recoveryRef)
+						notice := fmt.Sprintf("Did not restore branch '%s' at its saved commit %s (saved at %s) because it is in use by a worktree.", branch, oid, recoveryRef)
 						if tip != "" {
-							notice = fmt.Sprintf("Kept branch '%s' at %s instead of restoring its saved commit %s (saved at %s) because it is checked out in another worktree.", branch, tip, oid, recoveryRef)
+							notice = fmt.Sprintf("Kept branch '%s' at %s instead of restoring its saved commit %s (saved at %s) because it is in use by a worktree.", branch, tip, oid, recoveryRef)
 						}
-						slog.Warn("saved branch held by another worktree", "repository", repository, "branch", branch, "current_commit", tip, "saved_commit", oid, "recovery_ref", recoveryRef)
+						slog.Warn("saved branch held by a worktree", "repository", repository, "branch", branch, "current_commit", tip, "saved_commit", oid, "recovery_ref", recoveryRef)
 						notices = append(notices, notice)
 					}
 					continue
@@ -5096,11 +5097,11 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		// and the branch it held. Every other worktree counts, the checkout
 		// and the worktrees restored before this one included: Git adds a
 		// worktree on a symbolic ref's branch without checking that branch.
-		holders, err := readBranchHolders(runner, repository)
+		holders, err := readBranchHolders(runner, repository, false)
 		if err != nil {
 			return nil, err
 		}
-		held, err := holders.held(branch, false)
+		held, err := holders.held(branch)
 		if err != nil {
 			return nil, err
 		}
@@ -5392,11 +5393,11 @@ func restoreRemoteWorkspaceConfiguration(runner GitCommandRunner, repository str
 // attached to two worktrees. The restore path must detect that before it
 // fetches or changes the destination checkout.
 func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string, branch string) error {
-	holders, err := readBranchHolders(runner, repository)
+	holders, err := readBranchHolders(runner, repository, true)
 	if err != nil {
 		return err
 	}
-	held, err := holders.held(branch, true)
+	held, err := holders.held(branch)
 	if err != nil {
 		return err
 	}
@@ -5406,48 +5407,18 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	return nil
 }
 
-// branchHolders is what tells whether a worktree holds a branch:
-// this checkout's HEAD, the branch lines of `git worktree list`, the
-// symbolic refs among the branches, and every worktree's Git directory with
-// its unfinished rebase or bisect.
 type branchHolders struct {
-	runner     GitCommandRunner
-	repository string
-	// head is the branch this checkout's HEAD resolves to, or "".
-	head   string
-	listed map[string]int
-	// branches are the branches that resolve to a commit, and symrefs the
-	// symbolic refs among them with what each names. Git leaves out a
-	// symbolic ref to a branch with no commit.
-	branches map[string]bool
-	symrefs  map[string]string
+	branches *core.WorktreeBranches
 	dirs     []core.WorktreeGitDir
-	gitDir   string
-	inMain   bool
 }
 
-// readBranchHolders reads the worktree state of repository once, so any
-// number of branches can be checked against it.
-func readBranchHolders(runner GitCommandRunner, repository string) (*branchHolders, error) {
-	// The full name: `--short` writes heads/<branch> when a tag has its name.
-	current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
-	if err != nil {
-		return nil, err
-	}
-	if current.Status != 0 && current.Status != 1 {
-		return nil, gitFailure("read current restore branch", &current)
-	}
-	// Git 2.31 has no `worktree list -z`. A branch line holds a ref name,
-	// which cannot contain a newline.
-	worktrees, err := runGit(runner, repository, []string{"worktree", "list", "--porcelain"}, nil)
-	if err != nil {
-		return nil, err
-	}
-	if worktrees.Status != 0 {
-		return nil, gitFailure("list restore worktrees", &worktrees)
-	}
-	refs, err := gitBytes(runner, repository, []string{"for-each-ref", "--format=%(refname)%00%(symref)", "refs/heads/"}, nil,
-		"list restore branches")
+// Only the pre-checkout check can discount this checkout's HEAD and
+// operations. Saved refs and linked worktrees must respect every holder.
+func readBranchHolders(runner GitCommandRunner, repository string, excludeCurrent bool) (*branchHolders, error) {
+	branches, err := core.ReadWorktreeBranches(func(args []string, _ string) (core.CommandOutput, error) {
+		out, err := runGit(runner, repository, args, nil)
+		return core.CommandOutput(out), err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -5460,125 +5431,45 @@ func readBranchHolders(runner GitCommandRunner, repository string) (*branchHolde
 	if err != nil {
 		return nil, err
 	}
-	// Git can remove a holder's registration at any moment, so its own Git
-	// directory is told apart by name rather than by resolving the holder:
-	// the main worktree's is the common one, and a linked worktree's is the
-	// registration of that name in common/worktrees.
-	inMain, err := sameDirectory(gitDir, common)
-	if err != nil {
-		return nil, err
-	}
-	holders := &branchHolders{
-		runner: runner, repository: repository,
-		listed: map[string]int{}, branches: map[string]bool{}, symrefs: map[string]string{},
-		dirs: dirs, gitDir: gitDir, inMain: inMain,
-	}
-	for _, field := range bytes.Split(worktrees.Stdout, []byte("\n")) {
-		field = bytes.TrimSuffix(field, []byte("\r"))
-		if ref, ok := strings.CutPrefix(string(field), "branch "); ok {
-			holders.listed[ref]++
-		}
-	}
-	for _, line := range bytes.Split(refs, []byte("\n")) {
-		name, target, ok := bytes.Cut(bytes.TrimSuffix(line, []byte("\r")), []byte{0})
-		if !ok {
-			continue
-		}
-		holders.branches[string(name)] = true
-		if len(target) > 0 {
-			holders.symrefs[string(name)] = string(target)
-		}
-	}
-	if current.Status == 0 {
-		// Only line endings: a ref name can end in other white space.
-		if holders.head, err = holders.resolve(strings.TrimRight(string(current.Stdout), "\r\n")); err != nil {
+	if excludeCurrent {
+		current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+		if err != nil {
 			return nil, err
 		}
-	}
-	return holders, nil
-}
-
-// resolve is the ref that ref names through symbolic refs, ref itself when
-// it is not one. The worktree list names a worktree on a symbolic ref by the
-// branch it resolves to.
-func (h *branchHolders) resolve(ref string) (string, error) {
-	seen := map[string]bool{}
-	for !seen[ref] {
-		seen[ref] = true
-		target, ok := h.symrefs[ref]
-		if ok {
-			ref = target
-			continue
-		}
-		if h.branches[ref] {
-			return ref, nil
-		}
-		// A symbolic ref to a branch with no commit is not listed, so ask
-		// Git.
-		named, err := runGit(h.runner, h.repository, []string{"symbolic-ref", "--quiet", ref}, nil)
-		if err != nil {
-			return "", err
-		}
-		switch named.Status {
+		switch current.Status {
 		case 0:
-			return strings.TrimRight(string(named.Stdout), "\r\n"), nil
-		case 1:
-			return ref, nil
+			head, err := branches.Resolve(strings.TrimRight(string(current.Stdout), "\r\n"))
+			if err != nil {
+				return nil, err
+			}
+			branches.Checkouts[head]--
+		case 1: // detached
 		default:
-			return "", gitFailure("resolve a restore branch", &named)
+			return nil, gitFailure("read current restore branch", &current)
 		}
+		// Another registration may disappear during the read. Identify
+		// our own by name without resolving the other directories.
+		inMain, err := sameDirectory(gitDir, common)
+		if err != nil {
+			return nil, err
+		}
+		dirs = slices.DeleteFunc(dirs, func(dir core.WorktreeGitDir) bool {
+			if inMain {
+				return !dir.Linked
+			}
+			return dir.Linked && filepath.Base(dir.Path) == filepath.Base(gitDir)
+		})
 	}
-	return ref, nil
+	return &branchHolders{branches: branches, dirs: dirs}, nil
 }
 
-// held reports whether a worktree has branch, or the branch it names as a
-// symbolic ref, as its HEAD or in its unfinished rebase or bisect. With
-// elsewhere, this checkout's own HEAD, rebase and bisect do not count.
-func (h *branchHolders) held(branch string, elsewhere bool) (bool, error) {
-	// No other worktree.
-	if elsewhere && len(h.dirs) < 2 {
-		return false, nil
-	}
+func (h *branchHolders) held(branch string) (bool, error) {
 	ref := "refs/heads/" + branch
-	resolved, err := h.resolve(ref)
+	resolved, err := h.branches.Resolve(ref)
 	if err != nil {
 		return false, err
 	}
-	count := h.listed[resolved]
-	// The worktree list names the branch once for this checkout when its
-	// HEAD does.
-	if elsewhere && h.head == resolved {
-		count--
-	}
-	if count > 0 {
-		return true, nil
-	}
-	// An operation names the branch as it was given, which can be any
-	// symbolic ref that resolves to the same branch.
-	names := []string{ref, resolved}
-	for name := range h.symrefs {
-		target, err := h.resolve(name)
-		if err != nil {
-			return false, err
-		}
-		if target == resolved {
-			names = append(names, name)
-		}
-	}
-	for _, name := range names {
-		if slices.ContainsFunc(core.WorktreeGitDirsHolding(h.dirs, name), func(dir core.WorktreeGitDir) bool {
-			if !elsewhere {
-				return true
-			}
-			if h.inMain {
-				return dir.Linked
-			}
-			return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(h.gitDir)
-		}) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return h.branches.Checkouts[resolved] > 0 || len(h.branches.Holding(h.dirs, ref, resolved)) != 0, nil
 }
 
 // checkoutAdvice names the missing commit and how to make it reachable

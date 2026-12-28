@@ -132,15 +132,13 @@ func AdoptReplacementNativeSession(ctx context.Context, sessionID, opened string
 // ownership through the snapshot read. A live swap retains its owner; an
 // abandoned failed boot can be retried. The boot of a parked session's Move is
 // left to Move recovery, whether it is ready or failed.
-func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot) error {
+// Only an activation returns a new AWS selection.
+func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot) (*core.WorkerAWS, error) {
 	sessionID := owner.SessionID()
 	ctx := owner.ScopeBlocking(context.Background())
 	intent, err := LoadWorkerRestart(sessionID)
-	if err != nil {
-		return err
-	}
-	if intent == nil {
-		return nil
+	if err != nil || intent == nil {
+		return nil, err
 	}
 	operational := snapshot.Operational.Get()
 	if operational == nil {
@@ -150,10 +148,10 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	// Preserve the early return: a foreign or incomplete snapshot must not
 	// trigger a phase read or settle another target's intent.
 	if !core.WorkerRestartMachineIsObservable(workerLifecycleSameTarget(intent.Target, target), ready, failed) {
-		return nil
+		return nil, nil
 	}
 	if owned, err := ParkedMoveOwnsBoot(sessionID); err != nil || owned {
-		return err
+		return nil, err
 	}
 	if failed {
 		failure, _ := operational.HarnessPreparation.(core.HarnessPreparationFailed)
@@ -162,7 +160,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	}
 	phase, err := WorkerRestartPhaseOf(sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	outcome := core.WorkerRestartMachineStep(true, ready, failed, phase, intent.DesiredBuild, snapshot.WorkerBuild)
 	if outcome == core.WorkerRestartMachineEffectRetireIntent && !failed && (phase == nil || *phase != WorkerRestartPhasePrepared) {
@@ -175,16 +173,20 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	}
 	switch outcome {
 	case core.WorkerRestartMachineEffectWait:
-		return nil
+		return nil, nil
 	case core.WorkerRestartMachineEffectActivateIntent:
 		if opened := operational.NativeSessionID; opened != nil {
 			if err := AdoptReplacementNativeSession(ctx, sessionID, *opened); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return ActivateWorkerRestart(ctx, sessionID, intent.OperationID)
+		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID)
+		if err != nil {
+			return nil, err
+		}
+		return &aws, nil
 	case core.WorkerRestartMachineEffectRetireIntent:
-		return FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+		return nil, FinishWorkerRestart(ctx, sessionID, intent.OperationID)
 	}
 	panic("observation returned an unrelated effect")
 }

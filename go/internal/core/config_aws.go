@@ -1,6 +1,6 @@
 // Port of mj-core/src/config/aws.rs.
 //
-// The IAM role that narrows the AWS credentials a Bedrock profile gives
+// The IAM role that narrows the AWS credentials a profile gives
 // sessions.
 
 package core
@@ -24,9 +24,104 @@ import (
 // and get actions let a harness discover models and inference profiles.
 const DefaultBedrockSessionPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream","bedrock:ListInferenceProfiles","bedrock:GetInferenceProfile","bedrock:ListFoundationModels","bedrock:GetFoundationModel"],"Resource":"*"}]}`
 
+// AuthSchemeAws describes the selected AWS provider and its authentication options.
+type AuthSchemeAws struct {
+	Provider      string
+	APIKey        string
+	SkipAuth      string
+	Workspace     string
+	DefaultPolicy string
+}
+
+const bedrockAPIKey = "AWS_BEARER_TOKEN_BEDROCK"
+
+// WorkerAWS records the staged AWS identity and the provider selected by
+// the running harness. A restart can change one without changing the other.
+type WorkerAWS struct {
+	StagedAwsProfile    *string
+	LaunchedAwsProvider *string
+}
+
+func (s *SessionRecord) WorkerAWS() WorkerAWS {
+	return WorkerAWS{StagedAwsProfile: s.StagedAwsProfile, LaunchedAwsProvider: s.LaunchedAwsProvider}
+}
+
+func (w WorkerAWS) Apply(s *SessionRecord) {
+	s.StagedAwsProfile = w.StagedAwsProfile
+	s.LaunchedAwsProvider = w.LaunchedAwsProvider
+}
+
+// LaunchedAwsProvider projects the actual launch environment onto the
+// canonical Claude switch. Codex always uses Bedrock's default policy.
+func LaunchedAwsProvider(harness HarnessKind, environment map[string]string, targetOS SshHostOs) string {
+	if harness == HarnessKindClaude {
+		if auth, ok := ClaudeEnvironmentAuthFromForTarget(environment, targetOS); ok && auth.Kind == ClaudeEnvironmentAuthAWS {
+			return auth.Switch
+		}
+	}
+	return ""
+}
+
+func ClaudeAWSProvider(switchName string) (AuthSchemeAws, bool) {
+	for _, provider := range claudeCloudProviders {
+		if provider.Kind == ClaudeEnvironmentAuthAWS && provider.Switch == switchName {
+			return provider.AWS, true
+		}
+	}
+	return AuthSchemeAws{}, false
+}
+
+func ValidLaunchedAwsProvider(provider *string) bool {
+	if provider == nil || *provider == "" {
+		return true
+	}
+	_, ok := ClaudeAWSProvider(*provider)
+	return ok
+}
+
+var (
+	bedrock = AuthSchemeAws{
+		Provider: "Amazon Bedrock", APIKey: bedrockAPIKey, SkipAuth: "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+		DefaultPolicy: DefaultBedrockSessionPolicy,
+	}
+	mantle = AuthSchemeAws{
+		Provider: "Amazon Bedrock (Mantle)", APIKey: bedrockAPIKey, SkipAuth: "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+		DefaultPolicy: inferencePolicy("bedrock-mantle"),
+	}
+	anthropicAWS = AuthSchemeAws{
+		Provider: "Claude Platform on AWS", APIKey: "ANTHROPIC_AWS_API_KEY", SkipAuth: "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+		Workspace: "ANTHROPIC_AWS_WORKSPACE_ID", DefaultPolicy: inferencePolicy("aws-external-anthropic"),
+	}
+)
+
+// Both Messages endpoints authorize inference and token counting separately.
+func inferencePolicy(prefix string) string {
+	return `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["` + prefix + `:CreateInference","` + prefix + `:CountTokens"],"Resource":"*"}]}`
+}
+
+// BedrockAWS is the AWS scheme for Codex, which ignores Claude's
+// gateway switch. It also covers pinned Codex launches without a readable home.
+func BedrockAWS() AuthSchemeAws {
+	scheme := bedrock
+	scheme.SkipAuth = ""
+	return scheme
+}
+
+func (a AuthSchemeAws) SkipsAuth(environment map[string]string, target SshHostOs) bool {
+	return a.SkipAuth != "" && claudeSwitchOn(environment, a.SkipAuth, target)
+}
+
+func (a AuthSchemeAws) MissingWorkspace(environment map[string]string, target SshHostOs) bool {
+	if a.Workspace == "" {
+		return false
+	}
+	value, _ := LookupEnvironmentForTarget(environment, a.Workspace, target)
+	return strings.TrimSpace(value) == ""
+}
+
 // AwsRoleConfig is [profiles.<id>.aws]: the role Mjolnir assumes for each
-// session of a profile that authenticates with the AWS credential chain
-// (Bedrock), so the session receives short-lived credentials limited to that
+// session of a profile that authenticates with the AWS credential chain,
+// so the session receives short-lived credentials limited to that
 // role instead of a copy of the controller host's own credentials.
 type AwsRoleConfig struct {
 	// RoleARN is the role to assume, arn:aws:iam::<account>:role/<name>. The
@@ -34,7 +129,7 @@ type AwsRoleConfig struct {
 	RoleARN string `json:"role_arn" toml:"role_arn"`
 	// SessionPolicy is an inline session policy (JSON text) that narrows the
 	// role further. With neither this nor SessionPolicyARNs, a built-in
-	// Bedrock invocation policy is used.
+	// provider invocation policy is used.
 	SessionPolicy *string `json:"session_policy,omitempty" toml:"session_policy,omitempty"`
 	// SessionPolicyARNs is managed policies (ARNs) that narrow the role
 	// further.

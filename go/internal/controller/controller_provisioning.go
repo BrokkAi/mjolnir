@@ -1322,7 +1322,7 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 		return fmt.Errorf("session %s has no provisioned target", sessionID)
 	}
 	updatedAt := now()
-	stagedAwsProfile, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID)
+	aws, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID)
 	if err != nil {
 		return err
 	}
@@ -1333,7 +1333,7 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 	session.State = core.SessionStateRunning
 	// The store's clear_placement_loss trigger cleared it with the state.
 	session.PlacementLoss = ""
-	session.StagedAwsProfile = stagedAwsProfile
+	aws.Apply(session)
 	if nativeSessionID != nil {
 		native := *nativeSessionID
 		session.NativeSessionID = &native
@@ -1658,16 +1658,22 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	case core.AuthSchemeInlineApiKey:
 		remedy = fmt.Sprintf("Update the selected provider's experimental_bearer_token in %s",
 			core.DescribeConfig(profile.Home, profile.CodexProfile))
-	case core.AuthSchemeAwsCredentialChain:
+	case core.AuthSchemeAws:
+		env := profile.EnvironmentAt(site)
 		switch {
-		case profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site):
-			remedy = updateKey("AWS_BEARER_TOKEN_BEDROCK")
+		case scheme.MissingWorkspace(env, site.OS):
+			remedy = fmt.Sprintf("Set %s for %s %s", scheme.Workspace, scheme.Provider, profileSettings)
+		case scheme.SkipsAuth(env, site.OS):
+			name, place := where(scheme.SkipAuth)
+			remedy = fmt.Sprintf("Claude skips authentication for %s. Check %s %s", scheme.Provider, name, place)
+		case profile.SuppliesAPIKey(scheme.APIKey, site):
+			remedy = updateKey(scheme.APIKey)
 		case targetSelects:
-			remedy = "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"
-		case targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS):
-			remedy = "The target's environment sets AWS variables, so Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"
+			remedy = fmt.Sprintf("The target's environment selects %s. Refresh the AWS credentials where the session runs", scheme.Provider)
+		case targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS, scheme):
+			remedy = "The target's environment sets AWS variables, so Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session for " + scheme.Provider
 		default:
-			remedy = "Refresh the AWS credentials " + used
+			remedy = "Refresh the AWS credentials " + used + " for " + scheme.Provider
 		}
 	case core.AuthSchemeCloudProvider:
 		if targetSelects {

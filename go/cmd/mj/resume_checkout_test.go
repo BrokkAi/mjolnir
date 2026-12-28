@@ -186,3 +186,31 @@ func TestASessionResumesInItsProjectDirectoryAfterTheFirstCommit(t *testing.T) {
 		}
 	}
 }
+
+// #2480: Suspend refused an attached worktree whose origin was a local directory.
+func TestSuspendAndResumeAttachedWorktreeWithLocalOrigin(t *testing.T) {
+	t.Parallel()
+	local := newLocalSession(t, func(root, project string) (string, string) {
+		origin := filepath.Join(root, "origin.git")
+		linked := filepath.Join(root, "attached")
+		resumeCheckoutGit(t, project, "init", "-q", "-b", "main")
+		mustWrite(t, filepath.Join(project, "tracked"), []byte("base\n"), 0o644)
+		resumeCheckoutGit(t, project, "add", "tracked")
+		resumeCheckoutGit(t, project, "commit", "-qm", "base")
+		resumeCheckoutGit(t, project, "clone", "--bare", ".", origin)
+		resumeCheckoutGit(t, project, "remote", "add", "-f", "origin", origin)
+		resumeCheckoutGit(t, project, "worktree", "add", "-b", "attached", linked)
+		mustWrite(t, filepath.Join(linked, "tracked"), []byte("edited\n"), 0o644)
+		return linked, ""
+	})
+	local.answer("before suspend")
+	local.succeed("suspend", "--session", local.session)
+	local.wait("suspended", "after suspend")
+	resumeAndWrite(t, local, local.session, "written")
+	if _, err := os.Stat(filepath.Join(local.project, "written")); err != nil {
+		t.Fatalf("the agent did not work in the attached worktree: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(local.project, "tracked")); err != nil || string(data) != "edited\n" {
+		t.Fatalf("the tracked edit was lost: %q, %v", data, err)
+	}
+}

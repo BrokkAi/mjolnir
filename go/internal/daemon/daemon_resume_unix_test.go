@@ -249,7 +249,7 @@ func TestParkedWakeRefusesHoldPublishedWhileQueued(t *testing.T) {
 			ahead.Drop()
 			err = waitForResult(t, done, action)
 			if action == "ResumeDuringMove" {
-				if refusal, ok := core.RefusalOf(err); !ok || !refusal.Equal(controller.UnfinishedMoveResumeRefusal()) {
+				if refusal, ok := core.RefusalOf(err); !ok || !refusal.Equal(core.MoveEnvironmentHeldRefusal()) {
 					t.Errorf("Resume returned %v, want unfinished Move refusal", err)
 				}
 				move, err := store.LoadMoveOperation(id)

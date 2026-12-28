@@ -71,7 +71,7 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, sites []
 		return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " missing"}
 	case core.AuthSchemeInlineApiKey:
 		return core.LoginStatusNotRequired{Detail: "inline API key"}
-	case core.AuthSchemeAwsCredentialChain:
+	case core.AuthSchemeAws:
 		return core.LoginStatusNotRequired{Detail: "AWS credentials"}
 	case core.AuthSchemeCloudProvider:
 		return core.LoginStatusNotRequired{Detail: scheme.Provider + " credentials, not checked"}
@@ -109,7 +109,7 @@ func UsesStoredLogin(profileID string, profile *core.HarnessProfile, site core.L
 		return !ClaudeTokenSupplied(profileID, profile, site)
 	case core.AuthSchemeNativeLoginStore:
 		return len(profile.OpencodeEnvironmentLogins(site)) == 0
-	case core.AuthSchemeApiKey, core.AuthSchemeInlineApiKey, core.AuthSchemeAwsCredentialChain,
+	case core.AuthSchemeApiKey, core.AuthSchemeInlineApiKey, core.AuthSchemeAws,
 		core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
 		return false
 	}

@@ -3061,7 +3061,7 @@ func (c *DaemonClient) WaitSessionLifecycle(ctx context.Context, receipt Lifecyc
 	}
 	switch reply := reply.(type) {
 	case LifecycleCompletionLifecycleFailed:
-		return nil, DaemonRefusal{Message: reply.Detail}
+		return nil, DaemonRefusal{Message: reply.Detail, Code: reply.Code}
 	case LifecycleCompletionLifecycleObservationUnavailable:
 		return nil, LifecycleObservationUnavailable{Receipt: reply.Receipt}
 	case nil, LifecycleCompletionDone, LifecycleCompletionMoveOutcome:
