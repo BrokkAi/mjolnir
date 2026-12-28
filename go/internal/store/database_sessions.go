@@ -1521,19 +1521,19 @@ func AcceptResumedSession(session *core.SessionRecord, requests *SessionResumeOp
 	sessionCopy := *session
 	requestsCopy := *requests
 	_, err := submitDatabaseWrite("accept resumed session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil, nil)
 	})
 	return err
 }
 
 func saveResumedSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice) error {
-	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil)
+	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil, nil)
 }
 
 func RestoreResumedSession(session *core.SessionRecord, environmentID string) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("restore resumed environment", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil, nil)
 	})
 	return err
 }
@@ -1555,7 +1555,7 @@ func settleSupersededMoveSourceInner(session *core.SessionRecord, environmentID 
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("settle superseded Move source", func(*Connection) (unitResult, error) {
 		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, environmentID, nil,
-			&closedMove{operationID: operationID, suspended: suspended}, closeKind)
+			&closedMove{operationID: operationID, suspended: suspended}, closeKind, nil)
 	})
 	return err
 }
@@ -1567,7 +1567,7 @@ type closedMove struct {
 	suspended   bool
 }
 
-func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind) error {
+func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind, adoptMove *core.MoveOperation) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -1674,6 +1674,11 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 	}
 	if closeMove != nil {
 		if err := resolveCancelledMoveForCloseWith(tx, session.ID, closeMove.operationID, session.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	if adoptMove != nil {
+		if err := saveMoveOperationWith(tx, adoptMove); err != nil {
 			return err
 		}
 	}
