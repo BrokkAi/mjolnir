@@ -1031,17 +1031,20 @@ func TestPlanAtBootWithoutNativeContinuity(t *testing.T) {
 
 func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 	for _, tc := range []struct {
-		harness     core.HarnessKind
-		want        string
-		staleAnswer bool
+		harness           core.HarnessKind
+		want              string
+		staleAnswer, move bool
 	}{
-		{core.HarnessKindClaude, "auto", false},
-		{core.HarnessKindCodex, "default", false},
-		{core.HarnessKindCodex, "default", true},
-		{core.HarnessKindKimi, "default", true},
-		{core.HarnessKindCodex, "", false}, // native load omits the selector
+		{core.HarnessKindClaude, "auto", false, false},
+		{core.HarnessKindCodex, "default", false, false},
+		{core.HarnessKindCodex, "default", true, false},
+		{core.HarnessKindKimi, "default", true, false},
+		{core.HarnessKindCodex, "default", false, true},
 	} {
 		name := string(tc.harness) + "/" + tc.want
+		if tc.move {
+			name += "/Move"
+		}
 		if tc.staleAnswer {
 			name += "/StaleAnswer"
 		}
@@ -1062,9 +1065,6 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 			}
 			if tc.harness == core.HarnessKindCodex {
 				source = codexPlanSource(source)
-				if tc.want == "" {
-					source = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':[o for o in options() if o['id'] != 'collaboration_mode']")
-				}
 			}
 			relay := sessionConfigOpenRelay(t, t.TempDir())
 			config := core.WorkerLaunchConfig{Harness: tc.harness}
@@ -1076,14 +1076,22 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 				pending = core.AskPlanUnavailable
 			}
 			sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(pending)})
-			boot := acceptedConfigForBoot(&config, relay, sessionConfigString("native"))
-			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "continue.py", source), boot.AcceptedSessionConfig)
-			spec.Harness, spec.RestorePlan = tc.harness, boot.restorePlan
 			if _, refusal, err := relay.submitCommand("queued-prompt", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued-prompt")}}); err != nil || refusal != nil {
 				t.Fatalf("submit: %v %v", err, refusal)
 			}
-			runtime := acpFeaturesStart(spec)
-			defer runtime.stop(t)
+			missingControls := tc.move
+			open := func() *acpFeaturesRuntime {
+				bridge := source
+				if missingControls {
+					bridge = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':[o for o in options() if o['id'] != 'collaboration_mode']")
+				}
+				boot := acceptedConfigForBoot(&config, relay, sessionConfigString("native"))
+				spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "continue.py", bridge), boot.AcceptedSessionConfig)
+				spec.Harness, spec.RestorePlan = tc.harness, boot.restorePlan
+				return acpFeaturesStart(spec)
+			}
+			runtime := open()
+			defer func() { runtime.stop(t) }()
 			inFlight := map[string]core.RelayCommand{}
 			question := ""
 			key := tc.harness.PlanSelectorKey()
@@ -1100,8 +1108,11 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 						t.Fatal("replaced the recovery question")
 					}
 					question = planRecoveryQuestionID(t, e.Request)
+					if strings.Contains(e.Request.Message, "Move session") != missingControls {
+						t.Errorf("unexpected recovery guidance %q", e.Request.Message)
+					}
 				case core.RuntimeEventSessionConfigured:
-					if question == "" || tc.want != "" && relay.snapshot.Config[key] != "plan" {
+					if question == "" || !missingControls && relay.snapshot.Config[key] != "plan" {
 						t.Fatalf("expected recovery in Plan, got %q %+v", question, relay.snapshot.Config)
 					}
 					answer := planRecoveryChoice("continue")
@@ -1109,23 +1120,37 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 						sessionConfigAnswerRecovery(t, runtime.commands, question, answer)
 						continue
 					}
-					resolved := make(chan error, 1)
-					sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: answer, Resolved: resolved})
-					select {
-					case err := <-resolved:
-						if err == nil {
-							t.Fatal("accepted Continue without confirming exit from Plan")
+					expectRefusal := func(choice string) {
+						t.Helper()
+						resolved := make(chan error, 1)
+						sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: planRecoveryChoice(choice), Resolved: resolved})
+						select {
+						case err := <-resolved:
+							if err == nil {
+								t.Fatalf("accepted %s without confirming the mode", choice)
+							}
+							if missingControls && !strings.Contains(err.Error(), "Move session") {
+								t.Errorf("missing recovery path: %v", err)
+							}
+						case <-time.After(10 * time.Second):
+							t.Fatal("no recovery response")
 						}
-					case <-time.After(10 * time.Second):
-						t.Fatal("no recovery response")
+						claims, err := relay.ClaimPendingCommands(true)
+						runtimeRelayMust(t, err)
+						if len(claims) != 0 || relay.savedPlan(tc.harness) != core.AskPlan {
+							t.Fatalf("unconfirmed exit released recovery: %+v", claims)
+						}
 					}
-					claims, err := relay.ClaimPendingCommands(true)
-					runtimeRelayMust(t, err)
-					if len(claims) != 0 || relay.savedPlan(tc.harness) != core.AskPlan {
-						t.Fatalf("unconfirmed exit released recovery: %+v", claims)
-					}
-					if tc.want == "" {
-						return
+					expectRefusal("continue")
+					if missingControls {
+						expectRefusal("retry")
+						// Move with Start selected carries the pending decision and
+						// the queued prompt to a profile with working Plan controls.
+						relay = moveHeldPlanSession(t, relay)
+						runtime.stop(t)
+						missingControls, question = false, ""
+						runtime = open()
+						continue
 					}
 					sessionConfigAnswerRecovery(t, runtime.commands, question, answer)
 				case core.RuntimeEventElicitationResolved:
@@ -1153,6 +1178,27 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 			}
 		})
 	}
+}
+
+func moveHeldPlanSession(t *testing.T, relay *DurableRelay) *DurableRelay {
+	t.Helper()
+	// The scripted Codex bridge does not report native goal inventory.
+	relay.snapshot.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+	relay.setAcpReady(true)
+	if !relay.safeToMove(core.HarnessKindCodex, core.MovePurposeManual, nil, nil) {
+		ctx := core.NewMoveIdleContext(core.HarnessKindCodex, core.MovePurposeManual)
+		state := relay.OperationalState()
+		t.Fatalf("manual Move blocked: %v", state.IdleFor(&ctx).Reasons())
+	}
+	snapshot, err := transcript.CanonicalSessionFromMaterialized(projectJournal(t, relay))
+	runtimeRelayMust(t, err)
+	seed, err := checkpoint.RelaySeedForRestore(&snapshot, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
+	runtimeRelayMust(t, err)
+	journal := t.TempDir()
+	runtimeRelayWriteSeed(t, journal, seed)
+	moved := sessionConfigOpenRelay(t, journal)
+	rtNoClaims(t, moved)
+	return moved
 }
 
 func TestPlanRecoveryWithoutExitControl(t *testing.T) {

@@ -3353,6 +3353,7 @@
     "Queued prompt removal failed: %s": "Le retrait du prompt en file d'attente a échoué : %s",
     "Queued prompt removal failed: see daemon log reference %s": "Le retrait du prompt en file d'attente a échoué : voir la référence %s du journal du démon",
     "Queued prompt was not removed: %s": "Le prompt en file d'attente n'a pas été retiré : %s",
+    "Queued prompts are on hold because this session has no Plan controls. Use Move session… to choose a profile with Plan support. Select Start for queued commands, then answer the new Plan question.": "Les prompts en file d'attente sont suspendus, car cette session ne dispose pas des commandes Plan. Utilisez « Déplacer la session… » pour choisir un profil compatible avec Plan. Sélectionnez « Lancer » pour les commandes en attente, puis répondez à la nouvelle question Plan.",
     "Queued prompts: %d": "Prompts en file d'attente : %d",
     "Queued work (%d command):": {
       "one": "Travail en file d'attente (%d commande) :",

@@ -1646,6 +1646,14 @@ func planDecisionBeforeSwitch(harness core.HarnessKind, options []schema.Session
 	return core.AskPlan, exit
 }
 
+const planMoveGuidance l10n.Text = "Queued prompts are on hold because this session has no Plan controls. Use Move session… to choose a profile with Plan support. Select Start for queued commands, then answer the new Plan question."
+
+// A nil exit means Continue is already safe. An exit without a control
+// means the previous switch may have succeeded but cannot be reversed here.
+func (exit *planRecoveryExit) needsMove() bool {
+	return exit != nil && exit.control == nil
+}
+
 func (s *servedSession) askPlanRecovery(exit *planRecoveryExit) error {
 	if s.planRecovery != nil {
 		return nil
@@ -1655,6 +1663,9 @@ func (s *servedSession) askPlanRecovery(exit *planRecoveryExit) error {
 		return err
 	}
 	message := l10n.Msg("Plan mode could not be enabled. Queued prompts are on hold.")
+	if exit.needsMove() {
+		message = l10n.Msg(planMoveGuidance)
+	}
 	field := l10n.Msg("Choose how to continue")
 	retry := l10n.Msg("Retry Plan")
 	proceed := l10n.Msg("Run queued prompts without Plan")
@@ -1741,6 +1752,9 @@ func (s *servedSession) recoverPlan(enter bool) (refusal, err error) {
 		var err error
 		control, err = facts.PlanControl(enter)
 		if err != nil {
+			if question.exit.needsMove() {
+				return l10n.NewError(planMoveGuidance), nil
+			}
 			return err, nil
 		}
 	}

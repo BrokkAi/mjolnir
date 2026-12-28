@@ -15154,6 +15154,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Queued prompts are on hold because this session has no Plan controls. Use Move session… to choose a profile with Plan support. Select Start for queued commands, then answer the new Plan question.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Queued prompts: %d": {
       "in": [
         "internal/tui/wizards_render.go"

@@ -3353,6 +3353,7 @@
     "Queued prompt removal failed: %s": "La retirada del prompt en cola falló: %s",
     "Queued prompt removal failed: see daemon log reference %s": "La retirada del prompt en cola falló: consulta la referencia %s del registro del daemon",
     "Queued prompt was not removed: %s": "El prompt en cola no se quitó: %s",
+    "Queued prompts are on hold because this session has no Plan controls. Use Move session… to choose a profile with Plan support. Select Start for queued commands, then answer the new Plan question.": "Los prompts en cola están en espera porque esta sesión no tiene controles de Plan. Usa Mover la sesión… para elegir un perfil compatible con Plan. Selecciona Iniciar para los comandos en cola y responde a la nueva pregunta de Plan.",
     "Queued prompts: %d": "Prompts en cola: %d",
     "Queued work (%d command):": {
       "one": "Trabajo en cola (%d comando):",
