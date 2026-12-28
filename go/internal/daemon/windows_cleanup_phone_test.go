@@ -439,8 +439,12 @@ func checkWindowsDestroyAdmission(t *testing.T, entry string) {
 			t.Fatalf("finished before admission: %v", err)
 		default:
 		}
-		return strings.Contains(strings.Join(core.UpgradeGate().ActiveLabels(), ","), core.DestroyLabel)
+		return holdsDestroyAdmission()
 	})
+	// Preparation has ended; block the admitted teardown's first host call.
+	if entry == "accept" {
+		resumeMust(t, os.WriteFile(os.Getenv("MJ_TEST_TEARDOWN_HOLD"), nil, 0600))
+	}
 	slot.Release()
 	if entry == "accept" {
 		select {
@@ -449,9 +453,14 @@ func checkWindowsDestroyAdmission(t *testing.T, entry string) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		if len(core.UpgradeGate().ActiveLabels()) == 0 {
-			t.Fatal("acceptance without admission")
+		pollDaemonTest(t, daemonTestWait, "teardown in flight", func() bool {
+			_, err := os.Stat(os.Getenv("MJ_TEST_TEARDOWN_ENTERED"))
+			return err == nil
+		})
+		if !holdsDestroyAdmission() {
+			t.Fatalf("acceptance without destroy admission: %v", core.UpgradeGate().ActiveLabels())
 		}
+		resumeMust(t, os.Remove(os.Getenv("MJ_TEST_TEARDOWN_HOLD")))
 		cancel()
 	}
 	select {
@@ -463,6 +472,10 @@ func checkWindowsDestroyAdmission(t *testing.T, entry string) {
 		t.Fatal("destroy did not finish")
 	}
 	pollDaemonTest(t, daemonTestWait, "release destroy", func() bool { return len(core.UpgradeGate().ActiveLabels()) == 0 })
+}
+
+func holdsDestroyAdmission() bool {
+	return strings.Contains(strings.Join(core.UpgradeGate().ActiveLabels(), ","), core.DestroyLabel)
 }
 
 // windowsRecoveryFixture records an idle-parked orchestrator child in
@@ -486,11 +499,18 @@ func installWindowsRecoverySSH(t *testing.T) windowsRecoveryFixture {
 	t.Setenv("MJ_TEST_CLOSE_EXITED", exited)
 	t.Setenv("MJ_TEST_FAKE_SSH_PID", pidPath)
 	releaseFakeSSH(t, release, marker, exited, pidPath)
+	// While this file exists, calls after the release block, so a test can
+	// hold an admitted teardown in flight.
+	hold := filepath.Join(dir, "teardown-hold")
+	t.Setenv("MJ_TEST_TEARDOWN_HOLD", hold)
+	t.Setenv("MJ_TEST_TEARDOWN_ENTERED", filepath.Join(dir, "teardown-entered"))
+	t.Cleanup(func() { _ = os.Remove(hold) })
 	script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done
+    if [ -e "$MJ_TEST_TEARDOWN_HOLD" ]; then : > "$MJ_TEST_TEARDOWN_ENTERED"; while [ -e "$MJ_TEST_TEARDOWN_HOLD" ]; do sleep 1; done; fi
     case "$*" in
       *recovery-markers*) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
     esac

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -74,6 +75,14 @@ esac
 	}
 	if _, err := os.Stat(commands); !os.IsNotExist(err) {
 		t.Fatalf("invalid confirmation contacted the host: %v", err)
+	}
+	// A target with nothing to prepare must still not admit a withdrawn request.
+	withdrawn, cancel := context.WithCancel(t.Context())
+	cancel()
+	unprepared := request
+	unprepared.TargetID = "not-windows"
+	if _, err := state.DestroyRecovery(withdrawn, unprepared); !errors.Is(err, context.Canceled) {
+		t.Fatalf("withdrawn destroy: %v", err)
 	}
 	if _, err := state.DestroyRecovery(t.Context(), request); err == nil {
 		t.Fatal("destroy accepted an orphan without an instance marker")
