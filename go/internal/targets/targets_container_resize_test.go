@@ -127,7 +127,12 @@ func TestResizeReadback(t *testing.T) {
 	var output core.CommandOutput
 	var executeErr error
 	name := "container-name"
+	updated := false
 	executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "resize container" {
+			updated = true
+			return core.CommandOutput{}, nil
+		}
 		if cmd.Purpose == "check Podman cgroup controllers" {
 			return core.CommandOutput{Stdout: []byte(`{"cgroupVersion":"v2","cgroupControllers":["cpu","memory"]}`)}, nil
 		}
@@ -136,32 +141,16 @@ func TestResizeReadback(t *testing.T) {
 		}
 		return output, executeErr
 	}}
-	for _, tc := range []struct {
-		from, to string
-		match    bool
-	}{
-		{"2000000000", "2000000001", false},
-		{"4294967296", "4294967295", false},
-		{"2000000000", "2000000000", true},
-	} {
-		output.Stdout = []byte(strings.Replace(fixture, tc.from, tc.to, 1))
-		plan, err := PrepareContainerResize(locator, "session-fixture", size, executor)
-		if err != nil || plan.AlreadyApplied != tc.match {
-			t.Fatalf("%v: plan %v, err %v", tc, plan, err)
-		}
-		if tc.match {
-			if uncertain, err := ApplyContainerResize(plan, executor); uncertain || err != nil {
-				t.Fatalf("no-op: %v %v", uncertain, err)
-			}
-		}
-	}
-	output.Stdout = []byte(strings.Replace(fixture, "2000000000", "1000000000", 1))
+	// Even if a read matches, only the update can settle a retry.
+	output.Stdout = []byte(fixture)
 	plan, err := PrepareContainerResize(locator, "session-fixture", size, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if uncertain, err := ApplyContainerResize(plan, executor); err != nil || uncertain || !updated {
+		t.Fatalf("updated %v, uncertain %v, error %v", updated, uncertain, err)
+	}
 	name = "source-id"
-	output.Stdout = []byte(fixture)
 	if got, err := InspectContainerSize(plan, executor); err != nil || got != size {
 		t.Fatalf("got %v, %v", got, err)
 	}

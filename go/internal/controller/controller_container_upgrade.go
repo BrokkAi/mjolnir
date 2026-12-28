@@ -671,7 +671,7 @@ func (c *Controller) editableContainer(sessionID string) (*core.ContainerSetting
 type ContainerResize struct {
 	Backend core.TargetsTargetLocator
 	Size    core.SessionResourceAllocationContainer
-	Applied core.SessionResourceAllocationContainer
+	Applied core.SessionResourceAllocation
 }
 
 // PlanContainerResize does not inspect, start or change the container.
@@ -687,7 +687,7 @@ func (c *Controller) PlanContainerResize(sessionID string, settings *core.Contai
 	record := c.State.Sessions.GetShared(sessionID)
 	// A lost update response can leave a conservative capacity charge.
 	// Trust it without inspecting only if the saved size agrees too.
-	previous, _ := applied.ResourceAllocation.(core.SessionResourceAllocationContainer)
+	previous := applied.ResourceAllocation
 	if previous == size && effectiveContainerSize(template, record.ResourceAllocation) == size {
 		return nil, nil
 	}

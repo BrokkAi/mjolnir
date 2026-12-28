@@ -12,10 +12,9 @@ import (
 
 // ContainerResize binds the update and any subsequent readback to the same container.
 type ContainerResize struct {
-	host           core.ImageHost
-	id, sessionID  string
-	update         core.CommandSpec
-	AlreadyApplied bool
+	host          core.ImageHost
+	id, sessionID string
+	update        core.CommandSpec
 }
 
 func (h inspectHost) containerSize() (core.SessionResourceAllocationContainer, bool) {
@@ -95,16 +94,12 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 		args = append(args, "--memory-swap", strconv.FormatUint(2*size.MemoryBytes, 10))
 	}
 	command := host.Command(append(args, record.ID), "resize container")
-	current, concrete := record.HostConfig.containerSize()
-	return &ContainerResize{host: host, id: record.ID, sessionID: sessionID, update: command, AlreadyApplied: concrete && current == size}, nil
+	return &ContainerResize{host: host, id: record.ID, sessionID: sessionID, update: command}, nil
 }
 
 // ApplyContainerResize reports uncertainty when the update may have run
 // but the executor or SSH transport lost its result.
 func ApplyContainerResize(plan *ContainerResize, executor core.CommandExecutor) (uncertain bool, err error) {
-	if plan.AlreadyApplied {
-		return false, nil
-	}
 	output, err := executor.Execute(&plan.update)
 	if err != nil {
 		return true, err

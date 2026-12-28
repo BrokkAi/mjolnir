@@ -54,6 +54,42 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 	dtEqual(t, *loaded.MountHistory.Index("local"), []string{"/host/models", "/host/datasets"})
 }
 
+func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.State = core.SessionStateRunning
+	record.AdditionalMounts = []core.AdditionalMount{{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	runtime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: dtContainerAllocation(2, 4<<30)}
+	record.TargetRuntime = &runtime
+	dtOK(t, SaveSessionTo(database, &record))
+	host := "local"
+	dtOK(t, rememberSources(database, host, []string{"/host/cache"}))
+
+	settings := ValidatedContainerSettings{
+		Baseline:         ContainerSettingsBaselineOf(&record),
+		AppliedSize:      dtContainerAllocation(8, 16<<30),
+		MountHistoryHost: &host,
+		Change:           core.ContainerSettingsChange{ForgottenMountSources: []string{"/host/cache"}},
+	}
+	dtMust(updateSessionContainerSettingsTo(database, record.ID, &settings, nil))
+	settings.Baseline.Mounts = nil
+	settings.AppliedSize = dtContainerAllocation(1, 2<<30)
+	if _, err := updateSessionContainerSettingsTo(database, record.ID, &settings, nil); err == nil {
+		t.Fatal("accepted stale baseline")
+	}
+	state := dtMust(LoadStateFrom(database))
+	loaded := dtSessionOf(state, record.ID)
+	dtEqual(t, ContainerSettingsBaselineOf(&loaded), ContainerSettingsBaselineOf(&record))
+	dtEqual(t, loaded.UpdatedAt, record.UpdatedAt)
+	dtEqual(t, *state.MountHistory.Index(host), []string{"/host/cache"})
+	dtEqual(t, core.CountedContainerAllocation(&loaded), dtContainerAllocation(8, 16<<30))
+	conn := dtOpen(t, database)
+	id := dtQuery[string](t, conn, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", record.ID)
+	env := dtMust(readEnvironment(conn, id))
+	dtEqual(t, env.Placement.Runtime.ContainerSettings, loaded.TargetRuntime.ContainerSettings)
+}
+
 func TestLiveResizeClearsOverrideAndChargesTargetDefault(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")

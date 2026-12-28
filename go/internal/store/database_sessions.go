@@ -4009,10 +4009,26 @@ func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSe
 	})
 }
 
+// SetAppliedContainerSize records a live capacity charge without accepting
+// any edits to the requested settings or directory suggestions.
+func SetAppliedContainerSize(sessionID string, baseline ContainerSettingsBaseline, size core.SessionResourceAllocationContainer) error {
+	settings := ValidatedContainerSettings{Baseline: baseline, AppliedSize: size}
+	settings = settings.clone()
+	_, err := submitDatabaseWrite("set_applied_container_size", func(*Connection) ([]string, error) {
+		return updateSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, nil)
+	})
+	return err
+}
+
 func setSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	if isRustBlank(updatedAt) {
 		return nil, errors.New("session update timestamp is empty")
 	}
+	return updateSessionContainerSettingsTo(path, sessionID, settings, &updatedAt)
+}
+
+// A nil updatedAt records only the applied size.
+func updateSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt *string) ([]string, error) {
 	connection, err := open(path)
 	if err != nil {
 		return nil, err
@@ -4033,7 +4049,12 @@ func setSessionContainerSettingsTo(path string, sessionID string, settings *Vali
 	if record == nil {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
-	history, err := writeValidatedContainerSettings(tx, record, settings, updatedAt)
+	var history []string
+	if updatedAt == nil {
+		err = RequireContainerSettingsBaseline(record, settings.Baseline)
+	} else {
+		history, err = writeValidatedContainerSettings(tx, record, settings, *updatedAt)
+	}
 	if err != nil {
 		return nil, err
 	}

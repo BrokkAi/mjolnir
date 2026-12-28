@@ -19781,6 +19781,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "The container engine rejected the size change. Check the limits and save again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container filesystem, workspace, and caches are preserved.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -19789,6 +19794,11 @@
     "The container is using %d bytes. Free memory or choose a higher limit.": {
       "in": [
         "internal/targets/targets_container_resize.go"
+      ]
+    },
+    "The container limits changed, but the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
@@ -19837,6 +19847,11 @@
       ]
     },
     "The container settings or their preservation check changed since you confirmed them. Review the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container size change could not be confirmed. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
       ]
