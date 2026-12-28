@@ -155,7 +155,7 @@ func TestWindowsPublishedWorkerSurvivesUploadCleanupFailure(t *testing.T) {
 				execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 					switch command.Purpose {
 					case "verify shared Mjolnir worker":
-						return core.CommandOutput{Status: 1}, nil
+						return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 					case "publish and link Mjolnir worker":
 						published = true
 					case "remove completed worker upload":
@@ -209,7 +209,7 @@ func TestWindowsCleanupPreparationCancelsColdDownload(t *testing.T) {
 		if command.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		}
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -260,7 +260,7 @@ func TestWindowsCleanupPreparationCancelsPinnedCacheLockWait(t *testing.T) {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		}
 		close(verified)
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -372,7 +372,7 @@ func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 				if present {
 					return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 				}
-				return core.CommandOutput{Status: 1}, nil
+				return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 			case "publish and link Mjolnir worker":
 				published++
 			}
@@ -446,9 +446,11 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 	for _, tc := range []struct {
 		name    string
 		output  core.CommandOutput
+		probe   bool
 		wantErr bool
 	}{
 		{name: "present", output: core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}},
+		{name: "unframed status 1", probe: true, output: core.CommandOutput{Status: 1}, wantErr: true},
 		{name: "started then stopped", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\n")}, wantErr: true},
 		{name: "transport failure", output: core.CommandOutput{Status: 255}, wantErr: true},
 	} {
@@ -460,13 +462,20 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 					return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 				}
 				args := strings.Join(command.Args, " ")
+				if tc.probe && calls == 3 && strings.Contains(args, "certutil.exe") {
+					return core.CommandOutput{Stdout: []byte(digest + "\r\n")}, nil
+				}
 				if calls != 2 || !strings.Contains(args, digest) || !strings.Contains(args, "ensure") {
 					t.Fatalf("unexpected command: %v", command.Args)
 				}
 				return tc.output, nil
 			}}
 			err := PrepareWindowsCleanupWorker(context.Background(), executor, locator)
-			if (err != nil) != tc.wantErr || calls != 2 {
+			wantCalls := 2
+			if tc.probe {
+				wantCalls++
+			}
+			if (err != nil) != tc.wantErr || calls != wantCalls {
 				t.Fatalf("err=%v calls=%d", err, calls)
 			}
 		})

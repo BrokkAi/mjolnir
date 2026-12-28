@@ -363,7 +363,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				settledReload = true
 				changed, err := c.settleCommittedInPlaceReload(sessionID, executor)
 				if err != nil {
-					return none, c.settleRepairFailure(sessionID, err)
+					return none, c.settleRepairFailure(sessionID, executor, err)
 				}
 				if changed {
 					previous = *c.State.Sessions.GetShared(sessionID)
@@ -375,7 +375,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					observation = resumeObservationOf(condition)
 					selection, err = selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(), pinnedGeneration)
 					if err != nil {
-						return none, c.settleRepairFailure(sessionID, err)
+						return none, c.settleRepairFailure(sessionID, executor, err)
 					}
 					selectedSource = selection.Source
 				}
@@ -385,7 +385,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if observation.repairsInPlace() && !live && !(awaitingReload && retainedContainerMissing) {
 				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
 					if settledReload {
-						return none, c.settleRepairFailure(sessionID, err)
+						return none, c.settleRepairFailure(sessionID, executor, err)
 					}
 					return none, err
 				}

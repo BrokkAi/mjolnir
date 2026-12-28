@@ -368,7 +368,7 @@ func TestDraftsShareGlobalEntriesWithoutAdoptingTheirProfileList(t *testing.T) {
 		errs := make(chan error, 2)
 		for range 2 {
 			reads.Go(func() {
-				_, err := catalog.OptionsFor(ctx, &draft, "parent", ModelSelectionKey{})
+				_, err := catalog.DraftOptionsFor(ctx, &draft, "parent", ModelSelectionKey{})
 				errs <- err
 			})
 		}
@@ -967,6 +967,303 @@ func TestSubagentCandidatesIncludeEveryEnabledProfile(t *testing.T) {
 		}
 		if !slices.Equal(configuredIDs, []string{"claude4", "codex", "helper"}) {
 			t.Fatalf("configured %v", configuredIDs)
+		}
+	})
+}
+
+func TestReadsPreserveDiscoveryOwner(t *testing.T) {
+	for _, path := range []string{"Capabilities", "fetch", "fetchSettled"} {
+		t.Run(path, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, shutdown context.Context) {
+				ctx := context.Background()
+				calls := newCalls()
+				catalog := withProbe(shutdown, CountingProbe(calls))
+				live := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+				catalog.SyncNow(ctx, &live)
+				id := live.Profiles["p"].CapabilitiesKey("p")
+				in, unlock := catalog.lock()
+				owner := in.definitions[id]
+				wanted := maps.Clone(in.wanted[id])
+				unlock()
+				before := calls.Load()
+				reader := cloneConfig(&live)
+				reader.Subagents.Primary = []core.SubagentChoice{{Model: "extra"}}
+				var err error
+				switch path {
+				case "Capabilities":
+					// Capabilities samples Live internally. Exercise a stale sample directly via fetch below.
+					_, err = catalog.Capabilities(ctx, []string{"p"})
+				case "fetch":
+					_, err = catalog.fetch(ctx, &reader, "p", nil)
+				case "fetchSettled":
+					_, err = catalog.fetchSettled(ctx, &reader, "p", nil)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				in, unlock = catalog.lock()
+				defer unlock()
+				got := in.definitions[id]
+				if got.config != owner.config {
+					t.Error("read replaced discovery owner's config")
+				}
+				if got.cancellation != owner.cancellation || owner.cancellation.Err() != nil {
+					t.Error("read changed discovery owner lifetime")
+				}
+				if !maps.Equal(wanted, in.wanted[id]) {
+					t.Errorf("read changed wanted models from %v to %v", wanted, in.wanted[id])
+				}
+				expectCalls(t, calls, before, "warm read")
+			})
+		})
+	}
+}
+
+func TestStaleReadCannotReviveRetiredProfile(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		calls := newCalls()
+		catalog := withProbe(shutdown, CountingProbe(calls))
+		old := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+		catalog.SyncNow(ctx, &old)
+		id := old.Profiles["p"].CapabilitiesKey("p")
+		next := cloneConfig(&old)
+		delete(next.Profiles, "p")
+		catalog.SyncNow(ctx, &next)
+		in, unlock := catalog.lock()
+		owner := in.definitions[id]
+		unlock()
+		if owner.cancellation == nil || owner.cancellation.Err() == nil {
+			t.Fatal("sync did not retire p")
+		}
+		before := calls.Load()
+		if _, err := catalog.fetch(ctx, &old, "p", nil); err == nil {
+			t.Error("stale read succeeded after removal")
+		}
+		synctest.Wait()
+		in, unlock = catalog.lock()
+		defer unlock()
+		if got := in.definitions[id]; got.cancellation != owner.cancellation || got.cancellation.Err() == nil {
+			t.Error("stale read revived retired profile")
+		}
+		expectCalls(t, calls, before, "retired read")
+	})
+}
+
+func TestDisabledReadReclaimsCurrentIdentityAfterToggle(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		catalog := withProbe(shutdown, CountingProbe(newCalls()))
+		enabled := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+		disabled := cloneConfig(&enabled)
+		p := disabled.Profiles["p"]
+		p.Enabled = false
+		disabled.Profiles["p"] = p
+		identity := p.CapabilitiesKey("p")
+		read := func() definition {
+			t.Helper()
+			if _, err := catalog.fetch(ctx, &disabled, "p", nil); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			in, unlock := catalog.lock()
+			defer unlock()
+			return in.definitions[identity]
+		}
+		catalog.SyncNow(ctx, &disabled)
+		old := read()
+		catalog.SyncNow(ctx, &enabled)
+		catalog.SyncNow(ctx, &disabled)
+		if old.cancellation.Err() == nil {
+			t.Fatal("disabled owner survived toggle")
+		}
+		if fresh := read(); fresh.cancellation == old.cancellation || fresh.cancellation.Err() != nil {
+			t.Fatal("read did not acquire a fresh disabled owner")
+		}
+	})
+}
+
+func TestAdmissionAheadOfSync(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		calls := newCalls()
+		catalog := withProbe(shutdown, CountingProbe(calls))
+		live := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+		catalog.SyncNow(ctx, &live)
+		ahead := cloneConfig(&live)
+		p := ahead.Profiles["p"]
+		p.Home += "-new"
+		ahead.Profiles["p"] = p
+		if p.CapabilitiesKey("p") == live.Profiles["p"].CapabilitiesKey("p") {
+			t.Fatal("new home did not change identity")
+		}
+		selection := ModelSelectionKey{Harness: core.HarnessKindCodex, Model: "p-model"}
+		admit := func() error {
+			_, err := catalog.AdmissionOptions(ctx, &ahead, "p", map[ModelSelectionKey]bool{selection: true})
+			return err
+		}
+		err := admit()
+		refusal, ok := core.RefusalOf(err)
+		if code, _ := refusal.Code(); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.IsFinal() || code != "" {
+			t.Errorf("expected retryable precondition, got %v", err)
+		}
+		catalog.SyncNow(ctx, &ahead)
+		if err := admit(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestDraftHomeRepairRetriesBeforeSave(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		transient := newCalls()
+		failing := new(atomic.Bool)
+		catalog := withProbe(shutdown, flagProbe(failing, transient))
+		config := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+		catalog.SyncNow(ctx, &config)
+		live := config.Profiles["p"].CapabilitiesKey("p")
+		in, unlock := catalog.lock()
+		owner := in.definitions[live]
+		unlock()
+		draft := cloneConfig(&config)
+		p := draft.Profiles["p"]
+		p.Home += "-draft"
+		draft.Profiles["p"] = p
+		failing.Store(true)
+		catalog.Ensure(&draft)
+		synctest.Wait()
+		failing.Store(false)
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, transient, 3, "draft retry")
+		in, unlock = catalog.lock()
+		defer unlock()
+		if got := in.definitions[live]; got.config != owner.config || got.cancellation != owner.cancellation || owner.cancellation.Err() != nil {
+			t.Error("live owner changed")
+		}
+		if in.entries[newCacheKey(p.CapabilitiesKey("p"), nil)].kind != entryReady {
+			t.Error("draft did not recover")
+		}
+	})
+}
+
+// A draft can share a live profile's key while its environment resolves to
+// other credentials, so warming it must leave the live owner probing with
+// the live configuration and only add the models the draft selects.
+func TestDraftWarmKeepsLiveProbeConfiguration(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		var mu sync.Mutex
+		probed := []string{}
+		catalog := build(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				choices := TestChoices(id)
+				choices.Models = append(choices.Models, choice("extra"))
+				return choices, nil
+			}
+		}, func(id string, model string) ProbeRun {
+			mu.Lock()
+			probed = append(probed, model)
+			mu.Unlock()
+			return func(context.Context) (core.ProfileConfig, error) {
+				choices := TestChoices(id)
+				choices.Model = &model
+				return choices, nil
+			}
+		})
+		config := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindOpenCode}})
+		catalog.SyncNow(context.Background(), &config)
+		draft := cloneConfig(&config)
+		draft.Subagents.Subtle = []core.SubagentChoice{{Model: "extra"}}
+		key := config.Profiles["p"].CapabilitiesKey("p")
+		if draft.Profiles["p"].CapabilitiesKey("p") != key {
+			t.Fatal("draft changed the key")
+		}
+		catalog.Ensure(&draft)
+		synctest.Wait()
+		in, unlock := catalog.lock()
+		owner := in.definitions[key]
+		live := in.live
+		unlock()
+		if owner.config != live {
+			t.Error("draft replaced the live owner's probe configuration")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(probed, "extra") {
+			t.Errorf("draft-selected model was not warmed; probed %v", probed)
+		}
+	})
+}
+
+func TestDraftOptionsRestoreOnlySelectedHarness(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		calls := newCalls()
+		catalog := withProbe(shutdown, CountingProbe(calls))
+		old := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+		catalog.SyncNow(ctx, &old)
+		live := cloneConfig(&old)
+		p := live.Profiles["p"]
+		p.Home += "-new"
+		live.Profiles["p"] = p
+		catalog.SyncNow(ctx, &live)
+		draft := cloneConfig(&old)
+		draft.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindClaude, "other")
+		before := calls.Load()
+		options, err := catalog.DraftOptionsFor(ctx, &draft, "p", ModelSelectionKey{Harness: core.HarnessKindCodex})
+		if err != nil || len(options.Models) != 1 || len(options.Unavailable) != 0 {
+			t.Fatalf("draft options %+v, %v", options, err)
+		}
+		synctest.Wait()
+		expectCalls(t, calls, before, "reused ready draft and ignored unrelated harness")
+		if _, err := catalog.fetch(ctx, &old, "p", nil); err == nil {
+			t.Error("live read joined restored draft")
+		}
+		catalog.SyncNow(ctx, &old)
+		if _, err := catalog.fetch(ctx, &old, "p", nil); err != nil {
+			t.Fatalf("read after adoption: %v", err)
+		}
+		expectCalls(t, calls, before, "adoption retained the ready draft")
+	})
+}
+
+// Hold the reader at the wait select until the draft has reclaimed A.
+type pausedReader struct {
+	context.Context
+	resume chan struct{}
+}
+
+func (r pausedReader) Done() <-chan struct{} {
+	<-r.resume
+	return r.Context.Done()
+}
+
+func TestStaleWaiterCannotJoinDraft(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		hold := newGate(false)
+		catalog := withProbe(shutdown, heldProbe(hold, CountingProbe(newCalls())))
+		old := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+		catalog.Sync(&old)
+		reader := pausedReader{ctx, make(chan struct{})}
+		done := make(chan error, 1)
+		go func() { _, err := catalog.fetchSettled(reader, &old, "p", nil); done <- err }()
+		synctest.Wait()
+		next := cloneConfig(&old)
+		p := next.Profiles["p"]
+		p.Home += "-next"
+		next.Profiles["p"] = p
+		catalog.Sync(&next)
+		hold.send(true)
+		options, err := catalog.DraftOptionsFor(ctx, &old, "p", ModelSelectionKey{})
+		close(reader.resume)
+		if err != nil || len(options.Models) != 1 {
+			t.Fatalf("draft %+v %v", options, err)
+		}
+		if err := <-done; err == nil {
+			t.Error("live waiter joined restored draft")
 		}
 	})
 }

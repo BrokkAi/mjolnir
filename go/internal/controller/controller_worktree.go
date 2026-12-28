@@ -1447,7 +1447,8 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		}
 		identity := core.RepositoryIdentityFromRemote(metadata.Origin)
 		if identity == nil {
-			return rawToWorkspaceConversion{}, errors.New("archived origin has no network identity")
+			return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin cannot identify the project, so this checkout cannot move to another target.").Final().
+				Wrap(errors.New("archived origin has no network identity"))
 		}
 		project = core.ProjectBundleSnapshot{
 			Identities:       map[string]core.RepositoryIdentity{bundle.PrimaryRepo: identity},
@@ -1856,9 +1857,9 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), checkoutPath, err)
 		}
 	}
-	sourceIdentity := core.RepositoryIdentityFromRemote(source.Network.FetchURL)
-	if sourceIdentity == nil {
-		return rawToWorkspaceConversion{}, errors.New("resolved checkout source has no repository identity")
+	sourceIdentity, err := core.CheckoutRemoteIdentity(checkoutPath, source.Network.FetchURL)
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
 	}
 	acceptedIdentity, ok := project.Identities[repository.ID]
 	if !ok {
@@ -2011,7 +2012,7 @@ func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceCo
 	// A source read from the checkout is asked by remote name inside it. A
 	// configured GitHub source is no remote of the checkout and is asked by
 	// URL, as the new workspace clones it (#3191).
-	defaultBranch, err := conversion.source.DefaultBranch(executor)
+	defaultBranch, err := repositoryDefaultBranch(conversion.repositoryID, &conversion.source, executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
@@ -2372,10 +2373,11 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		return checkoutPosition{}, err
 	}
 	if headCommit == "" && branch == "" {
-		if ref == "" {
-			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD", directory)
+		detail := fmt.Errorf("the checkout at %s has a damaged HEAD", directory)
+		if ref != "" {
+			detail = fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, ref)
 		}
-		return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, ref)
+		return checkoutPosition{}, core.RefusalUnusablef("The checkout has a broken HEAD. Check out a branch with a commit or choose another checkout.").Wrap(detail)
 	}
 	position := checkoutPosition{headCommit: headCommit}
 	if branch != "" {
