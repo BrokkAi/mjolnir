@@ -24,8 +24,8 @@ func CurrentWorkerIdentity() (WorkerIdentity, error) {
 }
 
 func workerIdentityIsAlive(w WorkerIdentity) (bool, error) {
-	if w.Pid > math.MaxInt32 {
-		return false, fmt.Errorf("invalid process ID %d", w.Pid)
+	if w.Pid == 0 || w.Pid > math.MaxInt32 {
+		return false, nil
 	}
 	current, found, err := lookupRefProcess(w.Pid)
 	if found && err == nil && current.start != 0 {
