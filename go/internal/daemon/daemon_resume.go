@@ -1455,20 +1455,48 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 	return err
 }
 
+var errNoPendingDestroy = errors.New("no pending destroy to recover")
+
+func checkPendingDestroy(sessionID string) error {
+	retired, err := store.LoadRetiredHarnessSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if retired != nil {
+		return errNoPendingDestroy
+	}
+	session, err := store.ReadDurableSessionRecord(sessionID)
+	if err != nil {
+		return err
+	}
+	if session == nil || (session.State != core.SessionStateDestroying && !isInterruptedDestroy(session)) {
+		return errNoPendingDestroy
+	}
+	return nil
+}
+
 // recoverDestruction finishes a destroy an earlier daemon began. startupHold
 // is the startup admission the caller holds, or nil. It is given up once the
 // destroy has registered: the destroy took its own "session destroy" hold
 // before that, and a handoff waits for that hold only up to
 // core.DestroyWaitBound, so a startup hold kept for the rest of the destroy
 // would make the handoff wait for all of it (#3374).
-func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) error {
-	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
+func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) (bool, error) {
+	if err := startRecoveryUnlessDraining(ctx, func(ctx context.Context) error {
+		return prepareWindowsCleanupTree(ctx, sessionID)
+	}); err != nil {
+		return false, err
+	}
+	started, err := r.startDestroyIndexedTree(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, sessionID, destroyRequestRecovery, nil, nil)
+	if errors.Is(err, errNoPendingDestroy) {
+		return true, nil
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	startupHold.Release()
 	_, err = waitStartedLifecycle(ctx, started)
-	return err
+	return false, err
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, request destroyRequest) (startedLifecycle, error) {
@@ -1597,12 +1625,16 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 		return joined, nil
 	}
 	var acceptedWork *core.UpgradeWork
-	if request != destroyRequestAwaitingReceipt {
-		work, err := core.UpgradeDestroyActivity(requestedSessionID)
-		if err != nil {
-			return startedLifecycle{}, err
-		}
-		acceptedWork = work
+	switch request {
+	case destroyRequestRecovery:
+		acceptedWork, err = core.UpgradeDestroyActivityUnlessDraining(requestedSessionID)
+	case destroyRequestAccepted:
+		acceptedWork, err = core.UpgradeDestroyActivity(requestedSessionID)
+	case destroyRequestAwaitingReceipt:
+		// The client still owns retries until it receives acceptance.
+	}
+	if err != nil {
+		return startedLifecycle{}, err
 	}
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	started, err := r.admitPreparedLifecycle(ctx, sessionID, kind, request.lifecycleStart(key, control), acceptance,
@@ -1613,32 +1645,20 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 			defer acceptedWork.Release()
 			loss := inheritedLoss
 			if inheritedLoss == nil && kind == lifecycleKindForceDestroy && requestedSessionID == sessionID {
-				candidate, err := blocking(ctx, func() (*controller.ConfirmedTargetLoss, error) {
-					loaded, err := controller.ControllerLoad()
-					if err != nil {
-						return nil, err
-					}
-					session := loaded.State.Sessions.GetShared(sessionID)
-					if session == nil {
-						return nil, nil
-					}
-					removed, found := controller.RemovedPlacementLoss(session, &loaded.Config)
-					if !found {
-						return nil, nil
-					}
-					return &removed, nil
-				})
+				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
 					return nil, err
 				}
-				loss = candidate
-				if candidate != nil {
-					attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
-					if err != nil {
-						return nil, err
-					}
-					if attached {
-						loss = nil
+				session := loaded.State.Sessions.GetShared(sessionID)
+				if session != nil {
+					if removed, found := controller.RemovedPlacementLoss(session, &loaded.Config); found {
+						attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
+						if err != nil {
+							return nil, err
+						}
+						if !attached {
+							loss = &removed
+						}
 					}
 				}
 			}
@@ -1648,10 +1668,6 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 			})
 			if err != nil {
 				return nil, err
-			}
-			if retired && request == destroyRequestRecovery {
-				accepted.SendReplace(&async.Result[struct{}]{})
-				return daemonLifecycleResultDone{}, nil
 			}
 			if retired && kind != lifecycleKindStopSubagent {
 				accepted.SendReplace(&async.Result[struct{}]{})
@@ -1785,6 +1801,7 @@ func (d destroyRequest) lifecycleStart(key string, control *LifecycleControl) li
 	case destroyRequestAccepted:
 		return start.holdingThroughDrain()
 	case destroyRequestRecovery:
+		start.recoveringDestroy = true
 		return start.automatic()
 	case destroyRequestAwaitingReceipt:
 		return start

@@ -113,12 +113,26 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 		EventFrontier:       canonical.EventFrontier,
 		EventFrontierDigest: canonical.EventFrontierDigest,
 	}
+	accepted := core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
 	if nativeContinuity {
 		if !jsonvalue.IsNull(canonical.AssessmentState) {
 			seed.AssessmentState = slices.Clone(canonical.AssessmentState)
 		}
 		seed.NotificationStack = canonical.NotificationStack
-		seed.AcceptedConfig = core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
+		seed.AcceptedConfig = accepted
+	}
+	saved, _ := canonical.Session.Configuration.Values[core.PlanRecoveryID].(string)
+	if pending := core.PlanRequirement(saved); pending.DecisionPending() {
+		// Await the existing decision even if the archived mode still says Plan.
+		if !nativeContinuity {
+			seed.AcceptedConfig = make(map[string]string)
+			pending = core.AskPlan // capabilities belong to the old native session
+		}
+		delete(seed.AcceptedConfig, harness.PlanSelectorKey())
+		seed.AcceptedConfig[core.PlanRecoveryID] = string(pending)
+	} else if _, plan := accepted[harness.PlanSelectorKey()]; plan && !nativeContinuity {
+		// The destination must resolve its own Plan control before reporting a mode.
+		seed.AcceptedConfig = map[string]string{core.PlanRecoveryID: string(core.RestorePlan)}
 	}
 	seed.QueuedPrompts, seed.UncertainSteering = queuePolicy.RestoredQueue(canonical)
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)

@@ -12486,7 +12486,11 @@ func TestRuntimeRelayRetiresConfigurationBeforeCatalogue(t *testing.T) {
 				}
 				cell.Write(func(relay *DurableRelay) { runtimeRelayMust(t, relay.AdoptLaunch(&launch)) })
 			} else {
-				_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, core.RuntimeEventSessionStarted{NativeSessionID: "fresh", PlanCarried: path == "carried"})
+				event := core.RuntimeEventSessionStarted{NativeSessionID: "fresh"}
+				if path == "carried" {
+					event.Plan = core.RestorePlan
+				}
+				_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, event)
 				runtimeRelayMust(t, err)
 			}
 			cell.Write(func(relay *DurableRelay) {

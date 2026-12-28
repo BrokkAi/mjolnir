@@ -87,20 +87,20 @@ func (c *Controller) SessionWorkingContext(sessionID string, executor core.Comma
 	if plain {
 		return cwd, notAGitCheckout, false, nil
 	}
-	output, err := checkoutGit(executor, &backend, sessionID, cwd, []string{"rev-parse", "--abbrev-ref", "HEAD"}, "read current session branch")
+	const purpose = "read current session branch"
+	output, err := checkoutGit(executor, &backend, sessionID, cwd, symbolicHeadArgs(), purpose)
 	if err != nil {
 		return "", "", false, err
 	}
-	if output.Status != 0 {
+	if output.Status != 0 && output.Status != 1 {
 		failure, unread := checkoutGitFailure(&output)
 		return cwd, failure, unread, nil
 	}
-	text, err := stringFromUTF8(output.Stdout)
+	_, branch, err = checkoutHead(output, purpose)
 	if err != nil {
-		return "", "", false, fmt.Errorf("decode session branch: %w", err)
+		return "", "", false, err
 	}
-	branch = strings.TrimSpace(text)
-	if branch == "HEAD" {
+	if branch == "" {
 		branch = "detached HEAD"
 	}
 	return cwd, branch, false, nil
