@@ -58,7 +58,7 @@ type ec2ReplacementService struct {
 	probeFailures          map[string]string
 	imdsWatchers           map[string]*ec2ImdsWatcher
 	interruptionNoticed    map[string]struct{}
-	preprovisionNoticed    map[string]bool
+	preprovisionNoticed    map[string]*ec2RetryEpisode // Claim retries survive the runner reset after a healthy Spot check.
 	lastNoticeDetail       map[string]string
 	abortedNoticeDetail    map[string]string
 	interruptionAt         map[string]time.Time
@@ -124,7 +124,7 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retries: map[string]ec2RetryEpisode{}, probeFailures: map[string]string{}, imdsWatchers: map[string]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retries: map[string]ec2RetryEpisode{}, probeFailures: map[string]string{}, imdsWatchers: map[string]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]*ec2RetryEpisode{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
 	s.deadHostRetirementWake = async.NewNotify()
 	s.pendingDeadHosts = make(map[string]map[string]struct{})
 	s.wg.Add(1)
@@ -166,7 +166,7 @@ func (s *ec2ReplacementService) stop() {
 }
 func (s *ec2ReplacementService) emitNotice(m string) { s.cfg.notify(m) }
 func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
-	return ec2ClaimEIPDeps{preprovisionNoticed: s.hasPreprovisionNotice, preprovisionNoticeTime: s.preprovisionNoticeTime, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
+	return ec2ClaimEIPDeps{preprovisionNoticeTime: s.preprovisionNoticeTime, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
 }
 func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostReplacementRecord) {
 	s.wg.Add(1)
@@ -439,11 +439,14 @@ func logEc2ReplacementFailure(ctx context.Context, operation string, err error, 
 	if err == nil {
 		return
 	}
-	level := slog.LevelWarn
+	slog.Log(ctx, ec2FailureLevel(repeated), "EC2 replacement failed", "operation", operation, "error", err)
+}
+
+func ec2FailureLevel(repeated bool) slog.Level {
 	if repeated {
-		level = slog.LevelDebug
+		return slog.LevelDebug
 	}
-	slog.Log(ctx, level, "EC2 replacement failed", "operation", operation, "error", err)
+	return slog.LevelWarn
 }
 func (s *ec2ReplacementService) startStartupRecovery() {
 	s.state.wakeKeepS3Cleanup()
@@ -496,7 +499,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			s.mu.Lock()
 			s.interruptionNoticed[r.OldOperation] = struct{}{}
 			s.interruptionAt[r.OldOperation], _ = time.Parse(time.RFC3339Nano, r.StartedAt)
-			s.preprovisionNoticed[r.OldOperation] = true
+			s.preprovisionNoticed[r.OldOperation] = &ec2RetryEpisode{}
 			s.mu.Unlock()
 		} else {
 			replacingOldOps[r.OldOperation] = struct{}{}

@@ -677,6 +677,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		checked.StopsSubagents = prepared.StopsSubagents
 		source := *c.State.Sessions.Index(id)
+		retry, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return none, err
+		}
+		if retry != nil && !core.RetryMoveOperation(retry, &source, &checked.Selection) {
+			retry = nil
+		}
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
 			core.CrossTargetMoveCapturesSource(source.State) {
 			if checked.SuspendPreflight == nil {
@@ -689,13 +696,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			if checked.SuspendPreflight.HasBlockers() {
 				return none, core.MoveBlockedRefusal(checked.SuspendPreflight.Blockers)
 			}
-		}
-		retry, err := store.LoadMoveOperation(id)
-		if err != nil {
-			return none, err
-		}
-		if retry != nil && !core.RetryMoveOperation(retry, &source, &checked.Selection) {
-			retry = nil
+			// A sealed retry reuses its capture. Only a fresh Move can discard
+			// files that appeared since the user reviewed the preview.
+			if retry == nil {
+				if refusal, missing := missingCaptureConsent(checked.SuspendPreflight, &checked.Selection.Consent, true); missing {
+					return none, refusal.WithCode(core.MoveConsentRequiredCode)
+				}
+			}
 		}
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&

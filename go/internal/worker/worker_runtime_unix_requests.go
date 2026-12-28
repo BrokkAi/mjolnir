@@ -808,12 +808,53 @@ func observeInitialLogin(ctx context.Context, endpoint *CredentialEndpoint, logi
 	return err
 }
 
-// projectMemoryIOOutcome is a finished project memory operation: its value
-// and error, or joinErr when its goroutine panicked (Rust: JoinError).
-type projectMemoryIOOutcome[T any] struct {
+// requestIOOutcome separates operation errors from task failures.
+type requestIOOutcome[T any] struct {
 	value   T
 	err     error
 	joinErr error
+}
+
+// runRequestIO joins mutations even after disconnect. A read owns everything
+// it needs until it finishes, so neither the caller nor worker shutdown waits
+// for a stalled read. A nil outcome means the caller stopped waiting.
+func runRequestIO[T any](ctx context.Context, frames <-chan connectionFrame, name string, mutates bool, operation func(context.Context) (T, error)) (*requestIOOutcome[T], *connectionFrame) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	spawn := core.Spawn[requestIOOutcome[T]]
+	if mutates {
+		spawn = core.SpawnBlocking[requestIOOutcome[T]]
+	}
+	task := spawn(func() requestIOOutcome[T] {
+		value, err := operation(ctx)
+		return requestIOOutcome[T]{value: value, err: err}
+	})
+	join := func() *requestIOOutcome[T] {
+		out, err := task.Join(context.Background())
+		out.joinErr = err
+		return &out
+	}
+	var interrupted *connectionFrame
+	if ctx.Err() == nil {
+		select {
+		case <-task.Done():
+			return join(), nil
+		case frame := <-frames:
+			interrupted = &frame
+		case <-ctx.Done():
+		}
+	}
+	cancel()
+	if mutates {
+		return join(), interrupted
+	}
+	go func() {
+		out := join()
+		if err := errors.Join(out.joinErr, out.err); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("read failed after caller stopped", "operation", name, "error", err)
+		}
+	}()
+	return nil, interrupted
 }
 
 // runSerializedProjectMemoryIO snapshots and installs project memory off the
@@ -821,58 +862,22 @@ type projectMemoryIOOutcome[T any] struct {
 // conversation history. projectMemoryIO is the endpoint's one-permit
 // semaphore; ctx cancels the wait for it, and a read (but not a mutating
 // write) once admitted. False (Rust's None) when cancelled.
-func runSerializedProjectMemoryIO[T any](ctx context.Context, projectMemoryIO *projectMemoryPermit, mutatesMemory bool, operation func() (T, error)) (projectMemoryIOOutcome[T], bool) {
+func runSerializedProjectMemoryIO[T any](ctx context.Context, projectMemoryIO *projectMemoryPermit, mutatesMemory bool, operation func() (T, error)) (requestIOOutcome[T], bool) {
 	// Cancellation is checked first, as Rust's biased select does.
 	if ctx.Err() != nil {
-		return projectMemoryIOOutcome[T]{}, false
+		return requestIOOutcome[T]{}, false
 	}
 	if projectMemoryIO.acquire(ctx, nil) != nil {
-		return projectMemoryIOOutcome[T]{}, false
+		return requestIOOutcome[T]{}, false
 	}
-	// Acquiring the semaphore admits the operation. Nothing separates that
-	// decision from starting its goroutine. A stalled mutating write holding
-	// the checkpoint barrier is the true filesystem state, not something to
-	// time out.
-	work := core.SpawnBlocking(func() projectMemoryIOOutcome[T] {
+	out, _ := runRequestIO(ctx, nil, "project memory", mutatesMemory, func(context.Context) (T, error) {
 		defer projectMemoryIO.release()
-		value, err := operation()
-		return projectMemoryIOOutcome[T]{value: value, err: err}
+		return operation()
 	})
-	joined := func() projectMemoryIOOutcome[T] {
-		outcome, joinErr := work.Join(context.Background())
-		if joinErr != nil {
-			return projectMemoryIOOutcome[T]{joinErr: joinErr}
-		}
-		return outcome
+	if out == nil {
+		return requestIOOutcome[T]{}, false
 	}
-	if mutatesMemory {
-		return joined(), true
-	}
-	// A disconnected reader can leave this goroutine running, but its permit
-	// and transfer state stay with it until its filesystem work finishes.
-	if ctx.Err() == nil {
-		select {
-		case <-work.Done():
-			return joined(), true
-		case <-ctx.Done():
-		}
-	}
-	// Teardown need not wait for a read, but its completion still has an
-	// observer that reports task failures and panics.
-	go func() {
-		outcome := joined()
-		switch {
-		case errors.Is(outcome.joinErr, context.Canceled):
-			slog.Debug("cancelled project-memory read task stopped", "error", outcome.joinErr)
-		case outcome.joinErr != nil:
-			slog.Warn("cancelled project-memory read task stopped", "error", outcome.joinErr)
-		case errors.Is(outcome.err, context.Canceled):
-			slog.Debug("cancelled project-memory read stopped", "error", outcome.err)
-		case outcome.err != nil:
-			slog.Warn("cancelled project-memory read failed", "error", outcome.err)
-		}
-	}()
-	return projectMemoryIOOutcome[T]{}, false
+	return *out, true
 }
 
 // unixNotifyOne is tokio's Notify::notify_one on a one-slot channel: at most one

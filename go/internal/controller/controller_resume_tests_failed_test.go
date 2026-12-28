@@ -215,7 +215,7 @@ func TestLostBundleSessionsReachResumeCompatibilityBeforeTheRecordChanges(t *tes
 	if err == nil {
 		t.Fatal("resuming onto a retired EC2 target succeeded")
 	}
-	if !strings.Contains(alternateErrorText(err), core.LegacyEC2TargetNotice) {
+	if !strings.Contains(alternateErrorText(err), core.LegacyEC2TargetRefusal().Message()) {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
 	if got := *controller.State.Sessions.GetShared(sessionID); !reflect.DeepEqual(got, previous) {

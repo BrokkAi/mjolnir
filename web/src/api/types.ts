@@ -52,7 +52,12 @@ export type SessionOffer =
   | 'no_recovery_copy'
   | 'no_other_workspace'
   | 'active'
-  | 'move_environment_retained';
+  | 'move_environment_retained'
+  | 'plain_directory'
+  | 'no_reviewers'
+  | 'worker_unavailable'
+  | 'worker_too_old'
+  | 'no_live_checkout';
 export type ResumeQueueDisposition = 'start' | 'discard';
 export type MountAccess = 'ro' | 'cow' | 'rw';
 export type ResourceAllocationKind = 'fixed' | 'container' | 'aws-ec2';
@@ -150,6 +155,8 @@ export type SessionResourceAllocation =
 /* -------------------------------------------------------------------------- */
 
 export interface ViewerSessionCapabilities {
+  start_review?: boolean;
+  push_branch?: boolean;
   open: boolean;
   prompt: boolean;
   run_shell: boolean;
@@ -206,6 +213,8 @@ export interface SessionVerdict {
   interrupt_member: boolean;
   interrupt_all: boolean;
   interrupt_count: number;
+  start_review?: SessionOffer;
+  push_branch?: SessionOffer;
   stop: SessionOffer;
   restart: SessionOffer;
   move_session: SessionOffer;
@@ -653,6 +662,7 @@ export interface ViewerSession {
   review_trigger: ReviewTrigger;
   review_count: number;
   review_unavailable?: string;
+  push_unavailable?: string;
   container_upgrade_supported?: boolean;
   subagents: SubagentPolicy;
   at?: string;
@@ -772,6 +782,8 @@ export type SummaryField =
   | 'configuration_issue'
   | 'launch_error'
   | 'storage_problem'
+  | 'review_unavailable'
+  | 'push_unavailable'
   | 'project_label'
   | 'display_location'
   | 'lifecycle'
@@ -1513,14 +1525,15 @@ export interface CheckoutKey {
   checkout_path: string;
 }
 
-/** Git paths use slashes regardless of the viewer's platform. */
-export function checkoutPath({ checkout, path }: UntrackedPath): string {
-  return checkout.checkout_path ? `${checkout.checkout_path}/${path}` : path;
+/** Match Go's CheckoutKey.ScopedPath before quoting the complete path. */
+export function checkoutPath({ repository_id, checkout_path }: CheckoutKey, path = ''): string {
+  return [repository_id, checkout_path, path].filter(Boolean).join(':');
 }
 
-/** Go's `CheckoutKey.DisplayLabel`: `label` is already visible. */
+/** Go's CheckoutKey.DisplayLabel: the label is already visible. */
 export function checkoutLabel(checkout: CheckoutKey, label: string): string {
-  return checkout.checkout_path ? `${visiblePath(checkout.checkout_path)}: ${label}` : label;
+  const name = checkoutPath(checkout);
+  return name ? `${visiblePath(name)}: ${label}` : label;
 }
 
 export type GitOperationKind = 'Merge' | 'Rebase' | 'CherryPick' | 'Revert' | 'Am' | 'Bisect';

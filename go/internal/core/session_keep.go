@@ -197,8 +197,8 @@ func NormalizeKeepPath(path string) (string, error) {
 // ResolveSessionKeepDir locates `<checkout>/.mj/keep/<session-id>` without
 // creating it, refusing symlinked `.mj`, `.mj/keep`, or `<session-id>`
 // components just like InstallSessionKeepDir.
-func ResolveSessionKeepDir(cwd, sessionID string) (string, error) {
-	checkout, _, err := locateSessionKeep(context.Background(), cwd, sessionID, func(string) {})
+func ResolveSessionKeepDir(ctx context.Context, cwd, sessionID string) (string, error) {
+	checkout, _, err := locateSessionKeep(ctx, cwd, sessionID, func(string) {})
 	if err != nil {
 		return "", err
 	}

@@ -453,7 +453,7 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 	}
 	var cloneState *cloneRefState[B]
 	if base, ok := spec.History.(GitHistoryModeCloneFrom); ok {
-		state, err := collectCloneRefs(runner, repository, string(base), payloads)
+		state, err := collectCloneRefs(runner, repository, string(base), identity.headCommit, payloads)
 		if err != nil {
 			return RepositorySnapshotOf[B]{}, err
 		}
@@ -1675,6 +1675,14 @@ type gitRevisions struct {
 	exclusions []string
 }
 
+// An unborn branch has a name to restore but no HEAD to count or bundle.
+func headTips(headCommit string) []string {
+	if headCommit == "" {
+		return nil
+	}
+	return []string{"HEAD"}
+}
+
 // command is the Git command `verb` over the revisions.
 func (r gitRevisions) command(verb ...string) GitCommand {
 	arguments := append(slices.Clone(verb), "--stdin")
@@ -1767,7 +1775,7 @@ type cloneRefState[B repositoryPayloadBody] struct {
 	temporaryRefs []string
 }
 
-func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, repository string, base string, payloads capturePayloads[B]) (cloneRefState[B], error) {
+func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, repository string, base, headCommit string, payloads capturePayloads[B]) (cloneRefState[B], error) {
 	// An unfinished operation is part of the clone's work: it travels in the
 	// snapshot, and its objects in the bundle, like a stash entry's.
 	operation, err := operationCollect(runner, repository, payloads)
@@ -1851,15 +1859,16 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 				return gitHistorySelection{}, err
 			}
 		}
-		tips := []string{"HEAD"}
-		tips = append(tips, refNames...)
-		tips = append(tips, temporaryRefs...)
+		selection := gitHistorySelection{baseCommit: base}
+		tips := slices.Concat(headTips(headCommit), refNames, temporaryRefs)
+		if len(tips) == 0 {
+			return selection, nil
+		}
 		revisions := gitRevisions{tips: tips, exclusions: []string{base}}
 		count, err := revisions.count(runner, repository, "count clone-owned commits")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		selection := gitHistorySelection{baseCommit: base}
 		if count > 0 || nonCommitTip {
 			selection.bundle = revisions
 		}
@@ -1895,6 +1904,8 @@ func removeTemporaryRefs(runner GitCommandRunner, repository string, names []str
 }
 
 func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistoryMode, headCommit string) (gitHistorySelection, error) {
+	var selection gitHistorySelection
+	revisions := gitRevisions{tips: headTips(headCommit)}
 	switch mode := mode.(type) {
 	case GitHistoryModeCloneFrom:
 		panic("unreachable: clone history has a separate ref collector")
@@ -1908,15 +1919,8 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 		if len(origin) == 0 {
 			return gitHistorySelection{}, errors.New("repository has no origin refs to delta against")
 		}
-		revisions := gitRevisions{tips: []string{"HEAD"}, exclusions: origin}
-		count, err := revisions.count(runner, repository, "count committed delta")
-		if err != nil {
-			return gitHistorySelection{}, err
-		}
-		if count == 0 {
-			return gitHistorySelection{originExclusions: origin}, nil
-		}
-		return gitHistorySelection{bundle: revisions, originExclusions: origin}, nil
+		selection.originExclusions = origin
+		revisions.exclusions = origin
 	case GitHistoryModeDeltaFrom:
 		if headCommit == "" {
 			// The branch has no commit to save, and none to have merged the base.
@@ -1933,21 +1937,24 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 		if baseCommit == nil {
 			return gitHistorySelection{}, fmt.Errorf("delta base %s is unresolvable", string(mode))
 		}
-		revisions := gitRevisions{tips: []string{"HEAD"}, exclusions: []string{*baseCommit}}
-		count, err := revisions.count(runner, repository, "count committed delta")
-		if err != nil {
-			return gitHistorySelection{}, err
-		}
-		selection := gitHistorySelection{baseCommit: *baseCommit}
-		if count > 0 {
-			selection.bundle = revisions
-		}
-		return selection, nil
+		selection.baseCommit = *baseCommit
+		revisions.exclusions = []string{*baseCommit}
 	case GitHistoryModeNoBundle:
 		return gitHistorySelection{baseCommit: headCommit}, nil
 	default:
 		return gitHistorySelection{}, fmt.Errorf("unknown Git history mode %T", mode)
 	}
+	if len(revisions.tips) == 0 {
+		return selection, nil
+	}
+	count, err := revisions.count(runner, repository, "count committed delta")
+	if err != nil {
+		return gitHistorySelection{}, err
+	}
+	if count > 0 {
+		selection.bundle = revisions
+	}
+	return selection, nil
 }
 
 // patchCommand leaves the unmerged paths out of a patch. Git describes an
@@ -4608,11 +4615,10 @@ func restoreGitSnapshotForSessionWithOptions(
 	if (operation == nil) != (payloads == nil) {
 		return nil, errors.New("the snapshot's Git operation metadata and payloads disagree")
 	}
-	// A bundle fetched through HEAD cannot carry a linked worktree's commits,
-	// and it may have no HEAD of its own, so such a bundle is only unpacked
-	// and the checkout names its commit.
-	importsWithoutHead := len(metadata.SavedRefs) > 0 || len(metadata.StashStack) > 0 ||
-		len(snapshot.LinkedWorktrees) > 0
+	// An unborn branch has no HEAD to fetch. Other refs and worktrees
+	// may need objects outside HEAD's history, too.
+	importsWithoutHead := metadata.HeadCommit == "" || len(metadata.SavedRefs) > 0 ||
+		len(metadata.StashStack) > 0 || len(snapshot.LinkedWorktrees) > 0
 	if len(snapshot.CommittedBundle) > 0 {
 		if err := importCommittedBundle(runner, repository, snapshot.CommittedBundle, importsWithoutHead); err != nil {
 			return nil, err
@@ -7371,9 +7377,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 	if err != nil {
 		return failed(err)
 	}
-	if head != "" {
-		revisions.tips = []string{"HEAD"}
-	}
+	revisions.tips = headTips(head)
 	ownRefs := selectedRefs
 	if selectedRefs == nil && !ownsGitDir && head == "" {
 		ownRefs = []string{}

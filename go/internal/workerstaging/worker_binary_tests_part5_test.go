@@ -697,8 +697,8 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 		// temporary file beside each record.
 		return []fixtureEntry{
 			{"profiles/sdk/cordis.patch.yml", true},
-			{"profiles/sdk/package.json", false},
-			{"cordis.patch.yml", false},
+			{"profiles/sdk/package.json", true},
+			{"cordis.patch.yml", false}, // composed into the SDK patch
 			{"dsh-home/cordis.patch.yml", false},
 			{"AGENTS.md", true},
 			{"skills/review/SKILL.md", true},
@@ -774,7 +774,11 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		home := t.TempDir()
 		staged := t.TempDir()
 		for _, entry := range fixtureHomeEntries(kind) {
-			writeFixture(t, filepath.Join(home, entry.path), []byte(`{"fixture":true}`))
+			body := `{"fixture":true}`
+			if kind == core.HarnessKindDsh && strings.HasSuffix(entry.path, core.DshHomePatchFile) {
+				body = "[]"
+			}
+			writeFixture(t, filepath.Join(home, entry.path), []byte(body))
 		}
 		if kind == core.HarnessKindOpenCode {
 			WriteOpencodeDatabase(filepath.Join(home, ".data/opencode/opencode.db"), "sk-fixture")

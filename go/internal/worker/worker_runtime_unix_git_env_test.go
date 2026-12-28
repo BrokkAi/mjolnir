@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,6 +192,106 @@ func TestHarnessLaunchWithGithubCredentialsLeavesOutTheAccountsGitConfigVariable
 		}
 		if got, _ := core.LookupEnvironment(launch.environment, "GIT_CONFIG_PARAMETERS"); got != want {
 			t.Errorf("configured %v: the harness environment has GIT_CONFIG_PARAMETERS %q, want %q", configured, got, want)
+		}
+	}
+}
+
+func TestCredentialFreeGitIdentityScope(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	testSupportGit(repo, "init", "-q")
+	testSupportGit(repo, "config", "user.email", "repo@example.org")
+	testSupportGit(repo, "config", "user.name", "Repository")
+	included := filepath.Join(root, "included")
+	runtimeRelayWriteFile(t, included, []byte("[user]\nemail = included@example.org\n[credential]\nhelper = unsafe\n"))
+	global := filepath.Join(root, "global")
+	runtimeRelayWriteFile(t, global, []byte("[user]\nname = Global\n"))
+	hook := filepath.Join(root, "login")
+	runtimeRelayWriteFile(t, hook, []byte("export GIT_CONFIG_PARAMETERS=\"'credential.helper=unsafe'\"\n"))
+	env := map[string]string{
+		"HOME": root, "PATH": os.Getenv("PATH"), "BASH_ENV": hook,
+		"GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email", "GIT_CONFIG_VALUE_0": "count@example.org",
+		"GIT_CONFIG_PARAMETERS": "'include.path=included'",
+	}
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
+	spec := AcpSupervisorSpecFrom(&core.WorkerLaunchConfig{Environment: env, NoGithubCredentials: true})
+	launch := supervisorEnvironment(&spec, nil)
+	check := func(command *exec.Cmd, want string) {
+		t.Helper()
+		command.Dir = repo
+		command.Env = runtimeRelayEnvironList(launch)
+		out := runtimeRelayRun(t, command, nil)
+		if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != want {
+			t.Errorf("%v: got %q, want %q, stderr %q", command.Args, out.Stdout, want, out.Stderr)
+		}
+	}
+	git := launcherPath(filepath.Join(root, "bin"), launcherGit)
+	check(exec.Command(git, "config", "--show-scope", "--get-all", "user.email"), "local\trepo@example.org\ncommand\tcount@example.org\ncommand\tincluded@example.org")
+	check(exec.Command(git, "config", "user.name"), "Repository")
+	check(exec.Command(git, "-c", "user.email=explicit@example.org", "config", "user.email"), "explicit@example.org")
+	if runtime.GOOS != "windows" {
+		check(exec.Command("bash", "-c", "git config user.email && ! git config credential.helper"), "included@example.org")
+	}
+}
+
+func TestSessionGitProbeUsesSessionPath(t *testing.T) {
+	root := t.TempDir()
+	git, err := exec.LookPath("git")
+	runtimeRelayMust(t, err)
+	runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[user]\nname = Session Author\n"))
+	override := filepath.Join(root, "missing")
+	env := map[string]string{
+		"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG": override,
+	}
+	t.Setenv("PATH", t.TempDir())
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
+	if env["GIT_CONFIG"] != override {
+		t.Fatal("setup removed the session's git config override")
+	}
+	delete(env, "GIT_CONFIG")
+	command := childCommand(git, []string{"config", "--get", "user.name"}, env)
+	command.Dir = root
+	out := runtimeRelayRun(t, command, nil)
+	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != "Session Author" {
+		t.Fatalf("expected the global identity, got %q, stderr %q", out.Stdout, out.Stderr)
+	}
+}
+
+func TestSessionGitProbeInvalidGlobalConfig(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "broken.gitconfig")
+	runtimeRelayWriteFile(t, config, []byte("[unterminated\n"))
+	for _, credentialFree := range []bool{false, true} {
+		env := map[string]string{
+			"HOME": root, "PATH": os.Getenv("PATH"), "LC_ALL": "C",
+			"GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_NOSYSTEM": "1",
+		}
+		err := ConfigureGithubCLI(t.TempDir(), env, &root, nil, credentialFree)
+		if credentialFree {
+			if err == nil || !strings.Contains(err.Error(), "broken.gitconfig") || !strings.Contains(err.Error(), "line 1") {
+				t.Errorf("expected Git to identify the invalid file and line, got %v", err)
+			}
+		} else if err != nil {
+			t.Errorf("authenticated setup with an invalid global config: %v", err)
+		}
+	}
+}
+
+func TestSessionGitProbeWithoutGit(t *testing.T) {
+	for _, credentialFree := range []bool{false, true} {
+		root := t.TempDir()
+		env := map[string]string{
+			"HOME": root, "PATH": t.TempDir(),
+			"GIT_CONFIG_PARAMETERS": "'user.name=Author'",
+		}
+		err := ConfigureGithubCLI(root, env, &root, nil, credentialFree)
+		if credentialFree {
+			if !errors.Is(err, exec.ErrNotFound) {
+				t.Fatalf("credential-free setup without git: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
 		}
 	}
 }

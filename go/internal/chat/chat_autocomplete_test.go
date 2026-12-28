@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func (c *ChatState) listsCommand(name string) bool {
@@ -170,5 +171,21 @@ func TestGoalControlKeepsAttachedDraftsAndBypassesPendingPlanTransition(t *testi
 	chat.input = "/goal clear"
 	if action := chat.submitInput(); !actionEquals(action, ChatActionGoalControl{Action: core.GoalControlActionClear}) {
 		t.Fatalf("action = %#v", action)
+	}
+}
+
+func TestReviewCompletionTracksOffer(t *testing.T) {
+	worker := snapshot()
+	chat := NewChatState(&worker, nil)
+	for _, offer := range []wiretypes.SessionOffer{wiretypes.SessionOfferReady, wiretypes.SessionOfferHidden} {
+		chat.setInput("/rev")
+		chat.SetStartReviewOffer(offer)
+		want := "/review status"
+		if offer.Offered() {
+			want = "/review "
+		}
+		if !chat.acceptAutocomplete() || chat.input != want {
+			t.Fatalf("offered %v completed %q, want %q", offer, chat.input, want)
+		}
 	}
 }

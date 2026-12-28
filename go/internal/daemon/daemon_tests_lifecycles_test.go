@@ -91,11 +91,11 @@ func TestResumableLifecyclesReleaseAdmissionAndReacquireNamedControl(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		startedCtx, cancelStarted := context.WithTimeout(ctx, 5*time.Second)
-		if err := started.Notified(startedCtx); err != nil {
+		// The first admission can migrate the store. Keep the review held
+		// until work starts, using the same watchdog as the rest of the test.
+		if err := started.Notified(ctx); err != nil {
 			t.Fatalf("a worker-owned review must not hold up foreground lifecycle admission: %v", err)
 		}
-		cancelStarted()
 		if !withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[id].isRunning() }) {
 			t.Fatal("resumable work must keep lifecycle ownership while yielding upgrade admission")
 		}

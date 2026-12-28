@@ -6440,6 +6440,11 @@
         "internal/tui/review_settings.go"
       ]
     },
+    "Choose how to continue": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Choose or type a directory on the controller.": {
       "in": [
         "internal/tui/wizards_dashboard.go"
@@ -7729,12 +7734,12 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "Could not restore Plan mode because this session does not offer it. Continuing without Plan mode.": {
+    "Could not restore Plan mode because this session does not offer it. Queued prompts are on hold.": {
       "in": [
         "internal/worker/acp_session.go"
       ]
     },
-    "Could not restore Plan mode: %s. Continuing without Plan mode.": {
+    "Could not restore Plan mode: %s. Queued prompts are on hold.": {
       "in": [
         "internal/worker/acp_session.go"
       ]
@@ -10866,8 +10871,7 @@
     },
     "In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.": {
       "in": [
-        "internal/cli/move_consent.go",
-        "internal/tui/dialogs_render.go"
+        "internal/core/suspend_consent.go"
       ]
     },
     "Include disabled profiles, probing once for any without a report": {
@@ -11178,6 +11182,11 @@
     "Interrupting…": {
       "in": [
         "internal/chat/chat_active_render.go"
+      ]
+    },
+    "Invalid runtime ID. Choose a runtime in Settings › Runtimes.": {
+      "in": [
+        "internal/core/config.go"
       ]
     },
     "Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence": {
@@ -14175,7 +14184,7 @@
         "internal/cli/history_commands.go"
       ]
     },
-    "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`.": {
+    "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `%s`.": {
       "in": [
         "internal/core/config_targets.go"
       ]
@@ -14290,6 +14299,11 @@
     "Plan implementation was cancelled because its prompt is no longer active.": {
       "in": [
         "internal/worker/acp_drive.go"
+      ]
+    },
+    "Plan mode could not be enabled. Queued prompts are on hold.": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "Plan mode is already off": {
@@ -15153,6 +15167,11 @@
     "Queued prompt was not removed: %s": {
       "in": [
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "Queued prompts are on hold because this session has no Plan controls. Use Move session… to choose a profile with Plan support. Select Start for queued commands, then answer the new Plan question.": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "Queued prompts: %d": {
@@ -16312,6 +16331,11 @@
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },
+    "Retry Plan": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Retry launch": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16706,6 +16730,11 @@
     "Run in": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Run queued prompts without Plan": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "Run the command again to check again.": {
@@ -18464,6 +18493,7 @@
     },
     "Status": {
       "in": [
+        "internal/chat/chat_autocomplete.go",
         "internal/tui/combined.go"
       ]
     },
@@ -20295,6 +20325,11 @@
     "The session's worker is no longer running.": {
       "in": [
         "internal/tui/dashboard_standby.go"
+      ]
+    },
+    "The session's worker is too old for review. Restart the session.": {
+      "in": [
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "The session's workspace no longer exists, so this session starts in %s.": {
@@ -22924,7 +22959,8 @@
     },
     "a session transition is in progress": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "a settings draft is incomplete": {
@@ -28431,7 +28467,8 @@
     },
     "session %s has no live target; resume it first": {
       "in": [
-        "internal/daemon/server_runtime_api.go"
+        "internal/daemon/server_runtime_api.go",
+        "internal/server/server_viewer_types.go"
       ]
     },
     "session %s has no stored projection": {
@@ -29790,7 +29827,8 @@
     },
     "the live session is unavailable": {
       "in": [
-        "internal/server/server_api_sessions.go"
+        "internal/server/server_api_sessions.go",
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "the local machine": {
@@ -30448,7 +30486,8 @@
     },
     "this session is running a turn; cancel or wait for it before pushing": {
       "in": [
-        "internal/daemon/server_runtime_api.go"
+        "internal/daemon/server_runtime_api.go",
+        "internal/server/server_viewer_types.go"
       ]
     },
     "this session opens %s on %s; resume it on a bare target on that host": {
@@ -30839,6 +30878,7 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/daemon/daemon_purge.go",
+        "internal/daemon/daemon_views.go",
         "internal/daemon/server_runtime_api.go"
       ]
     },
@@ -30854,8 +30894,7 @@
     },
     "unknown target template %q": {
       "in": [
-        "internal/cli/dashboard_actions.go",
-        "internal/controller/controller.go"
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "unknown transcript item": {

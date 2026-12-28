@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // PlanControl is mj_core::acp::PlanControl, re-exported by the chat module.
@@ -806,9 +807,9 @@ type ChatState struct {
 	// sessionReview is this session's own review choice, applied over
 	// reviewConfig; nil when the session has none.
 	sessionReview core.SessionReview
-	// reviewUnavailable is why review cannot run for this session, which
-	// `/review status` says instead of describing `[review]`.
-	reviewUnavailable *l10n.Message
+	startReview   wiretypes.SessionOffer
+	// The record supplies wording only for the daemon's plain-directory refusal.
+	plainReviewReason *l10n.Message
 	// elicitationIsReviewers is whether the dialog on screen belongs to the
 	// reviewer rather than the primary, so its answer is routed to the
 	// harness that asked.
@@ -986,7 +987,7 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 		goalState:                goalState,
 		goalPromptActive:         snapshot.ActivePrompt != nil && promptInvokesCommand(snapshot.ActivePrompt.Text, "goal"),
 		acpSurface:               core.AcpSessionSurfaceFromConfiguration(configuration),
-		commandChoices:           builtinCommandChoices(),
+		commandChoices:           builtinCommandChoices(false),
 		anchor:                   TranscriptAnchorBottom{},
 		revealLatestAgentOnDraw:  true,
 		renderMode:               client.TranscriptRenderModeRich,

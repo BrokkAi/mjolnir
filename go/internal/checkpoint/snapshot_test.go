@@ -792,7 +792,11 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if !uncommitted || skipped {
 					t.Fatalf("uncommitted %v, skipped %v", uncommitted, skipped)
 				}
-				named := "(" + CheckoutKey{CheckoutPath: tree}.DisplayLabel(test.kind.String()) + ")"
+				key := CheckoutKey{CheckoutPath: tree}
+				if mode == "stopped raw" {
+					key.RepositoryID = "workspace"
+				}
+				named := "(" + key.DisplayLabel(test.kind.String()) + ")"
 				if !slices.ContainsFunc(snapshot.Metadata.Notices, func(text string) bool { return strings.Contains(text, named) }) {
 					t.Fatalf("no notice names %q: %q", named, snapshot.Metadata.Notices)
 				}

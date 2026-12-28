@@ -71,10 +71,13 @@ func TestWindowsCredentialFreeLaunchOmitsHostGitHubCredentials(t *testing.T) {
 			t.Fatalf("launch environment retained %s", name)
 		}
 	}
-	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS"} {
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} {
 		if _, found := core.LookupEnvironment(launch.environment, name); found {
 			t.Fatalf("launch environment retained %s", name)
 		}
+	}
+	if got, _ := core.LookupEnvironment(launch.environment, "GIT_CONFIG_PARAMETERS"); got != sessionGitConfigParameters(root) {
+		t.Fatalf("unexpected session Git parameters %q", got)
 	}
 	command := exec.Command(git, "config", "--get-all", "credential.helper")
 	command.Dir = root

@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // githubAppTransport answers the GitHub App token requests of one test
@@ -458,4 +459,66 @@ esac
 			}
 		})
 	}
+}
+
+type pushExportsWithoutViewer struct{ delegationExports }
+
+func (pushExportsWithoutViewer) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
+	return wiretypes.RuntimeProjection{}, false, errors.New("viewer feed capture failed")
+}
+
+func TestPushBranchRefusesTransitionBeforeRecordChanges(t *testing.T) {
+	const child = "MJ_TEST_PUSH_BRANCH_TRANSITION"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("branch push during suspend")
+	liveMust(t, err)
+	session := store.CheckpointTestSession(workerCommandTestSession)
+	root := filepath.Join(t.TempDir(), session.ID)
+	liveMust(t, os.MkdirAll(root, 0o700))
+	checkout := t.TempDir()
+	session.WorkspaceID = workspace.ID
+	session.State = core.SessionStateRunning
+	session.TargetTemplateID = "localhost"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.NoGithubCredentials = true
+	session.ProjectDirectory = &checkout
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:         store.LocalBundle(checkout),
+		Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}
+	liveMust(t, store.SaveSession(&session))
+
+	pushed := filepath.Join(root, "pushed")
+	core.InstallScriptOnlyFake(root, "hel", `#!/bin/sh
+test "$2" = push-branch || exit 1
+touch `+core.PosixQuote(pushed)+`
+echo '{"remote":"origin","branch":"topic"}'
+`)
+	records := core.NewStateState()
+	records.Sessions.Insert(session.ID, session)
+	state := testRuntimeStateHolding(t, records)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.lifecycle[session.ID] = inertLifecycle(lifecycleKindSuspend, 0, nil)
+	})
+	exports := pushExportsWithoutViewer{delegationExports{state}}
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, exports)
+	_, err = backend.PushBranch(t.Context(), session.ID, "topic", true)
+	if reason, refused := exportErrorReason(t, err); !refused || reason != "a session transition is in progress" {
+		t.Errorf("expected transition refusal, got %v", err)
+	}
+	if _, err := os.Stat(pushed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no worker push, stat = %v", err)
+	}
+
+	feedWithOwner(state, func(owner *runtimeStateOwner) { delete(owner.lifecycle, session.ID) })
+	_, err = backend.PushBranch(t.Context(), session.ID, "topic", true)
+	liveMust(t, err)
+	_, err = os.Stat(pushed)
+	liveMust(t, err)
 }

@@ -49,7 +49,7 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		}, unusualPathBlocker()},
 		KeepDirs: []core.KeepDir{{
 			Checkout: core.DefaultCheckoutKey(),
-			Title:    "This session", Path: "/workspace/.mj/keep/session-1",
+			Title:    "workspace: This session", Path: "/workspace/.mj/keep/session-1",
 		}},
 	}
 	preflight.DryRun = &core.DryRunEstimate{KeepDirBytes: 8}
