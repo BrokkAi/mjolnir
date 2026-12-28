@@ -908,6 +908,7 @@
     "%s answered, but nothing on it can run a session.": "%s a répondu, mais rien dessus ne peut exécuter une session.",
     "%s answered. Added its runtimes: %s. Save to use them.": "%s a répondu. Ses environnements d'exécution ont été ajoutés : %s. Enregistrez pour les utiliser.",
     "%s answered. Its runtimes: %s.": "%s a répondu. Ses environnements d'exécution : %s.",
+    "%s answered. No usable runtime is configured. Check the settings and test again.": "%s a répondu. Aucun environnement d'exécution utilisable n'est configuré. Vérifiez les paramètres et relancez le test.",
     "%s asked to change settings, but %v": "%s a demandé à modifier les paramètres, mais %v",
     "%s asked to change the dashboard; that happens when this dialog closes.": "%s a demandé à modifier le tableau de bord ; cela se fera à la fermeture de cette boîte de dialogue.",
     "%s asked to show session %s, which this dashboard does not list.": "%s a demandé à afficher la session %s, que ce tableau de bord ne liste pas.",

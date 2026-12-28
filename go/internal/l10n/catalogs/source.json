@@ -3018,6 +3018,11 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "%s answered. No usable runtime is configured. Check the settings and test again.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "%s asked to change settings, but %v": {
       "in": [
         "internal/tui/ui_requests.go"

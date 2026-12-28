@@ -934,7 +934,8 @@ func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []
 		if !ok {
 			continue
 		}
-		found = append(found, machineRuntimeCheck(probe.WithMachineSettings()))
+		configured, _ := probe.WithMachineSettings()
+		found = append(found, machineRuntimeCheck(configured))
 	}
 	return found
 }

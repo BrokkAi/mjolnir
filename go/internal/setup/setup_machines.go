@@ -65,12 +65,13 @@ type MachineRuntime struct {
 }
 
 // WithMachineSettings applies the saved machine settings to host capabilities.
+// It reports whether the workspace directory ruled out an otherwise usable Bare runtime.
 // Use it only while the configuration still matches the probed machine.
-func (p MachineProbe) WithMachineSettings() MachineProbe {
+func (p MachineProbe) WithMachineSettings() (MachineProbe, bool) {
 	machine, ssh := p.Machine.(core.MachineSsh)
 	answered, ok := p.Outcome.(MachineProbeOutcomeAnswered)
 	if !ssh || !ok {
-		return p
+		return p, false
 	}
 	for i, runtime := range answered.Value {
 		if runtime.Kind != RuntimeKindBare || !runtime.Usable() {
@@ -80,10 +81,11 @@ func (p MachineProbe) WithMachineSettings() MachineProbe {
 			answered.Value = slices.Clone(answered.Value)
 			answered.Value[i] = runtimeProbeFromCheck(RuntimeKindBare, check)
 			p.Outcome = answered
+			return p, true
 		}
 		break
 	}
-	return p
+	return p, false
 }
 
 // The usable runtimes, as configuration entries under the ids they
@@ -585,7 +587,7 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 		result := map[core.MachineID]map[string]core.TargetTemplate{}
 		for _, probe := range probes {
 			found := func(yield func(string, core.TargetTemplate) bool) {
-				configured := probe.WithMachineSettings()
+				configured, _ := probe.WithMachineSettings()
 				for _, runtime := range configured.Runtimes() {
 					if !yield(runtime.ID, runtime.Target) {
 						return

@@ -556,4 +556,37 @@ image = "example.invalid/agent:latest"
 		checkBrowser("browser note", notes[0].Text)
 		checkBrowser("full browser note", notes[0].Full)
 	}
+
+	// A host that supports only Bare stays without a runtime after discovery.
+	config.Targets = nil
+	report.Targets = nil
+	mixed := report.Machines[0].Outcome
+	report.Machines[0].Outcome = setup.MachineProbeOutcomeAnswered{Value: []setup.RuntimeProbe{
+		{Kind: setup.RuntimeKindBare, Status: setup.CheckStatusReady},
+		{Kind: setup.RuntimeKindDocker, Status: setup.CheckStatusFixable, Detail: "private Docker failure"},
+	}}
+	without := project(&report, &config, &installedEngines{})
+	if reason := without.MachinesWithoutRuntime["builder"]; !strings.Contains(reason, "workspace_prefix") || !strings.Contains(reason, "private Docker failure") {
+		t.Errorf("missing runtime diagnoses for machine without runtimes: %q", reason)
+	}
+	if notes := without.Browser.TargetNotes; len(notes) != 1 {
+		t.Errorf("expected one browser note for builder, got %+v", notes)
+	} else {
+		checkBrowser("machine note", notes[0].Text)
+		checkBrowser("full machine note", notes[0].Full)
+		if notes[0].Routine || !strings.Contains(notes[0].Text, "builder") || strings.Contains(notes[0].Full, "private Docker failure") {
+			t.Errorf("expected a public repair note for builder, got %+v", notes[0])
+		}
+	}
+	for _, outcome := range []setup.MachineProbeOutcome{
+		mixed,
+		setup.MachineProbeOutcomeAnswered{Value: []setup.RuntimeProbe{{Kind: setup.RuntimeKindBare, Status: setup.CheckStatusUnsupported}}},
+		setup.MachineProbeOutcomeUnreachable{AnsweredNothing: true},
+	} {
+		report.Machines[0].Outcome = outcome
+		notes := project(&report, &config, &installedEngines{}).Browser.TargetNotes
+		if len(notes) != 1 || !strings.Contains(notes[0].Full, "Settings › Runtimes") {
+			t.Errorf("workspace repair is not the next step for %+v: %+v", outcome, notes)
+		}
+	}
 }

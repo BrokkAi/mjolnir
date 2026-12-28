@@ -199,6 +199,8 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 		var answer MachineAnswer
 		list := strings.Join(runtimes, ", ")
 		switch {
+		case list == "" && len(finding.Runtimes) != 0:
+			answer = MachineAnswer{Headline: s.loc.F("%s answered. No usable runtime is configured. Check the settings and test again.", name), Warning: true}
 		case list == "":
 			answer = MachineAnswer{Headline: s.loc.F("%s answered, but nothing on it can run a session.", name), Warning: true}
 		case added:

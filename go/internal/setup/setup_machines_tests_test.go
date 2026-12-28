@@ -445,7 +445,7 @@ permissions = "guardian"
 	if !ok {
 		t.Fatal("builder was not probed")
 	}
-	configured := probe.WithMachineSettings()
+	configured, _ := probe.WithMachineSettings()
 	if raw := probe.Runtimes(); len(raw) != 2 || raw[0].ID != "builder" || raw[1].ID != "builder-docker" {
 		t.Fatalf("expected host to support Bare and Docker, got %+v", probe.Outcome)
 	}

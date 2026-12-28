@@ -498,9 +498,9 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		if !found {
 			continue
 		}
-		reason := findingReason(probe.WithMachineSettings())
+		reason, browser := machineFinding(*probe)
 		var note wiretypes.AvailabilityNote
-		if unreachableOutcome, ok := probe.Outcome.(setup.MachineProbeOutcomeUnreachable); ok && unreachableOutcome.AnsweredNothing {
+		if browser.Routine {
 			note = wiretypes.AvailabilityNote{
 				Text:    name + " did not answer.",
 				Full:    fmt.Sprintf("%s: %s", name, reason),
@@ -510,18 +510,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 			text := fmt.Sprintf("Machine %s has no runtime: %s", name, reason)
 			note = wiretypes.AvailabilityNote{Full: text, Text: text, Routine: false}
 		}
-		var browserText string
-		switch outcome := probe.Outcome.(type) {
-		case setup.MachineProbeOutcomeUnreachable:
-			browserText = sshFailure(&name, outcome.AnsweredNothing) + "."
-		case setup.MachineProbeOutcomeAnswered:
-			browserText = fmt.Sprintf("Machine %s has no configured runtime.", name)
-		}
-		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, wiretypes.AvailabilityNote{
-			Full:    browserText + " Verify it in Settings › Runtimes.",
-			Text:    browserText,
-			Routine: note.Routine,
-		})
+		projection.Browser.TargetNotes = append(projection.Browser.TargetNotes, browser)
 		projection.MachinesWithoutRuntime[name] = reason
 		projection.TargetNotes = append(projection.TargetNotes, note)
 	}
@@ -546,9 +535,8 @@ func availabilityTargetFinding(config *core.Config, id string, target core.Targe
 			machineID = core.MachineID(id)
 		}
 		if err := machine.WorkspacePrefixError(machineID); err != nil {
-			finding := targetFindingReason(err.Error())
-			// Keep the configured path out of the browser's availability feed.
-			finding.browserReason = l10n.T("This workspace directory cannot be used. Change it in Settings › Machines.")
+			finding := targetFindingReason(l10n.Current().Reason(err))
+			finding.browserReason = browserWorkspaceReason()
 			return finding
 		}
 	}
@@ -629,23 +617,38 @@ func sshFailure(machine *string, answeredNothing bool) string {
 	}
 }
 
-// Why a machine has no runtime, from what probing it found: the reason it
-// did not answer, or each runtime it cannot run. A finding with usable
-// runtimes only arises when they could not be added.
-func findingReason(probe setup.MachineProbe) string {
+// Keep the configured path out of the browser's availability feed.
+func browserWorkspaceReason() string {
+	return l10n.T("This workspace directory cannot be used. Change it in Settings › Machines.")
+}
+
+// Explain why a machine has no runtime, keeping probe details private.
+func machineFinding(probe setup.MachineProbe) (string, wiretypes.AvailabilityNote) {
+	name := string(probe.MachineID)
+	runtimeNote := func(text string) wiretypes.AvailabilityNote {
+		return wiretypes.AvailabilityNote{Text: text, Full: text + " Verify it in Settings › Runtimes."}
+	}
+	probe, workspaceBlocked := probe.WithMachineSettings()
 	switch outcome := probe.Outcome.(type) {
 	case setup.MachineProbeOutcomeUnreachable:
+		note := runtimeNote(sshFailure(&name, outcome.AnsweredNothing) + ".")
+		note.Routine = outcome.AnsweredNothing
 		return sentence(
 			fmt.Sprintf("%s. %s", sshFailure(nil, outcome.AnsweredNothing), strings.TrimSpace(outcome.Detail)),
 			outcome.Remediation,
-		)
+		), note
 	case setup.MachineProbeOutcomeAnswered:
+		note := runtimeNote(fmt.Sprintf("Machine %s has no configured runtime.", name))
 		if runtimes := probe.Runtimes(); len(runtimes) != 0 {
 			ids := make([]string, len(runtimes))
 			for index, runtimeEntry := range runtimes {
 				ids[index] = runtimeEntry.ID
 			}
-			return fmt.Sprintf("it can run %s; choose Detect runtimes in Settings › Runtimes to add them.", strings.Join(ids, ", "))
+			return fmt.Sprintf("it can run %s; choose Detect runtimes in Settings › Runtimes to add them.", strings.Join(ids, ", ")), note
+		}
+		if workspaceBlocked {
+			text := name + ": " + browserWorkspaceReason()
+			note = wiretypes.AvailabilityNote{Text: text, Full: text}
 		}
 		reason := "it can run none."
 		for rejected := range probe.Rejected() {
@@ -655,7 +658,7 @@ func findingReason(probe setup.MachineProbe) string {
 			}
 			reason += " " + sentence(fmt.Sprintf("%s: %s", rejected.Kind.Label(), strings.TrimSpace(rejected.Detail)), remediation)
 		}
-		return reason
+		return reason, note
 	default:
 		panic(fmt.Sprintf("unknown machine probe outcome %T", outcome))
 	}
