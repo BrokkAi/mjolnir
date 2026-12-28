@@ -1423,17 +1423,18 @@ esac
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
-	completed := runtimeTestSession("2123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateStopped)
-	relation := runtimeTestSubagent(completed.ID, parent.ID)
-	relation.RequestKey = "completed"
-	if err := store.SaveSubagentSession(&completed, &relation); err != nil {
-		t.Fatal(err)
-	}
 	state := testRuntimeStateLoadingTheStore(t)
 	request := sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "race", TaskName: "task", ProfileID: "codex", InitialPrompt: "work", Category: "straightforward"}
 	prepared, err := prepareChildReportHost(t.Context(), request)
 	if err != nil || prepared.locator == nil {
 		t.Fatalf("preparation = %+v, %v", prepared, err)
+	}
+	// A competing request registers the child after we prepared the parent.
+	completed := runtimeTestSession("2123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateStopped)
+	relation := runtimeTestSubagent(completed.ID, parent.ID)
+	relation.RequestKey = request.RequestKey
+	if err := store.SaveSubagentSession(&completed, &relation); err != nil {
+		t.Fatal(err)
 	}
 	before, err := os.ReadFile(marker)
 	if err != nil {
@@ -1441,7 +1442,11 @@ esac
 	}
 	core.UpgradeGate().BeginDraining()
 	t.Cleanup(core.UpgradeGate().ExpireDrainForTest)
-	replayed, err := state.StartSubagentSession(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "completed"})
+	_, err = state.startSubagentSessionPrepared(t.Context(), request, prepared, false)
+	if !errors.Is(err, errWindowsCreateDestinationChanged) {
+		t.Fatalf("expected to re-prepare the registered child during drain, got %v", err)
+	}
+	replayed, err := state.StartSubagentSession(t.Context(), request)
 	if err != nil || replayed.ChildSessionID != completed.ID {
 		t.Fatalf("completed replay during drain = %v, %v", replayed, err)
 	}
@@ -1449,7 +1454,9 @@ esac
 	if !isUpgradeHandoffRefusal(err) {
 		t.Fatalf("new report-free reviewer during drain = %v", err)
 	}
-	_, err = state.startSubagentSessionPrepared(t.Context(), request, prepared, false)
+	fresh := request
+	fresh.RequestKey = "fresh"
+	_, err = state.startSubagentSessionPrepared(t.Context(), fresh, prepared, false)
 	if !isUpgradeHandoffRefusal(err) {
 		t.Fatalf("start during drain = %v", err)
 	}
@@ -1461,14 +1468,31 @@ esac
 	if err != nil || len(children) != 1 || children[0] != completed.ID {
 		t.Fatalf("children during drain = %v, %v", children, err)
 	}
-	core.UpgradeGate().ExpireDrainForTest()
-	child, err := state.StartSubagentSession(t.Context(), request)
+	// A replay whose child disappeared during preparation must not create
+	// a replacement under the admission reserved for durable work.
+	replayHost, err := prepareChildReportHost(t.Context(), request)
 	if err != nil {
-		t.Fatalf("replay after drain: %v", err)
+		t.Fatal(err)
+	}
+	if err := store.DeleteSession(completed.ID); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := state.startSubagentSessionPrepared(t.Context(), request, replayHost, true)
+	if err != nil || missing != nil {
+		t.Fatalf("vanished replay during drain = %v, %v", missing, err)
 	}
 	children, err = store.ListSubagentIDs(parent.ID)
-	if err != nil || len(children) != 2 || child.ChildSessionID == completed.ID {
-		t.Fatalf("replayed children = %v, %v", children, err)
+	if err != nil || len(children) != 0 {
+		t.Fatalf("children after replay disappeared = %v, %v", children, err)
+	}
+	core.UpgradeGate().ExpireDrainForTest()
+	child, err := state.StartSubagentSession(t.Context(), fresh)
+	if err != nil {
+		t.Fatalf("start after drain: %v", err)
+	}
+	children, err = store.ListSubagentIDs(parent.ID)
+	if err != nil || len(children) != 1 || children[0] != child.ChildSessionID {
+		t.Fatalf("children after drain = %v, %v", children, err)
 	}
 }
 

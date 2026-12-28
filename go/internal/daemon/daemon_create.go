@@ -555,48 +555,56 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 	return *relation, nil
 }
 
+func lookupSubagentRequest(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (*core.SubagentRecord, error) {
+	return blocking(ctx, func() (*core.SubagentRecord, error) {
+		return store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+	})
+}
+
 func (r *RuntimeState) startSubagentSession(ctx context.Context, request sessiontypes.RegisterSubagentRequest, replayOnly bool) (*core.SubagentRecord, error) {
 	for {
-		existing, err := blocking(ctx, func() (*core.SubagentRecord, error) {
-			return store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
-		})
-		if err != nil || (replayOnly && existing == nil) {
-			return nil, err
-		}
+		attempt := request
 		if replayOnly {
-			request.Orchestrator = existing.Orchestrator
+			existing, err := lookupSubagentRequest(ctx, request)
+			if err != nil || existing == nil {
+				return nil, err
+			}
+			attempt.Orchestrator = existing.Orchestrator
 		}
-		prepared, err := prepareChildReportHost(ctx, request)
+		prepared, err := prepareChildReportHost(ctx, attempt)
 		if err != nil {
 			return nil, err
 		}
-		relation, err := r.startSubagentSessionPrepared(ctx, request, prepared, existing != nil)
+		relation, err := r.startSubagentSessionPrepared(ctx, attempt, prepared, replayOnly)
 		if errors.Is(err, errWindowsCreateDestinationChanged) {
 			continue
 		}
-		return &relation, err
+		return relation, err
 	}
 }
 
-func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request sessiontypes.RegisterSubagentRequest, prepared childReportPreparation, existingAtAdmission bool) (core.SubagentRecord, error) {
-	// A registered child already owns durable work that must still finish
-	// scheduling during handoff. New registrations must not enter the gate
-	// after it starts draining.
-	var err error
+func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request sessiontypes.RegisterSubagentRequest, prepared childReportPreparation, replayOnly bool) (*core.SubagentRecord, error) {
+	// Another request may have registered the child during host preparation.
+	// Durable work must finish scheduling during drain. Only new work defers.
+	existing, err := lookupSubagentRequest(ctx, request)
+	if err != nil || (replayOnly && existing == nil) {
+		return nil, err
+	}
 	var upgradeWork *core.UpgradeWork
-	if existingAtAdmission {
+	if existing != nil {
+		request.Orchestrator = existing.Orchestrator
 		upgradeWork, err = core.UpgradeActivity("subagent admission")
 	} else {
 		upgradeWork, err = core.UpgradeActivityUnlessDraining("subagent admission")
 	}
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return nil, err
 	}
 	defer upgradeWork.Release()
 	if core.RegistrationIsGated(request.Orchestrator) {
 		if gate := r.borrowerRegistrationGate(request.ParentSessionID); gate != nil {
 			if _, acquired := gate.TryRLock(); !acquired {
-				return core.SubagentRecord{}, core.RefusalPrecondition(core.RepairRefusal(request.Kind).Error())
+				return nil, core.RefusalPrecondition(core.RepairRefusal(request.Kind).Error())
 			}
 			// Held through `finishSubagentRegistration`, which publishes the
 			// child through `ReloadController` and cleans up newly registered
@@ -604,13 +612,13 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 			defer gate.RUnlock()
 		}
 	}
-	if !request.Orchestrator && !existingAtAdmission {
+	if !request.Orchestrator && existing == nil {
 		identity, targetID := withOwner2(r, func(owner *runtimeStateOwner) (string, string) {
 			return recordedCreateIdentity(owner.controller().State.Sessions.GetShared(request.ParentSessionID))
 		})
 		releaseRecordedEc2, err := r.acquireRecordedEc2AdmissionGuard(identity, targetID)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return nil, err
 		}
 		defer releaseRecordedEc2()
 	}
@@ -631,24 +639,25 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 		if !sameChildReportHost(prepared, current) {
 			return registration{}, errWindowsCreateDestinationChanged
 		}
-		existing, err := store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+		currentExisting, err := store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
 		if err != nil {
 			return registration{}, err
 		}
-		if existing != nil {
-			child := loaded.State.Sessions.GetShared(existing.ChildSessionID)
+		// If the registration changed, choose the gate and upgrade
+		// activity again for the current child or a fresh start.
+		if (existing == nil) != (currentExisting == nil) ||
+			(existing != nil && currentExisting.ChildSessionID != existing.ChildSessionID) {
+			return registration{}, errWindowsCreateDestinationChanged
+		}
+		if currentExisting != nil {
+			child := loaded.State.Sessions.GetShared(currentExisting.ChildSessionID)
 			needsProvisioning := child != nil && child.State == core.SessionStateProvisioning
 			if needsProvisioning {
-				if err := controller.RecoverRegisteredSubagentStartup(existing, request.FastMode); err != nil {
+				if err := controller.RecoverRegisteredSubagentStartup(currentExisting, request.FastMode); err != nil {
 					return registration{}, err
 				}
 			}
-			return registration{relation: *existing, needsProvisioning: needsProvisioning}, nil
-		}
-		// The replay observed before admission vanished. Re-evaluate admission
-		// before this attempt can become a new registration.
-		if existingAtAdmission {
-			return registration{}, errWindowsCreateDestinationChanged
+			return registration{relation: *currentExisting, needsProvisioning: needsProvisioning}, nil
 		}
 		// The parent's report root is made before the child exists, so the
 		// child's first prompt can name its own directory under it. A
@@ -673,12 +682,12 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 		return registration{relation: relation, needsProvisioning: true, registeredHere: true}, nil
 	})
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return nil, err
 	}
 	if err := r.finishSubagentRegistration(ctx, &registered.relation, registered.needsProvisioning, registered.registeredHere); err != nil {
-		return core.SubagentRecord{}, err
+		return nil, err
 	}
-	return registered.relation, nil
+	return &registered.relation, nil
 }
 
 func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, relation *core.SubagentRecord, needsProvisioning bool, registeredHere bool) error {
