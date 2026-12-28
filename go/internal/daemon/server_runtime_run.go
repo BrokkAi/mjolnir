@@ -26,7 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Logs how long each web viewer startup step took, and the total so far.
@@ -114,20 +113,12 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
-func checkLaunchWorkerSource(targetID string, bundleID *string) error {
+func checkLaunchWorkerSource(targetID, bundleID string) error {
 	loaded, err := controller.ControllerLoad()
 	if err != nil {
 		return err
 	}
-	bundle := ""
-	if bundleID != nil {
-		bundle = *bundleID
-	}
-	template, err := controller.SessionTarget(&loaded.Config, bundle, targetID, core.ProcessExecutor{})
-	if err != nil {
-		return err
-	}
-	return controller.WorkerSourceRefusal(targetID, workerstaging.WorkerSourceProblem(template, core.ProcessExecutor{}))
+	return loaded.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
 }
 
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {

@@ -98,8 +98,9 @@ const (
 func DefaultSessionTTL() time.Duration { return defaultSessionTTL }
 
 // WorkerSourceCheck reports why a target cannot supply a worker for a bundle.
-// It may probe a bare SSH host, so callers run it off the request goroutine.
-type WorkerSourceCheck func(targetID string, bundleID *string) error
+// New always names a bundle. The check may probe a bare SSH host, so callers
+// run it off the request goroutine.
+type WorkerSourceCheck func(targetID, bundleID string) error
 
 // ServerRequests are the action requests forwarded to the daemon admission
 // supervisor.
@@ -287,7 +288,7 @@ func (o *ServerOptions) SetAPIToken(token string) { o.apiToken = token }
 // drive sessions through. Without it those routes answer 503.
 func (o *ServerOptions) SetSubagentBackend(backend SubagentBackend) { o.subagent = backend }
 
-// SetWorkerSourceCheck installs the worker check for New and Move.
+// SetWorkerSourceCheck installs the worker check for New.
 // Resume resolves worker requirements in the daemon after choosing its route.
 func (o *ServerOptions) SetWorkerSourceCheck(check WorkerSourceCheck) { o.workerSourceCheck = check }
 

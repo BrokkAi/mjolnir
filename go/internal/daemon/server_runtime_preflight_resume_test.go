@@ -114,7 +114,7 @@ func TestResumePreflightsAgreeWithResumeForMissingWorkerBinary(t *testing.T) {
 			}
 			wantRefusal(t, "web preflight", web, resume.words)
 			wantRefusal(t, "terminal preflight", tui, resume.words)
-			wantRefusal(t, "launch", resumeAnswer(checkLaunchWorkerSource(target, &session.BundleID)), resume.words)
+			wantRefusal(t, "launch", resumeAnswer(checkLaunchWorkerSource(target, session.BundleID)), resume.words)
 		})
 	}
 	// A valid local override precedes the still-unusable download settings.
@@ -152,7 +152,7 @@ func TestLaunchWorkerSourceSeparatesReplacedControllerFromPinIO(t *testing.T) {
 		}
 	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: entries})
-	err = checkLaunchWorkerSource(target, nil)
+	err = checkLaunchWorkerSource(target, "")
 	var pathErr *os.PathError
 	if _, refused := core.RefusalOf(err); refused || !errors.As(err, &pathErr) || pathErr.Path != dir {
 		t.Fatalf("expected a private pin read error, got %v", err)

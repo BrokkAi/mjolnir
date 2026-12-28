@@ -487,9 +487,11 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
 				return err
 			}
+		case ControllerActionNew:
+			return requireWorkerSource(ctx, state, typed)
 		default:
 		}
-		return requireWorkerSource(ctx, state, snapshot, action)
+		return nil
 	}
 	if decidesOnConfiguration(action) {
 		current, err := currentViewerSnapshot(state)
@@ -515,39 +517,21 @@ func decidesOnConfiguration(action ControllerAction) bool {
 	}
 }
 
-// requireWorkerSource refuses a New or Move whose target has no worker
+// requireWorkerSource refuses a New whose target has no worker
 // binary the daemon can install, the way a missing runtime is refused: at
 // admission, with the reason, instead of admitting the session and failing it
-// seconds later.
+// seconds later. Move revalidates under controller admission.
 //
 // Which worker a bare SSH host needs depends on its operating system, which
 // only the host can say, so the check may contact it; it runs off the request
 // goroutine. A server built without a check (tests, the viewer alone) admits.
-func requireWorkerSource(ctx context.Context, state *serverState, snapshot *ViewerSnapshot, action ControllerAction) error {
+func requireWorkerSource(ctx context.Context, state *serverState, action ControllerActionNew) error {
 	check := state.workerSourceCheck
 	if check == nil {
 		return nil
 	}
-	var target string
-	var bundleID *string
-	switch typed := action.(type) {
-	case ControllerActionNew:
-		target, bundleID = typed.TargetID, &typed.BundleID
-	case ControllerActionMove:
-		selection := typed.Request.Preparation.Selection
-		if selection.TargetTemplateID == nil {
-			return nil
-		}
-		target = *selection.TargetTemplateID
-		if session := snapshot.Sessions.Rows.GetShared(selection.SessionID); session != nil {
-			id := session.BundleID
-			bundleID = &id
-		}
-	default:
-		return nil
-	}
 	answered := make(chan error, 1)
-	go func() { answered <- check(target, bundleID) }()
+	go func() { answered <- check(action.TargetID, action.BundleID) }()
 	select {
 	case err := <-answered:
 		if err == nil {
@@ -556,7 +540,7 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 		if refusal, ok := core.RefusalOf(err); ok {
 			return apiErrorFromCallerRefusal(refusal)
 		}
-		slog.Error("worker source check failed", "target", target, "error", err)
+		slog.Error("worker source check failed", "target", action.TargetID, "error", err)
 		return newApiErrorf(http.StatusInternalServerError, "the controller could not start this action")
 	case <-ctx.Done():
 		return apiErrorControllerUnavailable()

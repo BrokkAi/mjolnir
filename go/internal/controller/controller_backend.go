@@ -480,6 +480,16 @@ func SessionTarget(config *core.Config, bundleID string, targetID string, execut
 	return config.SessionTarget(&bundleID, targetID, platform)
 }
 
+// CheckLaunchWorkerSource checks availability for New and parked Moves
+// without downloading the worker before admission.
+func (c *Controller) CheckLaunchWorkerSource(targetID, bundleID string, executor core.CommandExecutor) error {
+	template, err := SessionTarget(&c.Config, bundleID, targetID, executor)
+	if err != nil {
+		return err
+	}
+	return WorkerSourceRefusal(targetID, workerstaging.WorkerSourceProblem(template, executor))
+}
+
 // WorkerSourceRefusal gives New, Move and Resume the same recovery guidance.
 // Paths and download settings belong only in the cause. Operational failures
 // stay ordinary errors for the caller to log.

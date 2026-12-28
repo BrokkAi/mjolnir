@@ -221,7 +221,7 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&FakeBackend{})
-	server.options.SetWorkerSourceCheck(func(target string, _ *string) error {
+	server.options.SetWorkerSourceCheck(func(target, _ string) error {
 		if target != "podman" {
 			return nil
 		}
@@ -242,23 +242,33 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	}
 }
 
-func TestWorkerSourceFailureKeepsPrivatePathsOutOfNewAndMove(t *testing.T) {
+func TestWorkerSourceFailureKeepsPrivatePathsOutOfNewButMoveReachesDaemon(t *testing.T) {
 	snapshot := sampleSnapshot()
 	firstSession(&snapshot).Capabilities.MoveSession = true
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&FakeBackend{})
-	server.options.SetWorkerSourceCheck(func(string, *string) error {
+	server.options.SetWorkerSourceCheck(func(target, bundle string) error {
+		if target != "podman" || bundle != "hel" {
+			t.Errorf("worker check got target=%q bundle=%q", target, bundle)
+		}
 		return &os.PathError{Op: "open", Path: "/private/worker-cache", Err: os.ErrPermission}
 	})
 	app := serve(server.options)
-	check := func(response *httptest.ResponseRecorder) {
-		t.Helper()
-		if response.Code != http.StatusInternalServerError || jsonBody(t, response)["error"] != "the controller could not start this action" || strings.Contains(response.Body.String(), "worker-cache") {
-			t.Fatalf("response = %d %s", response.Code, response.Body)
-		}
+	response := startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`)
+	if response.Code != http.StatusInternalServerError || jsonBody(t, response)["error"] != "the controller could not start this action" || strings.Contains(response.Body.String(), "worker-cache") {
+		t.Fatalf("new response = %d %s", response.Code, response.Body)
 	}
-	check(startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`))
-	check(request(app, http.MethodPost, "/api/v1/actions", map[string]string{"Cookie": loginCookie(t, app), "Content-Type": "application/json"}, confirmedMoveBody))
+
+	done := startViewerRequest(app, http.MethodPost, "/api/v1/actions", map[string]string{"Cookie": loginCookie(t, app), "Content-Type": "application/json"}, confirmedMoveBody)
+	moveRequest := receiveAction(t, server.actions)
+	move, ok := moveRequest.Action.(ControllerActionMove)
+	if !ok || move.Request.Preparation.Selection.TargetTemplateID == nil || *move.Request.Preparation.Selection.TargetTemplateID != "podman" {
+		t.Fatalf("action = %#v, want Move to current target podman", moveRequest.Action)
+	}
+	moveRequest.Reply.Send(AcceptedOutcome())
+	if result := awaitResponse(t, done); result.Code != http.StatusAccepted {
+		t.Fatalf("move response = %d %s, want daemon acceptance", result.Code, result.Body)
+	}
 }
 
 // A failed launch's Resume that names another target is the daemon's to
@@ -277,7 +287,7 @@ func TestARetryNamingAnotherTargetReachesTheDaemonBeforeAnyHostIsAsked(t *testin
 		if !firstSession(snapshot).FailedLaunchRetry {
 			t.Fatal("the failed launch is not retryable")
 		}
-	}, "", func(target string, _ *string) error {
+	}, "", func(target, _ string) error {
 		probed <- target
 		return core.RefusalUnusable("the requested host has no worker")
 	})

@@ -666,7 +666,7 @@ func TestResumeDefersRunningAndFailedSessionsToDaemon(t *testing.T) {
 				session.Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
 				session.MoveRecovery = sessionsFailedMove()
 			}
-		}, "", func(target string, _ *string) error {
+		}, "", func(target, _ string) error {
 			t.Errorf("server checked worker on %s before the daemon chose how to resume", target)
 			return nil
 		})

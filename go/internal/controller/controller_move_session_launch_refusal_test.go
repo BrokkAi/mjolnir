@@ -106,3 +106,65 @@ func TestPrepareMoveLaunchSite(t *testing.T) {
 		})
 	}
 }
+
+func TestMoveWorkerSource(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_WORKER_SOURCE_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindCodex, t.TempDir())
+	defer fixture.Drop()
+	c := &fixture.Controller
+	ctx := t.Context()
+	catalog := profilecatalog.NewProfileCatalog(ctx)
+	changed := InPlaceOperation(c, InPlaceDestinationProfile).Selection
+	source := c.State.Sessions.GetMut(changed.SessionID)
+	source.ProjectDirectory = nil // Container sessions use the workspace checkout.
+	requireNoError(t, store.SaveSession(source))
+	prepare := func(s core.MoveSelection) (core.MovePreparation, error) {
+		return c.PrepareMoveSessionControlled(ctx, catalog, s, failingExecutor{}, nil, nil)
+	}
+	missing := filepath.Join(t.TempDir(), "private-worker")
+	requireRefusal := func(err error) {
+		t.Helper()
+		r, ok := core.RefusalOf(err)
+		if !ok || r.Kind() != core.RefusalKindUnusable || !strings.Contains(err.Error(), "Fix or unset MJ_WORKER_BINARY") || strings.Contains(err.Error(), "private-worker") {
+			t.Fatalf("expected actionable worker refusal without private path, got %v", err)
+		}
+	}
+	// A live worker can switch profiles even if its binary is no longer available.
+	t.Setenv("MJ_WORKER_BINARY", missing)
+	_, err := prepare(changed)
+	requireNoError(t, err)
+	c.Config.Targets["other"] = parkContainerTemplate()
+	reconstruct := changed
+	reconstruct.TargetTemplateID = fixtureStr("other")
+	_, err = prepare(reconstruct)
+	requireRefusal(err)
+
+	source.State = core.SessionStateParked
+	requireNoError(t, store.SaveSession(source))
+	_, err = prepare(InPlaceOperation(c, InPlaceSourceProfile).Selection)
+	requireNoError(t, err)
+	// A parked profile change needs a new worker at acceptance.
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
+	prepared, err := prepare(changed)
+	requireNoError(t, err)
+	t.Setenv("MJ_WORKER_BINARY", missing)
+	admission := store.SessionAdmission(changed.SessionID)
+	_, err = c.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
+		Preparation: prepared, AcknowledgeInterruption: true,
+	}, nil, failingExecutor{}, nil, func() {
+		t.Fatal("accepted parked Move without a worker")
+	}, LifecycleWorker{}, nil)
+	requireRefusal(err)
+
+	cross := TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindClaude, t.TempDir())
+	defer cross.Drop()
+	selection := InPlaceOperation(&cross.Controller, InPlaceDestinationProfile).Selection
+	live := cross.Controller.State.Sessions.GetMut(selection.SessionID)
+	live.ProjectDirectory = nil
+	requireNoError(t, store.SaveSession(live))
+	_, err = cross.Controller.PrepareMoveSessionControlled(ctx, catalog, selection, failingExecutor{}, nil, nil)
+	requireRefusal(err)
+}
