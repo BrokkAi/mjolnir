@@ -158,9 +158,13 @@ func runStandInDocker(args []string) (int, error) {
 	if root == "" || shell == "" {
 		return 125, fmt.Errorf("%s and %s must name the container's file system and shell", standInContainerRootKey, standInContainerShellKey)
 	}
+	container, err := core.ResourceName(core.LatchRelaySession)
+	if err != nil {
+		return 125, err
+	}
 	if len(args) == 3 && args[0] == "container" && args[1] == "inspect" {
-		fmt.Printf(`[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"running"}}]`+"\n",
-			core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
+		fmt.Printf(`[{"Id":"%064d","Name":%q,"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"running"}}]`+"\n",
+			1, container, core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
 		return 0, nil
 	}
 	if len(args) == 6 && slices.Equal(args[:5], []string{"container", "ls", "--all", "--no-trunc", "--format"}) {
@@ -171,10 +175,6 @@ func runStandInDocker(args []string) (int, error) {
 			suffix = "|running"
 		default:
 			return 125, fmt.Errorf("unexpected container listing %q", args)
-		}
-		container, err := core.ResourceName(core.LatchRelaySession)
-		if err != nil {
-			return 125, err
 		}
 		fmt.Printf("%064d %s%s\n", 1, container, suffix)
 		return 0, nil

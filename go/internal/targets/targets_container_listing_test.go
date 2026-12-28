@@ -88,16 +88,17 @@ func TestPodmanListingEvidence(t *testing.T) {
 	}
 	for label, json := range map[string]string{
 		"malformed": "[", "null": "null", "object": row, "null row": "[null]",
-		"invalid UTF-8":    "[" + strings.Replace(row, name, "\xff", 1) + "]",
-		"bad ID":           "[" + strings.NewReplacer(id, "bogus", name, "other").Replace(row) + "]",
-		"unreadable names": "[" + strings.Replace(row, fmt.Sprintf("[%q]", name), "null", 1) + "]",
-		"unreadable state": "[" + strings.Replace(row, "exited", "", 1) + "]",
-		"unreadable owner": "[" + strings.Replace(row, fmt.Sprintf("%q", testSession), "42", 1) + "]",
-		"ambiguous prefix": "[" + row + "," + strings.NewReplacer(id, id[:63]+"0", name, "other").Replace(row) + "]",
+		"invalid UTF-8":       "[" + strings.Replace(row, name, "\xff", 1) + "]",
+		"bad ID":              "[" + strings.NewReplacer(id, "bogus", name, "other").Replace(row) + "]",
+		"unreadable names":    "[" + strings.Replace(row, fmt.Sprintf("[%q]", name), "null", 1) + "]",
+		"unreadable state":    "[" + strings.Replace(row, "exited", "", 1) + "]",
+		"unreadable owner":    "[" + strings.Replace(row, fmt.Sprintf("%q", testSession), "42", 1) + "]",
+		"prefix used as name": "[" + strings.NewReplacer(id, strings.Repeat("f", 64), name, id[:12]).Replace(row) + "]",
+		"ambiguous prefix":    "[" + row + "," + strings.NewReplacer(id, id[:63]+"0", name, "other").Replace(row) + "]",
 	} {
 		t.Run(label, func(t *testing.T) {
 			target := p
-			if label == "ambiguous prefix" {
+			if label == "ambiguous prefix" || label == "prefix used as name" {
 				target = prefix
 			}
 			if _, err := target.State(listingExecutor(t, listingStep{listingCommand("podman"), podmanOutput(json)})); err == nil {
@@ -166,18 +167,22 @@ func TestBorrowedContainerBeforeExec(t *testing.T) {
 					steps = append(steps, listingStep{listingCommand(engine), recoveryPodmanList(name, tc.state, tc.session, "true")})
 					args = []string{"sh", "-c", ":"}
 				} else {
-					host := func(action string) core.CommandSpec {
-						return p.endpoint.HostCommand(core.SshTrafficClassControl, core.EngineCommand(engine, []string{"container", action, name}))
+					host := func(action, operand string) core.CommandSpec {
+						return p.endpoint.HostCommand(core.SshTrafficClassControl, core.EngineCommand(engine, []string{"container", action, operand}))
 					}
+					operand := name
 					if engine == "docker" {
-						steps = append(steps, listingStep{listingCommand(engine), podmanOutput(strings.Repeat("a", 64) + " " + name + "\n")})
+						operand = recoveryListedID
+						steps = append(steps, listingStep{listingCommand(engine), podmanOutput(recoveryListedID + " " + name + "\n")})
 					} else {
-						steps = append(steps, listingStep{host("exists"), podmanOutput("")})
+						steps = append(steps, listingStep{host("exists", name), podmanOutput("")})
 					}
-					steps = append(steps, listingStep{host("inspect"), podmanInspection(tc.state, tc.session, "true")})
+					steps = append(steps, listingStep{host("inspect", operand), podmanInspection(name, tc.state, tc.session, "true")})
 				}
 				if tc.probe != nil {
-					steps = append(steps, listingStep{core.LocatorCommand(core.SshTrafficClassControl, locator, args), *tc.probe})
+					resolved := *locator
+					resolved.ContainerID = recoveryListedID
+					steps = append(steps, listingStep{core.LocatorCommand(core.SshTrafficClassControl, &resolved, args), *tc.probe})
 				}
 				a, err := p.Availability(listingExecutor(t, steps...), tc.check)
 				if (err == nil) != tc.reachable || (err == nil && a != TargetAvailabilityReachable) {

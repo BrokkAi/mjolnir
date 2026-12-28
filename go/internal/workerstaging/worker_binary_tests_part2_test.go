@@ -998,7 +998,7 @@ func TestCheckpointWorkerStopRestoresAStoppedPodmanTargetFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	listing := fmt.Appendf(nil, `[{"ID":"%064x","Names":[%q],"Labels":{"dev.mj.managed":"true","dev.mj.session":%q},"State":"exited"}]`, 1, containerID, session)
-	running := fmt.Appendf(nil, `[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"State":{"Status":"running"}}]`, session)
+	running := fmt.Appendf(nil, `[{"Id":"%064x","Name":%q,"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"State":{"Status":"running"}}]`, 1, containerID, session)
 	outputs := []core.CommandOutput{{Stdout: listing}, {}, {Stdout: running}, {}, {}}
 	var recorder commandRecorder
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {

@@ -3,7 +3,6 @@
 package targets
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -141,11 +140,9 @@ func relayProxyPlan(locator *core.TargetsTargetLocator, sessionID string, class 
 	}, nil
 }
 
-// TargetRecoveryPlan describes safe recovery for a container that belongs to
-// an active session; nil means no plan. The
-// inspect command is deliberately separate from `exec`: a host crash can
-// leave the container present but stopped, where `exec` cannot distinguish
-// that state from other transport failures.
+// TargetRecoveryPlan describes recovery for a session's own container.
+// A host crash can leave it present but stopped. Inspect the engine state
+// before entering it because a failed exec alone cannot prove that state.
 func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*core.TargetRecoveryPlan, error) {
 	if err := core.VerifyLocator(locator, sessionID); err != nil {
 		return nil, err
@@ -166,56 +163,37 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	if !ok {
 		return nil
 	}
-	containerID := endpoint.ContainerID
-	var exists, inspect, start core.CommandSpec
-	var probe, stop *core.CommandSpec
+	var args []string
 	switch endpoint.Engine {
 	case "podman":
-		exists = core.NewCommandSpec("podman", []string{"container", "ls", "--all", "--no-trunc", "--format", "json"}).
-			WithPurpose("check for Mjolnir session container")
-		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
-			WithPurpose("inspect Mjolnir session container")
-		probeCmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", ":"}).
-			WithPurpose("probe running Mjolnir session container")
-		probe = &probeCmd
-		stopCmd := endpoint.HostCommand(core.SshTrafficClassControl,
-			core.NewCommandSpec("podman", []string{"stop", "--time", "0", containerID}).
-				WithPurpose("stop stale Mjolnir session container"))
-		stop = &stopCmd
-		start = core.NewCommandSpec("podman", []string{"start", containerID}).
-			WithPurpose("start stopped Mjolnir session container")
+		args = []string{"container", "ls", "--all", "--no-trunc", "--format", "json"}
 	case "docker":
-		exists = core.NewCommandSpec("docker", []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}).
-			WithPurpose("check for Mjolnir Docker session container")
-		inspect = core.NewCommandSpec("docker", []string{"container", "inspect", containerID}).
-			WithPurpose("inspect Mjolnir Docker session container")
-		start = core.NewCommandSpec("docker", []string{"start", containerID}).
-			WithPurpose("start stopped Mjolnir Docker session container")
+		args = []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}
 	case "container":
 		return nil
 	case core.MicrovmEngine:
-		exists = core.EngineCommand(core.MicrovmEngine, []string{"container", "exists", containerID}).
-			WithPurpose("check for remote Mjolnir session sandbox")
-		inspect = core.EngineCommand(core.MicrovmEngine, []string{"container", "inspect", containerID}).
-			WithPurpose("inspect remote Mjolnir session sandbox")
-		start = core.EngineCommand(core.MicrovmEngine, []string{"start", containerID}).
-			WithPurpose("start stopped remote Mjolnir session sandbox")
+		args = []string{"container", "exists", endpoint.ContainerID}
 	default:
 		panic("unknown container engine")
 	}
-	exists = endpoint.HostCommand(core.SshTrafficClassControl, exists)
-	inspect = endpoint.HostCommand(core.SshTrafficClassControl, inspect)
-	start = endpoint.HostCommand(core.SshTrafficClassControl, start)
 	return &core.TargetRecoveryPlan{
 		Endpoint:     endpoint,
-		Exists:       exists,
-		Inspect:      inspect,
-		Probe:        probe,
-		Stop:         stop,
-		Start:        start,
+		Exists:       recoveryCommand(endpoint, "check for", args...),
 		SessionID:    ownerID,
 		ContainerKey: containerRecoveryKey(endpoint),
 	}
+}
+
+func recoveryCommand(endpoint core.ContainerEndpoint, action string, args ...string) core.CommandSpec {
+	subject := "Mjolnir session container"
+	switch endpoint.Engine {
+	case "docker":
+		subject = "Mjolnir Docker session container"
+	case core.MicrovmEngine:
+		subject = "remote Mjolnir session sandbox"
+	}
+	return endpoint.HostCommand(core.SshTrafficClassControl,
+		core.EngineCommand(endpoint.Engine, args).WithPurpose(action+" "+subject))
 }
 
 func containerRecoveryKey(endpoint core.ContainerEndpoint) string {
@@ -326,9 +304,6 @@ type ParkedContainer struct {
 	endpoint core.ContainerEndpoint
 	// plan is nil for an Apple container, which has no inspection plan.
 	plan *core.TargetRecoveryPlan
-	// Only a check before entering needs to probe Docker or Nitro. A parked
-	// wake can inspect either before it has permission to enter the container.
-	execProbe *core.CommandSpec
 }
 
 // ParkedContainerOf is the container behind locator; nil for a bare target.
@@ -344,16 +319,7 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 	if locator.BorrowedFrom != nil {
 		owner = *locator.BorrowedFrom
 	}
-	p := &ParkedContainer{owner: owner, endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}
-	if p.plan != nil {
-		p.execProbe = p.plan.Probe
-		if p.execProbe == nil {
-			cmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"true"}).
-				WithPurpose("probe running Mjolnir session container")
-			p.execProbe = &cmd
-		}
-	}
-	return p, nil
+	return &ParkedContainer{owner: owner, endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
 }
 
 // ContainerCheck distinguishes evidence of retention from checks before
@@ -375,10 +341,12 @@ func (p *ParkedContainer) Availability(executor core.CommandExecutor, check Cont
 	var err error
 	switch check {
 	case CheckRetention:
-		_, missing, err = observeRecoveryTarget(executor, p.plan, true)
+		var observed *recoveryObservation
+		observed, err = observeRecoveryTarget(executor, p.plan)
+		missing = observed == nil
 	case CheckBeforeExec:
 		var state ContainerState
-		state, err = p.stateWithProbe(executor, p.execProbe)
+		state, err = p.stateWithProbe(executor, true)
 		missing = state == ContainerStateMissing || state == ContainerStateRemovalInterrupted
 		if err == nil && !missing && state != ContainerStateRunning {
 			return 0, errors.New("the session container is not running. Start the owning session before trying again")
@@ -411,17 +379,17 @@ func (p *ParkedContainer) ConfirmedMissing(executor core.CommandExecutor) (bool,
 		state, err := p.appleContainerState(executor)
 		return err == nil && state == ContainerStateMissing, err
 	}
-	_, missing, err := observeRecoveryTarget(executor, p.plan, false)
+	row, err := findRecoveryTarget(executor, p.plan)
 	if errors.Is(err, ErrContainerRemovalInterrupted) {
 		return true, nil
 	}
-	return missing, err
+	return row == nil && err == nil, err
 }
 
 // StateWithoutExec checks ownership and engine state without entering a
 // running container. Resume preflight needs only evidence of retention.
 func (p *ParkedContainer) StateWithoutExec(executor core.CommandExecutor) (ContainerState, error) {
-	return p.stateWithProbe(executor, nil)
+	return p.stateWithProbe(executor, false)
 }
 
 // State inspects the container without starting it. It serializes behind any
@@ -431,6 +399,10 @@ func (p *ParkedContainer) StateWithoutExec(executor core.CommandExecutor) (Conta
 // stopped container, the caller may start it only while it owns the session's
 // lifecycle, which excludes a stop by Mjolnir that is still running.
 func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, error) {
+	return p.stateWithProbe(executor, p.endpoint.Engine == "podman")
+}
+
+func (p *ParkedContainer) stateWithProbe(executor core.CommandExecutor, probe bool) (ContainerState, error) {
 	if p.plan == nil {
 		return p.appleContainerState(executor)
 	}
@@ -439,16 +411,23 @@ func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, 
 		return 0, err
 	}
 	defer unlock()
-	return recoveryTargetState(executor, p.plan)
-}
-
-func (p ParkedContainer) stateWithProbe(executor core.CommandExecutor, probe *core.CommandSpec) (ContainerState, error) {
-	if p.plan != nil {
-		plan := *p.plan
-		plan.Probe = probe
-		p.plan = &plan
+	observed, err := observeRecoveryTarget(executor, p.plan)
+	switch {
+	case errors.Is(err, ErrContainerRemovalInterrupted):
+		return ContainerStateRemovalInterrupted, nil
+	case err != nil:
+		return 0, err
+	case observed == nil:
+		return ContainerStateMissing, nil
 	}
-	return p.State(executor)
+	state, err := observed.runtimeState(executor, probe)
+	if err != nil {
+		return 0, err
+	}
+	if state == recoveryInspectRunning {
+		return ContainerStateRunning, nil
+	}
+	return ContainerStateStopped, nil
 }
 
 // Start starts the container when it is stopped.
@@ -489,9 +468,7 @@ var ErrContainerStopping = errors.New("the container is stopping. Wait for it to
 type recoveryInspectState int
 
 const (
-	recoveryInspectMissing recoveryInspectState = iota
-	recoveryInspectRemovalInterrupted
-	recoveryInspectStopped
+	recoveryInspectStopped recoveryInspectState = iota
 	// recoveryInspectStopping is a Podman container whose stop was interrupted
 	// or is made by someone else. It never runs again by itself, and Podman
 	// refuses to start it until the stop is finished.
@@ -510,7 +487,7 @@ var ErrContainerRemovalInterrupted = errors.New("the removal of this session's c
 // transport failures, and transitional states fail without running the
 // start command. When Podman still reports "running" for a container whose
 // conmon died prematurely, or "stopping" after an interrupted stop, it
-// reconciles the state via Stop first. The caller owns the session's lifecycle,
+// reconciles the state with a Podman stop first. The caller owns the session's lifecycle,
 // so no stop by Mjolnir is still running.
 func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (core.TargetRecoveryOutcome, error) {
 	if plan == nil {
@@ -521,39 +498,44 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 		return 0, err
 	}
 	defer unlock()
-	state, err := recoveryTargetDetailedState(executor, plan)
+	observed, err := observeRecoveryTarget(executor, plan)
+	if err != nil {
+		return 0, err
+	}
+	if observed == nil {
+		return core.TargetRecoveryOutcomeMissing, nil
+	}
+	podman := observed.Engine == "podman"
+	state, err := observed.runtimeState(executor, podman)
 	if err != nil {
 		return 0, err
 	}
 	switch state {
-	case recoveryInspectMissing:
-		return core.TargetRecoveryOutcomeMissing, nil
-	case recoveryInspectRemovalInterrupted:
-		return 0, ErrContainerRemovalInterrupted
 	case recoveryInspectRunning:
 		return core.TargetRecoveryOutcomeAlreadyRunning, nil
 	case recoveryInspectStaleRunning, recoveryInspectStopping:
-		if err := reconcileStaleRunningTarget(executor, plan); err != nil {
+		if err := observed.reconcileStaleRunningTarget(executor, plan); err != nil {
 			return 0, err
 		}
 	case recoveryInspectStopped:
 	}
-	output, err := executor.Execute(&plan.Start)
+	start := recoveryCommand(observed.ContainerEndpoint, "start stopped", "start", observed.ContainerID)
+	output, err := executor.Execute(&start)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := core.CheckedCommandOutput(&plan.Start, output); err != nil {
+	if _, err := core.CheckedCommandOutput(&start, output); err != nil {
 		return 0, fmt.Errorf("start confirmed stopped container session target: %w", err)
 	}
-	after, err := inspectRecoveryTarget(executor, plan)
+	after, err := inspectRecoveryTarget(executor, plan, observed.ContainerID)
 	if err != nil {
 		return 0, fmt.Errorf("verify container session target after starting it: %w", err)
 	}
-	if after != "running" {
-		return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after))
+	if after.status != "running" {
+		return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after.status))
 	}
-	if plan.Probe != nil {
-		probed, err := probeRecoveryTarget(executor, plan)
+	if podman {
+		probed, err := after.probe(executor)
 		if err != nil {
 			return 0, fmt.Errorf("verify container session target after starting it: %w", err)
 		}
@@ -564,54 +546,23 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	return core.TargetRecoveryOutcomeStarted, nil
 }
 
-// recoveryTargetState checks that the container exists and belongs to the
-// plan's session, and fails for a state that cannot be started. A stale
-// reported-running or a stopping Podman container maps to
-// ContainerStateStopped without mutating it so callers decide whether to start
-// it.
-func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (ContainerState, error) {
-	state, err := recoveryTargetDetailedState(executor, plan)
-	if err != nil {
-		return 0, err
-	}
-	switch state {
-	case recoveryInspectMissing:
-		return ContainerStateMissing, nil
-	case recoveryInspectRemovalInterrupted:
-		return ContainerStateRemovalInterrupted, nil
-	case recoveryInspectRunning:
-		return ContainerStateRunning, nil
-	default:
-		return ContainerStateStopped, nil
-	}
-}
-
-func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (recoveryInspectState, error) {
-	status, missing, err := observeRecoveryTarget(executor, plan, true)
-	switch {
-	case errors.Is(err, ErrContainerRemovalInterrupted):
-		return recoveryInspectRemovalInterrupted, nil
-	case err != nil:
-		return 0, err
-	case missing:
-		return recoveryInspectMissing, nil
-	}
+func (o *recoveryObservation) runtimeState(executor core.CommandExecutor, probe bool) (recoveryInspectState, error) {
 	// Every other engine finishes a stop by itself.
-	if status == "stopping" && plan.Stop != nil {
+	if o.status == "stopping" && o.Engine == "podman" {
 		return recoveryInspectStopping, nil
 	}
-	switch status {
+	switch o.status {
 	case "running":
-		if plan.Probe == nil {
+		if !probe {
 			return recoveryInspectRunning, nil
 		}
-		return probeRecoveryTarget(executor, plan)
+		return o.probe(executor)
 	case "created", "initialized", "stopped", "exited":
 		return recoveryInspectStopped, nil
 	case "paused", "removing", "stopping", "unknown":
-		return 0, fmt.Errorf("refusing to start container session target in %s state", core.RustDebugString(status))
+		return 0, fmt.Errorf("refusing to start container session target in %s state", core.RustDebugString(o.status))
 	}
-	return 0, fmt.Errorf("container session target reported unexpected state %s", core.RustDebugString(status))
+	return 0, fmt.Errorf("container session target reported unexpected state %s", core.RustDebugString(o.status))
 }
 
 var ociContainerNotRunningPattern = regexp.MustCompile(`^(?i)(?:the\s+)?container\s+(?:[` + "`" + `'"][0-9a-zA-Z_.-]+[` + "`" + `'"]|mj-[0-9a-zA-Z_.-]+|[0-9a-f]{12,64})\s+is not running$`)
@@ -678,19 +629,23 @@ func isOciContainerNotRunning(stderr string) bool {
 	return false
 }
 
-func probeRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (recoveryInspectState, error) {
-	probe := plan.Probe
-	output, err := executor.Execute(probe)
+func (o *recoveryObservation) probe(executor core.CommandExecutor) (recoveryInspectState, error) {
+	args := []string{"true"}
+	if o.Engine == "podman" {
+		args = []string{"sh", "-c", ":"}
+	}
+	probe := o.ExecCommand(core.SshTrafficClassControl, args).WithPurpose("probe running Mjolnir session container")
+	output, err := executor.Execute(&probe)
 	if err != nil {
 		return 0, fmt.Errorf("probe running container session target: %w", err)
 	}
 	if output.Status == 0 {
 		return recoveryInspectRunning, nil
 	}
-	if plan.Stop != nil && isOciContainerNotRunning(core.LossyUTF8(output.Stderr)) {
+	if o.Engine == "podman" && isOciContainerNotRunning(core.LossyUTF8(output.Stderr)) {
 		return recoveryInspectStaleRunning, nil
 	}
-	if _, err := core.CheckedCommandOutput(probe, output); err != nil {
+	if _, err := core.CheckedCommandOutput(&probe, output); err != nil {
 		return 0, fmt.Errorf("probe running container session target: %w", err)
 	}
 	panic("unreachable: a successful checked command has status zero")
@@ -702,22 +657,20 @@ func probeRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecover
 // container's files. Podman exits nonzero with
 // ErrConmonDead ("conmon exited prematurely") even after reconciling the state,
 // so the post-stop inspection decides whether Start may proceed.
-func reconcileStaleRunningTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) error {
-	if plan.Stop == nil {
-		return errors.New("container session target reported running but is not running")
-	}
-	stopOutput, err := executor.Execute(plan.Stop)
+func (o *recoveryObservation) reconcileStaleRunningTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) error {
+	stop := recoveryCommand(o.ContainerEndpoint, "stop stale", "stop", "--time", "0", o.ContainerID)
+	stopOutput, err := executor.Execute(&stop)
 	if err != nil {
 		return fmt.Errorf("stop stale running container session target: %w", err)
 	}
-	afterStop, err := inspectRecoveryTarget(executor, plan)
+	afterStop, err := inspectRecoveryTarget(executor, plan, o.ContainerID)
 	if err != nil {
-		if _, stopErr := core.CheckedCommandOutput(plan.Stop, stopOutput); stopErr != nil {
+		if _, stopErr := core.CheckedCommandOutput(&stop, stopOutput); stopErr != nil {
 			return fmt.Errorf("stop stale running container session target: %w (re-inspect: %v)", stopErr, err)
 		}
 		return fmt.Errorf("verify container session target after stopping stale state: %w", err)
 	}
-	switch afterStop {
+	switch afterStop.status {
 	case "created", "initialized", "stopped", "exited":
 		if stopOutput.Status != 0 {
 			slog.Warn("reconciled stale running container before start",
@@ -726,55 +679,11 @@ func reconcileStaleRunningTarget(executor core.CommandExecutor, plan *core.Targe
 		}
 		return nil
 	case "paused", "removing", "stopping", "unknown":
-		return fmt.Errorf("refusing to start container session target in %s state", core.RustDebugString(afterStop))
+		return fmt.Errorf("refusing to start container session target in %s state", core.RustDebugString(afterStop.status))
 	default:
-		if _, stopErr := core.CheckedCommandOutput(plan.Stop, stopOutput); stopErr != nil {
-			return fmt.Errorf("stop stale running container session target (still %s): %w", core.RustDebugString(afterStop), stopErr)
+		if _, stopErr := core.CheckedCommandOutput(&stop, stopOutput); stopErr != nil {
+			return fmt.Errorf("stop stale running container session target (still %s): %w", core.RustDebugString(afterStop.status), stopErr)
 		}
-		return fmt.Errorf("stale container session target still reported %s after stop", core.RustDebugString(afterStop))
+		return fmt.Errorf("stale container session target still reported %s after stop", core.RustDebugString(afterStop.status))
 	}
-}
-
-func inspectRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (string, error) {
-	output, err := executor.Execute(&plan.Inspect)
-	if err != nil {
-		return "", err
-	}
-	output, err = core.CheckedCommandOutput(&plan.Inspect, output)
-	if err != nil {
-		return "", fmt.Errorf("inspect container session target for recovery: %w", err)
-	}
-	var values []any
-	if err := json.Unmarshal(output.Stdout, &values); err != nil {
-		return "", fmt.Errorf("parse container target inspection: %w", err)
-	}
-	if len(values) != 1 {
-		return "", fmt.Errorf("container inspection returned %d targets instead of one", len(values))
-	}
-	target := values[0]
-	labels, _ := recoveryJSONPointer(target, "Config", "Labels").(map[string]any)
-	if err := checkContainerOwnership(labels, plan.SessionID); err != nil {
-		return "", err
-	}
-	state, ok := recoveryJSONPointer(target, "State", "Status").(string)
-	if !ok {
-		return "", errors.New("container session target inspection has no state")
-	}
-	return state, nil
-}
-
-// recoveryJSONPointer is serde_json's Value::pointer over object keys: the value at
-// path, or nil when a step is missing or not an object.
-func recoveryJSONPointer(value any, path ...string) any {
-	for _, key := range path {
-		object, ok := value.(map[string]any)
-		if !ok {
-			return nil
-		}
-		value, ok = object[key]
-		if !ok {
-			return nil
-		}
-	}
-	return value
 }

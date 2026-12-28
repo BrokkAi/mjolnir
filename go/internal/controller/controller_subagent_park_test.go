@@ -271,9 +271,7 @@ func (c *parkContainer) engineAnswer(command *core.CommandSpec) (core.CommandOut
 		if c.foreignLabel {
 			owner = "another-session"
 		}
-		return core.CommandOutput{Stdout: fmt.Appendf(nil,
-			`[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":%q}}]`,
-			core.ManagedLabel, core.SessionLabel, owner, status)}, true
+		return recoveryInspect(c.t, c.owner, owner, status), true
 	case "start stopped Mjolnir Docker session container":
 		if status == "missing" {
 			return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, true

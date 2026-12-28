@@ -116,8 +116,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		if w.started {
 			status = "running"
 		}
-		data, err := json.Marshal([]any{map[string]any{"Config": map[string]any{"Labels": map[string]string{core.ManagedLabel: "true", core.SessionLabel: core.LatchRelaySession}}, "State": map[string]string{"Status": status}}})
-		return core.CommandOutput{Stdout: data}, err
+		return recoveryInspect(w.t, core.LatchRelaySession, core.LatchRelaySession, status), nil
 	case "start stopped Mjolnir Docker session container":
 		w.recordPurpose(command.Purpose)
 		w.started = true

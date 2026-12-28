@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -40,9 +39,7 @@ func TestParkedSuspendPreflightStartsStoppedContainerBeforeProbe(t *testing.T) {
 				if running {
 					state = "running"
 				}
-				data, marshalErr := json.Marshal([]any{map[string]any{"Config": map[string]any{"Labels": map[string]any{core.ManagedLabel: "true", core.SessionLabel: id}}, "State": map[string]any{"Status": state}}})
-				requireNoError(t, marshalErr)
-				return core.CommandOutput{Stdout: data}, nil
+				return recoveryInspect(t, id, id, state), nil
 			case "start stopped Mjolnir session container":
 				if failStart {
 					return core.CommandOutput{Status: 1, Stderr: []byte("start refused")}, nil

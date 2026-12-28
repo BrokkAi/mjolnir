@@ -407,7 +407,7 @@ func TestRecoveryAfterAnInterruptedPodmanStopOrRemoval(t *testing.T) {
 			if err := parked.Start(core.ProcessExecutor{}); err != nil {
 				t.Fatal(err)
 			}
-			if want := "podman [stop] [--time] [0] [" + name + "]; podman [start] [" + name + "]"; changes() != want {
+			if want := "podman [stop] [--time] [0] [" + fakeContainerID + "]; podman [start] [" + fakeContainerID + "]"; changes() != want {
 				t.Fatalf("recovery ran %q, want %q", changes(), want)
 			}
 		})

@@ -459,18 +459,20 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 	}
 	containers := map[string]string{}
 	listing := ""
-	fake := "for argument in \"$@\"; do name=$argument; done\ncase \"$name\" in\n"
+	fake := "for argument in \"$@\"; do container=$argument; done\ncase \"$container\" in\n"
 	for id := range keptStates {
 		name, err := core.ResourceName(id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		containers[id] = name
-		listing += fmt.Sprintf("%064x %s\n", len(containers), name)
-		fake += fmt.Sprintf("  %s) id=%s;;\n", name, id)
+		fullID := fmt.Sprintf("%064x", len(containers))
+		listing += fmt.Sprintf("%s %s\n", fullID, name)
+		fake += fmt.Sprintf(`  %s) echo '[{"Id":%q,"Name":%q,"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"exited"}}]' ;;
+`, fullID, fullID, name, core.ManagedLabel, core.SessionLabel, id)
 	}
 	fake = "if [ \"$1 $2\" = \"container ls\" ]; then printf '%s' '" + listing + "'; exit 0; fi\n" +
-		fake + "  *) exit 1;;\nesac\n" + fmt.Sprintf("printf '[{\"Config\":{\"Labels\":{\"%s\":\"true\",\"%s\":\"%%s\"}},\"State\":{\"Status\":\"exited\"}}]' \"$id\"\n", core.ManagedLabel, core.SessionLabel)
+		fake + "  *) exit 1;;\nesac\n"
 	bin := t.TempDir()
 	core.InstallFakeCommand(bin, "docker", fake)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

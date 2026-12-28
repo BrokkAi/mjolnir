@@ -736,7 +736,7 @@ func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *co
 		case "inspect retained session container":
 			return core.CommandOutput{}, errors.New("container inspection failed")
 		case "inspect Mjolnir Docker session container":
-			answer = `[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"` + id + `"}},"State":{"Status":"running"}}]`
+			return recoveryInspect(t, id, id, "running"), nil
 		case "probe Mjolnir worker daemon liveness":
 			answer = "dead"
 		case "probe Mjolnir worker root":

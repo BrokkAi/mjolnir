@@ -207,10 +207,13 @@ func listedRecoveryContainer(endpoint core.ContainerEndpoint, stdout []byte) (*l
 
 	want := endpoint.ContainerID
 	byID := core.IsRuntimeContainerID(want)
+	if byID {
+		want = strings.ToLower(want)
+	}
 	var match *listedContainer
 	for i := range rows {
 		row := &rows[i]
-		if !core.IsRuntimeContainerID(row.ID) || len(row.Names) == 0 {
+		if !fullRuntimeID(row.ID) || len(row.Names) == 0 {
 			return nil, errors.New("container listing has an unreadable identity")
 		}
 		matches := byID && strings.HasPrefix(row.ID, want)
@@ -220,6 +223,9 @@ func listedRecoveryContainer(endpoint core.ContainerEndpoint, stdout []byte) (*l
 				return nil, errors.New("container listing has an unreadable name")
 			}
 			if name == want {
+				if byID && !matches {
+					return nil, fmt.Errorf("container name %q conflicts with the recorded ID", name)
+				}
 				matches = true
 			}
 		}
@@ -233,45 +239,113 @@ func listedRecoveryContainer(endpoint core.ContainerEndpoint, stdout []byte) (*l
 	return match, nil
 }
 
-// observeRecoveryTarget returns the engine state and whether absence was
-// confirmed. Only an absence-only caller can omit inspection on a match.
-func observeRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan, inspect bool) (state string, missing bool, err error) {
+// A locator may use an ID prefix. Engine observations must supply the full
+// 32-byte ID before we can address a command to that container.
+func fullRuntimeID(id string) bool {
+	return len(id) == 64 && core.IsRuntimeContainerID(id)
+}
+
+// findRecoveryTarget is also the lock-free negative check. Only a successful
+// lookup with no match returns (nil, nil). Docker and Nitro still need an
+// inspection before a positive result can authorize any action.
+func findRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (*listedContainer, error) {
 	output, err := executor.Execute(&plan.Exists)
 	if err != nil {
-		return "", false, fmt.Errorf("check whether container session target exists: %w", err)
+		return nil, fmt.Errorf("check whether container session target exists: %w", err)
 	}
 	if plan.Endpoint.Engine == core.MicrovmEngine && output.Status == 1 {
-		return "", true, nil
+		return nil, nil
 	}
 	if _, err := core.CheckedCommandOutput(&plan.Exists, output); err != nil {
-		return "", false, fmt.Errorf("%w: %w", errContainerUnreachable, err)
+		return nil, fmt.Errorf("%w: %w", errContainerUnreachable, err)
 	}
-	if plan.Endpoint.Engine != core.MicrovmEngine {
-		row, err := listedRecoveryContainer(plan.Endpoint, output.Stdout)
-		if err != nil {
-			return "", false, err
-		}
-		if row == nil {
-			return "", true, nil
-		}
-		if plan.Endpoint.Engine == "podman" {
-			if err := checkContainerOwnership(row.Labels, plan.SessionID); err != nil {
-				return "", false, err
-			}
-			switch row.State {
-			case "":
-				return "", false, errors.New("Podman container listing has no state")
-			case "removing":
-				return "", false, ErrContainerRemovalInterrupted
-			}
-			return row.State, false, nil
-		}
+	if plan.Endpoint.Engine == core.MicrovmEngine {
+		// Nitro's exists command supplies no ID or labels.
+		return &listedContainer{}, nil
 	}
-	if !inspect {
-		return "", false, nil
+	row, err := listedRecoveryContainer(plan.Endpoint, output.Stdout)
+	if err != nil || row == nil || plan.Endpoint.Engine != "podman" {
+		return row, err
 	}
-	state, err = inspectRecoveryTarget(executor, plan)
-	return state, false, err
+	if err := checkContainerOwnership(row.Labels, plan.SessionID); err != nil {
+		return nil, err
+	}
+	switch row.State {
+	case "":
+		return nil, errors.New("Podman container listing has no state")
+	case "removing":
+		return nil, ErrContainerRemovalInterrupted
+	}
+	return row, nil
+}
+
+// recoveryObservation binds one operation to the full ID whose labels we
+// verified. The shared plan keeps its original locator for the next attempt.
+type recoveryObservation struct {
+	core.ContainerEndpoint
+	status string
+}
+
+func observeRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (*recoveryObservation, error) {
+	row, err := findRecoveryTarget(executor, plan)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	if plan.Endpoint.Engine != "podman" {
+		return inspectRecoveryTarget(executor, plan, row.ID)
+	}
+	endpoint := plan.Endpoint
+	endpoint.ContainerID = row.ID
+	return &recoveryObservation{endpoint, row.State}, nil
+}
+
+// Only Nitro's initial inspection needs to resolve the recorded operand.
+// Every later inspection must find the same ID and original generated name.
+func inspectRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan, expectedID string) (*recoveryObservation, error) {
+	endpoint := plan.Endpoint
+	operand := expectedID
+	if endpoint.Engine == core.MicrovmEngine && expectedID == "" {
+		operand = endpoint.ContainerID
+	}
+	inspect := recoveryCommand(endpoint, "inspect", "container", "inspect", operand)
+	output, err := executor.Execute(&inspect)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := core.CheckedCommandOutput(&inspect, output); err != nil {
+		return nil, fmt.Errorf("inspect container session target for recovery: %w", err)
+	}
+	var values []struct {
+		ID, Name string
+		Config   struct{ Labels map[string]any }
+		State    struct{ Status string }
+	}
+	if err := json.Unmarshal(output.Stdout, &values); err != nil {
+		return nil, fmt.Errorf("parse container target inspection: %w", err)
+	}
+	if len(values) != 1 {
+		return nil, fmt.Errorf("container inspection returned %d targets instead of one", len(values))
+	}
+	target := values[0]
+	if err := checkContainerOwnership(target.Config.Labels, plan.SessionID); err != nil {
+		return nil, err
+	}
+	if !fullRuntimeID(target.ID) || expectedID != "" && target.ID != expectedID {
+		return nil, errors.New("container inspection did not confirm the expected runtime ID")
+	}
+	want := endpoint.ContainerID
+	if core.IsRuntimeContainerID(want) {
+		if !strings.HasPrefix(target.ID, strings.ToLower(want)) {
+			return nil, errors.New("inspected container ID does not match the recorded ID")
+		}
+	} else if listedName(target.Name) != want {
+		return nil, errors.New("inspected container no longer has the recorded name")
+	}
+	if target.State.Status == "" {
+		return nil, errors.New("container session target inspection has no state")
+	}
+	endpoint.ContainerID = target.ID
+	return &recoveryObservation{endpoint, target.State.Status}, nil
 }
 
 type TargetAvailability int
@@ -343,7 +417,8 @@ func (p *ParkedContainer) appleContainerState(executor core.CommandExecutor) (Co
 		// Apple container 1.0 moved the status string to status.state.
 		status, ok := row.Status.(string)
 		if !ok {
-			status, _ = recoveryJSONPointer(row.Status, "state").(string)
+			fields, _ := row.Status.(map[string]any)
+			status, _ = fields["state"].(string)
 		}
 		switch status {
 		case "running":

@@ -475,9 +475,21 @@ const fixtureEngineID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456
 
 func podmanListing(t *testing.T, id, owner, state string) core.CommandOutput {
 	t.Helper()
+	return podmanListingWithID(t, id, owner, state, fixtureEngineID)
+}
+
+func podmanListingWithID(t *testing.T, id, owner, state, engineID string) core.CommandOutput {
+	t.Helper()
 	name, err := core.ResourceName(id)
 	requireNoError(t, err)
-	return core.CommandOutput{Stdout: fmt.Appendf(nil, `[{"ID":%q,"Names":[%q],"Labels":{%q:"true",%q:%q},"State":%q}]`, fixtureEngineID, name, core.ManagedLabel, core.SessionLabel, owner, state)}
+	return core.CommandOutput{Stdout: fmt.Appendf(nil, `[{"ID":%q,"Names":[%q],"Labels":{%q:"true",%q:%q},"State":%q}]`, engineID, name, core.ManagedLabel, core.SessionLabel, owner, state)}
+}
+
+func recoveryInspect(t *testing.T, id, owner, status string) core.CommandOutput {
+	t.Helper()
+	name, err := core.ResourceName(id)
+	requireNoError(t, err)
+	return core.CommandOutput{Stdout: fmt.Appendf(nil, `[{"Id":%q,"Name":%q,"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":%q}}]`, fixtureEngineID, "/"+name, core.ManagedLabel, core.SessionLabel, owner, status)}
 }
 
 func dockerListing(t *testing.T, id string) core.CommandOutput {
