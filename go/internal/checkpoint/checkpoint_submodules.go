@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SubmoduleInspection is what a checkout's gitlinks hold that its snapshot
@@ -409,12 +410,43 @@ func (r registeredSubmodules) name(path string) (string, bool) {
 	return name, ok
 }
 
+type gitmodulesKind uint8
+
+const (
+	gitmodulesWorking gitmodulesKind = iota
+	gitmodulesStaged
+	gitmodulesFallback
+	gitmodulesConflict
+)
+
+// The same committed blob can be selected because the file is missing
+// or because it is in conflict. Only the selector knows which.
+type gitmodulesSource struct {
+	kind gitmodulesKind
+	args []string // nil when no copy exists
+}
+
+func (s gitmodulesSource) refusal(scope CheckoutKey, problem l10n.Message) core.Refusal {
+	path := formatScopedPath(scope, ".gitmodules")
+	switch s.kind {
+	case gitmodulesWorking:
+		return core.RefusalPreconditionf("Mjolnir checked the working copy of %s. %s Correct the file, stage it and try again.", path, problem)
+	case gitmodulesStaged:
+		return core.RefusalPreconditionf("Mjolnir checked the staged copy of %s because the working file is missing. %s Restore or create a valid working copy, stage it and try again.", path, problem)
+	case gitmodulesFallback:
+		return core.RefusalPreconditionf("Mjolnir checked the committed copy of %s because the working file and index entry are missing. %s Restore or create a valid working copy, stage it and try again.", path, problem)
+	case gitmodulesConflict:
+		return core.RefusalPreconditionf("Mjolnir checked the committed copy of %s because the file has an unresolved merge conflict. %s Review both sides, resolve the conflict, stage the valid result and try again.", path, problem)
+	}
+	panic("unknown .gitmodules source")
+}
+
 // readGitmodules reads the version of `.gitmodules` that currentGitmodules or
 // committedGitmodules names. It fails unless it can read every path, because a
 // caller would pass over the submodules it left out. It accepts any URL.
-func readGitmodules(runner GitCommandRunner, checkout string, version []string, scope CheckoutKey, prefix string) (registeredSubmodules, error) {
+func readGitmodules(runner GitCommandRunner, checkout string, source gitmodulesSource, scope CheckoutKey, prefix string) (registeredSubmodules, error) {
 	registered := registeredSubmodules{names: map[string]string{}, urls: map[string]string{}}
-	if version == nil {
+	if source.args == nil {
 		return registered, nil
 	}
 	// The checkout directory is private. Name the file from the repository
@@ -426,7 +458,7 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string, 
 	// Git cannot parse in a blob, and in some locales it leaves out names that
 	// are not UTF-8. --list does neither.
 	command := GitCommand{
-		Arguments: slices.Concat([]string{"config"}, version, []string{"--null", "--list"}),
+		Arguments: slices.Concat([]string{"config"}, source.args, []string{"--null", "--list"}),
 		Env:       [][2]string{{"LC_ALL", "C"}},
 	}
 	output, err := runner.Run(checkout, &command)
@@ -434,8 +466,8 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string, 
 		return registeredSubmodules{}, err
 	}
 	if err := ensureInspected(&output); err != nil {
-		if line, ok := gitmodulesSyntaxLine(output, version); ok {
-			return registeredSubmodules{}, core.RefusalPreconditionf("Git found a syntax error on line %d of %s. Fix the error, stage the file and try again.", line, formatScopedPath(scope, ".gitmodules")).Wrap(err)
+		if line, ok := gitmodulesSyntaxLine(output, source.args); ok {
+			return registeredSubmodules{}, source.refusal(scope, l10n.Msg("Git found a syntax error on line %d.", line)).Wrap(err)
 		}
 		return registeredSubmodules{}, fmt.Errorf("%w; stage a .gitmodules that Git can read, then try again", err)
 	}
@@ -456,7 +488,7 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string, 
 		}
 		if len(value) == 0 {
 			cause := fmt.Errorf("submodule %s has a path with no value in .gitmodules", checkpointLossy(name))
-			return registeredSubmodules{}, core.RefusalPreconditionf("A submodule path in %s is empty. Set the path, stage the file and try again.", formatScopedPath(scope, ".gitmodules")).Wrap(cause)
+			return registeredSubmodules{}, source.refusal(scope, l10n.Msg("A submodule path is empty.")).Wrap(cause)
 		}
 		path, err := core.FromGitBytes(value)
 		if err != nil {
@@ -484,40 +516,36 @@ func gitmodulesSyntaxLine(output GitOutput, version []string) (int, bool) {
 	return line, err == nil && line > 0 && strings.TrimSuffix(source, "\r") == want
 }
 
-// currentGitmodules names, as `git config` arguments, the `.gitmodules` that
-// Git reads while the file is not in conflict: the one in the working tree, or
-// when that is missing the one in the index, then in HEAD. It is nil when there
-// is none.
-func currentGitmodules(runner GitCommandRunner, checkout string, pin *string) ([]string, error) {
+// Outside a conflict, Git reads .gitmodules from the working tree, then
+// the index, then the commit, stopping at the first copy it finds.
+func currentGitmodules(runner GitCommandRunner, checkout string, pin *string) (gitmodulesSource, error) {
 	// Anything at this path counts, even a broken symbolic link: Git does not
 	// fall back to the index for one, and readGitmodules refuses it.
 	if _, err := os.Lstat(core.Join(checkout, ".gitmodules")); err == nil {
-		return []string{"--file", ".gitmodules"}, nil
+		return gitmodulesSource{gitmodulesWorking, []string{"--file", ".gitmodules"}}, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("failed to inspect submodules: %w", err)
+		return gitmodulesSource{}, fmt.Errorf("failed to inspect submodules: %w", err)
 	}
 	indexed, err := submoduleGit(runner, checkout, []string{"ls-files", "--stage", "-z", "--", ".gitmodules"})
 	if err != nil {
-		return nil, err
+		return gitmodulesSource{}, err
 	}
 	if len(indexed) != 0 {
-		return []string{"--blob", ":.gitmodules"}, nil
+		return gitmodulesSource{gitmodulesStaged, []string{"--blob", ":.gitmodules"}}, nil
 	}
-	return committedGitmodules(runner, checkout, pin)
+	return committedGitmodules(runner, checkout, pin, gitmodulesFallback)
 }
 
-// committedGitmodules names the `.gitmodules` in HEAD as currentGitmodules
-// does.
-func committedGitmodules(runner GitCommandRunner, checkout string, pin *string) ([]string, error) {
+func committedGitmodules(runner GitCommandRunner, checkout string, pin *string, kind gitmodulesKind) (gitmodulesSource, error) {
 	head, err := submoduleParentHead(runner, checkout, pin)
 	if err != nil || head == "" {
-		return nil, err
+		return gitmodulesSource{}, err
 	}
 	committed, err := submoduleGit(runner, checkout, []string{"ls-tree", head, "--", ".gitmodules"})
 	if err != nil || len(committed) == 0 {
-		return nil, err
+		return gitmodulesSource{}, err
 	}
-	return []string{"--blob", head + ":.gitmodules"}, nil
+	return gitmodulesSource{kind, []string{"--blob", head + ":.gitmodules"}}, nil
 }
 
 // gitmodulesUnmerged is whether .gitmodules is in conflict in the index.
@@ -680,11 +708,12 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	if err != nil {
 		return err
 	}
-	version := currentGitmodules
+	var source gitmodulesSource
 	if conflicted {
-		version = committedGitmodules
+		source, err = committedGitmodules(runner, checkout, pin, gitmodulesConflict)
+	} else {
+		source, err = currentGitmodules(runner, checkout, pin)
 	}
-	source, err := version(runner, checkout, pin)
 	if err != nil {
 		return err
 	}

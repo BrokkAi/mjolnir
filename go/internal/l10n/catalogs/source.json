@@ -4687,7 +4687,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "A submodule path in %s is empty. Set the path, stage the file and try again.": {
+    "A submodule path is empty.": {
       "in": [
         "internal/checkpoint/checkpoint_submodules.go"
       ]
@@ -10364,7 +10364,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "Git found a syntax error on line %d of %s. Fix the error, stage the file and try again.": {
+    "Git found a syntax error on line %d.": {
       "in": [
         "internal/checkpoint/checkpoint_submodules.go"
       ]
@@ -12414,6 +12414,26 @@
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `%s` to clear the stale record.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir checked the committed copy of %s because the file has an unresolved merge conflict. %s Review both sides, resolve the conflict, stage the valid result and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
+    "Mjolnir checked the committed copy of %s because the working file and index entry are missing. %s Restore or create a valid working copy, stage it and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
+    "Mjolnir checked the staged copy of %s because the working file is missing. %s Restore or create a valid working copy, stage it and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
+    "Mjolnir checked the working copy of %s. %s Correct the file, stage it and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
       ]
     },
     "Mjolnir configuration": {
