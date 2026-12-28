@@ -1136,7 +1136,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if _, ok := outcome.(RelayCommandOutcomeSessionModeSet); !ok {
 			return incompatible()
 		}
-		snapshot.Config["mode"] = command.ModeID
+		snapshot.ApplyConfigurationUpdated("mode", command.ModeID)
 	case RelayCommandRestoreExecutionMode:
 		if _, ok := outcome.(RelayCommandOutcomeConfigured); !ok {
 			return incompatible()

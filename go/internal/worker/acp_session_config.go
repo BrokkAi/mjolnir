@@ -487,18 +487,11 @@ func announcedModeSubstitute(harness core.HarnessKind, desired string) (string, 
 	return "", false
 }
 
-// A successful set_mode updates the Mode selector even when its choices
-// omit the acknowledged mode. Keep the advertised choices intact.
 func recordSessionMode(options *[]schema.SessionConfigOption, modes *schema.SessionModeState, modeID string) {
 	if modes != nil {
 		modes.CurrentModeID = schema.SessionModeId(modeID)
 	}
-	*options = slices.Clone(*options)
-	if option := core.FindSessionConfigOption(*options, "mode"); option != nil && option.Select != nil {
-		selected := *option.Select
-		selected.CurrentValue = schema.SessionConfigValueId(modeID)
-		option.Select = &selected
-	}
+	core.UpdateSessionModeOption(options, modeID)
 }
 
 // enforceExecutionMode selects desired and returns the mode the harness

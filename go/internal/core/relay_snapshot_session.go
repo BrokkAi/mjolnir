@@ -113,6 +113,20 @@ func IsSessionModeKey(key string) bool {
 	return slices.Contains(SessionModeKeys[:], key)
 }
 
+// UpdateSessionModeOption mirrors an acknowledged set_mode into the Mode
+// selector. Its choices may omit the accepted mode. Other snapshots and
+// journal events can still share both the slice and the previous select.
+func UpdateSessionModeOption(options *[]acpschema.SessionConfigOption, modeID string) {
+	option := FindSessionConfigOption(*options, "mode")
+	if option == nil || option.ID == "collaboration_mode" || option.Select == nil || string(option.Select.CurrentValue) == modeID {
+		return
+	}
+	selected := *option.Select
+	selected.CurrentValue = acpschema.SessionConfigValueId(modeID)
+	*options = slices.Clone(*options)
+	FindSessionConfigOption(*options, "mode").Select = &selected
+}
+
 // sessionMode is the fold's precedence rule. A confirmed selector wins even
 // over a later legacy report (Claude can send a stale one after /plan).
 // Older workers also left collaboration_mode in Config when the catalogue
@@ -472,6 +486,12 @@ func (s *RelaySnapshot) ApplyConfigurationUpdated(key, value string) {
 	snapshot := s
 
 	snapshot.Config[key] = value
+	if key == "mode" {
+		// Older workers stated the accepted mode separately from the
+		// catalogue. Unsolicited reports go through ApplySessionUpdate.
+		UpdateSessionModeOption(&snapshot.ConfigOptions, value)
+		return
+	}
 	// Keep the accepted model/effort pair coherent however the change
 	// arrived. A selector Hel applied for itself has no SetConfig command to
 	// fold in afterwards, and a model change can retire the effort the
