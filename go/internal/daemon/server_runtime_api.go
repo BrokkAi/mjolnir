@@ -1037,7 +1037,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		return nil, nil, err
 	}
 	if shared != nil {
-		return nil, nil, shared
+		return nil, unavailable, shared
 	}
 	return eligible, unavailable, nil
 }
@@ -1233,10 +1233,12 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
 	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, candidateKind, ids)
-	if err != nil {
-		return accounts.SubagentCandidates{}, err
-	}
 	candidates := accounts.SubagentCandidates{Unavailable: unavailable}
+	if err != nil {
+		// A copied session can widen the pool. Keep each profile's reason
+		// even if this subset shares a single launch refusal.
+		return candidates, err
+	}
 	// One discovery per profile, so a profile whose harness cannot be
 	// discovered drops out on its own instead of failing the whole answer.
 	type discovered struct {
@@ -6457,13 +6459,14 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 }
 
 // Rust: `SubagentBackend::session_profile_candidates`.
-func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, filter server.SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.ConfiguredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
 	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
-		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
+		_, included := filter.ProfileIDs[candidate.ID]
+		return (filter.ProfileIDs != nil && !included) || (len(filter.Harnesses) > 0 && !slices.Contains(filter.Harnesses, candidate.Kind))
 	})
 	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), configuredPool)
 }
