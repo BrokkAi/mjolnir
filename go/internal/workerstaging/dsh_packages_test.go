@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -124,6 +125,35 @@ func TestDshProfileTakesPackagesFromTheSelectedLegacySDK(t *testing.T) {
 	for _, path := range []string{"package.json", "node_modules/mine/package.json"} {
 		if readFixture(t, filepath.Join(sdk, path)) != readFixture(t, filepath.Join(legacy, path)) {
 			t.Errorf("legacy SDK lost %s", path)
+		}
+	}
+}
+
+func TestDshProfileResolvesPackagesBesideEachPatchAndItsAncestors(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte("- insert: [{name: personal}]"))
+	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte("- insert: [{name: shared}]"))
+	writeFixture(t, filepath.Join(home, "profiles/sdk/package.json"), []byte(`{"dsh":{"profile":{"bundles":["bundle"]}}}`))
+	// The SDK's unrelated copy of personal must not shadow the home insert.
+	writeFixture(t, filepath.Join(home, "profiles/sdk/node_modules/personal/package.json"), []byte(`{"version":"wrong"}`))
+	files := map[string]string{
+		"node_modules/personal/package.json":                  `{"dependencies":{"lib":"1","shared-dep":"*"}}`,
+		"node_modules/personal/node_modules/lib/package.json": `{"version":"1"}`,
+		"node_modules/shared-dep/package.json":                `{"version":"2"}`,
+		"profiles/node_modules/shared/package.json":           `{"dependencies":{"shared-dep":"*"}}`,
+		"node_modules/bundle/package.json":                    `{"dsh":{"bundle":{"patch":"layer.yml"}}}`,
+		"node_modules/bundle/layer.yml":                       "[]",
+	}
+	for path, content := range files {
+		writeFixture(t, filepath.Join(home, path), []byte(content))
+	}
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range files {
+		if got := readFixture(t, filepath.Join(sdk, strings.TrimPrefix(path, "profiles/"))); got != want {
+			t.Errorf("staged %s = %q, want %q", path, got, want)
 		}
 	}
 }

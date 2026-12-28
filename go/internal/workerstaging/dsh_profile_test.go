@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,6 +67,83 @@ func TestDshProfileStagesReferencedPatchFileOnly(t *testing.T) {
 	}
 	if !strings.Contains(content, script) || strings.Contains(content, unrelated) {
 		t.Fatalf("wrong plugin selection in staged profile: %s", content)
+	}
+}
+
+func TestDshProfileStagesAbsoluteInsertFromSymlinkedHome(t *testing.T) {
+	for _, rootName := range []string{"configured link", "resolved root"} {
+		t.Run(rootName, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "profile")
+			link := filepath.Join(root, "configured-home")
+			if err := os.MkdirAll(home, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.InstallDirectoryLink(home, link); err != nil {
+				t.Fatal(err)
+			}
+			resolvedHome, err := filepath.EvalSymlinks(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const script = "export default 'absolute profile script';\n"
+			writeFixture(t, filepath.Join(home, "mine.mjs"), []byte(script))
+			insertRoot := link
+			if rootName == "resolved root" {
+				insertRoot = resolvedHome
+			}
+			writeFixture(t, filepath.Join(link, core.DshHomePatchFile), []byte(
+				"- insert: [{id: mine, name: "+strconv.Quote(filepath.Join(insertRoot, "mine.mjs"))+"}]\n",
+			))
+
+			sdk, err := stageDshPackageFixture(t, link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			patch := readFixture(t, filepath.Join(sdk, core.DshHomePatchFile))
+			if !strings.Contains(patch, "./mj-plugins/mine.mjs") || readFixture(t, filepath.Join(sdk, "mj-plugins", "mine.mjs")) != script {
+				t.Fatalf("absolute insert was not staged from the %s: %s", rootName, patch)
+			}
+		})
+	}
+}
+
+func TestDshProfileStagesNestedGroupInsertAndOmitsRemoteWritableRoots(t *testing.T) {
+	const script = "export default 'nested profile script';\n"
+	const hostRoot = "/host/profile/data"
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte(
+		"- insert:\n"+
+			"    - group: true\n"+
+			"      config:\n"+
+			"        - insert:\n"+
+			"            - id: sandbox-policy\n"+
+			"              config: {additionalWritableRoots: ["+hostRoot+", ./out]}\n"+
+			"            - id: mine\n"+
+			"              name: ./mine.mjs\n",
+	))
+	writeFixture(t, filepath.Join(home, "mine.mjs"), []byte(script))
+	ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix})
+	for _, backend := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalPodman},
+		{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh},
+	} {
+		staged := t.TempDir()
+		profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
+		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSources{}, staged); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OmitProfilePathGrants(profile.Kind, staged, &backend); err != nil {
+			t.Fatal(err)
+		}
+		patch := readFixture(t, filepath.Join(staged, profile.Kind.StagedUserPath(core.DshSdkPatchFile)))
+		if strings.Contains(patch, hostRoot) || !strings.Contains(patch, "./out") {
+			t.Errorf("%s retained incorrect writable roots: %s", backend.Kind, patch)
+		}
+		sdk := filepath.Dir(filepath.Join(staged, profile.Kind.StagedUserPath(core.DshSdkPatchFile)))
+		if got := readFixture(t, filepath.Join(sdk, "mj-plugins", "mine.mjs")); got != script {
+			t.Errorf("%s nested plugin = %q, want %q", backend.Kind, got, script)
+		}
 	}
 }
 

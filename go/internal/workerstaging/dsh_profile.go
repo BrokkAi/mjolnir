@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -17,7 +18,16 @@ import (
 // SDK patch so discovery, grant filtering, the reviewer and the worker all
 // read the same rows. The worker still owns the final home policy layer.
 func stageDshProfile(source, destination, sdkPath string) error {
-	profile, err := core.ConfinedDirOpenRoot(source)
+	// A configured home may itself be a link. Resolve that trusted root
+	// once, then confine every read below it to the opened directory.
+	resolved, err := filepath.EvalSymlinks(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	profile, err := core.ConfinedDirOpenRoot(resolved)
 	if err != nil || profile == nil {
 		return err
 	}
@@ -32,11 +42,11 @@ func stageDshProfile(source, destination, sdkPath string) error {
 	defer stage.Close() //nolint:errcheck // directory handle
 	sdk := stagedDshSDK{stage, filepath.FromSlash(sdkPath)}
 
-	var packages []string
+	packages := dshPackages{profile, sdk, make(map[string]string)}
 	combined := yaml.Node{Kind: yaml.SequenceNode}
 	var original []byte
 	rewrite := false
-	patchFiles := core.DshProfilePatchFiles(source)
+	patchFiles := core.DshProfilePatchFiles(resolved)
 	for _, file := range patchFiles {
 		patch := filepath.FromSlash(file)
 		data, err := readDshFile(profile, patch)
@@ -63,12 +73,14 @@ func stageDshProfile(source, destination, sdkPath string) error {
 			if name == nil || name.ShortTag() != "!!str" {
 				continue
 			}
-			local, err := stageDshPlugin(profile, sdk, patch, name.Value)
+			local, err := stageDshPlugin(profile, sdk, source, patch, name.Value)
 			if err != nil {
 				return fmt.Errorf("stage DSH plugin %q in %s: %w", name.Value, file, err)
 			}
 			if local == "" {
-				packages = append(packages, name.Value)
+				if err := packages.stageInsert(name.Value, filepath.Dir(patch)); err != nil {
+					return fmt.Errorf("stage DSH package %q in %s: %w", name.Value, file, err)
+				}
 			} else {
 				name.Value = local
 				rewrite = true
@@ -79,7 +91,7 @@ func stageDshProfile(source, destination, sdkPath string) error {
 		combined.Content = append(combined.Content, rows.Content...)
 	}
 	sdkSource := filepath.Dir(filepath.FromSlash(patchFiles[0]))
-	if err := stageDshPackages(profile, sdkSource, sdk, packages); err != nil {
+	if err := packages.stageBundles(sdkSource); err != nil {
 		return err
 	}
 	if original == nil {
@@ -97,7 +109,7 @@ func stageDshProfile(source, destination, sdkPath string) error {
 // Anchor filesystem inserts beside their source patch as DSH does. Only
 // transfer the named module, never its siblings. Keep distinct same-named
 // modules from the two layers separate and independent of the target home.
-func stageDshPlugin(profile *core.ConfinedDir, sdk stagedDshSDK, patch, name string) (string, error) {
+func stageDshPlugin(profile *core.ConfinedDir, sdk stagedDshSDK, source, patch, name string) (string, error) {
 	switch {
 	case strings.HasPrefix(name, "file://"):
 		path, ok := core.FileURLPath(name)
@@ -112,6 +124,9 @@ func stageDshPlugin(profile *core.ConfinedDir, sdk stagedDshSDK, patch, name str
 	}
 	if filepath.IsAbs(name) {
 		relative, err := filepath.Rel(profile.Path(), name)
+		if err != nil || !filepath.IsLocal(relative) {
+			relative, err = filepath.Rel(source, name)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -203,7 +218,7 @@ func dshEntries(rows *yaml.Node) iter.Seq2[*yaml.Node, bool] {
 				return true
 			}
 			for _, entry := range entries.Content {
-				if !yield(entry, inserted) || entries == rows && !visit(dshMember(entry, "insert"), true) {
+				if !yield(entry, inserted) || !visit(dshMember(entry, "insert"), true) {
 					return false
 				}
 				if group := dshMember(entry, "group"); group != nil && strings.EqualFold(group.Value, "true") && !visit(dshMember(entry, "config"), inserted) {
