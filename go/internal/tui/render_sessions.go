@@ -1620,15 +1620,21 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// While a filter is in force, the title ends with a chip that clears it.
 	clear := *dashboard.sessionsFilter.Get() != nil
 	minimized := dashboard.SessionsMinimized()
-	headerHeight := sessionActionsHeight
-	if hasSyncLine {
-		headerHeight++
-	}
 	emptyLines := 1
 	if len(layout.shapes) == 0 && content.Dx() > 0 {
 		emptyLines = max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(content.Dx()), 1)
 	}
-	priorityRows, priorityGap, priorityPadded := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
+	priorityHeight := dashboard.prioritySidebarHeight()
+	layoutPriority := func(withSync bool) (int, int, bool) {
+		return priorityHeaderLayout(area.Dy(), priorityHeight, minimized, withSync, len(layout.shapes) > 0, emptyLines)
+	}
+	priorityRows, priorityGap, priorityPadded := layoutPriority(hasSyncLine)
+	if hasSyncLine && sessionActionsHeight+1+priorityRows+priorityGap >= content.Dy() {
+		// Leave the last list row available for a match or the empty state.
+		hasSyncLine = false
+		priorityRows, priorityGap, priorityPadded = layoutPriority(false)
+	}
+	headerHeight := sessionActionsHeight + combinedFlag(hasSyncLine)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))

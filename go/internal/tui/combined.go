@@ -585,8 +585,8 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		supportX = contentArea.Min.X
 	}
 	proportionalSupportHeight := area.Dy() / 4
-	// The sync line is temporary: it is drawn in a spare row when there is
-	// one and otherwise takes a list row, so it never raises a minimum.
+	// The sync line never raises a minimum. It can take a list row,
+	// but yields to the last one.
 	_, syncing := dashboard.sessionsSyncLine(max(sidebarArea.Dx()-2, 0))
 	compactFrame := sessionActionsHeight + dashboard.prioritySidebarRows(true) + 2
 	dimensions := [3]supportPaneDimensions{

@@ -471,6 +471,13 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		surfaceControlsFound("c", client.SessionTextMatchKindAgent),
 	}, nil)
 	check(2)
+	lines := surfaceControlsDraw(dashboard, 60, 21)
+	if _, active := dashboard.sessionsSyncLine(58); !active {
+		t.Fatal("expected an active sync while searching")
+	}
+	if !surfaceControlsAnyLineContains(lines, "first") || !point(lines, "first").In(surfaceControlsRowArea(t, dashboard, "a")) {
+		t.Fatalf("60x21 should keep the matched title visible and clickable during sync:\n%s", strings.Join(lines, "\n"))
+	}
 	dashboard.HandleKey(key('x'))
 	if query, _ := surfaceControlsFilterState(t, dashboard); query != "zx" {
 		t.Fatalf("query = %q, want zx", query)
