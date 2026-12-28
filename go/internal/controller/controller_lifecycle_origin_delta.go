@@ -81,19 +81,6 @@ func alternateErrorText(err error) string {
 	return strings.Join(core.ErrorChain(err), ": ")
 }
 
-// Rust: `<[u8]>::trim_ascii`: ASCII whitespace is space, tab, newline, form
-// feed and carriage return.
-func originTrimASCII(data []byte) []byte {
-	isSpace := func(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r' }
-	for len(data) > 0 && isSpace(data[0]) {
-		data = data[1:]
-	}
-	for len(data) > 0 && isSpace(data[len(data)-1]) {
-		data = data[:len(data)-1]
-	}
-	return data
-}
-
 // A relay rejection of InvalidState means the cut moved: the stop is deferred
 // rather than failed. Any other error is returned unchanged as the first
 // result; the second is the deferral, which the caller returns.
@@ -234,23 +221,12 @@ func workerIdentityIsAlive(backend *core.TargetsTargetLocator, sessionID string,
 	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).SuspendIdentityAlive(executor, sessionID, root, worker, allowUnsupported)
 }
 
-func checkoutHasOriginRemote(git checkpoint.GitCommandRunner, repository string) (bool, error) {
-	origin, err := git.Run(repository, &checkpoint.GitCommand{Arguments: []string{"config", "--get", "remote.origin.url"}})
-	if err != nil {
-		return false, err
-	}
-	return origin.Status == 0 && len(originTrimASCII(origin.Stdout)) != 0, nil
-}
-
 func managedOriginOverride(worktree *core.ManagedWorktree) (string, bool) {
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); !local {
 		return "", false
 	}
-	origin, err := checkpoint.SystemGit{}.Run(worktree.WorktreeRoot, &checkpoint.GitCommand{Arguments: []string{"config", "--get", "remote.origin.url"}})
-	if err != nil {
-		return "", false
-	}
-	if origin.Status == 0 && len(originTrimASCII(origin.Stdout)) != 0 {
+	hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(checkpoint.SystemGit{}, worktree.WorktreeRoot)
+	if err != nil || hasOrigin {
 		return "", false
 	}
 	// The override is recorded as the origin that restore clones and
@@ -403,7 +379,7 @@ func originDeltaSuspendApplies(controller *Controller, sessionID string, executo
 		git := executorGitForSession(executor, &backend, sessionID)
 		var origins []bool
 		for _, repository := range originPlanRepositories(plan) {
-			hasOrigin, err := checkoutHasOriginRemote(&git, repository)
+			hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(&git, repository)
 			if err != nil {
 				return false, err
 			}
