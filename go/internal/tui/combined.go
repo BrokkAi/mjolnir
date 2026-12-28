@@ -51,10 +51,7 @@ const (
 	sidebarMinimum = paneMinimum + paneMinimum + 2
 )
 
-// tallTerminalHeight is the terminal height at or above which the minimized
-// Sessions list gets its taller five-row cap; below it the list is capped at
-// two rows. Compact summaries occupy two lines, so the returned value is a
-// content height.
+// tallTerminalHeight is when the compact list grows from four lines to ten.
 const tallTerminalHeight = 40
 
 // sessionsSidebarWidth is the width of the Sessions sidebar for an explicit
@@ -128,22 +125,14 @@ func (h CombinedHeights) pane(pane SupportPane) int {
 	}
 }
 
-// UpperNeeds is what the conversation needs besides the transcript's own
-// minimum.
+// UpperNeeds describes how the sidebar and composer use spare rows.
 type UpperNeeds struct {
-	// desiredPrompt is the composer's preferred height.
-	desiredPrompt int
-	// sidebarFloor is the rows that transcript and composer together keep
-	// so the stacked Sessions sidebar (workspaces plus one session row)
-	// stays usable; zero when Sessions has its own band or sits beside the
-	// support panes.
+	// stackedCompact is the target for the compact list and a minimum workspace pane.
+	stackedCompact int
+	desiredPrompt  int
+	// sidebarFloor is the combined transcript and composer height needed
+	// for a sidebar beside them when the support panes span the frame.
 	sidebarFloor int
-}
-
-// upperMinimum is the rows the transcript and composer keep whatever the
-// support panes ask.
-func (u UpperNeeds) upperMinimum() int {
-	return max(transcriptMinimum+promptMinimum, u.sidebarFloor)
 }
 
 // CombinedAllocation is either the bands' heights or the frame height the
@@ -186,20 +175,12 @@ type supportPaneEnabled struct {
 
 // allocateCombinedHeights divides the frame between the six bands.
 //
-// Every band starts at its minimum, and the surplus is then spent in a
-// fixed order: the composer first, because it is where the user is typing;
-// then workspace growth in the stacked Sessions band; then the one maximized
-// pane; then Standard Sessions, Targets and Quota. The transcript takes
-// whatever is left. Focus never participates.
+// After the minimums, keep compact sessions visible before growing the
+// composer, then expand the workspace viewport, the maximized pane and
+// Standard panes. The transcript takes whatever is left.
 func allocateCombinedHeights(frameHeight int, sessions, targets, quota PaneBand, upper UpperNeeds, sizes [3]supportPaneSize) CombinedAllocation {
-	otherMinimum := sessions.minimum + transcriptMinimum + promptMinimum +
+	required := sessions.minimum + transcriptMinimum + promptMinimum +
 		targets.minimum + quota.minimum + footerHeight
-	// The sidebar floor is spent from the frame's spare rows, never from
-	// what the frame needs to fit: a short frame keeps its Sessions rows,
-	// but never becomes "too small" because of them.
-	spare := max(frameHeight-otherMinimum, 0)
-	sidebarExtra := min(max(upper.upperMinimum()-(transcriptMinimum+promptMinimum), 0), spare)
-	required := otherMinimum + sidebarExtra
 	if frameHeight < required {
 		return CombinedAllocationTooSmall{RequiredFrameHeight: required}
 	}
@@ -211,27 +192,17 @@ func allocateCombinedHeights(frameHeight int, sessions, targets, quota PaneBand,
 		quota:      quota.minimum,
 		footer:     footerHeight,
 	}
-	surplus := max(frameHeight-required, 0)
-	growFrom := func(current *int, want int, pool *int) {
-		step := min(*pool, max(want-*current, 0))
-		*current += step
-		*pool -= step
-	}
+	surplus := frameHeight - required
 	grow := func(current *int, want int) {
-		growFrom(current, want, &surplus)
+		step := min(surplus, max(want-*current, 0))
+		*current += step
+		surplus -= step
 	}
-	promptGoal := promptTarget(upper.desiredPrompt, frameHeight)
-	// The sidebar's rows come out of the composer and transcript together,
-	// so the composer's growth counts toward them: only what it leaves goes
-	// to the transcript, and everything else competes for the rest of the
-	// surplus as if no floor existed.
-	sidebarRows := sidebarExtra
-	growFrom(&heights.prompt, promptGoal, &sidebarRows)
-	heights.transcript += sidebarRows
-	grow(&heights.prompt, promptGoal)
+	grow(&heights.sessions, upper.stackedCompact)
+	grow(&heights.prompt, promptTarget(upper.desiredPrompt, frameHeight))
+	// Beside the conversation, the composer already counts toward the sidebar.
+	grow(&heights.transcript, upper.sidebarFloor-heights.prompt)
 	if sizes[0].size == core.PaneSizeMinimized {
-		// Compact session rows stay fixed; only the workspace viewport can
-		// grow beyond the stacked band's minimum.
 		grow(&heights.sessions, min(sessions.full, sessions.cap))
 	}
 	growPane := func(pane SupportPane) {
@@ -617,10 +588,10 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	// The sync line is temporary: it is drawn in a spare row when there is
 	// one and otherwise takes a list row, so it never raises a minimum.
 	_, syncing := dashboard.sessionsSyncLine(max(sidebarArea.Dx()-2, 0))
+	compactFrame := sessionActionsHeight + dashboard.prioritySidebarRows(true) + 2
 	dimensions := [3]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
-			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
-				sessionActionsHeight + dashboard.prioritySidebarRows(true) + 2,
+			minimized:   compactFrame + 1,
 			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},
@@ -635,20 +606,17 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			standardCap: min(proportionalSupportHeight, standardSupportPaneHeight),
 		}},
 	}
-	// Stacked, reserve one workspace content row, then grow its viewport
-	// only after the other bands' minimums and the composer have room.
-	// The sync line takes the stacked band's first spare row, before the
-	// workspace viewport grows.
-	compactSessions := dimensions[0].dimensions.minimized
+	var compactSessions int
+	upper := UpperNeeds{desiredPrompt: desiredPrompt}
 	var sessions PaneBand
 	if narrow {
+		// Only one list row is required. Search results can change the
+		// compact target, but never whether the dashboard fits.
+		compactSessions = compactFrame + minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight())
 		full := compactSessions + combinedFlag(syncing) + workspaceTarget
-		sessions = PaneBand{minimum: compactSessions + paneMinimum, full: full, cap: full}
-	}
-	upper := UpperNeeds{desiredPrompt: desiredPrompt}
-	// With full-width support panes, the sidebar is as tall as the
-	// conversation and keeps the workspace pane and one Sessions row.
-	if !narrow && !supportsAdjacent {
+		sessions = PaneBand{minimum: paneMinimum + dimensions[0].dimensions.minimized, full: full, cap: full}
+		upper.stackedCompact = paneMinimum + compactSessions
+	} else if !supportsAdjacent {
 		upper.sidebarFloor = sidebarMinimum
 	}
 	bands := supportBands(dimensions, sizes)

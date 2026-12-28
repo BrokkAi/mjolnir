@@ -444,6 +444,45 @@ func surfaceControlsOrderedIDs(dashboard *DashboardState) []string {
 	return ids
 }
 
+func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
+	dashboard := dashboardWithSession(surfaceControlsTitled("a", "first"))
+	for _, id := range []string{"b", "c", "d", "e", "f"} {
+		dashboard.state.Mut().Sessions.Insert(id, surfaceControlsTitled(id, id))
+	}
+	publishFixtureVerdicts(dashboard)
+	dashboard.FocusSessions()
+	check := func(want int) {
+		t.Helper()
+		lines := surfaceControlsDraw(dashboard, 60, 23)
+		if ids := surfaceControlsOrderedIDs(dashboard); len(ids) != want || dashboard.OnlyTooSmallShown() {
+			t.Fatalf("want %d sessions and a fitting dashboard, got %v:\n%s", want, ids, strings.Join(lines, "\n"))
+		}
+	}
+
+	dashboard.HandleKey(key('/'))
+	dashboard.HandleKey(key('z'))
+	request, query, ok := dashboard.NextSessionsTextSearch()
+	if !ok || query != "z" {
+		t.Fatalf("expected a text search for z, got %q (ok=%t)", query, ok)
+	}
+	check(1)
+	dashboard.ApplySessionsText(request, []client.SessionTextMatch{
+		surfaceControlsFound("a", client.SessionTextMatchKindUser),
+		surfaceControlsFound("c", client.SessionTextMatchKindAgent),
+	}, nil)
+	check(2)
+	dashboard.HandleKey(key('x'))
+	if query, _ := surfaceControlsFilterState(t, dashboard); query != "zx" {
+		t.Fatalf("query = %q, want zx", query)
+	}
+	check(2)
+	dashboard.HandleKey(key(tea.KeyEscape))
+	if *dashboard.sessionsFilter.Get() != nil {
+		t.Fatal("Escape did not clear the filter")
+	}
+	check(6)
+}
+
 // User request 2026-09-29: the Filter searches user and agent messages as
 // well as the name and branch, and lists name matches first, then
 // user-message matches, then agent-message matches. A session whose only
