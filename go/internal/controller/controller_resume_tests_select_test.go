@@ -538,6 +538,16 @@ func requireLegacyArchiveSource(t *testing.T, selection restoreSelection) {
 	}
 }
 
+func requireVerificationRefusal(t *testing.T, selection restoreSelection) {
+	t.Helper()
+	_, err := selection.intoSource()
+	refusal, ok := core.RefusalOf(err)
+	const public = "No recovery copy could be verified. Check the daemon log for details, then try again."
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.IsFinal() || refusal.Words().IsZero() || alternateErrorText(err) != public {
+		t.Fatalf("want retryable verification refusal without copy details, got %T: %s", err, alternateErrorText(err))
+	}
+}
+
 func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -685,25 +695,22 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 
 	// A newer, verifying mirror with no Git parts is partial; prefer the complete archive.
 	manifest.Files = nil
-	publishTestGeneration(t, session.ID, 3, "partial", mustMarshalManifest(t, &manifest))
+	publishTestGeneration(t, session.ID, 5, "partial", mustMarshalManifest(t, &manifest))
 	preferred, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireLegacyArchiveSource(t, preferred)
 	if len(preferred.MissingRepositories) != 0 {
 		t.Fatalf("missing = %v", preferred.MissingRepositories)
 	}
-	// Put an undecodable candidate back so the combined error names both sources.
-	publishTestGeneration(t, session.ID, 4, "bad-again", "{")
+	// Put an undecodable candidate back so the diagnostic names both sources.
+	publishTestGeneration(t, session.ID, 6, "bad-again", "{")
 
 	requireNoError(t, os.WriteFile(archive.ArchivePath, []byte("corrupt"), 0o666))
 	failed, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
-	_, err = failed.intoSource()
-	if err == nil {
-		t.Fatal("two failing copies selected a source")
-	}
-	detail := alternateErrorText(err)
-	if !strings.Contains(detail, "archive") || !strings.Contains(detail, "mirror") {
+	requireVerificationRefusal(t, failed)
+	detail := failed.Failures.text()
+	if !strings.Contains(detail, "archive "+archive.ArchivePath) || !strings.Contains(detail, "mirror bad-again") {
 		t.Fatalf("%s", detail)
 	}
 
@@ -718,7 +725,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 	manifest.Files = MirrorGitParts(session.ID, []string{"project"})
 	manifest.RepositoriesCovered = []string{"project", "second"}
 	manifest.Git = core.GitCaptureCaptured{}
-	publishTestGeneration(t, session.ID, 5, "partial", mustMarshalManifest(t, &manifest))
+	publishTestGeneration(t, session.ID, 7, "partial", mustMarshalManifest(t, &manifest))
 	selected, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireMirrorSource(t, selected)
@@ -912,18 +919,21 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 			controller := preflightController(config, session)
 			requireNoError(t, store.SaveState(&controller.State))
 			if tc.manifest != "" {
-				publishTestGeneration(t, id, 1, "one", tc.manifest)
+				publishTestGeneration(t, id, 1, "private-mirror", tc.manifest)
 			}
 			// Resume preflight and Resume give the same answer.
 			check := func(what string, err error) {
 				t.Helper()
 				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.IsFinal() != tc.managed || refusal.Kind() != core.RefusalKindPrecondition {
+					t.Fatalf("%s: want precondition (final=%t), got %T: %v", what, tc.managed, err, err)
+				}
 				if tc.want != "" {
-					if !ok || refusal.IsFinal() != tc.managed || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != tc.want {
-						t.Fatalf("%s: want precondition %q (final=%t), got %T: %v", what, tc.want, tc.managed, err, err)
+					if refusal.Message() != tc.want {
+						t.Fatalf("%s: want %q, got %v", what, tc.want, err)
 					}
-				} else if ok || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
-					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)
+				} else if refusal.Words().IsZero() || strings.Contains(err.Error(), "private-mirror") {
+					t.Fatalf("%s: want localized verification refusal without mirror details, got %v", what, err)
 				}
 			}
 			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, nil, session.TargetTemplateID, resumeMissingCheckoutExecutor())

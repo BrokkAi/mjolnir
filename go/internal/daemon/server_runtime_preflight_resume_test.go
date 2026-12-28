@@ -16,9 +16,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-// A target the session cannot use is a reason, in the reader's language, not
-// to resume there. A recovery copy the controller cannot read is not: the
-// controller could not check, and the read error stays in its log.
+// An incompatible target or lack of a verified recovery copy is a refusal.
+// A missing environment binding prevents the controller from checking at all.
 func TestAResumePreflightTellsARefusalFromACheckThatFailed(t *testing.T) {
 	const child = "MJ_TEST_PHONE_RESUME_PREFLIGHT_FAILURES"
 	if _, isChild := os.LookupEnv(child); !isChild {
@@ -44,13 +43,25 @@ func TestAResumePreflightTellsARefusalFromACheckThatFailed(t *testing.T) {
 	if err := os.RemoveAll(core.CurrentDataLayout().SessionMirrorBuildDir(id, "")); err != nil {
 		t.Fatal(err)
 	}
+	logs := captureLifecycleLogs(t)
+	refused = runResumePreflight(config, state, id, nil, "podman", false, new(atomic.Bool))
+	unavailable, ok = refused.Value.(server.PreflightResumeUnavailable)
+	if refused.Failed || !ok || !strings.Contains(unavailable.Detail, "No recovery copy could be verified") {
+		t.Fatalf("an unreadable recovery copy answered %#v", refused)
+	}
+	french = unavailable.Words.In(l10n.For("fr"))
+	if french == unavailable.Detail || strings.Contains(french, "read mirror manifest") || strings.Contains(unavailable.Detail, "read mirror manifest") {
+		t.Errorf("expected localized recovery guidance without the read error: %q, %q", unavailable.Detail, french)
+	}
+	if !strings.Contains(logs.String(), "read mirror manifest") {
+		t.Errorf("the log loses why verification failed: %s", logs.String())
+	}
+
+	state.EnvironmentOwners.Remove(id)
 	failed := runResumePreflight(config, state, id, nil, "podman", false, new(atomic.Bool))
 	controllerFailure, ok := failed.Err.(server.PreflightFailureController)
-	if !failed.Failed || !ok {
-		t.Fatalf("an unreadable recovery copy answered %#v", failed)
-	}
-	if !strings.Contains(controllerFailure.Message, "read mirror manifest") {
-		t.Errorf("the log loses why the check failed: %q", controllerFailure.Message)
+	if !failed.Failed || !ok || !strings.Contains(controllerFailure.Message, "environment owner binding") {
+		t.Fatalf("a missing environment binding answered %#v", failed)
 	}
 }
 

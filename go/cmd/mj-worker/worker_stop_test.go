@@ -475,6 +475,7 @@ func TestControlContractGolden(t *testing.T) {
 		{"holder", targets.WorkerDaemonHolderScript(root)},
 		{"stop", targets.StopWorkerDaemonScript(root)},
 		{"stop --kill", targets.KillWorkerDaemonScript(root)},
+		{"probe", targets.WorkerDaemonProbeScript(root, core.FencedWorkerStartupFile, core.FencedWorkerExitFile, "echo unserved; exit 0")},
 	}
 	for index := range scripts {
 		fmt.Fprintf(&out, "== script: %s\n%s\n", scripts[index].name, mask(scripts[index].script.UnstagedScript()))
@@ -486,7 +487,7 @@ func TestControlContractGolden(t *testing.T) {
 	}
 
 	// `--help` on each contract subcommand, as the probe asks.
-	for _, subcommand := range []string{"liveness", "holder", "stop"} {
+	for _, subcommand := range []string{"liveness", "holder", "stop", "probe"} {
 		status := run(t, exec.Command(workerExecutable, "worker", subcommand, "--help")).status
 		record("hel worker "+subcommand+" --help", fmt.Sprintf(
 			"%s worker %s --help >/dev/null 2>&1; echo \"exit $?\" >&2; exit %d",
@@ -523,7 +524,7 @@ func TestControlContractGolden(t *testing.T) {
 	for _, step := range []struct {
 		title  string
 		script int
-	}{{"held lock: liveness", 0}, {"held lock: holder", 1}, {"held lock: stop", 2}} {
+	}{{"held lock: liveness", 0}, {"held lock: holder", 1}, {"held lock: probe", 4}, {"held lock: stop", 2}} {
 		status, stdout := pidMasked(scripts[step.script].script.UnstagedScript())
 		fmt.Fprintf(&out, "== run: %s\nstatus: %d\nstdout: %s\n", step.title, status, core.RustDebugString(stdout))
 	}

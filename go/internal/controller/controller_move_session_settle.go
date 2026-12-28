@@ -784,9 +784,16 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 		}
 		active = false
 	}
+	fingerprint, err := c.moveFingerprint(source, selection, queued, conversion)
+	return active, queued, fingerprint, err
+}
+
+// A resize confirms the same source and destination as a Move, but leaves
+// the queue alone. Changes to queued work cannot invalidate a resize.
+func (c *Controller) moveFingerprint(source *core.SessionRecord, selection *core.MoveSelection, queued []core.MaterializedQueuedPrompt, conversion *core.RawConversionPreview) (string, error) {
 	configurationFingerprint, err := c.moveConfigurationFingerprint(selection)
 	if err != nil {
-		return false, nil, "", err
+		return "", err
 	}
 	// Only what the destination is built from. The dirty counts move
 	// with every keystroke of a live agent, and hashing them would
@@ -802,7 +809,7 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 	if additionalMounts == nil {
 		additionalMounts = []core.AdditionalMount{}
 	}
-	fingerprint, err := digest([]any{
+	return digest([]any{
 		source.LastProfile,
 		source.TargetTemplateID,
 		source.Target,
@@ -816,10 +823,6 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 		queued,
 		conversionIdentity,
 	})
-	if err != nil {
-		return false, nil, "", err
-	}
-	return active, queued, fingerprint, nil
 }
 
 func (c *Controller) moveConfigurationFingerprint(selection *core.MoveSelection) (string, error) {

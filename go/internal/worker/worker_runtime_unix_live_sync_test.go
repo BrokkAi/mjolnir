@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -563,5 +565,123 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	read, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active, nil)
 	if _, isError := read.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a released sync was read: %#v", read)
+	}
+}
+
+func TestLiveSyncGitWithoutCredentials(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GH_TOKEN", "host")
+	t.Setenv("GITHUB_TOKEN", "host")
+	config := filepath.Join(home, "host-config")
+	runtimeRelayWriteFile(t, config, []byte("[credential]\n helper = host-helper\n"))
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	runner, err := liveSyncGitRunner(t.Context(), root, t.TempDir(), &core.WorkerLaunchConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.Env != nil {
+		t.Fatal("expected worker Git without a published setup")
+	}
+	if got, err := runner.Run(root, &checkpoint.GitCommand{Arguments: []string{"--version"}}); err != nil || got.Status != 0 {
+		t.Fatalf("bare Git: %v %s", err, got.Stderr)
+	}
+	for _, setup := range []bool{false, true} {
+		if setup {
+			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, nil, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runner, err = liveSyncGitRunner(t.Context(), root, t.TempDir(), &core.WorkerLaunchConfig{NoGithubCredentials: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+			if _, ok := core.LookupEnvironment(runner.Env, key); ok {
+				t.Fatalf("setup %t leaked %s", setup, key)
+			}
+		}
+		got, err := runner.Run(root, &checkpoint.GitCommand{Arguments: []string{"config", "--list"}})
+		if err != nil || got.Status != 0 || bytes.Contains(got.Stdout, []byte("host-helper")) {
+			t.Fatalf("setup %t: Git config failed or exposed host helper: %v %s", setup, err, got.Stderr)
+		}
+		if setup {
+			if _, err := runner.Run(filepath.Join(root, "missing"), &checkpoint.GitCommand{Arguments: []string{"status"}}); err == nil {
+				t.Fatal("missing checkout was not reported")
+			}
+		}
+	}
+}
+
+func TestLiveSyncGitSetupFailureKeepsReports(t *testing.T) {
+	root, home, repo, report := t.TempDir(), t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "child")
+	runtimeRelayMkdirAll(t, report)
+	runtimeRelayWriteFile(t, filepath.Join(report, "report.txt"), []byte("hello"))
+	launch, err := json.Marshal(map[string]any{
+		"session_id": "sync", "harness": "codex", "harness_home": home, "cwd": repo,
+		"bridge_command": "bridge", "bridge_args": []string{}, "environment": map[string]string{},
+		"execution_policy": true, "no_github_credentials": true, "target_environment": map[string]string{"PATH": t.TempDir()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeRelayWriteFile(t, filepath.Join(root, "launch.json"), launch)
+	repos := []core.SyncRepository{{ID: "one", Checkout: repo}, {ID: "two", Borrowed: true}, {ID: "three", Checkout: t.TempDir()}}
+	lock := &sync.Mutex{}
+	prepare := func(ctx context.Context) (*preparedSync, core.RelayResponsePayload, error) {
+		if !lock.TryLock() {
+			t.Fatal("sync permit was not released")
+		}
+		return prepareLiveSync(ctx, root, nil, repos, &[]string{report}, core.SyncWorkerFields{}, nil, newLiveSyncPermit(lock))
+	}
+	prepared, result, err := prepare(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(prepared.drop)
+	reply := result.(core.RelayResponsePayloadSyncPrepared)
+	if len(reply.Git) != 3 {
+		t.Fatalf("captures: %#v", reply.Git)
+	}
+	for i, entry := range reply.Git {
+		if entry.ID != repos[i].ID {
+			t.Fatalf("out of order: %#v", entry)
+		}
+		if repos[i].Borrowed {
+			if _, ok := entry.Capture.(core.GitCaptureBorrowed); !ok {
+				t.Fatalf("borrowed: %#v", entry)
+			}
+		} else if failure, ok := entry.Capture.(core.GitCaptureFailed); !ok || !strings.Contains(failure.Error, "prepare credential-free live sync Git environment") {
+			t.Fatalf("owned: %#v", entry)
+		}
+	}
+	for path := range prepared.paths {
+		if strings.HasPrefix(path, "git/") || strings.Contains(path, "git-setup") {
+			t.Fatalf("unexpected Git file %s", path)
+		}
+	}
+	if string(liveSyncReadBytes(t, prepared, prepared.id, "native/mj-agent-reports/child/report.txt", 0, 5)) != "hello" || len(liveSyncReadBytes(t, prepared, prepared.id, "fields.json", 0, 1)) != 1 {
+		t.Fatal("missing report or fields")
+	}
+	prepared.drop()
+	if _, err := os.Stat(prepared.directory); !os.IsNotExist(err) {
+		t.Fatalf("staging survived drop: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if p, _, err := prepare(ctx); p != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v %v", p, err)
+	}
+	if !lock.TryLock() {
+		t.Fatal("cancelled sync kept permit")
+	}
+	lock.Unlock()
+}
+
+func TestLiveSyncGitBrokenPublishedSetup(t *testing.T) {
+	root := t.TempDir()
+	runtimeRelayWriteFile(t, filepath.Join(root, currentGitSetup), []byte(gitSetupPrefix+"missing"))
+	if _, err := liveSyncGitRunner(t.Context(), root, t.TempDir(), &core.WorkerLaunchConfig{}); err == nil || !strings.Contains(err.Error(), SessionSetupGuidance) {
+		t.Fatalf("broken setup: %v", err)
 	}
 }

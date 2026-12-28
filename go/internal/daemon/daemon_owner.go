@@ -892,11 +892,11 @@ func (r *runtimeStateOwner) completeLifecycle(sessionID string, operationID stri
 		active.moveGuard = nil
 	}
 	// Even a still-visible stop can be replaced by its deferred cleanup.
-	r.completed = append(r.completed, completedLifecycle{
-		receipt: client.LifecycleReceipt{SessionID: sessionID, OperationID: operationID},
-		kind:    active.kind,
-		result:  active.result,
-	})
+	r.retainLifecycleResult(client.LifecycleReceipt{SessionID: sessionID, OperationID: operationID}, active.kind, active.result)
+}
+
+func (r *runtimeStateOwner) retainLifecycleResult(receipt client.LifecycleReceipt, kind lifecycleKind, result lifecycleWatch) {
+	r.completed = append(r.completed, completedLifecycle{receipt: receipt, kind: kind, result: result})
 	if len(r.completed) > completeLifecycleRetainedOutcomes {
 		oldest := r.completed[0].receipt
 		r.completed[0] = completedLifecycle{}

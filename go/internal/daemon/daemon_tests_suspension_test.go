@@ -97,7 +97,7 @@ func TestSuspensionIntentSurvivesRestartAndMissingWorkerReportsFailure(t *testin
 	if !ok {
 		t.Fatal("the retained record has no public error")
 	}
-	if !strings.Contains(notice, "Retry Suspend") {
+	if !strings.Contains(notice, "Try again to continue") {
 		t.Fatalf("%s", notice)
 	}
 	if !strings.Contains(notice, "lifecycle-pending-stop") {

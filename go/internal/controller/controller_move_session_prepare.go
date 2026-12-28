@@ -168,13 +168,13 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		previous.HoldsSourceEnvironment() &&
 		!previous.RetryRetained() &&
 		!source.LifecycleGenerationPinned {
-		return none, fmt.Errorf("this Move cannot be retried. %s", missingMoveCheckpointRecovery(&c.State, source.ID).English())
+		return none, core.RefusalPreconditionMsg(reportMissingMoveCheckpoint(previous)).Final()
 	}
 	retry := MoveRetries(previous, source)
 	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
 		source.State == core.SessionStateParked ||
 		retry) {
-		return none, core.RefusalPreconditionf("Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", source.ID)
+		return none, core.RefusalPreconditionf("Only active sessions can move. Run `%s` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", core.MjCommand("resume"), source.ID)
 	}
 	if selection.ProfileID == nil {
 		profile := source.LastProfile
@@ -360,10 +360,35 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err := core.ValidateRequestedAdditionalMounts(target, c.State.MoveInheritedSettings(source).AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
-	containerUpgrade, err := c.MoveContainerReplacement(source, resolved, retry, executor, accountHolds)
+	container, err := c.PlanMoveContainer(source, resolved, retry, executor, accountHolds)
 	if err != nil {
 		return none, err
 	}
+	if container.Resize {
+		if _, err := c.ValidateSessionContainerSettings(source.ID, requested, requestedMounts, executor); err != nil {
+			return none, err
+		}
+		// There is no Move to seal. Keep the resolved settings in the
+		// selection even if the request inherited its attached directories.
+		mounts := append([]core.AdditionalMount{}, requestedMounts...)
+		selection.AdditionalMounts = &mounts
+		selection.ResourceAllocation = requested
+		fingerprint, err := c.moveFingerprint(source, &selection, nil, nil)
+		if err != nil {
+			return none, err
+		}
+		id, err := core.NewCommandID("move")
+		if err != nil {
+			return none, err
+		}
+		return core.MovePreparation{
+			ContainerResize: true, DestinationChecks: core.DestinationChecksChecked,
+			Selection: selection, SizedByDestinationDefault: sizedByDestinationDefault,
+			SourceProfileID: source.LastProfile, SourceTargetTemplateID: source.TargetTemplateID,
+			QueuedCommands: []core.MaterializedQueuedPrompt{}, Fingerprint: fingerprint, OperationID: id,
+		}, nil
+	}
+	containerUpgrade := container.Upgrade
 	if containerUpgrade != nil && !moveKeepsProfileAndPolicy(source, &selection) {
 		return none, ContainerSettingsWithProfileMoveRefusal()
 	}
@@ -595,6 +620,9 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			if err != nil {
 				return core.MovePreparation{}, err
 			}
+			if checked.ContainerResize || prepared.ContainerResize {
+				return core.MovePreparation{}, MoveConfirmationExpired()
+			}
 			// Destination checks can outlast a turn. Confirm against the relay
 			// immediately before interruption, and hold its connection from
 			// here until the checkpoint seals the source, so nothing reaches
@@ -707,7 +735,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
 		dropped := c.moveDestinationNotice(core.IsBareProjectTarget(c.Config.Targets[*checked.Selection.TargetTemplateID]), &source)
 		if retry == nil && moveChangesNothing(&c.State, &source, &checked.Selection) {
-			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
+			if err := c.AcceptMoveWithExpectedProvider(&request, func() error {
 				return store.AcceptUnchangedMove(prepared.OperationID, &checked.Selection, dropped)
 			}); err != nil {
 				return none, err
@@ -795,7 +823,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		operation.CaptureContainerSettings(&source, c.State.MoveInheritedSettings(&source))
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
-		if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
+		if err := c.AcceptMoveWithExpectedProvider(&request, func() error {
 			if retry != nil {
 				if err := store.ClearMoveCancellationForRetry(id); err != nil {
 					return err
@@ -844,29 +872,72 @@ func MoveRetries(previous *core.MoveOperation, source *core.SessionRecord) bool 
 		(previous.RetryRetained() || (!previous.IsResolved() && source.LifecycleGenerationPinned))
 }
 
-// MoveContainerReplacement is the replacement a Move resolved as environment
-// makes of the session's container, keeping its storage, or nil when the Move
-// keeps the environment or launches afresh. The replacement relaunches the
-// session's current profile in the recorded runtime. Preparation and the draw
-// of a Move's account both ask it, so they agree which launch the Move makes.
-// The planner refuses the replacement when accountHolds holds the current
-// account (PlanContainerSettingsReplacement). It queries the target, so
-// callers run it outside the runtime owner.
-func (c *Controller) MoveContainerReplacement(source *core.SessionRecord, environment MoveEnvironment, retry bool, executor core.CommandExecutor, accountHolds AccountHolds) (*core.ContainerUpgradePreview, error) {
-	// Replacing a parked container would wake it with its old profile.
-	if retry || *environment.Selection.TargetTemplateID != source.TargetTemplateID || environment.InPlace || source.State == core.SessionStateParked {
-		return nil, nil
+// MoveContainerPlan describes settings applied on the existing target
+// instead of launching a new Move destination. The zero value is an ordinary Move.
+type MoveContainerPlan struct {
+	Resize  bool
+	Upgrade *core.ContainerUpgradePreview
+}
+
+// PlanMoveContainer is shared by Move preparation and its account draw.
+// A live resize launches nothing. Replacement relaunches the current profile.
+func (c *Controller) PlanMoveContainer(source *core.SessionRecord, environment MoveEnvironment, retry bool, executor core.CommandExecutor, accountHolds AccountHolds) (MoveContainerPlan, error) {
+	selection := environment.Selection
+	if retry || *selection.TargetTemplateID != source.TargetTemplateID || environment.InPlace {
+		return MoveContainerPlan{}, nil
 	}
 	settings := core.ContainerSettingsChange{
-		ResourceAllocation: MoveRequestedAllocation(&c.State, source, &environment.Selection),
+		ResourceAllocation: MoveRequestedAllocation(&c.State, source, &selection),
 		Mounts:             slices.Clone(environment.Mounts),
+	}
+	if c.moveKeepsHarness(source, &selection) {
+		resize, err := c.PlanContainerResize(source.ID, &settings)
+		if err != nil || resize != nil {
+			return MoveContainerPlan{Resize: resize != nil}, err
+		}
+	}
+	// Replacing a parked container would wake it with its old profile.
+	if source.State == core.SessionStateParked {
+		return MoveContainerPlan{}, nil
 	}
 	plan, planned, err := c.PlanContainerSettingsReplacement(source.ID, "preview", &settings, executor, accountHolds)
 	if err != nil || !planned {
-		return nil, err
+		return MoveContainerPlan{}, err
 	}
 	preview := plan.SettingsPreview(source.ID, settings)
-	return &preview, nil
+	return MoveContainerPlan{Upgrade: &preview}, nil
+}
+
+func (c *Controller) moveKeepsHarness(source *core.SessionRecord, selection *core.MoveSelection) bool {
+	return moveKeepsProfileAndPolicy(source, selection) && c.Config.Profiles[source.LastProfile].Kind == source.HarnessKind
+}
+
+// ConfirmMoveResize checks the reviewed source under the settings foreground
+// hold. A stale resize must never become a replacement or edit a new target.
+func (c *Controller) ConfirmMoveResize(request *core.MoveSessionRequest) error {
+	prepared := &request.Preparation
+	selection := &prepared.Selection
+	source := c.State.Sessions.GetShared(selection.SessionID)
+	if source == nil || selection.TargetTemplateID == nil || *selection.TargetTemplateID != source.TargetTemplateID ||
+		!c.moveKeepsHarness(source, selection) || c.State.MoveKeepsTarget(source.ID) {
+		return MoveConfirmationExpired()
+	}
+	// DisabledTargets is separate from the fingerprinted target template.
+	if _, err := c.Config.EnsureTargetEnabled(*selection.TargetTemplateID); err != nil {
+		return err
+	}
+	fingerprint, err := c.moveFingerprint(source, selection, nil, nil)
+	if err != nil {
+		return err
+	}
+	if fingerprint != prepared.Fingerprint {
+		return MoveConfirmationExpired()
+	}
+	return nil
+}
+
+func MoveConfirmationExpired() core.Refusal {
+	return core.RefusalPreconditionf("Move confirmation expired; prepare the move again.")
 }
 
 // ContainerSettingsWithProfileMoveRefusal refuses a Move that replaces the
@@ -928,25 +999,36 @@ func validateMoveExpectedProvider(config *core.Config, selection *core.MoveSelec
 	return profile, nil
 }
 
-func (c *Controller) acceptMoveWithExpectedProvider(selection *core.MoveSelection, expected core.QuotaProvider, accept func() error) error {
-	if expected == nil {
+// AcceptMoveWithExpectedProvider checks an automatic account selection and
+// the configuration reviewed for a live resize at the durable write.
+func (c *Controller) AcceptMoveWithExpectedProvider(request *core.MoveSessionRequest, accept func() error) error {
+	if request == nil || (request.ExpectedProvider == nil && !request.Preparation.ContainerResize) {
 		return accept()
 	}
 	// Settings writes use this lock too. Keep it through acceptance so the
-	// selected profile cannot change after validation.
+	// selected profile and target cannot change after validation.
 	config, owner, err := core.ConfigLoadLocked()
 	if err != nil {
 		return err
 	}
 	defer owner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
-	profile, err := validateMoveExpectedProvider(&config, selection, expected)
-	if err != nil {
-		return err
+	if request.ExpectedProvider != nil {
+		selection := &request.Preparation.Selection
+		profile, err := validateMoveExpectedProvider(&config, selection, request.ExpectedProvider)
+		if err != nil {
+			return err
+		}
+		id := *selection.ProfileID
+		prepared, ok := c.Config.EnabledProfile(id)
+		if !ok || !profile.Equal(prepared) {
+			return errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+		}
 	}
-	id := *selection.ProfileID
-	prepared, ok := c.Config.EnabledProfile(id)
-	if !ok || !profile.Equal(prepared) {
-		return errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+	if request.Preparation.ContainerResize {
+		current := Controller{Config: config, State: c.State}
+		if err := current.ConfirmMoveResize(request); err != nil {
+			return err
+		}
 	}
 	return accept()
 }

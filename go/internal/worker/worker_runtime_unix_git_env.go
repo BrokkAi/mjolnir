@@ -167,6 +167,18 @@ func currentGitSetupPath(root string) (string, error) {
 // drift apart.
 const SessionSetupGuidance = "resume the session to restore its setup"
 
+// A missing file in a published generation or legacy setup is a setup
+// error, not a checkpoint-only worker without session settings.
+func gitSetupAbsent(root string) bool {
+	paths := newGithubCliPaths(root)
+	for _, path := range []string{filepath.Join(root, currentGitSetup), paths.wrapper, paths.gitConfig} {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	return true
+}
+
 // AttachSessionGitEnvironment attaches an export to existing session
 // authentication without rewriting it, and returns the Git setup it attached.
 // The wrapper reads the latest token only when Git invokes its helper.
@@ -225,6 +237,25 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	}
 	applyGitConfigEnvironment(setup, environment)
 	return setup, nil
+}
+
+// Older workers published a gh helper without the Git launcher. Their
+// setup remains usable for branch export and authenticated live sync.
+func setupHasCredentialFreeLaunchers(setup string) bool {
+	bin := newGithubCliPaths(setup).bin
+	for _, name := range []string{launcherGit, launcherGitSSH} {
+		path := launcherPath(bin, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || (!sessionLaunchersArePrograms && info.Mode().Perm()&0100 == 0) {
+			return false
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return false
+		}
+		_ = file.Close()
+	}
+	return true
 }
 
 // ApplyBranchPushGithubCredential makes credential the only GitHub credential
@@ -554,6 +585,15 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 
 const gitIdentityPattern = `^user\.(name|email)$`
 
+// RemovePrivateLaunchSettings removes the settings the worker consumes from its
+// launch config. They never enter the environment its subprocesses inherit.
+func RemovePrivateLaunchSettings(environment map[string]string) {
+	for _, name := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.SessionGitConfigIncludePath, core.SessionNitroMbxEnv},
+		core.JevPrivateEnvironment...) {
+		core.RemoveEnvironmentForTarget(environment, name, core.ThisMachineOS())
+	}
+}
+
 // Ask Git to resolve includes. Read global and inherited settings separately
 // so an include carrying identity never grants access to its other settings.
 func readGitSettings(ctx context.Context, root string, environment map[string]string, savedHome, extraGlobalInclude *string, inherited []gitConfigEntry) ([]gitConfigEntry, error) {
@@ -566,6 +606,7 @@ func readGitSettings(ctx context.Context, root string, environment map[string]st
 		}
 	}
 	applyEnvOverrides(probeEnv, environment)
+	RemovePrivateLaunchSettings(probeEnv)
 	// GIT_CONFIG redirects only git config, not fetch or push.
 	probeEnv.unset("GIT_CONFIG")
 	if savedHome != nil {
@@ -686,7 +727,7 @@ run_git() {
 ` + environment + `repository_authentication_keys() (
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            -C) [ "$#" -ge 2 ] || break; if [ -n "$2" ]; then cd -- "$2" || exit; fi; shift 2 ;;
+            -C) [ "$#" -ge 2 ] || break; if [ -n "$2" ]; then cd -- "$2" 2>/dev/null || exit 1; fi; shift 2 ;;
             --git-dir|--work-tree) [ "$#" -ge 2 ] || break
                 if [ "$1" = --git-dir ]; then GIT_DIR=$2; export GIT_DIR; else GIT_WORK_TREE=$2; export GIT_WORK_TREE; fi
                 shift 2 ;;

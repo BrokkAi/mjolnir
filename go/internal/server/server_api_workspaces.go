@@ -98,7 +98,7 @@ func workspaceForNewSession(ctx context.Context, backend SubagentBackend, reques
 	case 1:
 		return workspaces[0].ID, nil
 	case 0:
-		return "", ApiFailureConflictf("this instance has no workspace yet. Create one with POST /api/v1/workspaces or `mj workspaces create NAME`, then name it in workspace_id")
+		return "", ApiFailureConflictf("this instance has no workspace yet. Create one with POST /api/v1/workspaces or `%s`, then name it in workspace_id", core.MjCommand("workspaces create NAME"))
 	}
 	return "", ApiFailureConflictf("this instance holds more than one workspace. Supply workspace_id")
 }

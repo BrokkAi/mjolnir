@@ -317,7 +317,8 @@ func TestAnUnverifiableRecoveryCopyIsRefusedWhenTheSessionNamesANativeConversati
 		nil,
 		LifecycleWorker{},
 	)
-	if err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.Words().IsZero() || strings.Contains(err.Error(), archive.ArchivePath) {
 		t.Fatalf("recovery with an unverifiable copy: %v", err)
 	}
 }
@@ -387,6 +388,16 @@ func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t 
 		_, err := controller.recoverMissingParentData(context.Background(), sessionID, false, alive, nil, LifecycleWorker{})
 		if err == nil || !strings.Contains(err.Error(), step.refusal) {
 			t.Fatalf("repair under %s: %v, want %q", step.profile, err, step.refusal)
+		}
+	}
+}
+
+func TestAttachedGitGuidanceExportsFromNamedInstance(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "qa")
+	words := attachedGitGuidance("abc").English()
+	for _, kind := range []string{"patch", "bundle"} {
+		if !strings.Contains(words, core.MjCommand("export --session abc --kind "+kind+" --out edits."+kind)) {
+			t.Errorf("missing named-instance %s export in %q", kind, words)
 		}
 	}
 }
