@@ -3095,3 +3095,68 @@ func TestHandbackRefusesWithoutRetryOnFullControlLane(t *testing.T) {
 		t.Fatalf("handback refusal: %v", reply)
 	}
 }
+
+func TestSubagentRetryFrameBudget(t *testing.T) {
+	endpoint, err := SubagentEndpointOpen(t.TempDir())
+	subagentsMust(t, err)
+	request := subagentsTestRequest("boundary")
+	action := core.SubagentToolActionSendInput{ChildSessionID: "child", Message: "x"}
+	request.Action = action
+	body, err := json.Marshal(request)
+	subagentsMust(t, err)
+	action.Message += strings.Repeat("x", core.RelayCommandByteBudget-len(body))
+	request.Action = action
+	body, err = json.Marshal(request)
+	subagentsMust(t, err)
+	if len(body) != core.RelayCommandByteBudget {
+		t.Fatalf("first frame has %d bytes", len(body))
+	}
+	for range cap(endpoint.admission.control) {
+		endpoint.admission.control <- struct{}{}
+	}
+	served, client := subagentsStartCall(t, endpoint, request)
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if reply["accepted"] != false || reply["control_lane_full"] != true {
+		t.Fatalf("expected retryable refusal, got %v", reply)
+	}
+	<-endpoint.admission.control
+	ms := time.Now().Add(time.Minute).UnixMilli()
+	request.ReplyDeadlineMs = &ms
+	t.Run("retry", func(t *testing.T) {
+		served, client := subagentsStartCall(t, endpoint, request)
+		subagentsJoin(t, served)
+		if reply := subagentsReadReply(t, client, nil); reply["accepted"] != true {
+			t.Fatalf("retry: %v", reply)
+		}
+	})
+
+	// Only the live retry deadline is outside the command budget.
+	action.Message += "x"
+	request.Action = action
+	request.ReplyDeadlineMs = nil
+	over, err := json.Marshal(request)
+	subagentsMust(t, err)
+	for name, frame := range map[string]string{
+		"plain":      string(over),
+		"deadline":   fmt.Sprintf(`{"reply_deadline_ms":%d,%s`, ms, over[1:]),
+		"null":       `{"reply_deadline_ms":null,` + string(body[1:]),
+		"whitespace": fmt.Sprintf(`{"reply_deadline_ms": %d,%s`, ms, body[1:]),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, server := subagentsSocketPair(t)
+			defer client.Close()
+			served := subagentsServeOnce(server, endpoint.clone())
+			subagentsMust(t, client.SetWriteDeadline(time.Now().Add(ioTimeout)))
+			_, writeErr := io.WriteString(client, frame+"\n")
+			select {
+			case err := <-served:
+				if err == nil || err.Error() != "relay request frame is too large" {
+					t.Fatalf("oversized frame: %v (write: %v)", err, writeErr)
+				}
+			case <-time.After(ioTimeout):
+				t.Fatal("oversized frame did not finish")
+			}
+		})
+	}
+}

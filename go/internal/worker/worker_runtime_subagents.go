@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -4177,7 +4178,12 @@ func subagentsServeOne(workerCtx context.Context, stream net.Conn, endpoint *Sub
 	if err := stream.SetReadDeadline(time.Now().Add(socketIODeadline)); err != nil {
 		return err
 	}
-	line, ok, err := readBoundedLine(reader, core.RelayCommandByteBudget)
+	// A retry adds a socket-only deadline to a command that may already
+	// fill the budget. MinInt64 has the longest signed decimal encoding.
+	deadlineBytes := func(ms int64) int {
+		return len(`,"reply_deadline_ms":`) + len(strconv.FormatInt(ms, 10))
+	}
+	line, ok, err := readBoundedLine(reader, core.RelayCommandByteBudget+deadlineBytes(math.MinInt64))
 	if err != nil {
 		if subagentsSocketTimeout(err) {
 			return errors.New("sub-agent request read timed out")
@@ -4193,6 +4199,15 @@ func subagentsServeOne(workerCtx context.Context, stream net.Conn, endpoint *Sub
 	var request core.SubagentToolRequest
 	if err := json.Unmarshal([]byte(line), &request); err != nil {
 		return fmt.Errorf("parse sub-agent request: %w", err)
+	}
+	// Count the original wire bytes except for the compact deadline
+	// member. Whitespace and an explicit null still count in full.
+	commandBytes := len(line)
+	if request.ReplyDeadlineMs != nil {
+		commandBytes -= deadlineBytes(*request.ReplyDeadlineMs)
+	}
+	if commandBytes > core.RelayCommandByteBudget {
+		return errors.New("relay request frame is too large")
 	}
 	// A handback may already have spent the assignment's classifier
 	// check before queue admission. It is never retried and stays with
