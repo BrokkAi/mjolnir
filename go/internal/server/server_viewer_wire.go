@@ -59,6 +59,7 @@ var metadataFields = [...]string{
 	"capacity",
 	"launch_failures",
 	"notices",
+	"staging_warning",
 }
 
 // summaryFields: summary rows retain exactly these serialized session
@@ -435,6 +436,7 @@ type snapshotMetadata struct {
 	ReviewConfig            ViewerReviewConfig                `json:"review_config"`
 	Capacity                []ViewerTargetCapacity            `json:"capacity,omitempty"`
 	LaunchFailures          []ViewerLaunchFailure             `json:"launch_failures,omitempty"`
+	StagingWarning          string                            `json:"staging_warning"`
 	Notices                 []wiretypes.RuntimeNotice         `json:"notices,omitempty"`
 }
 
@@ -504,7 +506,12 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 // drawn as the terminal draws it (PriorityItem.Drawn), and the launch failures'
 // errors have their controls escaped as Priority's launch errors do.
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
+	var stagingWarning string
+	if snapshot.HasStagingWarning {
+		stagingWarning = language.F("Run `%s` on the daemon host to check temporary private data.", core.MjCommand("doctor"))
+	}
 	return serdeObject(snapshotMetadata{
+		StagingWarning:          stagingWarning,
 		PriorityNotifications:   snapshot.PriorityNotifications.In(language).Drawn(),
 		PriorityActivity:        snapshot.PriorityActivity.In(language).Drawn(),
 		OperatorAway:            snapshot.OperatorAway,

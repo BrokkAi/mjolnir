@@ -428,6 +428,16 @@ func (d *DashboardState) ClearStoreFailure(sessionID string) {
 	d.showContinuingFailure()
 }
 
+// SetStagingWarning applies the current warning, including an empty
+// string when staging has recovered.
+func (d *DashboardState) SetStagingWarning(warning string) {
+	if d.stagingWarning == warning {
+		return
+	}
+	d.stagingWarning = warning
+	d.showContinuingFailure()
+}
+
 // showContinuingFailure is the one place that decides which continuing failure
 // the notices show, until it ends. A feed failure comes first: while the
 // dashboard cannot follow the daemon, what it knows of the store is old.
@@ -437,6 +447,8 @@ func (d *DashboardState) showContinuingFailure() {
 		d.notices.SetPersistentFailure(d.feedFailure)
 	case len(d.storeFailureSessions) > 0:
 		d.notices.SetPersistentFailure(&d.storeFailure)
+	case d.stagingWarning != "":
+		d.notices.SetPersistentFailure(&d.stagingWarning)
 	default:
 		d.notices.SetPersistentFailure(nil)
 	}

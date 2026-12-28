@@ -901,7 +901,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		return struct{}{}
 	})
 	stagingSweep := core.SpawnBlocking(func() struct{} {
-		removeLeftoverStaging(cancellation, core.NewBoundedProcessExecutor(15*time.Second))
+		state.removeLeftoverStaging(cancellation, core.NewBoundedProcessExecutor(15*time.Second))
 		return struct{}{}
 	})
 	mirrorSweepCancellation := newCancellationToken(cancellation)

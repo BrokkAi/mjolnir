@@ -53,9 +53,12 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 		}
 	}
 	executor := core.NewBoundedProcessExecutor(15 * time.Second)
+	var sweep stagingSweep
 	t.Setenv("MJ_INSTANCE", "other")
 	checkInventory(nil, nil)
-	removeLeftoverStaging(t.Context(), executor)
+	if path, err := sweep.scan(executor); err != nil || path != "" {
+		t.Fatalf("unexpected warning for named instance: %q, %v", path, err)
+	}
 	t.Setenv("MJ_INSTANCE", "")
 	checkInventory(dead, legacy)
 
@@ -75,7 +78,9 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removeLeftoverStaging(t.Context(), executor)
+	if path, err := sweep.scan(executor); err == nil || path != "" {
+		t.Fatalf("expected inspection error for unknown entries, got %q, %v", path, err)
+	}
 	checkAbsent(unused...)
 	for _, path := range append(unknown, live.Path) {
 		if _, err := os.Stat(path); err != nil {

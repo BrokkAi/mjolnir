@@ -109,6 +109,7 @@ func (v *viewerPublication) project(runtimeArg *wiretypes.RuntimeProjection, bro
 	)
 	v.nativeAgents = nativeAgents
 	v.moveRecoveries = moveRecoveries
+	snapshot.HasStagingWarning = runtimeArg.Metadata.StagingWarning != ""
 	snapshot.Notices = slices.Clone(*browser.notices.Get())
 	snapshot.PriorityNotifications = runtimeArg.PriorityNotifications
 	snapshot.PriorityActivity = runtimeArg.PriorityActivity

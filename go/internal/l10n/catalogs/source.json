@@ -7449,6 +7449,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Could not check temporary private data. Run `%s`.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
+      ]
+    },
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
@@ -17134,9 +17139,19 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` on the daemon host to check temporary private data.": {
+      "in": [
+        "internal/server/server_viewer_wire.go"
+      ]
+    },
     "Run `%s` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Run `%s` to check temporary private data left at %s.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
       ]
     },
     "Run `%s` to sign in to Mistral and save a key in the profile home.": {

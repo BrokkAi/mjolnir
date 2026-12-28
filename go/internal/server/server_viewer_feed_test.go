@@ -693,3 +693,28 @@ func TestReviewReasonSurvivesSummaryAndDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerStagingWarningLocalizedAndCleared(t *testing.T) {
+	snapshot := feedSnapshot(1)
+	french := l10n.For("fr")
+	clear, err := wireMetadata(&snapshot, 0, french)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.HasStagingWarning = true
+	warned, err := wireSnapshot(&snapshot, nil, 0, french)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "staging_warning"
+	want := french.F("Run `%s` on the daemon host to check temporary private data.", core.MjCommand("doctor"))
+	if got, _ := warned.Get(key); got != want {
+		t.Fatalf("snapshot warning = %v, want %q", got, want)
+	}
+	if got, _ := compareMetadata(clear, warned).Get(key); got != want {
+		t.Fatalf("delta warning = %v, want %q", got, want)
+	}
+	if got, _ := compareMetadata(warned, clear).Get(key); got != "" {
+		t.Fatalf("clear delta warning = %v, want explicit empty string", got)
+	}
+}

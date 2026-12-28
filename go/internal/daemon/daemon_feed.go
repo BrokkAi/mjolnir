@@ -821,6 +821,10 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		full.Metadata.DefaultWorkspaceExists = committed.Workspaces.DefaultWorkspaceExists
 	}
 	full.Metadata.Reviews = reviews
+	if words := r.stagingWarning.Load(); words != nil {
+		full.Metadata.StagingWarningWords = words
+		full.Metadata.StagingWarning = words.English()
+	}
 	r.notices.With(func(notices *[]surfaceNotice) {
 		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))
 		public := make([]wiretypes.RuntimeNotice, 0, len(*notices))
