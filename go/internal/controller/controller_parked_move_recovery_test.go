@@ -23,7 +23,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // interruptedParkedMove is the state one daemon leaves for the next: the wake
@@ -357,6 +360,80 @@ func TestRecoveredParkedMoveThatTookEffectKeepsTheDestination(t *testing.T) {
 		requireNoError(t, err)
 		if record.State != core.SessionStateRunning || record.LastProfile != "destination" {
 			t.Fatalf("the session is %s on %s", record.State, record.LastProfile)
+		}
+	})
+}
+
+func TestForeignWorkerStartCannotReplaceDeadParkedMoveBoot(t *testing.T) {
+	for _, path := range []string{"durable start", "checkpoint restart", "installed worker fallback"} {
+		t.Run(path, func(t *testing.T) {
+			eachParkedRole(t, func(t *testing.T, topLevel bool) {
+				move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerAbsent)
+				move.requireForeignStartRefused(t, func(ctx context.Context, owner *store.WorkerPermit) error {
+					id := move.source.ID
+					backend, root, err := move.controller.workerPlacement(ctx, id)
+					requireNoError(t, err)
+					plan, err := targets.ReconnectPlan(&backend, id)
+					requireNoError(t, err)
+					reconnect := &plan.Commands[0]
+					launch, settings, err := readLaunchConfig(&backend, id, root, move.executor)
+					requireNoError(t, err)
+					if path == "durable start" {
+						return workerstaging.StartWorkerDurably(ctx, owner, move.source.Target, move.executor, &backend, root, &move.controller.Config.Github, settings)
+					}
+					var relay sessionruntime.StandaloneSession
+					if path == "checkpoint restart" {
+						relay, err = move.controller.restartWorkerForCheckpointOnly(ctx, id, move.executor, &backend, root, reconnect)
+					} else {
+						launch.RunMode = core.WorkerRunModeCheckpointOnly
+						relay, err = move.controller.startInstalledWorker(ctx, id, move.executor, installedWorkerRestart{
+							Backend: &backend, WorkerRoot: root, Reconnect: reconnect,
+							Launch: &launch, Prepared: true, Messages: &restartForCheckpoint,
+						})
+					}
+					if err == nil {
+						relay.Close()
+					}
+					return err
+				})
+			})
+		})
+	}
+}
+
+func TestCheckoutRestartCannotReplaceLiveParkedMoveBoot(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		move := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+		move.requireForeignStartRefused(t, func(ctx context.Context, _ *store.WorkerPermit) error {
+			_, err := move.controller.restartWorkerAfterCheckoutRecovery(ctx, move.source.ID, false, &workerlaunch.StagedWorkerProfile{}, move.executor, nil)
+			return err
+		})
+	})
+}
+
+func (m *interruptedParkedMove) requireForeignStartRefused(t *testing.T, start func(context.Context, *store.WorkerPermit) error) {
+	t.Helper()
+	id := m.source.ID
+	ctx := t.Context()
+	owner, err := store.WorkerTestPermit(ctx, id, "unrelated worker start")
+	requireNoError(t, err)
+	defer owner.Release()
+	before, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if before == nil || !before.HasParkedSource || owner.OwnsBoot(before.OperationID) {
+		t.Fatalf("expected a foreign parked Move boot, got %+v", before)
+	}
+	var published worker.LaunchRecord
+	m.target.launch.With(func(record *worker.LaunchRecord) { published = *record })
+	startErr := start(owner.ScopeBlocking(ctx), owner)
+	after, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if _, refused := core.RefusalOf(startErr); !refused || !reflect.DeepEqual(after, before) || m.workerStarts() != 0 {
+		t.Errorf("start error = %v, boot = %+v after %d starts, want refusal preserving %+v", startErr, after, m.workerStarts(), before)
+	}
+	m.target.launch.With(func(record *worker.LaunchRecord) {
+		if !reflect.DeepEqual(*record, published) {
+			t.Errorf("launch changed from %+v to %+v", published, *record)
 		}
 	})
 }
@@ -1312,4 +1389,13 @@ func TestUnclaimedParkedMoveHistoryHandoff(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRepairPreservesParkedMoveReplacement(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	m := interruptParkedMove(t, true, workerDied, failedBootMarkerStarted)
+	checkParkedMoveRepair(t, "replacement", &m.controller, m.executor)
 }

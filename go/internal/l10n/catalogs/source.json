@@ -12866,6 +12866,11 @@
         "internal/sessionruntime/session_manager_actor.go"
       ]
     },
+    "Move is still starting this session's worker. Mjolnir retries automatically. To request cancellation, run `%s`. If the target is unreachable, restore access so Mjolnir can check whether the Move took effect.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
@@ -12979,6 +12984,16 @@
     "Move was cancelled: %s": {
       "in": [
         "internal/store/database_startup.go"
+      ]
+    },
+    "Move's destination container is gone. Resume the session to check what can be recovered.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Move's destination worker is still starting. Restore target access if needed and retry once the worker is ready.": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {

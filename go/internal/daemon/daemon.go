@@ -340,8 +340,11 @@ type RuntimeState struct {
 	// tracker, or a park that needs a session's facts stored (settlePublishedSession).
 	activityFlush sync.Mutex
 	workComplete  sync.Mutex
-	decisionLogMu sync.Mutex
-	decisionLog   *core.DecisionLog
+	// workCompleteCache is what the last work-complete pass saw, so the next
+	// revisits only what changed. Guarded by workComplete.
+	workCompleteCache workCompleteReconcile
+	decisionLogMu     sync.Mutex
+	decisionLog       *core.DecisionLog
 
 	ec2Replacement             atomic.Pointer[ec2ReplacementService]
 	forceDestroyPreemptTimeout time.Duration
