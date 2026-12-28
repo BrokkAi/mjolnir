@@ -4614,6 +4614,11 @@ func (r *CheckpointMailboxRead) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// SyncSteeringState records whether steering held the queue at the sync ordinal.
+type SyncSteeringState struct {
+	Uncertain *CanonicalUncertainSteering `json:"uncertain,omitempty"`
+}
+
 // SyncWorkerFields are the worker-owned restore fields read atomically with
 // the relay ordinal. AssessmentState is nil when the worker has none.
 type SyncWorkerFields struct {
@@ -4626,6 +4631,8 @@ type SyncWorkerFields struct {
 	// QueuedPrompts is the worker's queued commands captured atomically at
 	// Ordinal (S). Nil on legacy mirrors written before this field existed.
 	QueuedPrompts *[]CanonicalQueuedPrompt `json:"queued_prompts,omitempty"`
+	// Legacy mirrors omit Steering. An empty object means no queue hold.
+	Steering *SyncSteeringState `json:"steering,omitempty"`
 	// ActivePromptID is the prompt currently executing on the worker at
 	// Ordinal (S), if any.
 	ActivePromptID *string `json:"active_prompt_id,omitempty"`
@@ -4643,6 +4650,7 @@ func (f *SyncWorkerFields) UnmarshalJSON(data []byte) error {
 		NativeUseEvidence    *NativeSessionUseEvidence `json:"native_use_evidence"`
 		PendingPromptContext *string                   `json:"pending_prompt_context"`
 		QueuedPrompts        *[]CanonicalQueuedPrompt  `json:"queued_prompts"`
+		Steering             *SyncSteeringState        `json:"steering"`
 		ActivePromptID       *string                   `json:"active_prompt_id"`
 	}
 	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
@@ -4655,6 +4663,7 @@ func (f *SyncWorkerFields) UnmarshalJSON(data []byte) error {
 		NativeUseEvidence:    decoded.NativeUseEvidence,
 		PendingPromptContext: decoded.PendingPromptContext,
 		QueuedPrompts:        decoded.QueuedPrompts,
+		Steering:             decoded.Steering,
 		ActivePromptID:       decoded.ActivePromptID,
 	}
 	if decoded.AssessmentState != nil {

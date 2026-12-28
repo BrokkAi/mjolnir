@@ -335,7 +335,11 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	if fields.QueuedPrompts != nil {
 		renames = dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox)
 	}
-	if err := restoreSteeringHold(sessionID, &canonical, fields.Ordinal, nil, renames); err != nil {
+	// An acknowledgment after capture can retire a hold in the projection
+	// even though the captured native session may already contain the steer.
+	if fields.Steering != nil {
+		attachSteeringHold(&canonical, fields.Steering.Uncertain, renames)
+	} else if err := restoreSteeringHold(sessionID, &canonical, fields.Ordinal, nil, renames); err != nil {
 		return MirrorCanonical{}, err
 	}
 	droppedMailboxKeys := []string{}

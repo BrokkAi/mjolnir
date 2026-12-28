@@ -2085,20 +2085,30 @@ func restoreSteeringHold(sessionID string, canonical *core.CanonicalSessionSnaps
 	if projected != nil && projected.ThroughOrdinal == canonical.EventFrontier && projected.ThroughDigest == canonical.EventFrontierDigest {
 		if steering := projected.Steering; steering != nil && steering.HoldsQueue() && projected.AcceptedOrdinal <= capture {
 			held := core.CanonicalUncertainSteeringFrom(steering)
-			if replay, ok := renames[held.QueuedPromptID]; ok {
-				held.QueuedPromptID = replay
-			}
 			hold = &held
 		}
 	} else if archived != nil {
-		hold = core.DeepClone(archived.UncertainSteering)
+		hold = archived.UncertainSteering
 	}
-	if hold != nil && slices.ContainsFunc(canonical.QueuedPrompts, func(queued core.CanonicalQueuedPrompt) bool {
-		return queued.Kind.IsPrompt() && queued.CommandID == hold.QueuedPromptID
-	}) {
-		canonical.UncertainSteering = hold
-	}
+	attachSteeringHold(canonical, hold, renames)
 	return nil
+}
+
+// A hold follows the replay ID of its prompt only if that prompt survived
+// queue selection. Never rename the copy a later retry starts from.
+func attachSteeringHold(canonical *core.CanonicalSessionSnapshot, hold *core.CanonicalUncertainSteering, renames map[string]string) {
+	if hold == nil {
+		return
+	}
+	held := core.DeepClone(*hold)
+	if replay, ok := renames[held.QueuedPromptID]; ok {
+		held.QueuedPromptID = replay
+	}
+	if slices.ContainsFunc(canonical.QueuedPrompts, func(queued core.CanonicalQueuedPrompt) bool {
+		return queued.Kind.IsPrompt() && queued.CommandID == held.QueuedPromptID
+	}) {
+		canonical.UncertainSteering = &held
+	}
 }
 
 // Tell the person which queued mailbox wakes a recovered parent left out.

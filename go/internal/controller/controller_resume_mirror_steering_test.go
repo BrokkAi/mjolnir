@@ -97,7 +97,58 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 			t.Fatalf("hold = %+v, want the steer's queued prompt held", hold)
 		}
 	})
-	for _, name := range []string{"captured", "renamed", "legacy", "after-capture", "missing"} {
+	t.Run("acknowledgment after capture", func(t *testing.T) {
+		const id = "steering-late-ack"
+		setup(t, id, false)
+		cut := mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "steer", StartedAtMs: 104})
+		active := "first"
+		queue := []core.CanonicalQueuedPrompt{{
+			CommandID: "held-prompt", QueuedAtMs: 102, Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"later"}`)},
+		}}
+		held := core.CanonicalUncertainSteeringFrom(frontier(t, id).Steering)
+		fields := core.SyncWorkerFields{
+			Ordinal: cut, ActivePromptID: &active, QueuedPrompts: &queue,
+			Steering: &core.SyncSteeringState{Uncertain: &held},
+		}
+
+		steer := core.RelayCommandKindSteer
+		mirrorCanonicalProject(t, id, core.RelayObservationCommandCompleted{
+			CommandID: "steer", Command: &steer, Outcome: core.RelayCommandOutcomeSteered{QueuedCommandID: "held-prompt"},
+		})
+		current, err := store.LoadMaterializedSession(id)
+		requireNoError(t, err)
+		if len(current.QueuedPrompts) != 0 || frontier(t, id).Steering.Status != core.SteeringStatusApplied {
+			t.Fatal("fixture: acknowledgment did not retire the hold and queued prompt")
+		}
+
+		result, err := prepareMirrorCanonicalWithFields(id, fields, false)
+		requireNoError(t, err)
+		canonical := &result.Canonical
+		requireNoError(t, canonical.Validate())
+		want := core.MirrorReplayCommandID("held-prompt")
+		if hold := canonical.UncertainSteering; hold == nil || hold.CommandID != "steer" || hold.QueuedPromptID != want {
+			t.Fatalf("hold = %+v, want the captured steer holding %q after acknowledgment", hold, want)
+		}
+		if held.QueuedPromptID != "held-prompt" {
+			t.Fatalf("replay renamed the source capture to %q", held.QueuedPromptID)
+		}
+		for _, policy := range []checkpoint.QueueRestorePolicy{checkpoint.QueueRestorePolicyDefer, checkpoint.QueueRestorePolicyDiscard} {
+			requireNoError(t, restoreArchiveProjection(t.Context(), id, canonical, nil, policy, false, nil, result.Results))
+			installed := frontier(t, id).Steering
+			if policy == checkpoint.QueueRestorePolicyDefer {
+				if installed == nil || !installed.HoldsQueue() || installed.QueuedPromptID != want {
+					t.Fatalf("deferred hold = %+v, want %q", installed, want)
+				}
+			} else if installed != nil {
+				t.Fatalf("discard retained %+v", installed)
+			}
+			restoreProjectionAfterFailedResumeWithResults(id, canonical, true, result.Results)
+			if restored := frontier(t, id).Steering; restored == nil || !restored.HoldsQueue() || restored.QueuedPromptID != want {
+				t.Fatalf("rollback after %s restored %+v, want %q", policy, restored, want)
+			}
+		}
+	})
+	for _, name := range []string{"captured", "renamed", "legacy", "after-capture", "captured-empty", "missing"} {
 		t.Run(name, func(t *testing.T) {
 			id := "steering-" + name
 			cut := setup(t, id, name == "renamed")
@@ -113,7 +164,10 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 				want = core.MirrorReplayCommandID(want)
 			case "legacy":
 				fields.QueuedPrompts = nil
-			case "after-capture":
+			case "after-capture", "captured-empty":
+				if name == "captured-empty" {
+					fields.Steering = &core.SyncSteeringState{}
+				}
 				fields.Ordinal-- // The prompt was already queued, but the steer was not.
 				want = ""
 			case "missing":
