@@ -496,7 +496,7 @@ func fleetDiskTotal(workspaces []string, samples []core.HostStorageSample) *uint
 	for i, sample := range samples {
 		workspace := core.NormalizeTargetPath(workspaces[i], sample.Home)
 		index := slices.IndexFunc(sample.Filesystems, func(fs core.FilesystemSpace) bool {
-			return slices.Contains(fs.Paths, workspace)
+			return len(fs.Paths) != 0 && fs.Paths[0] == workspace
 		})
 		if index < 0 {
 			return nil

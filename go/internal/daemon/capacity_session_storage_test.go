@@ -429,6 +429,11 @@ func TestSessionsOnOneEC2InstanceShareOneProbePair(t *testing.T) {
 	if !slices.Equal(fleet.FleetWorkspaces, []string{owner}) {
 		t.Errorf("disk total workspaces = %v, want [%s]", fleet.FleetWorkspaces, owner)
 	}
+	_, paths, _ := strings.Cut(strings.Join(fleet.StorageProbes[0].Args, " "), "'mj-storage'")
+	quotedOwner := "'" + owner + "'"
+	if !strings.HasPrefix(paths, " "+quotedOwner+" ") || strings.Count(paths, quotedOwner) != 1 {
+		t.Errorf("paths after mj-storage = %s, want %s first and exactly once", paths, quotedOwner)
+	}
 	if remote := strings.Join(fleet.Probes[0].Args, " "); strings.Contains(remote, owner) || strings.Contains(remote, "df ") {
 		t.Errorf("capacity probe includes storage: %s", remote)
 	}

@@ -44,7 +44,7 @@ func TestGoldenAwsCapacityAggregatesRealProbeRowsAndRejectsOverflow(t *testing.T
 				if first {
 					row = "home=/home/ubuntu\nstorage=1\t1000\t0\t/\t/tmp\n" +
 						"storage=1\t41943040\t0\t/home\t~/ws/one/\n" +
-						"storage=1\t41943040\t0\t/home\tws/other\n"
+						"storage=1\t419430400\t0\t/home\tws/other\n"
 				}
 			}
 			return core.CommandOutput{Stdout: []byte(row)}, nil
@@ -56,11 +56,23 @@ func TestGoldenAwsCapacityAggregatesRealProbeRowsAndRejectsOverflow(t *testing.T
 		return usage
 	}
 	aggregate := sample(t, "storage=1\t83886080\t0\t/\t/home/ubuntu/ws/two\n")
+	var home []core.FilesystemSpace
+	for _, host := range aggregate.Storage {
+		for _, fs := range host.Filesystems {
+			if host.Host == "one" && fs.Mount == "/home" {
+				home = append(home, fs)
+			}
+		}
+	}
+	if len(home) != 1 || home[0].TotalBytes != 40<<30 || !slices.Equal(home[0].Paths, []string{"/home/ubuntu/ws/one", "/home/ubuntu/ws/other"}) {
+		t.Errorf("want both normalized paths on one 40 GiB workspace mount, got %+v", home)
+	}
 	for name, row := range map[string]string{
-		"missing":  "",
-		"ancestor": "storage=1\t1000\t0\t/\tws\n",
-		"sibling":  "storage=1\t1000\t0\t/\tws/two-more\n",
-		"overflow": "storage=1\t18014398509481983\t0\t/\tws/two\n",
+		"workspace second on mount": "storage=1\t838860800\t0\t/\tws/other\nstorage=1\t83886080\t0\t/\tws/two\n",
+		"missing":                   "",
+		"ancestor":                  "storage=1\t1000\t0\t/\tws\n",
+		"sibling":                   "storage=1\t1000\t0\t/\tws/two-more\n",
+		"overflow":                  "storage=1\t18014398509481983\t0\t/\tws/two\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if disk := sample(t, row).DiskTotalBytes; disk != nil {
@@ -1940,6 +1952,15 @@ func TestAnUnavailableInstanceDoesNotHideTheStorageOfTheOthers(t *testing.T) {
 				f.at(16)
 				f.expectRoom("a full disk", "healthy", false)
 				f.set("healthy", fleetInstance{freeKiB: roomKiB, delay: time.Second})
+				expectFleetError := func() {
+					t.Helper()
+					reading := f.reading()
+					if reading.Usage != nil || reading.ProbeError == nil || !strings.Contains(*reading.ProbeError, tc.probeError) {
+						t.Errorf("a partial probe was published as the fleet's reading: %+v", reading)
+					}
+				}
+				f.at(61)
+				expectFleetError()
 				// The fleet waits from 90 to 210. The healthy instance does not.
 				f.at(119)
 				f.expectStarts("healthy", 0, 30, 60, 90)
@@ -1947,10 +1968,7 @@ func TestAnUnavailableInstanceDoesNotHideTheStorageOfTheOthers(t *testing.T) {
 					f.expectStarts("offline", 0, 30, 90)
 				}
 				f.expectRoom("space was freed", "healthy", true)
-				reading := f.reading()
-				if reading.Usage != nil || reading.ProbeError == nil || !strings.Contains(*reading.ProbeError, tc.probeError) {
-					t.Errorf("a partial probe was published as the fleet's reading: %+v", reading)
-				}
+				expectFleetError()
 			})
 		})
 	}

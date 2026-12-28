@@ -463,7 +463,10 @@ func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, se
 		if known.locator != nil {
 			var command core.CommandSpec
 			if command, err = AWSAllocatedCapacityCommand(known.locator, known.sessionID); err == nil {
-				paths := sortedDedup(slices.Concat(ec2StoragePaths[:], known.paths, []string{known.locator.Workspace}))
+				// The first path supplies the mount's figures, which can
+				// differ by project quota even on the same filesystem.
+				paths := []string{known.locator.Workspace}
+				pushUnique(&paths, sortedDedup(slices.Concat(ec2StoragePaths[:], known.paths)))
 				host.Probes = append(host.Probes, command)
 				host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(known.locator.SSH, paths))
 				host.FleetWorkspaces = append(host.FleetWorkspaces, known.locator.Workspace)
