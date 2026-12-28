@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -956,25 +957,36 @@ func TestOnDemandBrowserReads(t *testing.T) {
 		t.Fatalf("conversation fallback: status %d called %v body %v", response.Code, conversationCalled, body)
 	}
 	cached := client.WebBrowserTranscript{
-		LatestSeq:       10,
+		LatestSeq:       3,
 		PresentationKey: "g2:k",
 		WindowStartSeq:  1,
-		ResetThroughSeq: 8,
-		Entries:         []*client.BrowserTranscriptEntry{{UpdatedSeq: 5}, {UpdatedSeq: 10}},
+		ResetThroughSeq: 3,
+		Entries:         []*client.BrowserTranscriptEntry{{UpdatedSeq: 3, Lines: []string{"mj_send_message Fix CI"}}},
 	}
-	resetApp := newViewerApp(t, map[string]client.WebBrowserTranscript{"session-1": cached}, nil, nil)
-	resetCookie := loginCookie(t, resetApp.handler)
-	noKeyReset := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=8", cookieHeader(resetCookie), ""))
-	if noKeyReset["reset"] != true || len(noKeyReset["entries"].([]any)) != 2 {
-		t.Fatalf("omitted key at reset baseline: %v", noKeyReset)
+	read := func(query string) client.WebBrowserTranscript {
+		t.Helper()
+		app := newViewerApp(t, map[string]client.WebBrowserTranscript{"session-1": cached}, nil, nil)
+		cookie := loginCookie(t, app.handler)
+		response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1?"+query, cookieHeader(cookie), "")
+		var got client.WebBrowserTranscript
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("conversation %s: status %d, error %v", query, response.Code, err)
+		}
+		return got
 	}
-	noKeyDelta := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=9", cookieHeader(resetCookie), ""))
-	if noKeyDelta["reset"] != false || len(noKeyDelta["entries"].([]any)) != 1 {
-		t.Fatalf("omitted key past reset baseline: %v", noKeyDelta)
+	if got := read("after_seq=3"); !got.Reset || len(got.Entries) != 1 || !slices.Equal(got.Entries[0].Lines, cached.Entries[0].Lines) {
+		t.Fatalf("omitted key at rename: %+v", got)
 	}
-	sameKeyDelta := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=8&presentation_key=g2:k", cookieHeader(resetCookie), ""))
-	if sameKeyDelta["reset"] != false || len(sameKeyDelta["entries"].([]any)) != 1 {
-		t.Fatalf("matching generation key delta: %v", sameKeyDelta)
+	if got := read("after_seq=3&presentation_key=g2:k"); got.Reset || len(got.Entries) != 0 {
+		t.Fatalf("matching key at rename: %+v", got)
+	}
+	cached.LatestSeq = 5
+	cached.Entries = append(cached.Entries, &client.BrowserTranscriptEntry{UpdatedSeq: 5})
+	if got := read("after_seq=3&presentation_key=g2:k"); got.Reset || len(got.Entries) != 1 || got.Entries[0].UpdatedSeq != 5 {
+		t.Fatalf("matching key after advance: %+v", got)
+	}
+	if got := read("after_seq=4"); got.Reset || len(got.Entries) != 1 || got.Entries[0].UpdatedSeq != 5 {
+		t.Fatalf("omitted key past rename: %+v", got)
 	}
 }
 

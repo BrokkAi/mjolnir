@@ -41,7 +41,6 @@ const (
 	servingPhaseWaiting
 	servingPhaseTargets
 	servingPhaseIdleCheck
-	servingPhaseOwnerCheck
 	servingPhaseRecovery
 	servingPhaseBackgroundPolicy
 	servingPhaseReadiness
@@ -60,8 +59,6 @@ func (p *progress) phase() string {
 		return "publish worker targets"
 	case servingPhaseIdleCheck:
 		return "check idle exit"
-	case servingPhaseOwnerCheck:
-		return "check daemon owner"
 	case servingPhaseRecovery:
 		return "publish recovery and upgrade results"
 	case servingPhaseBackgroundPolicy:

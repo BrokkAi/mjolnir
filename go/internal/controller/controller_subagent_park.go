@@ -795,7 +795,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if err != nil {
 			return false, err
 		}
-		awsProfile := workerAWSFromLaunch(&launch, backend.HostOS()).StagedAwsProfile
+		awsProfile := launch.WorkerAWS(backend.HostOS()).StagedAwsProfile
 		if workerProvedDead(liveness) {
 			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
 				return false, err

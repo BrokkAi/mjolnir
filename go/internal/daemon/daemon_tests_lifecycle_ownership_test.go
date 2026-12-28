@@ -33,6 +33,7 @@ func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
 	if _, err := runtimeStateWaitLifecycleResult(ctx, first); err != nil {
 		t.Fatal(err)
 	}
+	core.NotifySessionNotice(&old, "already completed")
 	secondRelease := make(chan struct{})
 	second, err := state.startOrJoinLifecycle(ctx, "same-session", lifecycleKindResume, closeTestWaiter(secondRelease))
 	if err != nil {
@@ -42,6 +43,10 @@ func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
 	cloning := core.ProvisionStage{Kind: core.ProvisionStageCloning}
 	old.StageStarted(cloning)
 	old.NotifyNotice("obsolete operation")
+	core.NotifySessionNotice(&old, "obsolete cleanup")
+	if notices := resumeNoticeTexts(state); len(notices) != 0 {
+		t.Fatalf("a late callback published a session notice: %q", notices)
+	}
 	active := state.ActiveLifecycles()
 	if len(active) == 0 {
 		t.Fatal("the replacement lifecycle is not listed")

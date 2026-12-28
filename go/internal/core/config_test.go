@@ -3858,6 +3858,41 @@ func TestLaunchedAWSProviderUsesTheLaunchEnvironment(t *testing.T) {
 	}
 }
 
+func TestWorkerLaunchConfigWorkerAWSRecognizesStagedAWSFiles(t *testing.T) {
+	const windows = `.local\share\hel\profiles\session1`
+	const posix = ".local/share/hel/profiles/session1"
+	for _, tc := range []struct {
+		name                                string
+		target                              SshHostOs
+		home, config, credentials, provider string
+	}{
+		{"Windows SSH mixed separators", SshHostOsWindows, windows, windows + "/aws-config", windows + "/aws-empty-credentials", LaunchCodexAWS},
+		{"Windows SSH slash-only paths", SshHostOsWindows, windows, posix + "/aws-config", posix + "/aws-empty-credentials", LaunchCodexAWS},
+		{"wrong directory", SshHostOsWindows, windows, `.local\share\hel\profiles\other\aws-config`, windows + `\aws-empty-credentials`, LaunchExternal},
+		{"mismatched filename", SshHostOsWindows, windows, windows + `\aws-config`, windows + `\aws-credentials`, LaunchExternal},
+		{"POSIX backslash path", SshHostOsPosix, posix, posix + `\aws-config`, posix + "/aws-empty-credentials", LaunchExternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launch := WorkerLaunchConfig{
+				Harness: HarnessKindCodex, HarnessHome: tc.home,
+				Environment: map[string]string{
+					"AWS_PROFILE":                 "staged-profile",
+					"AWS_CONFIG_FILE":             tc.config,
+					"AWS_SHARED_CREDENTIALS_FILE": tc.credentials,
+				},
+			}
+			got := launch.WorkerAWS(tc.target)
+			if provider, _ := derefString(got.LaunchedAwsProvider); provider != tc.provider {
+				t.Errorf("provider = %q, want %q", provider, tc.provider)
+			}
+			profile, staged := derefString(got.StagedAwsProfile)
+			if staged != (tc.provider == LaunchCodexAWS) || (staged && profile != "staged-profile") {
+				t.Errorf("profile = %q, staged = %t", profile, staged)
+			}
+		})
+	}
+}
+
 // Both providers use Messages, but their IAM actions are disjoint.
 func TestClaudeAWSInferencePolicies(t *testing.T) {
 	for _, test := range []struct{ switchName, prefix string }{

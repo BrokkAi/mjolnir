@@ -37,6 +37,8 @@ func (r FinalSyncReceipt) String() string { //l10n:ignore debug form for logs an
 // SessionManagerControl is the cloneable command side of a session manager.
 // Copy it by value: every field is a shared handle.
 type SessionManagerControl struct {
+	NameHistoryMessages func([]*core.TranscriptItem) error
+
 	SessionGate        *core.RecoveryGate
 	CredentialWakes    *CredentialWakes
 	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
@@ -103,6 +105,8 @@ func (r *StartingSessionRegistration) Close() {
 // is copied freely; View is this handle's own place in the session's views
 // (clone the handle for another holder). A handle holds nothing to release.
 type ManagedSessionHandle struct {
+	nameHistoryMessages func([]*core.TranscriptItem) error
+
 	SessionID string
 	Commands  async.MpscSender[ActorCommand]
 	Releases  *async.Unbounded[ReturnedConnection]
@@ -323,7 +327,9 @@ func (l *ManagedSessionLease) Close() {
 // Clone is a copy of the handle with a place of its own (Rust's Clone):
 // it has seen the view this handle has seen.
 func (h *ManagedSessionHandle) Clone() *ManagedSessionHandle {
-	return &ManagedSessionHandle{SessionID: h.SessionID, Commands: h.Commands, Releases: h.Releases, View: h.View.Clone()}
+	clone := *h
+	clone.View = h.View.Clone()
+	return &clone
 }
 
 // Client narrows this controller-owned handle to the operations a control

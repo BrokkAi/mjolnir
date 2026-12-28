@@ -604,16 +604,20 @@ func (c *apiClient) githubToken(ctx context.Context, owner *string, repositories
 
 // apiPostJSON is Rust's `ApiClient::post_json`.
 func apiPostJSON[T any](ctx context.Context, c *apiClient, path string, body any, timeout time.Duration) (T, error) {
-	var zero T
-	request, err := newAPIRequest(http.MethodPost, c.url(path)).withTimeout(timeout).withJSON(body)
+	response, err := c.postJSON(ctx, path, body, timeout)
 	if err != nil {
-		return zero, err
-	}
-	response, err := c.send(ctx, request)
-	if err != nil {
+		var zero T
 		return zero, err
 	}
 	return apiDecode[T](response)
+}
+
+func (c *apiClient) postJSON(ctx context.Context, path string, body any, timeout time.Duration) (*http.Response, error) {
+	request, err := newAPIRequest(http.MethodPost, c.url(path)).withTimeout(timeout).withJSON(body)
+	if err != nil {
+		return nil, err
+	}
+	return c.send(ctx, request)
 }
 
 // requestUI asks the attached dashboards to change what they show (`mj ui`).
@@ -647,7 +651,18 @@ func (c *apiClient) sessionsInWorkspace(ctx context.Context, workspaceID *string
 }
 
 func (c *apiClient) message(ctx context.Context, sessionID string, request *server.SessionMessageRequest) (server.SessionMessageResponse, error) {
-	return apiPostJSON[server.SessionMessageResponse](ctx, c, "/sessions/"+sessionID+"/message", request, requestTimeout)
+	response, err := c.postJSON(ctx, "/sessions/"+sessionID+"/message", request, requestTimeout)
+	if err != nil {
+		return server.SessionMessageResponse{}, err
+	}
+	receipt, err := apiDecode[server.SessionMessageResponse](response)
+	if err != nil {
+		return receipt, err
+	}
+	if title, err := url.PathUnescape(headerText(response.Header, server.SessionTitleHeader)); err == nil && title != "" {
+		receipt.SessionTitle = &title
+	}
+	return receipt, nil
 }
 
 func (c *apiClient) models(ctx context.Context, profile string, model *string, unrestricted, withDisabled bool) (core.ProfileConfig, error) {

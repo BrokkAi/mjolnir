@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // childCloseReconnectTarget is the relay target `reconnect_plan` gives for the
@@ -301,30 +302,33 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 	parkedMust(t, controller.SeedDeadWorkerMoveHold(ctx, &loaded, &admission, &operation, executor))
 	launchPath, err := core.CurrentLocalWorkerSettingsPath(childRoot)
 	parkedMust(t, err)
-	if startedDestination {
-		worker.SeedInPlaceHold(childRoot, operation.OperationID, true)
+	if startedDestination || scenario == "prior-move" {
+		if startedDestination {
+			worker.SeedInPlaceHold(childRoot, operation.OperationID, true)
+		}
 		launch, err := core.WorkerLaunchConfigRead(launchPath)
 		parkedMust(t, err)
-		accepted := operation.OperationID
-		launch.AcceptedReloadOperationID = &accepted
+		if startedDestination {
+			accepted := operation.OperationID
+			launch.AcceptedReloadOperationID = &accepted
+		} else {
+			accepted := "prior-completed-move"
+			launch.AcceptedReloadOperationID = &accepted
+		}
+		if launch.HarnessHome == "" {
+			launch.HarnessHome = filepath.Join(childRoot, "profile")
+		}
 		if launch.Environment == nil {
 			launch.Environment = map[string]string{}
 		}
-		if scenario == "dest-aws" {
-			launch.Environment["AWS_PROFILE"] = "dest-aws"
-		} else {
+		switch scenario {
+		case "dest-aws":
+			workerstaging.ApplyAwsLaunchEnvironment(launch.Environment, launch.HarnessHome, &core.AwsCredentialSource{Environment: map[string]string{"AWS_PROFILE": "dest-aws"}}, core.ThisMachineOS())
+		case "prior-move":
+			workerstaging.ApplyAwsLaunchEnvironment(launch.Environment, launch.HarnessHome, &core.AwsCredentialSource{Environment: map[string]string{"AWS_PROFILE": "prior-aws"}}, core.ThisMachineOS())
+		case "no-aws":
 			delete(launch.Environment, "AWS_PROFILE")
 		}
-		parkedMust(t, launch.Write(launchPath))
-	} else if scenario == "prior-move" {
-		launch, err := core.WorkerLaunchConfigRead(launchPath)
-		parkedMust(t, err)
-		accepted := "prior-completed-move"
-		launch.AcceptedReloadOperationID = &accepted
-		if launch.Environment == nil {
-			launch.Environment = map[string]string{}
-		}
-		launch.Environment["AWS_PROFILE"] = "prior-aws"
 		parkedMust(t, launch.Write(launchPath))
 	}
 	admission.Release()
