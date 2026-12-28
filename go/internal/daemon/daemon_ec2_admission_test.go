@@ -19,6 +19,19 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+func checkEc2Refusal(t *testing.T, err error, replacing bool) {
+	t.Helper()
+	var admission *ec2AdmissionError
+	refusal, ok := core.RefusalOf(err)
+	phrase := "terminated or replaced"
+	if replacing {
+		phrase = "in progress"
+	}
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition || !errors.As(err, &admission) || admission.replacing != replacing || !strings.Contains(err.Error(), phrase) {
+		t.Fatalf("want %s precondition, got %v", phrase, err)
+	}
+}
+
 func TestEc2ReplacementAdmissionBlockSerializedWithClaim(t *testing.T) {
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
@@ -82,7 +95,7 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 	isolateTestStore(t)
 	installIsolatedWriter(t)
 	cfg := core.DefaultConfig()
-	for name, operation := range map[string]string{"row": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tombstone": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "paused": "cccccccccccccccccccccccccccccccc", "failed": "dddddddddddddddddddddddddddddddd"} {
+	for name, operation := range map[string]string{"standby": strings.Repeat("e", 32), "row": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tombstone": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "paused": "cccccccccccccccccccccccccccccccc", "failed": "dddddddddddddddddddddddddddddddd"} {
 		identity := filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
 		ssh := core.SshConnection{IdentityFile: &identity}
 		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
@@ -105,6 +118,10 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 			t.Fatalf("phase %s: %v %v", name, ok, err)
 		}
 	}
+	row.TargetName, row.OldOperation, row.Phase = "standby", strings.Repeat("e", 32), core.Ec2ReplacementPhasePreprovisioning
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim standby: %v %v", ok, err)
+	}
 	const legacyOp = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	path := filepath.Join(core.Ec2RecordsDir(), legacyOp, "resources.json")
 	resumeMust(t, os.MkdirAll(filepath.Dir(path), 0700))
@@ -119,9 +136,12 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 	if dead, err := store.IsEc2OperationTerminated(legacyOp); err != nil || !dead {
 		t.Fatalf("legacy termination import: %v", err)
 	}
-	for _, id := range []string{"row", "tombstone", "paused", "failed"} {
-		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil {
-			t.Errorf("%s admitted", id)
+	for _, id := range []string{"standby", "row", "tombstone", "paused", "failed"} {
+		_, err := r.acquireEc2AdmissionGuard(&cfg, id)
+		checkEc2Refusal(t, err, id == "standby" || id == "row")
+		key := r.ec2IdentityForTargetInConfig(&cfg, id)
+		if withOwner(r, func(o *runtimeStateOwner) bool { return o.deadConfiguredEc2Operations[key].Kind == ec2OperationDead }) == (id == "standby") {
+			t.Errorf("incorrect death status for %s", id)
 		}
 	}
 }
@@ -418,7 +438,32 @@ func TestEc2RecordedAdmissionForBorrowedRegistration(t *testing.T) {
 	if err != nil || !r.hasPreSwapAdmissionsForEc2Identity(identity) {
 		t.Fatalf("healthy repair: %v", err)
 	}
-	r.markEc2OperationDead(identity, "spot", operation, "confirmed")
+	r.markEc2OperationReplacing(identity, "spot", operation, "notice")
+	cfg := core.DefaultConfig()
+	cfg.Targets["spot"] = core.TargetTemplateSshBare{SSH: core.SshConnection{IdentityFile: &identity}}
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	for _, acquire := range []func() (func(), error){guard, func() (func(), error) { return r.acquireEc2AdmissionGuard(&cfg, "spot") }, func() (func(), error) { return r.acquireEc2PreviewGuard(&cfg, "spot") }} {
+		_, err := acquire()
+		checkEc2Refusal(t, err, true)
+	}
+	dead := func() bool {
+		return withOwner(r, func(o *runtimeStateOwner) bool { return o.sessionOnDeadEc2Host("parent") })
+	}
+	if dead() {
+		t.Fatal("notice marked live parent dead")
+	}
+	r.markEc2OperationDeadReplacing(identity, "spot", operation, "confirmed")
+	r.markEc2OperationReplacing(identity, "spot", operation, "late notice")
+	r.clearEc2OperationReplacing(identity)
+	if !dead() {
+		t.Fatal("confirmation lost")
+	}
+	_, err = guard()
+	checkEc2Refusal(t, err, true)
+	r.settleTerminalEc2ReplacementAdmission(root, core.Ec2HostReplacementRecord{OldOperation: operation, Phase: core.Ec2ReplacementPhaseFailed})
+	_, err = guard()
+	checkEc2Refusal(t, err, false)
+
 	if _, err := guard(); !errors.As(err, &refusal) {
 		t.Fatalf("marked dead: %v", err)
 	}
@@ -742,7 +787,7 @@ func (d *unreadableEc2Destination) repair(t *testing.T, terminated bool) {
 func (d *unreadableEc2Destination) unreadable() bool {
 	return withOwner(d.r, func(o *runtimeStateOwner) bool {
 		info, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(d.identity)]
-		return ok && info.Unreadable
+		return ok && info.Kind == ec2OperationUnreadable
 	})
 }
 
@@ -881,7 +926,7 @@ func TestRepairedTerminatedEc2RecordIsReadAgainWithoutAnAdmission(t *testing.T) 
 	eventually(t, "the termination is recorded and the host marked dead", func() bool {
 		dead := withOwner(d.r, func(o *runtimeStateOwner) bool {
 			info, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(d.identity)]
-			return ok && !info.Unreadable
+			return ok && info.Kind == ec2OperationDead
 		})
 		return dead && d.recorded(t)
 	})

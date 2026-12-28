@@ -45,6 +45,9 @@ func Ec2ReplacementAllowsImdsWatcher(p Ec2HostReplacementPhase) bool {
 	return p == Ec2ReplacementPhasePreprovisioning || p == Ec2ReplacementPhasePreprovisionAborted
 }
 func Ec2ReplacementBlocksAdmission(p Ec2HostReplacementPhase) bool {
+	return p != Ec2ReplacementPhaseCompleted && p != Ec2ReplacementPhasePreprovisionAborted
+}
+func Ec2ReplacementMarksHostDead(p Ec2HostReplacementPhase) bool {
 	return p != Ec2ReplacementPhaseCompleted && !Ec2ReplacementAllowsImdsWatcher(p)
 }
 

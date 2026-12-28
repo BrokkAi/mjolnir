@@ -370,6 +370,9 @@ func (s *ec2ReplacementService) runOperation(ctx context.Context, operation stri
 		default:
 			return
 		}
+		if next.ReplacementID != "" && next.Phase.IsTerminal() {
+			s.state.settleTerminalEc2ReplacementAdmission(s.cfg.recordsRoot, next)
+		}
 		s.trackReleasedFence(&next)
 		if next.ReplacementID != "" && (next.Phase != prevPhase || next.UpdatedAt != prevUpdatedAt) {
 			s.resetRetry(operation)

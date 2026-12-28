@@ -49,7 +49,7 @@ func runEc2ReplacementFencingPhase(ctx context.Context, r *RuntimeState, row cor
 		return row, false, err
 	}
 	identity := filepath.Join(deps.recordsRoot, row.OldOperation, "id_ed25519")
-	r.markEc2OperationDead(identity, row.TargetName, row.OldOperation, "spot interruption confirmed")
+	r.markEc2OperationDeadReplacing(identity, row.TargetName, row.OldOperation, "spot interruption confirmed")
 	if _, err := r.fenceConfirmedDeadEc2Host(ctx, row, identity); err != nil {
 		return row, false, err
 	}
@@ -77,6 +77,7 @@ func runEc2ReplacementFencingPhase(ctx context.Context, r *RuntimeState, row cor
 		return updated, false, err
 	}
 	if exceeded {
+		r.settleTerminalEc2ReplacementAdmission(deps.recordsRoot, updated)
 		for _, candidate := range updated.SessionsToResume {
 			r.wakeMailboxChildParent(candidate.SessionID)
 		}

@@ -242,9 +242,6 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	}
 	before := flushes.Load()
 	pollDaemonTest(t, 3*time.Second, "continued flush", func() bool { return flushes.Load() > before })
-	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	cfg, err := core.ConfigLoad()
 	if err != nil {
 		t.Fatal(err)
@@ -252,11 +249,37 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	if binding, ok := cfg.Ec2ManagedBinding("spot", f.root); !ok || binding.Operation != oldOp {
 		t.Fatal("early swap")
 	}
-	release, err := r.acquireEc2AdmissionGuard(&cfg, "spot")
-	if err != nil {
+	checkStandby := func() {
+		// The spend cap prevents a speculative claim.
+		if mode == "cap" {
+			release, err := r.acquireEc2AdmissionGuard(&cfg, "spot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			return
+		}
+		_, err := r.acquireEc2AdmissionGuard(&cfg, "spot")
+		checkEc2Refusal(t, err, true)
+		if withOwner(r, func(o *runtimeStateOwner) bool { return o.sessionOnDeadEc2Host("session") }) {
+			t.Fatal("live host marked dead")
+		}
+	}
+	checkStandby()
+	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	release()
+	checkStandby()
+	waitAdmission := func() {
+		pollDaemonTest(t, 3*time.Second, "admission reopened", func() bool {
+			release, err := r.acquireEc2AdmissionGuard(&cfg, "spot")
+			if err != nil {
+				return false
+			}
+			release()
+			return true
+		})
+	}
 	old, found, err = controller.LoadEc2Record(f.root, oldOp)
 	if err != nil || !found || old.InstanceTerminated {
 		t.Fatalf("old host %+v %v", old, err)
@@ -316,6 +339,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		pollDaemonTest(t, 5*time.Second, "AWS recheck", func() bool { return checks() > n })
 		if mode == "manual" {
 			waitPhase(core.Ec2ReplacementPhaseCancelled)
+			waitAdmission()
 			if cleanups.Load() != 1 || !s.claimEIPDeps().isSuppressed(oldOp) {
 				t.Fatal("unconfirmed loss was not cancelled")
 			}
@@ -327,6 +351,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		}
 		if mode == "auth" {
 			waitPhase(core.Ec2ReplacementPhasePreprovisionAborted)
+			waitAdmission()
 			if cleanups.Load() != 1 || !s.claimEIPDeps().isSuppressed(oldOp) {
 				t.Fatal("auth failure was not aborted and suppressed")
 			}
@@ -384,6 +409,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		}
 		if cleanupFailure {
 			waitPhase(core.Ec2ReplacementPhasePaused)
+			waitAdmission()
 			paused := load()
 			if paused.LastError == nil || !strings.Contains(*paused.LastError, "mj ec2 destroy "+*row.CompletedNewOperation+" --region us-east-1") {
 				t.Fatal(paused)
