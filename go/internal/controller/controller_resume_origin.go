@@ -471,11 +471,15 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	}
 	// Limit the transfer even on servers that ignore object filters.
 	if specs := tipRefspecs(required, tips); len(specs) > 0 {
-		if _, missing, err := probe.fetchAndCheck(repository, required, specs, true); err != nil || !missing {
+		_, missing, err := probe.fetchAndCheck(repository, required, specs, true)
+		if err == nil && !missing {
+			return "", false, nil
+		}
+		if err != nil && (errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || executor.CancellationRequested()) {
 			return "", false, err
 		}
-		// A tip moved after the listing. Start over without the depth-one
-		// shallow boundary so the full walk can see its ancestors.
+		// A tip can move or disappear after the listing. Let a fresh
+		// wildcard fetch decide, without the depth-one shallow boundary.
 		repository, err = initialize("history.git")
 		if err != nil {
 			return "", false, err
@@ -488,7 +492,9 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	// Keep it outside the namespace of branches such as HEAD/topic.
 	specs := []string{"refs/heads/*:refs/mj-preflight/branches/*", "refs/tags/*:refs/mj-preflight/tags/*"}
 	if head != "" {
-		specs = append(specs, "HEAD:refs/mj-preflight/head")
+		// HEAD can become unborn after the listing. A wildcard matches
+		// the advertised HEAD but permits it to be absent at fetch time.
+		specs = append(specs, "HEAD*:refs/mj-preflight/head*")
 	}
 	return probe.fetchAndCheck(repository, required, specs, false)
 }

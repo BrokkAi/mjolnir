@@ -575,6 +575,8 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"detached with HEAD topic", "2", false},
 		{"deleted blob", "2", false},
 		{"moving tip", "2", false},
+		{"deleted default", "2", false},
+		{"renamed default", "2", false},
 		{"tree filter denied", "2", false},
 		{"reset", "2", true},
 		{"pull", "2", true},
@@ -617,6 +619,8 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 			git("reset", "--hard", base)
 			fileURL := func(path string) string { return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/") }
 			switch tc.name {
+			case "deleted default", "renamed default":
+				git("branch", "other")
 			case "deleted blob", "moving tip":
 			case "detached", "detached with branch", "detached with HEAD topic":
 				git("checkout", "--detach", base)
@@ -666,21 +670,22 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 				git("cat-file", "-e", base)
 			}
 
-			clone := filepath.Join(root, "restore")
-			repairGit(t, root, "clone", fileURL(source), clone)
-			restoreErr := checkpoint.RestoreGitSnapshot(checkpoint.SystemGit{}, clone, &checkpoint.RepositorySnapshot{
-				Metadata: archived.Metadata, CommittedBundle: data,
-			})
-			if (restoreErr != nil) != tc.missing || (tc.missing && !strings.Contains(restoreErr.Error(), base)) {
-				t.Fatalf("unexpected restore result for base %s: %v", base, restoreErr)
-			}
 			configured := core.ProjectRepository{ID: "project", Local: &source}
 			probe := &preflightObserver{}
 			var shallow, full string
 			moved := false
 			probe.after = func(args []string) {
-				if tc.name == "moving tip" && !moved && slices.Contains(args, "ls-remote") {
-					git("commit", "--allow-empty", "-qm", "upstream")
+				if !moved && slices.Contains(args, "ls-remote") {
+					switch tc.name {
+					case "moving tip":
+						git("commit", "--allow-empty", "-qm", "upstream")
+					case "deleted default":
+						git("update-ref", "-d", "refs/heads/main")
+					case "renamed default":
+						git("branch", "-m", "renamed")
+					default:
+						return
+					}
 					moved = true
 				}
 				if !slices.Contains(args, "rev-list") {
@@ -704,6 +709,19 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 				}
 			}
 			missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, probe, core.FixedGithubToken(nil))
+
+			// Compare against a fresh clone of the source after any ref changes.
+			clone := filepath.Join(root, "restore")
+			repairGit(t, root, "clone", fileURL(source), clone)
+			restoreErr := checkpoint.RestoreGitSnapshot(checkpoint.SystemGit{}, clone, &checkpoint.RepositorySnapshot{
+				Metadata: archived.Metadata, CommittedBundle: data,
+			})
+			if (restoreErr != nil) != tc.missing || (tc.missing && !strings.Contains(restoreErr.Error(), base)) {
+				t.Fatalf("unexpected restore result for base %s: %v", base, restoreErr)
+			}
+			if (tc.name == "deleted default" || tc.name == "renamed default") && !moved {
+				t.Fatal("expected default branch change after ls-remote")
+			}
 			if tc.name == "moving tip" {
 				if !moved || shallow == "" || full == "" || shallow == full {
 					t.Errorf("expected isolated shallow and full probes after tip advance, moved=%v shallow=%q full=%q", moved, shallow, full)

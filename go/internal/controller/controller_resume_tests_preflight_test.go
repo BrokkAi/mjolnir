@@ -451,6 +451,31 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 	}
 }
 
+func TestRepositoryPreflightCancellationStopsAfterTipFetch(t *testing.T) {
+	repo := core.ProjectRepository{ID: "widgets", Local: ctlStr(t.TempDir())}
+	archived := checkpoint.CheckpointRepositoryBundle{Metadata: preflightMetadata(repo, strings.Repeat("a", 40))}
+	for _, cancelled := range []error{core.ErrOperationCancelled, context.Canceled} {
+		stopped := false
+		executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if stopped {
+				t.Fatalf("ran %s after cancellation", cmd.Purpose)
+			}
+			switch cmd.Purpose {
+			case "list checkpoint source refs":
+				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
+			case "check checkpoint base commit":
+				stopped = true
+				return core.CommandOutput{}, cancelled
+			}
+			return core.CommandOutput{}, nil
+		}}
+		_, _, err := checkpointSourceMissingCommit(&repo, nil, &archived, executor, core.FixedGithubToken(nil))
+		if !errors.Is(err, cancelled) {
+			t.Fatalf("got %v, want %v", err, cancelled)
+		}
+	}
+}
+
 func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
 	token := "secret-token"
 	source := core.NetworkGitSource{FetchURL: "https://github.com/acme/widgets.git?key=secret-query"}
@@ -470,8 +495,11 @@ func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
 			if cmd.Purpose == "list checkpoint source refs" {
 				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
 			}
-			if input, ok := cmd.SensitiveStdin(); !ok || string(input) != "HEAD:refs/mj-preflight/tips/0\n" {
-				t.Fatalf("unexpected HEAD fetch input %q", input)
+			if slices.Contains(cmd.Args, "--depth=1") {
+				if input, ok := cmd.SensitiveStdin(); !ok || string(input) != "HEAD:refs/mj-preflight/tips/0\n" {
+					t.Fatalf("unexpected HEAD fetch input %q", input)
+				}
+				return core.CommandOutput{Status: 128, Stderr: []byte("tip unavailable")}, nil
 			}
 			return core.CommandOutput{Status: 128, Stderr: []byte(stderr)}, nil
 		}
