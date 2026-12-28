@@ -24,6 +24,7 @@ import (
 	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // recoveryCancellationPoll is how often a wait checks an admission's
@@ -78,7 +79,7 @@ type ForegroundAdmission struct {
 // foregroundHolder is the shared admission; its address is the reservation's
 // identity (Rust's Arc<()>).
 type foregroundHolder struct {
-	label     string
+	label     l10n.Text
 	sessionID string
 	gate      *RecoveryGate
 	handles   atomic.Int64
@@ -137,7 +138,14 @@ const (
 )
 
 // Label is the operation named in admission wait notices.
-func (w BackgroundWork) Label() string { //l10n:ignore names daemon work in logs, errors and the holders the wire carries in English
+func (w BackgroundWork) Label() string {
+	if label := w.labelText(); label != "" {
+		return string(label)
+	}
+	return fmt.Sprintf("background work %d", int(w)) //l10n:ignore numeric diagnostic for an unknown work kind in daemon logs
+}
+
+func (w BackgroundWork) labelText() l10n.Text {
 	switch w {
 	case BackgroundWorkWorkerReplacement:
 		return "worker upgrade"
@@ -156,7 +164,7 @@ func (w BackgroundWork) Label() string { //l10n:ignore names daemon work in logs
 	case BackgroundWorkTargetObservation:
 		return "missing target observation"
 	}
-	return fmt.Sprintf("background work %d", int(w))
+	return ""
 }
 
 // ActsOnWorker is whether an admission of this kind may take the relay or a
@@ -187,11 +195,42 @@ func (w BackgroundWork) runsBeside(other BackgroundWork) bool {
 // operation preempts all of them.
 type RecoveryRefusal struct {
 	Cause   RefusalCause
-	Holders []string
+	Holders []l10n.Text
 	// WorkerOwned: a holder that starts or replaces this session's worker (a
 	// foreground lifecycle or a worker replacement) is among the holders, so
 	// that holder observes the worker's boot and reports its failure.
 	WorkerOwned bool
+}
+
+// EnglishHolders preserves the gate labels used in logs and diagnostics.
+func (r *RecoveryRefusal) EnglishHolders() []string {
+	names := make([]string, len(r.Holders))
+	for i, label := range r.Holders {
+		names[i] = string(label)
+	}
+	return names
+}
+
+// HolderWords names the operations present when admission was refused.
+func (r *RecoveryRefusal) HolderWords() l10n.Message {
+	var first []any
+	var last l10n.Message
+	for _, label := range r.Holders {
+		if label == "" {
+			continue
+		}
+		if !last.IsZero() {
+			first = append(first, last)
+		}
+		last = l10n.Msg(label)
+	}
+	if last.IsZero() {
+		return l10n.Msg("the current operation")
+	}
+	if len(first) == 0 {
+		return last
+	}
+	return l10n.Msg("%s and %s", listWords("%s, %s", first), last)
 }
 
 type RefusalCause int
@@ -203,7 +242,7 @@ const (
 )
 
 func daemonDrainingRefusal() *RecoveryRefusal {
-	return &RecoveryRefusal{Cause: RefusalCauseDaemonDraining, Holders: []string{"daemon handoff"}}
+	return &RecoveryRefusal{Cause: RefusalCauseDaemonDraining, Holders: []l10n.Text{"daemon handoff"}}
 }
 
 // RecoveryGate is the per-session admission. Build one with NewRecoveryGate.
@@ -230,7 +269,7 @@ func NewRecoveryGate() *RecoveryGate {
 		state: recoveryGateState{
 			busy:         map[string][]backgroundHolder{},
 			reservations: map[string][]*reservation{},
-			leases:       map[string]string{},
+			leases:       map[string]l10n.Text{},
 		},
 		closed: make(chan struct{}),
 		busy:   async.NewWatchCell(recoveryBusy{sessions: []string{}}),
@@ -246,7 +285,7 @@ type recoveryGateState struct {
 	// preempt it instead of waiting. A session's entry is never empty.
 	busy         map[string][]backgroundHolder
 	reservations map[string][]*reservation
-	leases       map[string]string
+	leases       map[string]l10n.Text
 	version      uint64
 	memorySync   map[string]weak.Pointer[ProjectMemorySyncSlot]
 }
@@ -504,7 +543,6 @@ func (k reservationKind) runsBeside(other reservationKind) bool {
 
 type reservation struct {
 	identity *foregroundHolder
-	label    string
 	kind     reservationKind
 }
 
@@ -610,23 +648,23 @@ func (g *RecoveryGate) Reserve(sessionID string) *RecoveryReservation {
 	return &RecoveryReservation{admission: g.reserveLabelled(sessionID, "foreground operation")}
 }
 
-func (g *RecoveryGate) reserveLabelled(sessionID, label string) *ForegroundAdmission {
+func (g *RecoveryGate) reserveLabelled(sessionID string, label l10n.Text) *ForegroundAdmission {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.reserveLocked(sessionID, label, reservationForeground)
 }
 
 // reserveLocked records a reservation. Call it with the gate locked.
-func (g *RecoveryGate) reserveLocked(sessionID, label string, kind reservationKind) *ForegroundAdmission {
+func (g *RecoveryGate) reserveLocked(sessionID string, label l10n.Text, kind reservationKind) *ForegroundAdmission {
 	holder := &foregroundHolder{label: label, sessionID: sessionID, gate: g}
 	holder.handles.Store(1)
-	g.state.reservations[sessionID] = append(g.state.reservations[sessionID], &reservation{identity: holder, label: label, kind: kind})
+	g.state.reservations[sessionID] = append(g.state.reservations[sessionID], &reservation{identity: holder, kind: kind})
 	return &ForegroundAdmission{holder: holder}
 }
 
 // EnterForeground waits for the session's background holders to stop,
 // preempting them, and holds the session for a foreground lifecycle.
-func (g *RecoveryGate) EnterForeground(ctx context.Context, sessionID, label string, _ LifecycleOrigin, cancelled *atomic.Bool, notices recoveryNotices) (*ForegroundAdmission, error) {
+func (g *RecoveryGate) EnterForeground(ctx context.Context, sessionID string, label l10n.Text, _ LifecycleOrigin, cancelled *atomic.Bool, notices recoveryNotices) (*ForegroundAdmission, error) {
 	return g.enter(ctx, sessionID, label, cancelled, notices, reservationForeground)
 }
 
@@ -636,7 +674,7 @@ func (g *RecoveryGate) EnterForeground(ctx context.Context, sessionID, label str
 // A review reservation shares the session. A foreground reservation, a
 // delegation drain, background holders, a relay lease, a closed gate, or a
 // daemon handoff refuse at once. Background work keeps running.
-func (g *RecoveryGate) TryEnterForeground(sessionID, label string, _ LifecycleOrigin) (*ForegroundAdmission, *RecoveryRefusal) {
+func (g *RecoveryGate) TryEnterForeground(sessionID string, label l10n.Text, _ LifecycleOrigin) (*ForegroundAdmission, *RecoveryRefusal) {
 	if UpgradeIsDraining() {
 		return nil, daemonDrainingRefusal()
 	}
@@ -661,7 +699,7 @@ func (g *RecoveryGate) ReserveWhenIdle(ctx context.Context, sessionID string) (*
 	return &RecoveryReservation{admission: admission}, nil
 }
 
-func (g *RecoveryGate) enter(ctx context.Context, sessionID, label string, cancelled *atomic.Bool, notices recoveryNotices, kind reservationKind) (*ForegroundAdmission, error) {
+func (g *RecoveryGate) enter(ctx context.Context, sessionID string, label l10n.Text, cancelled *atomic.Bool, notices recoveryNotices, kind reservationKind) (*ForegroundAdmission, error) {
 	var admission *ForegroundAdmission
 	var previous []string
 	ticker := time.NewTicker(recoveryCancellationPoll)
@@ -700,7 +738,7 @@ func (g *RecoveryGate) enter(ctx context.Context, sessionID, label string, cance
 		if admission == nil {
 			for _, holder := range state.reservations[sessionID] {
 				if !kind.runsBeside(holder.kind) {
-					holders = append(holders, holder.label)
+					holders = append(holders, string(holder.identity.label))
 				}
 			}
 		}
@@ -850,60 +888,58 @@ func (g *RecoveryGate) ForegroundReservationLabels(sessionID string) []string {
 	labels := []string{}
 	for _, holder := range g.state.reservations[sessionID] {
 		if holder.kind == reservationForeground {
-			labels = append(labels, holder.label)
+			labels = append(labels, string(holder.identity.label))
 		}
 	}
 	return labels
 }
 
 // sessionRefusal is why kind cannot hold sessionID now. except is an
-// admission that already holds the session and is being widened; it never
-// refuses itself.
+// admission that already holds the session and is being widened. It never
+// refuses itself. Only name holders that actually block the requested work.
 func (s *recoveryGateState) sessionRefusal(sessionID string, kind BackgroundWork, except *atomic.Bool) *RecoveryRefusal {
-	others := make([]*backgroundHolder, 0, len(s.busy[sessionID]))
-	for index := range s.busy[sessionID] {
-		if holder := &s.busy[sessionID][index]; except == nil || holder.cancelled != except {
-			others = append(others, holder)
+	var holders []l10n.Text
+	workerOwned := false
+	for _, holder := range s.busy[sessionID] {
+		if except != nil && holder.cancelled == except {
+			continue
 		}
-	}
-	// Replies finish the work a review accepted and the work a foreground
-	// Move explicitly yields to while draining. Neither reservation can
-	// defer these completions for the lifetime of the review/drain.
-	// Preparation never takes the relay, so another holder's lease does not
-	// keep it out.
-	_, leased := s.leases[sessionID]
-	leased = leased && kind.ActsOnWorker()
-	reserved := slices.ContainsFunc(s.reservations[sessionID], func(holder *reservation) bool {
-		switch holder.kind {
-		case reservationForeground:
-			return true
-		case reservationReview:
-			return kind != BackgroundWorkDelegationDelivery && kind != BackgroundWorkRelayRecovery &&
-				kind != BackgroundWorkWorkerObservation && kind != BackgroundWorkWakePreparation
-		case reservationForegroundDelegationDrain:
-			return kind != BackgroundWorkDelegationDelivery
+		claim := holder.claim()
+		if !kind.runsBeside(claim) {
+			holders = append(holders, claim.labelText())
+			// A pending swap blocks newcomers before it owns the worker.
+			workerOwned = workerOwned || holder.work == BackgroundWorkWorkerReplacement
 		}
-		return false
-	})
-	excluded := slices.ContainsFunc(others, func(holder *backgroundHolder) bool {
-		return !kind.runsBeside(holder.claim())
-	})
-	if !(s.closed || leased || reserved || excluded) {
-		return nil
-	}
-	holders := []string{}
-	for _, holder := range others {
-		holders = append(holders, holder.claim().Label())
 	}
 	for _, holder := range s.reservations[sessionID] {
-		holders = append(holders, holder.label)
+		switch holder.kind {
+		case reservationForeground:
+			workerOwned = true
+		case reservationReview:
+			// A review needs its replies and a working relay to finish.
+			if kind == BackgroundWorkDelegationDelivery || kind == BackgroundWorkRelayRecovery ||
+				kind == BackgroundWorkWorkerObservation || kind == BackgroundWorkWakePreparation {
+				continue
+			}
+		case reservationForegroundDelegationDrain:
+			// Move yields to the deliveries it is draining.
+			if kind == BackgroundWorkDelegationDelivery {
+				continue
+			}
+		default:
+			continue
+		}
+		holders = append(holders, holder.identity.label)
+	}
+	if lease, leased := s.leases[sessionID]; leased && kind.ActsOnWorker() && !slices.Contains(holders, lease) {
+		holders = append(holders, lease)
 	}
 	if s.closed {
 		holders = append(holders, "daemon shutdown")
 	}
-	workerOwned := s.foregroundReserved(sessionID) || slices.ContainsFunc(others, func(holder *backgroundHolder) bool {
-		return holder.work == BackgroundWorkWorkerReplacement
-	})
+	if len(holders) == 0 {
+		return nil
+	}
 	return &RecoveryRefusal{Cause: s.refusalCause(), Holders: holders, WorkerOwned: workerOwned}
 }
 
@@ -940,13 +976,13 @@ func (s *recoveryGateState) foregroundTryRefusal(sessionID string) *RecoveryRefu
 	if !(s.closed || leased || blockingReservation || busy) {
 		return nil
 	}
-	holders := []string{}
+	holders := []l10n.Text{}
 	for _, holder := range s.busy[sessionID] {
-		holders = append(holders, holder.claim().Label())
+		holders = append(holders, holder.claim().labelText())
 	}
 	for _, holder := range reservations {
 		if !reservationForeground.runsBeside(holder.kind) {
-			holders = append(holders, holder.label)
+			holders = append(holders, holder.identity.label)
 		}
 	}
 	if leased {
@@ -1181,7 +1217,7 @@ func (a *RecoveryAttempt) WidenForSwap(ctx context.Context) (*RecoveryRefusal, e
 		case UpgradeIsDraining():
 			ends = daemonDrainingRefusal()
 		case cancelled.Load():
-			ends = &RecoveryRefusal{Cause: RefusalCauseSessionHeld, Holders: []string{"cancellation"}}
+			ends = &RecoveryRefusal{Cause: RefusalCauseSessionHeld, Holders: []l10n.Text{"cancellation"}}
 		case state.closed || reserved:
 			ends = state.sessionRefusal(sessionID, swap, cancelled)
 		}
@@ -1213,7 +1249,7 @@ func (a *RecoveryAttempt) WidenForSwap(ctx context.Context) (*RecoveryRefusal, e
 		default:
 			other := holder.work
 			gate.mu.Unlock()
-			return &RecoveryRefusal{Cause: RefusalCauseSessionHeld, Holders: []string{other.Label()}}, nil
+			return &RecoveryRefusal{Cause: RefusalCauseSessionHeld, Holders: []l10n.Text{other.labelText()}}, nil
 		}
 		gate.mu.Unlock()
 		// The cancellation flag is a plain atomic its setters do not signal,
@@ -1338,7 +1374,7 @@ func (s SessionAdmission) Lease(ctx context.Context, sessionID string) (*RelayLe
 		changed := gate.busy.Changed()
 		gate.mu.Lock()
 		state := &gate.state
-		var label string
+		var label l10n.Text
 		if s.foreground != nil {
 			index := slices.IndexFunc(state.reservations[sessionID], func(holder *reservation) bool {
 				return holder.identity == s.foreground.holder
@@ -1366,13 +1402,13 @@ func (s SessionAdmission) Lease(ctx context.Context, sessionID string) (*RelayLe
 				gate.mu.Unlock()
 				return nil, fmt.Errorf("%s shares the session and cannot take its relay", holder.work.Label())
 			}
-			label = holder.work.Label()
+			label = holder.work.labelText()
 		}
 		_, leased := state.leases[sessionID]
 		if !leased && (s.foreground == nil || len(state.busy[sessionID]) == 0) {
 			state.leases[sessionID] = label
 			gate.mu.Unlock()
-			return &RelayLeaseAdmission{admission: s.Clone(), Label: label}, nil
+			return &RelayLeaseAdmission{admission: s.Clone(), Label: string(label)}, nil
 		}
 		gate.mu.Unlock()
 		select {

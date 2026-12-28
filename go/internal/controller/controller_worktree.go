@@ -5121,32 +5121,25 @@ func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, workt
 // registration. Deletion must count every registration, even a stale one.
 func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree, returning bool) (bool, error) {
 	ref := "refs/heads/" + worktree.Branch
-	// Git 2.31 has no `worktree list -z`. A branch line holds a ref
-	// name, which cannot contain a newline. Git prints worktree paths and
-	// branch names as their bytes, which need not be UTF-8 (#3434).
-	listed, err := targets.ExecuteChecked(executor, managedGitCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
-		[]string{"worktree", "list", "--porcelain"},
-		"check retained managed worktree checkout",
-	))
+	branches, err := core.ReadWorktreeBranches(func(args []string, purpose string) (core.CommandOutput, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, worktree.Target, worktree.SourceRepository, args, purpose)
+		return executor.Execute(&command)
+	})
 	if err != nil {
 		return false, err
 	}
-	holders := 0
-	for _, line := range bytes.Split(listed.Stdout, []byte("\n")) {
-		if string(bytes.TrimSuffix(line, []byte("\r"))) == "branch "+ref {
-			holders++
-		}
+	resolved, err := branches.Resolve(ref)
+	if err != nil {
+		return false, err
 	}
+	holders := branches.Checkouts[resolved]
 	if holders > 0 {
 		if !returning || holders > 1 {
 			return true, nil
 		}
 		// Ask the same registration lookup as unregisterMissingWorktree.
 		// A path in the line-oriented porcelain can itself contain newlines.
-		own, err := missingWorktreeHoldsBranch(executor, worktree, ref)
+		own, err := missingWorktreeHoldsBranch(executor, worktree, resolved)
 		if err != nil {
 			return false, err
 		}
@@ -5172,7 +5165,7 @@ func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *
 	if err != nil {
 		return false, err
 	}
-	return len(core.WorktreeGitDirsHolding(dirs, ref)) > 0, nil
+	return len(branches.Holding(dirs, ref, resolved)) > 0, nil
 }
 
 // managedWorktreeRecoveryRefs is the prefix of the refs that keep commits of the

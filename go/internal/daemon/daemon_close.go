@@ -205,7 +205,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 	defer work.Release()
 	admission, refusal := r.sessionGate().TryEnterForeground(sessionID, "resolve suspend blockers", core.LifecycleOriginPerson)
 	if refusal != nil {
-		return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf("Session is busy: %s", strings.Join(refusal.Holders, ", "))
+		return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf("Session is busy: %s", refusal.HolderWords())
 	}
 	// Foreground admissions stay alive across remediation so a borrower
 	// cannot unpark or start a turn underneath the checkout edit.
@@ -282,7 +282,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 				queued.admission.Release()
 			}
 			return core.ResolveSuspendBlockersResponse{}, core.RefusalPreconditionf(
-				"Cannot fix suspend blockers while sub-agent %s (%s) is busy: %s", label, borrowerID, strings.Join(refusal.Holders, ", "))
+				"Cannot fix suspend blockers while sub-agent %s (%s) is busy: %s", label, borrowerID, refusal.HolderWords())
 		}
 		// Read borrower state only after holding its foreground admission
 		// so concurrent lifecycle transitions cannot race with the check.

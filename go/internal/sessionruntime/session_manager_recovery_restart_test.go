@@ -170,7 +170,7 @@ func TestRecoveryOccupiedAfterFailedStartPreservesIntent(t *testing.T) {
 
 			var a sessionActor
 			wait := a.recordRecoveryFailure(err)
-			if a.launch.attempted.count != 1 || !strings.Contains(a.recoveryDetail, startErr.Error()) || wait != a.restartCooldown() {
+			if a.launch.attempted.count != 1 || strings.Contains(a.recoveryDetail.English(), startErr.Error()) || wait != a.restartCooldown() {
 				t.Fatalf("failed dispatch: %+v, %v, %s", a.launch, wait, a.recoveryDetail)
 			}
 			var want backoffStreak

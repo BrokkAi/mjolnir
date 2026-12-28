@@ -1003,10 +1003,10 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	}
 	checkContext := func(want string) {
 		t.Helper()
-		_, branch, unread, err := controller.SessionWorkingContext(session.ID, executor)
+		working, unread, err := controller.SessionWorkingContext(session.ID, executor)
 		requireNoError(t, err)
-		if unread || branch != want {
-			t.Errorf("working context branch = %q, unread = %v, want %q", branch, unread, want)
+		if unread || working.Branch != want {
+			t.Errorf("working context branch = %q, unread = %v, want %q", working.Branch, unread, want)
 		}
 	}
 
@@ -1603,4 +1603,48 @@ func TestARawConversionRefusesAManagedCheckoutThatIsNotItsOwnCheckout(t *testing
 			})
 		}
 	}
+}
+
+func TestManagedWorktreeBranchInUseThroughSymbolicRefs(t *testing.T) {
+	checkManagedWorktreeBranchInUseThroughSymbolicRefs(t, core.ManagedWorktreeTargetLocal{})
+}
+
+func checkManagedWorktreeBranchInUseThroughSymbolicRefs(t *testing.T, target core.ManagedWorktreeTarget) {
+	check := func(t *testing.T, repository string) {
+		worktree := core.ManagedWorktree{
+			SourceRepository: repository, Branch: "mj/session", Target: target,
+			WorktreeRoot: filepath.Join(t.TempDir(), "missing"),
+		}
+		for _, returning := range []bool{true, false} {
+			used, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree, returning)
+			requireNoError(t, err)
+			if !used {
+				t.Errorf("mj/session reported free (returning=%v)", returning)
+			}
+		}
+	}
+	t.Run("managed alias to checked out main", func(t *testing.T) {
+		repository := CommittedRepository(t)
+		store.TestGit(repository, []string{"branch", "-m", "main"})
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/alias", "refs/heads/main"})
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/mj/session", "refs/heads/alias"})
+		check(t, repository)
+	})
+	t.Run("managed branch aliases an unborn checked out branch", func(t *testing.T) {
+		repository := CommittedRepository(t)
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/mj/session", "refs/heads/unborn"})
+		store.TestGit(repository, []string{"symbolic-ref", "HEAD", "refs/heads/unborn"})
+		check(t, repository)
+	})
+	t.Run("detached rebase names alias to managed branch", func(t *testing.T) {
+		repository := CommittedRepository(t)
+		store.TestGit(repository, []string{"branch", "mj/session"})
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/alias", "refs/heads/mj/session"})
+		other := filepath.Join(t.TempDir(), "other")
+		store.TestGit(repository, []string{"worktree", "add", "--detach", other, "HEAD"})
+		rebase := filepath.Join(store.TestGit(other, []string{"rev-parse", "--absolute-git-dir"}), "rebase-merge")
+		requireNoError(t, os.Mkdir(rebase, 0o755))
+		requireNoError(t, os.WriteFile(filepath.Join(rebase, "head-name"), []byte("refs/heads/alias\n"), 0o644))
+		check(t, repository)
+	})
 }
