@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,7 +95,8 @@ type DatabaseWriter struct {
 	committed *async.WatchCell[CommittedPublication]
 	// identity is the ownership identity the controller guard resolved for
 	// this store. Only the daemon's installed writer carries one.
-	identity *core.InstanceIdentity
+	identity           *core.InstanceIdentity
+	memorySeedSequence uint64 // guarded by databaseWriterSlot().mu
 }
 
 // String is the Debug form: DatabaseWriter { id: .., .. }.
@@ -367,6 +369,27 @@ func OwnershipIdentity() (core.InstanceIdentity, error) {
 		return "", errors.New("this process holds no daemon database writer, so it has no ownership identity")
 	}
 	return *slot.writer.identity, nil
+}
+
+// NextMemorySeedAttempt orders seeds across writer restarts and repeated
+// attempts against the same committed state.
+func NextMemorySeedAttempt() (core.MemorySeedAttempt, error) {
+	slot := databaseWriterSlot()
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	writer := slot.writer
+	if writer == nil {
+		return core.MemorySeedAttempt{}, errors.New("database writer is not installed")
+	}
+	state, err := writer.CommittedState()
+	if err != nil {
+		return core.MemorySeedAttempt{}, err
+	}
+	if writer.memorySeedSequence == math.MaxUint64 {
+		return core.MemorySeedAttempt{}, errors.New("memory seed sequence exhausted")
+	}
+	writer.memorySeedSequence++
+	return core.MemorySeedAttempt{Boot: fmt.Sprintf("%016x", state.Generation), Sequence: writer.memorySeedSequence}, nil
 }
 
 // WriterCommittedState is the daemon's current durable records (Rust's
