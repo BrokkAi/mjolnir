@@ -553,8 +553,8 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		record.InstanceID = instance.InstanceId
 		record.SpotRequestID = instance.SpotInstanceRequestId
 	}
-	if !args.force && !record.InstanceTerminated && !(saved == nil && ec2InstanceTerminated(*location.instance)) {
-		if err := ec2CheckDestroySessions(record); err != nil {
+	if !record.InstanceTerminated && !(saved == nil && ec2InstanceTerminated(*location.instance)) {
+		if err := ec2ClaimDestroy(record, args.force); err != nil {
 			return err
 		}
 	}
@@ -562,7 +562,7 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 	if err := record.Save(root); err != nil {
 		return err
 	}
-	if err := ec2CleanupRecordContext(ctx, cloud, &record, root); err != nil {
+	if err := controller.Ec2CleanupDestroyLocked(ctx, root, core.ConfigPath(), cloud, &record, args.force); err != nil {
 		return err
 	}
 	printReportLine(l10n.Fc("EC2 host", "Destroyed %s.", record.Target))
@@ -669,16 +669,13 @@ func ec2InstanceTerminated(instance types.Instance) bool {
 	return instance.State != nil && instance.State.Name == types.InstanceStateNameTerminated
 }
 
-func ec2CheckDestroySessions(record ec2Record) error {
-	terminated, err := store.IsEc2OperationTerminated(record.Operation)
-	if terminated {
-		return nil
-	}
-	var blocking []store.Ec2BlockingSession
-	if err == nil {
-		blocking, err = store.ListBlockingSessionsForEc2Operation(record.Operation, record.InstanceID)
-	}
+func ec2ClaimDestroy(record ec2Record, force bool) error {
+	blocking, err := store.ClaimEc2Destroy(record.Operation, record.InstanceID, record.Target, force)
 	if err != nil {
+		if force {
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Warning: could not block new sessions on %s (%s). Continuing with --force: %s", record.Target, record.Operation, err)))
+			return nil
+		}
 		return l10n.Errorf("Cannot check sessions on %s (%s). Pass --force to destroy anyway. Error: %w", record.Target, record.Operation, err)
 	}
 	if len(blocking) == 0 {

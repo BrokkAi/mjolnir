@@ -29,32 +29,36 @@ func RecordEc2Termination(record Ec2TerminatedOperationRecord) error {
 	if record.RecordedAt == "" {
 		record.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
+	_, err := ec2StoreWrite("record ec2 termination", func(c *Connection) (struct{}, error) {
+		return struct{}{}, recordEc2TerminationWith(c, record)
+	})
+	return err
+}
+
+func ec2StoreWrite[T any](label string, write func(*Connection) (T, error)) (T, error) {
+	var zero T
 	slot := databaseWriterSlot()
 	slot.mu.Lock()
 	writer := slot.writer
 	slot.mu.Unlock()
 	if writer != nil {
-		_, err := DatabaseWriterExecute(writer, "record ec2 termination", func(c *Connection) (struct{}, error) {
-			return struct{}{}, recordEc2TerminationWith(c, record)
-		})
-		return err
+		return DatabaseWriterExecute(writer, label, write)
 	}
-	// Local mj ec2 destroy can also run before the first daemon startup.
-	// One EC2 records root pairs with one store (see #2515 for shared MJ_CONFIG_DIR),
-	// so when this store has no database yet, no sessions here reference the operation.
+	// Before the daemon creates the store there are no sessions to check.
+	// Startup imports destroy requests and termination proofs from disk.
 	path := DatabasePath()
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return zero, nil
 		}
-		return err
+		return zero, err
 	}
 	c, err := open(path)
 	if err != nil {
-		return err
+		return zero, err
 	}
 	defer c.Close()
-	return recordEc2TerminationWith(c, record)
+	return write(c)
 }
 
 func recordEc2TerminationWith(c *Connection, record Ec2TerminatedOperationRecord) error {
@@ -94,6 +98,9 @@ func recordEc2TerminationWith(c *Connection, record Ec2TerminatedOperationRecord
 		}
 	}
 	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM ec2_destroy_requests WHERE operation=?1", record.Operation); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -158,6 +165,10 @@ func ListBlockingSessionsForEc2Operation(operation string, instanceID *string) (
 		return nil, err
 	}
 	defer c.Close()
+	return listBlockingSessionsForEc2OperationWith(c, operation, instanceID)
+}
+
+func listBlockingSessionsForEc2OperationWith(c Queryer, operation string, instanceID *string) ([]Ec2BlockingSession, error) {
 	// Provisioning can precede a target row. Older borrowers inherit the
 	// environment runtime. Check outstanding worker leases independently.
 	rows, err := c.Query(`SELECT s.session_id, s.title, s.state, t.session_id IS NOT NULL,
@@ -213,4 +224,91 @@ func ListBlockingSessionsForEc2Operation(operation string, instanceID *string) (
 		}
 	}
 	return result, rows.Err()
+}
+
+// ClaimEc2Destroy checks placements and bars new ones in the same writer
+// transaction as seen by create, restore and adoption.
+func ClaimEc2Destroy(operation string, instanceID *string, targetName string, force bool) ([]Ec2BlockingSession, error) {
+	return ec2StoreWrite("claim ec2 destroy", func(c *Connection) ([]Ec2BlockingSession, error) {
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if operation != "" {
+			if _, terminated, err := loadEc2TerminatedOperationWith(tx, operation); err != nil || terminated {
+				return nil, err
+			}
+		}
+		if !force {
+			blocking, err := listBlockingSessionsForEc2OperationWith(tx, operation, instanceID)
+			if err != nil || len(blocking) > 0 {
+				return blocking, err
+			}
+		}
+		if operation != "" {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO ec2_destroy_requests(operation,target_name,requested_at)
+ VALUES (?1,?2,?3)`, operation, targetName, core.FormatChronoRFC3339(time.Now())); err != nil {
+				return nil, err
+			}
+		}
+		return nil, tx.Commit()
+	})
+}
+
+func RecordEc2DestroyRequested(operation, targetName string) error {
+	if operation == "" {
+		return nil
+	}
+	_, err := ClaimEc2Destroy(operation, nil, targetName, true)
+	return err
+}
+
+func ec2DestroyRequestedRefusalWith(q Queryer, operation, targetID string) error {
+	if operation == "" {
+		return nil
+	}
+	var name string
+	err := q.QueryRow("SELECT target_name FROM ec2_destroy_requests WHERE operation=?1", operation).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return core.Ec2DestroyingRefusal(cmp.Or(targetID, name))
+}
+
+func ec2LaunchBlockedRefusalWith(q Queryer, operation, targetID string) error {
+	if err := ec2DestroyRequestedRefusalWith(q, operation, targetID); err != nil {
+		return err
+	}
+	return ec2ReplacementInFlightRefusalWith(q, operation, targetID)
+}
+
+func Ec2DestroyRequestedRefusal(operation, targetID string) error {
+	return ec2CheckAdmission(operation, targetID, ec2DestroyRequestedRefusalWith)
+}
+
+func Ec2LaunchBlockedRefusal(operation, targetID string) error {
+	return ec2CheckAdmission(operation, targetID, ec2LaunchBlockedRefusalWith)
+}
+
+func ec2CheckAdmission(operation, targetID string, check func(Queryer, string, string) error) error {
+	if operation == "" {
+		return nil
+	}
+	path := DatabasePath()
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	tx, done, err := openReadSnapshot(path)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return check(tx, operation, targetID)
 }

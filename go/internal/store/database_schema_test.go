@@ -2863,6 +2863,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < ec2DestroyRequestsRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS ec2_destroy_requests")
+	}
 	if version < destroyStartedRevision {
 		schemaTestExecWhenColumn(t, connection, "sessions", "destroy_started", "ALTER TABLE sessions DROP COLUMN destroy_started")
 	}
@@ -6699,4 +6702,16 @@ func TestClosingCancelForwardMigration(t *testing.T) {
 	state := schemaTestState(t, db)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, state.ensureSupportedBy(destroyStartedRevision), minimumCompatibleVersion)
+}
+
+func TestSchemaEc2DestroyRequestsCompatibleMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, closingCancelRevision)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), closingCancelRevision, closingCancelRevision)
+	dtOK(t, db.Close())
+	db = schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	schemaTestExec(t, db, "SELECT operation, target_name, requested_at FROM ec2_destroy_requests")
 }

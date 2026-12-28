@@ -165,3 +165,24 @@ func TestEc2BlockingSessions(t *testing.T) {
 		t.Fatalf("different operation: %v %v", got, err)
 	}
 }
+
+func TestEc2DestroyClaimLifecycle(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	_, err := ClaimEc2Destroy("old", nil, "spot", false)
+	dtOK(t, err)
+	if _, err := os.Stat(DatabasePath()); !os.IsNotExist(err) {
+		t.Fatalf("fresh store created: %v", err)
+	}
+	dtOK(t, schemaTestWriter(t, DatabasePath()).Close())
+	got, err := ClaimEc2Destroy("old", nil, "spot", false)
+	dtOK(t, err)
+	if len(got) > 0 {
+		t.Fatal(got)
+	}
+	expectDestroyRefusal(t, Ec2DestroyRequestedRefusal("old", ""))
+	dtOK(t, Ec2LaunchBlockedRefusal("new", "spot"))
+	dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: "old"}))
+	dtOK(t, Ec2DestroyRequestedRefusal("old", "spot"))
+	dtOK(t, RecordEc2DestroyRequested("old", "spot"))
+	dtOK(t, Ec2DestroyRequestedRefusal("old", "spot"))
+}

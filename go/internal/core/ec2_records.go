@@ -351,3 +351,10 @@ func (c *Config) Ec2TargetOperation(targetTemplateID string) string {
 func Ec2ReplacingRefusal(target string) error {
 	return RefusalPreconditionMsg(l10n.Msg("EC2 host replacement for target %s is in progress; retry shortly or choose another target", target))
 }
+
+func Ec2DestroyingRefusal(target string) error {
+	if target == "" {
+		return RefusalPreconditionf("EC2 host is being destroyed; choose another target.").Final()
+	}
+	return RefusalPreconditionf("EC2 host %s is being destroyed; choose another target.", target).Final()
+}

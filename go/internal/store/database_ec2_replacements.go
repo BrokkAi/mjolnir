@@ -118,18 +118,6 @@ func LoadEc2HostReplacementForOperation(operation string) (*core.Ec2HostReplacem
 	return loadEc2ReplacementForOperationWith(c, operation)
 }
 
-func Ec2ReplacementInFlightRefusal(operation, targetID string) error {
-	if operation == "" {
-		return nil
-	}
-	c, err := openReader(DatabasePath())
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return ec2ReplacementInFlightRefusalWith(c, operation, targetID)
-}
-
 func ec2ReplacementInFlightRefusalWith(q Queryer, operation, targetID string) error {
 	if operation == "" {
 		return nil

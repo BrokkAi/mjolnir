@@ -29,6 +29,12 @@ func RecordEc2HostTermination(record *Ec2Record) error {
 // Ec2CleanupReplacedRecordLocked deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
 func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record) error {
+	return Ec2CleanupDestroyLocked(ctx, root, configPath, cloud, record, false)
+}
+
+// Ec2CleanupDestroyLocked permits an explicit forced destroy to finish cloud
+// cleanup even if the daemon must import termination evidence later.
+func Ec2CleanupDestroyLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, force bool) error {
 	cloud = cloud.withContext(ctx)
 	directory, err := record.Directory(root)
 	if err != nil {
@@ -191,8 +197,12 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			}
 		}
 	}
-	if err := RecordEc2HostTermination(&progress); err != nil {
-		return err
+	terminationErr := RecordEc2HostTermination(&progress)
+	if terminationErr != nil {
+		if !force || errors.Is(terminationErr, store.ErrEc2TerminationConflict) {
+			return terminationErr
+		}
+		fmt.Fprintln(os.Stderr, l10n.F("Warning: could not record EC2 termination in the database. Keeping the local record for startup recovery: %s", terminationErr))
 	}
 	if progress.SpotRequestID != nil {
 		_, err := clients.ec2.CancelSpotInstanceRequests(ctx, &ec2.CancelSpotInstanceRequestsInput{SpotInstanceRequestIds: []string{*progress.SpotRequestID}})
@@ -244,6 +254,24 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	ec2RetireHostSnapshotCache(filepath.Join(directory, "id_ed25519"))
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {
 		return err
+	}
+	if terminationErr != nil {
+		progress.State = Ec2RecordStateCleanedUp
+		if err := progress.Save(root); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Name() != "resources.json" {
+				if err := os.RemoveAll(filepath.Join(directory, entry.Name())); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	return os.RemoveAll(directory)
 }

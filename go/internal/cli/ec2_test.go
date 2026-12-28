@@ -2099,3 +2099,48 @@ func TestEc2DestroySessionGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestEc2DestroyClaimSurvivesTerminationFailure(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	bin := filepath.Join(ec2FixtureDirectory(t), "bin")
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
+	ec2FixtureWrite(t, filepath.Join(bin, "fail-terminate"), "")
+	err := ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
+	if !strings.Contains(err.Error(), "TerminateInstances") {
+		t.Fatal(err)
+	}
+	if err := store.Ec2LaunchBlockedRefusal(record.Operation, record.Target); err == nil || !strings.Contains(err.Error(), "being destroyed") {
+		t.Fatalf("launch after failed termination: %v", err)
+	}
+	ec2FixtureRemove(t, filepath.Join(bin, "fail-terminate"))
+	check(t, ec2TestDestroy(root, record.Operation, false))
+	check(t, store.Ec2DestroyRequestedRefusal(record.Operation, record.Target))
+}
+
+func TestEc2DestroyForceWithDamagedStore(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	bin := filepath.Join(ec2FixtureDirectory(t), "bin")
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	check(t, os.MkdirAll(filepath.Dir(store.DatabasePath()), 0700))
+	check(t, os.WriteFile(store.DatabasePath(), []byte("not sqlite"), 0600))
+	err := ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
+	if !strings.Contains(err.Error(), "--force") || ec2TestLatest(t, root).DestroyRequested {
+		t.Fatalf("damaged store: %v", err)
+	}
+	ec2TestExpectInstanceState(t, bin, "running")
+	check(t, ec2Destroy(ec2CommandDestroy{host: record.Operation, force: true}, root))
+	ec2TestExpectInstanceState(t, bin, "terminated")
+	saved := ec2TestLatest(t, root)
+	if !saved.InstanceTerminated || saved.State != ec2RecordStateCleanedUp || ec2FixtureExists(filepath.Join(root, record.Operation, "id_ed25519")) {
+		t.Fatalf("expected only termination evidence: %+v", saved)
+	}
+}

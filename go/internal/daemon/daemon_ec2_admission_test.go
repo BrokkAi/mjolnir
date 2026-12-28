@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -1129,4 +1130,54 @@ func TestRepairedLiveEc2RecordUnblocksTheTargetWithoutAnAdmission(t *testing.T) 
 		t.Errorf("a live repair woke replacement: %+v", wake)
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+func TestEc2DestroyAdmissionOnStartup(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	record := controller.Ec2Record{Target: "ec2", Operation: d.operation, Region: "region", State: controller.Ec2RecordStateActive, DestroyRequested: true}
+	resumeMust(t, record.Save(d.root))
+	resumeMust(t, d.r.hydrateDeadConfiguredEc2Operations(t.Context()))
+	refused := func(err error) {
+		t.Helper()
+		if r, ok := core.RefusalOf(err); !ok || !r.IsFinal() || !strings.Contains(r.Message(), "being destroyed") {
+			t.Fatalf("expected destroy refusal, got %v", err)
+		}
+	}
+	dest := "ec2"
+	d.cfg.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	resumeMust(t, d.cfg.Save())
+	_, err := d.r.startCreateSession(t.Context(), client.CreateSessionRequest{ProfileID: "codex", TargetTemplateID: dest, WorkspaceID: d.session.WorkspaceID})
+	refused(err)
+	_, err = d.r.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: d.session.ID, TargetTemplateID: &dest})
+	refused(err)
+	refused(d.r.ResumeSession(t.Context(), resumeRequest(d.session.ID, d.session.WorkspaceID, d.session.LastProfile, dest)))
+}
+
+func TestEc2DestroyAllowsConnectedResume(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	op := strings.Repeat("a", 32)
+	identity := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+	owner := ec2PodmanTestSession(identity, strings.Repeat("1", 32), "box", core.SessionStateRunning, nil)
+	owner.TargetTemplateID = "spot"
+	cfg := core.DefaultConfig()
+	ssh := core.SshConnection{Host: "host", IdentityFile: &identity}
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeYolo, WorkspacePrefix: "work"}
+	resumeMust(t, cfg.Save())
+	resumeSaveSession(t, &owner)
+	state, manager := resumeStoreRuntimeWithManager(t, owner.ID)
+	resumeMust(t, manager.publisher.Publish(t.Context(), owner.ID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, manager, owner.ID)
+	resumeMust(t, store.RecordEc2DestroyRequested(op, "spot"))
+	request := sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: owner.ID, RequestKey: "start", TaskName: "task", ProfileID: "codex", InitialPrompt: "work"}
+	if _, err := state.StartSubagentSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), "being destroyed") {
+		t.Fatalf("borrowed spawn: %v", err)
+	}
+	resumeMust(t, state.ResumeSession(t.Context(), resumeRequest(owner.ID, owner.WorkspaceID, owner.LastProfile, owner.TargetTemplateID)))
 }

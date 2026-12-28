@@ -388,6 +388,9 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
+		if err := store.Ec2DestroyRequestedRefusal(loaded.Config.Ec2TargetOperation(destinationTarget), destinationTarget); err != nil {
+			return core.MovePreparation{}, err
+		}
 		release, err := r.acquireEc2PreviewGuard(&loaded.Config, destinationTarget)
 		if err != nil {
 			return core.MovePreparation{}, err
@@ -669,6 +672,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
 							return core.MoveOutcome{}, err
 						}
+					}
+					if err := store.Ec2DestroyRequestedRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
+						return core.MoveOutcome{}, err
 					}
 					release, err := state.acquireEc2AdmissionGuard(&loaded.Config, targetID)
 					if err != nil {

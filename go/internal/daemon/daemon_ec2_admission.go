@@ -438,6 +438,11 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if record := &records[i]; record.State == controller.Ec2RecordStateActive && record.DestroyRequested && !record.InstanceTerminated {
+			if err := store.RecordEc2DestroyRequested(record.Operation, record.Target); err != nil {
+				return fmt.Errorf("import EC2 destroy request %s: %w", record.Operation, err)
+			}
+		}
 		if err := controller.RecordEc2HostTermination(&records[i]); err != nil {
 			if errors.Is(err, store.ErrEc2TerminationConflict) {
 				slog.Warn("could not import EC2 termination; conflicting metadata", "operation", records[i].Operation, "error", err)

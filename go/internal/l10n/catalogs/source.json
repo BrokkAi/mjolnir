@@ -9171,6 +9171,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 host %s is being destroyed; choose another target.": {
+      "in": [
+        "internal/core/ec2_records.go"
+      ]
+    },
     "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed": {
       "in": [
         "internal/controller/controller_environment.go"
@@ -9199,6 +9204,11 @@
     "EC2 host fencing skipped because another operation owns these sessions: %s": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
+    "EC2 host is being destroyed; choose another target.": {
+      "in": [
+        "internal/core/ec2_records.go"
       ]
     },
     "EC2 host record %s conflicts with recorded termination metadata: %s": {
@@ -22525,6 +22535,11 @@
         "internal/workerlaunch/worker_launch.go"
       ]
     },
+    "Warning: could not block new sessions on %s (%s). Continuing with --force: %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
       "in": [
         "internal/controller/ec2_destroy.go"
@@ -22533,6 +22548,11 @@
     "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: could not record EC2 termination in the database. Keeping the local record for startup recovery: %s": {
+      "in": [
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.": {
