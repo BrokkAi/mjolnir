@@ -6217,6 +6217,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Check that the target filesystem is responding.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -20463,6 +20468,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "The worker is waiting for writes to finish.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -21458,6 +21468,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "Uninterruptible kernel wait on the target (PIDs %s).": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
@@ -21925,6 +21940,11 @@
     "Waiting for the daemon: all of its actions are in use (sessions still starting). Retrying until one frees up.": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "Waiting for the mise installation in %s to stop.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
       ]
     },
     "Waiting for the session's form update…": {

@@ -969,8 +969,9 @@ func RunForwardedWithOptionalStdoutFile(ctx context.Context, command *exec.Cmd, 
 
 // RunToFileAsync streams combined output straight to a log without a
 // deadline or pipe buffers. Cancelling ctx kills the process group, including
-// package-manager children.
-func RunToFileAsync(ctx context.Context, command *exec.Cmd, output *os.File) (*os.ProcessState, error) {
+// package-manager children. As in RunBoundedObserved, spawned receives
+// the PID before the wait starts.
+func RunToFileAsync(ctx context.Context, command *exec.Cmd, output *os.File, spawned func(int)) (*os.ProcessState, error) {
 	command.Stdin = nil
 	command.Stdout, command.Stderr = output, output
 	prepareOwnedGroup(command)
@@ -981,6 +982,9 @@ func RunToFileAsync(ctx context.Context, command *exec.Cmd, output *os.File) (*o
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
 	defer group.Close()
+	if spawned != nil {
+		spawned(command.Process.Pid)
+	}
 	waited := make(chan waitResult, 1)
 	go func() { waited <- waitForExit(command) }()
 	select {

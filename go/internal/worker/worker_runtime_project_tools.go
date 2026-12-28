@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -313,12 +314,19 @@ func (m *projectToolsMissing) describe() string {
 // harness starts: mise is present, the session environment is applied, and
 // mise has said what is missing.
 type projectToolsInstall struct {
+	current     atomic.Pointer[installCommand]
 	mise        string
 	environment map[string]string
 	missing     []projectToolsMissing
 	// launchMs is unique per worker start, so a resumed session's messages
 	// are never mistaken for an earlier launch's already-delivered ones.
 	launchMs int64
+}
+
+// The installer owns this snapshot from spawn until the command returns.
+type installCommand struct {
+	pid  uint32
+	root string
 }
 
 // miseCommand runs mise on the checkout root. mise changes to root itself. If
@@ -730,7 +738,10 @@ func (i *projectToolsInstall) install(ctx context.Context, workerRoot string) ([
 			if _, err := log.WriteString(fmt.Sprintf("\n$ %s\n", label)); err != nil {
 				return nil, nil, err
 			}
-			status, err := core.RunToFileAsync(ctx, miseCommand(i.mise, missing.root, i.environment, args), log)
+			status, err := core.RunToFileAsync(ctx, miseCommand(i.mise, missing.root, i.environment, args), log, func(pid int) {
+				i.current.Store(&installCommand{pid: uint32(pid), root: missing.root})
+			})
+			i.current.Store(nil)
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
@@ -762,17 +773,37 @@ func (i *projectToolsInstall) install(ctx context.Context, workerRoot string) ([
 // harness: stopping or releasing it cancels the task, which terminates the
 // running command's process group.
 type backgroundInstall struct {
-	cancel context.CancelFunc
-	task   *core.JoinHandle[struct{}]
+	install *projectToolsInstall
+	cancel  context.CancelFunc
+	task    *core.JoinHandle[struct{}]
 }
 
-func backgroundInstallSpawn(install projectToolsInstall, workerRoot string, relay *RelayCell) *backgroundInstall {
+func backgroundInstallSpawn(install *projectToolsInstall, workerRoot string, relay *RelayCell) *backgroundInstall {
 	ctx, cancel := context.WithCancel(context.Background())
 	task := core.Spawn(func() struct{} {
 		install.run(ctx, workerRoot, relay)
 		return struct{}{}
 	})
-	return &backgroundInstall{cancel: cancel, task: task}
+	return &backgroundInstall{install: install, cancel: cancel, task: task}
+}
+
+func (b *backgroundInstall) progress() core.SuspendProgress {
+	if b == nil || b.install == nil {
+		return core.SuspendProgress{}
+	}
+	command := b.install.current.Load()
+	if command == nil {
+		return core.SuspendProgress{}
+	}
+	progress := core.SuspendProgress{InstallRoot: command.root, RemainingPids: []uint32{command.pid}}
+	if entry, found, err := processTableLookup(command.pid); err == nil && found && entry.kernelWait {
+		progress.KernelWaitPids = []uint32{command.pid}
+	}
+	// The command may have finished during the lookup.
+	if command != b.install.current.Load() {
+		return core.SuspendProgress{}
+	}
+	return progress
 }
 
 // stop stops a running installation and waits until its task, and with it

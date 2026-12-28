@@ -924,6 +924,34 @@ func TestAWorkerStillAliveAfterTheBoundedWaitReportsProgressAndIsAwaitedAgain(t 
 	}
 }
 
+func TestStopNoticeUsesOnlyCurrentWorkerProgress(t *testing.T) {
+	attempt := originDeltaAttempt("/remote")
+	progress := &core.SuspendProgress{
+		Operation:         originDeltaOperation,
+		WaitingForWriters: true,
+	}
+	const waiting = "Waiting for the session's processes to stop"
+	if got := attempt.stopNotice(progress); got != waiting+". The worker is waiting for writes to finish. Check that the target filesystem is responding." {
+		t.Fatalf("pending writes without PIDs: %q", got)
+	}
+
+	restart := "cancelled"
+	attempt.restart = &restart
+	progress.InstallRoot = "/remote/my project"
+	progress.RemainingPids = []uint32{9002, 9003}
+	progress.KernelWaitPids = []uint32{9003}
+	const restarting = "Restarting after the previous agent exits"
+	want := restarting + " (PIDs 9002, 9003). Waiting for the mise installation in /remote/my project to stop. Uninterruptible kernel wait on the target (PIDs 9003). Check that the target filesystem is responding."
+	if got := attempt.stopNotice(progress); got != want {
+		t.Fatalf("installer and kernel wait: %q", got)
+	}
+
+	progress.Operation = "previous"
+	if got := attempt.stopNotice(progress); got != restarting {
+		t.Fatalf("stale progress: %q", got)
+	}
+}
+
 func TestACancellationThatKillsTheRemoteWaitIsRecordedAndTheWaitContinuesUncancelled(t *testing.T) {
 	root := originDeltaWorkerRoot(t, 2)
 	originDeltaRecordRequest(t, root)
