@@ -939,7 +939,7 @@ func workerMain(argv []string) int {
 			return reportMainError(err)
 		}
 		var stopWatching context.CancelFunc
-		ctx, stopWatching, err = core.ContextUntilFixtureOwnerExits()
+		ctx, stopWatching, err = core.ContextUntilFixtureOwnerExits(owner.StopFixtureTree)
 		if err != nil {
 			owner.Release()
 			return reportMainError(err)

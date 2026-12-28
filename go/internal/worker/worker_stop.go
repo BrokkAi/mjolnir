@@ -50,6 +50,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -82,6 +83,16 @@ const workerStopKillWait = 3 * time.Second
 // the startup record that names it. The worker writes it as its first act
 // after taking the lock.
 const workerStopRecordWait = 3 * time.Second
+
+// StopFixtureTree asks the same independent stop used for abandoned parks
+// to capture descendants, including jobs outside the bridge process group.
+// If it returns, the owner watch cancels the worker. On Windows that closes
+// the worker job and terminates its descendants.
+func (o *WorkerRootOwner) StopFixtureTree() {
+	if err := stopThisWorker(o.root); err != nil {
+		slog.Error("failed to stop fixture worker tree; shutting down the worker directly", "error", err)
+	}
+}
 
 // Liveness is what `hel worker liveness` reports; its value is the frozen
 // stdout token.

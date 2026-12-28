@@ -636,10 +636,10 @@ func (o *limitedOutput) Write(chunk []byte) (int, error) {
 // reports true, which it is asked every 25 ms until stop is called. It takes
 // a cancellation flag to work that wants a context.
 func ContextCancelledWhen(parent context.Context, cancelled func() bool) (context.Context, context.CancelFunc) {
-	return contextCancelledWhen(parent, 25*time.Millisecond, cancelled)
+	return contextCancelledWhen(parent, 25*time.Millisecond, cancelled, nil)
 }
 
-func contextCancelledWhen(parent context.Context, interval time.Duration, cancelled func() bool) (context.Context, context.CancelFunc) {
+func contextCancelledWhen(parent context.Context, interval time.Duration, cancelled func() bool, beforeCancel func()) (context.Context, context.CancelFunc) {
 	derived, stop := context.WithCancel(parent)
 	if cancelled() {
 		stop()
@@ -654,6 +654,9 @@ func contextCancelledWhen(parent context.Context, interval time.Duration, cancel
 				return
 			case <-ticker.C:
 				if cancelled() {
+					if beforeCancel != nil {
+						beforeCancel()
+					}
 					stop()
 					return
 				}
@@ -669,7 +672,9 @@ const FixtureOwnerEnv = "MJ_DAEMON_OWNER_PID"
 
 // ContextUntilFixtureOwnerExits rejects launches whose test has already
 // exited and cancels live ones when it exits without running cleanup.
-func ContextUntilFixtureOwnerExits() (context.Context, context.CancelFunc, error) {
+// beforeCancel runs only on observed owner death after the initial check.
+// It lets a worker snapshot descendants before shutdown orphans them.
+func ContextUntilFixtureOwnerExits(beforeCancel func()) (context.Context, context.CancelFunc, error) {
 	value, ok := os.LookupEnv(FixtureOwnerEnv)
 	if !ok {
 		return context.Background(), func() {}, nil
@@ -684,7 +689,7 @@ func ContextUntilFixtureOwnerExits() (context.Context, context.CancelFunc, error
 		}
 		slog.Info("fixture owner process exited; shutting down", "owner_pid", pid)
 		return true
-	})
+	}, beforeCancel)
 	if ctx.Err() != nil {
 		cancel()
 		return nil, nil, fmt.Errorf("MJ_DAEMON_OWNER_PID names process %d, which is not running", pid)

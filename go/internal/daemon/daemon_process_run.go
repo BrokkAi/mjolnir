@@ -166,7 +166,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	}
 	// Checked before the store is locked so a bad value fails fast and leaves
 	// no daemon state behind.
-	owner, stopWatching, err := core.ContextUntilFixtureOwnerExits()
+	owner, stopWatching, err := core.ContextUntilFixtureOwnerExits(nil)
 	if err != nil {
 		return err
 	}

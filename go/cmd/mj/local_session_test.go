@@ -417,7 +417,29 @@ func TestLocalWorkerExitsWhenDaemonOwnerDies(t *testing.T) {
 	t.Parallel()
 	owner := spawn(t, rerunTest(t, t.Name()))
 	local := newLocalSessionWithOwner(t, nil, owner)
-	local.answer("before owner death")
+	var job uint32
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		local.answer("start-background-job")
+		data, err := os.ReadFile(filepath.Join(local.workerRoot, "profile", "background-pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Sscan(string(data), &job); err != nil {
+			t.Fatal(err)
+		}
+		process, err := os.FindProcess(int(job))
+		if err != nil || !client.ProcessIsAlive(job) {
+			t.Fatalf("expected live background job %d: %v", job, err)
+		}
+		t.Cleanup(func() {
+			if client.ProcessIsAlive(job) {
+				_ = process.Kill()
+			}
+			_ = process.Release()
+		})
+	} else {
+		local.answer("before owner death")
+	}
 	pid := workerPID(t, local.workerRoot)
 	body, err := os.ReadFile(filepath.Join(local.workerRoot, "profile", "stand-in-pids"))
 	if err != nil {
@@ -436,6 +458,11 @@ func TestLocalWorkerExitsWhenDaemonOwnerDies(t *testing.T) {
 	waitForDaemonExit(t, func() bool {
 		return !client.ProcessIsAlive(pid) && !client.ProcessIsAlive(supervisor) && !client.ProcessIsAlive(harness)
 	}, "local worker tree outlived the daemon owner")
+	if job != 0 {
+		waitUntil(t, time.Now().Add(worker.TermGrace+10*time.Second), 20*time.Millisecond, func() bool {
+			return !client.ProcessIsAlive(job)
+		}, "detached job %d outlived the fixture worker", job)
+	}
 }
 
 // A worker outlives its daemon, so the fixture's teardown has to stop it
