@@ -1478,18 +1478,18 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 	if command.Env == nil {
 		command.Env = map[string]string{}
 	}
-	command.Env["GIT_TERMINAL_PROMPT"] = "0"
-	command.Env["GCM_INTERACTIVE"] = "never"
-	command.Env["GIT_NO_LAZY_FETCH"] = "1"
+	SetEnvironmentForTarget(command.Env, "GIT_TERMINAL_PROMPT", "0", ThisMachineOS())
+	SetEnvironmentForTarget(command.Env, "GCM_INTERACTIVE", "never", ThisMachineOS())
+	SetEnvironmentForTarget(command.Env, "GIT_NO_LAZY_FETCH", "1", ThisMachineOS())
 	operator := false
-	if inheritOperatorAskpass {
+	if inheritOperatorAskpass && !command.ClearEnv {
 		_, operator = os.LookupEnv("SSH_ASKPASS_REQUIRE")
 	}
-	if _, caller := command.Env["SSH_ASKPASS_REQUIRE"]; !operator && !caller {
-		command.Env["SSH_ASKPASS_REQUIRE"] = "force"
+	if _, caller := LookupEnvironmentForTarget(command.Env, "SSH_ASKPASS_REQUIRE", ThisMachineOS()); !operator && !caller {
+		SetEnvironmentForTarget(command.Env, "SSH_ASKPASS_REQUIRE", "force", ThisMachineOS())
 		// Found on PATH like any askpass program. Where it is missing, SSH
 		// fails to start it, which refuses the question all the same.
-		command.Env["SSH_ASKPASS"] = "false"
+		SetEnvironmentForTarget(command.Env, "SSH_ASKPASS", "false", ThisMachineOS())
 	}
 	*command = command.WithoutControllingTerminal()
 }

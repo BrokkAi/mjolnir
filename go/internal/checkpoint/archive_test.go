@@ -5452,3 +5452,23 @@ func TestCheckpointRestoresUnbornBranchAlongsideCommittedHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemGitSessionEnvironment(t *testing.T) {
+	t.Setenv("SSH_ASKPASS_REQUIRE", "never")
+	t.Setenv("MJ_PARENT_ONLY", "yes")
+	runner := SystemGit{Env: map[string]string{"GIT_CONFIG": "ignored", "GIT_INDEX_FILE": "session", "GIT_CONFIG_PARAMETERS": "'test.key=session'"}}
+	cmd := &GitCommand{Env: [][2]string{{"GIT_INDEX_FILE", "command"}}}
+	got := runner.prepareGitCommand("", cmd).Env
+	for _, entry := range []string{"GIT_INDEX_FILE=command", "SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS=false", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_PARAMETERS='test.key=session'"} {
+		if !slices.Contains(got, entry) {
+			t.Errorf("missing %s", entry)
+		}
+	}
+	if slices.Contains(got, "GIT_CONFIG=ignored") || slices.Contains(got, "MJ_PARENT_ONLY=yes") || runner.Env["GIT_INDEX_FILE"] != "session" {
+		t.Fatal("environment was inherited or mutated")
+	}
+	runner.Env["SSH_ASKPASS_REQUIRE"] = "prefer"
+	if !slices.Contains(runner.prepareGitCommand("", cmd).Env, "SSH_ASKPASS_REQUIRE=prefer") {
+		t.Fatal("lost caller askpass preference")
+	}
+}

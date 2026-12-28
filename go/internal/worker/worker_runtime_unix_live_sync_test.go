@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -563,5 +564,44 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	read, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active, nil)
 	if _, isError := read.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a released sync was read: %#v", read)
+	}
+}
+
+func TestLiveSyncGitWithoutCredentials(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GH_TOKEN", "host")
+	t.Setenv("GITHUB_TOKEN", "host")
+	config := filepath.Join(home, "host-config")
+	runtimeRelayWriteFile(t, config, []byte("[credential]\n helper = host-helper\n"))
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	runner := liveSyncGitRunner(t.Context(), root, &core.WorkerLaunchConfig{})
+	if runner.Env != nil {
+		t.Fatal("expected worker Git without a published setup")
+	}
+	if got, err := runner.Run(root, &checkpoint.GitCommand{Arguments: []string{"--version"}}); err != nil || got.Status != 0 {
+		t.Fatalf("bare Git: %v %s", err, got.Stderr)
+	}
+	for _, setup := range []bool{false, true} {
+		if setup {
+			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, nil, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runner = liveSyncGitRunner(t.Context(), root, &core.WorkerLaunchConfig{NoGithubCredentials: true})
+		for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+			if _, ok := core.LookupEnvironment(runner.Env, key); ok {
+				t.Fatalf("setup %t leaked %s", setup, key)
+			}
+		}
+		got, err := runner.Run(root, &checkpoint.GitCommand{Arguments: []string{"config", "--list"}})
+		if err != nil || got.Status != 0 || bytes.Contains(got.Stdout, []byte("host-helper")) {
+			t.Fatalf("setup %t: Git config failed or exposed host helper: %v %s", setup, err, got.Stderr)
+		}
+		if setup {
+			if _, err := runner.Run(filepath.Join(root, "missing"), &checkpoint.GitCommand{Arguments: []string{"status"}}); err == nil {
+				t.Fatal("missing checkout was not reported")
+			}
+		}
 	}
 }

@@ -159,7 +159,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		}
 	}
 	// Every Git command of the capture ends when ctx does.
-	gitRunner := checkpoint.SystemGit{Context: ctx}
+	gitRunner := liveSyncGitRunner(ctx, root, &launch)
 	git := []core.RepositoryGitCapture{}
 	for _, repository := range repositories {
 		if err := ctx.Err(); err != nil {
@@ -418,4 +418,37 @@ func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePaylo
 		return nil, fmt.Errorf("remove live sync staging: %w", err)
 	}
 	return core.RelayResponsePayloadSyncReleased{}, nil
+}
+
+// Use the same target settings and published Git setup as branch export.
+func liveSyncGitRunner(ctx context.Context, root string, launch *core.WorkerLaunchConfig) checkpoint.SystemGit {
+	env := core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS(), launch.TargetEnvironment)
+	if _, err := AttachSessionGitEnvironment(root, env, launch.NoGithubCredentials); err != nil {
+		level := slog.LevelWarn
+		if errors.Is(err, os.ErrNotExist) {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "could not attach session Git environment for live sync; continuing with worker environment", "error", err)
+		if !launch.NoGithubCredentials {
+			return checkpoint.SystemGit{Context: ctx}
+		}
+		// A checkpoint-only root may never have published a setup. Suppress
+		// host helpers without disabling SSH for unrelated origins.
+		core.RemoveHarnessWithheldEnvironment(env)
+		credentialFreeEnvironment(root, env)
+		for name := range env {
+			if isInheritedGitConfigName(name) {
+				delete(env, name)
+			}
+		}
+		var resets []string
+		for _, entry := range githubAuthenticationResets(true) {
+			resets = append(resets, core.PosixQuote(entry.key+"="))
+		}
+		applyEnvOverrides(env, map[string]string{
+			"GIT_CONFIG_GLOBAL":     os.DevNull,
+			"GIT_CONFIG_PARAMETERS": strings.Join(resets, " "),
+		})
+	}
+	return checkpoint.SystemGit{Context: ctx, Env: env}
 }

@@ -686,7 +686,7 @@ run_git() {
 ` + environment + `repository_authentication_keys() (
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            -C) [ "$#" -ge 2 ] || break; if [ -n "$2" ]; then cd -- "$2" || exit; fi; shift 2 ;;
+            -C) [ "$#" -ge 2 ] || break; if [ -n "$2" ]; then cd -- "$2" 2>/dev/null || exit 1; fi; shift 2 ;;
             --git-dir|--work-tree) [ "$#" -ge 2 ] || break
                 if [ "$1" = --git-dir ]; then GIT_DIR=$2; export GIT_DIR; else GIT_WORK_TREE=$2; export GIT_WORK_TREE; fi
                 shift 2 ;;
