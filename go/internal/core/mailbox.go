@@ -107,6 +107,17 @@ func (e *MailboxEvent) IsParentMessage() bool {
 	return ok
 }
 
+// IsFromUser reports whether the user wrote this mail: a Decision Card
+// answer, or a question about an open card. It is the user's own input,
+// unlike a parent's or a peer's message.
+func (e *MailboxEvent) IsFromUser() bool {
+	if e == nil {
+		return false
+	}
+	body, ok := e.Body.(MailboxEventBodySessionMessage)
+	return ok && body.From.Type == SenderUser
+}
+
 // HandbackAssignment is the stable assignment identity and parent text for
 // the child's handback check.
 func (e *MailboxEvent) HandbackAssignment() (string, string, bool) {
@@ -1284,15 +1295,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		}
 	}
 
-	trusted := false
-	switch b := event.Body.(type) {
-	case MailboxEventBodyParentMessage:
-		trusted = true
-	case MailboxEventBodySessionMessage:
-		trusted = b.From.Type == SenderUser
-	default:
-	}
-	if !trusted {
+	if trusted := event.IsParentMessage() || event.IsFromUser(); !trusted {
 		header = escapeUntrusted(header)
 		if body != nil {
 			body = some(escapeUntrusted(*body))
@@ -1425,6 +1428,8 @@ const (
 	MailboxDeliveryModeToolBoundary MailboxDeliveryMode = "tool_boundary"
 	// MailboxDeliveryModeTurnBoundary: the message waits for the current
 	// turn to end, then arrives with the next prompt or starts a wake turn.
+	// The mode is a promise to senders; the user's own mail (IsFromUser)
+	// may still steer a running turn that accepts steers.
 	MailboxDeliveryModeTurnBoundary MailboxDeliveryMode = "turn_boundary"
 )
 
