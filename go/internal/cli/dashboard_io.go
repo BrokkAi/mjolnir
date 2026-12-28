@@ -1688,7 +1688,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.SetConfig(c.controller.Config)
 		c.refreshChatContext()
 		c.dashboard.SetNotice(l10n.F(
-			"Container settings saved for %s; applies when it is next recreated.",
+			"Container settings saved for %s.",
 			c.sessionNoticeName(update.sessionID),
 		))
 	case dashboardIoUpdateContainerHistory:

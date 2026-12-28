@@ -35,6 +35,17 @@ esac
 # A parked session's container has no worker until a start launches one. Unlike
 # the other modes, a launch here succeeds and the test's relay then answers.
 case "$MJ_TEST_MODE $*" in
+    parked-resize-*" info --format {{json .Host}}")
+        echo '{"cgroupVersion":"v2","cgroupControllers":["cpu","memory"]}'
+        exit ;;
+    parked-resize-*" exec source-container sh -c "*memory.current*)
+        echo 1048576
+        exit ;;
+    parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
+        if [ "$MJ_TEST_MODE" = parked-resize-overlap ]; then touch entered; hold unstall; fi
+        echo x >>updated
+        if [ "$MJ_TEST_MODE" = parked-resize-error ]; then echo "cannot lower memory" >&2; exit 125; fi
+        exit ;;
     parked*" container inspect --format {{json .Mounts}} "*)
         echo '[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}]'
         exit ;;

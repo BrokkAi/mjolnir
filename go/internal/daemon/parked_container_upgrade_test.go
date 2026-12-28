@@ -46,6 +46,7 @@ import (
 // container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
+		"parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-stopped", "parked-resize-error", "parked-resize-stalled", "parked-resize-missing",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
 		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped",
 		"parked-resume-held", "parked-restart-held", "parked-held", "parked-settings-held", "parked-confirm-held", "parked-settings-confirm-held", "parked-held-after-recording"} {
@@ -185,6 +186,133 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if !state.capacity.Set(capacityFeed{targets: probes.Subscribe(), states: states, refresh: refresh}) {
 		t.Fatal("the capacity feed was already set")
 	}
+	// engineStalls returns once an inspection hangs, and engineStopped once that
+	// command is gone.
+	var engine int
+	engineStalls := func() {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, "the stalled inspection", func() bool { return exists("stalled") })
+		pid, err := os.ReadFile(path("stalled"))
+		must(err)
+		engine, err = strconv.Atoi(strings.TrimSpace(string(pid)))
+		must(err)
+		must(os.Remove(path("stalled")))
+	}
+	engineStopped := func() {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, "the end of the stalled inspection", func() bool {
+			return errors.Is(syscall.Kill(engine, 0), syscall.ESRCH)
+		})
+	}
+	cancelInspection := func(probe func(context.Context) error) {
+		t.Helper()
+		write("stall", "")
+		reading, leave := context.WithCancel(ctx)
+		defer leave()
+		left := make(chan error, 1)
+		go func() { left <- probe(reading) }()
+		engineStalls()
+		if held := core.UpgradeActiveLabels(); len(held) != 0 {
+			t.Errorf("a stalled inspection holds a handoff: %v", held)
+		}
+		leave()
+		select {
+		case err := <-left:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("the abandoned inspection answered %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("inspection did not stop on request cancellation")
+		}
+		engineStopped()
+	}
+	if strings.HasPrefix(mode, "parked-resize-") {
+		settings.Mounts = nil
+		if mode == "parked-resize-running" {
+			saveState(core.SessionStateRunning)
+		}
+		committed, err := store.SubscribeCommittedState()
+		must(err)
+		state.committed = committed
+		before, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		resize := func(ctx context.Context) error {
+			_, replaces, err := state.SetContainerSettings(ctx, id, settings)
+			if replaces {
+				return fmt.Errorf("resource-only resize requested container replacement: %v", err)
+			}
+			return err
+		}
+		desired, applied := settings.ResourceAllocation, settings.ResourceAllocation
+		switch mode {
+		case "parked-resize-stalled":
+			cancelInspection(resize)
+			desired, applied = nil, nil
+		case "parked-resize-missing":
+			write("removed", "")
+			must(resize(ctx))
+			applied = nil
+		case "parked-resize-error":
+			if err := resize(ctx); err == nil || !strings.Contains(err.Error(), "cannot lower memory") {
+				t.Fatalf("resize returned %v, want engine failure", err)
+			}
+			desired, applied = nil, nil
+		case "parked-resize-overlap":
+			done := make(chan error, 1)
+			go func() { done <- resize(ctx) }()
+			startupTestWaitUntil(t, daemonTestWait, "resize entering the engine", func() bool { return exists("entered") || len(done) != 0 })
+			if len(done) != 0 {
+				t.Fatalf("resize ended before update: %v", <-done)
+			}
+			other := core.ContainerSettingsChange{Mounts: []core.AdditionalMount{{Source: attached, Destination: "/mnt/attached", Access: core.MountAccessCow}}}
+			if _, replaces, err := state.SetContainerSettings(ctx, id, other); replaces || err == nil || !strings.Contains(err.Error(), "container settings changed while saving") {
+				t.Errorf("overlapping mount save: replaces %v, error %v", replaces, err)
+			}
+			pending, readErr := store.ReadDurableSessionRecord(id)
+			write("unstall", "")
+			must(<-done)
+			must(readErr)
+			if pending.ResourceAllocation != nil || len(pending.AdditionalMounts) != 0 || !reflect.DeepEqual(core.AppliedContainerSettingsOf(pending), core.AppliedContainerSettingsOf(before)) {
+				t.Errorf("settings changed before resize succeeded: desired %+v, mounts %+v, applied %+v", pending.ResourceAllocation, pending.AdditionalMounts, core.AppliedContainerSettingsOf(pending))
+			}
+		default:
+			must(resize(ctx))
+		}
+		if applied != nil {
+			must(resize(ctx)) // Repeating the save must not issue another update.
+		}
+		noUpgrade()
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.State != before.State || exists("started") || exists("start") || exists("replaced") {
+			t.Errorf("resize left session %s, container started %v, worker launched %v, replaced %v", record.State, exists("started"), exists("start"), exists("replaced"))
+		}
+		if record.TargetRuntime == nil || record.TargetRuntime.ContainerSettings == nil {
+			t.Fatal("resize lost applied runtime settings")
+		}
+		runtime := record.TargetRuntime.ContainerSettings
+		if len(record.AdditionalMounts) != 0 || len(runtime.AdditionalMounts) != 0 {
+			t.Error("resize left unexpected mounts")
+		}
+		if mode == "parked-resize-stalled" || mode == "parked-resize-missing" {
+			if exists("updated") {
+				t.Error("unexpected engine update")
+			}
+		} else {
+			updates, err := os.ReadFile(path("updated"))
+			must(err)
+			if string(updates) != "x\n" {
+				t.Errorf("engine updates %q, want one", updates)
+			}
+		}
+		if counted := core.CountedContainerAllocation(record); !reflect.DeepEqual(counted, applied) {
+			t.Errorf("counted %+v, want %+v", counted, applied)
+		}
+		if !reflect.DeepEqual(record.ResourceAllocation, desired) || !reflect.DeepEqual(runtime.ResourceAllocation, applied) {
+			t.Errorf("desired %+v, applied %+v, want %+v and %+v", record.ResourceAllocation, runtime.ResourceAllocation, desired, applied)
+		}
+		return
+	}
 	if mode == "parked-settings-late" {
 		saveState(core.SessionStateRunning) // The session parks while the person decides.
 	}
@@ -270,42 +398,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		ctl.Config.Targets["podman"] = template
 		must(ctl.Config.Save())
 	}
-	// engineStalls returns once an inspection hangs, and engineStopped once that
-	// command is gone.
-	var engine int
-	engineStalls := func() {
-		t.Helper()
-		startupTestWaitUntil(t, daemonTestWait, "the stalled inspection", func() bool { return exists("stalled") })
-		pid, err := os.ReadFile(path("stalled"))
-		must(err)
-		engine, err = strconv.Atoi(strings.TrimSpace(string(pid)))
-		must(err)
-		must(os.Remove(path("stalled")))
-	}
-	engineStopped := func() {
-		t.Helper()
-		startupTestWaitUntil(t, daemonTestWait, "the end of the stalled inspection", func() bool {
-			return errors.Is(syscall.Kill(engine, 0), syscall.ESRCH)
-		})
-	}
 	if mode == "parked-stalled" {
-		write("stall", "")
-		reading, leave := context.WithCancel(ctx)
-		defer leave()
-		left := make(chan error, 1)
-		go func() {
-			_, err := state.PreviewContainerUpgrade(reading, id)
-			left <- err
-		}()
-		engineStalls()
-		if held := core.UpgradeActiveLabels(); len(held) != 0 {
-			t.Errorf("a stalled preview holds a handoff: %v", held)
-		}
-		leave()
-		if err := <-left; !errors.Is(err, context.Canceled) {
-			t.Fatalf("the abandoned preview answered %v", err)
-		}
-		engineStopped()
+		cancelInspection(func(ctx context.Context) error {
+			_, err := state.PreviewContainerUpgrade(ctx, id)
+			return err
+		})
 	}
 	// The wake queues behind this request, so that a Move can fail while the
 	// upgrade is already on its way to the wake's admission.
@@ -632,7 +729,7 @@ func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
 	podman, err := os.ReadFile("testdata/container-upgrade.sh")
 	resumeMust(t, err)
 	core.InstallScriptOnlyFake(dir, "podman", string(podman))
-	if !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
+	if !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late", "parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-error", "parked-resize-stalled"}, mode) {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, "killed"), nil, 0600))
 	}
 	return dir

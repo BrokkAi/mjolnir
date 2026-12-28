@@ -3925,6 +3925,9 @@ func ContainerSettingsBaselineOf(record *core.SessionRecord) ContainerSettingsBa
 // suggestions are written in the transaction that accepts the settings, so a
 // refused save leaves them as they were.
 type ValidatedContainerSettings struct {
+	// AppliedSize is set only after a live resize. Clearing the override
+	// can still apply a concrete target default.
+	AppliedSize      core.SessionResourceAllocation
 	Change           core.ContainerSettingsChange
 	Baseline         ContainerSettingsBaseline
 	MountHistoryHost *string
@@ -3944,7 +3947,7 @@ func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
 // validated against. It is the one write of validated settings, for a save
 // and for an upgrade that applies them.
 func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
-	if err := requireContainerSettingsBaseline(record, settings.Baseline); err != nil {
+	if err := RequireContainerSettingsBaseline(record, settings.Baseline); err != nil {
 		return nil, err
 	}
 	if err := writeContainerSettings(tx, record.ID, settings.Change.ResourceAllocation, settings.Change.Mounts, updatedAt); err != nil {
@@ -3961,10 +3964,10 @@ func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord
 	return rememberSourcesIn(tx, host, sources, settings.Change.ForgottenMountSources)
 }
 
-// requireContainerSettingsBaseline refuses a write whose validation read a
+// RequireContainerSettingsBaseline refuses a write whose validation read a
 // record that has changed since. An absent directory list equals an empty
 // one; the order of directories counts, because the write stores it.
-func requireContainerSettingsBaseline(record *core.SessionRecord, baseline ContainerSettingsBaseline) error {
+func RequireContainerSettingsBaseline(record *core.SessionRecord, baseline ContainerSettingsBaseline) error {
 	if record.TargetTemplateID != baseline.TargetTemplateID ||
 		!reflect.DeepEqual(record.ResourceAllocation, baseline.ResourceAllocation) ||
 		!slices.Equal(record.AdditionalMounts, baseline.Mounts) {
@@ -3973,12 +3976,31 @@ func requireContainerSettingsBaseline(record *core.SessionRecord, baseline Conta
 	return nil
 }
 
-// SetSessionContainerSettings changes only the per-session container
-// provisioning inputs: the size overrides and the attached directories, and
-// the host's directory suggestions with them. Everything else the session
-// row owns is left to its own writer. A nil allocation clears the size
-// override. It refuses when the record no longer matches the baseline the
-// settings were validated against.
+// RequireNoContainerSettingsRestart checks for a pending Restart before a
+// live resize. The settings transaction repeats the check before saving.
+func RequireNoContainerSettingsRestart(sessionID string) error {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	return requireNoContainerSettingsRestart(connection, sessionID)
+}
+
+func requireNoContainerSettingsRestart(connection Queryer, sessionID string) error {
+	var restarting bool
+	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_restart_intents WHERE session_id = ?1)", sessionID).Scan(&restarting); err != nil {
+		return err
+	}
+	if restarting {
+		return core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
+	}
+	return nil
+}
+
+// SetSessionContainerSettings saves the provisioning inputs and directory
+// suggestions against the validated baseline. A live resize also updates the
+// applied size in the same transaction.
 // It returns the written mount history, or nil when history was untouched.
 func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	settings = settings.clone()
@@ -4001,12 +4023,8 @@ func setSessionContainerSettingsTo(path string, sessionID string, settings *Vali
 		return nil, err
 	}
 	defer tx.Rollback()
-	var restarting bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_restart_intents WHERE session_id = ?1)", sessionID).Scan(&restarting); err != nil {
+	if err := requireNoContainerSettingsRestart(tx, sessionID); err != nil {
 		return nil, err
-	}
-	if restarting {
-		return nil, core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
 	}
 	record, err := loadSessionWith(tx, sessionID, sessionsRootFor(path))
 	if err != nil {
@@ -4018,6 +4036,23 @@ func setSessionContainerSettingsTo(path string, sessionID string, settings *Vali
 	history, err := writeValidatedContainerSettings(tx, record, settings, updatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if settings.AppliedSize != nil {
+		if record.TargetRuntime == nil || record.TargetRuntime.ContainerSettings == nil {
+			return nil, errors.New("the container no longer has recorded settings")
+		}
+		// loadSessionWith decodes this row into a private record.
+		record.TargetRuntime.ContainerSettings.ResourceAllocation = settings.AppliedSize
+		encoded, err := optionalJSONColumn(record.TargetRuntime)
+		if err != nil {
+			return nil, err
+		}
+		if err := updateOneSession(tx, sessionID, "UPDATE sessions SET target_runtime_json=?2 WHERE session_id=?1", sessionID, encoded); err != nil {
+			return nil, err
+		}
+		if err := captureSessionEnvironment(tx, record, nil); err != nil {
+			return nil, err
+		}
 	}
 	return history, tx.Commit()
 }

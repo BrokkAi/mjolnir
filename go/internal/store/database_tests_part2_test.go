@@ -54,6 +54,42 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 	dtEqual(t, *loaded.MountHistory.Index("local"), []string{"/host/models", "/host/datasets"})
 }
 
+func TestLiveResizeClearsOverrideAndChargesTargetDefault(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.State = core.SessionStateRunning
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	applied := core.ContainerSettingsRequested(&record)
+	runtime.ContainerSettings = &applied
+	record.TargetRuntime = &runtime
+	dtOK(t, SaveSessionTo(database, &record))
+
+	size := dtContainerAllocation(4, 8<<30)
+	settings := ValidatedContainerSettings{
+		Baseline:    ContainerSettingsBaselineOf(&record),
+		Change:      core.ContainerSettingsChange{Mounts: record.AdditionalMounts},
+		AppliedSize: size,
+	}
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &settings, "2026-08-13T00:00:00Z"))
+
+	// A second editor still has the original override as its baseline.
+	settings.AppliedSize = dtContainerAllocation(6, 12<<30)
+	settings.Change.ResourceAllocation = settings.AppliedSize
+	_, err := setSessionContainerSettingsTo(database, record.ID, &settings, "2026-08-13T00:01:00Z")
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("expected stale settings refusal, got %v", err)
+	}
+
+	loaded := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
+	dtEqual(t, loaded.ResourceAllocation, nil)
+	dtEqual(t, core.CountedContainerAllocation(&loaded), size)
+	dtEqual(t, loaded.TargetRuntime.ContainerSettings.AdditionalMounts, record.AdditionalMounts)
+	conn := dtOpen(t, database)
+	id := dtQuery[string](t, conn, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", record.ID)
+	env := dtMust(readEnvironment(conn, id))
+	dtEqual(t, env.Placement.Runtime.ContainerSettings, loaded.TargetRuntime.ContainerSettings)
+}
+
 func TestMountReadOnlyRoundTripsThroughBothWriters(t *testing.T) {
 	database := dtSeededDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")

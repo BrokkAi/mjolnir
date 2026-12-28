@@ -505,9 +505,8 @@ session fait du choix de cette session la taille mémorisée pour l'hôte. La
 taille minimale acceptée est de 2 CPU et 4 GiB. Le choix par session l'emporte
 sur la valeur de repli. Plus tard, **Paramètres du conteneur** modifie la même
 allocation en CPU et en GiB entiers.
-La modification prend effet à la prochaine création du conteneur de cette
-session. La capacité de l'hôte compte la taille appliquée au conteneur en cours
-d'exécution jusqu'à sa recréation.
+
+Si vous modifiez uniquement la taille, Mjolnir peut mettre à jour le conteneur Podman ou Docker de la session sans réveiller le worker en pause. Effacer la taille personnalisée rétablit la taille par défaut de la cible. La suppression de toutes les limites ou la modification des répertoires attachés peut nécessiter la confirmation du remplacement du conteneur. Si la session n'a pas de conteneur, les paramètres s'appliquent à la prochaine création. La capacité de l'hôte tient compte de la taille appliquée.
 
 Le type d'instance de l'hôte EC2 est choisi lors de la création de l'hôte. Les
 cibles bare utilisent directement l'hôte et n'ont aucune limite de ressources
