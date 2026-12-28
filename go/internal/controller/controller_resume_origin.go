@@ -378,7 +378,8 @@ func rawConversionPreviewForBody(session *core.SessionRecord, checkout core.Chec
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	return rawConversionPreviewWithCheckout(session, &conversion, executor)
+	// Legacy Resume captures the checkout without a launch record.
+	return previewConversion(session, &conversion, executor, checkpoint.CheckoutOwnershipRaw(nil))
 }
 
 func replacementRepositorySourceBody(id string, replacement string) (core.ProjectRepository, error) {

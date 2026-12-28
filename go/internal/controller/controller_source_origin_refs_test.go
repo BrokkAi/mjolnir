@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -495,7 +496,7 @@ func TestUnpushedCommitsAreTheCommitsOutsideOriginsBranches(t *testing.T) {
 			for _, args := range test.setup {
 				store.TestGit(source, args)
 			}
-			count, err := unpushedCommitCount(core.ProcessExecutor{}, source)
+			_, count, err := previewCheckoutHistory(core.ProcessExecutor{}, source, checkpoint.CheckoutOwnershipRaw(nil))
 			requireNoError(t, err)
 			if count != 2 {
 				t.Fatalf("unpushed commits = %d, want 2", count)
