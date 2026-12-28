@@ -481,7 +481,7 @@ func TestDestroyingRetryFinalizesWhenAppleContainerIsConfirmedAbsent(t *testing.
 	if !strings.Contains(commands[1].Args[1], ".cache/mjolnir/git/sessions") {
 		t.Fatalf("args = %q", commands[1].Args)
 	}
-	if !slices.Equal(commands[2].Args, []string{"list", "--all", "--quiet"}) {
+	if !slices.Equal(commands[2].Args, []string{"list", "--all", "--format", "json"}) {
 		t.Fatalf("args = %q", commands[2].Args)
 	}
 	if !slices.Equal(persisted, []core.SessionState{core.SessionStateStopped}) {

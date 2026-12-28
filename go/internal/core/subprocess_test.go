@@ -216,7 +216,7 @@ func TestLoggedCommandCancellationKillsItsProcessGroup(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		_, err := RunToFileAsync(ctx, exec.Command("sh", "-c",
-			"head -c 131072 /dev/zero; echo diagnostics >&2; echo $$ > \"$1\"; sleep 60 & wait", "logged-fixture", pidFile), output)
+			"head -c 131072 /dev/zero; echo diagnostics >&2; echo $$ > \"$1\"; sleep 60 & wait", "logged-fixture", pidFile), output, func(int) {})
 		result <- err
 	}()
 	pid := subprocessReadPID(t, pidFile)
