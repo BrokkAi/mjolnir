@@ -5893,3 +5893,80 @@ func TestArchiveRejectsIndexCreatedDuringHeadRead(t *testing.T) {
 		t.Fatalf("index created=%v, want retry error, got %v", writer.changed.Load(), err)
 	}
 }
+
+func TestPreparedSubmodulePositions(t *testing.T) {
+	t.Parallel()
+	for _, tree := range []string{".", "linked"} {
+		for _, change := range []string{"add", "index", "advance and stage", "child HEAD", "stable divergence"} {
+			t.Run(tree+"/"+change, func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				base := snapGit(module.checkout, "rev-parse", "HEAD")
+				if change != "add" {
+					addSubmodule(r, module)
+				}
+				target := filepath.Join(r.checkout, tree)
+				if tree == "linked" {
+					snapGit(r.checkout, "worktree", "add", "--detach", target)
+					if change != "add" {
+						snapGit(target, "submodule", "update", "--init")
+					}
+				}
+				sub := filepath.Join(target, "sub")
+				module.commit("next\n")
+				snapGit(module.checkout, "push", "origin", "main")
+				next := snapGit(module.checkout, "rev-parse", "HEAD")
+				stage := func() {
+					snapGit(target, "update-index", "--cacheinfo", "160000,"+next+",sub")
+				}
+				if change == "stable divergence" {
+					stage()
+				}
+				pack := filepath.Join(r.temp, "snapshot.pack")
+				repository := RawSnapshotInput("workspace", r.checkout, nil, nil, pack)
+				inventory := snapMust(repositoryInventory(fileGit{}, repository, false))
+				switch change {
+				case "add":
+					snapGit(target, "submodule", "add", module.origin, "sub")
+				case "index":
+					stage()
+				case "advance and stage", "child HEAD":
+					snapGit(sub, "fetch", "origin")
+					snapGit(sub, "checkout", "--detach", next)
+					if change == "advance and stage" {
+						snapGit(target, "add", "sub")
+					}
+				}
+				var packs []string
+				snapshot, err := capturePreparedWorkspace(fileGit{}, repository, anyConsent(), nil, repositoryKey(repository.ID), &packs, inventory)
+				if change != "stable divergence" {
+					if !errors.Is(err, errCheckoutMoved) {
+						t.Errorf("want checkout moved, got %v", err)
+					}
+					if _, statErr := os.Stat(pack); !errors.Is(statErr, os.ErrNotExist) || len(packs) != 0 {
+						t.Errorf("unexpected pack: stat=%v, pending=%v", statErr, packs)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				dirty := snapshot.Metadata.HasUncommittedState
+				if tree == "linked" {
+					dirty = snapshot.Metadata.Worktrees[0].HasUncommittedState
+				}
+				if !dirty {
+					t.Error("staged gitlink change recorded as clean")
+				}
+				restored := filepath.Join(r.restore(snapshot), tree)
+				if got := snapGit(restored, "rev-parse", ":sub"); got != next {
+					t.Errorf("restored gitlink %s, want %s", got, next)
+				}
+				if got := snapGit(filepath.Join(restored, "sub"), "rev-parse", "HEAD"); got != base {
+					t.Errorf("restored child HEAD %s, want %s", got, base)
+				}
+			})
+		}
+	}
+}

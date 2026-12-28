@@ -4748,11 +4748,16 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		if err := operations.add(runner, directory, own.Operation); err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
-		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, false)
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, true)
 		if err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
-		tree.InitializedSubmodules = scopedValues(own.InitializedSubmodules)
+		// The staged gitlink and checked-out commit can differ intentionally.
+		// Each must still match its own position at preflight.
+		if !slices.Equal(tree.IndexGitlinks, scopedValues(own.IndexGitlinks)) ||
+			!slices.Equal(tree.InitializedSubmodules, scopedValues(own.InitializedSubmodules)) {
+			return SnapshotWorktree{}, nil, errCheckoutMoved
+		}
 		tree.HasUncommittedState = tree.HasUncommittedState || len(own.DirtySubmodules) > 0
 		if !tree.HasUncommittedState {
 			tree.HasUncommittedState, err = submoduleUncommittedState(runner, directory, &tree)
