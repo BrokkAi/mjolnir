@@ -3848,6 +3848,21 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 // the batch. In particular, a failed ref lock alone can be a disk error.
 type checkoutRefRejection struct{ error }
 
+func sourceDoesNotHaveCommit(stderr string) bool {
+	stderr = asciiLower(stderr)
+	for _, needle := range []string{
+		"not our ref",
+		"couldn't find remote ref",
+		"not a valid object name",
+		"no such ref was fetched",
+	} {
+		if strings.Contains(stderr, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkCheckoutRefOutput(command *core.CommandSpec, output core.CommandOutput) error {
 	_, err := targets.CheckOutput(command, output)
 	if err == nil {
