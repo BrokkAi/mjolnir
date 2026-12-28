@@ -105,7 +105,7 @@ func TestReviewPinnedSelectionRetainsHarness(t *testing.T) {
 	backend, _ := reviewerSelectionBackend(t)
 	profile := "codex-healthy"
 	// Use the actual enabled profile offered by this fixture.
-	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
+	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, server.SessionProfileFilter{})
 	if err != nil || len(candidates.Offered) == 0 {
 		t.Fatalf("candidates: %v %v", candidates, err)
 	}
