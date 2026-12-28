@@ -460,3 +460,72 @@ func TestControlledDestroyRequiresRevokingMoveGrants(t *testing.T) {
 		t.Errorf("grants after controlled destroy = %v, want only offline.test", got)
 	}
 }
+
+func TestStoppedCleanupRevokesMoveGrantBeforeRetirement(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_STOPPED_GRANT") {
+		return
+	}
+	testStoppedGrantCleanup(t, false)
+}
+
+func TestStoppedCleanupRevokesMoveGrantOrKeepsTarget(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_STOPPED_GRANT_FAILED") {
+		return
+	}
+	testStoppedGrantCleanup(t, true)
+}
+
+func testStoppedGrantCleanup(t *testing.T, failRemoval bool) {
+	t.Helper()
+	installIsolatedWriter(t)
+	const host = "box.example.test"
+	session := boxSession(t)
+	session.MachineID = nil
+	session.State = core.SessionStateStopped
+	checkpoint := WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 7)
+	session.Checkpoint = &checkpoint
+	saveSessionGrants(t, session, map[string][]string{host: nil})
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	c := &Controller{Config: core.DefaultConfig(), State: state}
+	c.Config.Targets["box"] = lifecycleDSSHBareTemplate(host, "u")
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{host: true}}
+	executor := hosts.executor()
+	run := executor.run
+	const removal = "'authorized-keys' 'remove'"
+	executor.run = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		out, err := run(cmd)
+		if failRemoval && strings.Contains(strings.Join(cmd.Args, " "), removal) {
+			return out, errors.New("removal refused")
+		}
+		return out, err
+	}
+	err = store.WorkerTestScope(t.Context(), session.ID, func(ctx context.Context) error {
+		return c.CleanupStoppedTargetResumable(ctx, session.ID, executor, nil)
+	})
+	revoke := slices.IndexFunc(hosts.commands, func(line string) bool {
+		return strings.Contains(line, removal) && strings.Contains(line, "'--operation-id' '"+host+"'")
+	})
+	root := core.SshBareWorkerRoot(core.SshHostOsPosix, session.ID)
+	retire := slices.IndexFunc(hosts.commands, func(line string) bool {
+		_, paths, found := strings.Cut(line, "rm -rf -- ")
+		return found && strings.Contains(paths, root)
+	})
+	kept := c.State.Sessions.GetShared(session.ID).Target != nil
+	if failRemoval {
+		if revoke < 0 || err == nil || retire >= 0 || !kept {
+			t.Errorf("failed removal must prevent retirement: removal index %d, worker root deletion index %d, target kept %t, error %v", revoke, retire, kept, err)
+		}
+		if got := remainingGrants(t, session.ID); !slices.Equal(got, []string{host}) {
+			t.Errorf("grants to retry = %v, want %s", got, host)
+		}
+		return
+	}
+	requireNoError(t, err)
+	if revoke < 0 || retire <= revoke || kept {
+		t.Errorf("expected removal before retirement: removal index %d, worker root deletion index %d, target kept %t", revoke, retire, kept)
+	}
+	if got := remainingGrants(t, session.ID); len(got) != 0 {
+		t.Errorf("grants after retirement = %v, want none", got)
+	}
+}

@@ -3789,6 +3789,15 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 				return nil
 			case stoppedCleanupRetire:
 			}
+			// A bare SSH worker root can contain the binary needed to revoke
+			// a Move grant. Keep it available until revocation succeeds.
+			operation, err := store.LoadMoveOperation(sessionID)
+			if err != nil {
+				return err
+			}
+			if err := c.revokeMoveCredentialsForDestroy(sessionID, previous.TargetTemplateID, nil, operation, executor, nil); err != nil {
+				return err
+			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
 				return err
@@ -4229,9 +4238,6 @@ func (c *Controller) revokeMoveCredentialsForDestroy(id, templateID string, envi
 		return err
 	}
 	if granted == nil || len(granted.Keys) == 0 {
-		if operation != nil {
-			operation.GrantedKeys = nil
-		}
 		return nil
 	}
 	operationID, grantedKeys := granted.OperationID, granted.Keys
@@ -4302,10 +4308,6 @@ func (c *Controller) revokeMoveCredentialsForDestroy(id, templateID string, envi
 	// retry may no longer be able to reach them.
 	if err := store.RemoveRevokedMoveGrantedKeys(id, revoked, now()); err != nil {
 		return err
-	}
-	if operation != nil {
-		// CleanupPreparedMoveDestination can save this operation again.
-		operation.GrantedKeys = remaining
 	}
 	if len(remaining) != 0 {
 		var keys []string
