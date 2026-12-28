@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // standInHarnessProgram is the program a session's worker starts for the
@@ -41,6 +43,9 @@ func recordStandInSession(sessionID string) error {
 	home := os.Getenv("KIMI_CODE_HOME")
 	if home == "" {
 		return errors.New("the worker gave the harness no KIMI_CODE_HOME")
+	}
+	if err := os.WriteFile(filepath.Join(home, "stand-in-pids"), []byte(fmt.Sprint(os.Getppid(), " ", os.Getpid())), 0600); err != nil {
+		return err
 	}
 	sessionDir := filepath.Join(home, "sessions", "stand-in", sessionID)
 	wireDir := filepath.Join(sessionDir, "agents", "main")
@@ -153,6 +158,20 @@ func serveStandInHarness(input io.Reader, output io.Writer) int {
 				}
 			}
 			promptText := strings.Join(text, " ")
+			if promptText == "start-background-job" {
+				// Stay a child of the harness but escape its process group with setsid.
+				spec := core.NewCommandSpec("sleep", []string{"300"}).WithoutControllingTerminal()
+				job := spec.CaptureCommand(true)
+				if err := core.SpawnChild(job); err != nil {
+					fmt.Fprintf(os.Stderr, "stand-in harness: start background job: %v\n", err)
+					return 1
+				}
+				if err := os.WriteFile(filepath.Join(os.Getenv("KIMI_CODE_HOME"), "background-pid"), []byte(fmt.Sprint(job.Process.Pid)), 0600); err != nil {
+					_ = job.Process.Kill()
+					fmt.Fprintf(os.Stderr, "stand-in harness: record background job: %v\n", err)
+					return 1
+				}
+			}
 			if path, found := strings.CutPrefix(promptText, "write-file "); found {
 				path = strings.TrimSpace(path)
 				if path == "" || filepath.IsAbs(path) || strings.Contains(path, "..") {

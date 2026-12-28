@@ -953,3 +953,26 @@ func setURLIPHost(parsed *url.URL, ip netip.Addr) {
 		parsed.Host = host
 	}
 }
+
+// The mj message command lost the recipient title in the strict JSON response.
+func TestMessageReceiptReadsRecipientTitleOutsideStrictJSON(t *testing.T) {
+	daemon := httptest.NewServer(withVersion(pointer(server.APIVersion), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Mj-Session-Title", "Caf%C3%A9%20+%20QA")
+		writeTestJSON(t, w, http.StatusAccepted, server.SessionMessageResponse{SessionID: "recipient", Via: "mailbox"})
+	})))
+	defer daemon.Close()
+	api, err := newAPIClient(daemon.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := api.message(t.Context(), "recipient", &server.SessionMessageRequest{SenderSessionID: pointer("sender"), RequestID: "request-1", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.SessionTitle == nil || *receipt.SessionTitle != "Café + QA" {
+		t.Fatalf("missing or incorrect title in %+v", receipt)
+	}
+	if got, err := json.Marshal(receipt); err != nil || string(got) != `{"session_id":"recipient","via":"mailbox"}` {
+		t.Fatalf("JSON receipt = %s, %v", got, err)
+	}
+}

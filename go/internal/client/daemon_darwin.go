@@ -6,12 +6,9 @@ package client
 import (
 	"errors"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
-
-// darwinZombieStatus is SZOMB in <sys/proc.h>, the p_stat of a process that
-// has exited but not been reaped.
-const darwinZombieStatus = 5
 
 // ProcessIsZombie reports whether a non-child process has exited but not yet
 // been reaped (see the Linux version for why this matters). On macOS this
@@ -23,14 +20,7 @@ const darwinZombieStatus = 5
 // The kernel's process table, read by `kern.proc.pid`, includes zombies;
 // Rust reads the same state through proc_pidinfo's PROC_PIDTBSDINFO.
 func ProcessIsZombie(pid uint32) bool {
-	if pid > 1<<31-1 {
-		return false
-	}
-	info, err := unix.SysctlKinfoProc("kern.proc.pid", int(pid))
-	if err != nil || info == nil || info.Proc.P_pid != int32(pid) {
-		return false
-	}
-	return info.Proc.P_stat == darwinZombieStatus
+	return core.ProcessIsZombie(pid)
 }
 
 // OwnedDaemonGroupIsAlive probes the process group a daemon leads.

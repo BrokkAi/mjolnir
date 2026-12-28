@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -120,6 +121,10 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	if !fromOutput {
 		target, source = mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
 	}
+	return finishMjSummary(p, verb, target, source, fromOutput)
+}
+
+func finishMjSummary(p core.ToolCallPresentation, verb, target, source string, fromOutput bool) core.ToolCallPresentation {
 	if target != "" {
 		if utf8.RuneCountInString(target) > commandPreviewLimit {
 			target = string([]rune(target)[:commandPreviewLimit-1]) + "…"
@@ -581,56 +586,159 @@ func ghSubscribeOutputTarget(objects []map[string]any) string {
 	return ""
 }
 
-func sendMessageOutputTarget(objects []map[string]any) string {
-	for _, object := range objects {
-		if title, _ := object["session_title"].(string); title != "" {
-			if name := safeLabel(title, 64); name != "" {
-				return name
-			}
+// WithMessageNames refreshes recipient names for display without changing the recorded call.
+func WithMessageNames(item *core.TranscriptItem, resolve func(string) string) *core.TranscriptItem {
+	const verb = "mj_send_message"
+	if item == nil || resolve == nil {
+		return item
+	}
+	body, ok := item.Body.(core.TranscriptBodyTool)
+	if !ok {
+		return item
+	}
+	if p := body.Presentation; p == nil || (p.Summary != verb && !strings.HasPrefix(p.Summary, verb+" ")) {
+		if (p != nil && p.SummaryVersion >= ToolSummaryVersion) || !bytes.Contains(body.Call.Value(), []byte("send_message")) {
+			return item
 		}
-		results, _ := object["results"].([]any)
-		if names := sendMessageResultNames(results); names != "" {
-			return names
+	}
+	call, err := body.Call.Decode()
+	if err != nil || toolCallStatus(&call) == acp.ToolCallStatusFailed {
+		return item
+	}
+	tool, protected := ResolveMjolnirMCPCall(&call)
+	if !protected || tool.CanonicalTitle() != "mj-agents.send_message" {
+		return item
+	}
+
+	var recipients core.MessageRecipients
+	if p := body.Presentation; p != nil && p.MessageRecipients != nil {
+		recipients = *p.MessageRecipients
+	} else {
+		recipients = callMessageRecipients(&call)
+	}
+	target, live := formatMessageRecipients(recipients, resolve)
+	if !live || target == "" {
+		return item
+	}
+	p := core.ToolCallPresentation{ToolKind: toolCallKind(&call)}
+	if body.Presentation != nil {
+		p = *body.Presentation
+	}
+	p.Summary = verb
+	p.SummaryVersion = ToolSummaryVersion
+	p = finishMjSummary(p, verb, target, "", recipients.FromOutput)
+	if p.Summary == verb {
+		return item
+	}
+	if old := body.Presentation; old != nil && old.SummaryVersion == p.SummaryVersion &&
+		old.Summary == p.Summary && old.SourceKind == p.SourceKind && old.Source.Equal(p.Source) {
+		return item
+	}
+	body.Presentation = &p
+	updated := *item
+	updated.Body = body
+	return &updated
+}
+
+func messageRecipientID(entry map[string]any) string {
+	for _, key := range []string{"session_id", "child_session_id", "recipient"} {
+		if id, _ := entry[key].(string); id != "" {
+			return id
 		}
 	}
 	return ""
 }
 
-func sendMessageResultNames(results []any) string {
-	var names []string
-	titled := false
-	for _, item := range results {
-		entry, _ := item.(map[string]any)
-		title, _ := entry["session_title"].(string)
-		name := safeLabel(title, 48)
-		if name != "" {
-			titled = true
+func sendMessageOutputTarget(objects []map[string]any) string {
+	target, _ := formatMessageRecipients(messageRecipients(objects, nil, false), nil)
+	return target
+}
+
+func callMessageRecipients(call *acp.ToolCall) core.MessageRecipients {
+	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
+	return messageRecipients(objects, mjolnirRawArgs(call.RawInput), true)
+}
+
+// Recorded summaries prefer titled output and otherwise use the input.
+// For live names an output ID alone is authoritative, even without a title.
+func messageRecipients(objects []map[string]any, args map[string]any, live bool) core.MessageRecipients {
+	for _, object := range objects {
+		results, _ := object["results"].([]any)
+		title, _ := object["session_title"].(string)
+		if len(results) == 0 && title == "" && (!live || messageRecipientID(object) == "") {
+			continue
+		}
+		r, titled := collectRecipients(object, results, args)
+		if titled || (live && r.FromOutput) {
+			return r
+		}
+	}
+	r, _ := collectRecipients(nil, nil, args)
+	return r
+}
+
+func recipientLabelLimit(batch bool) int {
+	if batch {
+		return 48
+	}
+	return 64
+}
+
+func collectRecipients(object map[string]any, results []any, args map[string]any) (r core.MessageRecipients, titled bool) {
+	ids, _ := args["session_ids"].([]any)
+	r.Batch = len(ids) != 0 || len(results) != 0
+	if !r.Batch {
+		results = []any{object}
+		ids = []any{args["session_id"]}
+	}
+	r.Count = max(len(results), len(ids))
+	for i := range r.Count {
+		var entry map[string]any
+		if i < len(results) {
+			entry, _ = results[i].(map[string]any)
+		}
+		id := messageRecipientID(entry)
+		r.FromOutput = r.FromOutput || id != ""
+		if id == "" && i < len(ids) {
+			id, _ = ids[i].(string)
+		}
+		fallback, _ := shortSessionID(id)
+		if accepted, ok := entry["accepted"].(bool); ok && !accepted {
+			r.FromOutput = true
+			id = ""
 		} else {
-			id, _ := entry["session_id"].(string)
-			if id == "" {
-				id, _ = entry["child_session_id"].(string)
+			id = safeShortToken(id, 128)
+			title, _ := entry["session_title"].(string)
+			if name := safeLabel(title, recipientLabelLimit(r.Batch)); name != "" {
+				titled, r.FromOutput = true, true
+				fallback = name
 			}
-			if id == "" {
-				id, _ = entry["recipient"].(string)
+		}
+		if i < len(r.First) {
+			r.First[i] = core.MessageRecipient{ID: id, Fallback: fallback}
+		}
+	}
+	return r, titled
+}
+
+func formatMessageRecipients(r core.MessageRecipients, resolve func(string) string) (target string, live bool) {
+	var names []string
+	for _, recipient := range r.First {
+		name := recipient.Fallback
+		if recipient.ID != "" && resolve != nil {
+			if current := safeLabel(resolve(recipient.ID), recipientLabelLimit(r.Batch)); current != "" {
+				name, live = current, true
 			}
-			name, _ = shortSessionID(id)
 		}
 		if name != "" {
 			names = append(names, name)
 		}
 	}
-	if titled {
-		return formatRecipientList(names)
+	target = strings.Join(names, ", ")
+	if r.Count > len(r.First) && target != "" {
+		target += fmt.Sprintf(" +%d", r.Count-len(r.First))
 	}
-	return ""
-}
-
-// formatRecipientList shows the first two names and counts the rest.
-func formatRecipientList(names []string) string {
-	if len(names) <= 2 {
-		return strings.Join(names, ", ")
-	}
-	return strings.Join(names[:2], ", ") + fmt.Sprintf(" +%d", len(names)-2)
+	return target, live
 }
 
 // SafeSessionTitle is a session title fit for a summary: one line of at

@@ -326,6 +326,21 @@ func (d *daemonStageReportingExecutor[E]) NotifyNotice(notice string) {
 	}
 }
 
+// Keep cleanup warnings after completion, but reject callbacks from an
+// operation that has already finished or been replaced.
+func (d *daemonStageReportingExecutor[E]) NotifySessionNotice(notice string) {
+	withOwner(d.state, func(owner *runtimeStateOwner) struct{} {
+		if d.operationID != nil {
+			active := owner.lifecycle[d.sessionID]
+			if active == nil || active.operationID != *d.operationID || !active.isRunning() {
+				return struct{}{}
+			}
+		}
+		d.state.pushNotice(d.sessionID, notice)
+		return struct{}{}
+	})
+}
+
 func epochSeconds() uint64 {
 	now := time.Now().Unix()
 	if now < 0 {
