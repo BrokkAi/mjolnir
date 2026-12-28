@@ -1270,6 +1270,24 @@ func (s *StandaloneSession) CatchUpFixedFrontier(ctx context.Context) error {
 	return s.applyCatchUp(ctx, catchUp)
 }
 
+// ACK permits the worker to prune the journal needed to prove a parked
+// Move destination unused. Keep projecting while the boot owns its source.
+func holdParkedMoveAck(ctx context.Context, sessionID string) (bool, error) {
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		return false, err
+	}
+	if committed != nil {
+		move := committed.Moves.GetShared(sessionID)
+		if move == nil || !move.IsParkedMoveStart() {
+			return false, nil
+		}
+	}
+	return relayBlocking(ctx, "check parked Move boot ownership", func() (bool, error) {
+		return store.ParkedMoveOwnsBoot(sessionID)
+	})
+}
+
 func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatchUp) error {
 	cursor, err := s.ApplyEventPage(ctx, catchUp.FirstPage)
 	if err != nil {
@@ -1301,11 +1319,19 @@ func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatch
 	}
 	s.clock = catchUp.FirstPage.Clock
 	state := catchUp.State.Get()
-	if cursor.Ordinal > 0 &&
+	sendAck := cursor.Ordinal > 0 &&
 		(state.AcknowledgedThrough != cursor.Ordinal ||
 			state.AcknowledgedDigest != cursor.Digest ||
 			s.lastAckSent == nil ||
-			time.Since(*s.lastAckSent) >= ackGCRetryInterval) {
+			time.Since(*s.lastAckSent) >= ackGCRetryInterval)
+	hold := false
+	if sendAck {
+		hold, err = holdParkedMoveAck(ctx, s.Materialized.SessionID)
+		if err != nil {
+			return err
+		}
+	}
+	if sendAck && !hold {
 		acknowledged, err := s.Client.Acknowledge(ctx, cursor.Ordinal, cursor.Digest)
 		if err != nil {
 			return err
@@ -1321,8 +1347,8 @@ func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatch
 			return fmt.Errorf("relay acknowledged cursor %d:%s instead of %d:%s", acknowledged.Ordinal, acknowledged.Digest, cursor.Ordinal, cursor.Digest)
 		}
 	}
-	operational := *catchUp.State.Get()
-	if operational.AcknowledgedThrough != cursor.Ordinal || operational.AcknowledgedDigest != cursor.Digest {
+	operational := *state
+	if !hold {
 		operational.AcknowledgedThrough = cursor.Ordinal
 		operational.AcknowledgedDigest = cursor.Digest
 	}
@@ -1596,6 +1622,36 @@ func (c *RelayClient) parkedMoveReceipt(ctx context.Context, moveID, bootID stri
 		}
 	}
 	return &store.ParkedMoveReceipt{MoveID: moveID, BootID: bootID, State: state}, nil
+}
+
+// ParkedMoveDestinationUnused reads the journal under the caller's idle
+// reservation. The session must have synced while holding the worker permit.
+func (s *StandaloneSession) ParkedMoveDestinationUnused(ctx context.Context, parkedAt *core.ParkedMoveCut, commandID string, ready core.RelayCursor) (bool, error) {
+	if !parkedAt.MayBeUnused(s.Operational.Get()) || s.Client.protocolVersion < core.RelayCheckpointPromptContextProtocol {
+		return false, nil
+	}
+	cursor := parkedAt.Cursor
+	evidence, _, err := s.ReadCheckpointNativeUse(ctx, commandID, ready)
+	if err != nil {
+		return false, err
+	}
+	catchUp, err := s.Client.BeginCatchUp(ctx, cursor.Ordinal, cursor.Digest)
+	if err != nil {
+		return false, err
+	}
+	history := core.NewParkedMoveHistory(parkedAt)
+	page := catchUp.FirstPage
+	for {
+		history.Observe(page.Events)
+		cursor = core.RelayCursor{Ordinal: page.ThroughOrdinal, Digest: page.ThroughDigest}
+		if cursor == catchUp.Frontier {
+			return history.Unused(catchUp.State.Get(), evidence), nil
+		}
+		page, err = s.Client.NextCatchUpPage(ctx, &cursor, &catchUp.Frontier)
+		if err != nil {
+			return false, err
+		}
+	}
 }
 
 // ReadCheckpointNativeUse is the worker-owned native-session-use evidence at

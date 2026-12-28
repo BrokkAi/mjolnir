@@ -428,6 +428,11 @@ func (c *Controller) SourceHasRequestQueue(id string) bool {
 }
 
 func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+	// A parked wake never closed admission on a live source. Its destination
+	// can already own a turn, or still be waiting for its actor to attach.
+	if operation.IsParkedMoveStart() {
+		return c.finishMoveResult(ctx, operation, result, executor)
+	}
 	finished, err := c.finishMoveResult(ctx, operation, result, executor)
 	if err != nil {
 		return core.MoveOutcome{}, err

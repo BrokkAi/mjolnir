@@ -251,12 +251,12 @@ func (p *WorkerPermit) BeginRestart(ctx context.Context, target core.TargetLocat
 }
 
 // BeginUnpark allocates a boot ID together with the parked-to-running transition.
-func (p *WorkerPermit) BeginUnpark(ctx context.Context, target core.TargetLocator, destination *core.SessionRecord, stagedAwsProfile **string) error {
+func (p *WorkerPermit) BeginUnpark(ctx context.Context, target core.TargetLocator, destination *core.SessionRecord, stagedAwsProfile **string, parkedAt *core.ParkedMoveCut) error {
 	if err := p.VerifyTarget(target); err != nil {
 		return err
 	}
 	return p.beginBoot(func(id string) error {
-		return BeginSessionUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target}, destination, stagedAwsProfile)
+		return BeginSessionUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target, ParkedAt: parkedAt}, destination, stagedAwsProfile)
 	})
 }
 

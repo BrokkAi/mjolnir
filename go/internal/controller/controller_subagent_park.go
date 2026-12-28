@@ -1371,6 +1371,23 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if err := staging.prepareLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
 			return struct{}{}, err
 		}
+		var parkedAt *core.ParkedMoveCut
+		if moveDestination != nil {
+			stopped, err := workerstaging.InspectStoppedWorker(executor, &backend, sessionID, workerRoot)
+			if err != nil {
+				return struct{}{}, fmt.Errorf("read the journal before the parked Move: %w", err)
+			}
+			parkedAt = &core.ParkedMoveCut{Cursor: core.RelayCursor{Digest: core.RelayEventGenesisDigest}}
+			if stopped != nil {
+				if stopped.SessionID != sessionID {
+					return struct{}{}, errors.New("parked worker journal belongs to another session")
+				}
+				parkedAt.Cursor = core.RelayCursor{Ordinal: stopped.LatestOrdinal, Digest: stopped.LatestDigest}
+				parkedAt.StoreID = stopped.StoreID
+				parkedAt.NativeSessionID = stopped.NativeSessionID
+				parkedAt.NativeUseEvidence = stopped.NativeUseEvidence
+			}
+		}
 		// Keep container startup concurrency bounded through native readiness,
 		// while cancellation releases this observation without stopping a worker.
 		if gate := containerStartGate(&backend); gate != nil {
@@ -1400,7 +1417,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if err := holds.Refusal(session.LastProfile); err != nil {
 			return struct{}{}, WakeRefusal{Err: err}
 		}
-		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
+		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws, parkedAt); err != nil {
 			return struct{}{}, err
 		}
 		if onLaunched != nil {
@@ -1480,26 +1497,8 @@ func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit
 		return err
 	}
 	defer work.Release()
-	// A worker missing the handoff could already be doing other work.
-	// Hold its idle reservation through the stop, as for a normal park.
-	err = func() error {
-		defer connection.Close()
-		commandID, cursor, refused, err := idleWorkspaceLeaseReserveConnection(ctx, connection, harness, core.WorkerReplacementIdlePark, nil)
-		if err != nil {
-			return err
-		}
-		if refused == "" {
-			refused, err = commitPark(ctx, connection, commandID, cursor)
-			if err != nil {
-				return err
-			}
-		}
-		if refused != "" {
-			return fmt.Errorf("cannot stop the unclaimed Move worker: %s", refused)
-		}
-		return workerstaging.StopWorker(owner, executor, backend, workerRoot)
-	}()
-	if err != nil {
+	stopped, err := c.stopUnusedMoveWorker(ctx, owner, boot, connection, harness, executor, backend, workerRoot)
+	if err != nil || !stopped {
 		return err
 	}
 	// Recheck both receipts after fencing. A late claim leaves the boot
@@ -1508,6 +1507,96 @@ func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit
 	boot.Unclaimed = true
 	_, err = c.returnFailedMoveToSource(ctx, owner, sessionID, boot, store.ErrParkedMoveUnclaimed, executor, backend, workerRoot)
 	return err
+}
+
+// stopUnusedMoveWorker holds the worker's idle reservation through the
+// history check and stop. A completed turn can leave the worker idle.
+func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.WorkerPermit, boot failedWakeBoot, connection *sessionruntime.StandaloneSession,
+	harness core.HarnessKind, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (bool, error) {
+	defer connection.Close()
+	sessionID := owner.SessionID()
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return false, err
+	}
+	if intent == nil || intent.OperationID != boot.ID || intent.UnclaimedMoveID == nil || *intent.UnclaimedMoveID != boot.MoveOperationID {
+		return false, errors.New("parked Move changed before checking destination history")
+	}
+	commandID, cursor, refused, err := idleWorkspaceLeaseReserveConnection(ctx, connection, harness, core.WorkerReplacementIdlePark, nil)
+	if err != nil {
+		return false, err
+	}
+	if refused != "" {
+		return false, fmt.Errorf("cannot reserve the unclaimed Move worker: %s", refused)
+	}
+	receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	if receipt == nil || receipt.MoveID != boot.MoveOperationID || receipt.BootID != boot.ID {
+		return false, errors.New("parked Move changed while reserving the destination")
+	}
+	if receipt.State != store.ParkedMoveMissing {
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt); err != nil {
+			return false, err
+		}
+		return false, c.reloadSession(sessionID)
+	}
+	unused, err := connection.ParkedMoveDestinationUnused(ctx, intent.ParkedAt, commandID, cursor)
+	if err != nil {
+		return false, err
+	}
+	if !unused {
+		if err := keepMoveDestination(ctx, sessionID, boot, connection.OperationalState().NativeSessionID); err != nil {
+			return false, err
+		}
+		return false, errors.Join(store.ErrParkedMoveUnclaimed, c.reloadSession(sessionID))
+	}
+	refused, err = commitPark(ctx, connection, commandID, cursor)
+	if err != nil {
+		return false, err
+	}
+	if refused != "" {
+		return false, fmt.Errorf("cannot stop the unclaimed Move worker: %s", refused)
+	}
+	return true, workerstaging.StopWorker(owner, executor, backend, workerRoot)
+}
+
+func keepMoveDestination(ctx context.Context, sessionID string, boot failedWakeBoot, nativeID *string) error {
+	return store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureKeepDestination{
+		MoveID: boot.MoveOperationID, NativeSessionID: nativeID,
+	})
+}
+
+// A worker may die before any daemon observes it, or after doing work
+// during recovery. Check the final journal even after a live idle check.
+func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (bool, *string, error) {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return false, nil, err
+	}
+	if intent == nil || intent.OperationID != boot.ID || !intent.HasParkedSource {
+		return false, nil, errors.New("parked Move boot changed before inspecting destination history")
+	}
+	stopped, err := workerstaging.InspectStoppedWorker(executor, backend, sessionID, workerRoot)
+	if err != nil {
+		return false, nil, err
+	}
+	history := core.NewParkedMoveHistory(intent.ParkedAt)
+	if stopped == nil {
+		return history.Unused(nil, nil), nil, nil
+	}
+	if stopped.SessionID != sessionID {
+		return false, nil, errors.New("stopped worker journal belongs to another session")
+	}
+	if intent.ParkedAt != nil && stopped.LatestOrdinal > intent.ParkedAt.Cursor.Ordinal {
+		events, err := workerstaging.InspectStoppedWorkerEvents(executor, backend, sessionID, workerRoot)
+		if err != nil {
+			return false, nil, err
+		}
+		history.Observe(events)
+	}
+	return history.Unused(&stopped.RelayOperationalState, stopped.NativeUseEvidence), stopped.NativeSessionID, nil
 }
 
 // Wait for a start slot of the container's gate. Cancellation is checked
@@ -1589,7 +1678,7 @@ const (
 	// failedWakeSettled: the session is Parked again, or in Error, and the
 	// boot intent is gone.
 	failedWakeSettled
-	// failedWakeMoveFailed: rollback also ended the Move. Never replay it.
+	// failedWakeMoveFailed: the Move ended on either profile. Never replay it.
 	failedWakeMoveFailed
 )
 
@@ -1628,13 +1717,26 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return failedWakePending, observeErr
 		case receipts[marker] || receipts[started]:
 			return failedWakeMoveTookEffect, observeErr
-		case boot.Unclaimed:
+		}
+		unused, nativeID, err := stoppedMoveDestinationUnused(sessionID, boot, executor, backend, workerRoot)
+		if err != nil {
+			return failedWakePending, err
+		}
+		if !unused {
+			if err := keepMoveDestination(ctx, sessionID, boot, nativeID); err != nil {
+				return failedWakePending, err
+			}
+			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
+		}
+		if boot.Unclaimed {
 			if err := store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureUnclaimedMove{MoveID: boot.MoveOperationID}); err != nil {
 				return failedWakePending, err
 			}
 			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
 		}
-	} else if boot.Unclaimed {
+	} else if moving {
+		// Even an early exit record cannot substitute for fencing and
+		// inspecting the final journal of a Move.
 		return failedWakePending, observeErr
 	}
 

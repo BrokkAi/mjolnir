@@ -82,6 +82,7 @@ type wakeTarget struct {
 	deadBeforeStart   atomic.Bool
 	failNoticeRemoval bool
 	noticePath        string
+	relayRoot         string // stand-in relay journal, separate from the staged worker root
 	failedBootJournal *failedBootJournal
 	purposes          async.Mutex[[]string]
 	admission         async.Mutex[*core.UpgradeWork]
@@ -95,7 +96,7 @@ type wakeTarget struct {
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
-	return &wakeTarget{t: t, container: newParkContainer(t), gate: core.NewGate(), observing: async.NewNotify()}
+	return &wakeTarget{t: t, relayRoot: t.TempDir(), container: newParkContainer(t), gate: core.NewGate(), observing: async.NewNotify()}
 }
 
 func (w *wakeTarget) recordPurpose(purpose string) {
@@ -337,15 +338,22 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	var stdout []byte
 	switch {
 	case command.Purpose == "inspect stopped worker":
-		if strings.Contains(strings.Join(command.Args, " "), "receipt-check") {
-			var launch worker.LaunchRecord
-			w.launch.With(func(record *worker.LaunchRecord) { launch = *record })
-			w.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
-				if *first == nil {
-					*first = &launch
-				}
-			})
+		args := strings.Join(command.Args, " ")
+		if !strings.Contains(args, "receipt-check") {
+			mode := "summary"
+			if strings.Contains(args, "export-events") {
+				mode = "export-events"
+			}
+			data, err := worker.InspectRoot(w.relayRoot, mode, nil)
+			return core.CommandOutput{Stdout: data}, err
 		}
+		var launch worker.LaunchRecord
+		w.launch.With(func(record *worker.LaunchRecord) { launch = *record })
+		w.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
+			if *first == nil {
+				*first = &launch
+			}
+		})
 		journal := w.failedBootJournal
 		if journal == nil {
 			panic("called `Option::unwrap()` on a `None` value")
@@ -511,6 +519,7 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 		intent := store.WorkerRestartIntent{
 			OperationID:  owner.OperationID(),
 			Target:       target,
+			ParkedAt:     emptyParkedMoveCut(),
 			DesiredBuild: "",
 		}
 		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
@@ -698,6 +707,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	controller := wakingControllerWithRelay(t, root, 0, false)
 	workerRoot := parkWorkerRootOnHost(t, &controller)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o600))
 	seed, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
 	requireNoError(t, err)
 	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{
@@ -752,15 +762,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		Usage:      nil,
 	})
 	requireNoError(t, err)
-	history := core.MaterializedSessionEmpty(core.LatchRelaySession)
-	events, err := seed.EventsAfter(0, core.RelayEventGenesisDigest)
-	requireNoError(t, err)
-	for i := range events {
-		projected, err := transcript.ProjectRelayEvent(&history, &events[i])
-		requireNoError(t, err)
-		requireNoError(t, transcript.ApplyCommittedProjectionEvent(&history, &events[i], projected.Mutation))
-	}
-	requireNoError(t, store.SaveMaterializedSession(&history))
+	saveParkedRelayHistory(t, seed)
 	seed.Shutdown()
 
 	cleared := "cleared-codex-thread"
@@ -790,6 +792,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	template := previous.TargetTemplateID
 	operation.Selection.TargetTemplateID = &template
 	executor := newWakeTarget(t)
+	executor.relayRoot = root
 	if quota {
 		operation.Queue = core.ResumeQueueDispositionStart
 		reason := "quota exhausted"
@@ -839,6 +842,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			&store.WorkerRestartIntent{
 				OperationID:  owner.OperationID(),
 				Target:       previous.Target,
+				ParkedAt:     parkedRelayCut(t, root),
 				DesiredBuild: "",
 			}, &destination, &stagedAws))
 		if deadBoot {
@@ -1726,4 +1730,17 @@ func prepareTestWake(t *testing.T, c *Controller, ctx context.Context, executor 
 	prepared := c.PrepareWake(ctx, core.LatchRelaySession, executor)
 	t.Cleanup(prepared.Close)
 	return prepared
+}
+
+func saveParkedRelayHistory(t *testing.T, seed *worker.DurableRelay) {
+	t.Helper()
+	history := core.MaterializedSessionEmpty(core.LatchRelaySession)
+	events, err := seed.EventsAfter(0, core.RelayEventGenesisDigest)
+	requireNoError(t, err)
+	for i := range events {
+		projected, err := transcript.ProjectRelayEvent(&history, &events[i])
+		requireNoError(t, err)
+		requireNoError(t, transcript.ApplyCommittedProjectionEvent(&history, &events[i], projected.Mutation))
+	}
+	requireNoError(t, store.SaveMaterializedSession(&history))
 }

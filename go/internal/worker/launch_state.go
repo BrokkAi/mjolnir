@@ -157,7 +157,8 @@ func readPriorParkedMove(settings string, record LaunchRecord) (priorParkedMove,
 	if record.BootInputs != "" {
 		body, err = core.ReadSharedFile(record.BootInputs)
 	}
-	if record.BootInputs == "" || errors.Is(err, os.ErrNotExist) {
+	liveSettings := record.BootInputs == "" || errors.Is(err, os.ErrNotExist)
+	if liveSettings {
 		body, err = core.ReadSharedFile(settings)
 	}
 	if errors.Is(err, os.ErrNotExist) {
@@ -167,6 +168,11 @@ func readPriorParkedMove(settings string, record LaunchRecord) (priorParkedMove,
 		return prior, err
 	}
 	if err := json.Unmarshal(body, &prior); err != nil {
+		// Legacy writers could truncate live settings. Only boot snapshots
+		// were published atomically.
+		if liveSettings {
+			return priorParkedMove{}, nil
+		}
 		return prior, err
 	}
 	return prior, nil

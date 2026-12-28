@@ -775,6 +775,7 @@ func newPendingParkedMove(t *testing.T) *pendingParkedMove {
 case " $* " in
 *" build-id "*) echo '%s' ;;
 *" liveness "*) echo dead ;;
+*" inspect-root "*" --mode summary "*) echo '{"operational":null,"worker_time_ms":0,"unfinished_tool_requests":0}' ;;
 *" inspect-root "*) [ ! -e "${0%%/*}/journal-unreadable" ] || exit 1; echo '%s' ;;
 *) exit 1 ;;
 esac
@@ -786,7 +787,7 @@ esac
 	destination.LastProfile = "destination"
 	destination.State = core.SessionStateRunning
 	fencedMustNoError(t, "wake the session", store.BeginSessionUnpark(owner.ScopeBlocking(t.Context()), id,
-		&store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: move.source.Target}, &destination, nil))
+		&store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: move.source.Target, ParkedAt: &core.ParkedMoveCut{Cursor: core.RelayCursor{Digest: core.RelayEventGenesisDigest}}}, &destination, nil))
 	owner.Release()
 	loaded.State, err = store.LoadState()
 	fencedMustNoError(t, "load the state", err)
@@ -1866,7 +1867,7 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 			ctx := owner.ScopeBlocking(t.Context())
 			destination := *record
 			destination.LastProfile = controller.InPlaceDestinationProfile
-			fencedMustNoError(t, "wake destination", owner.BeginUnpark(ctx, record.Target, &destination, nil))
+			fencedMustNoError(t, "wake destination", owner.BeginUnpark(ctx, record.Target, &destination, nil, &core.ParkedMoveCut{Cursor: core.RelayCursor{Digest: core.RelayEventGenesisDigest}}))
 			startReplacement := func() {
 				t.Helper()
 				fencedMustNoError(t, "start replacement", owner.BeginRestart(ctx, record.Target, core.WorkerBuildID()))
@@ -1901,7 +1902,7 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 			current, err := store.ReadDurableSessionRecord(id)
 			fencedMustNoError(t, "read destination", err)
 			wantState, wantPhase := core.SessionStateRunning, core.MovePhaseCompleted
-			ready := &core.RelayOperationalState{NativeSessionID: new("destination-thread")}
+			ready := &core.RelayOperationalState{NativeSessionID: new("destination-thread"), LatestDigest: core.RelayEventGenesisDigest}
 			readySnapshot := func() *core.ManagedSessionSnapshot {
 				return &core.ManagedSessionSnapshot{WorkerBuild: fencedString(core.WorkerBuildID()), Operational: core.NewSharedSnapshot(*ready)}
 			}

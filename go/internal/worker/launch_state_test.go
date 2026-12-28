@@ -1160,3 +1160,57 @@ func TestLegacyFirstPublicationPreservesStartedParkedMove(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPublicationWithTruncatedPriorSettings(t *testing.T) {
+	for _, phase := range []string{"cutover", "missing snapshot", "corrupt snapshot"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			settings := filepath.Join(root, core.FencedWorkerSettingsFile)
+			damaged := filepath.Join(root, "launch.json")
+			var prior LaunchRecord
+			if phase != "cutover" {
+				if result, err := publishFixture(root, 0, "", "worker-owner-first", "build", launchTestSettings("first")); err != nil || result != LaunchPublished {
+					t.Fatalf("publish first = %s, %v", result, err)
+				}
+				if result, err := RevokeLaunch(root, 2, LaunchPending, "worker-owner-first"); err != nil || result != LaunchDidRevoke {
+					t.Fatalf("revoke = %s, %v", result, err)
+				}
+				var err error
+				prior, err = ReadLaunchRecord(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				damaged = prior.BootInputs
+				if phase == "missing snapshot" {
+					if err := os.Remove(damaged); err != nil {
+						t.Fatal(err)
+					}
+					damaged = settings
+				}
+			}
+			if err := os.WriteFile(damaged, []byte(`{"session_id":`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			fresh := launchTestSettings("second")
+			result, err := publishFixture(root, prior.Revision, prior.State, "worker-owner-second", "build", fresh)
+			if phase == "corrupt snapshot" {
+				if err == nil || !strings.Contains(err.Error(), "read prior parked Move") {
+					t.Fatalf("publish with corrupt snapshot = %s, %v", result, err)
+				}
+				return
+			}
+			if err != nil || result != LaunchPublished {
+				t.Fatalf("publish replacement = %s, %v", result, err)
+			}
+			next, err := ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{settings, next.BootInputs} {
+				if got := runtimeRelayReadFile(t, path); string(got) != string(fresh) {
+					t.Fatalf("%s was not replaced: %s", path, got)
+				}
+			}
+		})
+	}
+}

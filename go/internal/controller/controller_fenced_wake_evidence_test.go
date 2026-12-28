@@ -31,13 +31,20 @@ func TestWakeExitMatchesLaunch(t *testing.T) {
 	}
 }
 
-type fencedWakeExecutor struct{ core.ProcessExecutor }
+type fencedWakeExecutor struct {
+	core.ProcessExecutor
+	root string
+}
 
-func (fencedWakeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+func (f fencedWakeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	}
 	if command.Purpose == "inspect stopped worker" {
+		if strings.Contains(strings.Join(command.Args, " "), "summary") {
+			data, err := worker.InspectRoot(f.root, "summary", nil)
+			return core.CommandOutput{Stdout: data}, err
+		}
 		return core.CommandOutput{Stdout: []byte(`{"handled_commands":{"parked-move:missing-directory-move":false,"parked-move-started:missing-directory-move":false}}`)}, nil
 	}
 	return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
@@ -76,7 +83,7 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 		destination = &moved
 		boot.MoveOperationID = "missing-directory-move"
 	}
-	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, destination, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target, ParkedAt: emptyParkedMoveCut()}, destination, nil))
 	launchID := "previous-launch"
 	if matching {
 		launchID = owner.OperationID()
@@ -84,7 +91,7 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 	data, err := json.Marshal(map[string]any{"launch_id": launchID, "reason": "startup failed", "harness_startup_failure": map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}})
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.FencedWorkerExitFile), data, 0600))
-	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
+	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{root: root})
 	pending := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending}
 	stateBytes, err := json.Marshal(pending)
 	requireNoError(t, err)

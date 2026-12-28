@@ -52,12 +52,13 @@ type inspectReceipt struct {
 }
 
 type inspectSummary struct {
-	Present                 bool                      `json:"present"`
-	Execution               *core.RelayExecutionState `json:"execution"`
-	LatestOrdinal           uint64                    `json:"latest_ordinal"`
-	NativeSessionID         *string                   `json:"native_session_id"`
-	LocallyReportedFinishes []core.LocalFinishReceipt `json:"locally_reported_finishes"`
-	HandledCommands         map[string]inspectReceipt `json:"handled_commands"`
+	NativeUseEvidence       *core.NativeSessionUseEvidence `json:"native_use_evidence"`
+	Present                 bool                           `json:"present"`
+	Execution               *core.RelayExecutionState      `json:"execution"`
+	LatestOrdinal           uint64                         `json:"latest_ordinal"`
+	NativeSessionID         *string                        `json:"native_session_id"`
+	LocallyReportedFinishes []core.LocalFinishReceipt      `json:"locally_reported_finishes"`
+	HandledCommands         map[string]inspectReceipt      `json:"handled_commands"`
 	// Operational is what the worker would report of this state. What lived
 	// only in its process, such as whether its harness was ready, is unset.
 	Operational *core.RelayOperationalState `json:"operational"`
@@ -153,7 +154,19 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A prompt dispatch can advance without a journal event or a
+		// corresponding update to the native-use evidence.
+		evidence := snapshot.NativeUseEvidence
+		if evidence != nil && evidence.Usage == core.NativeSessionUseUnused {
+			for _, dispatch := range snapshot.Dispatches {
+				if dispatch.PromptMayHaveReachedAgent() {
+					evidence.Usage = core.NativeSessionUseUnknown
+					break
+				}
+			}
+		}
 		return core.SerdeJSON(inspectSummary{
+			NativeUseEvidence:       evidence,
 			Present:                 true,
 			Execution:               &execution,
 			LatestOrdinal:           snapshot.LatestOrdinal,
