@@ -1,0 +1,129 @@
+package workerstaging
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func stageDshPackageFixture(t *testing.T, home string) (string, error) {
+	t.Helper()
+	profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
+	staged := t.TempDir()
+	err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSources{}, staged)
+	return filepath.Dir(filepath.Join(staged, profile.Kind.StagedUserPath(core.DshSdkPatchFile))), err
+}
+
+func TestDshProfileStagesInstalledPluginDependencies(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte(`- insert:
+    - id: mine
+      name: "@mine/plugin/lib/start"
+    - id: missing
+      name: not-installed
+`))
+	modules := filepath.Join(home, "profiles/sdk/node_modules")
+	selected := map[string]string{
+		"@mine/plugin/package.json":                  `{"dependencies":{"lib":"2"},"peerDependencies":{"peer":"*"},"optionalDependencies":{"optional":"*","absent":"*"}}`,
+		"@mine/plugin/lib/start.js":                  "export default 42",
+		"@mine/plugin/node_modules/lib/package.json": `{"version":"2","dependencies":{"peer":"*"}}`,
+		"peer/package.json":                          `{"dependencies":{"lib":"1","@mine/plugin":"*"}}`,
+		"lib/package.json":                           `{"version":"1"}`,
+		"optional/package.json":                      "{}",
+	}
+	for path, content := range selected {
+		writeFixture(t, filepath.Join(modules, path), []byte(content))
+	}
+	omitted := []string{"@mine/other/package.json", "@mine/plugin/node_modules/other/package.json", "@mine/plugin/.npmrc", "unrelated/package.json"}
+	for _, path := range omitted {
+		writeFixture(t, filepath.Join(modules, path), []byte("{}"))
+	}
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range selected {
+		if got := readFixture(t, filepath.Join(sdk, "node_modules", path)); got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	for _, path := range omitted {
+		if _, err := os.Stat(filepath.Join(sdk, "node_modules", path)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected %s absent, stat error %v", path, err)
+		}
+	}
+}
+
+func TestDshProfileStagesBundleWithoutPatch(t *testing.T) {
+	home := t.TempDir()
+	empty, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(empty); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged an empty SDK directory: %v", err)
+	}
+	files := map[string]string{
+		"package.json":                     `{"dsh":{"profile":{"bundles":["bundle"]}},"dependencies":{"bundle":"*","unused":"*"}}`,
+		"node_modules/bundle/package.json": `{"dsh":{"bundle":{"patch":"layer.yml"}}}`,
+		"node_modules/bundle/layer.yml":    "[]",
+	}
+	for path, content := range files {
+		writeFixture(t, filepath.Join(home, "profiles/sdk", path), []byte(content))
+	}
+	writeFixture(t, filepath.Join(home, "profiles/sdk/node_modules/unused/package.json"), []byte("{}"))
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range files {
+		if got := readFixture(t, filepath.Join(sdk, path)); got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(sdk, "node_modules/unused")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected unused module absent, stat error %v", err)
+	}
+}
+
+func TestDshProfileRejectsUnsafeInstalledPackage(t *testing.T) {
+	for _, kind := range []string{"traversal", "link"} {
+		t.Run(kind, func(t *testing.T) {
+			home := t.TempDir()
+			writeFixture(t, filepath.Join(home, "profiles/sdk/package.json"), []byte(`{"dsh":{"profile":{"bundles":["bundle"]}}}`))
+			pkg := filepath.Join(home, "profiles/sdk/node_modules/bundle")
+			if kind == "traversal" {
+				writeFixture(t, filepath.Join(pkg, "package.json"), []byte(`{"dependencies":{"@bad/..":"*"}}`))
+			} else {
+				writeFixture(t, filepath.Join(pkg, "package.json"), []byte("{}"))
+				if err := core.InstallDirectoryLink(t.TempDir(), filepath.Join(pkg, "external")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := stageDshPackageFixture(t, home); err == nil {
+				t.Fatalf("accepted unsafe package %s", kind)
+			}
+		})
+	}
+}
+
+func TestDshProfileTakesPackagesFromTheSelectedLegacySDK(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte("[]"))
+	legacy := filepath.Join(home, core.DshHomeDirectory, core.DshSdkDirectory)
+	writeFixture(t, filepath.Join(legacy, core.DshHomePatchFile), []byte("- insert: [{name: mine}]"))
+	writeFixture(t, filepath.Join(legacy, "package.json"), []byte(`{"dependencies":{"mine":"*"}}`))
+	writeFixture(t, filepath.Join(legacy, "node_modules/mine/package.json"), []byte(`{"name":"mine"}`))
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"package.json", "node_modules/mine/package.json"} {
+		if readFixture(t, filepath.Join(sdk, path)) != readFixture(t, filepath.Join(legacy, path)) {
+			t.Errorf("legacy SDK lost %s", path)
+		}
+	}
+}

@@ -154,6 +154,7 @@ const (
 	inheritedDirectory
 	personalInstructions
 	layeredSkills
+	dshProfile
 )
 
 type profileConfigurationEntry struct {
@@ -226,9 +227,8 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 			{"config/projects/default-cli-project.json", profileOnly},
 		}
 	case core.HarnessKindDsh:
-		// Stage only the SDK composition patch, never sessions or credentials.
-		// Mjolnir owns the separate home-level patch for subagent policy.
-		entries = []profileConfigurationEntry{{core.DshSdkPatchFile, profileOnly}}
+		// Build the private SDK directory from the selected patches and plugins.
+		entries = []profileConfigurationEntry{{core.DshSdkDirectory, dshProfile}}
 	case core.HarnessKindMcode:
 	case core.HarnessKindVibe:
 		entries = []profileConfigurationEntry{{"config.toml", profileOnly}}
@@ -304,11 +304,12 @@ func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSourc
 			continue
 		}
 		group.Go(func() {
+			if entry.kind == dshProfile {
+				failures[index] = stageDshProfile(source, destination, entry.stagedPath(harness))
+				return
+			}
 			name := entry.path
 			from := pathJoin(source, name)
-			if name == core.DshSdkPatchFile {
-				from = core.DshSdkPatchSource(source)
-			}
 			if entry.kind == profileOnly {
 				if _, err := os.Stat(from); err != nil {
 					return

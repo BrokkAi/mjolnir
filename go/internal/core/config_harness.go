@@ -1324,7 +1324,7 @@ func (k HarnessKind) CatalogInputPaths() []string {
 	case HarnessKindAntigravity:
 		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
 	case HarnessKindDsh:
-		return slices.Concat(dshSdkPatchSources[:], []string{k.AgentInstructionsFile()})
+		return slices.Concat(dshSdkPatchSources[:], []string{DshHomePatchFile, DshSdkDirectory + "/package.json", DshHomeDirectory + "/" + DshSdkDirectory + "/package.json", k.AgentInstructionsFile()})
 	case HarnessKindMcode:
 		return []string{}
 	case HarnessKindVibe:
@@ -3375,7 +3375,7 @@ func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 	return h.ensureDshProfilePatchValid()
 }
 
-// ensureDshProfilePatchValid: dsh-acp aborts startup on an SDK profile patch
+// ensureDshProfilePatchValid: dsh-acp aborts startup on a profile or home patch
 // that is malformed or not a list of entries, with an error only its stderr
 // carries. Parse it here so the person is told which line and column to fix.
 // The words name the file, not where it is: the path is in the cause.
@@ -3387,33 +3387,41 @@ func (h HarnessProfile) ensureDshProfilePatchValid() (Refusal, bool) {
 	if expanded, err := ExpandLocal(h.Home); err == nil {
 		home = expanded
 	}
-	// The place in the profile home, not the file's name alone: there are two.
-	name := dshSdkPatchPlace(home)
+	for _, name := range DshProfilePatchFiles(home) {
+		if refusal, refused := validateDshProfilePatch(home, name); refused {
+			return refusal, true
+		}
+	}
+	return Refusal{}, false
+}
+
+func validateDshProfilePatch(home, name string) (Refusal, bool) {
 	path := filepath.Join(home, name)
 	unreadable := func(err error) (Refusal, bool) {
 		return RefusalPreconditionf("DSH profile patch %s cannot be read; fix the file's permissions or contents", name).
 			withCause(fmt.Errorf("read DSH profile patch %s: %s", path, ioErrorDisplay(err))), true
 	}
-	// Look before reading: opening a FIFO would wait for a writer.
-	info, err := os.Stat(path)
-	switch {
-	case err == nil && info.Mode().IsRegular():
-	case err == nil:
-		return RefusalPreconditionf("DSH profile patch %s is not a regular file; replace it with a regular YAML file", name).
-			withCause(fmt.Errorf("DSH profile patch %s is not a regular file", path)), true
-	case errors.Is(err, fs.ErrNotExist):
-		return Refusal{}, false
-	default:
-		return unreadable(err)
-	}
-	text, err := os.ReadFile(path)
+	root, err := os.OpenRoot(home)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Refusal{}, false
 	}
 	if err != nil {
 		return unreadable(err)
 	}
-	_, err = dshPatchEntries(text)
+	defer root.Close() //nolint:errcheck // read-only handle
+	kind, text, err := readDshPatch(root, name)
+	if err != nil {
+		return unreadable(err)
+	}
+	switch kind {
+	case RegularFileAbsent:
+		return Refusal{}, false
+	case RegularFileNotRegular:
+		return RefusalPreconditionf("DSH profile patch %s is not a regular file; replace it with a regular YAML file", name).
+			withCause(fmt.Errorf("DSH profile patch %s is not a regular file", path)), true
+	case RegularFileBytes:
+		_, err = DshPatchEntries(text)
+	}
 	if errors.Is(err, errDshPatchNotAList) {
 		return RefusalPreconditionf("DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing", name).
 			withCause(fmt.Errorf("DSH profile patch %s is not a YAML list", path)), true

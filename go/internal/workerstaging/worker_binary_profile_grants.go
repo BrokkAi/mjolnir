@@ -523,53 +523,22 @@ func editTOML(omit func(config map[string]any) (omitted []string)) func([]byte) 
 // roots of DSH's sandbox policy. A value DSH computes has a tag of its own and
 // stays.
 func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
-	var written yaml.Node
-	if err := yaml.Unmarshal(data, &written); err != nil {
+	document, err := parseDshPatch(data)
+	if err != nil {
 		return nil, nil, err
-	}
-	// Decoding refuses a node that refers to itself, which has no copy.
-	var values any
-	if err := written.Decode(&values); err != nil {
-		return nil, nil, err
-	}
-	document := withoutAliases(&written)
-	member := func(node *yaml.Node, name string) *yaml.Node {
-		for index := 0; node != nil && node.Kind == yaml.MappingNode && index+1 < len(node.Content); index += 2 {
-			if node.Content[index].Value == name {
-				return node.Content[index+1]
-			}
-		}
-		return nil
 	}
 	var omitted []string
-	// The file is a list of plugin entries. An entry can insert more of them,
-	// and the settings of one marked as a group are such a list too. The
-	// settings of any other entry are data.
-	var visit func(entries *yaml.Node)
-	visit = func(entries *yaml.Node) {
-		if entries == nil || entries.Kind != yaml.SequenceNode {
-			return
+	for entry := range dshEntries(document) {
+		roots := dshMember(dshMember(entry, "config"), "additionalWritableRoots")
+		if id := dshMember(entry, "id"); id != nil && id.Value == "sandbox-policy" && roots != nil && roots.Kind == yaml.SequenceNode {
+			roots.Content = slices.DeleteFunc(roots.Content, func(root *yaml.Node) bool {
+				literal := root.Kind == yaml.ScalarNode && root.Tag == "!!str" && machinePath(root.Value)
+				if literal {
+					omitted = append(omitted, root.Value)
+				}
+				return literal
+			})
 		}
-		for _, entry := range entries.Content {
-			config := member(entry, "config")
-			roots := member(config, "additionalWritableRoots")
-			if id := member(entry, "id"); id != nil && id.Value == "sandbox-policy" && roots != nil && roots.Kind == yaml.SequenceNode {
-				roots.Content = slices.DeleteFunc(roots.Content, func(root *yaml.Node) bool {
-					literal := root.Kind == yaml.ScalarNode && root.Tag == "!!str" && machinePath(root.Value)
-					if literal {
-						omitted = append(omitted, root.Value)
-					}
-					return literal
-				})
-			}
-			visit(member(entry, "insert"))
-			if group := member(entry, "group"); group != nil && strings.EqualFold(group.Value, "true") {
-				visit(config)
-			}
-		}
-	}
-	for _, entries := range document.Content {
-		visit(entries)
 	}
 	output, err := yaml.Marshal(document)
 	return output, omitted, err
