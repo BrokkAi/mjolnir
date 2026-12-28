@@ -447,7 +447,6 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "ssh", "exit 0\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var container core.ContainerTemplate
 	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
@@ -460,6 +459,7 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	session.TargetTemplateID = "remote"
 	containerID, err := core.ResourceName(session.ID)
 	resumeMust(t, err)
+	core.InstallFakeCommand(bin, "ssh", "echo '"+string(podmanTestListing(containerID, session.ID, "running"))+"'\n")
 	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	resumeSaveSession(t, &session)
 	state, manager := resumeStoreRuntimeWithManager(t, session.ID)
