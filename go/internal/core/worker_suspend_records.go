@@ -49,15 +49,10 @@ type SuspendOrigins struct {
 	NotAccepted bool
 }
 
-// SuspendHasOrigin interprets RemoteURLArgs("origin") for suspend. A
-// missing or replaced checkout can exit nonzero (including status 128).
-// Leave it to suspend's missing-checkout handling.
-func SuspendHasOrigin(status int, stdout []byte) (bool, error) {
-	if status != 0 {
-		return false, nil
-	}
-	urls, err := ParseRemoteURLs(&CommandOutput{Stdout: stdout})
-	return urls.FetchURL() != nil, err
+// SuspendHasOrigin checks presence without decoding the URL. A nonzero
+// Git exit leaves a missing checkout to suspend's archive handling.
+func SuspendHasOrigin(status int, stdout []byte) bool {
+	return status == 0 && activeRemoteURLs(stdout).FetchURL() != nil
 }
 
 // ReadSuspendOrigins checks acceptance before examining the repositories.
@@ -75,11 +70,7 @@ func ReadSuspendOrigins(root string, repositories []string) (SuspendOrigins, err
 		if err != nil {
 			return SuspendOrigins{}, err
 		}
-		present, err := SuspendHasOrigin(output.Status.ExitCode(), output.Stdout)
-		if err != nil {
-			return SuspendOrigins{}, err
-		}
-		result.Origins = append(result.Origins, present)
+		result.Origins = append(result.Origins, SuspendHasOrigin(output.Status.ExitCode(), output.Stdout))
 	}
 	return result, nil
 }

@@ -112,6 +112,9 @@ func TestSuspendOriginsUseActiveURLs(t *testing.T) {
 		present bool
 	}{
 		{nil, false},
+		// A later URL with non-UTF-8 bytes must not abort the batch
+		// when a missing origin already calls for archive capture.
+		{[]string{"repo-\xff"}, true},
 		{[]string{real, ""}, false},
 		{[]string{"", real}, true},
 		{[]string{real, "  "}, true},

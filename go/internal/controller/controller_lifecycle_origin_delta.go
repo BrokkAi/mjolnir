@@ -383,10 +383,7 @@ func originDeltaSuspendApplies(controller *Controller, sessionID string, executo
 			if err != nil {
 				return false, err
 			}
-			hasOrigin, err := core.SuspendHasOrigin(output.Status, output.Stdout)
-			if err != nil {
-				return false, err
-			}
+			hasOrigin := core.SuspendHasOrigin(output.Status, output.Stdout)
 			origins = append(origins, hasOrigin)
 			if !hasOrigin {
 				break
