@@ -881,29 +881,22 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		return err
 	}
 	*state.candidateID = &candidate
-	stagedLaunch := func() (core.WorkerLaunchConfig, error) {
-		staged, err := c.prepareWorkerFilesFor(ctx, id, sourceBackend, sourceWorkerRoot, executor,
-			workerstaging.WorkerFilePreparation{
-				Kind:            workerstaging.WorkerFilePreparationStageCandidate,
-				OperationID:     operation.OperationID,
-				ExpectedStoreID: state.expectedStoreID,
-				CandidateID:     candidate,
-				WorkerProtocol:  state.protocolVersion,
-			}, workerstaging.LaunchHistoryStored{})
-		if err != nil {
-			return core.WorkerLaunchConfig{}, err
-		}
-		c.State.Sessions.IndexMut(id).StagedAwsProfile = staged.AwsProfile
-		return c.currentWorkerLaunchConfig(id, sourceBackend)
-	}
-	launchConfig, err := stagedLaunch()
+	// Use the exact candidate. Rebuilding here could resolve different
+	// target references from those the worker is about to consume.
+	launchConfig, staged, err := c.stageWorkerFilesFor(ctx, id, sourceBackend, sourceWorkerRoot, executor,
+		workerstaging.WorkerFilePreparation{
+			Kind:            workerstaging.WorkerFilePreparationStageCandidate,
+			OperationID:     operation.OperationID,
+			ExpectedStoreID: state.expectedStoreID,
+			CandidateID:     candidate,
+			WorkerProtocol:  state.protocolVersion,
+		}, workerstaging.LaunchHistoryStored{}, nil)
 	if err != nil {
 		c.State.Sessions.Insert(id, *previousSession)
 		return err
 	}
-	aws := workerAWSFromLaunch(&launchConfig, sourceBackend.HostOS())
-	// Fresh staging knows whether an AWS_PROFILE actually names a staged identity.
-	aws.StagedAwsProfile = c.State.Sessions.Index(id).StagedAwsProfile
+	aws := workerAWSFromLaunch(launchConfig, sourceBackend.HostOS())
+	aws.StagedAwsProfile = staged.AwsProfile
 	// The worker answers only once the replacement harness
 	// has opened its session, or has failed to, so the
 	// controller sets no deadline of its own: the worker
@@ -928,7 +921,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 	}
 	reload := core.RelayRequestRestartHarnessInPlace{
 		OperationID: operation.OperationID, ExpectedStoreID: state.expectedStoreID,
-		LaunchConfig: launchConfig, CandidateID: &candidate, IdleFor: idleMovePurpose(operation),
+		LaunchConfig: *launchConfig, CandidateID: &candidate, IdleFor: idleMovePurpose(operation),
 	}
 	interrupted, stopWatching := executeMoveInterruptedChannel(ctx, executor)
 	_, completed, restartErr := sessionruntime.CallUntil(ctx, conn.Client, interrupted,

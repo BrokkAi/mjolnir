@@ -639,6 +639,22 @@ func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 // ErrWorkerLaunchOccupied means a worker holds the launch root.
 var ErrWorkerLaunchOccupied = errors.New("worker launch root is occupied")
 
+// Decode only the projection used by credential sync. The target validates
+// the complete settings on publication.
+func launchCredentials(settings []byte, target core.SshHostOs) (string, error) {
+	var launch struct {
+		Harness           core.HarnessKind  `json:"harness"`
+		Home              string            `json:"harness_home"`
+		Environment       map[string]string `json:"environment"`
+		TargetEnvironment map[string]string `json:"target_environment"`
+	}
+	if err := json.Unmarshal(settings, &launch); err != nil {
+		return "", fmt.Errorf("decode worker launch settings for credential selection: %w", err)
+	}
+	config := core.WorkerLaunchConfig{Harness: launch.Harness, HarnessHome: launch.Home, Environment: launch.Environment, TargetEnvironment: launch.TargetEnvironment}
+	return config.LaunchCredentials(target), nil
+}
+
 // StartWorkerDurably: every accepted boot is protected by the durable
 // replacement state machine. This includes provisioning and resume, not
 // just automatic upgrades. ctx is the context the owner's restart records
@@ -752,17 +768,15 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err != nil {
 		return err
 	}
-	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending {
+	previousReload := record.IncludedReloadID
+	retry := record.OperationID == owner.BootID() && record.State == worker.LaunchPending
+	if !retry {
 		// A retry of an already pending boot uses the settings in its fence.
 		// Only bind a new AWS selection when publishing new settings.
-		var launch struct {
-			Harness     core.HarnessKind  `json:"harness"`
-			Environment map[string]string `json:"environment"`
+		provider, err := launchCredentials(settings, locator.HostOS())
+		if err != nil {
+			return err
 		}
-		if err := json.Unmarshal(settings, &launch); err != nil {
-			return fmt.Errorf("decode worker launch settings for AWS selection: %w", err)
-		}
-		provider := core.LaunchedAwsProvider(launch.Harness, launch.Environment, locator.HostOS())
 		if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), stagedAwsProfile, provider); err != nil {
 			return err
 		}
@@ -786,6 +800,24 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	}
 	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() || record.BootInputs == "" {
 		return errors.New("published worker launch is no longer pending")
+	}
+	// A committed Move can supersede the proposed settings during
+	// publication. A retry may have missed the publication acknowledgement.
+	if record.IncludedReloadID != "" && (retry || record.IncludedReloadID != previousReload) {
+		files, err := targets.OperationsFor(locator, ControlWorker{}).ReadSuspendRecords(executor, id, workerRoot, []string{core.FencedWorkerSettingsFile}, "read committed Move settings")
+		if err != nil {
+			return err
+		}
+		if len(files) != 1 || files[0] == nil {
+			return errors.New("published worker settings are missing")
+		}
+		provider, err := launchCredentials(*files[0], locator.HostOS())
+		if err != nil {
+			return err
+		}
+		if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), nil, provider); err != nil {
+			return err
+		}
 	}
 	before := core.WorkerRestartMachineBeforeStartWorker()
 	if before.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {

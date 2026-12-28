@@ -98,6 +98,11 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 			}
 			record.IncludedReloadID = pending.OperationID
 		} else {
+			// A committed reload stages its own profile and supersedes input.
+			// A settings-only restart reuses the previous profile as-is.
+			if err := clearUnusedClaudeLogin(o.root, &launch); err != nil {
+				return "", fmt.Errorf("clear unused Claude login: %w", err)
+			}
 			if err := atomicPrivateWrite(settings, input); err != nil {
 				return "", fmt.Errorf("apply worker settings: %w", err)
 			}
@@ -132,6 +137,42 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		}
 		return LaunchPublished, nil
 	})
+}
+
+func clearUnusedClaudeLogin(root string, launch *core.WorkerLaunchConfig) error {
+	if launch.Harness != core.HarnessKindClaude || launch.HarnessHome == "" {
+		return nil
+	}
+	target := core.ThisMachineOS()
+	environment := core.LayerEnvironmentForTarget(nil, target, launch.TargetEnvironment, launch.Environment)
+	if !core.ClaudeLaunchSkipsLogin(environment, target) {
+		return nil
+	}
+	// Only the worker's own profile may be cleared. A legacy profile
+	// link can point at the user's personal login.
+	home, err := filepath.Abs(filepath.Join(root, "profile"))
+	if err != nil {
+		return err
+	}
+	configured := launch.HarnessHome
+	if !filepath.IsAbs(configured) {
+		configured = filepath.Join(filepath.Dir(home), configured)
+	}
+	if !core.HostPathEqual(configured, home) {
+		return nil
+	}
+	info, err := os.Lstat(home)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && (!info.IsDir() || core.ModeIsLink(info.Mode()))) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = os.Remove(filepath.Join(home, launch.Harness.CredentialFileName()))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // Keep the record's launch log until its replacement is durable. Sweep first

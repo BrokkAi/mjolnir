@@ -51,6 +51,85 @@ func (w WorkerAWS) Apply(s *SessionRecord) {
 	s.LaunchedAwsProvider = w.LaunchedAwsProvider
 }
 
+// The existing provider column records which credentials a launch consumes.
+// A bare Claude switch or an empty string predates the distinction between
+// a managed and a target-supplied credential source.
+const (
+	LaunchNativeLogin = "native_login"
+	LaunchExternal    = "external"
+	LaunchCodexAWS    = "codex_aws"
+	managedAWS        = "managed:"
+)
+
+// AwsLaunchFiles are the two provider paths owned by staging.
+func AwsLaunchFiles(home string, target SshHostOs) map[string]string {
+	return map[string]string{
+		"AWS_CONFIG_FILE":             JoinForSSH(target, home, AwsCredentialsConfigFile),
+		"AWS_SHARED_CREDENTIALS_FILE": JoinForSSH(target, home, AwsCredentialsEmptyCredentialsFile),
+	}
+}
+
+// LaunchCredentials projects the final settings without storing a secret.
+func (c *WorkerLaunchConfig) LaunchCredentials(target SshHostOs) string {
+	env := LayerEnvironmentForTarget(nil, target, c.TargetEnvironment, c.Environment)
+	switch c.Harness {
+	case HarnessKindClaude:
+		if !ClaudeLaunchSkipsLogin(env, target) {
+			return LaunchNativeLogin
+		}
+	case HarnessKindCodex:
+		// Its login choice comes from the provider configuration file.
+	case HarnessKindCopilot:
+		key, _ := c.Harness.OptionalTokenVariable()
+		if token, _ := LookupEnvironmentForTarget(env, key, target); strings.TrimSpace(token) == "" {
+			return LaunchNativeLogin
+		}
+		return LaunchExternal
+	default:
+		return LaunchExternal
+	}
+	if c.HarnessHome == "" {
+		// A committed Move may be recovered from older settings.
+		return LaunchedAwsProvider(c.Harness, env, target)
+	}
+	for key, path := range AwsLaunchFiles(c.HarnessHome, target) {
+		if value, _ := LookupEnvironmentForTarget(env, key, target); value != path {
+			return LaunchExternal
+		}
+	}
+	if c.Harness == HarnessKindCodex {
+		return LaunchCodexAWS
+	}
+	if provider := LaunchedAwsProvider(c.Harness, env, target); provider != "" {
+		return managedAWS + provider
+	}
+	return LaunchExternal
+}
+
+func (w WorkerAWS) KnownCredentialLaunch() bool {
+	if w.LaunchedAwsProvider == nil || *w.LaunchedAwsProvider == "" {
+		return false
+	}
+	_, legacy := ClaudeAWSProvider(*w.LaunchedAwsProvider)
+	return !legacy
+}
+
+func (w WorkerAWS) LoginChoice(kind HarnessKind) (skips, known bool) {
+	// A bare Claude switch is enough to rule out a native login even
+	// for a worker that predates tracking the credential source.
+	if (kind == HarnessKindClaude || kind == HarnessKindCopilot) && w.LaunchedAwsProvider != nil && *w.LaunchedAwsProvider != "" {
+		return *w.LaunchedAwsProvider != LaunchNativeLogin, true
+	}
+	return false, false
+}
+
+func (w WorkerAWS) LaunchedClaudeAWS() (AuthSchemeAws, bool) {
+	if w.LaunchedAwsProvider == nil {
+		return AuthSchemeAws{}, false
+	}
+	return ClaudeAWSProvider(strings.TrimPrefix(*w.LaunchedAwsProvider, managedAWS))
+}
+
 // LaunchedAwsProvider projects the actual launch environment onto the
 // canonical Claude switch. Codex always uses Bedrock's default policy.
 func LaunchedAwsProvider(harness HarnessKind, environment map[string]string, targetOS SshHostOs) string {
@@ -75,7 +154,11 @@ func ValidLaunchedAwsProvider(provider *string) bool {
 	if provider == nil || *provider == "" {
 		return true
 	}
-	_, ok := ClaudeAWSProvider(*provider)
+	switch *provider {
+	case LaunchNativeLogin, LaunchExternal, LaunchCodexAWS:
+		return true
+	}
+	_, ok := ClaudeAWSProvider(strings.TrimPrefix(*provider, managedAWS))
 	return ok
 }
 

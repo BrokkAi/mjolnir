@@ -129,7 +129,7 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 }
 
 func workerAWSFromLaunch(launch *core.WorkerLaunchConfig, targetOS core.SshHostOs) core.WorkerAWS {
-	provider := core.LaunchedAwsProvider(launch.Harness, launch.Environment, targetOS)
+	provider := launch.LaunchCredentials(targetOS)
 	aws := core.WorkerAWS{LaunchedAwsProvider: &provider}
 	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
 		aws.StagedAwsProfile = &profile

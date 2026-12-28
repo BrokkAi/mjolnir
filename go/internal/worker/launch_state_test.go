@@ -755,3 +755,82 @@ func TestPublicationSweepsInterruptedBootSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		kind        string
+		clear       bool
+	}{
+		{"target cloud", nil, "owned", true},
+		{"relative profile", nil, "relative", true},
+		{"profile overrides target", map[string]string{"CLAUDE_CODE_USE_VERTEX": "0"}, "owned", false},
+		{"token", map[string]string{"CLAUDE_CODE_USE_VERTEX": "0", "ANTHROPIC_AUTH_TOKEN": "token"}, "owned", false},
+		{"linked home", nil, "linked", false},
+		{"personal home", nil, "personal", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "profile")
+			personal := filepath.Join(t.TempDir(), "profile")
+			t.Chdir(filepath.Dir(personal))
+			writeLogin := func(dir string) string {
+				t.Helper()
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				login := filepath.Join(dir, ".credentials.json")
+				if err := os.WriteFile(login, []byte("native"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return login
+			}
+			personalLogin := writeLogin(personal)
+			var login string
+			switch tc.kind {
+			case "personal":
+				home = personal
+			case "linked":
+				if err := core.InstallDirectoryLink(personal, home); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				login = writeLogin(home)
+				if tc.kind == "relative" {
+					home = "profile"
+				}
+			}
+			var launch core.WorkerLaunchConfig
+			if err := json.Unmarshal(launchTestSettings("fixture"), &launch); err != nil {
+				t.Fatal(err)
+			}
+			launch.Harness, launch.HarnessHome = core.HarnessKindClaude, home
+			launch.TargetEnvironment = map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}
+			if tc.environment != nil {
+				launch.Environment = tc.environment
+			}
+			input, err := json.Marshal(launch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := publishFixture(root, 0, "", "worker-owner-claude", "build", input); err != nil || result != LaunchPublished {
+				t.Fatalf("publish = %s, %v", result, err)
+			}
+			if data, err := os.ReadFile(personalLogin); err != nil || string(data) != "native" {
+				t.Errorf("personal login = %q, %v", data, err)
+			}
+			if login == "" {
+				return
+			}
+			data, err := os.ReadFile(login)
+			if tc.clear {
+				if !os.IsNotExist(err) {
+					t.Fatalf("cloud login remains: %v", err)
+				}
+			} else if err != nil || string(data) != "native" {
+				t.Fatalf("expected native login to survive, got %q, %v", data, err)
+			}
+		})
+	}
+}
