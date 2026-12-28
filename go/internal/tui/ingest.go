@@ -938,7 +938,7 @@ func (d *DashboardState) installConfig(config core.Config) {
 func (d *DashboardState) reconcileWizardConfig(before wizardChoices) {
 	d.observeMoveWizardReturn()
 	d.underOverlays(func() {
-		d.reconcileResumeWizard()
+		d.reconcileResumeWizard(before)
 		d.reconcileNewWizard(before)
 		d.returnToRedefinedTarget(before)
 		// The step left behind may have been editing a directory.

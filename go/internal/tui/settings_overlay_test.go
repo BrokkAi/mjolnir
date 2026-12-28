@@ -304,3 +304,76 @@ func TestRetireSkippedNewUnderSettings(t *testing.T) {
 		t.Fatalf("expected a fresh check before Create, got %T", check)
 	}
 }
+
+func TestResumeOriginBundleChangeUnderSettings(t *testing.T) {
+	for _, change := range []string{"repository", "size"} {
+		t.Run(change, func(t *testing.T) {
+			d, draft := resumeOrigin(t, false)
+			profile, target := draft.Profile(d), draft.TargetID(d)
+			d.HandlePaste("owner/repo")
+			openSettingsFromLaunchFailure(t, d)
+			changed := config()
+			bundle := changed.Bundles["hel"]
+			if change == "size" {
+				bundle.CPUs, bundle.Memory = new("6"), new("12g")
+			} else {
+				bundle.Repositories[0].Github = new("someone/else")
+			}
+			changed.Bundles["hel"] = bundle
+			d.SetupSaved(d.mode.(ModeSetup).generation, changed, false, nil)
+			if change == "size" {
+				if dialogsRepositoryOrigin(t, d).replacement.Value() != "owner/repo" {
+					t.Fatal("sizing change lost the typed origin")
+				}
+				return
+			}
+			if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != draft || draft.step != WizardStepReview || draft.SkipsReview() {
+				t.Fatalf("expected original Resume at Review, got %T at %v", d.mode, draft.step)
+			}
+			if draft.Profile(d) != profile || draft.TargetID(d) != target {
+				t.Fatal("repository change reset the Resume destination")
+			}
+		})
+	}
+}
+
+func TestSubmittedResumeOrigin(t *testing.T) {
+	for _, result := range []string{"next repository", "same repository failure"} {
+		t.Run(result, func(t *testing.T) {
+			d, _ := resumeOrigin(t, false)
+			d.HandlePaste("owner/repo")
+			submit, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionReplaceResumeRepositoryOrigin)
+			if !ok {
+				t.Fatal("replacement not submitted")
+			}
+			generation := d.SessionPreflightGeneration()
+			d.HandleKey(key('x'))
+			d.HandlePaste("extra")
+			if value := dialogsRepositoryOrigin(t, d).replacement.Value(); value != "owner/repo" {
+				t.Fatalf("pending replacement changed to %q", value)
+			}
+			if action := d.HandleKey(key(tea.KeyEnter)); !wizardActionIsNone(action) {
+				t.Fatalf("duplicate submit dispatched %T", action)
+			}
+			repo, want := "hel", "owner/repo2"
+			if result == "next repository" {
+				changed := config()
+				changed.Bundles["hel"].Repositories[0].Github = &submit.Replacement
+				d.SetConfig(changed)
+				if !d.LaunchCheckCurrent(generation) {
+					t.Fatal("replacement's own config change retired its result")
+				}
+				repo, want = "other", "owner/other"
+				d.ShowRepositoryOriginDialog(submit.SessionID, repo, "abc", "old", "configured", submit.Launch)
+				d.HandlePaste(want)
+			} else {
+				d.ApplyRepositoryOriginFailure(submit.RepositoryID, "missing commit")
+				d.HandleKey(key('2'))
+			}
+			action := d.HandleKey(key(tea.KeyEnter))
+			if next, ok := action.(DashboardActionReplaceResumeRepositoryOrigin); !ok || next.RepositoryID != repo || next.Replacement != want {
+				t.Fatalf("expected %s replacement %q, got %#v", repo, want, action)
+			}
+		})
+	}
+}

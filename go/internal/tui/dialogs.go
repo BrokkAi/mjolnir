@@ -410,6 +410,7 @@ type RepositoryOriginDialog struct {
 	missingCommit       string
 	archivedOrigin      string
 	configuredOrigin    string
+	submitting          bool
 	replacement         chat.PathInput
 	error               *string
 	form                chat.Dialog[DialogControl]
@@ -1358,6 +1359,7 @@ func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repository
 
 func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, message string) {
 	if mode, ok := openMode[ModeRepositoryOrigin](d.mode); ok && mode.repositoryID == repositoryID {
+		mode.submitting = false
 		mode.error = &message
 		mode.form.Focus(DialogControlField)
 		mode.form.RevealTop()
@@ -1371,8 +1373,8 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	action, interaction, consumed := routePathCompletion(d, &dialog, result.Action)
+	d.mode = ModeRepositoryOrigin{&dialog}
 	if consumed {
-		d.mode = ModeRepositoryOrigin{&dialog}
 		return action
 	}
 	switch interaction := interaction.(type) {
@@ -1383,34 +1385,32 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 		case DialogControlCancel:
 			d.CancelModal()
 		case DialogControlField, DialogControlPrimary:
+			if dialog.submitting {
+				break
+			}
 			if strings.TrimSpace(dialog.replacement.Value()) == "" {
 				message := l10n.T("Enter the repository's new origin.")
 				dialog.error = &message
 				dialog.form.Focus(DialogControlField)
 				dialog.form.RevealTop()
-				d.mode = ModeRepositoryOrigin{&dialog}
 			} else {
-				action := DashboardActionReplaceResumeRepositoryOrigin{
+				dialog.error = nil
+				dialog.submitting = true
+				return DashboardActionReplaceResumeRepositoryOrigin{
 					SessionID:    dialog.sessionID,
 					RepositoryID: dialog.repositoryID,
 					Replacement:  dialog.replacement.String(),
 					Launch:       dialog.launch,
 				}
-				d.mode = ModeRepositoryOrigin{&dialog}
-				return action
 			}
 		default:
-			d.mode = ModeRepositoryOrigin{&dialog}
 		}
 	case chat.InteractionEdit[DialogControl]:
-		if interaction.ID == DialogControlField {
+		if !dialog.submitting && interaction.ID == DialogControlField {
 			if chat.PathFieldApply(&dialog.replacement, interaction.Edit) == chat.EditOutcomeChanged {
 				dialog.error = nil
 			}
 		}
-		d.mode = ModeRepositoryOrigin{&dialog}
-	default:
-		d.mode = ModeRepositoryOrigin{&dialog}
 	}
 	return DashboardActionNone{}
 }
@@ -2303,7 +2303,7 @@ func (d *DashboardState) restoreDismissedMode(mode Mode) DashboardAction {
 // origin may be a URL, so it completes only while it reads as a path on the
 // controller.
 func (d *RepositoryOriginDialog) focusedPathInput(dashboard *DashboardState) (*chat.PathInput, core.CompletionHost, core.CompletionKind, bool) {
-	if !d.form.IsFocused(DialogControlField) || !core.LooksLikePath(d.replacement.Value()) {
+	if d.submitting || !d.form.IsFocused(DialogControlField) || !core.LooksLikePath(d.replacement.Value()) {
 		return nil, nil, 0, false
 	}
 	return &d.replacement, core.CompletionHostLocal{}, core.CompletionKindDirectories, true

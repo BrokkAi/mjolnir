@@ -19,10 +19,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// A saved machine change can reach Settings before the runtime feed.
+// A saved configuration change can reach Settings before the runtime feed.
 func TestResumeAcrossSettingsSave(t *testing.T) {
 	if rerunWithoutDaemon(t, "MJ_TEST_RESUME_SETTINGS_CHILD") {
 		return
+	}
+	t.Run("replacement/own write", func(t *testing.T) { testResumeSaveOrder(t, "replacement", "feed first", "own write") })
+	for _, order := range []string{"save first", "feed first"} {
+		for _, answer := range []string{"moved", "editable"} {
+			t.Run(answer+"/"+order+"/origin", func(t *testing.T) { testResumeSaveOrder(t, answer, order, "origin") })
+		}
+		t.Run("editable/"+order+"/unrelated", func(t *testing.T) { testResumeSaveOrder(t, "editable", order, "unrelated") })
 	}
 	for _, edit := range []string{"no feed", "missing receipt", "wrong incarnation"} {
 		t.Run(edit, func(t *testing.T) { testResumeSaveOrder(t, "ready", "save first", edit) })
@@ -68,6 +75,13 @@ func settingsLaunchFeed(c *dashboardContext) *async.WatchCell[daemonfeed.Runtime
 	return feed
 }
 
+func settingsProject(config core.Config, github string) core.Config {
+	config.Bundles = map[string]core.ProjectBundle{
+		"hel": {PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Github: &github, Destination: "project"}}},
+	}
+	return config
+}
+
 func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	c := noticeOperations()
 	notices := chat.NewNotices()
@@ -85,11 +99,18 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	held := dashboardIoUpdateResumeRepositoryPreflight{generation: d.SessionPreflightGeneration(), launch: pre.Launch}
 	held.apply.preflight = core.ResumeRepositorySourcePreflightReady{}
 	switch answer {
-	case "replacement":
-		d.ShowRepositoryOriginDialog(id, "project", "abc", "old", "new", pre.Launch)
+	case "moved":
+		held.apply.preflight = core.ResumeRepositorySourcePreflightRepositoryMoved{Value: core.ResumeRepositorySourceMismatch{
+			SessionID: id, RepositoryID: "project", MissingCommit: "abc", ArchivedOrigin: "old", ConfiguredOrigin: "owner/project",
+		}}
+	case "replacement", "editable":
+		d.ShowRepositoryOriginDialog(id, "project", "abc", "old", "owner/project", pre.Launch)
 		d.HandlePaste("owner/repo")
-		submit := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}).(tui.DashboardActionReplaceResumeRepositoryOrigin)
 		held.generation = d.SessionPreflightGeneration()
+		if answer == "editable" {
+			break
+		}
+		submit := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}).(tui.DashboardActionReplaceResumeRepositoryOrigin)
 		held.submittedRepositoryID = &submit.RepositoryID
 	case "raw":
 		held.apply.preflight = core.ResumeRepositorySourcePreflightConvertingRawCheckout{Receipt: core.ResumeRepositorySourceReceipt{CheckpointSha256: "sha"}, Preview: &core.RawConversionPreview{}}
@@ -111,7 +132,9 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	receipt := &client.SetupSaveReceipt{Incarnation: initial.Incarnation, Revision: 2}
 	ack := dashboardIoUpdateSetupSaved{generation: save.Generation, config: machine("B"), receipt: receipt}
 	switch edit {
-	case "unrelated":
+	case "origin":
+		ack.config = settingsProject(initial.Config, "owner/changed")
+	case "unrelated", "own write":
 		ack.config = initial.Config
 		ack.config.Advanced.AutoAfkMinutes++
 	case "missing receipt":
@@ -164,7 +187,7 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	if answer == "mount" {
 		result = dashboardIoUpdateSessionMountValidation{generation: held.generation, launch: pre.Launch}
 	}
-	if answer == "ready" || answer == "mount" {
+	if answer == "ready" || answer == "mount" || answer == "moved" {
 		check(t, c.dashboardIoTx.Send(result))
 		c.drainDashboardIo()
 		if len(c.heldLaunchChecks) != 1 {
@@ -179,6 +202,12 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	}
 	check(t, c.dashboardIoTx.Send(ack))
 	c.drainDashboardIo()
+	if edit == "own write" {
+		// The replacement publishes its own origin before returning Ready.
+		feed.SendReplace(daemonfeed.RuntimeLaunchConfig{Config: settingsProject(ack.config, "owner/repo"), Incarnation: initial.Incarnation, Revision: 3})
+		c.drainRuntimeConfig()
+		c.drainDashboardIo()
+	}
 	if answer == "replacement" {
 		check(t, c.dashboardIoTx.Send(held))
 		c.drainDashboardIo()
@@ -201,7 +230,27 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	if _, saving := d.SavingOverWizard(); saving || len(c.pendingRuntimeUpdates) != 0 || len(c.heldLaunchChecks) != 0 {
 		t.Fatal("save or launch check still pending")
 	}
-	valid := edit == "unrelated" || edit == "reverted" || edit == "rejected" || edit == "handoff"
+	if answer == "editable" || answer == "moved" {
+		if changes.Borrow() != 0 || c.lifecycleOperations[id] != nil {
+			t.Fatal("unexpected resume")
+		}
+		if edit == "origin" {
+			if d.LaunchCheckCurrent(held.generation) || !d.LaunchCheckCurrent(d.SessionPreflightGeneration()) {
+				t.Error("expected Resume with a fresh generation")
+			}
+			d.HandlePaste("owner/stale")
+		}
+		action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+		submit, ok := action.(tui.DashboardActionReplaceResumeRepositoryOrigin)
+		if edit == "origin" && ok {
+			t.Error("stale origin prompt survived Settings")
+		}
+		if edit == "unrelated" && (!ok || submit.Replacement != "owner/repo") {
+			t.Errorf("lost editable origin after unrelated save: %#v", action)
+		}
+		return
+	}
+	valid := edit == "own write" || edit == "unrelated" || edit == "reverted" || edit == "rejected" || edit == "handoff"
 	if answer == "raw" {
 		acceptRaw()
 	} else {
@@ -244,24 +293,17 @@ func TestSettingsSaveSupersededProject(t *testing.T) {
 			c.autoAfk = &autoAfkReporter{}
 			d := c.dashboard
 			c.controller.Config = *d.Config()
-			project := func(github string) core.Config {
-				config := *d.Config()
-				config.Bundles = map[string]core.ProjectBundle{
-					"hel": {PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Github: &github, Destination: "project"}}},
-				}
-				return config
-			}
 			feed := settingsLaunchFeed(c)
 			d.DispatchCommand(tui.CommandIdNewSessionWizard)
 			generation := d.SessionPreflightGeneration()
 			openSettingsFromLaunchFailure(d)
 			save := d.HandleKey(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}).(tui.DashboardActionSaveSetup)
 			ack := dashboardIoUpdateSetupSaved{
-				generation: save.Generation, config: project("owner/B"),
+				generation: save.Generation, config: settingsProject(*d.Config(), "owner/B"),
 				receipt: &client.SetupSaveReceipt{Incarnation: "daemon", Revision: 2},
 			}
 			publish := func() {
-				feed.SendReplace(daemonfeed.RuntimeLaunchConfig{Config: project("owner/C"), Incarnation: "daemon", Revision: 3})
+				feed.SendReplace(daemonfeed.RuntimeLaunchConfig{Config: settingsProject(*d.Config(), "owner/C"), Incarnation: "daemon", Revision: 3})
 				c.drainRuntimeConfig()
 				c.drainDashboardIo()
 			}

@@ -192,7 +192,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			// The provider may disappear while a dialog covers the wizard.
 			// Reconcile now so Review cannot keep asking for it.
 			wizard.drawRefusal = nil
-			d.reconcileResumeWizard()
+			d.reconcileResumeDestination()
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)

@@ -262,7 +262,16 @@ func (d *DashboardState) missingProfileLines() []string {
 	return lines
 }
 
-// reconcileResumeWizard keeps an open resume wizard on the profile and
+func (d *DashboardState) reconcileResumeWizard(before wizardChoices) {
+	d.reconcileResumeDestination()
+	// A merged project can be saved under a different ID from the session's.
+	// Only repository definitions matter here, not container sizing.
+	if before.checkingRepositories && !maps.EqualFunc(before.bundles, d.config.Get().Bundles, core.ProjectBundle.SameRepositoryDefinition) {
+		d.RetireWizardLaunchChecks()
+	}
+}
+
+// reconcileResumeDestination keeps an open resume wizard on the profile and
 // runtime it had chosen while they still exist. Resume replaces an unavailable
 // profile; Move retains it until the user chooses another. The wizard returns
 // to the affected step before anything launches. A confirmed Move keeps its
@@ -273,7 +282,7 @@ func (d *DashboardState) missingProfileLines() []string {
 // A Resume in Launching has only skipped its review and waits for its checks.
 // As in reconcileNewWizard, a choice that is merely unavailable now is left to
 // those checks; one the configuration no longer has ends them (#1370).
-func (d *DashboardState) reconcileResumeWizard() {
+func (d *DashboardState) reconcileResumeDestination() {
 	mode, ok := d.mode.(ModeResume)
 	if !ok {
 		return
@@ -534,11 +543,13 @@ type wizardChoices struct {
 	targetID string
 	target   core.TargetTemplate
 	// projects is the project list, in the order shown.
-	projects []string
-	bundles  map[string]core.ProjectBundle
+	projects             []string
+	bundles              map[string]core.ProjectBundle
+	checkingRepositories bool
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
+	origin, hasOrigin := openMode[ModeRepositoryOrigin](d.mode)
 	d.underOverlays(func() {
 		wizard := d.openWizard()
 		if wizard == nil {
@@ -551,6 +562,11 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 			target:   d.config.Get().Targets[targetID],
 			projects: bundleIDsByRecentCreation(d.config.Get(), d.launchRecency),
 			bundles:  d.config.Get().Bundles,
+		}
+		// A submitted replacement publishes its own origin before the
+		// remaining repositories have been checked.
+		if resume, ok := d.mode.(ModeResume); ok && !resume.moving && resume.source == ResumeSourceSession {
+			choices.checkingRepositories = d.resumePreflightInFlight() || hasOrigin && !origin.submitting
 		}
 	})
 	return choices

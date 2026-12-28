@@ -10740,7 +10740,7 @@ func TestMoveAddMachineRetainsSoleAutomaticChoice(t *testing.T) {
 	}
 	profile := config.Profiles["codex-2"]
 	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOther{Value: "proxy"}, Generation: d.quotaProviders.generation}
-	d.reconcileResumeWizard()
+	d.reconcileResumeDestination()
 	if w.step != WizardStepProfile || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
 		t.Fatal("provider change after reopening must require a fresh choice")
 	}
@@ -10904,7 +10904,7 @@ func TestMoveFocusedProviderDiscoveryDoesNotLatchUnknown(t *testing.T) {
 		p := config.Profiles[id]
 		d.quotaProviders.resolved[id] = ResolvedProvider{Profile: p, Provider: core.QuotaProviderOpenAI{}, Generation: d.quotaProviders.generation}
 	}
-	d.reconcileResumeWizard()
+	d.reconcileResumeDestination()
 	if w.picker.profile.Invalid || !w.ProfileAdvanceEnabled(d) {
 		t.Fatal("the same provider should be selectable after discovery")
 	}

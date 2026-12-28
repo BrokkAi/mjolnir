@@ -179,7 +179,7 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 func (d *DashboardState) observeMoveChoices() {
 	d.inMode(isMode[ModeResume], func() {
 		if d.mode.(ModeResume).moving {
-			d.reconcileResumeWizard()
+			d.reconcileResumeDestination()
 		}
 	})
 	d.observeMoveWizardReturn()

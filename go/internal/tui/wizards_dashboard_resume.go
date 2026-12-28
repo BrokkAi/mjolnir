@@ -664,7 +664,7 @@ func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.Mo
 			wizard.step = WizardStepTarget
 			wizard.targetStepSkipped = false
 			wizard.form.Focus(WizardControlTargetList)
-			d.reconcileResumeWizard()
+			d.reconcileResumeDestination()
 		}
 		return nil
 	}

@@ -1518,7 +1518,7 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
-		{ID: DialogControlPrimary, Label: l10n.T("Check origin"), Enabled: true},
+		{ID: DialogControlPrimary, Label: l10n.T("Check origin"), Enabled: !dialog.submitting},
 	})
 	form.EndFrame(DialogControlField)
 }
