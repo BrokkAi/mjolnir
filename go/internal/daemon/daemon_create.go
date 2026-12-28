@@ -243,6 +243,9 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}
+	if err := checkEc2Launch(ctx, config.Ec2TargetOperation(targetID), targetID); err != nil {
+		return core.SubagentRecord{}, err
+	}
 	if err := controller.RequireManagedCloneTarget(template); err != nil {
 		return core.SubagentRecord{}, err
 	}
@@ -388,6 +391,9 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
+		if err := store.Ec2ReplacementInFlightRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
+			return core.SubagentRecord{}, err
+		}
 		if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
 			return core.SubagentRecord{}, err
 		}
@@ -491,6 +497,12 @@ func childReportLocation(loaded *controller.Controller, request sessiontypes.Reg
 	windows, ok := targets.WindowsTargetOf(&backend)
 	if !ok || windows.Local() {
 		return childReportPreparation{sessionID: id}, nil
+	}
+	// Remote Windows report preparation connects before registration.
+	if existing == nil {
+		if err := store.Ec2ReplacementInFlightRefusal(core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
+			return childReportPreparation{}, err
+		}
 	}
 	return childReportPreparation{sessionID: id, locator: &backend}, nil
 }
@@ -612,10 +624,14 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 			defer gate.RUnlock()
 		}
 	}
-	if !request.Orchestrator && existing == nil {
+	if existing == nil {
 		identity, targetID := withOwner2(r, func(owner *runtimeStateOwner) (string, string) {
 			return recordedCreateIdentity(owner.controller().State.Sessions.GetShared(request.ParentSessionID))
 		})
+		op, _ := core.Ec2IdentityOperation(identity, core.Ec2RecordsDir())
+		if err := checkEc2Launch(ctx, op, targetID); err != nil {
+			return nil, err
+		}
 		releaseRecordedEc2, err := r.acquireRecordedEc2AdmissionGuard(identity, targetID)
 		if err != nil {
 			return nil, err
@@ -885,6 +901,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	config, kind, providerKey, remembered := inputs.config, inputs.kind, inputs.providerKey, inputs.remembered
+	if err := checkEc2Launch(ctx, config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
 	validationRelease, err := r.acquireEc2AdmissionGuard(&config, request.TargetTemplateID)
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
@@ -1047,6 +1066,9 @@ prepareDestination:
 			return createRegistration{}, destinationChanged
 		}
 		preparedTarget.apply(&loaded.Config)
+		if err := store.Ec2ReplacementInFlightRefusal(loaded.Config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
+			return createRegistration{}, err
+		}
 		releaseEc2Admission, err := r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
 		if err != nil {
 			return createRegistration{}, err
@@ -1379,6 +1401,13 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err != nil {
 				return nil, err
 			}
+			op := core.Ec2RuntimeOperation(record.TargetRuntime)
+			if op == "" {
+				op = prepared.Config.Ec2TargetOperation(record.TargetTemplateID)
+			}
+			if err := checkEc2Launch(ctx, op, record.TargetTemplateID); err != nil {
+				return nil, err
+			}
 			cancelled := control.Cancelled
 			capacity, err := state.admitContainerLaunch(ctx, containerLaunch{
 				targetID:   record.TargetTemplateID,
@@ -1443,7 +1472,7 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
 						return retryBegun{}, err
 					}
-					operationID, err := store.BeginFailedLaunchRetry(record)
+					operationID, err := store.BeginFailedLaunchRetry(record, loaded.Config.Ec2TargetOperation(record.TargetTemplateID))
 					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
 				})
 				if err != nil {
@@ -1968,4 +1997,12 @@ func plainDirectoryNotice(reason core.PlainDirectoryReason) l10n.Message {
 	default:
 		return l10n.Msg("No Git commit found: this conversation edits the folder directly.")
 	}
+}
+
+func checkEc2Launch(ctx context.Context, operation, target string) error {
+	if operation == "" {
+		return nil
+	}
+	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.Ec2ReplacementInFlightRefusal(operation, target) })
+	return err
 }

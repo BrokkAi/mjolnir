@@ -9178,7 +9178,7 @@
     },
     "EC2 host replacement for target %s is in progress; retry shortly or choose another target": {
       "in": [
-        "internal/daemon/daemon_ec2_admission.go"
+        "internal/core/ec2_records.go"
       ]
     },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {

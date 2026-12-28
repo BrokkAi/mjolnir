@@ -45,7 +45,7 @@ func (s *ec2ReplacementService) monitorSpotLoss(ctx context.Context, row core.Ec
 		}
 		confirmed.Store(true)
 		key := filepath.Join(s.cfg.recordsRoot, row.OldOperation, "id_ed25519")
-		s.state.markEc2OperationDeadReplacing(key, row.TargetName, row.OldOperation, "spot interruption confirmed")
+		s.state.markEc2OperationDead(key, row.TargetName, row.OldOperation, "spot interruption confirmed")
 		s.stopImdsWatcher(row.OldOperation)
 		_, err = s.state.fenceConfirmedDeadEc2Host(ctx, row, key)
 		s.logProbeError(ctx, row.OldOperation, err)
@@ -103,7 +103,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 			decision := core.Ec2PreprovisionConfirmDecision(ec2PreprovisionStatus(verdict), d.nowFunc().UTC().Sub(started) >= s.cfg.preprovisionNoticeTimeout)
 			if decision == core.Ec2PreprovisionFence {
 				confirmed = true
-				s.state.markEc2OperationDeadReplacing(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
+				s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
 				s.stopImdsWatcher(row.OldOperation)
 			}
 			if decision == core.Ec2PreprovisionWait {
@@ -205,19 +205,19 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 				return row, false, err
 			}
 		}
-		s.state.markEc2OperationDeadReplacing(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
+		s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
 		s.stopImdsWatcher(row.OldOperation)
 		phase = core.Ec2ReplacementPhaseFencing
 		msg = ""
 	}
 	dropStandby := phase != core.Ec2ReplacementPhaseFencing || !matches || standbyDestroyed
-	return s.commitPreprovisionLocked(ctx, d, cloud, row, phase, msg, dropStandby)
+	return d.commitPreprovisionLocked(ctx, cloud, row, phase, msg, dropStandby)
 }
 
 // All phase exits out of pre-provisioning pass through this single locked commit
 // after monitorSpotLoss has stopped, leaving standby cleanup recoverable until
 // the replacement row drops the attempt.
-func (s *ec2ReplacementService) commitPreprovisionLocked(ctx context.Context, d ec2ProvisionDeps, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, phase core.Ec2HostReplacementPhase, msg string, dropStandby bool) (core.Ec2HostReplacementRecord, bool, error) {
+func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, phase core.Ec2HostReplacementPhase, msg string, dropStandby bool) (core.Ec2HostReplacementRecord, bool, error) {
 	cleanupFailed := false
 	if op := ec2ReplacementAttempt(row); op != nil && dropStandby {
 		if err := d.cleanPreprovisionLocked(ctx, cloud, row, *op); err != nil {
@@ -262,9 +262,6 @@ func (s *ec2ReplacementService) commitPreprovisionLocked(ctx context.Context, d 
 		}
 		return nil
 	})
-	if changed && phase != core.Ec2ReplacementPhaseFencing {
-		s.state.settleTerminalEc2ReplacementAdmission(d.recordsRoot, next)
-	}
 	if changed && msg != "" && d.notify != nil {
 		d.notify(msg)
 	}
@@ -326,7 +323,7 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 			return row, false, err
 		}
 	}
-	s.state.markEc2OperationDeadReplacing(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
+	s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
 	s.stopImdsWatcher(row.OldOperation)
 	return store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(next *core.Ec2HostReplacementRecord) error {
 		next.Phase = core.Ec2ReplacementPhaseFencing

@@ -1094,7 +1094,7 @@ func TestEc2PreprovisionGuards(t *testing.T) {
 	}
 	for _, phase := range []Ec2HostReplacementPhase{Ec2ReplacementPhasePreprovisioning, Ec2ReplacementPhasePreprovisionAborted, Ec2ReplacementPhaseCompleted, Ec2ReplacementPhaseFencing, Ec2ReplacementPhasePaused} {
 		watch := phase == Ec2ReplacementPhasePreprovisioning || phase == Ec2ReplacementPhasePreprovisionAborted
-		if Ec2ReplacementAllowsImdsWatcher(phase) != watch || Ec2ReplacementBlocksAdmission(phase) != (phase != Ec2ReplacementPhaseCompleted && phase != Ec2ReplacementPhasePreprovisionAborted) || Ec2ReplacementMarksHostDead(phase) != (!watch && phase != Ec2ReplacementPhaseCompleted) {
+		if Ec2ReplacementAllowsImdsWatcher(phase) != watch || Ec2ReplacementBlocksAdmission(phase) != (!watch && phase != Ec2ReplacementPhaseCompleted) {
 			t.Fatal(phase)
 		}
 	}
@@ -1226,9 +1226,7 @@ func TestEc2PreprovisionModel(t *testing.T) {
 		"uncertain": func(s ec2PreModel) bool {
 			return s.Attempt != Ec2AttemptDispositionPreprovisionPaused || !s.Done || s.Phase == Ec2ReplacementPhasePaused && s.Confirmed && s.Fenced && s.Released && s.Paid == 1
 		},
-		"admission": func(s ec2PreModel) bool {
-			return s.Confirmed || !Ec2ReplacementMarksHostDead(s.Phase) && Ec2ReplacementBlocksAdmission(s.Phase) == (s.Phase == Ec2ReplacementPhasePreprovisioning)
-		},
+		"admission": func(s ec2PreModel) bool { return s.Confirmed || !Ec2ReplacementBlocksAdmission(s.Phase) },
 		"duplicate": func(s ec2PreModel) bool { return s.Paid <= 1 },
 		"cleanup": func(s ec2PreModel) bool {
 			if s.Phase != Ec2ReplacementPhasePreprovisionAborted {

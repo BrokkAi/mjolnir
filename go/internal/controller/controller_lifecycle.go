@@ -4717,7 +4717,7 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	} else if terminated {
 		return nil
 	}
-	if op := placementEc2Operation(runtime); op != "" {
+	if op := core.Ec2RuntimeOperation(runtime); op != "" {
 		if _, found := core.LookupEc2HostForIdentity(filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519"), core.Ec2RecordsDir()); !found {
 			return fmt.Errorf("EC2 record for operation %s is missing and cannot prove termination", op)
 		}

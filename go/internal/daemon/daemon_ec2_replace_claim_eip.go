@@ -243,7 +243,7 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, operation string, hi
 			}
 		}
 		if pre && active {
-			result, err := claimEc2HostPreprovision(ctx, r, d, rec, cloud, now)
+			result, err := claimEc2HostPreprovision(ctx, d, rec, cloud, now)
 			if ec2ClaimEIPCancelled(ctx, err) {
 				return result, err
 			}
@@ -324,18 +324,10 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, operation string, hi
 		return empty, err
 	}
 	defer lock.Drop()
-	result, err := ec2SaveClaim(d, current, now, core.Ec2ReplacementPhaseFencing, placements, lastErr)
-	if result.Claimed {
-		if result.Row.Phase.IsInFlight() && !result.Row.FenceReleased() {
-			r.markEc2OperationDeadReplacing(key, target, rec.Operation, "spot interruption confirmed")
-		} else if result.Row.Phase.IsTerminal() {
-			r.settleTerminalEc2ReplacementAdmission(d.recordsRoot, result.Row)
-		}
-	}
-	return result, err
+	return ec2SaveClaim(d, current, now, core.Ec2ReplacementPhaseFencing, placements, lastErr)
 }
 
-func claimEc2HostPreprovision(ctx context.Context, r *RuntimeState, d ec2ClaimEIPDeps, rec *controller.Ec2Record, cloud *controller.Ec2Cloud, now string) (ec2ClaimResult, error) {
+func claimEc2HostPreprovision(ctx context.Context, d ec2ClaimEIPDeps, rec *controller.Ec2Record, cloud *controller.Ec2Cloud, now string) (ec2ClaimResult, error) {
 	placements, err := controller.Ec2BuildReplacementPlacements(ctx, cloud, rec.LaunchSpec)
 	if err != nil {
 		return ec2ClaimResult{}, err
@@ -354,16 +346,7 @@ func claimEc2HostPreprovision(ctx context.Context, r *RuntimeState, d ec2ClaimEI
 	}
 	startedAt := noticeAt.UTC().Format(time.RFC3339Nano)
 	updatedAt := d.nowFunc().UTC().Format(time.RFC3339Nano)
-	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
-	// Publish the replacing block under the runtime owner before writing the
-	// durable claim so no launch guard can commit after Preprovisioning starts.
-	marked := r.markEc2OperationReplacing(key, rec.Target, rec.Operation, "spot pre-provisioning in progress")
-	result, err := ec2SaveClaimWithStart(d, current, startedAt, updatedAt, core.Ec2ReplacementPhasePreprovisioning, placements, nil)
-	alreadyBlocking := err == nil && !result.Claimed && result.Row.OldOperation == rec.Operation && core.Ec2ReplacementBlocksAdmission(result.Row.Phase)
-	if (!result.Claimed || err != nil) && !alreadyBlocking && marked {
-		r.clearEc2OperationReplacing(key)
-	}
-	return result, err
+	return ec2SaveClaimWithStart(d, current, startedAt, updatedAt, core.Ec2ReplacementPhasePreprovisioning, placements, nil)
 }
 
 func ec2SaveClaim(d ec2ClaimEIPDeps, rec *controller.Ec2Record, now string, phase core.Ec2HostReplacementPhase, placements []core.Ec2PlacementAttempt, lastErr *string) (ec2ClaimResult, error) {
