@@ -1028,25 +1028,41 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	for _, kind := range []string{"plain", "git"} {
+	for _, kind := range []string{"plain", "unborn", "git-unavailable", "broken-link", "git", "missing"} {
 		t.Run(kind, func(t *testing.T) {
 			id := "legacy-" + kind
 			ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
 			record := ctl.State.Sessions.IndexMut(id)
 			path := t.TempDir()
-			if kind == "git" {
+			switch kind {
+			case "git", "git-unavailable":
 				path = CommittedRepository(t)
+			case "unborn":
+				store.TestGit(path, []string{"init", "-q"})
+			case "broken-link":
+				gitfile := "gitdir: " + filepath.Join(path, "unmounted") + "\n"
+				requireNoError(t, os.WriteFile(filepath.Join(path, ".git"), []byte(gitfile), 0o644))
+			case "missing":
+				path = filepath.Join(path, "missing")
 			}
 			record.ProjectDirectory = &path
 			record.Project = nil
 			record.State = core.SessionStateRunning
 			PersistControllerFixture(&ctl)
 			ctl.State.EnvironmentOwners.Insert(id, id)
+			if kind == "git-unavailable" {
+				t.Setenv("PATH", t.TempDir())
+			}
 			executor := core.ProcessExecutor{}
 			pre, publicErr := ctl.SuspendPreflight(id, false, false, true, executor)
 			_, actualErr := ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
-			for stage, err := range map[string]error{"public": publicErr, "actual": actualErr} {
-				if kind == "git" {
+			results := map[string]error{"public": publicErr, "actual": actualErr}
+			if kind == "plain" {
+				results["nil executor"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, nil)
+			}
+			wantRefusal := kind == "git" || kind == "missing"
+			for stage, err := range results {
+				if wantRefusal || stage == "nil executor" {
 					if reason, ok := core.RefusalOf(err); !ok || !strings.Contains(reason.Message(), "no recorded network origin") {
 						t.Errorf("%s: expected missing origin refusal, got %v", stage, err)
 					}
@@ -1054,7 +1070,7 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 					t.Errorf("%s: plain directory refused: %v", stage, err)
 				}
 			}
-			if kind == "plain" && len(pre.Blockers) > 0 {
+			if !wantRefusal && len(pre.Blockers) > 0 {
 				t.Errorf("plain directory blocked: %+v", pre.Blockers)
 			}
 		})

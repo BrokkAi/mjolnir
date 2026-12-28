@@ -1601,7 +1601,7 @@ func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config
 			if probeErr != nil && !errors.As(probeErr, &missing) && !core.PathAbsent(probeErr) {
 				return probeErr
 			}
-			if probeErr == nil && resolved.Plain == core.PlainDirectoryNoRepository {
+			if probeErr == nil && resolved.IsPlain() {
 				return nil
 			}
 		}
