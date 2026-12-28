@@ -183,14 +183,8 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		if action.ResourceAllocation != nil {
 			request.ResourceAllocation = *action.ResourceAllocation
 		}
-		registered, reviewNotice, createNotices, err := services.daemonRuntime.StartCreateSessionControlled(ctx, request, *control.lifecycle, publication, action.ExpectedHarness, action.DelegationFallback, action.ContainerSizeOverride)
+		registered, reviewNotice, createNotices, err := services.daemonRuntime.StartCreateSessionControlled(ctx, request, *control.lifecycle, publication, action.ExpectedHarness, action.DelegationFallback, action.ContainerSizeOverride, action.GitURLCredentialsRemoved)
 		if err != nil {
-			return err
-		}
-		// The next API call can be a wait that needs the registered
-		// record. Advance the history's view before acknowledging the ID,
-		// while this action is still off the phone control loop.
-		if _, err := services.daemonRuntime.browserViews(nil); err != nil {
 			return err
 		}
 		registeredSessionID := registered.Session.ID

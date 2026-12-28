@@ -101,15 +101,36 @@ type PendingControl struct {
 
 // PendingControls are the goal controls in flight, polled by both command
 // loops. Ending the session ends all request waits; the relay reports their
-// commands interrupted rather than replaying them. The zero value is empty
-// (Rust Default).
+// commands interrupted rather than replaying them.
 type PendingControls struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	running sync.WaitGroup
+
 	mu       sync.Mutex
 	controls []*PendingControl
 	// ready carries each finished control's outcome to the command loop. A
 	// control stays in controls until its outcome has been taken, so
 	// isEmpty never hides an outcome still to be delivered.
 	ready chan core.RuntimeEvent
+}
+
+func newPendingControls(ctx context.Context) *PendingControls {
+	ctx, cancel := context.WithCancel(ctx)
+	return &PendingControls{ctx: ctx, cancel: cancel}
+}
+
+// stop ends every control and waits for them; the command loop calls it as
+// it returns. Each wait in a control (the previous control, room in the
+// event queue, the relay's acknowledgement, the ACP reply, the outcome
+// delivery) also ends with c.ctx, so the join cannot deadlock. A send that
+// wins the race with cancellation is queued before stop returns, so before
+// BridgeRetired and HarnessRestarting (#3199). Calling it again is harmless.
+func (c *PendingControls) stop() {
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.running.Wait()
 }
 
 func (c *PendingControls) isEmpty() bool {
@@ -135,10 +156,8 @@ func (c *PendingControls) forget(control *PendingControl) {
 }
 
 // start sends one goal control. Explicit native resume may answer only when
-// its turn finishes, so no acknowledgement timeout applies. ctx ends the
-// request wait with the session.
+// its turn finishes, so no acknowledgement timeout applies.
 func (c *PendingControls) start(
-	ctx context.Context,
 	spec *LaunchSpec,
 	events *RuntimeEventSender,
 	connection *acp.Connection,
@@ -163,7 +182,10 @@ func (c *PendingControls) start(
 	c.controls = append(c.controls, control)
 	ready := c.readyChannel()
 	c.mu.Unlock()
+	c.running.Add(1)
 	go func() {
+		defer c.running.Done()
+		ctx := c.ctx
 		defer c.forget(control)
 		if previous != nil {
 			select {

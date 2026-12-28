@@ -101,6 +101,11 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 			// Import as the callers do: resolve the bundle, then archive.
 			config := core.DefaultConfig()
 			config.Targets = importTestTargets(test.raw)
+			if !test.raw {
+				// A bundle session's default target says nothing about where
+				// the conversation ran, even when it names a Windows host.
+				config.Targets["podman"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
+			}
 			if test.clone {
 				config.Bundles = map[string]core.ProjectBundle{"app": {
 					PrimaryRepo:  "app",
@@ -164,7 +169,13 @@ func TestAConversationIsImportedFromTheCheckoutItRanIn(t *testing.T) {
 					t.Fatalf("the session runs in %v, want %s", record.ProjectDirectory, wantDirectory)
 				}
 				importTestEqual(t, record.TargetTemplateID, "localhost")
+				if record.TargetRuntime == nil || record.TargetRuntime.Kind != (core.TargetTemplateLocalBare{}).KindName() {
+					t.Fatalf("the raw session records target access %+v, want the local bare target's", record.TargetRuntime)
+				}
 				return
+			}
+			if record.TargetRuntime != nil {
+				t.Fatalf("the bundle session records target access %+v, want none", record.TargetRuntime)
 			}
 
 			workspace := filepath.Join(directory, "workspace")

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -116,7 +118,14 @@ func (r *RuntimeState) hasPreSwapAdmissionsForEc2Identity(identityPath string) b
 	return withOwner(r, func(o *runtimeStateOwner) bool { return o.preSwapAdmissions[canonicalEc2Identity(identityPath)] > 0 })
 }
 func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID string) (func(), error) {
-	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false)
+	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false, false)
+}
+
+// A preview, such as Move prepare, holds the same swap exclusion and refuses
+// on the same evidence, but changes nothing: what rechecking an unreadable
+// record finds, live or terminated, is left for a real admission to act on.
+func (r *RuntimeState) acquireEc2PreviewGuard(cfg *core.Config, targetID string) (func(), error) {
+	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false, true)
 }
 
 func (r *RuntimeState) acquireRecordedEc2AdmissionGuard(identityPath, targetID string) (func(), error) {
@@ -124,20 +133,25 @@ func (r *RuntimeState) acquireRecordedEc2AdmissionGuard(identityPath, targetID s
 	if selected == "" {
 		return func() {}, nil
 	}
-	return r.acquireEc2IdentityGuard(selected, targetID, true)
+	return r.acquireEc2IdentityGuard(selected, targetID, true, false)
 }
 
-func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, recorded bool) (func(), error) {
+func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, recorded, preview bool) (func(), error) {
 	currentIdentity := func(o *runtimeStateOwner) string {
 		if recorded {
 			return selected
 		}
 		return r.ec2IdentityForTargetInConfig(&o.controllerField.Config, targetID)
 	}
-	admitLocked := func(o *runtimeStateOwner) bool {
+	// staleUnreadable admits past selected's unreadable marker after its
+	// record was read again and found live; a dead mark still refuses.
+	admitLocked := func(o *runtimeStateOwner, staleUnreadable bool) bool {
 		current := currentIdentity(o)
 		dead := make(map[string]struct{}, len(o.deadConfiguredEc2Operations))
-		for k := range o.deadConfiguredEc2Operations {
+		for k, info := range o.deadConfiguredEc2Operations {
+			if staleUnreadable && k == selected && info.Unreadable {
+				continue
+			}
 			dead[k] = struct{}{}
 		}
 		if !core.Ec2AdmissionAllowed(selected, current, dead) {
@@ -169,48 +183,35 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 			}
 			return decision{allowed: true}
 		}
-		return decision{allowed: admitLocked(o)}
+		return decision{allowed: admitLocked(o, false)}
 	})
 	if !result.allowed && result.recheck == nil {
 		return nil, &ec2AdmissionError{target: targetID}
 	}
 	if selected != "" {
-		// A confirmed operation stays dead even if its unreadable record was removed.
-		op, _ := core.Ec2IdentityOperation(selected, core.Ec2RecordsDir())
-		terminated, err := store.IsEc2OperationTerminated(op)
+		// A preview reads what the marker hid but acts on nothing.
+		terminated, err := r.ec2OperationTerminated(selected, targetID, result.recheck, !preview)
 		if err != nil {
 			return nil, err
 		}
-		if info := result.recheck; info != nil && !terminated {
-			record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), info.OldOperation)
-			if err != nil {
-				return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s could not be read: %v", targetID, info.OldOperation, err)}
-			}
-			if !found {
-				return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, info.OldOperation)}
-			}
-			if record.InstanceTerminated {
-				if err := controller.RecordEc2HostTermination(record); err != nil {
-					return nil, err
-				}
-				terminated = true
-			}
-		}
 		if terminated {
-			if info := result.recheck; info != nil {
-				r.markEc2OperationDead(selected, info.TargetName, info.OldOperation, "confirmed terminated")
-				if svc := r.ec2Replacement.Load(); svc != nil {
-					svc.wakes.wake(info.TargetName, false)
-				}
-			}
 			return nil, &ec2AdmissionError{target: targetID}
 		}
+		unblocked := false
 		allowed := withOwner(r, func(o *runtimeStateOwner) bool {
-			if current, ok := o.deadConfiguredEc2Operations[selected]; result.recheck != nil && ok && current.Unreadable {
+			current, ok := o.deadConfiguredEc2Operations[selected]
+			stale := result.recheck != nil && ok && current.Unreadable
+			// A preview leaves the marker for the next real admission to recheck.
+			if stale && !preview {
 				delete(o.deadConfiguredEc2Operations, selected)
+				unblocked = true
 			}
-			return admitLocked(o)
+			return admitLocked(o, stale)
 		})
+		// Startup starts Spot watchers only for records it could read.
+		if unblocked && r.ec2ImdsReconcile != nil {
+			r.ec2ImdsReconcile.NotifyOne()
+		}
 		if !allowed {
 			return nil, &ec2AdmissionError{target: targetID}
 		}
@@ -230,6 +231,160 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 			}
 		})
 	}, nil
+}
+
+// ec2OperationTerminated is whether selected's host is terminated. A
+// confirmed operation stays dead even if its unreadable record was removed.
+// With unreadable, the marker startup left, it reads the record again: a
+// read failure or a missing record is a refusal that keeps the marker. When
+// act is set, a termination found is recorded, the marker becomes the dead
+// mark and replacement is woken; act is for a real admission and for the
+// recheck after startup, never for a preview.
+func (r *RuntimeState) ec2OperationTerminated(selected, targetID string, unreadable *deadEc2OperationInfo, act bool) (bool, error) {
+	op, _ := core.Ec2IdentityOperation(selected, core.Ec2RecordsDir())
+	terminated, err := store.IsEc2OperationTerminated(op)
+	if err != nil || unreadable == nil {
+		return terminated, err
+	}
+	if !terminated {
+		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), unreadable.OldOperation)
+		if err != nil {
+			return false, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s could not be read: %v", targetID, unreadable.OldOperation, err)}
+		}
+		if !found {
+			return false, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, unreadable.OldOperation)}
+		}
+		if !record.InstanceTerminated {
+			return false, nil
+		}
+		if act {
+			if err := controller.RecordEc2HostTermination(record); err != nil {
+				return false, err
+			}
+		}
+	}
+	if act {
+		if machine, changed := r.settleUnreadableEc2Operation(selected, *unreadable, true); changed && machine != "" {
+			if svc := r.ec2Replacement.Load(); svc != nil {
+				if replaceable := core.Ec2RecordOperation(selected, svc.cfg.recordsRoot); replaceable != "" {
+					svc.wakes.wake(replaceable, false)
+				}
+			}
+		}
+	}
+	return true, nil
+}
+
+// settleUnreadableEc2Operation ends identity's unreadable marker after its
+// record was read again, and reports whether it changed anything. A live
+// read removes only a marker that is still unreadable, so it never undoes a
+// dead mark. A termination, already stored, marks the host dead under the
+// machine that names identity now, which it returns for the replacement
+// wake. It also marks a host whose marker a concurrent live read just
+// removed, as long as a machine still names identity; with none, a swap has
+// moved the machine on or nothing uses the host, and the stored termination
+// alone refuses admissions.
+func (r *RuntimeState) settleUnreadableEc2Operation(identity string, unreadable deadEc2OperationInfo, dead bool) (string, bool) {
+	type settled struct {
+		machine string
+		changed bool
+	}
+	result := withOwner(r, func(o *runtimeStateOwner) settled {
+		existing, ok := o.deadConfiguredEc2Operations[identity]
+		if !dead {
+			if !ok || !existing.Unreadable {
+				return settled{}
+			}
+			delete(o.deadConfiguredEc2Operations, identity)
+			return settled{changed: true}
+		}
+		if ok && !existing.Unreadable {
+			return settled{}
+		}
+		machine, configured := ec2MachineWithIdentity(o.controllerField.Config.Machines, identity, unreadable.TargetName)
+		mark := deadEc2OperationInfo{TargetName: machine, OldOperation: unreadable.OldOperation, Reason: "confirmed terminated"}
+		switch {
+		case ok && !configured:
+			mark.TargetName = existing.TargetName
+		case !ok && !configured:
+			return settled{}
+		}
+		if ok {
+			mark.OldOperation = existing.OldOperation
+		}
+		o.deadConfiguredEc2Operations[identity] = mark
+		return settled{machine: machine, changed: true}
+	})
+	return result.machine, result.changed
+}
+
+// recheckUnreadableEc2Operations reads again each record that startup could
+// not read and acts on what it finds as a restart would. It reports whether
+// any record is still unreadable or missing, so the caller retries. Read
+// failures were reported at startup and stay at DEBUG; warned holds the last
+// other failure per record, which is logged once.
+func (r *RuntimeState) recheckUnreadableEc2Operations(ctx context.Context, warned map[string]string) bool {
+	type unreadable struct {
+		identity string
+		info     deadEc2OperationInfo
+	}
+	// Every marker is read again, whether or not a machine names it now:
+	// sessions reach a host through their recorded placement too.
+	pending := withOwner(r, func(o *runtimeStateOwner) []unreadable {
+		var pending []unreadable
+		for identity, info := range o.deadConfiguredEc2Operations {
+			if info.Unreadable {
+				pending = append(pending, unreadable{identity, info})
+			}
+		}
+		return pending
+	})
+	retry := false
+	for _, u := range pending {
+		if ctx.Err() != nil {
+			return true
+		}
+		terminated, err := r.ec2OperationTerminated(u.identity, u.info.TargetName, &u.info, true)
+		if err != nil {
+			retry = true
+			var refusal *ec2AdmissionError
+			if errors.As(err, &refusal) {
+				slog.Debug("EC2 host record still cannot be read", "target_id", u.info.TargetName, "operation", u.info.OldOperation, "error", err)
+			} else if detail := err.Error(); warned[u.identity] != detail {
+				slog.Warn("could not act on EC2 host record read again; retrying", "target_id", u.info.TargetName, "operation", u.info.OldOperation, "error", err)
+				warned[u.identity] = detail
+			}
+			continue
+		}
+		delete(warned, u.identity)
+		if terminated {
+			slog.Info("EC2 host record read again; host terminated", "target_id", u.info.TargetName, "operation", u.info.OldOperation)
+		} else if _, changed := r.settleUnreadableEc2Operation(u.identity, u.info, false); changed {
+			slog.Info("EC2 host record read again; target unblocked", "target_id", u.info.TargetName, "operation", u.info.OldOperation)
+			if r.ec2ImdsReconcile != nil {
+				r.ec2ImdsReconcile.NotifyOne()
+			}
+		}
+	}
+	return retry
+}
+
+// ec2MachineWithIdentity names the SSH machine whose identity file is
+// identity, preferring name and otherwise the first in sorted order.
+func ec2MachineWithIdentity(machines map[core.MachineID]core.Machine, identity, name string) (string, bool) {
+	matches := func(machine core.Machine) bool {
+		ssh, ok := machine.(core.MachineSsh)
+		return ok && ssh.SSH.IdentityFile != nil && canonicalEc2Identity(*ssh.SSH.IdentityFile) == identity
+	}
+	if matches(machines[core.MachineID(name)]) {
+		return name, true
+	}
+	for _, id := range slices.Sorted(maps.Keys(machines)) {
+		if matches(machines[id]) {
+			return string(id), true
+		}
+	}
+	return "", false
 }
 
 // Failed placement history is CleanedUp too, but has no terminated instance.
@@ -302,7 +457,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 			continue
 		}
 		operation := filepath.Base(filepath.Dir(identity))
-		row, err := store.LoadEc2HostReplacement(string(name))
+		row, err := store.LoadEc2HostReplacementForOperation(operation)
 		if err != nil {
 			return err
 		}
@@ -315,12 +470,12 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 			continue
 		}
 		record, _, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
-		if row != nil && row.OldOperation == operation && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row, record)) {
+		if row != nil && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row, record)) {
 			r.markEc2OperationDead(identity, string(name), operation, "replacement in progress")
 		}
 		if err != nil {
 			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
-			r.pushNotice("", l10n.F("EC2 host %s record %s could not be read: %s", string(name), operation, err.Error()))
+			r.pushNoticef("", "EC2 host %s record %s could not be read: %s", string(name), operation, err)
 			r.markEc2OperationUnreadable(identity, string(name), operation, "unreadable EC2 record")
 			continue
 		}

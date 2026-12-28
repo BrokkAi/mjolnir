@@ -227,7 +227,7 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 	serverDone := httpTestServe(func() error {
 		for _, answer := range [][2]string{
 			{"200 OK", `"codex-2"`},
-			{"409 Conflict", `{"error":"provider unavailable"}`},
+			{"409 Conflict", `{"error":"provider unavailable","code":"workspace_launch_refused"}`},
 		} {
 			request, err := httpTestReadRequest(listener)
 			if err != nil {
@@ -262,7 +262,7 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 		t.Fatalf("profile %q", profile)
 	}
 	_, err = client.SelectProviderProfile(ctx, ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}})
-	if err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+	if !IsWorkspaceLaunchRefusal(err) || !strings.Contains(err.Error(), "provider unavailable") {
 		t.Fatalf("error %v does not surface the daemon's failure", err)
 	}
 	httpTestWaitServer(t, ctx, serverDone)
@@ -1424,6 +1424,45 @@ func TestTargetTestReadsWarningsAndLegacySuccess(t *testing.T) {
 		got, err := client.TestTarget(t.Context(), "host")
 		if err != nil || !reflect.DeepEqual(got.Warnings, tc.want) {
 			t.Fatalf("response %s: got %#v, %v", tc.body, got, err)
+		}
+	}
+}
+
+func TestStoreRevisionHeader(t *testing.T) {
+	for _, values := range [][]string{{""}, {"1"}, {"0:1"}, {"-1:0"}, {"1:2:3"}, {"1:18446744073709551616"}, {"1:0", "1:0"}} {
+		if _, err := storeRevisionFrom(http.Header{storeRevisionHeader: values}); err == nil {
+			t.Errorf("accepted invalid revision %q", values)
+		}
+	}
+}
+
+func TestStoredMetadataRevisionAcrossHandoff(t *testing.T) {
+	const legacy = `{"mount_history":{},"container_sizes":{}}`
+	body, err := json.Marshal(StoredSessionMetadata{Revision: StoreRevision{Generation: 7}})
+	if err != nil || string(body) != legacy {
+		t.Fatalf("legacy metadata JSON changed: %s, %v", body, err)
+	}
+
+	// Read once from a legacy daemon, then follow its explicit handoff refusal.
+	var reads atomic.Int64
+	initial := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			_, _ = io.WriteString(w, legacy)
+			return
+		}
+		http.Error(w, httpTestHandoff, http.StatusServiceUnavailable)
+	}))
+	defer initial.Close()
+	replacement := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Mjolnir-Store-Revision", "7:0")
+		_, _ = io.WriteString(w, legacy)
+	}))
+	defer replacement.Close()
+	client, _ := httpTestReconnectingClient(t, initial.Listener, replacement.Listener)
+	for _, want := range []StoreRevision{{}, {Generation: 7}} {
+		got, err := client.StoredSessionMetadata(t.Context())
+		if err != nil || got.Revision != want {
+			t.Fatalf("metadata revision = %+v, %v, want %+v", got.Revision, err, want)
 		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -125,6 +126,8 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 // sent: a checkout's configuration applies only where the checkout is.
 type ResolvedGitSource struct {
 	Network NetworkGitSource
+	// CredentialsRemoved describes only this reading. Only Network is stored or sent.
+	CredentialsRemoved bool
 	// Checkout and Remote name the checkout and the remote whose fetch URL
 	// Network holds. Both are empty when no checkout configures the source,
 	// as for a GitHub repository.
@@ -150,24 +153,33 @@ func (s *ResolvedGitSource) DefaultBranch(executor CommandExecutor) (string, err
 	return probeDefaultBranch(s.Checkout, s.Remote, s.Network.FetchURL, executor)
 }
 
-func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
+func resolvedNetworkSource(fetch string, pushes []string) ResolvedGitSource {
+	cleanFetch := RedactOriginCredentials(fetch)
+	removed := cleanFetch != fetch
 	clean := make([]string, len(pushes))
 	for i, push := range pushes {
 		clean[i] = RedactOriginCredentials(push)
+		removed = removed || clean[i] != push
 	}
-	return NetworkGitSource{FetchURL: RedactOriginCredentials(fetch), PushURLs: clean}
+	return ResolvedGitSource{Network: NetworkGitSource{FetchURL: cleanFetch, PushURLs: clean}, CredentialsRemoved: removed}
 }
 
-// ResolveRepository resolves a configured repository without contacting its
+// ResolveRepository returns the network source to store for a configured repository.
+func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+	source, err := ResolveRepositorySource(repository, executor)
+	return source.Network, err
+}
+
+// ResolveRepositorySource resolves a configured repository without contacting its
 // server.
 //
 // GitHub's `owner/repository` shorthand is expanded to the HTTPS clone URL.
 // The default branch is intentionally not inferred here; callers that need
 // it must make the separate ResolvedGitSource.DefaultBranch request.
-func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+func ResolveRepositorySource(repository *ProjectRepository, executor CommandExecutor) (ResolvedGitSource, error) {
 	source, err := resolveRepository(repository, executor)
 	if err == nil || repository.Local == nil || repository.Github != nil {
-		return source.Network, err
+		return source, err
 	}
 	// A checkout the person must fix, including tracking this caller cannot
 	// offer to repair, is refused so the reason travels to whoever asked for
@@ -175,13 +187,13 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 	// the checkout is not theirs to fix and stays unmarked.
 	var repair LocalRemoteRepair
 	if _, refused := RefusalOf(err); !refused && !errors.As(err, &repair) {
-		return NetworkGitSource{}, err
+		return ResolvedGitSource{}, err
 	}
 	refusal := RefusalPreconditionf(
 		"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
 		debugString(repository.ID),
 	)
-	return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
+	return ResolvedGitSource{}, fmt.Errorf("%w: %w", refusal, err)
 }
 
 // resolveRepository is ResolveRepository with a local checkout's failures as
@@ -196,7 +208,7 @@ func resolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		if err != nil {
 			return ResolvedGitSource{}, err
 		}
-		return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, []string{fetchURL})}, nil
+		return resolvedNetworkSource(fetchURL, []string{fetchURL}), nil
 	case repository.Github == nil && repository.Local != nil:
 		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
@@ -227,7 +239,7 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	if checkout != "" {
 		args = append([]string{"-C", checkout}, args...)
 	}
-	command, err := UnattendedRemoteGit(fetchURL, args, executor)
+	command, err := UnattendedRemoteGit(fetchURL, NewCommandSpec("git", args), executor)
 	if err != nil {
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), RedactGitDiagnostic(err.Error(), fetchURL))
 	}
@@ -255,12 +267,11 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	return branch, nil
 }
 
-// UnattendedRemoteGit is a Git command that reaches url, to run through
-// executor with no one present (UnattendedNetworkGit), with GitHub token/CLI
-// authentication scoped to it. url is the URL Git reaches, even when args
-// name a remote; use DisplayURL for diagnostics.
-func UnattendedRemoteGit(url string, args []string, executor CommandExecutor) (CommandSpec, error) {
-	command := NewCommandSpec("git", args)
+// UnattendedRemoteGit is command, a Git command that reaches url, prepared to
+// run through executor with no one present (UnattendedNetworkGit), with
+// GitHub token/CLI authentication scoped to it. url is the URL Git reaches,
+// even when the command names a remote; use DisplayURL for diagnostics.
+func UnattendedRemoteGit(url string, command CommandSpec, executor CommandExecutor) (CommandSpec, error) {
 	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {
 		command.Args = append([]string{"-c", githubCredentialHelper}, command.Args...)
 	}
@@ -337,7 +348,11 @@ func ProjectSourceName(source string) (string, bool) {
 	return name, true
 }
 
-const GitURLCredentialsRemoved = "Removed credentials from the Git URL. Configure Git credentials on the target."
+// GitURLCredentialsRemoved tells the person that credentials were taken out
+// of a Git URL they gave. Routes word it for their reader; logs use English.
+func GitURLCredentialsRemoved() l10n.Message {
+	return l10n.Msg("Removed credentials from the Git URL. Configure Git credentials on the target.")
+}
 
 // networkURL validates a network Git URL. With stripCredentials it removes
 // what RedactOriginCredentials removes, the userinfo of an HTTP(S) URL and
@@ -517,12 +532,25 @@ func withoutUserinfo(url string) string {
 	return url
 }
 
-// RedactGitDiagnostic is text from Git, or an error about running it, with
-// source shown as DisplayURL shows it. Git names a URL in its own messages
-// without the userinfo or the fragment and with `/` or `/info/refs`
-// appended, so the parts of an HTTP(S) URL's address, query and fragment are
-// each replaced wherever they appear.
-func RedactGitDiagnostic(text string, source string) string {
+// A fetch by remote name, a redirect or a submodule may name an HTTP URL
+// that the caller never saw. Only scan diagnostics, never raw command output.
+var diagnosticHTTPURL = regexp.MustCompile(`(?i)https?://[^\s"<>]*[?#@][^\s"<>]*`)
+
+// RedactGitDiagnostic strips credentials from URLs in command diagnostics.
+// Give it known sources too so it can remove detached queries and fragments.
+func RedactGitDiagnostic(text string, sources ...string) string {
+	for _, source := range sources {
+		text = redactGitSource(text, source)
+	}
+	return diagnosticHTTPURL.ReplaceAllStringFunc(text, func(match string) string {
+		// Git quotes URLs with apostrophes, which can also occur inside a URL.
+		url := strings.TrimRight(match, "':")
+		return DisplayURL(url) + match[len(url):]
+	})
+}
+
+// Git may omit the userinfo or fragment and append / or /info/refs.
+func redactGitSource(text, source string) string {
 	display := DisplayURL(source)
 	text = strings.ReplaceAll(text, source, display)
 	start := httpQueryStart(source)
@@ -836,14 +864,56 @@ func IsGithubHTTPSURL(source string) bool {
 // same URL.
 func GithubTokenCredentialConfig() []string {
 	var args []string
-	for _, host := range []string{"github.com", "gist.github.com"} {
-		args = append(args,
-			"-c", fmt.Sprintf("credential.https://%s.helper=", host),
-			"-c", fmt.Sprintf(`credential.https://%s.helper=!f() { if [ "$1" = get ]; then printf '%%s\n' username=x-access-token "password=$GH_TOKEN"; fi; }; f`, host),
-		)
+	for _, entry := range GithubCredentialHelperConfig(GithubTokenCredentialHelper) {
+		args = append(args, "-c", entry[0]+"="+entry[1])
 	}
 	return args
 }
+
+// GithubTokenCredentialHelper is the Git credential helper that answers with
+// the token in its environment's `GH_TOKEN`.
+const GithubTokenCredentialHelper = `!f() { if [ "$1" = get ]; then printf '%s\n' username=x-access-token "password=$GH_TOKEN"; fi; }; f`
+
+// GithubCredentialHelperConfig is the Git configuration, as key and value,
+// that makes helper the only credential helper for GitHub's web hosts. An
+// empty helper first clears every helper Git read before it, so these must be
+// the last helpers Git reads.
+func GithubCredentialHelperConfig(helper string) [][2]string {
+	var entries [][2]string
+	for _, host := range []string{"github.com", "gist.github.com"} {
+		key := "credential.https://" + host + ".helper"
+		entries = append(entries, [2]string{key, ""}, [2]string{key, helper})
+	}
+	return entries
+}
+
+// BranchPushGithubCredentialEnv names, in a branch push's environment, the
+// BranchPushGithubCredential the push uses. The session's `gh` launcher
+// follows it instead of reading the stored token, so a hook that runs `gh`
+// uses the push's credential (#3200).
+const BranchPushGithubCredentialEnv = "MJ_BRANCH_PUSH_GITHUB_CREDENTIAL"
+
+// BranchPushGithubCredential is the GitHub credential the daemon gives a
+// branch push (`hel worker push-branch --github-credential`), in place of the
+// session's stored copy, which a failed removal or replacement can leave
+// behind (#3156).
+type BranchPushGithubCredential string
+
+const (
+	// BranchPushGithubToken: the session's token, alone on the push's
+	// standard input.
+	BranchPushGithubToken BranchPushGithubCredential = "token"
+	// BranchPushGithubTargetLogin: the session holds no token, so GitHub
+	// requests use the target's own `gh` login, as the session's `gh` does
+	// then (#2938).
+	BranchPushGithubTargetLogin BranchPushGithubCredential = "target-login"
+	// BranchPushGithubNone: the daemon could not tell which token the
+	// session holds, so GitHub requests get no credential.
+	BranchPushGithubNone BranchPushGithubCredential = "none"
+)
+
+// BranchPushGithubCredentials are the values of BranchPushGithubCredential.
+var BranchPushGithubCredentials = []string{string(BranchPushGithubToken), string(BranchPushGithubTargetLogin), string(BranchPushGithubNone)}
 
 // GithubOwnerRepo is the owner and repository of a GitHub source, in the
 // case written. Accepts the spellings ResolveRepository does, including
@@ -906,6 +976,37 @@ func networkGitOutput(output *CommandOutput) (*string, *string, error) {
 		}
 	}
 	return branch, commit, nil
+}
+
+// AdvertisedGitTips maps each branch or peeled tag tip to a fetchable
+// name in ls-remote output. HEAD is separate because a fresh clone also
+// fetches a detached HEAD, while imports only rely on branches and tags.
+func AdvertisedGitTips(output string) (byID map[string]string, head string) {
+	refs := make(map[string]string)
+	for _, line := range rustLines(output) {
+		oid, ref, ok := strings.Cut(line, "\t")
+		if !ok || !IsObjectID(oid) {
+			continue
+		}
+		if ref == "HEAD" {
+			head = oid
+			continue
+		}
+		if !(strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) {
+			continue
+		}
+		name, peeled := strings.CutSuffix(ref, "^{}")
+		if peeled || refs[name] == "" {
+			refs[name] = oid
+		}
+	}
+	byID = make(map[string]string)
+	for name, oid := range refs {
+		if prev := byID[oid]; prev == "" || name < prev {
+			byID[oid] = name
+		}
+	}
+	return byID, head
 }
 
 // rustLines is Rust's `str::lines`: lines split on `\n`, each without a
@@ -1104,12 +1205,7 @@ func (u URL) Scheme() string { return u.parsed.scheme }
 // OriginContainsCredentials reports whether a Git origin carries a password
 // or an HTTP(S) user name. An SSH login alone is not a credential.
 func OriginContainsCredentials(origin string) bool {
-	u, ok := parseRustURL(origin)
-	if !ok {
-		return false
-	}
-	_, stripped := u.withoutCredentials()
-	return stripped
+	return RedactOriginCredentials(origin) != origin
 }
 
 // RedactOriginCredentials removes embedded credentials from a Git origin

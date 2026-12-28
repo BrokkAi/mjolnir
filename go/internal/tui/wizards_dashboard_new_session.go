@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -108,7 +109,6 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		}
 		state := d.state.Get()
 		if core.IsBareProjectTarget(target) {
-			wizard.mounts.history = nil
 			wizard.projectHistory = nil
 			if host, ok := core.ProjectHistoryHost(target); ok {
 				wizard.projectHistory = slices.Clone(state.ProjectDirectories(host))
@@ -138,13 +138,7 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 			}
 			wizard.step = WizardStepProjectDirectory
 		} else {
-			wizard.mounts.historySelection = 0
-			wizard.mounts.history = nil
-			if host, ok := core.MountHistoryHost(target); ok {
-				if history, ok := state.MountHistory.Get(host); ok {
-					wizard.mounts.history = slices.Clone(history)
-				}
-			}
+			wizard.mounts.historySelected = ""
 			wizard.step = WizardStepBundle
 		}
 		if wizard.step == WizardStepBundle && len(config.Bundles) == 0 {
@@ -203,11 +197,14 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			message := l10n.F("Could not select profile: %s", err)
-			// Attached directories can be removed only on Review, which lists
-			// every directory a Move sends, and only where the Move may
-			// change them (reviewAttachments).
-			if _, fixed, _ := d.reviewAttachments(wizard); wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || fixed) {
+			message, refused := client.RefusalText(err)
+			if !refused {
+				message = l10n.F("Could not select profile: %s", err.Error())
+			}
+			// Advance only when removing directories on Review can resolve the refusal.
+			_, fixed, _ := d.reviewAttachments(wizard)
+			canRemove := stamp.Request.HasAdditionalMounts && !fixed && client.IsWorkspaceLaunchRefusal(err)
+			if wizard.step != WizardStepReview && !canRemove {
 				d.notices.Set(message)
 				return DashboardActionNone{}
 			}
@@ -251,7 +248,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 	}
 	if err != nil {
-		message := l10n.F("Could not select profile: %s", err)
+		message, refused := client.RefusalText(err)
+		if !refused {
+			message = l10n.F("Could not select profile: %s", err.Error())
+		}
 		if wizard.step == WizardStepReview {
 			wizard.setProviderRefusal(&providerRefusal{providerDraw{asked, d.config.Revision()}, message})
 		} else {
@@ -679,6 +679,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 		TargetTemplateID:      targetTemplateID,
 		AdditionalMounts:      mounts,
 		ResourceAllocation:    wizard.resourceAllocation,
+		Carried:               wizard.carried,
 	}
 }
 
@@ -693,7 +694,9 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 //
 // A choice that cannot apply now is replaced and the launch notice says so.
 // When the runtime or the project cannot apply, nothing sensible replaces
-// it, so the ordinary new-session wizard opens instead.
+// it, so the new-session wizard opens instead. That wizard keeps the
+// settings it has no step for (CarriedLaunchSettings), and its notices say
+// which.
 func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 	record := d.state.Get().Sessions.GetShared(sourceID)
 	if record == nil {
@@ -709,21 +712,34 @@ func (d *DashboardState) beginNewSessionLike(sourceID string) DashboardAction {
 	if err == nil {
 		return d.GateLaunchOnGitIdentity(action)
 	}
-	reason := err.Error()
-	if held := d.gitIdentityGateAction(); held != nil {
+	carried := carriedLaunchSettingsOf(&source)
+	if kept := carried.keptSentences(); len(kept) > 0 {
+		joined := strings.Join(kept, " ")
+		carried.Note = &joined
+	}
+	fallback := GitIdentityResumeNewSessionWizard{Carried: carried, Reason: err.Error()}
+	// The check holds this wizard, not a plain new-session one, so what
+	// opens after it is the wizard promised here, with the copied settings.
+	if held := d.holdForGitIdentity(fallback); held != nil {
 		if d.gitIdentityGate.Kind == GitIdentityGateChecking {
 			d.SetNotice(l10n.F(
 				"%s Checking the Git identity on this host before choosing new settings…",
-				reason,
+				fallback.Reason,
 			))
 		}
 		return held
 	}
-	action = d.beginNewWizard()
+	return d.beginNewSessionWizard(fallback)
+}
+
+// beginNewSessionWizard opens the wizard that replaces a copy that could not
+// be built, with the copied settings, and says why it opened.
+func (d *DashboardState) beginNewSessionWizard(fallback GitIdentityResumeNewSessionWizard) DashboardAction {
+	action := d.beginNewWizardCarrying(fallback.Carried)
 	// With no profile or runtime to offer, the wizard has already said why
 	// in its own notice.
 	if _, ok := d.mode.(ModeNew); ok {
-		d.notices.Set(l10n.F("%s Choose the settings for the new session.", reason))
+		d.notices.Set(fallback.Carried.Annotate(l10n.F("%s Choose the settings for the new session.", fallback.Reason)))
 	}
 	return action
 }
@@ -808,10 +824,10 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 	if !rawProject {
 		mounts = slices.Clone(source.AdditionalMounts)
 	}
-	var note *string
+	carried := carriedLaunchSettingsOf(source)
 	if len(changes) > 0 {
 		joined := strings.Join(changes, " ")
-		note = &joined
+		carried.Note = &joined
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
@@ -828,18 +844,13 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		// A sub-agent runs in its owner's container, whose size lives on the
 		// owner's record.
 		ResourceAllocation: chooser.ResourceAllocation,
-		Carried: CarriedLaunchSettings{
-			NoProjectMemory:     source.NoProjectMemory,
-			NoGithubEvents:      source.NoGithubEvents,
-			NoGithubCredentials: source.NoGithubCredentials,
-			Note:                note,
-		},
+		Carried:            carried,
 	}, nil
 }
 
 // ApplyCreatedBundle installs the config with the new project and selects it in
 // the wizard whose request it answers.
-func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config, bundleID string) {
+func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config, bundleID string, notice *string) {
 	d.SetConfig(config)
 	d.answerProject(requestID, func(wizard *NewWizard) {
 		if _, ok := d.config.Get().Bundles[bundleID]; !ok {
@@ -851,6 +862,12 @@ func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config
 		wizard.bundle = bundleID
 		if wizard.onProjectStep() {
 			wizard.step = WizardStepReview
+		}
+		// A notice from creation, such as removed credentials, says more than
+		// the selection does.
+		if notice != nil && *notice != "" {
+			d.notices.Set(*notice)
+			return
 		}
 		d.notices.Set(l10n.F("Selected project %s.", bundleID))
 	})
@@ -895,6 +912,14 @@ func (d *DashboardState) FailBundleRemoval(requestID uint64, reason string) {
 	outcome := l10n.F("Could not remove project: %s", reason)
 	d.answerProject(requestID, func(wizard *NewWizard) { wizard.bundleRemovalOutcome = &outcome })
 	d.notices.Set(outcome)
+}
+
+// ReleaseProjectRequest unlocks the draft that waits for project request
+// requestID and leaves it as it is: the daemon saved the change, but the
+// runtime feed has not shown it yet. The change appears when a config from
+// the feed reaches SetConfig.
+func (d *DashboardState) ReleaseProjectRequest(requestID uint64) {
+	d.answerProject(requestID, func(*NewWizard) {})
 }
 
 // FailBundleCreation reopens the new-bundle editor after its asynchronous

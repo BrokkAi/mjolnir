@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -29,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -531,7 +534,7 @@ func TestPendingCreationPreflightKeepsBackAndCancelLiveAndIgnoresLateResults(t *
 		dashboard.BeginRemoteSessionPreflight(generation)
 		projectWizard(dashboard).form.Focus(control)
 		readyKey(dashboard, key(tea.KeyEnter))
-		dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("late failure"))
+		dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("late failure"))
 		switch control {
 		case WizardControlBack:
 			wizard := projectWizard(dashboard)
@@ -573,7 +576,7 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
 
 	generation := dashboard.SessionPreflightGeneration()
-	dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("remote unavailable"))
+	dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
 	if check, ok := dashboard.TakePrerequisiteCheck(); ok {
 		t.Fatalf("a failed check waits for Retry: %s", wzDebug(check))
 	}
@@ -584,6 +587,64 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	retried, ok := dashboard.TakePrerequisiteCheck()
 	if !ok || !wzEqual(retried, originalCheck) {
 		t.Fatalf("Retry starts the same check again: %s", wzDebug(retried))
+	}
+}
+
+// The review and the launch screen show the daemon's refusal of the creation
+// check as the daemon wrote it, without its HTTP status, and say
+// "Prerequisite check failed:" once, only in front of a check that failed or
+// was not answered.
+func TestACreationCheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
+	unconfirmed := client.DeliveryUnconfirmedCode
+	encoded := func(err error) *server.Response { return server.ErrorResponse(t.Context(), err) }
+	precondition := core.RefusalPreconditionf("Profile %s is disabled; enable it in Settings or choose another profile.", "codex")
+	for _, test := range []struct {
+		name    string
+		answer  *server.Response
+		refused string
+	}{
+		{name: "unusable request", answer: encoded(core.RefusalUnusable("no enabled profile is configured")), refused: "no enabled profile is configured"},
+		{name: "refused", answer: encoded(precondition), refused: precondition.Error()},
+		{name: "check failed", answer: server.NewApiFailure(http.StatusServiceUnavailable, "the controller could not check this project").IntoResponse()},
+		{name: "delivery unconfirmed", answer: server.NewApiFailure(http.StatusConflict, "the daemon could not confirm delivery").WithCode(&unconfirmed).IntoResponse()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { test.answer.Send(w) }))
+			defer daemon.Close()
+			api, err := client.NewHttpDaemonClient(daemon.URL, "refusal-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, answered := api.PreflightNewSession(t.Context(), &client.NewSessionPreflightRequest{})
+			if answered == nil {
+				t.Fatal("the daemon's failure reached the client as a success")
+			}
+			want := test.refused
+			if want == "" {
+				want = "Prerequisite check failed: " + answered.Error()
+			}
+
+			dashboard := wzNewDashboard(config(), core.NewStateState())
+			readyOpenNewWizard(dashboard)
+			for range 3 {
+				readyKey(dashboard, key(tea.KeyEnter))
+			}
+			if check, ok := dashboard.TakePrerequisiteCheck(); !ok || !isPreflightCreateSession(check) {
+				t.Fatalf("the review did not ask for its creation check: %s", wzDebug(check))
+			}
+			failure := PrerequisiteFailure(answered)
+			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, &failure)
+			terminal := newWizardsTerminal(200, 30)
+			terminal.draw(dashboard)
+			review := wzModalText(terminal.lines(), "New session")
+			wzContains(t, review, want)
+			if strings.Count(review, "Prerequisite check failed") > 1 || (test.refused != "" && strings.Contains(review, "Prerequisite check failed")) {
+				t.Errorf("daemon answer %q: review says\n%s", answered.Error(), review)
+			}
+			if launch, _ := newWizard(dashboard).LaunchError(); launch != want {
+				t.Errorf("daemon answer %q: launch screen %q, want %q", answered.Error(), launch, want)
+			}
+		})
 	}
 }
 
@@ -1061,7 +1122,18 @@ func projectPickerURLEnterCreatesOneRepositoryAndAdvancesToReview(t *testing.T) 
 	}
 	created := config()
 	id := slices.Sorted(maps.Keys(created.Bundles))[0]
-	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, id)
+	requestID := awaitedProject(dashboard)
+	notice := core.GitURLCredentialsRemoved().English()
+	dashboard.ApplyCreatedBundle(requestID, created, id, &notice)
+	if shown, ok := dashboard.Notice(); !ok || shown != notice {
+		t.Fatalf("notice %q (%t), want the creation's notice", shown, ok)
+	}
+	// A repeated (stale) answer leaves the notice alone.
+	stale := "stale"
+	dashboard.ApplyCreatedBundle(requestID, created, id, &stale)
+	if shown, _ := dashboard.Notice(); shown != notice {
+		t.Fatalf("notice %q after a stale answer, want %q", shown, notice)
+	}
 	capturedDrawn(dashboard, 100, 30)
 	wizard := projectWizard(dashboard)
 	if wizard.step != WizardStepReview {
@@ -2765,7 +2837,7 @@ func TestRecentMountEntryUsesAddValidationAndReturnsToReview(t *testing.T) {
 	terminal := newWizardsTerminal(120, 30)
 	terminal.draw(dashboard)
 	wzNotContains(t, strings.Join(terminal.lines(), "\n"), "Recent on this host:")
-	newWizard(dashboard).mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(dashboard, "/opt/cache")
 	terminal.draw(dashboard)
 	newWizard(dashboard).form.Focus(WizardControlMountHistory)
 	if action := readyKey(dashboard, key(tea.KeyEnter)); !isValidateMountSource(action) {
@@ -2783,6 +2855,17 @@ func TestRecentMountEntryUsesAddValidationAndReturnsToReview(t *testing.T) {
 	}
 }
 
+// setWizardMountHistory is the dashboard's stored recent sources for the open
+// wizard's target host, as a history read delivers them.
+func setWizardMountHistory(dashboard *DashboardState, sources ...string) {
+	wizard := dashboard.openWizard()
+	host, ok := core.MountHistoryHost(dashboard.config.Get().Targets[wizard.TargetID(dashboard)])
+	if !ok {
+		panic("the open wizard's target keeps no mount history")
+	}
+	dashboard.ApplyMountHistory(map[string][]string{host: sources})
+}
+
 func isValidateMountSource(action DashboardAction) bool {
 	_, ok := action.(DashboardActionValidateMountSource)
 	return ok
@@ -2793,31 +2876,31 @@ func TestRecentMountListFiltersAttachedSourcesAndScrolls(t *testing.T) {
 	for n := range 8 {
 		history = append(history, fmt.Sprintf("/opt/recent-%d", n))
 	}
-	mounts := newMountWizard(history)
+	mounts := newMountWizard()
 	mounts.mounts = append(mounts.mounts, core.AdditionalMount{
 		Source:      "/opt/recent-0",
 		Destination: "/mnt/recent-0",
 		Access:      core.MountAccessRo,
 	})
-	if available := mounts.availableHistory(); len(available) != 7 || available[0] != "/opt/recent-1" {
+	if available := mounts.availableHistory(history); len(available) != 7 || available[0] != "/opt/recent-1" {
 		t.Fatalf("available history %q", available)
 	}
 	editing := 0
 	mounts.editingMount = &editing
-	if available := mounts.availableHistory(); len(available) != 8 {
+	if available := mounts.availableHistory(history); len(available) != 8 {
 		t.Fatalf("available history %q, want all 8 while editing", available)
 	}
 
 	dashboard := dashboardAtMountEditor("")
-	newWizard(dashboard).mounts.history = mounts.history
+	setWizardMountHistory(dashboard, history...)
 	terminal := newWizardsTerminal(120, 30)
 	terminal.draw(dashboard)
 	newWizard(dashboard).form.Focus(WizardControlMountHistory)
 	for range 7 {
 		readyKey(dashboard, key(tea.KeyDown))
 	}
-	if selection := wizardMounts(dashboard).historySelection; selection != 7 {
-		t.Fatalf("history selection %d, want 7", selection)
+	if selected := wizardMounts(dashboard).historySelected; selected != "/opt/recent-7" {
+		t.Fatalf("history selection %q, want /opt/recent-7", selected)
 	}
 	terminal.draw(dashboard)
 	lines := terminal.lines()
@@ -2828,10 +2911,156 @@ func TestRecentMountListFiltersAttachedSourcesAndScrolls(t *testing.T) {
 	wzContains(t, strings.Join(small.lines(), "\n"), "/opt/recent-7")
 }
 
+// The recent sources a mount editor offers are the dashboard's history for
+// the target's host as it is now, not a copy taken when the target was
+// chosen: the wizard opens before its read of the stored history answers, and
+// a later reload can replace the history. Fresh history shows at once and
+// changes nothing the person did: what they typed, the mounts they added and
+// the source the cursor is on.
+func TestRecentMountSuggestionsFollowTheCurrentHistory(t *testing.T) {
+	text := func(d *DashboardState) string {
+		terminal := newWizardsTerminal(120, 30)
+		terminal.draw(d)
+		return strings.Join(terminal.lines(), "\n")
+	}
+	history := func(d *DashboardState, host string, sources ...string) {
+		d.ApplyMountHistory(map[string][]string{host: sources})
+	}
+	// follow runs the same story on whichever wizard reached an open mount
+	// editor on a target of host "local" before any history was stored.
+	follow := func(t *testing.T, d *DashboardState, mountWizard func() *MountWizard) {
+		t.Helper()
+		wzNotContains(t, text(d), "Recent on this host:")
+		history(d, "local", "/opt/a", "/opt/b", "/opt/c")
+		wzContains(t, text(d), "/opt/a")
+
+		// The person adds /opt/b, types an entry and moves to /opt/c, the
+		// second row of the sources that are left.
+		mounts := mountWizard()
+		mounts.mounts = append(mounts.mounts, core.AdditionalMount{Source: "/opt/b", Destination: "/mnt/b", Access: core.MountAccessRo})
+		mounts.source = chat.PathInputFromValue("/typed/source")
+		mounts.destination = chat.PathInputFromValue("/typed/destination")
+		d.openWizard().FormMut().Focus(WizardControlMountHistory)
+		readyKey(d, key(tea.KeyDown))
+		unchanged := func(when string) {
+			t.Helper()
+			mounts := mountWizard()
+			if mounts.source.String() != "/typed/source" || mounts.destination.String() != "/typed/destination" ||
+				len(mounts.mounts) != 1 || mounts.historySelected != "/opt/c" {
+				t.Fatalf("%s: source %q, destination %q, %d mounts, cursor %q", when,
+					mounts.source.String(), mounts.destination.String(), len(mounts.mounts), mounts.historySelected)
+			}
+		}
+		unchanged("before fresh history")
+
+		// A read answers with new rows ahead of the cursor, and /opt/b still
+		// attached stays out of the list.
+		history(d, "local", "/opt/n1", "/opt/a", "/opt/b", "/opt/c")
+		unchanged("after a history read")
+		if got := mounts.availableHistory(d.mountHistoryFor(d.openWizard().TargetID(d))); !slices.Equal(got, []string{"/opt/n1", "/opt/a", "/opt/c"}) {
+			t.Fatalf("suggestions %q", got)
+		}
+
+		// A reload of the dashboard's state, as after a lifecycle operation.
+		state := *d.state.Get()
+		state.MountHistory = core.NewSnapshotMap[string, []string]()
+		state.MountHistory.Insert("local", []string{"/opt/n2", "/opt/n1", "/opt/a", "/opt/b", "/opt/c"})
+		d.SetState(state)
+		unchanged("after a state reload")
+		if got := mounts.availableHistory(d.mountHistoryFor(d.openWizard().TargetID(d))); !slices.Equal(got, []string{"/opt/n2", "/opt/n1", "/opt/a", "/opt/c"}) {
+			t.Fatalf("suggestions %q after a state reload", got)
+		}
+
+		d.openWizard().FormMut().Focus(WizardControlMountHistory)
+		if action := readyKey(d, key(tea.KeyEnter)); !isValidateMountSource(action) {
+			t.Fatalf("action %s, want a mount source validation", wzDebug(action))
+		}
+		if source := mountWizard().source.String(); source != "/opt/c" {
+			t.Fatalf("the cursor chose %q, want /opt/c", source)
+		}
+	}
+	addDirectory := func(d *DashboardState) {
+		d.openWizard().FormMut().Focus(WizardControlAdd)
+		readyKey(d, key(tea.KeyEnter))
+	}
+
+	t.Run("new session whose target step passed before the history answered", func(t *testing.T) {
+		d := dashboardAtMountEditor("")
+		follow(t, d, func() *MountWizard { return wizardMounts(d) })
+	})
+	t.Run("resume", func(t *testing.T) {
+		d := dashboardWithSession(stoppedSession())
+		d.BeginResumeFor("session-1")
+		readyKey(d, key(tea.KeyEnter))
+		readyKey(d, key(tea.KeyEnter))
+		if step := resumeWizard(d).step; step != WizardStepReview {
+			t.Fatalf("step %v, want Review", step)
+		}
+		addDirectory(d)
+		follow(t, d, func() *MountWizard { return &resumeWizard(d).mounts })
+	})
+	t.Run("switching target", func(t *testing.T) {
+		configuration := config()
+		configuration.Targets["box"] = core.TargetTemplateSshPodman{
+			SSH:               core.SshConnection{Host: "box"},
+			ContainerTemplate: *configuration.Targets["podman"].Container(),
+		}
+		d := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(d)
+		readyKey(d, key(tea.KeyEnter))
+		if step := newWizard(d).step; step != WizardStepTarget {
+			t.Fatalf("step %v, want Target", step)
+		}
+		// Each host's history is what the dashboard holds for it when the
+		// target step is left and while the editor is open.
+		d.ApplyMountHistory(map[string][]string{"local": {"/opt/local"}, "box": {"/opt/box"}})
+		for newWizard(d).target != "box" {
+			before := newWizard(d).target
+			readyKey(d, key(tea.KeyDown))
+			if newWizard(d).target == before {
+				t.Fatalf("the target stays %q", before)
+			}
+		}
+		for step := newWizard(d).step; step != WizardStepReview; step = newWizard(d).step {
+			readyKey(d, key(tea.KeyEnter))
+		}
+		addDirectory(d)
+		suggestions := func() []string {
+			return wizardMounts(d).availableHistory(d.mountHistoryFor(newWizard(d).target))
+		}
+		if got := suggestions(); !slices.Equal(got, []string{"/opt/box"}) {
+			t.Fatalf("suggestions %q, want the box's", got)
+		}
+		d.ApplyMountHistory(map[string][]string{"local": {"/opt/local"}, "box": {"/opt/box", "/opt/box-new"}})
+		if got := suggestions(); !slices.Equal(got, []string{"/opt/box", "/opt/box-new"}) {
+			t.Fatalf("suggestions %q, want the box's current", got)
+		}
+		wzNotContains(t, text(d), "/opt/local")
+	})
+	t.Run("move", func(t *testing.T) {
+		session := runningSession()
+		session.HarnessKind = core.HarnessKindClaude
+		session.LastProfile = "claude-1"
+		d := dashboardWithSession(session)
+		d.FocusSessions()
+		wzAction(t, d.beginMove(), DashboardActionNone{})
+		w := resumeWizard(d)
+		w.picker.profile = ProfileChoice{}
+		w.picker.focusedProvider = core.QuotaProviderOpenAI{}
+		chooseMoveProvider(t, d)
+		draw := drawMoveProvider(t, d)
+		if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+			t.Fatal("expected preparation")
+		}
+		addDirectory(d)
+		follow(t, d, func() *MountWizard { return &resumeWizard(d).mounts })
+	})
+}
+
 func TestRecentMountSingleClickSelectsAndDoubleClickValidates(t *testing.T) {
 	dashboard := dashboardAtMountEditor("")
 	advance := stopClickClock(dashboard)
-	newWizard(dashboard).mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(dashboard, "/opt/cache")
 	terminal := newWizardsTerminal(120, 30)
 	wzAction(t, clickProjectText(t, dashboard, terminal, "/opt/cache"), DashboardActionNone{})
 	if !wizardMounts(dashboard).source.IsEmpty() {
@@ -2852,7 +3081,7 @@ func TestRecentMountEntryWorksInMoveWizard(t *testing.T) {
 	dashboard.BeginResumeFor("session-1")
 	wizard := resumeWizard(dashboard)
 	wizard.step = WizardStepMounts
-	wizard.mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(dashboard, "/opt/cache")
 	terminal := newWizardsTerminal(120, 30)
 	terminal.draw(dashboard)
 	resumeWizard(dashboard).form.Focus(WizardControlMountHistory)
@@ -3053,6 +3282,31 @@ func rawConversionPreview() core.RawConversionPreview {
 		UntrackedBytes:       2_621_440,
 		HostCheckoutRetained: true,
 	}
+}
+
+// wzModalText is the body of the modal whose title contains title, its rows
+// joined and their whitespace runs collapsed to single spaces, so a sentence
+// the modal wraps reads as one.
+func wzModalText(lines []string, title string) string {
+	var body []string
+	left, right := -1, -1
+	for _, line := range lines {
+		cells := []rune(line)
+		if left < 0 {
+			at := strings.Index(line, title)
+			if at < 0 {
+				continue
+			}
+			left = len([]rune(line[:strings.LastIndex(line[:at], "╭")]))
+			right = left + slices.Index(cells[left:], '╮')
+			continue
+		}
+		if right >= len(cells) || cells[left] == '╰' {
+			break
+		}
+		body = append(body, string(cells[left+1:right]))
+	}
+	return wzSpacedText(body)
 }
 
 // wzSpacedText is the lines joined and their whitespace runs collapsed to
@@ -3831,7 +4085,7 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 			t.Fatalf("before the project's answer: step %v, locked %t", wizard.step, wizard.InputLocked())
 		}
 		if step == WizardStepNewBundle {
-			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel")
+			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel", nil)
 		} else {
 			dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", "/work/new")
 		}
@@ -4123,7 +4377,7 @@ func TestAMovePreparationReachesACoveredReview(t *testing.T) {
 		coverWizard(dashboard)
 		applied := false
 		if failed {
-			applied = dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable")
+			applied = dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable"))
 		} else {
 			applied = dashboard.ApplyMovePreparation(requestID, movePreparation())
 		}
@@ -4382,7 +4636,7 @@ func TestAWizardWaitingForItsProjectPassesNoStep(t *testing.T) {
 		dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
 		dashboard.TakePrerequisiteCheck()
 		if step == WizardStepNewBundle {
-			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel")
+			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel", nil)
 		} else {
 			dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", "/old/folder")
 		}
@@ -4456,7 +4710,7 @@ func TestAReloadKeepsTheProjectBeingCreated(t *testing.T) {
 				} else {
 					reloaded.Bundles = maps.Clone(reloaded.Bundles)
 					reloaded.Bundles["zeta"] = reloaded.Bundles["hel"]
-					dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "zeta")
+					dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "zeta", nil)
 				}
 
 				wizard = newWizard(dashboard)
@@ -4518,7 +4772,7 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 		took func(wizard *NewWizard) bool
 	}{
 		"created project": {create, func(dashboard *DashboardState, id uint64) {
-			dashboard.ApplyCreatedBundle(id, *dashboard.config.Get(), "hel")
+			dashboard.ApplyCreatedBundle(id, *dashboard.config.Get(), "hel", nil)
 		}, func(wizard *NewWizard) bool { return wizard.step == WizardStepReview }},
 		"created folder": {create, func(dashboard *DashboardState, id uint64) {
 			dashboard.ApplyCreatedProjectDirectory(id, "me/created", "/work/created")
@@ -5292,7 +5546,7 @@ func wzPreparationRequest(t testing.TB, action DashboardAction, context string) 
 func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	requestID := openMoveReview(t, dashboard)
-	if !dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable") {
+	if !dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable")) {
 		t.Fatal("the failure applies")
 	}
 
@@ -5303,7 +5557,7 @@ func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing
 	if mode.preparing || mode.preparation != nil {
 		t.Fatal("the failed preparation is neither running nor ready")
 	}
-	if mode.preparationError != PreparationIssueFailed("destination is unavailable") {
+	if mode.preparationError != PreparationIssueFailed("Move preparation failed: destination is unavailable") {
 		t.Fatalf("error %v", mode.preparationError)
 	}
 
@@ -5397,7 +5651,7 @@ func TestStaleMovePreparationIsIgnoredAfterCancelAndReopen(t *testing.T) {
 	if dashboard.ApplyMovePreparation(oldRequestID, preparation) {
 		t.Fatal("a cancelled move's preparation was applied")
 	}
-	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, "late failure") {
+	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, errors.New("late failure")) {
 		t.Fatal("a cancelled move's failure was applied")
 	}
 
@@ -5565,6 +5819,14 @@ func TestNewSessionDefaultsToTheLatestSizeOnItsHostAndClampsToCapacity(t *testin
 	readyOpenNewWizard(dashboard)
 	readyKey(dashboard, key(tea.KeyEnter))
 	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 12, MemoryBytes: 36 * gib})
+
+	// A size the daemon remembers while the wizard is open is the default
+	// from then on; nothing of the wizard's own holds the old one.
+	reloaded := *dashboard.state.Get()
+	reloaded.ContainerSizes = core.NewSnapshotMap[string, core.HostContainerSize]()
+	reloaded.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 8, MemoryBytes: 24 * gib})
+	dashboard.SetState(reloaded)
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 8, MemoryBytes: 24 * gib})
 }
 
 // wzDefaultSizeIs fails t unless the draft shows want as its default size
@@ -8240,7 +8502,7 @@ func newTabCreatesARepositoryOrTakesTheExistingOne(t *testing.T) {
 	create.UseExisting = true
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create, RequestID: awaitedProject(dashboard)})
 	created := config()
-	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, slices.Sorted(maps.Keys(created.Bundles))[0])
+	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, slices.Sorted(maps.Keys(created.Bundles))[0], nil)
 	if step := projectWizard(dashboard).step; step != WizardStepReview {
 		t.Fatalf("step %v, want Review", step)
 	}
@@ -9231,7 +9493,7 @@ func addMoveReviewDirectory(t *testing.T, d *DashboardState) {
 	w := resumeWizard(d)
 	w.form.Focus(WizardControlAdd)
 	readyKey(d, key(tea.KeyEnter))
-	w.mounts.history = []string{"/opt/cache"}
+	setWizardMountHistory(d, "/opt/cache")
 	w.form.Focus(WizardControlMountHistory)
 	if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
 		t.Fatal("expected mount validation")
@@ -9584,7 +9846,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	pressBack(t, d)
 	draw = drawMoveProvider(t, d)
-	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", errors.New("redraw refused")), DashboardActionNone{})
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", core.RefusalUnusable("redraw refused").WithCode(core.WorkspaceLaunchRefusedCode)), DashboardActionNone{})
 	if w.step != WizardStepReview || w.destinationProfile() != "" || w.preparing || w.preparation != nil {
 		t.Fatalf("failed redraw retained old account: step %v choice %+v", w.step, w.picker.profile)
 	}
@@ -11108,5 +11370,130 @@ func TestMoveProviderChangedReopensOnlySameSourceWithoutModal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWizardDaemonFailureText(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		want    string
+		refused bool
+	}{
+		{&client.HttpApiError{Status: 409, Message: "Choose another."}, "Choose another.", true},
+		{errors.New("offline"), "offline", false},
+	} {
+		check := func(view, prefix string) {
+			t.Helper()
+			want := prefix + tc.want
+			if tc.refused {
+				want = tc.want
+				if strings.Contains(view, prefix) {
+					t.Errorf("unexpected %q before refusal:\n%s", prefix, view)
+				}
+			}
+			if !strings.Contains(view, want) || strings.Contains(view, "HTTP 409") {
+				t.Errorf("want %q:\n%s", want, view)
+			}
+		}
+
+		d := dashboardWithSession(runningSession())
+		request := openMoveReview(t, d)
+		d.SetMovePreparationFailed("session-1", request, tc.err)
+		check(strings.Join(capturedDrawn(d, 140, 40), "\n"), "Move preparation failed: ")
+
+		d = museAutoReview(t, "pair", nil)
+		action, _ := d.TakePrerequisiteCheck()
+		d.ApplyProviderProfileSelection(action.(DashboardActionSelectProviderProfile).Generation, "", tc.err)
+		check(museReviewText(d), "Could not select profile: ")
+
+		d = dashboardAtLocalProjectStep("/work/newer")
+		typeSource(d, "/work/newer")
+		readyKey(d, key(tea.KeyEnter))
+		d.ApplyProjectDirectoryValidation(newWizard(d).projectDirectory.String(), tc.err)
+		wzContains(t, strings.Join(capturedDrawn(d, 140, 40), "\n"), "Error: "+tc.want)
+	}
+}
+
+// "New session with these settings" opens the new-session wizard when the
+// copy cannot be built. The wizard has no step for the settings the copy
+// carries, so it must keep them: its account draw and its launch withhold
+// GitHub credentials as the copied session did, and the notice says what
+// carries over. Holding the wizard for the Git identity check must not lose
+// them or launch the copy instead, and the next plain wizard starts without
+// them.
+func TestNewSessionLikeWizardFallbackKeepsCarriedSettings(t *testing.T) {
+	for _, gitCheck := range []bool{false, true} {
+		source := runningSession()
+		source.BundleID = "retired-project"
+		source.NoProjectMemory = true
+		source.NoGithubEvents = true
+		source.NoGithubCredentials = true
+		dashboard := dashboardWithSession(source)
+		if gitCheck {
+			dashboard.RequireGitIdentityCheck()
+			wzAction(t, dashboard.beginNewSessionLike(source.ID), DashboardActionCheckGitIdentity{})
+			// The copy becomes possible while the check runs, as when the
+			// availability refresh it asked for reports the runtime back. The
+			// person was told they would choose new settings, so the wizard
+			// still opens.
+			bundles := dashboard.config.Mut().Bundles
+			bundles[source.BundleID] = bundles["hel"]
+			if _, err := dashboard.newSessionLikeRequest(&source); err != nil {
+				t.Fatalf("the copy can be built now: %v", err)
+			}
+			dashboard.ApplyGitIdentityCheck(client.GitIdentity{Name: wzPtr("Ada"), Email: wzPtr("ada@example.test")}, nil)
+			if followup, launched := dashboard.TakeGitIdentityFollowup().(DashboardActionCreateSession); launched {
+				t.Fatalf("the check launched %+v instead of opening the wizard", followup)
+			}
+		} else {
+			dashboard.beginNewSessionLike(source.ID)
+		}
+		if _, ok := dashboard.mode.(ModeNew); !ok {
+			t.Fatalf("git check %v: mode %T, want the new-session wizard", gitCheck, dashboard.mode)
+		}
+		notice, _ := dashboard.notices.Current()
+		for _, sentence := range []string{
+			"Project retired-project is no longer configured.",
+			"Like the copied session, the new session starts with no project memory.",
+			"Like the copied session, the new session receives no GitHub events.",
+			"Like the copied session, the new session gets no GitHub credentials.",
+		} {
+			if !strings.Contains(notice, sentence) {
+				t.Errorf("git check %v: notice %q does not say %q", gitCheck, notice, sentence)
+			}
+		}
+
+		wizard := newWizard(dashboard)
+		wizard.step = WizardStepTarget
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: source.LastProfile, provider: core.QuotaProviderOther{Value: "provider"}}
+		if request := wizard.providerSelectionRequest(dashboard); request == nil || !request.NoGithubCredentials {
+			t.Errorf("git check %v: account draw %+v, want it to withhold GitHub credentials", gitCheck, request)
+		}
+		create, ok := dashboard.createSessionActionWithoutClosing(wizard).(DashboardActionCreateSession)
+		if !ok {
+			t.Fatal("create")
+		}
+		carried := create.Carried
+		if !carried.NoProjectMemory || !carried.NoGithubEvents || !carried.NoGithubCredentials {
+			t.Errorf("git check %v: launch carries %+v, want all three settings", gitCheck, carried)
+		}
+		if launch := DashboardActionAnnotateLaunchNotice(create, "Launching…"); !strings.Contains(launch,
+			"Launching… Like the copied session, the new session starts with no project memory.") {
+			t.Errorf("git check %v: launch notice %q", gitCheck, launch)
+		}
+
+		dashboard.mode = ModeDashboard{}
+		dashboard.beginNewWizard()
+		plain, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession)
+		if !ok || plain.Carried != (CarriedLaunchSettings{}) {
+			t.Fatalf("git check %v: a plain wizard carries %+v", gitCheck, plain.Carried)
+		}
+	}
+}
+
+func TestProjectDisplayWizardSource(t *testing.T) {
+	url := "https://host/repo?access_token=secret"
+	if got := repositorySource(&core.ProjectRepository{Github: &url}); got != "https://host/repo" {
+		t.Fatalf("wizard source = %q", got)
 	}
 }

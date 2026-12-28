@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -93,13 +94,16 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		host.TargetTemplateID = id
 	}
 	bare := destination != nil && core.IsBareProjectTarget(destination)
-	if !bare && request.MoveSessionID == nil {
-		host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
+	if request.MoveSessionID == nil {
+		host.NoGithubCredentials = request.NoGithubCredentials
+		if !bare {
+			host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
+		}
 	}
-	// A Move is decided from the selection preparation seals, by the one
-	// function preparation uses: whether it keeps the session's environment
-	// and which attached directories it opens depend on its size and mounts
-	// as much as on its target.
+	// A Move is decided from the selection preparation seals, by the
+	// functions preparation uses: whether it keeps the session's
+	// environment, replaces its container, and which attached directories it
+	// opens depend on its size and mounts as much as on its target.
 	if request.MoveSessionID != nil {
 		selection := core.MoveSelection{
 			SessionID:               *request.MoveSessionID,
@@ -108,24 +112,57 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			ResourceAllocation:      request.ResourceAllocation,
 			ClearResourceAllocation: request.ClearResourceAllocation,
 		}
-		snapshot := controller.Controller{Config: config, State: current.state}
-		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.containerHostLimits(&config, current.targetID))
-		if err != nil {
-			return "", core.RefusalPrecondition(err.Error())
-		}
 		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
 			return "", err
 		}
-		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, resolved.InPlace)
+		snapshot := controller.Controller{Config: config, State: current.state}
+		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.moveHostLimits(ctx, &config))
+		if err != nil {
+			if _, refused := core.RefusalOf(err); refused || ctx.Err() != nil {
+				return "", err
+			}
+			return "", core.RefusalPrecondition(err.Error())
+		}
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
+		defer executor.CancelOnDrop().Cancel()
+		replacement, err := blockingTask(ctx, "plan Move container replacement", func() (*core.ContainerUpgradePreview, error) {
+			// Preparation alone refuses a held account (#3078).
+			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor, nil)
+		})
+		if err != nil {
+			return "", err
+		}
+		providerOf := func(profile core.HarnessProfile) (core.QuotaProvider, error) {
+			return blocking(ctx, func() (core.QuotaProvider, error) {
+				return profile.QuotaProvider(), nil
+			})
+		}
+		// A replacement relaunches the session's current profile, and
+		// preparation refuses any other, so Auto resolves to it.
+		if replacement != nil {
+			id := current.source.LastProfile
+			if profile, ok := config.Profiles[id]; request.ProfileID == nil && ok {
+				provider, err := providerOf(profile)
+				if err != nil {
+					return "", err
+				}
+				if provider == request.Provider {
+					request.ProfileID = &id
+				}
+			}
+			if request.ProfileID == nil || *request.ProfileID != id {
+				return "", controller.ContainerSettingsWithProfileMoveRefusal()
+			}
+		}
+		keeps := resolved.InPlace || replacement != nil
+		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, keeps)
 		if err != nil {
 			return "", err
 		}
 		var bundle *core.ProjectBundle
-		if !bare {
-			host.HasAdditionalMounts = len(resolved.Mounts) != 0
-			if resolved.InPlace {
-				bundle = current.bundle
-			}
+		host.HasAdditionalMounts = resolved.AttachesDirectories
+		if !bare && keeps {
+			bundle = current.bundle
 		}
 		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)
@@ -140,9 +177,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if !ok {
 				return "", core.RefusalPreconditionf("profile %s is not eligible for this Move", *request.ProfileID)
 			}
-			provider, err := blocking(ctx, func() (core.QuotaProvider, error) {
-				return profile.QuotaProvider(), nil
-			})
+			provider, err := providerOf(profile)
 			if err != nil {
 				return "", err
 			}
@@ -150,7 +185,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
 			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
-				return "", core.RefusalPreconditionMsg(reason)
+				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
 			}
 			if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
 				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
@@ -252,6 +287,9 @@ func (r *RuntimeState) StoredSessionMetadata(ctx context.Context) (client.Stored
 func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID string, items int) (*core.MaterializedSession, error) {
 	return blocking(ctx, func() (*core.MaterializedSession, error) {
 		session, _, err := store.LoadMaterializedProjectionTail(sessionID, items)
+		if err == nil && session != nil {
+			err = nameStoredMessages(session.Transcript)
+		}
 		return session, err
 	})
 }
@@ -259,7 +297,13 @@ func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID strin
 // Rust: `DashboardBackend::stored_transcript_item`.
 func (r *RuntimeState) StoredTranscriptItem(ctx context.Context, sessionID string, stableID string) (*core.TranscriptItem, error) {
 	return blocking(ctx, func() (*core.TranscriptItem, error) {
-		return store.LoadMaterializedTranscriptItem(sessionID, stableID)
+		item, err := store.LoadMaterializedTranscriptItem(sessionID, stableID)
+		if err != nil || item == nil {
+			return item, err
+		}
+		items := []*core.TranscriptItem{item}
+		err = nameStoredMessages(items)
+		return items[0], err
 	})
 }
 
@@ -282,10 +326,12 @@ func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor
 	history := r.feed.Lock()
 	reply := history.sessionTail(&cursor, sessionID)
 	var parked *core.SessionRecord
+	var state core.StateState
 	if reply.Kind == wiretypes.SessionTailReplyNoTail {
 		snapshot := history.snapshot(cursor.Sequence)
 		if record := snapshot.Records.GetShared(sessionID); parkedRoot(record, &snapshot.Subagents) {
 			parked = record
+			state = core.StateState{Sessions: snapshot.Records, Subagents: snapshot.Subagents}
 		}
 	}
 	r.feed.Unlock()
@@ -301,7 +347,8 @@ func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor
 		// serve as the base for deltas from the requested cursor.
 		return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired}, nil
 	}
-	return wiretypes.SessionTailReplyOf(tail), nil
+	named := namedTail(*tail, &state)
+	return wiretypes.SessionTailReplyOf(&named), nil
 }
 
 // DecisionCardsAt is the open Decision Cards at cursor; false when the daemon
@@ -470,11 +517,10 @@ func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string
 
 // Rust: `DashboardBackend::set_session_container_settings`.
 func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	mountHistory := settings.MountHistory
 	preview, found, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
-		ResourceAllocation: settings.ResourceAllocation,
-		Mounts:             settings.Mounts,
-		MountHistory:       &mountHistory,
+		ResourceAllocation:    settings.ResourceAllocation,
+		Mounts:                settings.Mounts,
+		ForgottenMountSources: settings.ForgottenMountSources,
 	})
 	if err != nil {
 		return client.ContainerSettingsResponse{}, err

@@ -37,13 +37,21 @@ import (
 
 type AdoptionControl struct {
 	Cancelled     context.Context
-	Progress      *async.WatchSender[*[]l10n.Message]
+	Progress      *async.WatchSender[sessionruntime.AdoptionWait]
 	Installed     *async.OneshotSender[AdoptionPublication]
 	LifecycleGate *core.RecoveryGate
 	// Chosen receives the adviceResource of the worker being adopted. It is
 	// stored before Progress can report, so advice given during the wait names
 	// that worker even when the request named none.
 	Chosen *atomic.Pointer[string]
+}
+
+func (control *AdoptionControl) enterForeground(ctx context.Context, sessionID string, label l10n.Text, executor core.CommandExecutor) (*core.ForegroundAdmission, error) {
+	return control.LifecycleGate.EnterForegroundWithProgress(ctx, sessionID, label, executor.CancellationRequested, func(blocker l10n.Message) {
+		if control.Progress != nil {
+			control.Progress.SendReplace(sessionruntime.AdoptionWait{Blockers: []l10n.Message{blocker}})
+		}
+	})
 }
 
 type AdoptionPublication struct {
@@ -72,6 +80,9 @@ type OrphanScan struct {
 	Warnings             []l10n.Message
 	InstanceID           string
 	HiddenOtherInstances int
+	// unplaced is the bare SSH workers that settleBareWorkspaces left out
+	// because no usable workspace is known for them.
+	unplaced []core.RecoveryCandidate
 }
 
 // In is the scan as the daemon answers it, with its warnings and the reasons
@@ -128,23 +139,33 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 		return scan
 	}
 	c.finishOrphanScan(&scan, allInstances)
-	// Only the listing warns: a command for one worker reports its own
-	// unread marker when it chooses it. A row of a session that Mjolnir still
-	// tracks can only be destroyed, which needs no marker.
-	for _, candidate := range scan.Candidates {
-		if candidate.Unread == nil || candidate.TrackedSession != nil {
-			continue
-		}
-		switch candidate.Unread.Record {
-		case core.RecoveryRecordOwnership:
-			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
-		case core.RecoveryRecordWorkspace:
-			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
+	// Only the listing warns about every worker: a command for one worker
+	// reports its own unread records when it chooses it, and noManagedOrphan
+	// those of the left-out workers it was asked for.
+	for _, candidate := range slices.Concat(scan.Candidates, scan.unplaced) {
+		if warning, ok := unreadWarning(&candidate); ok {
+			scan.Warnings = append(scan.Warnings, warning)
 		}
 	}
 	return scan
+}
+
+// unreadWarning is the warning that the scan could not read a worker's
+// records, which its adoption needs. A row of a session that Mjolnir still
+// tracks can only be destroyed, which needs no marker, so it gets none.
+func unreadWarning(candidate *core.RecoveryCandidate) (l10n.Message, bool) {
+	if candidate.Unread == nil || candidate.TrackedSession != nil {
+		return l10n.Message{}, false
+	}
+	switch candidate.Unread.Record {
+	case core.RecoveryRecordOwnership:
+		return l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
+			candidate.TargetTemplateID, recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause), true
+	case core.RecoveryRecordWorkspace:
+		return l10n.Msg("target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s",
+			candidate.TargetTemplateID, recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause), true
+	}
+	panic(fmt.Sprintf("unknown recovery record %q", candidate.Unread.Record))
 }
 
 // recoveryScanGroups is the configured targets in sorted order, with the ones
@@ -274,8 +295,8 @@ func ownsPreparedDestination(moves []core.MoveOperation, candidate *core.Recover
 func moveHeldNote(candidate *core.RecoveryCandidate, held *store.MoveHeldEnvironment) l10n.Message {
 	worker := recoveryWorkerName(candidate)
 	if held.Retained {
-		return l10n.Msg("target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s move-sources --session %s",
-			candidate.TargetTemplateID, worker, held.SessionID, recoveryCLIPrefix(), held.SessionID)
+		return l10n.Msg("target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s",
+			candidate.TargetTemplateID, worker, held.SessionID, core.MjCommand("move-sources --session "+held.SessionID))
 	}
 	return l10n.Msg("target %s: %s was left out, because an unfinished Move of session %s still needs it. Let the Move finish or retry it.",
 		candidate.TargetTemplateID, worker, held.SessionID)
@@ -548,12 +569,16 @@ func recoveryEC2Rank(row core.RecoveryCandidate) int {
 // settleBareWorkspaces reports what the scan could not learn about the
 // workspaces of bare SSH workers. It runs last, so that no warning is about a
 // worker a session still names or another instance's hidden worker.
+//
+// A worker without a usable workspace is left out, into scan.unplaced: no
+// command can choose it and report its unread records itself, so the listing
+// and noManagedOrphan report them beside the prefix's warning (#3113).
 func (c *Controller) settleBareWorkspaces(scan *OrphanScan) {
-	type unplaced struct {
+	type refusal struct {
 		reason  error
 		workers int
 	}
-	refused := map[string]unplaced{}
+	refused := map[string]refusal{}
 	kept := scan.Candidates[:0]
 	for _, candidate := range scan.Candidates {
 		bare, isBare := candidate.Locator.(core.TargetLocatorSshBare)
@@ -566,6 +591,7 @@ func (c *Controller) settleBareWorkspaces(scan *OrphanScan) {
 			_, target.reason = configuredBareWorkspace(template, candidate.SessionID)
 			target.workers++
 			refused[candidate.TargetTemplateID] = target
+			scan.unplaced = append(scan.unplaced, candidate)
 			continue
 		}
 		kept = append(kept, candidate)
@@ -618,7 +644,7 @@ func (c *Controller) stateRepresents(candidate *core.RecoveryCandidate) bool {
 // is, because its target may have been changed or removed since.
 //
 // This says whose worker it is, not whose files: deleting a workspace still
-// needs the exact path (DestroyOrphanWorker).
+// needs the exact path that the worker recorded (DestroyOrphanWorker).
 func (c *Controller) placementNames(candidate *core.RecoveryCandidate, sessionID string, placement *store.EnvironmentPlacement) bool {
 	if placement.Target == nil {
 		return false
@@ -724,9 +750,8 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 	stopped := control.Cancelled != nil && control.Cancelled.Err() != nil
 	if result != nil && admission == nil && !stopped && !core.UpgradeIsDraining() && failureOwner != nil {
 		expected := failureOwner
-		var cancelled atomic.Bool
 		owner, stop, enterErr := raceAdoptionStops(ctx, &control, func(ctx context.Context) (*core.ForegroundAdmission, error) {
-			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption failure", core.LifecycleOriginPerson, &cancelled, executor)
+			return control.enterForeground(ctx, sessionID, "adoption failure", executor)
 		})
 		if stop == adoptionNotStopped {
 			var work *core.UpgradeWork
@@ -758,6 +783,12 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	}
 	var record core.SessionRecord
 	var newlyAdopted bool
+	// lookupBundleID is the ID a new record's project was looked up by (an
+	// alias or the canonical ID); empty for a tracked record.
+	// configuredBundle is the config entry the project was built from when
+	// the catalog had no row for it; nil when it came from the catalog.
+	var lookupBundleID string
+	var configuredBundle *core.ProjectBundle
 	if existing, tracked := c.State.Sessions.Get(sessionID); tracked {
 		// Adoption records its session before projection attachment, so a
 		// failed attachment leaves a tracked session that never connected. That
@@ -833,6 +864,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if !ok {
 			return core.RefusalPreconditionf("unknown profile %q", profileID)
 		}
+		lookupBundleID = bundleID
 		canonical, saved, found, err := store.SavedProject(bundleID)
 		if err != nil {
 			return err
@@ -849,6 +881,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 			if err != nil {
 				return err
 			}
+			configuredBundle = &bundle
 		}
 		workspaceID := core.DefaultWorkspaceID
 		if candidate.Ownership != nil {
@@ -867,7 +900,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
-		noGithubCredentials := !c.Config.Github.SessionCredentials
+		noGithubCredentials := c.Config.Github.WithholdsCredentials(false)
 		if candidate.Ownership != nil {
 			noGithubCredentials = candidate.Ownership.NoGithubCredentials
 		}
@@ -946,7 +979,6 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	}
 	control.Chosen.Store(adviceResource(locator))
 	relay.SetAdoptionWaitProgress(control.Progress)
-	var cancelled atomic.Bool
 	needsCut, stop, cutErr := raceAdoptionStops(ctx, control, func(ctx context.Context) (bool, error) {
 		return sessionruntime.AdoptionNeedsCut(ctx, relay, sessionID)
 	})
@@ -994,7 +1026,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if !newlyAdopted {
 			owner, err := adoptionRace(ctx, control, "adoption cancelled", "adoption cancelled for daemon handoff",
 				func(ctx context.Context) (*core.ForegroundAdmission, error) {
-					return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption refusal", core.LifecycleOriginPerson, &cancelled, executor)
+					return control.enterForeground(ctx, sessionID, "adoption refusal", executor)
 				})
 			if err != nil {
 				return err
@@ -1039,7 +1071,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	// or another lifecycle won before this single install decision.
 	installOwner, err := adoptionRace(ctx, control, "adoption cancelled before install; cut discarded", "daemon handoff began before adoption install; cut discarded; rerun recover adopt",
 		func(ctx context.Context) (*core.ForegroundAdmission, error) {
-			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption install", core.LifecycleOriginPerson, &cancelled, executor)
+			return control.enterForeground(ctx, sessionID, "adoption install", executor)
 		})
 	if err != nil {
 		return err
@@ -1105,6 +1137,16 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if !hasTargetDefinition || !stillConfigured || !reflect.DeepEqual(currentTemplate, targetDefinition) {
 			return core.RefusalPreconditionf("target template %q changed or is no longer configured; worker continues running; retry recover adopt selecting its current target template", record.TargetTemplateID)
 		}
+		// RemoveBundle hides the project's catalog row and reads the
+		// sessions under this lock, so the adopted session is either refused
+		// here or seen by a later removal.
+		saved, err := adoptedProjectStillSaved(&locked.config, lookupBundleID, configuredBundle, &record)
+		if err != nil {
+			return err
+		}
+		if !saved {
+			return core.RefusalPreconditionf("project %q changed or is no longer saved; worker continues running; retry recover adopt with --bundle selecting a saved project", record.BundleID)
+		}
 	}
 	handoff, err := core.UpgradeActivityUnlessDraining("adoption install")
 	if err != nil {
@@ -1149,6 +1191,32 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		return l10n.NewError("worker adopted; reattaching failed: %s", err)
 	}
 	return nil
+}
+
+// adoptedProjectStillSaved decides, under the config lock, whether a new
+// adoption's project is still the one it was resolved as. The catalog is
+// read once: a row must be visible, map to the same canonical project and
+// describe the same accepted project (sameAcceptedProject). A removal and a
+// save of another repository under the same ID retires the old row and shows
+// the new one under the ID, so visibility alone is not enough. Without a row,
+// the project must still come from the same config entry. A tracked record
+// whose row vanished has no lookup to repeat and is refused.
+func adoptedProjectStillSaved(config *core.Config, lookupBundleID string, configuredBundle *core.ProjectBundle, record *core.SessionRecord) (bool, error) {
+	if lookupBundleID == "" || record.Project == nil {
+		return false, nil
+	}
+	canonical, current, hidden, found, err := store.CatalogProject(lookupBundleID)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return !hidden && canonical == record.BundleID && sameAcceptedProject(&current, record.Project), nil
+	}
+	if configuredBundle == nil {
+		return false, nil
+	}
+	entry, ok := config.Bundles[lookupBundleID]
+	return ok && entry.SameRepositoryDefinition(*configuredBundle), nil
 }
 
 // adoptionInstallHolders is what an accepted adoption write carries until the
@@ -1285,10 +1353,9 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 	if err := connection.Detach(ctx); err != nil {
 		return l10n.NewError("worker adopted; detaching attachment probe failed: %s", err)
 	}
-	var cancelled atomic.Bool
 	owner, err := adoptionRace(ctx, control, "worker adopted; reattaching interrupted before publication", "worker adopted; reattaching interrupted for daemon handoff",
 		func(ctx context.Context) (*core.ForegroundAdmission, error) {
-			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption connected publication", core.LifecycleOriginPerson, &cancelled, executor)
+			return control.enterForeground(ctx, sessionID, "adoption connected publication", executor)
 		})
 	if err != nil {
 		return err
@@ -1425,9 +1492,11 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		}
 		// A reclaimed record is a tombstone: its retirement already removed
 		// what it owned, so a live resource with the same name is not its own.
+		// A guessed workspace is only a path: the worker never said it uses
+		// it, so no environment there is taken as the worker's (#3162).
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
-			if environment.OwnerSessionID == sessionID &&
+			if candidate.GuessedWorkspace == "" && environment.OwnerSessionID == sessionID &&
 				environment.Placement.Target != nil &&
 				environment.Placement.Target.SameResource(candidate.Locator) {
 				owned = append(owned, environment)
@@ -1477,7 +1546,7 @@ func AdoptionDestroyCommand(sessionID string, target string, resource *string, a
 		return "", err
 	}
 	if record != nil && recordNamesWorker(record, target, resource) {
-		return fmt.Sprintf("%s destroy --session %s", recoveryCLIPrefix(), core.PosixQuote(sessionID)), nil
+		return core.MjCommand("destroy --session " + core.PosixQuote(sessionID)), nil
 	}
 	return RecoveryDestroyCommand(sessionID, target, resource, allInstances), nil
 }
@@ -1499,14 +1568,6 @@ func adviceResource(locator core.TargetLocator) *string {
 	return nil
 }
 
-func recoveryCLIPrefix() string {
-	instance := ""
-	if name, ok := core.InstanceName(); ok {
-		instance = " --instance " + core.PosixQuote(name)
-	}
-	return "mj" + instance
-}
-
 func RecoveryDestroyCommand(sessionID string, target string, resource *string, allInstances bool) string {
 	id := core.PosixQuote(sessionID)
 	quotedTarget := core.PosixQuote(target)
@@ -1517,7 +1578,7 @@ func RecoveryDestroyCommand(sessionID string, target string, resource *string, a
 	if allInstances {
 		scope += " --all-instances"
 	}
-	return fmt.Sprintf("%s recover destroy --session %s --target %s --confirm %s%s", recoveryCLIPrefix(), id, quotedTarget, id, scope)
+	return core.MjCommand(fmt.Sprintf("recover destroy --session %s --target %s --confirm %s%s", id, quotedTarget, id, scope))
 }
 
 // States in which the controller is itself writing the session's locator.
@@ -2240,11 +2301,17 @@ type noOrphanError struct{ core.Refusal }
 func (e noOrphanError) Unwrap() error { return e.Refusal }
 
 // noManagedOrphan says that a scan of one target did not find the worker, with
-// the scan's warnings, which can be the reason.
+// the scan's warnings, which can be the reason. A requested worker that the
+// scan left out for its workspace also gets its unread records named.
 func noManagedOrphan(scan *OrphanScan, sessionID, targetID string, resource *string) error {
 	message := l10n.Msg("no managed orphan %s was found on target %q", sessionID, targetID)
 	if resource != nil {
 		message = l10n.Msg("no managed orphan %s with the resource %q was found on target %q", sessionID, *resource, targetID)
+	}
+	for _, candidate := range scan.unplaced {
+		if warning, ok := unreadWarning(&candidate); ok && requestedOrphan(&candidate, sessionID, resource) {
+			message = l10n.Msg("%s; %s", message, warning)
+		}
 	}
 	for _, warning := range scan.Warnings {
 		message = l10n.Msg("%s; %s", message, warning)

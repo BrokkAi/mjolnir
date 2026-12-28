@@ -29,26 +29,44 @@ func runGit(encoded string) int {
 			fmt.Fprintln(os.Stderr, core.WindowsGitMissingDirectorySentinel)
 			return core.WindowsGitMissingDirectoryStatus
 		}
-		probe, err := core.RunWithInput(exec.Command("git", "-C", path, "rev-parse", "--git-dir"), nil)
+		// --show-toplevel refuses a repository without a work tree, as
+		// the POSIX host's script does; LC_ALL=C keeps Git's words readable.
+		probe := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel")
+		probe.Env = append(os.Environ(), "LC_ALL=C")
+		result, err := core.RunWithInput(probe, nil)
 		if err != nil {
 			return reportMainError(err)
 		}
-		if !probe.Status.Success() {
-			if _, err := os.Stderr.Write(probe.Stderr); err != nil {
+		if !result.Status.Success() {
+			if _, err := os.Stderr.Write(result.Stderr); err != nil {
 				return reportMainError(err)
 			}
-			return probe.Status.ExitCode()
+			return result.Status.ExitCode()
 		}
 		request.Args = []string{"-C", path, "rev-parse", "--verify", "HEAD"}
 	}
 	command := exec.Command("git", request.Args...)
-	command.Env = os.Environ()
-	for name, value := range request.Env {
+	if request.SkipWhenEnvSet != "" {
+		if err := core.ValidateInheritedEnvironmentName(request.SkipWhenEnvSet); err != nil {
+			return reportMainError(err)
+		}
+		// The SSH config read names GIT_SSH_COMMAND on the wire. Git can
+		// also inherit an executable through GIT_SSH.
+		if _, set := os.LookupEnv(request.SkipWhenEnvSet); set || (request.SkipWhenEnvSet == "GIT_SSH_COMMAND" && core.GitSSHEnvironmentSet()) {
+			return 0
+		}
+	}
+	for name := range request.Env {
 		if err := core.ValidateInheritedEnvironmentName(name); err != nil {
 			return reportMainError(err)
 		}
-		command.Env = append(command.Env, name+"="+value)
 	}
+	for _, name := range request.EnvRemove {
+		if err := core.ValidateInheritedEnvironmentName(name); err != nil {
+			return reportMainError(err)
+		}
+	}
+	command.Env = core.ChildEnvironmentForTarget(os.Environ(), request.Env, request.EnvRemove, core.ThisMachineOS())
 	state, err := core.RunInherited(command)
 	if err != nil {
 		return reportMainError(err)

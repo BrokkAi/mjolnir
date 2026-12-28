@@ -34,6 +34,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -418,6 +419,12 @@ type CommandSpec struct {
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
 	SSHDestination *string
+	// storageConnection is the SSH connection (StorageConnectionOf) this
+	// command's storage failures are charged to: set by WithStorageOwner, or
+	// captured when the SSH session is leased, because the executors clear
+	// SSHSession before the command finishes (see StorageConnection).
+	// Executor-local, never persisted in command plans.
+	storageConnection string
 	// writesLocally: this command's own writes land on this machine although
 	// it connects to SSHDestination (SCPDownload), so a full disk it reports
 	// is this machine's. Executor-local, never persisted in command plans.
@@ -431,8 +438,10 @@ type CommandSpec struct {
 	errorPaths errorPaths
 	// stderrPeer is the SSH destination of the second host this command
 	// drives, whose error lines TagPeerStderr marked; empty means none.
+	// stderrPeerConnection is that host's connection (StorageConnectionOf).
 	// Executor-local, never persisted in command plans.
-	stderrPeer string
+	stderrPeer           string
+	stderrPeerConnection string
 	// peerErrorPaths is errorPaths for the second host's errors.
 	peerErrorPaths errorPaths
 	// SSHSession is the shared SSH connection this command runs on as one
@@ -784,7 +793,7 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 	}
 	if c.unsharedSSH {
 		command := c.Clone()
-		command.SSHSession = nil
+		command.releaseSSHSession()
 		command.unsharedSSH = false
 		return &SessionCommand{command: &command}, nil
 	}
@@ -805,7 +814,7 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 		}
 	}
 	command := *c
-	command.SSHSession = nil
+	command.releaseSSHSession()
 	command.SSHSessionProbe = false
 	command.Args = SessionCommandArgs(c.Program, c.Args, ssh, lease)
 	if c.KeepStdinOpen && c.Program == "ssh" {
@@ -992,11 +1001,9 @@ const (
 )
 
 // HostCapacityConnection is one SSH connection of a HostCapacityIdentity:
-// the target, whether it is a Nitro host, and the template storage paths it
-// measures (Rust's `(SshTarget, bool, Vec<String>)`).
+// the target and the template storage paths it measures.
 type HostCapacityConnection struct {
 	SSH   SshTarget
-	Nitro bool
 	Paths []string
 }
 
@@ -1006,8 +1013,7 @@ func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
 
 func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 	return c.SSH.Destination == other.SSH.Destination &&
-		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs) &&
-		c.Nitro == other.Nitro
+		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs)
 }
 
 // HostCapacityIdentity is the stable host probe inputs excluding live
@@ -1015,28 +1021,57 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 // probes and in-flight validity, while executing every live path on
 // periodic, manual and disk-full samples.
 type HostCapacityIdentity struct {
-	Connections        []HostCapacityConnection
+	Connections []HostCapacityConnection
+	// NitroTargetIDs are the host's targets that run Nitro sandboxes, sorted.
+	// A host with any reads the Nitro sandbox pool through every
+	// connection, besides its physical memory.
+	NitroTargetIDs []string
+	// NitroPool is whether the Nitro pool is the host's only memory budget:
+	// every target on it that draws on memory, through any login, is a Nitro
+	// sandbox (targets.CapacityHosts decides). Otherwise the host's physical
+	// memory is its budget for its other containers, and a sandbox must fit
+	// both.
+	NitroPool bool
+	// StorageConnections are the connections (StorageConnectionOf) the host's
+	// storage probes measure through, configured ones then those only a live
+	// session uses. A reading of the host's storage describes the same
+	// connections or none.
+	StorageConnections []string
 	LocalTemplatePaths []string
 }
 
-// Equal reports whether both identities hold the same connections and paths.
+// Equal reports whether both identities hold the same connections, storage
+// connections and paths. The storage connections are part of the schedule's
+// identity so that a round measuring one set of them cannot report after
+// another connection joined and prune what that connection measured.
 func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
 	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
+		slices.Equal(i.NitroTargetIDs, other.NitroTargetIDs) &&
+		i.NitroPool == other.NitroPool &&
+		slices.Equal(i.StorageConnections, other.StorageConnections) &&
 		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
 }
 
+// SamplesNitroPool is whether the host's probes read the Nitro sandbox pool.
+func (i *HostCapacityIdentity) SamplesNitroPool() bool {
+	return i != nil && len(i.NitroTargetIDs) > 0
+}
+
 // SameSource reports whether a reading taken for one identity describes the
-// other: the same connections, each measuring the same kind of memory. Storage
-// paths do not count, because CPU and memory do not depend on them. nil is a
-// host or fleet reached without SSH.
+// other: the same connections, running the same probe. Storage paths do not
+// count, because CPU and memory do not depend on them, and neither do which
+// targets run Nitro sandboxes or whether the pool is the only budget, which
+// decide how a reading is charged, not what it measures. nil is a host or
+// fleet reached without SSH.
 func (i *HostCapacityIdentity) SameSource(other *HostCapacityIdentity) bool {
-	connections := func(identity *HostCapacityIdentity) []HostCapacityConnection {
+	source := func(identity *HostCapacityIdentity) HostCapacityIdentity {
 		if identity == nil {
-			return nil
+			return HostCapacityIdentity{}
 		}
-		return identity.Connections
+		return *identity
 	}
-	return slices.EqualFunc(connections(i), connections(other), HostCapacityConnection.sameSource)
+	a, b := source(i), source(other)
+	return i.SamplesNitroPool() == other.SamplesNitroPool() && slices.EqualFunc(a.Connections, b.Connections, HostCapacityConnection.sameSource)
 }
 
 // DeploymentCapacityTarget is one host or AWS fleet whose capacity is
@@ -1053,11 +1088,12 @@ type DeploymentCapacityTarget struct {
 	// its CPU and memory, and its storage is measured over
 	// LocalStoragePaths.
 	Probes []CommandSpec
-	// StorageProbes are alternative commands measuring an SSH host's free
-	// space, one per connection beside Probes. They run apart from Probes so
-	// a `df` that hangs costs the host only its storage reading. A fleet's
-	// probes measure storage themselves, and the local host has none.
+	// StorageProbes measure free space per SSH connection or fleet instance,
+	// separately from CPU and memory so a stalled mount costs only storage.
 	StorageProbes []CommandSpec
+	// FleetWorkspaces names one workspace per instance in the full probe
+	// order. A round that skips any storage probe cannot report fleet disk.
+	FleetWorkspaces []string
 	// LocalStoragePaths are the paths on this machine whose filesystems
 	// local targets write to. Empty for every other host, whose storage
 	// probes carry their own paths.
@@ -1112,7 +1148,9 @@ type DeploymentCapacityUsage struct {
 	// MemoryPool reports whether MemoryTotalBytes is a pool set aside for
 	// sessions at boot (a Nitro host's sandbox memory) rather than the
 	// host's RAM. A pool is already net of the host's own needs, so
-	// admission applies no reserve to it.
+	// admission applies no reserve to it. On a host that also runs other
+	// containers, PhysicalMemory is their budget (HostCapacityIdentity's
+	// NitroPool).
 	MemoryPool       bool    `json:"memory_pool"`
 	CPUPercent       *uint8  `json:"cpu_percent"`
 	MemoryUsedBytes  uint64  `json:"memory_used_bytes"`
@@ -1120,7 +1158,9 @@ type DeploymentCapacityUsage struct {
 	LogicalCores     uint64  `json:"logical_cores"`
 	DiskTotalBytes   *uint64 `json:"disk_total_bytes"`
 	// Storage is free space on the filesystems Mjolnir writes to, per machine
-	// probed: one for a host, one per instance for a fleet.
+	// probed: one for a host, one per connection that answered for an SSH
+	// host several reach (HostStorageSample.Source), one per instance for a
+	// fleet.
 	Storage []HostStorageSample `json:"storage"`
 }
 
@@ -1259,7 +1299,7 @@ func (m *AdditionalMount) UnmarshalJSON(data []byte) error {
 //
 // The names are those Linux `stat -f -c %T` and macOS `mount` report,
 // matched case-insensitively.
-func OverlayUnsupportedFilesystem(filesystem string) (string, bool) {
+func OverlayUnsupportedFilesystem(filesystem string) (l10n.Text, bool) {
 	name := strings.ToLower(strings.TrimSpace(filesystem))
 	// FUSE reports the backing driver as `fuse.sshfs`, `fuse.s3fs`, and so
 	// on; macFUSE reports itself.
@@ -1483,7 +1523,7 @@ type CommandExecutor interface {
 	// NotifyNotice reports a decision an operation made on the user's
 	// behalf. This is not a failure: the work continues, and the user is
 	// told what changed.
-	NotifyNotice(notice string)
+	NotifyNotice(notice l10n.Message)
 
 	// StopBorrowedWorkersBeforeQuiesce stops workers sharing the environment
 	// before its owner quiesces.
@@ -1542,6 +1582,31 @@ type CommandExecutor interface {
 	// Cancellation remains active. End the returned pause when the scope
 	// ends.
 	PauseDeadline() *DeadlinePause
+}
+
+// SessionNotice survives the operation. Only public words may reach the
+// browser and the cleanup notices API. Diagnostics are private by default.
+type SessionNotice struct {
+	Words  l10n.Message
+	Public bool
+}
+
+type SessionNoticeReporter interface {
+	ReportSessionNotice(notice SessionNotice)
+}
+
+// NotifySessionNotice reports a lasting warning. Executors without a session
+// feed use their ordinary notice output.
+func NotifySessionNotice(executor CommandExecutor, notice l10n.Message) {
+	SessionNotice{Words: notice}.ReportTo(executor)
+}
+
+func (notice SessionNotice) ReportTo(executor CommandExecutor) {
+	if reporter, ok := executor.(SessionNoticeReporter); ok {
+		reporter.ReportSessionNotice(notice)
+		return
+	}
+	executor.NotifyNotice(notice.Words)
 }
 
 // CommandExecutorContext shares the executor cancellation and deadline with context-based work.
@@ -1650,12 +1715,20 @@ func ExecuteCommandToFile(executor CommandExecutor, command *CommandSpec, output
 
 // CommandExecutorDefaults provides the Rust trait's default methods that do
 // not call back into the implementer. Embed it in an executor.
-type CommandExecutorDefaults struct{}
+type CommandExecutorDefaults struct {
+	// OnNotice forwards decisions to the operation that owns this executor.
+	OnNotice func(l10n.Message)
+}
+
+func (d CommandExecutorDefaults) NotifyNotice(notice l10n.Message) {
+	if d.OnNotice != nil {
+		d.OnNotice(notice)
+	}
+}
 
 func (CommandExecutorDefaults) CancellationRequested() bool                            { return false }
 func (CommandExecutorDefaults) StageStarted(ProvisionStage)                            {}
 func (CommandExecutorDefaults) StageFinished(ProvisionStage)                           {}
-func (CommandExecutorDefaults) NotifyNotice(string)                                    {}
 func (CommandExecutorDefaults) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
 func (CommandExecutorDefaults) ReserveMoveDestination()                                {}
 func (CommandExecutorDefaults) BeginResumableWork() error                              { return nil }
@@ -1786,7 +1859,11 @@ func (w *WithoutDeadline) CancellationRequested() bool {
 
 func (w *WithoutDeadline) StageStarted(stage ProvisionStage)  { w.executor.StageStarted(stage) }
 func (w *WithoutDeadline) StageFinished(stage ProvisionStage) { w.executor.StageFinished(stage) }
-func (w *WithoutDeadline) NotifyNotice(notice string)         { w.executor.NotifyNotice(notice) }
+func (w *WithoutDeadline) NotifyNotice(notice l10n.Message)   { w.executor.NotifyNotice(notice) }
+
+func (w *WithoutDeadline) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(w.executor)
+}
 
 func (w *WithoutDeadline) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
 func (w *WithoutDeadline) ReserveMoveDestination()                                {}
@@ -1875,7 +1952,11 @@ func (v *ShutdownOnly) PauseDeadline() *DeadlinePause { return DeadlinePauseNone
 
 func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *ShutdownOnly) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *ShutdownOnly) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
+
+func (v *ShutdownOnly) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(v.executor)
+}
 
 func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
@@ -1950,7 +2031,11 @@ func (v *CleanupTimeout) PauseDeadline() *DeadlinePause { return v.executor.Paus
 
 func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *CleanupTimeout) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *CleanupTimeout) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
+
+func (v *CleanupTimeout) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(v.executor)
+}
 
 func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
@@ -2380,7 +2465,7 @@ func streamCommandWithStdin(
 		writerDone <- func() (result inputResult) {
 			var progress *ObservedStdin
 			// Closing stdin is what ends the transfer for the child: a child
-			// that reads to EOF, such as `mj worker export-checkpoint
+			// that reads to EOF, such as `mj worker restore-checkpoint
 			// --spec -`, never exits while the write end is still open. It
 			// closes before the progress guard reports the end.
 			defer func() {
@@ -2977,6 +3062,16 @@ func (c *CommandSpec) ChildEnvironment() []string {
 	return ChildEnvironmentForTarget(inherited, c.Env, c.EnvRemove, ThisMachineOS())
 }
 
+// CaptureCommand builds a local command for the capture helpers. Only
+// callers that own the child's process group may start a new session.
+func (c *CommandSpec) CaptureCommand(ownGroup bool) *exec.Cmd {
+	process := configuredCommand(c)
+	if ownGroup {
+		targetsSetProcessGroup(process, c.withoutTerminal)
+	}
+	return process
+}
+
 // cancellableCommand is command as the executors start it. cancelled ends what
 // preparing the start has to run first.
 func cancellableCommand(command *CommandSpec, cancelled func() bool) *exec.Cmd {
@@ -3004,6 +3099,27 @@ type targetChild struct {
 // is still entering its working directory when isCancelled turns true fails
 // with ErrOperationCancelled, and the command does not run.
 func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
+	child, input, stdout, stderr, err = startPipedTarget(process, stdin, ownTree, isCancelled)
+	if err == nil {
+		go func() {
+			child.reap()
+			close(child.exited)
+		}()
+	}
+	return
+}
+
+func (c *targetChild) reap() {
+	err := c.process.Wait()
+	c.state = c.process.ProcessState
+	if c.state == nil {
+		c.err = err
+	}
+}
+
+// startPipedTarget leaves the wait to the caller, so an owner that must
+// keep the group ID reserved can observe exit before reaping.
+func startPipedTarget(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
@@ -3050,14 +3166,6 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled f
 	// open past the child's exit.
 	closeAll(childEnds)
 	child = &targetChild{process: process, tree: tree, exited: make(chan struct{})}
-	go func() {
-		err := process.Wait()
-		child.state = process.ProcessState
-		if child.state == nil {
-			child.err = err
-		}
-		close(child.exited)
-	}()
 	return child, input, stdoutRead, stderrRead, nil
 }
 
@@ -3780,7 +3888,7 @@ func StepScriptError(output *CommandOutput) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%s failed with status %d: %s", failure.purpose, failure.status,
-		strings.TrimSpace(strings.Join(detail, "\n"))), true
+		RedactGitDiagnostic(strings.TrimSpace(strings.Join(detail, "\n")))), true
 }
 
 // targetsLines splits text into lines as Rust's str::lines does: on `\n`,
@@ -3808,7 +3916,7 @@ func StepScriptWarnings(output *CommandOutput) []string {
 			detailLines = append(detailLines, line)
 		}
 	}
-	detail := strings.TrimSpace(strings.Join(detailLines, "\n"))
+	detail := RedactGitDiagnostic(strings.TrimSpace(strings.Join(detailLines, "\n")))
 	warnings := []string{}
 	for _, line := range lines {
 		if status, purpose, ok := parseStepMarker(line, "MJ_STEP_WARNING "); ok {
@@ -3975,6 +4083,8 @@ func (p *CommandPlan) ExecuteConcurrent(executor CommandExecutor) ([]CommandOutp
 					defer wait.Done()
 					defer func() {
 						if payload := recover(); payload != nil {
+							panicked := async.CapturePanic(payload)
+							slog.Error("concurrent command thread panicked", "panic", panicked.Error(), "stack", panicked.Stack)
 							results[i] = result{err: fmt.Errorf("concurrent command thread panicked: %s", CommandThreadPanicMessage(payload))}
 						}
 					}()
@@ -4023,7 +4133,7 @@ func LogCommandWarnings(command *CommandSpec, output *CommandOutput) {
 	if command.WarnOnStderr && !command.SensitiveOutput {
 		warning := strings.TrimSpace(targetsLossyText(output.Stderr))
 		if warning != "" {
-			slog.Warn("command succeeded with warnings", "purpose", command.Purpose, "stderr", warning)
+			slog.Warn("command succeeded with warnings", "purpose", command.Purpose, "stderr", RedactGitDiagnostic(warning))
 		}
 	}
 }
@@ -4049,7 +4159,7 @@ func CheckedCommandOutput(command *CommandSpec, output CommandOutput) (CommandOu
 	}
 	if output.Status != 0 {
 		return CommandOutput{}, fmt.Errorf("%s failed with status %d: %s%s", command.Purpose, output.Status,
-			strings.TrimRightFunc(stderr, unicode.IsSpace), hint)
+			RedactGitDiagnostic(strings.TrimRightFunc(stderr, unicode.IsSpace)), hint)
 	}
 	LogCommandWarnings(command, &output)
 	return output, nil
@@ -4412,6 +4522,12 @@ type ImageHost struct {
 // output formats that Mjolnir drives over SSH, so most call sites treat it
 // like `podman`.
 const MicrovmEngine = "microvm"
+
+// NitroEnclavesSysfs is the Nitro Enclaves driver's sysfs directory. Its
+// mem_pool/total and mem_pool/free hold the sandbox memory pool in decimal
+// bytes, readable by every user (mode 0444); the engine admits launches
+// against them and the capacity probe reports them.
+const NitroEnclavesSysfs = "/sys/class/misc/nitro_enclaves"
 
 // MicrovmEngineWorker is where the host engine's worker binary lives on an
 // SSH host, relative to the login home. The daemon installs it there before
@@ -5311,37 +5427,21 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 	}
 }
 
-// TargetRecoveryPlan is the commands and identity needed to bring a stopped
-// managed target back online. Only runtimes whose stopped resources retain
-// their durable files provide one; callers leave every other target kind
-// alone.
+// TargetRecoveryPlan describes the recorded target. Each recovery resolves
+// it under the shared lock before building actions for the verified runtime ID.
 //
-// Probe and Stop are optional (populated for Podman). When conmon dies without
-// writing its exit file, Podman's inspect still reports State.Status="running"
-// even though OCI exec fails and `podman start` is a no-op; Probe verifies a
-// reported-running container accepts exec, and Stop reconciles a proven-dead
-// container back to a startable stopped state before Start runs.
-//
-// Exists ends with status 0 when the container is there, 1 when it is not, 125
-// when the engine cannot say, and ContainerExistsRemovalInterrupted.
+// Exists lists containers directly for Podman and Docker. Only Nitro has
+// a native exists command whose status 1 proves absence.
 //
 // ContainerKey uniquely identifies the container across every session sharing
 // it (owner and borrowed sub-agents) so recovery transitions serialize on one
 // decision point per container.
 type TargetRecoveryPlan struct {
+	Endpoint     ContainerEndpoint
 	Exists       CommandSpec
-	Inspect      CommandSpec
-	Probe        *CommandSpec
-	Stop         *CommandSpec
-	Start        CommandSpec
 	SessionID    string
 	ContainerKey string
 }
-
-// ContainerExistsRemovalInterrupted is the exit status of an existence check
-// that finds a Podman container whose removal was interrupted. Podman lists it
-// and keeps its name, but its files may be gone.
-const ContainerExistsRemovalInterrupted = 3
 
 // TargetRecoveryOutcome is what recovering a target did.
 type TargetRecoveryOutcome int
@@ -5513,17 +5613,26 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 			panic("target command must not be empty")
 		}
 		return NewCommandSpec(args[0], args[1:])
-	case TargetsTargetLocatorLocalPodman, TargetsTargetLocatorLocalDocker, TargetsTargetLocatorAppleContainer:
-		engine, _ := locator.ContainerEngine()
-		return ContainerExec(engine, locator.ContainerID, args)
 	case TargetsTargetLocatorAwsEc2, TargetsTargetLocatorSshBare, TargetsTargetLocatorSshHostBare:
 		return SSHCommandOwned(class, locator.SSH, args)
 	default:
-		engine, _ := locator.ContainerEngine()
-		remote := DrainedContainerExec(engine, locator.ContainerID, args)
-		argv := append([]string{remote.Program}, remote.Args...)
-		return SSHCommandOwned(class, locator.SSH, argv).InContainer()
+		endpoint, ok := locator.ContainerEndpoint()
+		if !ok {
+			panic("unknown target locator")
+		}
+		return endpoint.ExecCommand(class, args)
 	}
+}
+
+// ExecCommand runs args inside this container, draining remote output on
+// the engine host if the SSH client disconnects.
+func (e ContainerEndpoint) ExecCommand(class SshTrafficClass, args []string) CommandSpec {
+	if e.SSH == nil {
+		return ContainerExec(e.Engine, e.ContainerID, args)
+	}
+	remote := DrainedContainerExec(e.Engine, e.ContainerID, args)
+	argv := append([]string{remote.Program}, remote.Args...)
+	return SSHCommandOwned(class, e.SSH, argv).InContainer()
 }
 
 // WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.

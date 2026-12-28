@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,12 +51,14 @@ type ec2ReplacementService struct {
 	wg                     sync.WaitGroup
 	mu                     sync.Mutex
 	deadHostRetirementWake *async.Notify
+	unreadableRecheckWake  *async.Notify
 	pendingDeadHosts       map[string]map[string]struct{}
 	suppressed             map[string]struct{}
-	retryAttempts          map[string]int
-	imdsWatchers           map[ec2ImdsWatcherKey]*ec2ImdsWatcher
+	retries                map[string]ec2RetryEpisode
+	probeFailures          map[string]string
+	imdsWatchers           map[string]*ec2ImdsWatcher
 	interruptionNoticed    map[string]struct{}
-	preprovisionNoticed    map[string]bool
+	preprovisionNoticed    map[string]*ec2RetryEpisode // Claim retries survive the runner reset after a healthy Spot check.
 	lastNoticeDetail       map[string]string
 	abortedNoticeDetail    map[string]string
 	interruptionAt         map[string]time.Time
@@ -123,12 +124,12 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retries: map[string]ec2RetryEpisode{}, probeFailures: map[string]string{}, imdsWatchers: map[string]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]*ec2RetryEpisode{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
 	s.deadHostRetirementWake = async.NewNotify()
 	s.pendingDeadHosts = make(map[string]map[string]struct{})
 	s.wg.Add(1)
 	go func() { defer s.wg.Done(); s.runDeadHostRetirement() }()
-	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
+	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runOperation)
 	if r != nil && r.ec2ImdsReconcile != nil && c.imdsExecutorFactory != nil {
 		s.wg.Add(1)
 		go func() {
@@ -136,6 +137,15 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 			for r.ec2ImdsReconcile.Notified(s.ctx) == nil {
 				s.reconcileImdsWatchers(s.ctx)
 			}
+		}()
+	}
+	s.unreadableRecheckWake = async.NewNotify()
+	if r != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			warned := map[string]string{}
+			s.runEc2Cleanup(s.unreadableRecheckWake, func(ctx context.Context) bool { return r.recheckUnreadableEc2Operations(ctx, warned) })
 		}()
 	}
 	if r != nil && r.keepS3CleanupWake != nil {
@@ -154,32 +164,9 @@ func (s *ec2ReplacementService) stop() {
 	s.wakes.stop()
 	s.wg.Wait()
 }
-func (s *ec2ReplacementService) notifyTargetUnreachable(n string) { s.wakes.unreachable(n) }
-func (s *ec2ReplacementService) notifyTargetReconnected(n string) { s.wakes.reconnected(n) }
-func (s *ec2ReplacementService) notifySpotHint(n string) {
-	s.mu.Lock()
-	operations := make([]string, 0, len(s.imdsWatchers))
-	for key := range s.imdsWatchers {
-		if key.target == n {
-			operations = append(operations, key.operation)
-		}
-	}
-	s.mu.Unlock()
-	if len(operations) == 0 {
-		cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
-		for operation, target := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
-			if target == n {
-				operations = append(operations, operation)
-			}
-		}
-	}
-	for _, operation := range operations {
-		s.wakeImdsReplacement(n, operation)
-	}
-}
 func (s *ec2ReplacementService) emitNotice(m string) { s.cfg.notify(m) }
 func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
-	return ec2ClaimEIPDeps{preprovisionNoticed: s.hasPreprovisionNotice, preprovisionNoticeTime: s.preprovisionNoticeTime, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
+	return ec2ClaimEIPDeps{preprovisionNoticeTime: s.preprovisionNoticeTime, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
 }
 func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostReplacementRecord) {
 	s.wg.Add(1)
@@ -197,11 +184,11 @@ func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostRe
 			return
 		}
 		cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
-		m, ok := cfg.Machines[core.MachineID(row.TargetName)].(core.MachineSsh)
-		if !ok {
+		binding, ok := cfg.Ec2ManagedBinding(row.TargetName, s.cfg.recordsRoot)
+		if !ok || binding.Operation != *row.CompletedNewOperation {
 			return
 		}
-		ssh := core.SshTargetFromSshConnection(&m.SSH)
+		ssh := core.SshTargetFromSshConnection(&binding.Machine.SSH)
 		arch := "aarch64"
 		if *rec.Platform == "linux/amd64" {
 			arch = "x86_64"
@@ -211,31 +198,49 @@ func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostRe
 		}
 	}()
 }
-func (s *ec2ReplacementService) resetRetry(name string) {
-	s.mu.Lock()
-	delete(s.retryAttempts, name)
-	s.mu.Unlock()
-	s.wakes.clearRetry(name)
+
+// ec2RetryEpisode is an operation's retry state since its replacement last
+// changed state. A failure that repeats the previous one, and the retry that
+// follows it, are logged at DEBUG: the episode already reported them. The
+// retry consumes repeated, so a later retry without a failure logs at INFO.
+type ec2RetryEpisode struct {
+	attempts int
+	failure  string
+	repeated bool
 }
-func (s *ec2ReplacementService) scheduleInFlightRetry(ctx context.Context, name string) {
+
+// resetRetry ends the operation's retry episode after a state change, so the
+// next failure is reported again.
+func (s *ec2ReplacementService) resetRetry(operation string) {
+	s.mu.Lock()
+	delete(s.retries, operation)
+	delete(s.probeFailures, operation)
+	s.mu.Unlock()
+	s.wakes.clearRetry(operation)
+}
+func (s *ec2ReplacementService) scheduleInFlightRetry(ctx context.Context, operation string) {
 	if ctx.Err() != nil || core.UpgradeIsDraining() {
 		return
 	}
-	current, err := store.LoadEc2HostReplacement(name)
+	current, err := store.LoadEc2HostReplacementForOperation(operation)
 	if err == nil && (current == nil || !current.Phase.IsInFlight()) {
-		s.resetRetry(name)
+		s.resetRetry(operation)
 		return
 	}
-	s.scheduleRetry(ctx, name, false)
+	s.scheduleRetry(ctx, operation, false)
 }
-func (s *ec2ReplacementService) scheduleRetry(ctx context.Context, name string, hint bool) {
+func (s *ec2ReplacementService) scheduleRetry(ctx context.Context, operation string, hint bool) {
 	if ctx.Err() != nil || core.UpgradeIsDraining() {
 		return
 	}
 	s.mu.Lock()
-	s.retryAttempts[name]++
-	attempt := s.retryAttempts[name]
+	episode := s.retries[operation]
+	episode.attempts++
+	repeated := episode.repeated
+	episode.repeated = false
+	s.retries[operation] = episode
 	s.mu.Unlock()
+	attempt := episode.attempts
 	delay := s.cfg.retryBaseBackoff
 	for i := 1; i < attempt && i <= 10 && delay < s.cfg.retryMaxBackoff; i++ {
 		if delay > s.cfg.retryMaxBackoff/2 {
@@ -247,54 +252,67 @@ func (s *ec2ReplacementService) scheduleRetry(ctx context.Context, name string, 
 	if delay > s.cfg.retryMaxBackoff {
 		delay = s.cfg.retryMaxBackoff
 	}
-	slog.Info("EC2 replacement retry scheduled", "target_id", name, "attempt", attempt, "delay_ms", delay.Milliseconds())
-	s.wakes.scheduleRetry(name, delay, hint)
+	level := slog.LevelInfo
+	if repeated {
+		level = slog.LevelDebug
+	}
+	slog.Log(ctx, level, "EC2 replacement retry scheduled", "operation", operation, "attempt", attempt, "delay_ms", delay.Milliseconds())
+	s.wakes.scheduleRetry(operation, delay, hint)
 }
-func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint bool) {
-	row, err := store.LoadEc2HostReplacement(name)
+
+// runOperation drives the replacement of operation's host. The operation is
+// the key of every wake and retry; the row it finds or claims names the lineage.
+func (s *ec2ReplacementService) runOperation(ctx context.Context, operation string, hint bool) {
+	row, err := store.LoadEc2HostReplacementForOperation(operation)
 	if err != nil {
-		s.logError(ctx, name, err)
-		s.scheduleRetry(ctx, name, hint)
+		s.logError(ctx, operation, err)
+		s.scheduleRetry(ctx, operation, hint)
 		return
 	}
 	s.trackReleasedFence(row)
 	if row != nil && row.PausedBeforeFencing() {
 		next, handled, e := s.recheckPausedStandby(ctx, *row)
 		if e != nil {
-			s.logError(ctx, name, e)
-			s.scheduleRetry(ctx, name, hint)
+			s.logError(ctx, operation, e)
+			s.scheduleRetry(ctx, operation, hint)
 			return
 		}
 		if handled {
 			if next.Phase != core.Ec2ReplacementPhaseFencing {
+				s.logError(ctx, operation, nil)
 				return
 			}
 			row = &next
 		}
 	}
 	if row == nil || !row.Phase.IsInFlight() {
-		res, e := claimEc2HostReplacement(ctx, s.state, name, hint, s.claimEIPDeps())
+		res, e := claimEc2HostReplacement(ctx, s.state, operation, hint, s.claimEIPDeps())
 		if e != nil {
-			s.logError(ctx, name, e)
-			s.scheduleRetry(ctx, name, hint)
+			s.logError(ctx, operation, e)
+			s.scheduleRetry(ctx, operation, hint)
 			return
 		}
-		s.resetRetry(name)
+		if res.Busy {
+			// An earlier host's replacement of this lineage is still running.
+			s.scheduleRetry(ctx, operation, hint)
+			return
+		}
+		s.resetRetry(operation)
 		if !res.Claimed {
 			return
 		}
 		row = &res.Row
 	}
 	if row.Phase != core.Ec2ReplacementPhasePreprovisioning {
-		s.stopImdsWatcherForOperation(name, row.OldOperation)
+		s.stopImdsWatcher(row.OldOperation)
 	}
 	defer func() {
 		if err == nil && row != nil && row.Phase == core.Ec2ReplacementPhasePreprovisioning && ctx.Err() == nil && !core.UpgradeIsDraining() {
-			s.wakes.scheduleRetry(name, s.cfg.preprovisionConfirmPollInterval, false)
+			s.wakes.scheduleRetry(operation, s.cfg.preprovisionConfirmPollInterval, false)
 		} else if err != nil && row != nil && row.PausedBeforeFencing() {
-			s.scheduleRetry(ctx, name, false)
+			s.scheduleRetry(ctx, operation, false)
 		} else {
-			s.scheduleInFlightRetry(ctx, name)
+			s.scheduleInFlightRetry(ctx, operation)
 		}
 	}()
 	cloud := func(ctx context.Context, r core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
@@ -313,7 +331,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		case core.Ec2ReplacementPhasePreprovisioning:
 			next, cont, err = s.runEc2ReplacementPreprovisionPhase(ctx, *row, pd)
 			if next.ReplacementID == row.ReplacementID && next.Phase != prevPhase {
-				s.finishPreprovisionNotice(name, row.OldOperation, next.Phase)
+				s.finishPreprovisionNotice(row.OldOperation, next.Phase)
 				row = &next
 			}
 		case core.Ec2ReplacementPhaseFencing:
@@ -328,25 +346,25 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 			err = s.state.resumeEc2ReplacementSessions(ctx, *row, s.cfg.resumeFunc)
 			if err == nil {
 				var reloaded *core.Ec2HostReplacementRecord
-				reloaded, err = store.LoadEc2HostReplacement(name)
+				reloaded, err = store.LoadEc2HostReplacement(row.TargetName)
 				if err == nil && reloaded != nil && reloaded.ReplacementID == row.ReplacementID {
 					if reloaded.Phase != prevPhase || reloaded.UpdatedAt != prevUpdatedAt {
-						s.resetRetry(name)
+						s.resetRetry(operation)
 					}
 					s.trackReleasedFence(reloaded)
 					row = reloaded
 					continue
 				}
 			}
-			s.logError(ctx, name, err)
+			s.logError(ctx, operation, err)
 			return
 		case core.Ec2ReplacementPhaseCleaningOldHost:
 			var updated core.Ec2HostReplacementRecord
 			updated, err = runEc2ReplacementCleanOldHostPhase(ctx, *row, sd)
 			s.trackReleasedFence(&updated)
-			s.logError(ctx, name, err)
+			s.logError(ctx, operation, err)
 			if err == nil && updated.Phase == core.Ec2ReplacementPhaseCompleted && updated.CompletedNewOperation != nil {
-				s.ensureImdsWatcher(name, *updated.CompletedNewOperation)
+				s.ensureImdsWatcher(*updated.CompletedNewOperation)
 			}
 			return
 		default:
@@ -354,22 +372,86 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		}
 		s.trackReleasedFence(&next)
 		if next.ReplacementID != "" && (next.Phase != prevPhase || next.UpdatedAt != prevUpdatedAt) {
-			s.resetRetry(name)
+			s.resetRetry(operation)
 		}
 		if err != nil || !cont {
-			s.logError(ctx, name, err)
+			s.logError(ctx, operation, err)
 			return
 		}
 		row = &next
 	}
 }
-func (s *ec2ReplacementService) logError(ctx context.Context, n string, err error) {
-	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !isUpgradeHandoffRefusal(err) && !core.IsRuntimeShuttingDown(err) && !core.UpgradeIsDraining() {
-		slog.Warn("EC2 replacement failed", "target_id", n, "error", err)
+
+// logError reports the outcome of a step of the operation's replacement. A
+// failure is logged at WARN once per episode and error, and at DEBUG while it
+// repeats; a step without error ends the repeat.
+func (s *ec2ReplacementService) logError(ctx context.Context, operation string, err error) {
+	if ec2ReplacementFailureExpected(ctx, err) {
+		return
 	}
+	s.mu.Lock()
+	episode, known := s.retries[operation]
+	episode.repeated = ec2FailureRepeats(&episode.failure, err)
+	if err != nil || known {
+		s.retries[operation] = episode
+	}
+	s.mu.Unlock()
+	logEc2ReplacementFailure(ctx, operation, err, episode.repeated)
+}
+
+// logProbeError reports the outcome of a Spot interruption probe of the
+// operation's old host while a standby is provisioned. Probes keep their own
+// failure memory: a healthy probe must not end the runner's repeat, and a
+// failing probe must not hide the runner's.
+func (s *ec2ReplacementService) logProbeError(ctx context.Context, operation string, err error) {
+	if ec2ReplacementFailureExpected(ctx, err) {
+		return
+	}
+	s.mu.Lock()
+	last := s.probeFailures[operation]
+	repeated := ec2FailureRepeats(&last, err)
+	if last != "" {
+		s.probeFailures[operation] = last
+	} else {
+		delete(s.probeFailures, operation)
+	}
+	s.mu.Unlock()
+	logEc2ReplacementFailure(ctx, operation, err, repeated)
+}
+
+// ec2ReplacementFailureExpected reports a failure caused by cancellation,
+// shutdown or upgrade handoff, which is neither logged nor remembered.
+func ec2ReplacementFailureExpected(ctx context.Context, err error) bool {
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || isUpgradeHandoffRefusal(err) || core.IsRuntimeShuttingDown(err) || core.UpgradeIsDraining())
+}
+
+// ec2FailureRepeats records err as the latest failure in last and reports
+// whether it repeats the previous one. AWS request IDs differ on every call,
+// so they are left out of the comparison. A nil err clears last.
+func ec2FailureRepeats(last *string, err error) bool {
+	key := controller.StableAwsErrorKey(err)
+	repeated := err != nil && key != "" && key == *last
+	*last = key
+	return repeated
+}
+
+func logEc2ReplacementFailure(ctx context.Context, operation string, err error, repeated bool) {
+	if err == nil {
+		return
+	}
+	slog.Log(ctx, ec2FailureLevel(repeated), "EC2 replacement failed", "operation", operation, "error", err)
+}
+
+func ec2FailureLevel(repeated bool) slog.Level {
+	if repeated {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
 }
 func (s *ec2ReplacementService) startStartupRecovery() {
 	s.state.wakeKeepS3Cleanup()
+	// Startup hydration is the only source of unreadable markers.
+	s.unreadableRecheckWake.NotifyOne()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -379,19 +461,17 @@ func (s *ec2ReplacementService) startStartupRecovery() {
 	}()
 }
 
-var ec2OperationPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
-func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]string {
-	configured := map[string]string{}
-	for name, m := range cfg.Machines {
+// ec2ConfiguredOperations is the set of managed operations whose key some
+// configured SSH machine holds.
+func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]struct{} {
+	configured := map[string]struct{}{}
+	for _, m := range cfg.Machines {
 		ssh, ok := m.(core.MachineSsh)
 		if !ok || ssh.SSH.IdentityFile == nil {
 			continue
 		}
-		p := filepath.Clean(*ssh.SSH.IdentityFile)
-		op := filepath.Base(filepath.Dir(p))
-		if ec2OperationPattern.MatchString(op) && core.HostPathEqual(p, filepath.Join(recordsRoot, op, "id_ed25519")) {
-			configured[op] = string(name)
+		if op := core.Ec2RecordOperation(*ssh.SSH.IdentityFile, recordsRoot); op != "" {
+			configured[op] = struct{}{}
 		}
 	}
 	return configured
@@ -413,13 +493,13 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	replacingOldOps := map[string]struct{}{}
 	toWake := map[string]struct{}{}
 	for _, r := range rows {
-		toWake[r.TargetName] = struct{}{}
+		toWake[r.OldOperation] = struct{}{}
 		owned[r.OldOperation] = struct{}{}
 		if r.Phase == core.Ec2ReplacementPhasePreprovisioning && !ec2PreprovisionFenced(r) {
 			s.mu.Lock()
 			s.interruptionNoticed[r.OldOperation] = struct{}{}
 			s.interruptionAt[r.OldOperation], _ = time.Parse(time.RFC3339Nano, r.StartedAt)
-			s.preprovisionNoticed[r.OldOperation] = true
+			s.preprovisionNoticed[r.OldOperation] = &ec2RetryEpisode{}
 			s.mu.Unlock()
 		} else {
 			replacingOldOps[r.OldOperation] = struct{}{}
@@ -433,8 +513,8 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	}
 	defer func() {
 		if ctx.Err() == nil {
-			for name := range toWake {
-				s.wakes.wake(name, false)
+			for operation := range toWake {
+				s.wakes.wake(operation, false)
 			}
 		}
 	}()
@@ -464,8 +544,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		}
 		op := rec.Operation
 		activeRecords[op] = !rec.DestroyRequested && rec.State == controller.Ec2RecordStateActive
-		name, ok := configured[op]
-		if !ok || !activeRecords[op] {
+		if _, ok := configured[op]; !ok || !activeRecords[op] {
 			continue
 		}
 		terminated, e := store.IsEc2OperationTerminated(op)
@@ -476,22 +555,25 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			continue
 		}
 		replacingOldOps[op] = struct{}{}
-		existing, e := store.LoadEc2HostReplacement(name)
+		existing, e := store.LoadEc2HostReplacementForOperation(op)
 		if e != nil {
 			return e
 		}
-		if existing == nil || existing.OldOperation != op || existing.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
-			toWake[name] = struct{}{}
+		if existing == nil || existing.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
+			toWake[op] = struct{}{}
 		}
 	}
 	surfacedOps := map[string]struct{}{}
+	// A saved failure is surfaced while some machine still holds the key,
+	// whether or not its template is still enabled.
+	isConfigured := func(op string) bool { _, ok := configured[op]; return ok }
 	attention, err := store.ListAttentionEc2HostReplacements()
 	if err != nil {
 		return err
 	}
 	for _, row := range attention {
 		if activeRecords[row.OldOperation] && row.PausedBeforeFencing() {
-			wake := configured[row.OldOperation] == row.TargetName
+			wake := isConfigured(row.OldOperation)
 			if !wake {
 				terminated, e := store.IsEc2OperationTerminated(row.OldOperation)
 				if e != nil {
@@ -500,13 +582,13 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 				wake = terminated
 			}
 			if wake {
-				toWake[row.TargetName] = struct{}{}
+				toWake[row.OldOperation] = struct{}{}
 			}
 		}
 		if row.LastError == nil || *row.LastError == "" {
 			continue
 		}
-		if configured[row.OldOperation] == row.TargetName {
+		if isConfigured(row.OldOperation) {
 			s.emitNotice(*row.LastError)
 			if row.CurrentAttemptOperation != nil && strings.Contains(*row.LastError, *row.CurrentAttemptOperation) {
 				surfacedOps[*row.CurrentAttemptOperation] = struct{}{}
@@ -514,7 +596,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			if row.CompletedNewOperation != nil && strings.Contains(*row.LastError, *row.CompletedNewOperation) {
 				surfacedOps[*row.CompletedNewOperation] = struct{}{}
 			}
-		} else if row.Phase == core.Ec2ReplacementPhaseCompleted && row.CompletedNewOperation != nil && configured[*row.CompletedNewOperation] == row.TargetName {
+		} else if row.Phase == core.Ec2ReplacementPhaseCompleted && row.CompletedNewOperation != nil && isConfigured(*row.CompletedNewOperation) {
 			if _, active := activeRecords[row.OldOperation]; active {
 				s.emitNotice(*row.LastError)
 				surfacedOps[row.OldOperation] = struct{}{}
@@ -525,10 +607,10 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		name, configuredHere := configured[rec.Operation]
-		if configuredHere && ec2ImdsTargetConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, rec.Operation, "id_ed25519")) && ec2ImdsRecordEligible(&rec) {
+		_, configuredHere := configured[rec.Operation]
+		if _, watchable := ec2ImdsMachine(cfg, s.cfg.recordsRoot, rec.Operation); watchable && ec2ImdsRecordEligible(&rec) {
 			if _, replacing := replacingOldOps[rec.Operation]; !replacing {
-				s.ensureImdsWatcher(name, rec.Operation)
+				s.ensureImdsWatcher(rec.Operation)
 			}
 		}
 		if rec.State != controller.Ec2RecordStateCleanedUp && !configuredHere {
@@ -542,66 +624,58 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	return nil
 }
 func (r *RuntimeState) setEc2ReplacementService(s *ec2ReplacementService) { r.ec2Replacement.Store(s) }
-func (r *RuntimeState) NotifySpotInterruptionHint(n string) {
-	if s := r.ec2Replacement.Load(); s != nil {
-		s.notifySpotHint(n)
-	}
-}
 
-type ec2SessionTarget struct{ name, operation string }
-
-func (r *RuntimeState) ec2ReplacementSessionTarget(id string) ec2SessionTarget {
-	return withOwner(r, func(o *runtimeStateOwner) ec2SessionTarget {
+// ec2ReplacementSessionOperation is the operation replacement acts on for the
+// session's host. A recorded placement decides by its own connection; only a
+// session with none recorded asks the machine its template resolves to.
+// Empty when that connection's key names no operation a record can exist for.
+func (r *RuntimeState) ec2ReplacementSessionOperation(id, recordsRoot string) string {
+	return withOwner(r, func(o *runtimeStateOwner) string {
 		c := o.controller()
 		session, ok := c.State.Sessions.Get(id)
 		if !ok {
-			return ec2SessionTarget{}
+			return ""
 		}
+		var ssh core.SshConnection
 		if session.TargetRuntime != nil {
-			if ssh, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh); ok && ssh.SSH.IdentityFile != nil {
-				for name, m := range c.Config.Machines {
-					if machine, ok := m.(core.MachineSsh); ok && machine.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, *ssh.SSH.IdentityFile) {
-						identity := canonicalEc2Identity(*machine.SSH.IdentityFile)
-						if identity != "" {
-							return ec2SessionTarget{string(name), filepath.Base(filepath.Dir(identity))}
-						}
-						return ec2SessionTarget{name: string(name)}
-					}
-				}
+			connection, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh)
+			if !ok {
+				return ""
 			}
-		}
-		if name, ok := c.Config.TemplateMachineID(session.TargetTemplateID); ok {
-			if machine, ok := c.Config.Machines[name].(core.MachineSsh); ok && machine.SSH.IdentityFile != nil {
-				identity := canonicalEc2Identity(*machine.SSH.IdentityFile)
-				if identity != "" {
-					return ec2SessionTarget{string(name), filepath.Base(filepath.Dir(identity))}
-				}
+			ssh = connection.SSH
+		} else {
+			machineID, ok := c.Config.TemplateMachineID(session.TargetTemplateID)
+			if !ok {
+				return ""
 			}
-			return ec2SessionTarget{name: string(name)}
+			machine, ok := c.Config.Machines[machineID].(core.MachineSsh)
+			if !ok {
+				return ""
+			}
+			ssh = machine.SSH
 		}
-		return ec2SessionTarget{}
+		if ssh.IdentityFile == nil {
+			return ""
+		}
+		return core.Ec2RecordOperation(*ssh.IdentityFile, recordsRoot)
 	})
 }
 func (r *RuntimeState) NotifySessionUnreachable(id string) {
 	if s := r.ec2Replacement.Load(); s != nil {
-		target := r.ec2ReplacementSessionTarget(id)
-		if target.name != "" {
-			if target.operation != "" && s.isInterruptionNoticed(target.operation) {
-				s.wakeImdsReplacement(target.name, target.operation)
+		if op := r.ec2ReplacementSessionOperation(id, s.cfg.recordsRoot); op != "" {
+			if s.isInterruptionNoticed(op) {
+				s.wakeImdsReplacement(op)
 			} else {
-				s.notifyTargetUnreachable(target.name)
+				s.wakes.unreachable(op)
 			}
 		}
 	}
 }
 func (r *RuntimeState) NotifySessionReconnected(id string) {
 	if s := r.ec2Replacement.Load(); s != nil {
-		target := r.ec2ReplacementSessionTarget(id)
-		if target.name != "" {
-			s.notifyTargetReconnected(target.name)
-			if target.operation != "" {
-				s.ensureImdsWatcher(target.name, target.operation)
-			}
+		if op := r.ec2ReplacementSessionOperation(id, s.cfg.recordsRoot); op != "" {
+			s.wakes.reconnected(op)
+			s.ensureImdsWatcher(op)
 		}
 	}
 }

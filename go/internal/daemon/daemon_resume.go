@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -40,7 +39,7 @@ type hostReplacementResume struct {
 
 // replacementResumeEligible runs on the controller snapshot held by the lifecycle.
 // Mirror verification is enforced by the controller's pinned selection before provisioning.
-func replacementResumeEligible(c *controller.Controller, sessionID, targetName string, origin *hostReplacementResume) (bool, error) {
+func replacementResumeEligible(c *controller.Controller, sessionID, lineage string, origin *hostReplacementResume) (bool, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return false, nil
@@ -54,17 +53,7 @@ func replacementResumeEligible(c *controller.Controller, sessionID, targetName s
 	}
 	_, borrowed := checkout.(core.CheckoutBorrowed)
 	owner, known := c.State.EnvironmentOwnerID(sessionID)
-	machineID := core.MachineID(targetName)
-	machine, machineOK := c.Config.Machines[machineID].(core.MachineSsh)
-	target, targetOK := c.Config.Targets[targetName].(core.TargetTemplateSshPodman)
-	_, disabled := c.Config.DisabledTargets[targetName]
-	var resolved core.MachineID
-	var resolvedOK bool
-	if targetOK {
-		resolved, resolvedOK = core.TargetMachineID(target, c.Config.Machines)
-	}
-	key := filepath.Join(core.Ec2RecordsDir(), origin.expectedNewOperation, "id_ed25519")
-	matches := machineOK && targetOK && !disabled && resolvedOK && resolved == machineID && machine.SSH.IdentityFile != nil && target.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, key) && core.HostPathEqual(*target.SSH.IdentityFile, key)
+	matches := ec2BoundToOperation(c.Config, core.Ec2RecordsDir(), lineage, origin.expectedNewOperation)
 	d := core.Ec2ResumeOriginDecision(core.Ec2ResumeOriginInput{State: session.State, HasTarget: session.Target != nil, UpdatedAt: session.UpdatedAt, ExpectedUpdatedAt: origin.expectedUpdatedAt, PublishedMirrorAtMs: session.PublishedMirrorAtMs, OwnedCheckout: !borrowed && (!known || owner == sessionID), AdditionalMounts: len(session.AdditionalMounts), DestinationMatches: matches, MirrorVerified: true})
 	return d == core.Ec2ResumeStart, nil
 }
@@ -387,30 +376,72 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
-	r.waitForPark(ctx, request.SessionID)
+	r.waitForPark(ctx, request.SessionID, &control)
+	if control.Cancelled.Load() {
+		return startedLifecycle{}, core.OperationCancelled("Resume cancelled before admission")
+	}
 	if err := ctx.Err(); err != nil {
 		return startedLifecycle{}, err
 	}
-	parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
-		record, _, waking := owner.unparkable(request.SessionID)
-		if !waking || owner.controller().State.Subagents.ContainsKey(request.SessionID) {
-			return nil
-		}
-		return &record
-	})
+	parked, err := r.parkedForResume(request.SessionID, func(*core.SessionRecord) client.ResumeSessionRequest { return request })
+	if err != nil {
+		return startedLifecycle{}, err
+	}
 	if parked != nil {
-		// Everything a resume would restore is still in place, and a parked
-		// worker had nothing queued, so starting the worker is the whole resume.
-		if !keepsPlacement(request, parked) {
-			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
-		}
 		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, lifecycleStart{
-			origin:  core.LifecycleOriginAutomatic,
-			control: &control,
-			phase:   lifecyclePhaseExecuting{},
+			origin:       core.LifecycleOriginAutomatic,
+			control:      &control,
+			phase:        lifecyclePhaseExecuting{},
+			parkedResume: &request,
 		}, nil, admissionModeReplay, false, unparkWork)
 	}
 	return r.startResumeSessionWithParent(ctx, request, control, false)
+}
+
+func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) error {
+	_, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, r.accountHolds().Refusal(profileID)
+	})
+	return err
+}
+
+// parkedForResume takes the top-level wake and Move from one publication.
+// A close or a parked sub-agent takes ordinary Resume. Joining an existing
+// wake does not decide whether to launch again.
+func (r *RuntimeState) parkedForResume(sessionID string, asked func(*core.SessionRecord) client.ResumeSessionRequest) (*core.SessionRecord, error) {
+	var move *core.MoveOperation
+	var joining bool
+	record := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
+		record, _, waking := owner.unparkable(sessionID)
+		if !waking || owner.controller().State.Subagents.ContainsKey(sessionID) {
+			return nil
+		}
+		if current := owner.committed(); current != nil {
+			move = current.Moves.GetShared(sessionID)
+		}
+		active := owner.lifecycle[sessionID]
+		joining = active != nil && active.kind == lifecycleKindUnpark && active.isJoinable()
+		return &record
+	})
+	if record == nil {
+		return nil, nil
+	}
+	if joining {
+		return record, validateParkedResumeRequest(asked(record), record, nil, nil)
+	}
+	return record, validateParkedResumeRequest(asked(record), record, move, r.accountHolds())
+}
+
+// A new parked Resume preserves a failed Move's source for retry. Input
+// can still put it back into service and release the old capture (#2353).
+func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord, move *core.MoveOperation, holds controller.AccountHolds) error {
+	if !keepsPlacement(request, record) {
+		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
+	}
+	if err := controller.ValidateResumeMove(move); err != nil {
+		return err
+	}
+	return holds.Refusal(record.LastProfile)
 }
 
 // keepsPlacement is whether the request leaves the session where record has it.
@@ -435,6 +466,13 @@ func (r *RuntimeState) startResumeSessionWithParent(ctx context.Context, request
 }
 
 func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool) (startedLifecycle, error) {
+	// Once teardown begins, only Destroy can continue. Say so before a failed
+	// first launch checks or prepares its hosts; admission asks again.
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, refuseAfterTeardown(request.SessionID)
+	}); err != nil {
+		return startedLifecycle{}, err
+	}
 	for {
 		failed, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(request.SessionID) })
 		if err != nil {
@@ -443,6 +481,11 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 		var hosts *windowsCreateHostInventory
 		if failed != nil {
 			if err := validateFailedLaunchRequest(request, failed); err != nil {
+				return startedLifecycle{}, err
+			}
+			// Retry relaunches the stored profile, which acceptance checks
+			// is unchanged (store.BeginFailedLaunchRetry).
+			if err := r.refuseHeldAccount(ctx, failed.LastProfile); err != nil {
 				return startedLifecycle{}, err
 			}
 			inventory, err := windowsCreateHosts(ctx, request.SessionID)
@@ -471,6 +514,57 @@ func resumeOptions(request client.ResumeSessionRequest, rebindWorkspaceID *strin
 		DiscardQueue:          request.DiscardQueue,
 		RebindWorkspaceID:     rebindWorkspaceID,
 	}
+}
+
+type resumeRoute int
+
+const (
+	resumeRestore resumeRoute = iota
+	resumeAlreadyRunning
+	resumeInspectLoss
+)
+
+// decideOrdinaryResume checks local launch prerequisites only for a restore.
+// Preflight supplies published attachment evidence. Admission asks the live
+// manager on every pass under the permit, including after preparation.
+func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, profileID, targetID string, connected bool) (resumeRoute, error) {
+	remote := core.LocatorNeedsConnection(session.Target)
+	running := session.State == core.SessionStateRunning && (!remote || connected)
+	if running && remote {
+		// A relay can still publish Connected after AWS confirmed termination.
+		terminated, err := sessionConfirmedTerminatedEc2(session)
+		if err != nil {
+			return 0, err
+		}
+		running = !terminated
+	}
+	if !running {
+		// A held source must not be cleaned up or marked lost by Resume.
+		if err := controller.ValidateResumeMove(move); err != nil {
+			return 0, err
+		}
+	}
+	if err := c.EnsureSupportedOnWindowsTarget(session.ID, &targetID, "resume"); err != nil {
+		return 0, err
+	}
+	if running {
+		return resumeAlreadyRunning, nil
+	}
+	if remote && (session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) {
+		return resumeInspectLoss, nil
+	}
+	// Only a mirror-backed conversion needs its retained host classified.
+	if session.State == core.SessionStateStopped && session.Target == nil {
+		checkout, err := c.State.Checkout(session.ID)
+		if err != nil {
+			return 0, err
+		}
+		plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+		if err == nil && plan == client.ResumePlanNeedsDaemonDecision {
+			return resumeInspectLoss, nil
+		}
+	}
+	return resumeRestore, c.ValidateResumeLaunch(session, profileID, targetID, r.accountHolds())
 }
 
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
@@ -616,11 +710,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if err != nil {
 				return nil, err
 			}
-			if replacement == nil {
-				if err := checked.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
-					return nil, err
-				}
-			}
 			effectiveTarget := request.TargetTemplateID
 			if effectiveTarget == "" {
 				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
@@ -634,34 +723,28 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 				defer releaseEc2Guard()
 			}
-			attached := false
-			if session != nil && session.State == core.SessionStateRunning {
-				terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
-				if err != nil {
-					return nil, err
-				}
-				if !terminatedEc2 {
+			route := resumeRestore
+			if replacement == nil && session != nil {
+				var connected bool
+				if session.State == core.SessionStateRunning && core.LocatorNeedsConnection(session.Target) {
 					handle, err := state.sessionManager.FindSession(ctx, sessionID)
 					if err != nil {
 						return nil, err
 					}
-					attached = handle != nil && handle.CurrentView().Connected
+					connected = handle != nil && handle.CurrentView().Connected
 				}
-			}
-			// Only a mirror-backed conversion needs its retained host classified.
-			stoppedConversion := false
-			if session != nil && session.State == core.SessionStateStopped && session.Target == nil {
-				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
-					checkout, err := checked.State.Checkout(sessionID)
+				route, err = blocking(ctx, func() (resumeRoute, error) {
+					move, err := store.LoadMoveOperation(sessionID)
 					if err != nil {
-						return nil, err
+						return 0, err
 					}
-					plan, err := client.ResumeCompatibilityWithCheckout(current, checkout, &checked.Config, effectiveTarget)
-					stoppedConversion = err == nil && plan == client.ResumePlanNeedsDaemonDecision
+					return state.decideOrdinaryResume(&checked, session, move, request.ProfileID, effectiveTarget, connected)
+				})
+				if err != nil {
+					return nil, err
 				}
 			}
-			if session != nil && session.State == core.SessionStateRunning &&
-				(attached || !core.LocatorNeedsConnection(session.Target)) {
+			if route == resumeAlreadyRunning {
 				accept()
 				if !fromAutoSuspended {
 					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
@@ -682,9 +765,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}}
 			}
 			var loss controller.TargetLossClassification
-			if session != nil && !attached &&
-				(((session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) &&
-					core.LocatorNeedsConnection(session.Target)) || stoppedConversion) {
+			if route == resumeInspectLoss {
 				admitted, err := state.admitDisconnectedTargetLoss(ctx, session, &control)
 				if err != nil {
 					return nil, err
@@ -747,6 +828,14 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
 					return nil, err
 				}
+				// Check after loss inspection, or recheck a restore against
+				// the configuration loaded after preparation and capacity waits.
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					current := loaded.State.Sessions.GetShared(sessionID)
+					return struct{}{}, loaded.ValidateResumeLaunch(current, request.ProfileID, effectiveTarget, state.accountHolds())
+				}); err != nil {
+					return nil, err
+				}
 			}
 			if replacement != nil {
 				eligible, err := replacementResumeEligible(&loaded, sessionID, targetTemplateID, replacement)
@@ -786,6 +875,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				accept,
 				capacity.allocation,
 				prep,
+				state.accountHolds(),
 			); err != nil {
 				return nil, err
 			}
@@ -921,7 +1011,7 @@ func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID
 // Configuration removal does not prove physical loss.
 func shouldKeepLostSession(loaded *controller.Controller, sessionID string) (bool, error) {
 	session := loaded.State.Sessions.GetShared(sessionID)
-	if !isTombstone(session) || controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config) {
+	if !isTombstone(session) || core.PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, &loaded.Config) {
 		return true, nil
 	}
 	return store.LostSessionBlocksDiscard(sessionID)
@@ -942,6 +1032,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return shouldKeepLostSession(&loaded, sessionID)
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not check removed host before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -950,6 +1043,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect worker attachment before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -992,6 +1088,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return ownedClone{}, nil
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect owned clone before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -1004,6 +1103,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
 		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainWords(err))
 		return
@@ -1013,6 +1115,24 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	} else {
 		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
 	}
+}
+
+// Shutdown and a daemon handoff stop a discard without failing it, so
+// neither is logged above DEBUG or reported. The row stays a tombstone.
+// A handoff refusal queues it again: the background tick holds the queue
+// while the drain lasts and retries it if the drain lapses, and if the
+// handoff closes the gate, the next daemon's startup sweep discards it.
+func (r *RuntimeState) lostDiscardYielded(ctx context.Context, sessionID string, err error) bool {
+	if isUpgradeHandoffRefusal(err) {
+		withOwner(r, func(owner *runtimeStateOwner) struct{} {
+			owner.queueLeafDiscard(sessionID)
+			return struct{}{}
+		})
+	} else if ctx.Err() == nil && !core.IsRuntimeShuttingDown(err) {
+		return false
+	}
+	slog.Debug("lost-session discard yielded to shutdown or daemon handoff", "session_id", sessionID, "error", errorChainText(err))
+	return true
 }
 
 // A pre-upgrade stopped session can have only a checkpoint. Verify
@@ -1342,7 +1462,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err
 				}
-				if err := loaded.CleanupStoppedTargetResumable(ctx, sessionID, &executor, liveSync); err != nil {
+				if err := loaded.CleanupStoppedTargetBeforeDestroy(ctx, sessionID, &executor, liveSync); err != nil {
 					return nil, err
 				}
 			}
@@ -1392,13 +1512,50 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 	return err
 }
 
-func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string) error {
-	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
+var errNoPendingDestroy = errors.New("no pending destroy to recover")
+
+func checkPendingDestroy(sessionID string) error {
+	// A deferred recovery may have waited while a fresh Destroy failed.
+	// Recheck the record and its hold together under lifecycle admission.
+	committed, err := recoverySnapshot()
 	if err != nil {
 		return err
 	}
+	// The projection includes every upgrade intent, even pending ones,
+	// and every accepted Destroy. Neither authorizes automatic deletion.
+	if committed.RecoveryHolds.ContainsKey(sessionID) {
+		return errNoPendingDestroy
+	}
+	// Retired harnesses have no typed session record.
+	session := committed.State.Sessions.GetShared(sessionID)
+	if session == nil || (session.State != core.SessionStateDestroying && !isInterruptedDestroy(session)) {
+		return errNoPendingDestroy
+	}
+	return nil
+}
+
+// recoverDestruction finishes a destroy an earlier daemon began. startupHold
+// is the startup admission the caller holds, or nil. It is given up once the
+// destroy has registered: the destroy took its own "session destroy" hold
+// before that, and a handoff waits for that hold only up to
+// core.DestroyWaitBound, so a startup hold kept for the rest of the destroy
+// would make the handoff wait for all of it (#3374).
+func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) (bool, error) {
+	if err := startRecoveryUnlessDraining(ctx, func(ctx context.Context) error {
+		return prepareWindowsCleanupTree(ctx, sessionID)
+	}); err != nil {
+		return false, err
+	}
+	started, err := r.startDestroyIndexedTree(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, sessionID, destroyRequestRecovery, nil, nil)
+	if errors.Is(err, errNoPendingDestroy) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	startupHold.Release()
 	_, err = waitStartedLifecycle(ctx, started)
-	return err
+	return false, err
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, request destroyRequest) (startedLifecycle, error) {
@@ -1466,7 +1623,7 @@ func (r *RuntimeState) stopSubagentsWithLoss(ctx context.Context, children []str
 					// A task that panics is a failure of its child, never a lost one.
 					defer func() {
 						if recovered := recover(); recovered != nil {
-							text := fmt.Sprintf("stop sub-agent %s: %s", childID, panicAsError(recovered))
+							text := fmt.Sprintf("stop sub-agent %s: %s", childID, async.PanicAsError(recovered))
 							failure = &text
 						}
 					}()
@@ -1527,12 +1684,16 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 		return joined, nil
 	}
 	var acceptedWork *core.UpgradeWork
-	if request != destroyRequestAwaitingReceipt {
-		work, err := core.UpgradeDestroyActivity(requestedSessionID)
-		if err != nil {
-			return startedLifecycle{}, err
-		}
-		acceptedWork = work
+	switch request {
+	case destroyRequestRecovery:
+		acceptedWork, err = core.UpgradeDestroyActivityUnlessDraining(requestedSessionID)
+	case destroyRequestAccepted:
+		acceptedWork, err = core.UpgradeDestroyActivity(requestedSessionID)
+	case destroyRequestAwaitingReceipt:
+		// The client still owns retries until it receives acceptance.
+	}
+	if err != nil {
+		return startedLifecycle{}, err
 	}
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	started, err := r.admitPreparedLifecycle(ctx, sessionID, kind, request.lifecycleStart(key, control), acceptance,
@@ -1543,32 +1704,20 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 			defer acceptedWork.Release()
 			loss := inheritedLoss
 			if inheritedLoss == nil && kind == lifecycleKindForceDestroy && requestedSessionID == sessionID {
-				candidate, err := blocking(ctx, func() (*controller.ConfirmedTargetLoss, error) {
-					loaded, err := controller.ControllerLoad()
-					if err != nil {
-						return nil, err
-					}
-					session := loaded.State.Sessions.GetShared(sessionID)
-					if session == nil {
-						return nil, nil
-					}
-					removed, found := controller.RemovedPlacementLoss(session, &loaded.Config)
-					if !found {
-						return nil, nil
-					}
-					return &removed, nil
-				})
+				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
 					return nil, err
 				}
-				loss = candidate
-				if candidate != nil {
-					attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
-					if err != nil {
-						return nil, err
-					}
-					if attached {
-						loss = nil
+				session := loaded.State.Sessions.GetShared(sessionID)
+				if session != nil {
+					if removed, found := controller.RemovedPlacementLoss(session, &loaded.Config); found {
+						attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
+						if err != nil {
+							return nil, err
+						}
+						if !attached {
+							loss = &removed
+						}
 					}
 				}
 			}
@@ -1578,10 +1727,6 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 			})
 			if err != nil {
 				return nil, err
-			}
-			if retired && request == destroyRequestRecovery {
-				accepted.SendReplace(&async.Result[struct{}]{})
-				return daemonLifecycleResultDone{}, nil
 			}
 			if retired && kind != lifecycleKindStopSubagent {
 				accepted.SendReplace(&async.Result[struct{}]{})
@@ -1646,30 +1791,37 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 					}
 				}
 			}
-			return blocking(ctx, func() (daemonLifecycleResult, error) {
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return nil, err
+			// The teardown runs here, on the lifecycle's own goroutine, under
+			// the destroy admission this lifecycle already holds. A handoff
+			// waits for that admission only up to core.DestroyWaitBound, and
+			// shutdown then joins this goroutine, so the teardown must end
+			// when shutdown interrupts it: its waits that stop only for ctx
+			// (the live sync slot, the relay) stop with the lifecycle's
+			// shutdown as well as its commands (#3374).
+			teardownCtx, stopTeardown := contextEndedBy(ctx, control.shutdown)
+			defer stopTeardown()
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return nil, err
+			}
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			executor.requestedSessionID = requestedSessionID
+			var outcome controller.DestroyOutcome
+			if kind == lifecycleKindStopSubagent {
+				outcome, err = loaded.StopSubagent(teardownCtx, sessionID, &executor)
+			} else {
+				outcome, err = loaded.ForceDestroySessionWithLoss(teardownCtx, sessionID, &executor, branch, loss)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, warning := range outcome.Warnings {
+				for _, id := range executor.cleanupNoticeSessions() {
+					state.pushPublicNotice(id, warning)
 				}
-				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				var outcome controller.DestroyOutcome
-				if kind == lifecycleKindStopSubagent {
-					outcome, err = loaded.StopSubagent(ctx, sessionID, &executor)
-				} else {
-					outcome, err = loaded.ForceDestroySessionWithLoss(ctx, sessionID, &executor, branch, loss)
-				}
-				if err != nil {
-					return nil, err
-				}
-				for _, warning := range outcome.Warnings {
-					if requestedSessionID != sessionID {
-						state.pushPublicNotice(requestedSessionID, warning)
-					}
-					state.pushPublicNotice(sessionID, warning)
-				}
-				sessionruntime.ReleaseMoveQueueHold(sessionID)
-				return daemonLifecycleResultDone{}, nil
-			})
+			}
+			sessionruntime.ReleaseMoveQueueHold(sessionID)
+			return daemonLifecycleResultDone{}, nil
 		})
 	if err != nil {
 		accepted.Close()
@@ -1708,6 +1860,7 @@ func (d destroyRequest) lifecycleStart(key string, control *LifecycleControl) li
 	case destroyRequestAccepted:
 		return start.holdingThroughDrain()
 	case destroyRequestRecovery:
+		start.recoveringDestroy = true
 		return start.automatic()
 	case destroyRequestAwaitingReceipt:
 		return start

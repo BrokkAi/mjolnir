@@ -177,7 +177,6 @@ export function ConversationHeader({
   const parent = useSessionStore(state => (subagentParentId ? selectSessionRow(state, subagentParentId) : undefined));
   const status = statusOf(session);
   const capabilities = session.capabilities;
-  const transitioning = Boolean(session.transitioning || session.verdict.transition);
   const nativeSubagentCount = session.detail === false ? 0 : (session.native_subagents?.length ?? 0);
   const activeSubagentCount = session.verdict?.working_children ?? 0;
   const hasAnySubagents =
@@ -206,7 +205,7 @@ export function ConversationHeader({
   }, [sessionId]);
 
   const openModal = useCallback(
-    (kind: 'rename' | 'change-workspace' | 'container-settings' | 'suspend' | 'destroy') =>
+    (kind: 'rename' | 'change-workspace' | 'container-settings' | 'retry-container-upgrade' | 'suspend' | 'destroy') =>
       useLifecycleModal.getState().openModal({ kind, sessionId }),
     [sessionId],
   );
@@ -292,6 +291,12 @@ export function ConversationHeader({
       onSelect: () => openModal('container-settings'),
     },
     {
+      id: 'retry-upgrade',
+      label: t('Retry container upgrade'),
+      icon: <SlidersHorizontal className="size-4" />,
+      onSelect: () => openModal('retry-container-upgrade'),
+    },
+    {
       id: 'restart',
       label: t('Restart'),
       icon: <RotateCcw className="size-4" />,
@@ -328,7 +333,7 @@ export function ConversationHeader({
       case 'copy-session-id':
         return true;
       case 'review':
-        return capabilities.open && !transitioning;
+        return capabilities.start_review === true;
       case 'move':
         return Boolean(capabilities.move_session && session.workspace_id);
       case 'rename':
@@ -346,6 +351,8 @@ export function ConversationHeader({
         );
       case 'container':
         return Boolean(capabilities.container_settings) && session.lifecycle === 'live';
+      case 'retry-upgrade':
+        return Boolean(capabilities.retry_container_upgrade);
       case 'restart':
         return Boolean(capabilities.restart) && session.verdict.restart === 'ready';
       case 'suspend':

@@ -495,6 +495,13 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				<-cloning
 			}
 			result := movesBounded(t, "the suspend", func(ctx context.Context) error {
+				if restart && checkoutOnly {
+					skipped, err := state.recoverSuspension(ctx, id, nil)
+					if skipped {
+						t.Error("skipped unresolved Move close")
+					}
+					return err
+				}
 				return state.SuspendSession(ctx, id)
 			})
 			admissionSkipIfUnported(t, result)
@@ -541,6 +548,13 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 			}
 			if settled.IsResolved() != sealed {
 				t.Fatalf("resolved = %v, want %v", settled.IsResolved(), sealed)
+			}
+			if restart && checkoutOnly && settled.IsResolved() {
+				skipped, err := state.recoverSuspension(ctx, id, nil)
+				movesMust(t, err)
+				if !skipped {
+					t.Fatal("retried resolved Move close")
+				}
 			}
 			if settled.HoldsSourceEnvironment() {
 				t.Fatal("Resume must not be blocked by Move")
@@ -645,12 +659,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 							_, err = started.confirmAcceptance(ctx)
 						}
 						admissionSkipIfUnported(t, err)
-						if err == nil {
-							t.Fatal("a suspend with an incomplete Move queue admission was accepted")
-						}
-						if !strings.Contains(err.Error(), "Move queue admission") {
-							t.Fatalf("error = %v, want Move queue admission", err)
-						}
+						requireMoveRefusal(t, err, core.MoveQueueHeldRefusal())
 						unchanged := movesLoadSession(t, id)
 						if unchanged.State != movingState {
 							t.Fatalf("an unaccepted close cannot change another lifecycle's state: state = %v, want %v", unchanged.State, movingState)
@@ -876,7 +885,8 @@ func TestStuckCancelledInPlaceMove(t *testing.T) {
 		owners, err := state.recoverMoves(ctx, operations, closeOperations, map[string]struct{}{})
 		admissionUnwrap(t, err)
 		if movesContains(owners.closes, core.LatchRelaySession) {
-			admissionUnwrap(t, state.recoverSuspension(ctx, core.LatchRelaySession))
+			_, recoveryErr := state.recoverSuspension(ctx, core.LatchRelaySession, nil)
+			admissionUnwrap(t, recoveryErr)
 		}
 		expectedState := core.SessionStateStopped
 		if scenario == "none" {

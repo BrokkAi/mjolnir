@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -21,9 +20,9 @@ import (
 func retainedUpgradePreview(plan *targets.RetainedContainer, session core.SessionRecord) core.ContainerUpgradePreview {
 	if plan.ReplacesSettings() {
 		return plan.SettingsPreview(session.ID, core.ContainerSettingsChange{
-			ResourceAllocation: session.ResourceAllocation,
-			Mounts:             session.AdditionalMounts,
-			MountHistory:       nil,
+			ResourceAllocation:    session.ResourceAllocation,
+			Mounts:                session.AdditionalMounts,
+			ForgottenMountSources: nil,
 		})
 	}
 	return plan.Preview(session.ID)
@@ -52,10 +51,7 @@ func containerUpgradePreviewsEqual(a, b *core.ContainerUpgradePreview) bool {
 	if !reflect.DeepEqual(left.ResourceAllocation, right.ResourceAllocation) || !slices.Equal(left.Mounts, right.Mounts) {
 		return false
 	}
-	if (left.MountHistory == nil) != (right.MountHistory == nil) {
-		return false
-	}
-	return left.MountHistory == nil || slices.Equal(*left.MountHistory, *right.MountHistory)
+	return slices.Equal(left.ForgottenMountSources, right.ForgottenMountSources)
 }
 
 // Save deferred settings or return the confirmation for applying them now.
@@ -76,13 +72,13 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	}
 	preparing := core.SpawnBlockingIn(ctx, func() prepared {
 		if sessionruntime.MoveOwnsSession(sessionID) {
-			return prepared{err: errors.New("session is moving; change container settings after Move finishes")}
+			return prepared{err: core.RefusalPreconditionf("This session is moving. Change its container settings after the Move finishes.")}
 		}
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return prepared{err: err}
 		}
-		plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor)
+		plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor, r.accountHolds())
 		if err != nil {
 			return prepared{err: err}
 		}
@@ -117,13 +113,13 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 		background := context.Background()
 		persisted, err := core.SpawnBlocking(func() error {
 			if sessionruntime.MoveOwnsSession(sessionID) {
-				return errors.New("session is moving; change container settings after Move finishes")
+				return core.RefusalPreconditionf("This session is moving. Change its container settings after the Move finishes.")
 			}
 			loaded, err := controller.ControllerLoad()
 			if err != nil {
 				return err
 			}
-			return loaded.SaveValidatedSessionContainerSettings(sessionID, outcome.baseline, settings.ResourceAllocation, settings.Mounts, settings.MountHistory)
+			return loaded.SaveValidatedSessionContainerSettings(sessionID, outcome.baseline, settings.ResourceAllocation, settings.Mounts, settings.ForgottenMountSources)
 		}).Join(background)
 		if err != nil {
 			return fmt.Errorf("container settings persistence task panicked: %w", err)
@@ -150,17 +146,17 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
+		if err := refuseAfterTeardown(sessionID); err != nil {
+			return core.ContainerUpgradePreview{}, err
+		}
 		if found && intent.ContainerUpgrade != nil {
-			if err := refuseUpgradeAfterTeardownBegan(sessionID, &intent); err != nil {
-				return core.ContainerUpgradePreview{}, err
-			}
 			return retainedUpgradePreview(intent.ContainerUpgrade, session), nil
 		}
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
-		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor)
+		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor, r.accountHolds())
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
@@ -170,58 +166,51 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 
 // planConfirmedUpgrade plans the upgrade that selection confirmed, to a new
 // image or to new settings, and refuses when the container, its image or its
-// settings have changed since. It starts nothing.
-func planConfirmedUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor) (targets.RetainedContainer, error) {
+// settings have changed since, or the session's account is held
+// (accountHolds). It starts nothing.
+func planConfirmedUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor, accountHolds controller.AccountHolds) (targets.RetainedContainer, error) {
 	settings := selection.Settings
 	if settings == nil {
-		plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor)
+		plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor, accountHolds)
 		if err != nil {
 			return targets.RetainedContainer{}, err
 		}
 		if preview := plan.Preview(selection.SessionID); !containerUpgradePreviewsEqual(&preview, selection) {
-			return targets.RetainedContainer{}, errors.New("container or image selection changed since confirmation; refresh the upgrade preview")
+			return targets.RetainedContainer{}, core.RefusalPreconditionf("The container or image selection changed since you confirmed it. Refresh the upgrade preview.").Final()
 		}
 		return plan, nil
 	}
-	plan, replaces, err := loaded.PlanContainerSettingsReplacement(selection.SessionID, operationID, settings, executor)
+	plan, replaces, err := loaded.PlanContainerSettingsReplacement(selection.SessionID, operationID, settings, executor, accountHolds)
 	if err != nil {
 		return targets.RetainedContainer{}, err
 	}
 	if !replaces {
-		return targets.RetainedContainer{}, errors.New("container settings or preservation preflight changed; review settings again")
+		return targets.RetainedContainer{}, core.RefusalPreconditionf("The container settings or their preservation check changed since you confirmed them. Review the settings again.").Final()
 	}
 	if preview := plan.SettingsPreview(selection.SessionID, *settings); !containerUpgradePreviewsEqual(&preview, selection) {
-		return targets.RetainedContainer{}, errors.New("container or settings changed since confirmation; review settings again")
+		return targets.RetainedContainer{}, core.RefusalPreconditionf("The container or its settings changed since you confirmed them. Review the settings again.").Final()
 	}
 	return plan, nil
 }
 
-// refuseUpgradeAfterTeardownBegan refuses a person's retry of a recorded
-// upgrade that startup would hold, because only Destroy can go on from there.
-func refuseUpgradeAfterTeardownBegan(sessionID string, intent *store.SessionRestartIntent) error {
-	saved, err := store.LoadState()
-	if err != nil {
+// Only Destroy can continue after teardown. A committed upgrade that
+// has not begun teardown can still be retried.
+func refuseAfterTeardown(sessionID string) error {
+	hold, err := store.SessionRecoveryHold(sessionID)
+	if err != nil || !hold.DestroyOnly() {
 		return err
 	}
-	session := saved.Sessions.GetShared(sessionID)
-	if session == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
-	}
-	kind, _ := saved.CloseKinds.Get(sessionID)
-	begun, err := upgradeTeardownBegun(session, kind, intent)
-	if err != nil || !begun {
-		return err
-	}
-	return core.RefusalPreconditionf("Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.", sessionID).Final()
+	refusal, _ := hold.Refusal(sessionID, nil)
+	return refusal
 }
 
 // selectionForRetainedPreview is the selection without the settings dialog's
-// mount history, which a recorded intent cannot reproduce. Only the comparison
+// forget list, which a recorded intent cannot reproduce. Only the comparison
 // with the retained preview ignores it; the request key keeps it.
 func selectionForRetainedPreview(selection core.ContainerUpgradePreview) core.ContainerUpgradePreview {
 	if selection.Settings != nil {
 		settings := *selection.Settings
-		settings.MountHistory = nil
+		settings.ForgottenMountSources = nil
 		selection.Settings = &settings
 	}
 	return selection
@@ -236,7 +225,7 @@ var containerUpgradeBeforeAcceptance func(sessionID string, accepted *async.Watc
 // continues independently of the caller and of daemon handoff while idle.
 func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.ContainerUpgradeRequest) error {
 	if !request.AcknowledgeWritableLayerLoss {
-		return errors.New("container upgrade requires acknowledgment that writable-layer state may be lost")
+		return core.RefusalUnusablef("A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.")
 	}
 	sessionID := request.Selection.SessionID
 	type loadedRestart struct {
@@ -246,7 +235,13 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 	}
 	loaded, err := blocking(ctx, func() (loadedRestart, error) {
 		intent, session, found, err := store.LoadRestartAndSession(sessionID)
-		return loadedRestart{intent: intent, session: session, found: found}, err
+		if err != nil {
+			return loadedRestart{}, err
+		}
+		if err := refuseAfterTeardown(sessionID); err != nil {
+			return loadedRestart{}, err
+		}
+		return loadedRestart{intent: intent, session: session, found: found}, nil
 	})
 	if err != nil {
 		return err
@@ -267,7 +262,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		}
 		selection := selectionForRetainedPreview(request.Selection)
 		if !owned || !containerUpgradePreviewsEqual(&retained, &selection) {
-			return errors.New("another Restart or upgrade already owns this environment")
+			return core.RefusalPreconditionf("Another Restart or upgrade already owns this environment.").Final()
 		}
 		existing = &loaded.intent
 		start = lifecycleStartRequest(restartIntentRequestKey(existing.OperationID), nil, nil)
@@ -276,7 +271,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		}
 	} else {
 		if settings == nil && !request.Selection.Available {
-			return errors.New("this container already uses the selected image")
+			return core.RefusalPreconditionf("The container already uses the selected image.").Final()
 		}
 		// The upgrade reserves a live worker, and a parked session has none. Wake
 		// it before the intent exists, so a failed wake leaves none behind. The
@@ -301,7 +296,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			if err != nil {
 				return struct{}{}, err
 			}
-			if _, err := planConfirmedUpgrade(&current, "preview", &request.Selection, executor); err != nil {
+			if _, err := planConfirmedUpgrade(&current, "preview", &request.Selection, executor, r.accountHolds()); err != nil {
 				return struct{}{}, err
 			}
 			// An ordinary wake would release a failed Move's hold on this
@@ -345,14 +340,13 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			recorded := existing
 			if existing != nil {
 				current, err := blocking(ctx, func() (*store.SessionRestartIntent, error) {
-					current, err := store.LoadSessionRestart(sessionID)
+					current, hold, err := store.RestartWithRecoveryHold(sessionID)
 					if err != nil {
 						return nil, err
 					}
-					if current != nil && current.ContainerUpgrade != nil {
-						if err := refuseUpgradeAfterTeardownBegan(sessionID, current); err != nil {
-							return nil, err
-						}
+					if hold.DestroyOnly() {
+						refusal, _ := hold.Refusal(sessionID, nil)
+						return nil, refusal
 					}
 					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID || current.Phase != existing.Phase {
 						return nil, core.RefusalPreconditionf("The container upgrade changed while this request waited. Retry the upgrade.")
@@ -390,7 +384,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}
-				plan, err := planConfirmedUpgrade(&current, operationID, &request.Selection, control.executor())
+				plan, err := planConfirmedUpgrade(&current, operationID, &request.Selection, control.executor(), state.accountHolds())
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}

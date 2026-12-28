@@ -215,14 +215,15 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 	}
 	if f.ssh.Os == core.SshHostOsWindows {
 		// The Windows helper tells a missing folder from an existing one, not
-		// an empty one from a filled one, so any existing folder is refused.
+		// an empty one from a filled one, so any existing folder is refused:
+		// one without a HEAD, and one Git refuses as no checkout.
 		err := f.git.Validate(f.path)
-		var plain core.ProjectWithoutGitHeadError
-		if err == nil || errors.As(err, &plain) {
-			return true, nil
-		}
-		if refusal, refused := core.RefusalOf(err); refused && refusal.Kind() == core.RefusalKindUnusable {
+		if errors.As(err, new(core.RepositoryUnavailableDirectory)) {
 			return false, nil
+		}
+		var plain core.ProjectWithoutGitHeadError
+		if _, refused := core.RefusalOf(err); err == nil || refused || errors.As(err, &plain) {
+			return true, nil
 		}
 		return false, err
 	}
@@ -364,8 +365,7 @@ func (f *projectFolder) hostScript(script, purpose string, args ...string) (core
 // command writes, or empty for one that writes nothing.
 func (f *projectFolder) hostGit(args []string, purpose, writes string) (core.CommandOutput, error) {
 	command := core.NewCommandSpec("git", args).WithPurpose(purpose).WithWritesPath(writes)
-	command.Env["GIT_TERMINAL_PROMPT"] = "0"
-	command.Env["GCM_INTERACTIVE"] = "never"
+	core.UnattendedRemoteGitEnvironment(&command)
 	command.Env["LC_ALL"] = "C"
 	command.SensitiveOutput = true
 	output, err := f.git.Executor().Execute(&command)

@@ -53,7 +53,7 @@ func events(ctx context.Context, state *serverState, r *http.Request) (*Response
 	filter := core.ApiEventFilter{SessionID: query.SessionID, WorkspaceID: query.WorkspaceID}
 	if filter.SessionID != nil {
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, *filter.SessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, *filter.SessionID); err != nil {
 			return nil, err
 		}
 	}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -96,7 +97,7 @@ type teDrainExecutor struct {
 	release string
 }
 
-func (e teDrainExecutor) NotifyNotice(string) {
+func (e teDrainExecutor) NotifyNotice(l10n.Message) {
 	if err := os.WriteFile(e.release, []byte("release"), 0o666); err != nil {
 		e.t.Error(err)
 	}
@@ -227,9 +228,8 @@ func (s *teSourceStop) deadOrLive() {
 	requireNoError(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{}))
 	teWaitForActorGone(t, s.ctx, channels, id)
 	if live {
-		_, err := teTimeout(t, 15*time.Second, "recover_move_source_stop", func(ctx context.Context) (struct{}, error) {
-			return struct{}{}, controller.recoverMoveSourceStop(ctx, admission, operation, executor, &channels.Control)
-		})
+		err := controller.recoverMoveSourceStop(s.ctx, admission, operation, executor, &channels.Control)
+		requireNoError(t, s.ctx.Err())
 		if err == nil {
 			t.Fatal("the source stop succeeded")
 		}
@@ -251,9 +251,7 @@ func (s *teSourceStop) deadOrLive() {
 	message := "source stop was interrupted"
 	operation.Error = &message
 	requireNoError(t, store.SaveMoveOperation(operation))
-	outcome, err := teTimeout(t, 15*time.Second, "recover_move_managed_controlled", func(ctx context.Context) (core.MoveOutcome, error) {
-		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, executor, &channels.Control, LifecycleWorker{})
-	})
+	outcome, err := controller.RecoverMoveManagedControlled(s.ctx, admission, *operation, executor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	if outcome.Outcome != "cancelled" {
 		t.Fatalf("outcome = %+v", outcome)
@@ -302,7 +300,7 @@ func (s *teSourceStop) reconcile() {
 		t.Fatalf("state = %v, want Closing", got)
 	}
 	catalog := profilecatalog.NewProfileCatalog(context.Background())
-	_, refusal := controller.PrepareMoveSessionControlled(ctx, catalog, operation.Selection, executor, nil)
+	_, refusal := controller.PrepareMoveSessionControlled(ctx, catalog, operation.Selection, executor, nil, nil)
 	if refusal == nil {
 		t.Fatal("a Move was prepared while the source stop is reconciled")
 	}
@@ -327,30 +325,35 @@ func (s *teSourceStop) reconcile() {
 	}
 	cancelled := new(atomic.Bool)
 	cancellable := core.NewCancellableProcessExecutor(cancelled)
+	watch, stop := context.WithCancel(ctx)
 	var canceller chan error
 	if mode == "recorded_cancel_during_restart" {
 		canceller = make(chan error, 1)
 		marker := filepath.Join(root, "source-restarted")
 		go func() {
-			deadline := time.Now().Add(10 * time.Second)
-			for !teExists(marker) && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			var err error
+			for err == nil && !teExists(marker) {
+				select {
+				case <-watch.Done():
+					err = errors.New("recovery ended before restart began")
+				case <-tick.C:
+				}
 			}
-			if !teExists(marker) {
-				canceller <- errors.New("restart did not begin")
-				return
+			if err == nil {
+				cancelled.Store(true)
 			}
-			cancelled.Store(true)
-			canceller <- os.WriteFile(filepath.Join(root, "restart-gate"), []byte("ready\n"), 0o600)
+			// Even a failed recovery can leave a proxy waiting on the gate.
+			canceller <- errors.Join(err, os.WriteFile(filepath.Join(root, "restart-gate"), []byte("ready\n"), 0o600))
 		}()
 	}
-	recovered, err := teTimeout(t, 15*time.Second, mode+": source-stop reconciliation must finish", func(ctx context.Context) (core.MoveOutcome, error) {
-		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, cancellable, &channels.Control, LifecycleWorker{})
-	})
-	requireNoError(t, err)
+	recovered, err := controller.RecoverMoveManagedControlled(ctx, admission, *operation, cancellable, &channels.Control, LifecycleWorker{})
+	stop()
 	if canceller != nil {
-		requireNoError(t, <-canceller)
+		err = errors.Join(err, <-canceller)
 	}
+	requireNoError(t, err)
 	if mode == "restart_failure" {
 		if recovered.Outcome != "interrupted" {
 			t.Fatalf("mode=%s outcome=%+v state=%v", mode, recovered, controller.State.Sessions.Index(id).State)
@@ -407,7 +410,7 @@ func (s *teSourceStop) reconcile() {
 	controller.Config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindCodex, destinationHome)
 	requireNoError(t, os.WriteFile(filepath.Join(destinationHome, "auth.json"), []byte("{}"), 0o600))
 	controller.Config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
-	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, saved.Selection, executor, nil); err != nil {
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, saved.Selection, executor, nil, nil); err != nil {
 		t.Fatalf("the restored source must admit an ordinary Move: %s", alternateErrorText(err))
 	}
 }

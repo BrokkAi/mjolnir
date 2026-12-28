@@ -303,8 +303,13 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 			t.Fatalf("refusal kind %v", refusal.Kind())
 		}
 		message := refusal.Message()
-		if !strings.HasPrefix(message, "profile \"dsh\": ") || !strings.Contains(message, own) {
+		// The words name the file as the harness does; where it is stays in the
+		// cause, for the log.
+		if !strings.HasPrefix(message, "profile \"dsh\": ") || !strings.Contains(message, "AGENTS.md") || strings.Contains(message, home) {
 			t.Fatal(message)
+		}
+		if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, own) {
+			t.Fatalf("the cause lost %s: %s", own, cause)
 		}
 		return message
 	}
@@ -608,6 +613,9 @@ func TestRefreshingADshHomeRemovesTheUnreadInstructionsAndSkills(t *testing.T) {
 	kept := []string{"dsh-home/sessions/project/native/session.v4.jsonl.zstd", "sessions/dsh-0123.json"}
 	for _, path := range append([]string{
 		"AGENTS.md", "skills/review/SKILL.md", "dsh-home/AGENTS.md", "dsh-home/skills/review/SKILL.md",
+		"node_modules/old/package.json", "dsh-home/node_modules/old/package.json", "dsh-home/profiles/node_modules/old/package.json",
+		"dsh-home/profiles/sdk/compatibility.json",
+		"dsh-home/profiles/sdk/mj-plugins/old.mjs", "dsh-home/profiles/sdk/node_modules/old/package.json",
 	}, kept...) {
 		writeFixture(t, filepath.Join(home, path), []byte("earlier launch"))
 	}

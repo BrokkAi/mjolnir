@@ -307,6 +307,7 @@ type ResumeRow struct {
 	// informational only; it does not affect visibility or dispatch a
 	// provider write.
 	nativelyArchived  bool
+	retryUpgrade      bool
 	unavailableReason *string
 	// missingGitRepo is unavailableReason's cause when the session's directory
 	// is in no Git repository.
@@ -614,7 +615,7 @@ func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 	form.DeclareWithEnabled(ResumeFocusSort, chat.ControlKindButton{}, d.sortEnabled())
 	form.DeclareWithEnabled(
 		ResumeFocusSessions,
-		chat.ControlKindChoiceList{Len: len(rows), Selected: d.rowIndex},
+		chat.ControlKindChoiceList{Len: len(rows), Identity: chat.ListIdentity(identity), Selected: d.rowIndex},
 		len(rows) > 0,
 	)
 	hitCount := 0
@@ -636,7 +637,6 @@ func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 		form.DeclareWithEnabled(ResumeFocusDestroy, chat.ControlKindButton{}, d.canDestroy(rows))
 	}
 	form.DeclareWithEnabled(ResumeFocusOpen, chat.ControlKindButton{}, d.canOpen(rows))
-	form.SetSharedListIdentity(ResumeFocusSessions, identity)
 	form.EndFrame(ResumeFocusSessions)
 }
 
@@ -1614,10 +1614,19 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 			}
 		default:
 		}
-		if id, ok := row.sessionID(); operation != nil && !(ok && b.verdict(id).MoveRetry) {
-			operation = nil
+		if id, ok := row.sessionID(); ok {
+			verdict := b.verdict(id)
+			if dialog.tab == ResumeTabHel {
+				if verdict.RecoveryHold() == core.RecoveryHoldCommittedUpgrade && verdict.ContainerUpgradeRetry.Offered() {
+					row.retryUpgrade = true
+				} else if refusal := recoveryRefusal(id, verdict); refusal != "" {
+					row.unavailableReason = &refusal
+				}
+			}
+			if verdict.MoveRetry {
+				row.moveRecovery = operation
+			}
 		}
-		row.moveRecovery = operation
 	}
 	// The list control's identity is computed here, off the loop, and shared
 	// with the control, so a keystroke does not format every row key.
@@ -1977,7 +1986,7 @@ func (d *DashboardState) ApplyResumeRecord(sessionID string, record *client.Sess
 	dialog.opening = nil
 	switch {
 	case err != nil:
-		d.notices.Set(l10n.F("Could not load the session to resume: %s", err))
+		d.notices.Set(l10n.F("Could not load the session to resume: %s", client.FailureText(err)))
 		return DashboardActionNone{}
 	case record == nil:
 		d.notices.Set(l10n.T("That session no longer exists."))
@@ -2001,7 +2010,7 @@ func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates cl
 		return false
 	}
 	if err != nil {
-		dialog.history = HistoryLoadFailed{Value: err.Error()}
+		dialog.history = HistoryLoadFailed{Value: client.FailureText(err)}
 	} else {
 		history := resumeHistoryFrom(candidates)
 		dialog.history = HistoryLoadLoaded{Value: &history}
@@ -2085,10 +2094,10 @@ func (d *DashboardState) ApplyResumeTextSearchResult(requestID uint64, matches [
 	}
 	if err != nil {
 		if _, refreshing := dialog.liveSearch.(LiveSearchStateRefreshing); refreshing {
-			message := err.Error()
+			message := client.FailureText(err)
 			dialog.sync.Status = &client.DaemonResult[client.WikiSyncStatus]{Err: &message}
 		}
-		dialog.liveSearch = LiveSearchStateFailed{Value: err.Error()}
+		dialog.liveSearch = LiveSearchStateFailed{Value: client.FailureText(err)}
 	} else {
 		found := make(map[string]int, len(matches))
 		for rank, hit := range matches {
@@ -2111,10 +2120,10 @@ func (d *DashboardState) ApplyWikiSearchResult(requestID uint64, page client.Wik
 	}
 	if err != nil {
 		if _, refreshing := dialog.wikiSearch.(WikiSearchStateRefreshing); refreshing {
-			message := err.Error()
+			message := client.FailureText(err)
 			dialog.sync.Status = &client.DaemonResult[client.WikiSyncStatus]{Err: &message}
 		}
-		dialog.wikiSearch = WikiSearchStateFailed{Value: err.Error()}
+		dialog.wikiSearch = WikiSearchStateFailed{Value: client.FailureText(err)}
 	} else {
 		dialog.wikiSearch = WikiSearchStateAnswered{Value: page.Status}
 		if !wikiRowsEqual(dialog.wiki, page.Rows) {
@@ -2864,6 +2873,10 @@ func (d *DashboardState) activateSelectedResumeRow(row *ResumeRow) DashboardActi
 		}
 		return DashboardActionNone{}
 	}
+	if row.retryUpgrade {
+		d.CancelModal()
+		return DashboardActionPreviewContainerUpgrade{SessionID: row.key.ID, UpgradeOnly: true}
+	}
 	if row.moveRecovery != nil {
 		confirm := newConfirmDialog(ConfirmationRecoverMove{Operation: *row.moveRecovery})
 		d.mode = ModeConfirm{&confirm}
@@ -3161,7 +3174,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		renderViewportText(frame, viewport, dialogsParagraph(failures), 0, len(failures))
 	}
 	tabLabels := resumeTabLabels(dashboard, dialog)
-	chat.TabStripRender(frame, rows[0], tabLabels, dialog.tab.index(), &form.Form, ResumeFocusTabs)
+	chat.TabStripRender(frame, rows[0], tabLabels, dialog.tab.index(), "", &form.Form, ResumeFocusTabs)
 	searchFocused := form.IsFocused(ResumeFocusSearch)
 	searchArea := uv.Rect(rows[1].Min.X, rows[1].Min.Y, rows[1].Dx(), min(rows[1].Dy(), 1))
 	searchLabel := l10n.T("Search: ")
@@ -3248,7 +3261,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		frame.RenderWidget(chat.RawLine(message), listArea)
 		form.Register(ResumeFocusSessions, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
 	} else {
-		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, func(index int) chat.Line {
+		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, chat.ListIdentity(dashboard.resumeRowsIdentity), func(index int) chat.Line {
 			return resumeRowLine(&listRows[index], &layout, now)
 		}, &form.Form, ResumeFocusSessions)
 		// Tab away from the list to page through scan failures.
@@ -3376,7 +3389,11 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	case ResumeTabLive:
 		openLabel = l10n.T("Open")
 	case ResumeTabHel:
-		openLabel = l10n.T("Resume")
+		if selected != nil && selected.retryUpgrade {
+			openLabel = l10n.T("Retry upgrade")
+		} else {
+			openLabel = l10n.T("Resume")
+		}
 	case ResumeTabImport:
 		openLabel = importLabel
 	default:

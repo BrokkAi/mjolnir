@@ -91,6 +91,9 @@ func RelayCommandPromptBlocksForCommand(command RelayCommand, commandID string) 
 	if !ok {
 		return nil, false
 	}
+	if p, ok := command.(RelayCommandPrompt); ok && p.PreparedRestart {
+		return prompt, true
+	}
 	if IsRestartContinuation(commandID) && !PromptIsSlashCommand(prompt) {
 		return []acpschema.ContentBlock{relayTextBlock(RestartRecoveryNote)}, true
 	}
@@ -373,6 +376,55 @@ const (
 )
 
 func (k RelayCommandKind) AsStr() string { return string(k) }
+
+// RelayCommandKindSettlesWhenTargetLost reports whether a command of this kind
+// that the projection still holds as unfinished must be settled as interrupted
+// when a mirror restore replaces the target. Only the worker's own run of such
+// a command can finish it, and a new worker neither has it nor replays it.
+//
+// The kinds that are false do not need it: a prompt is settled with its active
+// turn or restored from the queue, a configuration change is restored from the
+// queue, a checkpoint barrier belongs to a controller operation that already
+// failed (its projection row stays open even when the barrier finishes), and a
+// relay-local command finishes in the commit that accepts it. Every kind
+// chooses here (the exhaustive linter checks the switch), so a new one cannot
+// be left out by default.
+func RelayCommandKindSettlesWhenTargetLost(kind RelayCommandKind) bool {
+	switch kind {
+	case RelayCommandKindClearContext, RelayCommandKindGoalControl, RelayCommandKindRunUserShell,
+		RelayCommandKindCancelUserShell, RelayCommandKindSteer, RelayCommandKindCancelTurn,
+		RelayCommandKindCancel, RelayCommandKindClose:
+		return true
+	case RelayCommandKindPrompt, RelayCommandKindSetConfig, RelayCommandKindSetSessionMode,
+		RelayCommandKindRestoreExecutionMode, RelayCommandKindBeginCheckpoint,
+		RelayCommandKindResolveSteering, RelayCommandKindRemoveQueuedPrompt, RelayCommandKindClearQueuedPrompts,
+		RelayCommandKindCompleteCheckpoint, RelayCommandKindReleaseCheckpoint,
+		RelayCommandKindAdvanceRecoveryFloor, RelayCommandKindRecordNotice:
+		return false
+	}
+	// A kind this build does not know came from a store a newer build wrote.
+	return false
+}
+
+// RelayCommandKindRunsOutsideHarness is whether a command of this kind runs
+// outside the harness, so neither it nor its outcome can reach the native
+// session: a user shell command and its cancellation.
+func RelayCommandKindRunsOutsideHarness(kind RelayCommandKind) bool {
+	switch kind {
+	case RelayCommandKindRunUserShell, RelayCommandKindCancelUserShell:
+		return true
+	case RelayCommandKindClearContext, RelayCommandKindGoalControl, RelayCommandKindSteer,
+		RelayCommandKindCancelTurn, RelayCommandKindCancel, RelayCommandKindClose,
+		RelayCommandKindPrompt, RelayCommandKindSetConfig, RelayCommandKindSetSessionMode,
+		RelayCommandKindRestoreExecutionMode, RelayCommandKindBeginCheckpoint,
+		RelayCommandKindResolveSteering, RelayCommandKindRemoveQueuedPrompt, RelayCommandKindClearQueuedPrompts,
+		RelayCommandKindCompleteCheckpoint, RelayCommandKindReleaseCheckpoint,
+		RelayCommandKindAdvanceRecoveryFloor, RelayCommandKindRecordNotice:
+		return false
+	}
+	// A kind this build does not know came from a store a newer build wrote.
+	return false
+}
 
 // SteeringStatus is durable delivery state, independent of transport acceptance.
 type SteeringStatus string
@@ -1201,6 +1253,15 @@ func (s *RelayOperationalState) RetainedEventOrdinal() uint64 {
 	return retainedEventOrdinal(protocol, s.AcknowledgedThrough, s.RecoveryFloorOrdinal)
 }
 
+// ReviewProtocol reports whether the worker can capture committed changes.
+func (s *RelayOperationalState) ReviewProtocol() (uint32, bool) {
+	if s.RelayProtocolVersion == nil {
+		return 0, false
+	}
+	version := *s.RelayProtocolVersion
+	return version, version >= RelayPushReviewProtocol
+}
+
 func (s *RelayOperationalState) SupportsLastReplyItem() bool {
 	return s.RelayProtocolVersion != nil && *s.RelayProtocolVersion >= RelayLastReplyIDProtocol
 }
@@ -1898,6 +1959,9 @@ func (s *RelayDispatchState) UnmarshalJSON(data []byte) error {
 type RelayDispatchRecord struct {
 	Command RelayCommand       `json:"command"`
 	State   RelayDispatchState `json:"state"`
+	// The wire target of the claim, independent of later catalogue changes.
+	// Command retains the original spelling for duplicate detection.
+	EnteringPlan bool `json:"entering_plan,omitempty"`
 }
 
 // PromptMayHaveReachedAgent reports whether this prompt may already have
@@ -1907,7 +1971,7 @@ func (r *RelayDispatchRecord) PromptMayHaveReachedAgent() bool {
 	return prompt && r.State != RelayDispatchStateQueued && r.State != RelayDispatchStatePending
 }
 
-// UnmarshalJSON requires both fields, as serde does, and decodes Command
+// UnmarshalJSON requires command and state and decodes Command
 // through its variant table.
 func (r *RelayDispatchRecord) UnmarshalJSON(data []byte) error {
 	if err := relayRequireKeys(data, reflect.TypeFor[RelayDispatchRecord](), "command", "state"); err != nil {
@@ -2920,6 +2984,8 @@ func (v RelayCommandClearContext) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 type RelayCommandPrompt struct {
 	Prompt []acpschema.ContentBlock `json:"prompt"`
+	// PreparedRestart carries the complete recovery input, including the note.
+	PreparedRestart bool `json:"prepared_restart,omitempty"`
 }
 
 func (RelayCommandPrompt) isRelayCommand() {}
@@ -3708,9 +3774,16 @@ func (v RelayObservationSessionModesConfigured) MarshalJSONTo(enc *jsontext.Enco
 }
 
 type RelayObservationSessionUpdate struct {
-	// RatingItem records the transcript item this update extends or closes.
-	// Empty for workers without a classifier and for unrelated events.
-	RatingItem string `json:"rating_item,omitempty"`
+	// ReplyItem is the transcript item this update extends or closes, chosen
+	// once when the worker journals it (RecordReplyItem). Empty for quiet
+	// text, for unrelated events, and in journals written before #3147 by a
+	// worker without a classifier, whose items only the transcript chose.
+	// The JSON name is from when only rated sessions recorded it.
+	ReplyItem string `json:"rating_item,omitempty"`
+	// Unrated marks an item that is not rated: the worker has no classifier
+	// for its replies. An item recorded without it is rated, as every item
+	// was before #3147.
+	Unrated bool `json:"unrated,omitempty"`
 	// Quiet marks an update from a park question's turn that has only answered
 	// so far. Agent text in it is not a reply: it changes no reply, rating or
 	// unread state.
@@ -3972,6 +4045,18 @@ func (RelayObservationUserShellOutput) isRelayObservation() {}
 func (v RelayObservationUserShellOutput) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationUserShellOutput
 	return relayWriteAdjacent(enc, "type", "data", "user_shell_output", plain(v))
+}
+
+// RelayObservationConfigurationRetired names both canonical keys and catalogue IDs.
+type RelayObservationConfigurationRetired struct {
+	Keys []string `json:"keys"`
+}
+
+func (RelayObservationConfigurationRetired) isRelayObservation() {}
+
+func (v RelayObservationConfigurationRetired) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type plain RelayObservationConfigurationRetired
+	return relayWriteAdjacent(enc, "type", "data", "configuration_retired", plain(v))
 }
 
 type RelayObservationConfigurationUpdated struct {
@@ -4236,6 +4321,7 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 	"command_rejected":            relayVariant[RelayObservationCommandRejected, RelayObservation](false),
 	"command_interrupted":         relayVariant[RelayObservationCommandInterrupted, RelayObservation](false),
 	"user_shell_output":           relayVariant[RelayObservationUserShellOutput, RelayObservation](false),
+	"configuration_retired":       relayVariant[RelayObservationConfigurationRetired, RelayObservation](true),
 	"configuration_updated":       relayVariant[RelayObservationConfigurationUpdated, RelayObservation](false),
 	"checkpoint_ready":            relayVariant[RelayObservationCheckpointReady, RelayObservation](false),
 	"session_fault":               relayVariant[RelayObservationSessionFault, RelayObservation](false),

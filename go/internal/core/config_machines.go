@@ -1002,3 +1002,66 @@ func machineEqual(a, b Machine) bool {
 	}
 	return false
 }
+
+// MachinesEqual reports whether two configurations name the same machines
+// with the same settings.
+func MachinesEqual(a, b map[MachineID]Machine) bool {
+	return maps.EqualFunc(a, b, machineEqual)
+}
+
+// PlacementNoLongerConfigured is the configuration's evidence that a recorded
+// remote placement's machine was removed. It is read from the configuration
+// each time, never stored, so adding the machine back undoes it. A legacy
+// placement without a machine identity cannot prove removal. runtime is the
+// placement's recorded access settings, nil when it recorded none.
+func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, runtime *TargetRuntimeSettings, config *Config) bool {
+	if machineID == nil || machineID.IsLocal() {
+		return false
+	}
+	machine := *machineID
+	if !LocatorNeedsConnection(locator) {
+		return false
+	}
+	if _, configured := config.Machines[machine]; configured {
+		return false
+	}
+	// SSH locators retain the host, but not the connection's user or port;
+	// the recorded access settings hold those. A machine on the same host
+	// may be this machine renamed unless its user or port certainly differ
+	// (compareSSHPlaces). Without recorded SSH settings only the host is
+	// known, so a matching host never proves loss.
+	var recorded *SshConnection
+	if runtime != nil {
+		if connection, ok := runtime.Connection.(TargetConnectionSsh); ok {
+			recorded = &connection.SSH
+		}
+	}
+	var host string
+	hasHost := true
+	switch locator := locator.(type) {
+	case TargetLocatorSshHostBare:
+		host = locator.Host
+	case TargetLocatorSshBare:
+		host = locator.Host
+	case TargetLocatorSshPodman:
+		host = locator.Host
+	case TargetLocatorSshDocker:
+		host = locator.Host
+	case TargetLocatorSshAppleContainer:
+		host = locator.Host
+	case TargetLocatorSshNitro:
+		host = locator.Host
+	default:
+		hasHost = false
+	}
+	if !hasHost {
+		return true
+	}
+	for _, candidate := range config.Machines {
+		ssh, ok := candidate.(MachineSsh)
+		if ok && ssh.SSH.Host == host && (recorded == nil || compareSSHPlaces(*recorded, ssh.SSH) != sshPlaceDifferent) {
+			return false
+		}
+	}
+	return true
+}

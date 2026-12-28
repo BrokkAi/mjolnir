@@ -199,10 +199,10 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 	mode := checkpoint.FetchMode{List: action.Ls}
 	if !action.Ls {
 		// Both sessions on one remote host: the payload stays there.
-		if err := a.requireLiveTarget(ctx, targetID); err != nil {
+		if err := requireLiveTarget(ctx, a.exports, targetID); err != nil {
 			return nil, exportFailure(err)
 		}
-		if err := a.requireLiveTarget(ctx, parentSessionID); err != nil {
+		if err := requireLiveTarget(ctx, a.exports, parentSessionID); err != nil {
 			return nil, exportFailure(err)
 		}
 		output, found, err := a.exports.TryFetchSameHost(ctx, parentSessionID, targetID, path)
@@ -235,7 +235,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 		}
 		return serdeValue(listing)
 	}
-	if err := a.requireLiveTarget(ctx, parentSessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, parentSessionID); err != nil {
 		return nil, exportFailure(err)
 	}
 	output, err := fetchTransferStore(ctx, parentSessionID, targetID, fetched)
@@ -260,12 +260,12 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	if err != nil {
 		return nil, err
 	}
-	if err := a.requireLiveTarget(ctx, targetID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, targetID); err != nil {
 		return nil, exportFailure(err)
 	}
 	layout, err := exportLayout(ctx, targetID)
 	if err != nil {
-		return nil, exportFailure(err)
+		return nil, exportFailure(a.lostCheckoutRefusal(ctx, targetID, err))
 	}
 	arguments, err := readLinesArguments(&layout, path, action)
 	if err != nil {
@@ -273,7 +273,7 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	}
 	body, err := readLinesRemote(ctx, layout, targetID, arguments)
 	if err != nil {
-		return nil, exportFailure(err)
+		return nil, exportFailure(a.lostCheckoutRefusal(ctx, targetID, err))
 	}
 	var result checkpoint.ReadLinesResult
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -330,7 +330,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 		if parent.Subagents != nil {
 			policy = *parent.Subagents
 		}
-		resolved, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{SessionID: parentSessionID}, backend, parent.LastProfile, &policy, action.TaskType)
+		resolved, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{SessionID: parentSessionID, NoGithubCredentials: action.NoGithubCredentials}, backend, parent.LastProfile, &policy, action.TaskType)
 		if err != nil {
 			return nil, server.RefusalFromFailure(err, l10n.Message{})
 		}
@@ -641,12 +641,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if observedChild, found := summaries[childID]; found {
 			summary, progress = observedChild.summary, &observedChild.progress
 		}
-		state, output, finished := subagentStatus(cand.observation.record, summary, starts[childID], nil, cand.observation.closeRequested, progress, cand.observation.isAutoSuspended())
-		state, output, _ = inputs.Status(childID, cand.observation.record, struct {
-			V0 string
-			V1 *string
-			V2 bool
-		}{state, output, finished}, cand.observation.isAutoSuspended())
+		state, output, _ := inputs.childStatus(childID, cand.observation, summary, starts[childID], progress, deliveries[childID], a.accountRefusal)
 		if stateFilter && !slices.Contains(action.State, state) {
 			omittedFiltered++
 			continue
@@ -747,7 +742,9 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
 		compactDeliveredEntries(entry)
-		if state == "error" {
+		if progress.accountHeld() && output != nil {
+			entry.Set("error", *output)
+		} else if state == "error" {
 			if output != nil {
 				entry.Set("error", *output)
 			}

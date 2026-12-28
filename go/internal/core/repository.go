@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -191,10 +190,39 @@ func (s *ProjectBundleSnapshot) SourceKey() (string, error) {
 	return s.Key()
 }
 
+// DisplayRepositoryIdentity returns a copy for presentation only. Keep the
+// original identity for grouping, storage and repository operations.
+func DisplayRepositoryIdentity(identity RepositoryIdentity) RepositoryIdentity {
+	if network, ok := identity.(RepositoryIdentityNetwork); ok {
+		network.URL = DisplayURL(network.URL)
+		return network
+	}
+	return identity
+}
+
+// DisplayGithub is the configured network source for display, if any.
+func (p ProjectRepository) DisplayGithub() *string {
+	if p.Github == nil {
+		return nil
+	}
+	return new(DisplayURL(*p.Github))
+}
+
 func (s *ProjectBundleSnapshot) Name() string {
+	return s.name(false)
+}
+
+func (s *ProjectBundleSnapshot) DisplayName() string {
+	return s.name(true)
+}
+
+func (s *ProjectBundleSnapshot) name(display bool) string {
 	var names []string
 	for _, repository := range s.Bundle.Repositories {
 		if identity, ok := s.Identities[repository.ID]; ok && identity != nil {
+			if display {
+				identity = DisplayRepositoryIdentity(identity)
+			}
 			names = append(names, identity.Name())
 		}
 	}
@@ -601,6 +629,16 @@ func (e RepositoryUnavailableNotRepository) Error() string {
 	return fmt.Sprintf("%s is not a Git repository", e.Path)
 }
 
+// PathAbsent is whether err, from looking up a path on this computer, says
+// nothing is there: the path or a directory on the way to it does not exist,
+// a file stands where a directory should be, or the path is a name no file
+// can have (too long, or on Windows a URL). Any other error is a failure to
+// look.
+func PathAbsent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ENAMETOOLONG) || pathNameUnusable(err)
+}
+
 // ResolveDirectory: the executor can run on the controller or translate Git
 // commands to SSH. Preserve the selected checkout while collapsing its
 // identity to the owner of the common Git directory.
@@ -626,42 +664,71 @@ type directoryRoots struct {
 }
 
 func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) (directoryRoots, error) {
+	probe, err := probeCheckout(path, host, executor)
+	if err != nil {
+		return directoryRoots{}, err
+	}
+	return probe.roots(executor)
+}
+
+// checkoutProbe is a project directory and Git's answer to the first Git
+// command run in it.
+type checkoutProbe struct {
+	path      string
+	host      *string
+	directory string
+	output    CommandOutput
+}
+
+// probeCheckout runs the first Git command for path, the one that finds out
+// whether Git is there: only its failure to start can mean that Git is
+// unavailable.
+func probeCheckout(path string, host *string, executor CommandExecutor) (checkoutProbe, error) {
 	var directory string
 	if host == nil {
 		canonical, err := Canonicalize(path)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			if PathAbsent(err) {
 				err = RepositoryUnavailableDirectory{Path: path}
 			}
-			return directoryRoots{}, fmt.Errorf("resolve project directory %s: %w", path, err)
+			return checkoutProbe{}, fmt.Errorf("resolve project directory %s: %w", path, err)
 		}
 		directory = canonical
 		info, err := os.Stat(directory)
 		if err != nil {
-			return directoryRoots{}, fmt.Errorf("inspect project directory %s: %w", directory, err)
+			return checkoutProbe{}, fmt.Errorf("inspect project directory %s: %w", directory, err)
 		}
 		if !info.IsDir() {
-			return directoryRoots{}, RepositoryUnavailableDirectory{Path: path}
+			return checkoutProbe{}, RepositoryUnavailableDirectory{Path: path}
 		}
 	} else {
 		if !IsAbsolute(path) && !IsWindowsAbsolute(path) {
-			return directoryRoots{}, errors.New("remote project directory must be absolute")
+			return checkoutProbe{}, errors.New("remote project directory must be absolute")
 		}
 		directory = path
 	}
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3277).
 	command := NewCommandSpec("git", []string{
-		"-C", directory, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
-	}).WithPurpose("resolve project repository and checkout")
+		"-C", directory, "rev-parse", "--path-format=absolute", "--show-toplevel",
+	}).WithPurpose("resolve project checkout")
 	command.Env["LC_ALL"] = "C"
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return directoryRoots{}, err
+		return checkoutProbe{}, err
 	}
+	return checkoutProbe{path: path, host: host, directory: directory, output: output}, nil
+}
+
+// roots reads the checkout and repository roots from the probe's answer. A
+// Git command here that cannot start is an error like any other.
+func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
+	path, host, directory, output := p.path, p.host, p.directory, p.output
 	// Files whose repository is missing or damaged can still be used as a plain
 	// directory.
 	var absence GitRepositoryAbsence
 	if host == nil {
-		err = RunWithCommandExecutorContext(context.Background(), executor, "check project repository", func(ctx context.Context) error {
+		err := RunWithCommandExecutorContext(context.Background(), executor, "check project repository", func(ctx context.Context) error {
 			var err error
 			absence, err = ReadLocalGitRepositoryAbsence(ctx, directory, output.Status, output.Stderr)
 			return err
@@ -686,37 +753,36 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		}
 	}
 	if output.Status != 0 {
-		return directoryRoots{}, fmt.Errorf("%s is not a Git repository with a readable checkout: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		failure := fmt.Errorf("%s is not a Git repository with a readable checkout: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		if refusal, ok := ReadGitStatusProblem(output.Status, output.Stderr).checkoutRefusal(); ok {
+			return directoryRoots{}, refusal.Wrap(failure)
+		}
+		return directoryRoots{}, failure
 	}
-	text, err := decodeUTF8(output.Stdout, "decode project Git roots")
+	text, err := decodeUTF8(output.Stdout, "decode project checkout root")
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	roots := rustLines(text)
-	if len(roots) == 0 {
-		return directoryRoots{}, errors.New("Git omitted the checkout root")
+	gitCheckoutRoot := GitOutputLine(text)
+	if !IsProjectAbsolute(gitCheckoutRoot) {
+		return directoryRoots{}, fmt.Errorf("Git returned a non-absolute checkout root: %s", debugString(text))
 	}
-	checkoutRoot := roots[0]
-	if !IsProjectAbsolute(checkoutRoot) {
-		return directoryRoots{}, fmt.Errorf("Git returned a non-absolute checkout root: %s", checkoutRoot)
-	}
+	checkoutRoot := gitCheckoutRoot
 	if host == nil {
 		checkoutRoot, err = CanonicalGitOutputPath(checkoutRoot)
 		if err != nil {
 			return directoryRoots{}, err
 		}
 	}
-	if len(roots) < 2 {
-		return directoryRoots{}, errors.New("Git omitted the shared repository directory")
-	}
-	common, err := ResolveGitPath(directory, roots[1])
+	commonText, err := gitText(directory, []string{"rev-parse", "--path-format=absolute", "--git-common-dir"}, executor, "resolve shared repository directory")
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	if len(roots) > 2 {
-		return directoryRoots{}, fmt.Errorf("Git returned unexpected project roots: %s", debugString(text))
+	common, err := ResolveGitPath(directory, commonText)
+	if err != nil {
+		return directoryRoots{}, err
 	}
-	root, err := MainWorkingTree(roots[0], common, func(directory string, args []string) (string, error) {
+	root, err := MainWorkingTree(gitCheckoutRoot, common, func(directory string, args []string) (string, error) {
 		command := NewCommandSpec("git", append([]string{"-C", directory}, args...)).
 			WithPurpose("check whether the project repository is bare")
 		command.Env["LC_ALL"] = "C"
@@ -771,20 +837,24 @@ func directoryIdentity(path string, host *string, repositoryRoot string, executo
 // still has to be a repository because it is addressed by the repository it
 // shares with its sessions.
 func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirectory, error) {
-	roots, err := resolveDirectoryRoots(path, nil, executor)
+	probe, err := probeCheckout(path, nil, executor)
+	// Git is only used to recognize a richer project shape. A local
+	// directory does not need Git to be used directly, so a missing
+	// executable selects that shape instead of refusing the session.
+	if IsProgramNotFound(err) {
+		return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
+	}
+	var roots directoryRoots
+	if err == nil {
+		roots, err = probe.roots(executor)
+	}
 	if err != nil {
 		var notRepository RepositoryUnavailableNotRepository
-		// Git is only used to recognize a richer project shape. A local
-		// directory does not need Git to be used directly, so a missing
-		// executable selects that shape instead of refusing the session.
 		if errors.As(err, &notRepository) {
 			if notRepository.Unusable {
 				return plainLocalDirectory(path, PlainDirectoryRepositoryUnusable)
 			}
 			return plainLocalDirectory(path, PlainDirectoryNoRepository)
-		}
-		if commandNotFound(err) {
-			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
 		}
 		return ResolvedDirectory{}, err
 	}
@@ -793,7 +863,7 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 	command.Env["LC_ALL"] = "C"
 	head, err := executor.Execute(&command)
 	if err != nil {
-		if commandNotFound(err) {
+		if IsProgramNotFound(err) {
 			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
 		}
 		return ResolvedDirectory{}, err
@@ -854,10 +924,4 @@ func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirect
 		resolved.NetworkSource = &NetworkGitSource{FetchURL: DisplayNetworkURL(*url), PushURLs: []string{}}
 	}
 	return resolved, nil
-}
-
-// commandNotFound is whether any cause of err is a missing file or
-// executable (Rust's io::ErrorKind::NotFound).
-func commandNotFound(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound)
 }

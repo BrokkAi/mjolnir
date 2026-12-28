@@ -192,7 +192,7 @@ func startActiveLogin(profile string, generation uint64) (*activeLogin, error) {
 		case joinErr != nil:
 			failure = l10n.F("login connection task failed: %v", joinErr)
 		case connectionErr != nil:
-			failure = connectionErr.Error()
+			failure = client.FailureText(connectionErr)
 		default:
 			return struct{}{}
 		}

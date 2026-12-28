@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -568,7 +570,7 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 	if len(phases) == 0 || phases[0].Phase != store.SessionRestartPhaseCancelRequested {
 		t.Fatalf("intents after the cancel = %+v", phases)
 	}
-	refused := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{}, "while cancelling")
+	_, refused := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{}, "while cancelling")
 	if refused == nil {
 		t.Fatal("container settings were accepted while a Restart was cancelling")
 	}
@@ -742,5 +744,91 @@ func TestCloseRefusesPendingMailBeforePersistingIntent(t *testing.T) {
 	}
 	if current.LastError != nil {
 		t.Fatalf("the refused suspend stamped last_error %q", *current.LastError)
+	}
+}
+
+func TestPhoneRestartCancelClosedGate(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	testPhoneRestartCancel(t, true)
+}
+
+func TestPhoneRestartCancelDrainingGate(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	testPhoneRestartCancel(t, false)
+}
+
+func testPhoneRestartCancel(t *testing.T, closed bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), closeTestTimeout)
+	defer cancel()
+	const id = "session-1"
+	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	parkedMust(t, store.SaveSession(&session))
+	state := testRuntimeState(t)
+	insertTestSession(state, session)
+	control := NewLifecycleControl()
+	release := make(chan struct{})
+	entered, work := closeTestEnteredWaiter(release)
+	operation, err := state.startOrJoinLifecycleControlled(ctx, id, lifecycleKindRestart, nil, nil, &control, work)
+	parkedMust(t, err)
+	defer operation.Close()
+	defer func() {
+		close(release)
+		// The closed gate refuses finalization. Wait only for the owner to exit.
+		parkedMust(t, operation.Changed(ctx))
+	}()
+	closeTestReceive(t, entered, "Restart ownership")
+	intent, err := store.BeginSessionRestart(id, "restart-accepted", control.Cancelled, true)
+	parkedMust(t, err)
+	parkedMust(t, state.bindRestartIntent(id, intent.OperationID))
+	executor := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, id)
+	parkedMust(t, executor.BeginResumableWork())
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
+	if closed {
+		if !gate.TryClose() {
+			t.Fatalf("Restart still holds admission: %+v", gate.Blockers())
+		}
+		state.cancelPhoneAction(ctx, id, reply, nil, nil)
+		outcome, err := answer.Recv(ctx)
+		parkedMust(t, err)
+		if _, ok := outcome.(server.ActionOutcomeRefused); !ok {
+			t.Errorf("expected refusal, got %+v", outcome)
+		}
+		if control.Cancelled.Load() {
+			t.Error("refused phone cancellation cancelled the executing Restart")
+		}
+		assertRestartIntents(t, []store.SessionRestartIntent{intent})
+		return
+	}
+
+	// Keep the durable cancellation pending until handoff has tried to close.
+	db, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	parkedMust(t, err)
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	parkedMust(t, err)
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, "UPDATE session_restart_intents SET phase=phase WHERE session_id=?", id)
+	parkedMust(t, err)
+	state.cancelPhoneAction(ctx, id, reply, nil, nil)
+	if gate.TryClose() {
+		t.Error("handoff closed while the cancellation write was blocked")
+	}
+	parkedMust(t, tx.Rollback())
+	outcome, err := answer.Recv(ctx)
+	parkedMust(t, err)
+	if !reflect.DeepEqual(outcome, server.AcceptedOutcome()) || !control.Cancelled.Load() {
+		t.Fatalf("reply = %+v, cancelled = %v", outcome, control.Cancelled.Load())
+	}
+	pollDaemonTest(t, closeTestTimeout, "handoff after the cancellation reply", gate.TryClose)
+	saved, err := store.LoadSessionRestarts()
+	parkedMust(t, err)
+	if len(saved) != 1 || saved[0].OperationID != intent.OperationID || saved[0].Phase != store.SessionRestartPhaseCancelRequested {
+		t.Fatalf("intents at handoff = %+v", saved)
 	}
 }

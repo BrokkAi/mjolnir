@@ -309,11 +309,13 @@ func (r *DurableRelay) liveSyncQueuedPrompts(queue []core.QueuedRelayPrompt) ([]
 				content = append(content, encoded)
 			}
 		}
+		command, _ := dispatch.Command.(core.RelayCommandPrompt)
 		queued = append(queued, core.CanonicalQueuedPrompt{
-			CommandID:  entry.CommandID,
-			Kind:       kind,
-			Content:    content,
-			QueuedAtMs: entry.CreatedAtMs,
+			PreparedRestart: command.PreparedRestart,
+			CommandID:       entry.CommandID,
+			Kind:            kind,
+			Content:         content,
+			QueuedAtMs:      entry.CreatedAtMs,
 		})
 	}
 	return queued, nil
@@ -364,6 +366,11 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 		NotificationStack: &notificationStack,
 		Mailbox:           mailbox,
 		QueuedPrompts:     &queuedPrompts,
+		Steering:          &core.SyncSteeringState{},
+	}
+	if steering := r.snapshot.Steering; steering != nil && steering.HoldsQueue() {
+		uncertain := core.CanonicalUncertainSteeringFrom(steering)
+		fields.Steering.Uncertain = &uncertain
 	}
 	if active != nil {
 		activeID := active.CommandID

@@ -70,6 +70,17 @@ func apiErrorFromRefusal(status int, refusal core.Refusal) *apiError {
 	return failure
 }
 
+// apiErrorFromCallerRefusal is refusal answered as the HTTP API answers a
+// refusal of the caller's request: 409 for a state that has to change first,
+// 400 for a request naming something unusable.
+func apiErrorFromCallerRefusal(refusal core.Refusal) *apiError {
+	status := http.StatusBadRequest
+	if refusal.Kind() == core.RefusalKindPrecondition {
+		status = http.StatusConflict
+	}
+	return apiErrorFromRefusal(status, refusal)
+}
+
 func (e *apiError) withCode(code *string) *apiError {
 	e.code = code
 	return e

@@ -63,8 +63,10 @@ const (
 // person choosing the target, so it says where the session is tied down and
 // what to pick instead.
 //
-// This decides representation only. It performs no I/O, so it can run on
-// every row of a target picker.
+// A target that takes no new work (core.Config.EnsureTargetEnabled) is
+// refused first, with that refusal, so every chooser and preflight leaves out
+// what Move and Resume would refuse. The rest decides representation only.
+// It performs no I/O, so it can run on every row of a target picker.
 func ResumeCompatibility(session *core.SessionRecord, config *core.Config, targetID string) (ResumePlan, error) {
 	checkout := session.RecordCheckout()
 	return ResumeCompatibilityWithCheckout(session, checkout, config, targetID)
@@ -79,9 +81,9 @@ func ResumeCompatibilityWithCheckout(
 	config *core.Config,
 	targetID string,
 ) (ResumePlan, error) {
-	target, ok := config.Targets[targetID]
-	if !ok {
-		return 0, fmt.Errorf("target %s is no longer configured", targetID)
+	target, err := config.EnsureTargetEnabled(targetID)
+	if err != nil {
+		return 0, err
 	}
 	projectDirectory, hasDirectory := checkout.ProjectDirectory()
 	if !hasDirectory {

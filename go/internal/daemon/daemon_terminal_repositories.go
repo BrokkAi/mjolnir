@@ -96,7 +96,7 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 	if err := ensureNoActiveLifecycle(r); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
-	admission, err := r.sessionGateField.EnterForeground(ctx, request.SessionID, "destroy recovered environment", core.LifecycleOriginPerson, new(atomic.Bool), &core.ProcessExecutor{})
+	admission, err := r.sessionGateField.EnterForegroundWithProgress(ctx, request.SessionID, "destroy recovered environment", nil, r.sessionWait(request.SessionID))
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
@@ -112,7 +112,7 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 		if err != nil {
 			return core.RecoveryDestroyOutcome{}, err
 		}
-		return loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, &core.ProcessExecutor{})
+		return loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, r.cleanupExecutor(request.SessionID))
 	})
 }
 
@@ -123,12 +123,28 @@ func (r *RuntimeState) ResumeRepositoryPreflight(ctx context.Context, request cl
 	defer cancelRequest()
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (core.ResumeRepositorySourcePreflight, error) {
+		// Once teardown begins, only Destroy can continue; say so before any
+		// host is probed, as Resume itself does.
+		if err := refuseAfterTeardown(request.SessionID); err != nil {
+			return nil, err
+		}
+		projection, err := r.runtimePublication()
+		if err != nil {
+			return nil, err
+		}
+		decided, err := r.ResumeWithoutRestore(request.SessionID, request.ProfileID, request.TargetID, &projection)
+		if err != nil {
+			return nil, err
+		}
+		if decided != nil {
+			return core.ResumeRepositorySourcePreflightReady{Value: controller.AdvisoryResumeRepositoryReceipt(decided)}, nil
+		}
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return nil, err
 		}
 		cancellable := executor.WithCancellation(cancelled)
-		preflight, err := loaded.PreflightResumeRepositorySources(cancelled, request.SessionID, request.TargetID, &cancellable)
+		preflight, err := loaded.PreflightResumeRepositorySources(cancelled, request.SessionID, request.ProfileID, request.TargetID, &cancellable)
 		if err != nil && cancelled.Err() != nil {
 			return nil, errors.New("resume repository preflight cancelled")
 		}

@@ -7,9 +7,13 @@ package checkpoint
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Hard-won: #1635: snapshot packing failed with EXDEV when repository and capture directory were on different filesystems.
@@ -131,4 +135,146 @@ func TestASubmoduleCloneFromAPathThatIsNotUTF8IsSuspended(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Linux only. Windows passes arguments as UTF-16 and macOS refuses these file names.
+func TestRestoreOverChangedOriginClearsRefNamesThatAreNotUTF8(t *testing.T) {
+	// In a UTF-8 locale, Git's regular expressions do not match bytes that
+	// are not UTF-8.
+	t.Setenv("LC_ALL", "C.UTF-8")
+	r := newSnapRepo(t)
+	restored := restoreOverChangedOrigin(t, r, func(staging string, base string) {
+		snapGit(staging, "update-ref", "refs/remotes/origin/caf\xff", base)
+		snapGit(staging, "remote", "set-branches", "origin", "main")
+	})
+	if refPresent(restored, "refs/remotes/origin/caf\xff") || refPresent(restored, "refs/remotes/origin/main") {
+		t.Error("the old origin's refs survived")
+	}
+}
+
+// A remote-tracking ref and an origin branch whose names are not UTF-8 are
+// only compared and handed back to Git, so capture keeps them as bytes and
+// still excludes what origin has (#3327).
+func TestCaptureExcludesOriginRefsWhoseNamesAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	r.commit("published\n")
+	published := snapGit(r.checkout, "rev-parse", "HEAD")
+	snapGit(r.checkout, "push", "origin", "HEAD:refs/heads/feat-\xff")
+	snapGit(r.checkout, "fetch", "origin")
+	snapGit(r.checkout, "update-ref", "refs/remotes/upstream/feat-\xff", published)
+	r.commit("session work\n")
+
+	snapshot := r.capture(CheckoutOwnershipManaged())
+	if !slices.Contains(snapshot.Metadata.Prerequisites, published) {
+		t.Fatalf("origin's branch was not excluded: prerequisites %q", snapshot.Metadata.Prerequisites)
+	}
+	if got := string(snapMust(os.ReadFile(filepath.Join(r.restore(snapshot), "file")))); got != "session work\n" {
+		t.Fatalf("restored file %q", got)
+	}
+
+	// Offline, origin's tracking ref tells what origin has.
+	offline := filepath.Join(r.temp, "offline.git")
+	snapMustDo(os.Rename(r.origin, offline))
+	defer func() { snapMustDo(os.Rename(offline, r.origin)) }()
+	stale := snapMust(CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "offline-snapshot"), anyConsent(), nil))
+	if !slices.Contains(stale.Metadata.Prerequisites, published) {
+		t.Fatalf("origin's tracking ref was not excluded offline: prerequisites %q", stale.Metadata.Prerequisites)
+	}
+}
+
+// A snapshot records saved ref names as JSON text, which cannot hold a name
+// that is not UTF-8, so capture refuses one it would save by name instead of
+// recording a different name (#3327).
+func TestCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"refs/heads/feat-\xff", "refs/tags/v-\xff", "refs/notes/n-\xff", "refs/mj/m-\xff"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			snapGit(r.checkout, "update-ref", name, "HEAD")
+			_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+			if err == nil || !strings.Contains(err.Error(), "not UTF-8; rename or delete "+core.RustOsStrDebug(name)) {
+				t.Fatalf("capture error %v", err)
+			}
+		})
+	}
+	t.Run("raw launch", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "branch", "feat-\xff")
+		snapMustDo(RecordLaunchIfAbsent(fileGit{}, r.checkout, "session-a"))
+		launch := snapMust(ReadLaunchRecord(fileGit{}, r.checkout, "session-a"))
+		for name := range launch.Refs {
+			if strings.ContainsRune(name, '\uFFFD') || !utf8.ValidString(name) {
+				t.Fatalf("launch record holds %q", name)
+			}
+		}
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(launch), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), core.RustOsStrDebug("refs/heads/feat-\xff")) {
+			t.Fatalf("capture error %v", err)
+		}
+	})
+	t.Run("HEAD", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "switch", "-c", "feat-\xff")
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), core.RustOsStrDebug("refs/heads/feat-\xff")) {
+			t.Fatalf("capture error %v", err)
+		}
+	})
+	// A session can start on a branch with no commit yet; capture refuses the
+	// name, and a submodule on one is refused as having no commit (#3418).
+	t.Run("HEAD with no commit", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "switch", "--orphan", "feat-\xff")
+		if err := RecordLaunchIfAbsent(fileGit{}, r.checkout, "session-a"); err != nil {
+			t.Errorf("launch record error %v", err)
+		}
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), "HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
+			t.Errorf("capture error %v", err)
+		}
+
+		r = newSnapRepo(t)
+		snapGit(addSubmodule(r, newSnapRepo(t)), "switch", "--orphan", "feat-\xff")
+		_, err = CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), "submodule workspace:sub is on a branch with no commit") {
+			t.Errorf("submodule capture error %v", err)
+		}
+	})
+	// The refusal names the linked worktree whose HEAD it is, or `git branch
+	// -m` in the workspace renames another branch (#3411).
+	t.Run("linked worktree HEAD", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "worktree", "add", "-b", "feat-\xff", filepath.Join(r.checkout, ".mj", "lanes", "l"))
+		// A session capture also names the repository; a live capture is of
+		// one checkout.
+		captures := map[string]struct {
+			checkout string
+			capture  func() error
+		}{
+			"managed": {".mj/lanes/l of repository workspace", func() error {
+				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "managed"), anyConsent(), nil)
+				return err
+			}},
+			"raw": {".mj/lanes/l of repository workspace", func() error {
+				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw"), anyConsent(), nil)
+				return err
+			}},
+			"live": {".mj/lanes/l", func() error {
+				_, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
+				return err
+			}},
+		}
+		for name, test := range captures {
+			err := test.capture()
+			if err == nil || !strings.Contains(err.Error(), "in checkout "+test.checkout+", HEAD names branch "+core.RustOsStrDebug("refs/heads/feat-\xff")) {
+				t.Errorf("%s capture error %v", name, err)
+			}
+		}
+	})
 }

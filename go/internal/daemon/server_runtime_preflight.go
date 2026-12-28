@@ -15,6 +15,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -68,10 +70,19 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // to choose another target, add a remote or commit a submodule. Any other
 // failure means the controller could not check, which is no reason for the
 // person to change anything.
-func runResumePreflight(config core.Config, state core.StateState, sessionID string, targetID string, cancelled *atomic.Bool) resumePreflightResult {
+//
+// Wakes, launch retries and already-running sessions need no repository check.
+func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
+	return runResumePreflightWithExecutor(config, state, sessionID, profileID, targetID, restoresNothing, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
+}
+
+func runResumePreflightWithExecutor(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, executor core.CommandExecutor) resumePreflightResult {
 	session := state.Sessions.GetShared(sessionID)
 	if session == nil {
 		return resumeUnavailable(l10n.Msg("This session is no longer available."))
+	}
+	if restoresNothing {
+		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
 	checkout, err := state.Checkout(sessionID)
 	if err != nil {
@@ -81,12 +92,19 @@ func runResumePreflight(config core.Config, state core.StateState, sessionID str
 	if err != nil {
 		return resumeUnavailable(server.ResumeRefusalWords(err))
 	}
+	controllerArg := controller.Controller{Config: config, State: state}
+	// The preflight is synchronous; its cancellation arrives through the
+	// executor, so these checks have no context of their own.
+	ctx := context.Background()
 	if plan != client.ResumePlanNeedsDaemonDecision && plan != client.ResumePlanRawToWorkspace {
+		if err := controllerArg.PreflightResumeRepair(ctx, sessionID, profileID, targetID, executor); err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
 		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
-	executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
-	controllerArg := controller.Controller{Config: config, State: state}
-	preflight, err := controllerArg.PreflightResumeRepositorySourcesWithToken(sessionID, targetID, nil, executor)
+	// One call applies the placement rule and the repository check, so they
+	// share a single probe of the environment.
+	preflight, err := controllerArg.PreflightResumeRepositorySourcesWithToken(ctx, sessionID, profileID, targetID, nil, executor)
 	if err != nil {
 		return resumePreflightFailure(sessionID, err)
 	}
@@ -94,10 +112,57 @@ func runResumePreflight(config core.Config, state core.StateState, sessionID str
 	if !ok {
 		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
-	preview := *converting.Preview
-	preview.FetchURL = core.DisplayNetworkURL(preview.FetchURL)
-	preview.PushURLs = core.DisplayNetworkURLs(preview.PushURLs)
-	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeConvertingRawCheckout{Preview: &preview})
+	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeConvertingRawCheckout{Preview: converting.Preview})
+}
+
+// ResumeWithoutRestore handles parked wakes and failed launches at their
+// recorded placement before consulting the ordinary Resume decision. A
+// non-nil record means there is no repository restore to check. Preflight
+// reads the publication and local records without contacting a worker.
+func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error) {
+	asked := func(record *core.SessionRecord) client.ResumeSessionRequest {
+		request := autoSuspendedResumeRequest(record)
+		request.ProfileID = controller.RequestedResumeProfile(record, profileID)
+		request.TargetTemplateID = targetID
+		return request
+	}
+	if parked, err := r.parkedForResume(sessionID, asked); parked != nil || err != nil {
+		return parked, err
+	}
+	failed, err := store.ReadFailedLaunchRecord(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if failed != nil {
+		if err := validateFailedLaunchRequest(asked(failed), failed); err != nil {
+			return failed, err
+		}
+		if err := r.accountHolds().Refusal(failed.LastProfile); err != nil {
+			return failed, err
+		}
+		configured := controller.ConfigOnlyController(projection.Metadata.InstalledConfig())
+		return failed, configured.ValidateRetryLaunchPlacement(failed)
+	}
+	session := projection.Records.GetShared(sessionID)
+	if session == nil {
+		return nil, nil
+	}
+	if targetID == "" {
+		targetID = session.TargetTemplateID
+	}
+	view := projection.Sessions.GetShared(sessionID)
+	checked := controller.Controller{Config: projection.Metadata.InstalledConfig(), State: core.StateState{
+		Sessions: projection.Records, EnvironmentOwners: projection.EnvironmentOwners, Subagents: projection.Subagents,
+	}}
+	route, err := r.decideOrdinaryResume(&checked, session, projection.Moves.GetShared(sessionID),
+		controller.RequestedResumeProfile(session, profileID), targetID, view != nil && view.Connected)
+	if err != nil {
+		return nil, err
+	}
+	if route == resumeAlreadyRunning {
+		return session, nil
+	}
+	return nil, nil
 }
 
 func resumeUnavailable(words l10n.Message) resumePreflightResult {

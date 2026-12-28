@@ -1208,6 +1208,11 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 		PlainDirectories:      []string{"repo"},
 		PlainDirectoryReasons: map[string]core.PlainDirectoryReason{"repo": core.PlainDirectoryNoRepository},
 	}})
+	chat.SetStartReviewOffer(wiretypes.SessionOfferReady)
+	if reason := chat.startReviewReason(); reason != nil {
+		t.Fatal("a ready offer must supersede the recorded directory type")
+	}
+	chat.SetStartReviewOffer(wiretypes.SessionOfferPlainDirectory)
 	notice := core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)
 	for _, lang := range []l10n.Language{"en", "fr", "es", "pt-BR"} {
 		want := notice.In(l10n.For(lang))
@@ -1220,6 +1225,40 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 		if got, _ := chat.Notice(); got != want {
 			t.Errorf("%s /review status = %q, want %q", lang, got, want)
 		}
+	}
+}
+
+func TestReviewStatusKeepsOpenReviewAlongsideStartRefusal(t *testing.T) {
+	fixture := client.NewReplacementSessionTestFixture("session-review-refusal", 89)
+	review := core.ReviewConfig{Reviewers: []core.SubagentChoice{
+		{Model: "gpt-6-terra"},
+		{Model: "gpt-6-sol"},
+	}}
+	sessionContext := chatContext("session-review-refusal", nil)
+	sessionContext.Config.Review = review
+	active := activeOpenChat(t, fixture.Stopped, sessionContext, fixture.Control, SessionHeaderIdentity{}, "")
+	active.setTurnReviews([]wiretypes.RuntimeReviewView{
+		activeLaunchingReview("review-1", []string{"/workspace/repo"}, "reviewers are starting"),
+	})
+
+	for _, offer := range []wiretypes.SessionOffer{
+		wiretypes.SessionOfferTransitioning,
+		wiretypes.SessionOfferWorkerUnavailable,
+	} {
+		active.SetStartReviewOffer(offer)
+		active.restoreDraft("/review status")
+		active.submitDraft()
+		want := ReviewStatusLine(&review, true) + FooterSeparator() + offer.ReviewReason().In(l10n.Current())
+		if got, _ := active.Notice(); got != want {
+			t.Errorf("/review status with offer %v = %q, want localized reason %q", offer, got, want)
+		}
+	}
+
+	active.SetStartReviewOffer(wiretypes.SessionOfferReady)
+	active.restoreDraft("/review status")
+	active.submitDraft()
+	if got, _ := active.Notice(); got != ReviewStatusLine(&review, true) {
+		t.Fatalf("/review status when ready = %q, want review status %q", got, ReviewStatusLine(&review, true))
 	}
 }
 
@@ -2835,6 +2874,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 		[]string{activeGoldenRect(chat, SurfaceIdPromptInput{})})
 
 	chat = activeTestSnapshotChat()
+	chat.SetStartReviewOffer(wiretypes.SessionOfferReady)
 	chat.setInput("/")
 	buffer = activeGoldenBuffer(chat, 80, 24)
 	popup := chat.FrameSurfaces().Surface(SurfaceIdAutocompletePopup{})
@@ -4661,5 +4701,86 @@ func TestElicitationPreviewFindsDeferredDraft(t *testing.T) {
 	}
 	if !active.SelectElicitationRequest(first.ID) || active.elicitation.currentQuestion != 1 || active.elicitation.values[1].(*fieldValueText).Input.Value() != "saved details" {
 		t.Fatal("preview changed the stored draft")
+	}
+}
+
+// The chat seeds its Plan state from the relay fold's operational state, which
+// drops the mode when the catalogue drops its selector or a fresh open forgets
+// it. The legacy mode list still says Plan then; it must not bring Plan back
+// when the chat opens, when a view arrives, or when the session context is
+// refreshed. A legacy session-mode harness whose fold holds Plan keeps it
+// (#3201).
+func TestChatTakesPlanFromTheRelayFoldNotTheLegacyModeList(t *testing.T) {
+	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindGrok} {
+		withMode := func(config map[string]string) client.ManagedSessionView {
+			view := managedView(core.MaterializedSessionEmpty("plan-" + string(harness)))
+			activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+				operational.Config = config
+				operational.Modes = &schema.SessionModeState{
+					CurrentModeID: "plan",
+					AvailableModes: []schema.SessionMode{
+						{ID: "default", Name: "Default"},
+						{ID: "plan", Name: "Plan"},
+					},
+				}
+			})
+			return view
+		}
+		stale := withMode(map[string]string{})
+		fixture := client.NewReplacementSessionTestFixture("plan-"+string(harness), 12)
+		fixture.ReplacementView.SendReplace(activeCloneView(stale))
+		session, err := fixture.Control.Session(context.Background(), "plan-"+string(harness))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind := harness
+		chat := activeOpenChat(t, session, nil, fixture.Control, SessionHeaderIdentity{HarnessKind: &kind}, "").ChatState
+		if !chat.supportsPlanMode() {
+			t.Fatalf("%s: the legacy modes offer no Plan", harness)
+		}
+		if chat.planModeActive() {
+			t.Errorf("%s: opening the chat brought a forgotten Plan back", harness)
+		}
+		applySessionView(chat, preparedView{view: activeCloneView(stale)})
+		if chat.planModeActive() {
+			t.Errorf("%s: a view brought a forgotten Plan back", harness)
+		}
+		chat.SetHarnessKind(harness)
+		if chat.planModeActive() {
+			t.Errorf("%s: refreshing the context brought a forgotten Plan back", harness)
+		}
+
+		applySessionView(chat, preparedView{view: withMode(map[string]string{"mode": "plan"})})
+		if !chat.planModeActive() {
+			t.Errorf("%s: the fold's Plan is not active", harness)
+		}
+		chat.SetHarnessKind(harness)
+		if !chat.planModeActive() {
+			t.Errorf("%s: refreshing the context lost the fold's Plan", harness)
+		}
+	}
+
+	// A selector keeps deciding over a Config value that disagrees with it,
+	// on a view and after a context refresh alike.
+	claude := core.HarnessKindClaude
+	view := managedView(core.MaterializedSessionEmpty("plan-selector"))
+	activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+		operational.Config = map[string]string{"mode": "bypassPermissions"}
+		operational.ConfigOptions = []schema.SessionConfigOption{selectConfigOption("mode", "plan", []string{"default", "plan", "bypassPermissions"})}
+	})
+	fixture := client.NewReplacementSessionTestFixture("plan-selector", 12)
+	fixture.ReplacementView.SendReplace(activeCloneView(view))
+	session, err := fixture.Control.Session(context.Background(), "plan-selector")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := activeOpenChat(t, session, nil, fixture.Control, SessionHeaderIdentity{HarnessKind: &claude}, "").ChatState
+	applySessionView(chat, preparedView{view: activeCloneView(view)})
+	if !chat.planModeActive() {
+		t.Error("a Config value overrode the selector's Plan on a view")
+	}
+	chat.SetHarnessKind(claude)
+	if !chat.planModeActive() {
+		t.Error("a Config value overrode the selector's Plan after a refresh")
 	}
 }

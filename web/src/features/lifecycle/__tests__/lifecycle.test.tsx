@@ -84,7 +84,7 @@ const preview: ContainerUpgradePreview = {
   },
 };
 
-function openModal(kind: 'suspend' | 'container-settings' | 'destroy') {
+function openModal(kind: 'suspend' | 'container-settings' | 'retry-container-upgrade' | 'destroy') {
   act(() => {
     useLifecycleModal.getState().openModal({ kind, sessionId: 's1' });
   });
@@ -126,7 +126,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
 
-    expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
+    expect(await screen.findByText('r1:/repo:scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
     expect(screen.getByText(/^In-progress Git operation \(.+\) stays in the raw checkout and does not travel with the session\./)).toBeInTheDocument();
     expect(screen.queryByText(/will not be kept/)).toBeNull();
@@ -147,7 +147,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
 
-    expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
+    expect(await screen.findByText('r1:/repo:scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/Rebase: uncommitted changes to tracked files are saved, with conflicts as ordinary edits/)).toBeInTheDocument();
     expect(screen.getByText(/1 sub-agent has not handed back/)).toBeInTheDocument();
     expect(screen.getByText(/Existing checkpoint/)).toBeInTheDocument();
@@ -197,7 +197,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     const button = screen.getByRole('button', { name: 'Suspend session' });
     expect(button).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
@@ -221,7 +221,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
@@ -241,7 +241,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     const checkbox = screen.getByRole('checkbox', { name: /^I understand all untracked files/ });
     fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
@@ -271,8 +271,8 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('.claude/worktrees/x/scratch.txt');
-    expect(screen.getByText('.claude/worktrees/x/scratch.txt (nested repository)')).toBeInTheDocument();
+    await screen.findByText('r1:.claude/worktrees/x:scratch.txt');
+    expect(screen.getByText('r1:.claude/worktrees/x:scratch.txt (nested repository)')).toBeInTheDocument();
     expect(screen.getByText('This session')).toBeInTheDocument();
     expect(screen.getByText('Review')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
@@ -358,9 +358,9 @@ describe('Session lifecycle dialogs', () => {
     openModal('suspend');
     await screen.findByText('a  b', { normalizer: exact });
     for (const shown of [
-      '/repo/notes  draft.txt', '"/repo/abc\\u202efdp.exe" (nested repository)', '/repo: stash 01234567 (WIP\\x1b[2J)',
+      'r1:/repo:notes  draft.txt', '"r1:/repo:abc\\u202efdp.exe" (nested repository)', 'r1:/repo: stash 01234567 (WIP\\x1b[2J)',
       '" lead"', '"tab\\there"', 'two  spaces', 'more-20', 'Fix: rename\\nit', 'a  b', '"x\\ny"/',
-      'work  tree: Merge: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
+      'r1:work  tree: Merge: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
     ]) {
       expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
     }
@@ -435,7 +435,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
@@ -631,6 +631,111 @@ describe('Session lifecycle dialogs', () => {
       action: 'upgrade-container',
       request: { selection: preview, acknowledge_writable_layer_loss: true },
     });
+  });
+
+  function seedRetry() {
+    const row = session({
+      lifecycle: 'failed',
+      capabilities: { ...session().capabilities, resume: false, retry_container_upgrade: true },
+      verdict: { ...session().verdict, container_upgrade: 'committed', container_upgrade_retry: 'ready' },
+    });
+    useSessionStore.setState({ sessionsById: { s1: row } });
+  }
+
+  it('drops the retained preview and acknowledgment when cleanup blocks retry', async () => {
+    seedRetry();
+    mockFetch({ '/api/v1/sessions/s1/container-upgrade': () => jsonResponse(preview) });
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+    fireEvent.click(await screen.findByRole('checkbox'));
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeEnabled();
+    const held = session({ verdict: { ...session().verdict, container_upgrade: 'held' } });
+    act(() => useSessionStore.setState({ sessionsById: { s1: held } }));
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeDisabled();
+    expect(screen.getByTestId('container-upgrade-hold')).toHaveTextContent(/Only Destroy/);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    act(seedRetry);
+    expect(await screen.findByRole('checkbox')).not.toBeChecked();
+  });
+
+  it('retries a committed container upgrade by loading the retained preview and sending it back unchanged', async () => {
+    seedRetry();
+    const retained: ContainerUpgradePreview = {
+      ...preview,
+      settings: { resource_allocation: null, mounts: [], forgotten_mount_sources: ['/old'] },
+    };
+    const actions: ControllerAction[] = [];
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/container-upgrade': () => jsonResponse(retained),
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)) as ControllerAction);
+        return new Response('', { status: 202 });
+      },
+    });
+
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+
+    expect(screen.getByRole('status')).toHaveTextContent('Loading the container upgrade…');
+    expect(await screen.findByText('mjolnir:two')).toBeInTheDocument();
+    expect(fetchMock.calls[0]?.url).toBe('/api/v1/sessions/s1/container-upgrade');
+    expect(fetchMock.calls[0]?.init?.method ?? 'GET').toBe('GET');
+
+    const submit = screen.getByRole('button', { name: 'Retry upgrade' });
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(actions).toHaveLength(0);
+
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /I understand that state in the container's writable layer/ }),
+    );
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toEqual({
+      action: 'upgrade-container',
+      request: { selection: retained, acknowledge_writable_layer_loss: true },
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('shows a refused preview load and loads it again on Retry', async () => {
+    seedRetry();
+    let attempts = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/container-upgrade': () =>
+        ++attempts === 1
+          ? jsonResponse({ error: 'Cleanup of this session has begun' }, { status: 409 })
+          : jsonResponse(preview),
+    });
+
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the container upgrade/);
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('mjolnir:two')).toBeInTheDocument();
+    expect(attempts).toBe(2);
+  });
+
+  it('shows a refused upgrade in the dialog and keeps it open', async () => {
+    seedRetry();
+    mockFetch({
+      '/api/v1/sessions/s1/container-upgrade': () => jsonResponse(preview),
+      '/api/v1/actions': () => jsonResponse({ error: 'The upgrade cannot start now.' }, { status: 409 }),
+    });
+
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+    await screen.findByText('mjolnir:two');
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry upgrade' }));
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeEnabled();
   });
 
   it('keeps the spaces of the location in the destroy dialog and shows every character', async () => {

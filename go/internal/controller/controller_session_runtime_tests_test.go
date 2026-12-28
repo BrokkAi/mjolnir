@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -650,5 +651,62 @@ func TestObservingAFailedHarnessLeavesTheRecordToTheCaller(t *testing.T) {
 				t.Fatalf("the observation changed the record: %v %v", after.State, after.LastError)
 			}
 		})
+	}
+}
+
+// A Resume repairs a live worker whose harness preparation failed by
+// restarting it, so a held account is refused before the repair says it
+// restarts the worker.
+func TestRepairRefusesToRestartAFailedHarnessOnAHeldAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const child = "MJ_TEST_HELD_FAILED_HARNESS_CHILD"
+	if _, inChild := os.LookupEnv(child); !inChild {
+		runInIsolatedSessionRuntimeChild(t, child)
+		return
+	}
+	installIsolatedWriter(t)
+	sessionruntime.RegisterLeasedRelaySession()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	relayRoot := filepath.Join(sessionruntime.RelayRootForTest(t), core.LeasedRelaySession)
+	requireNoError(t, os.Mkdir(relayRoot, 0o777))
+	failed, err := core.SerdeJSON(core.HarnessPreparationFailed{Step: "prepare", Error: "broken harness", AtMs: 1})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "preparation.json"), failed, 0o666))
+	// The retained worker is alive and serves the leased relay.
+	spec := sessionruntime.LeasedRelayTarget(relayRoot).Spec
+	proxy := ""
+	for name, value := range spec.Env {
+		proxy += name + "=" + ShellLiteral(value) + " "
+	}
+	proxy += ShellLiteral(spec.Program)
+	for _, argument := range spec.Args {
+		proxy += " " + ShellLiteral(argument)
+	}
+	core.InstallScriptOnlyFake(relayRoot, "hel", "#!/bin/sh\nif [ \"$2\" = liveness ]; then if [ \"$3\" != --help ]; then printf 'alive\\n'; fi; exit 0; fi\n"+proxy+"\n")
+	session, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	requireNoError(t, err)
+	session.State = core.SessionStateError
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: relayRoot}
+	requireNoError(t, store.SaveSession(session))
+	controller, err := ControllerLoad()
+	requireNoError(t, err)
+	owner, err := store.WorkerTestPermit(ctx, core.LeasedRelaySession, "test held failed harness repair")
+	requireNoError(t, err)
+	if owner == nil {
+		t.Fatal("the test gate refused a worker permit")
+	}
+	defer owner.Release()
+	var notices []string
+	executor := &ctlTestExecutor{
+		execute: core.ProcessExecutor{}.Execute,
+		notice:  func(notice string) { notices = append(notices, notice) },
+	}
+	holds := AccountHolds(func(profileID string) (l10n.Message, bool) {
+		return l10n.Msg("run `mj quota --profile %s`", profileID), profileID == session.LastProfile
+	})
+	_, err = controller.repairExistingEnvironment(owner.Scope(ctx), core.LeasedRelaySession, retainedWorkerLive{}, false, executor, nil, LifecycleWorker{}, holds)
+	if !isAccountHold(err) || slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "Restarting that worker") }) {
+		t.Fatalf("repair of a failed harness on a held account: %v, notices %q", err, notices)
 	}
 }

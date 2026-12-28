@@ -3,17 +3,22 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -28,8 +33,10 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 	ctx := t.Context()
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
+	logs := captureSessionLog(t)
 	for _, source := range []string{"running", "parked", "managed", "archive", "subdirectory", "recorded", "pinned", "receipt"} {
 		t.Run(source, func(t *testing.T) {
+			logs.reset()
 			id := "missing-" + source
 			dir := t.TempDir()
 			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
@@ -102,8 +109,8 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 					}
 				}
 				if source == "receipt" {
-					if detail := record.LastCheckpointError; detail == nil || !strings.Contains(*detail, failure) || !strings.Contains(*detail, path) {
-						t.Fatalf("missing worker failure or path in %v: %v", detail, err)
+					if detail := record.LastCheckpointError; detail == nil || !strings.Contains(*detail, failure) || strings.Contains(*detail, path) {
+						t.Fatalf("missing worker failure, or the path, in %v: %v", detail, err)
 					}
 				}
 				if record.ManagedWorktree != nil {
@@ -111,14 +118,29 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 						t.Fatalf("wrong advice for %s: %v", source, err)
 					}
 				}
+				// The refusal and what is stored of it reach every client, so
+				// they name no path. A refusal that points to `mj trace` logs
+				// the path once in a line the trace shows.
 				refusal, ok := core.RefusalOf(err)
-				if !ok || !strings.Contains(refusal.Error(), path) || record.LastError == nil || !strings.Contains(*record.LastError, path) {
+				if !ok || strings.Contains(refusal.Error(), path) || record.LastError == nil || strings.Contains(*record.LastError, path) || strings.Contains(alternateErrorText(err), path) {
 					t.Fatalf("failure=%v, last error=%v", err, record.LastError)
 				}
-				// The refusal names every way on, so the published failure
-				// must not add advice to retry Suspend.
-				if !refusal.IsFinal() {
-					t.Fatalf("refusal invites a retry: %v", refusal)
+				pointed := source != "archive"
+				if trace := core.MjCommand("trace --session " + id); strings.Contains(refusal.Error(), trace) != pointed {
+					t.Fatalf("wrong pointer to %s: %v", trace, refusal)
+				}
+				if want, got := map[bool]int{true: 1, false: 0}[pointed], logs.traced(id, path); got != want {
+					t.Fatalf("%d session log lines name %s, want %d:\n%s", got, path, want, logs.text())
+				}
+				// Recreating an attached directory lets the same Suspend go
+				// ahead, so that refusal leaves the retry advice to the
+				// caller. A lost managed checkout's refusal names each way
+				// on and is final.
+				if code, _ := refusal.Code(); (code == core.SuspendBlockerMissingManagedCheckout) != (record.ManagedWorktree != nil) {
+					t.Fatalf("unexpected refusal code %q for %s", code, source)
+				}
+				if refusal.IsFinal() != (record.ManagedWorktree != nil) {
+					t.Fatalf("finality %v for %s: %v", refusal.IsFinal(), source, refusal)
 				}
 			}
 			for _, name := range []string{core.WorkerSuspendAccepted, core.WorkerSuspendRestart, core.WorkerSuspendReceipt, core.WorkerLaunchStateFile} {
@@ -148,22 +170,12 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 	requireNoError(t, manager.Shutdown.Shutdown(ctx))
 }
 
-func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	const id = "attached"
-	source := CommittedRepository(t)
-	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
-	session := ctl.State.Sessions.IndexMut(id)
-	session.ProjectDirectory = &source
-	PersistControllerFixture(&ctl)
+func attachedGitManifest(t *testing.T, id, source string, origin *string) (checkpoint.Manifest, string, []byte, checkpoint.ManifestFile) {
+	t.Helper()
 	mirror := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
 	requireNoError(t, os.MkdirAll(mirror, 0700))
-	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(mirror, "pack"), ctlStr("https://example.invalid/project.git"), nil)
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(mirror, "pack"), origin, nil)
 	requireNoError(t, err)
-	requireNoError(t, os.RemoveAll(source))
 	metadata, err := core.SerdeJSON(snapshot.Metadata)
 	requireNoError(t, err)
 	fields, file := lifecycleBFieldsFile(t)
@@ -180,22 +192,92 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	manifest := checkpoint.Manifest{Files: files, PrimaryRepository: ctlStr(HostCheckoutRepository), RepositoriesCovered: []string{HostCheckoutRepository}, Git: core.GitCaptureCaptured{}, GitOrdinal: &ordinal, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}, Trigger: "test"}
 	empty := core.MaterializedSessionEmpty(id)
 	requireNoError(t, store.SaveMaterializedSession(&empty))
+	return manifest, mirror, metadata, file
+}
+
+// #2480: the same local origin is usable only when the attached files stay put.
+func TestSuspendAttachedLocalOrigin(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "attached-local"
+	dir := t.TempDir()
+	origin, checkout := initManagedCloneWithOrigin(t, dir, id)
+	lifecycleBGit(t, checkout, nil, "remote", "set-url", "origin", "file://"+origin)
+	ctl, _ := interruptedLocalSuspendFixture(t, dir, id)
+	ctl.State.Sessions.IndexMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&ctl)
+	manifest, _, _, _ := attachedGitManifest(t, id, checkout, nil)
+	publishTestGeneration(t, id, 1, "first", mustMarshalManifest(t, &manifest))
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	executor := core.ProcessExecutor{}
+	requireNoError(t, ctl.verifySuspendGeneration(id, 1, executor))
+	mirror, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	config := ResumeCompatibilityConfig()
+	record := *ctl.State.Sessions.Index(id)
+	record.TargetTemplateID = "ssh-bare"
+	record.Target = core.TargetLocatorSshBare{Host: "builder"}
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+	record.TargetRuntime = &settings
+	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, executor))
+	record.Target = nil
+	record.State = core.SessionStateStopped
+	config.Profiles[record.LastProfile] = core.NewHarnessProfile(record.HarnessKind, t.TempDir())
+	remote := preflightController(config, record)
+	requireNoError(t, store.SaveState(&remote.State))
+	preflight, err := remote.PreflightResumeRepositorySources(t.Context(), id, nil, "ssh-bare", executor)
+	requireNoError(t, err)
+	receipt := preflightReady(t, preflight)
+	other := config.Targets["ssh-bare"].(core.TargetTemplateSshBare)
+	other.SSH.Host = "other"
+	remote.Config.Targets["other"] = other
+	err = store.WorkerTestScopeAsync(t.Context(), id, func(ctx context.Context) error {
+		_, err := remote.ResumeSessionControlledWithRepositoryPreflight(ctx, id, record.LastProfile, "other", store.SessionResumeOptions{}, &receipt, &RefusingExecutor{Value: "unexpected remote access"})
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "no network remote") {
+		t.Fatalf("Resume with a receipt from the original host: %v", err)
+	}
+	remote.Config.Targets["ssh-bare"] = other
+	if _, err := remote.PreflightResumeRepositorySources(t.Context(), id, nil, "ssh-bare", executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+		t.Fatalf("Resume on a different host: %v", err)
+	}
+	container := store.CheckpointTestSession(id)
+	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+		t.Fatalf("Suspend before workspace teardown: %v", err)
+	}
+}
+
+func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "attached"
+	source := CommittedRepository(t)
+	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	session.ProjectDirectory = &source
+	PersistControllerFixture(&ctl)
+	manifest, mirror, metadata, file := attachedGitManifest(t, id, source, ctlStr("https://example.invalid/project.git"))
+	requireNoError(t, os.RemoveAll(source))
 	repos := []core.SyncRepository{{ID: HostCheckoutRepository, Primary: true}}
 	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
 	slot := manager.SessionGate.ProjectMemorySyncSlot(id)
+	logs := captureSessionLog(t)
 	// Resume would prefer a new conversation-only copy to the older archive.
 	checkArchive := func(t *testing.T) {
 		t.Helper()
 		record := ctl.State.Sessions.IndexMut(id)
 		record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar"}
 		defer func() { record.Checkpoint = nil }()
-		prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{})
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "earlier checkpoint") || strings.Contains(err.Error(), "source repository") {
 			t.Fatalf("want refusal preserving the older archive, got %v, %v", prior, err)
 		}
-		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
-			t.Fatalf("refusal invites a retry: %v", err)
-		}
+		requireSavedGitRefusal(t, logs, id, err, source)
 	}
 	t.Run("older archive and no mirror", checkArchive)
 	// An ordinary sync already past its last cancellation point can still
@@ -208,11 +290,15 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			}
 			defer guard.Release()
 			done := make(chan struct{})
-			var choice sessionruntime.FinalSyncSelection
+			capture := &suspendCapture{manager: &manager}
+			choice := &capture.selection
 			var selectErr error
 			go func() {
 				defer close(done)
-				choice, selectErr = ctl.selectSuspendGit(t.Context(), &manager, id, source, repos, core.ProcessExecutor{})
+				selectErr = capture.hold(t.Context(), core.ProcessExecutor{}, id)
+				if selectErr == nil {
+					choice.Prior, selectErr = ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
+				}
 			}()
 			select {
 			case <-turn.Done():
@@ -226,7 +312,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			publishTestGeneration(t, id, int64(index+1), name, mustMarshalManifest(t, &next))
 			guard.Release()
 			<-done
-			defer choice.Exclusion.Release()
+			defer capture.release()
 			requireNoError(t, selectErr)
 			if choice.Prior == nil || choice.Prior.Oldest.IsZero() != (index == 0) {
 				t.Fatal("did not select the completed publication")
@@ -253,21 +339,20 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}()
-		choice, err := ctl.selectSuspendGit(ctx, &manager, id, source, repos, core.NewCancellableProcessExecutor(&cancel))
-		defer choice.Exclusion.Release()
+		capture := &suspendCapture{manager: &manager}
+		err := capture.hold(ctx, core.NewCancellableProcessExecutor(&cancel), id)
+		defer capture.release()
 		if !errors.Is(err, core.ErrOperationCancelled) {
 			t.Fatalf("expected cancellation while waiting, got %v", err)
 		}
 	})
 	checkRefusal := func(t *testing.T) error {
 		t.Helper()
-		prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{})
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") {
 			t.Fatalf("want refusal preserving saved Git, got %v, %v", prior, err)
 		}
-		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
-			t.Fatalf("refusal invites a retry: %v", err)
-		}
+		requireSavedGitRefusal(t, logs, id, err, source)
 		cause := err
 		record, err := store.LoadPublishedGeneration(id)
 		requireNoError(t, err)
@@ -305,15 +390,126 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		manifest.RetainedCheckouts[HostCheckoutRepository] = source
 		manifest.GitOrdinal = nil
 		publishTestGeneration(t, id, 3, "three", mustMarshalManifest(t, &manifest))
-		prior, err := ctl.loadSuspendPriorGit(id, source, repos, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		logs.reset()
+		prior, err := ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 			t.Fatalf("checked retained source: %s", cmd.Purpose)
 			return core.CommandOutput{}, nil
 		}})
 		if prior != nil || err != nil {
 			t.Fatalf("retained only: %v, %v", prior, err)
 		}
+		// Nothing was refused, so nothing points to the trace.
+		if got := logs.traced(id, source); got != 0 {
+			t.Fatalf("a Suspend that goes ahead logged %d refusal lines:\n%s", got, logs.text())
+		}
 		checkArchive(t)
 	})
+}
+
+// requireSavedGitRefusal checks a refusal of Suspend that keeps saved Git
+// changes. Recreating the directory lets the same Suspend go ahead, so the
+// refusal is not final and leaves the retry advice to the caller. Its words
+// and error chain name no path; one session log line, which `mj trace`
+// shows, does.
+func requireSavedGitRefusal(t *testing.T, logs *sessionLog, id string, err error, path string) {
+	t.Helper()
+	defer logs.reset()
+	if got := logs.traced(id, path); got != 1 {
+		t.Fatalf("%d session log lines name %s, want 1:\n%s", got, path, logs.text())
+	}
+	refusal, ok := core.RefusalOf(err)
+	code, _ := refusal.Code()
+	if !ok || refusal.IsFinal() || code != savedGitRefusal {
+		t.Fatalf("want a non-final saved-Git refusal, got %v", err)
+	}
+	if strings.Contains(refusal.Error(), path) || strings.Contains(alternateErrorText(err), path) || strings.Contains(refusal.Error(), "suspend again") {
+		t.Fatalf("refusal words name the path or ask to retry: %v", alternateErrorText(err))
+	}
+}
+
+// A saved-Git refusal already says the working directory is missing and how
+// to keep the saved changes. The rollback must publish it rather than the
+// generic missing-directory refusal, whatever its finality.
+func TestSuspendRollbackKeepsSavedGitRefusal(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "rollback-saved-git"
+	ctl, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	session.ProjectDirectory = ctlStr(filepath.Join(root, "missing"))
+	PersistControllerFixture(&ctl)
+	executor := core.ProcessExecutor{}
+	attempt, err := originDeltaSuspendLoad(&ctl, id, executor)
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(executor, false, true))
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
+	saved := core.RefusalPreconditionf("saved Git refusal").WithCode(savedGitRefusal).Wrap(errors.New("mirror unreadable"))
+	logs := captureSessionLog(t)
+	admission := store.SessionAdmission(id)
+	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, &suspendCapture{}, &attempt, session, saved)
+	})
+	refusal, ok := core.RefusalOf(err)
+	if code, _ := refusal.Code(); !ok || code != savedGitRefusal {
+		t.Fatalf("rollback replaced the saved-Git refusal: %v", err)
+	}
+	record := lifecycleCRequireDurableState(t, id, core.SessionStateError, err.Error())
+	if record.LastError == nil || *record.LastError != "saved Git refusal" {
+		t.Fatalf("last error = %v", record.LastError)
+	}
+	// Reusing the refusal builds no second one, so nothing logs the path again.
+	if got := logs.traced(id, *session.ProjectDirectory); got != 0 {
+		t.Fatalf("the rollback logged %d more refusal lines:\n%s", got, logs.text())
+	}
+}
+
+// sessionLog holds the slog warnings a test writes. A refusal that points to
+// `mj trace --session` must log the missing path once, in a line that carries
+// the session's ID, which is what the trace keeps, and at a level that a log
+// filter set to warnings keeps.
+type sessionLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func captureSessionLog(t *testing.T) *sessionLog {
+	t.Helper()
+	logs := &sessionLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+func (l *sessionLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *sessionLog) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *sessionLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.Reset()
+}
+
+// traced counts the lines `mj trace --session id` would show that name path.
+func (l *sessionLog) traced(id, path string) int {
+	count := 0
+	for _, line := range strings.Split(l.text(), "\n") {
+		if strings.Contains(line, "session_id="+id+" ") && strings.Contains(line, path) {
+			count++
+		}
+	}
+	return count
 }
 
 func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {
@@ -363,7 +559,7 @@ func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {
 		},
 	}
 	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, nil, &attempt, session, errors.New("capture failed"))
+		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, &suspendCapture{}, &attempt, session, errors.New("capture failed"))
 	})
 	if !errors.Is(err, handoff) || !probed || !settled || yielded {
 		t.Fatalf("rollback did not yield and hand off: %v", err)
@@ -469,8 +665,9 @@ func requireMissingMoveSourceSettled(t *testing.T, pass int, op *core.MoveOperat
 	if session.LastError != nil {
 		text = *session.LastError
 	}
-	if !strings.Contains(text, path) || !strings.Contains(text, advice) {
-		t.Fatalf("last error does not name %s and %q: %s", path, advice, text)
+	// The words reach every client, so they name no path.
+	if strings.Contains(text, path) || !strings.Contains(text, advice) {
+		t.Fatalf("last error names %s or lacks %q: %s", path, advice, text)
 	}
 }
 
@@ -716,6 +913,24 @@ func TestMoveReportsFailedSourceInventory(t *testing.T) {
 	if checked.SuspendPreflight == nil || checked.SuspendPreflightFailure != nil {
 		t.Fatalf("local inventory failed: %+v", checked.SuspendPreflightFailure)
 	}
+	// A missing checkout refuses the Move. The words reach the client, so
+	// they name no path and point to the trace, which has it.
+	removed := filepath.Join(dir, "removed")
+	session.ProjectDirectory = &removed
+	controller.State.Sessions.Insert(session.ID, session)
+	logs := captureSessionLog(t)
+	_, err = prepare(nil)
+	refusal, ok := core.RefusalOf(err)
+	trace := core.MjCommand("trace --session " + session.ID)
+	if !ok || refusal.IsFinal() || strings.Contains(refusal.Error(), removed) || !strings.Contains(refusal.Error(), trace) || strings.Contains(alternateErrorText(err), removed) {
+		t.Fatalf("missing checkout refusal: %v", alternateErrorText(err))
+	}
+	if french := refusal.MessageIn(l10n.For("fr")); french == refusal.Error() || strings.Contains(french, removed) {
+		t.Fatalf("refusal is not worded in French without the path: %s", french)
+	}
+	if got := logs.traced(session.ID, removed); got != 1 {
+		t.Fatalf("%d session log lines name %s, want 1:\n%s", got, removed, logs.text())
+	}
 }
 
 // Confirming a Move whose source cannot be inventoried refuses it with the
@@ -742,10 +957,68 @@ func TestMoveConfirmationRefusesFailedInventoryOnOneTerminalLine(t *testing.T) {
 		catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 		_, err = controller.MoveSessionManagedControlledWithAdmission(context.Background(), &admission, catalog, core.MoveSessionRequest{
 			Preparation: preparation, AcknowledgeInterruption: true,
-		}, nil, executor, nil, func() { t.Error("a Move without an inventory was accepted") }, LifecycleWorker{})
+		}, nil, executor, nil, func() { t.Error("a Move without an inventory was accepted") }, LifecycleWorker{}, nil)
 		admission.Release()
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("refusal for %q = %v, want %q", tc.failure, err, tc.want)
 		}
+	}
+}
+
+// #2502: the check passed even though Suspend refused the missing directory.
+func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, name := range []string{"primary", "subdirectory"} {
+		t.Run(name, func(t *testing.T) {
+			id := "missing-" + name
+			dir := t.TempDir()
+			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
+			ctl.State.EnvironmentOwners.Insert(id, id)
+			session := ctl.State.Sessions.IndexMut(id)
+			session.State = core.SessionStateRunning
+			var surviving string
+			switch name {
+			case "primary":
+				session.Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{
+					PrimaryRepo: "app",
+					Repositories: []core.ProjectRepository{
+						{ID: "docs", Destination: "docs"},
+						{ID: "app", Destination: "app"},
+					},
+				}}
+				surviving = filepath.Join(root, "docs")
+				lifecycleBGit(t, root, nil, "init", "docs")
+			case "subdirectory":
+				origin, checkout := initManagedCloneWithOrigin(t, dir, id)
+				attachLocalManagedClone(session, checkout, origin)
+				session.ManagedWorktree.SourceProjectDirectory = filepath.Join(origin, "removed")
+				session.ProjectDirectory = ctlStr(filepath.Join(checkout, "removed"))
+				surviving = checkout
+			}
+			requireNoError(t, os.WriteFile(filepath.Join(surviving, "unsaved"), []byte("keep me"), 0600))
+			for _, dryRun := range []bool{false, true} {
+				preflight, err := ctl.SuspendPreflight(id, dryRun, false, false, core.ProcessExecutor{})
+				requireNoError(t, err)
+				if len(preflight.Blockers) != 1 || preflight.Blockers[0].Kind != core.SuspendBlockerMissingManagedCheckout || !strings.Contains(preflight.Blockers[0].Remedy, "--history-only") {
+					t.Fatalf("dryRun=%v: want missing working directory blocker with history-only advice, got %+v", dryRun, preflight.Blockers)
+				}
+				preflight.Localize(l10n.For("fr"))
+				body, err := json.Marshal(preflight)
+				requireNoError(t, err)
+				var received core.SuspendPreflight
+				requireNoError(t, json.Unmarshal(body, &received))
+				if remedy := received.Blockers[0].Remedy; !strings.Contains(remedy, "Restaurez-le") || !strings.Contains(remedy, "--history-only") {
+					t.Errorf("dryRun=%v: missing French recovery instructions: %s", dryRun, remedy)
+				}
+			}
+			history, err := ctl.SuspendPreflight(id, false, false, true, core.ProcessExecutor{})
+			requireNoError(t, err)
+			if history.HasBlockers() {
+				t.Fatalf("history-only blocked: %+v", history.Blockers)
+			}
+		})
 	}
 }

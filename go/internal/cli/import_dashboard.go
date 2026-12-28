@@ -109,26 +109,25 @@ func locateClientNativeSession(harness core.HarnessKind, homes []string, selecti
 }
 
 // persistImportedSessionCancellable hands an imported session and its
-// archive to the daemon, which persists it, and replaces session with the
-// record the daemon installed. It answers false when cancelled stopped the
-// upload.
+// archive to the daemon, which persists it. It answers false when cancelled
+// stopped the upload. Once the daemon acknowledges the import, the session
+// is imported: nothing read after that can make it fail (#3255).
 func persistImportedSessionCancellable(
-	session *core.SessionRecord,
+	session core.SessionRecord,
 	bundle *client.ImportedBundle,
 	cancelled *atomic.Bool,
 	registering *importRegistering,
 ) (bool, error) {
-	prepared := *session
 	ctx := context.Background()
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer daemon.Close()
-	if prepared.Checkpoint == nil {
+	if session.Checkpoint == nil {
 		return false, errors.New("import has no archive") //l10n:ignore internal invariant: an import is always staged with its archive
 	}
-	file, err := os.Open(prepared.Checkpoint.ArchivePath)
+	file, err := os.Open(session.Checkpoint.ArchivePath)
 	if err != nil {
 		return false, err
 	}
@@ -157,7 +156,7 @@ func persistImportedSessionCancellable(
 	}()
 	err = api.ImportSessionObserved(
 		ctx,
-		client.ImportSessionMetadata{Session: prepared, Bundle: bundle},
+		client.ImportSessionMetadata{Session: session, Bundle: bundle},
 		file,
 		func(ctx context.Context, uploading bool) error {
 			if registering == nil {
@@ -182,14 +181,6 @@ func persistImportedSessionCancellable(
 		}
 		return false, err
 	}
-	installed, err := api.SessionRecord(ctx, prepared.ID)
-	if err != nil {
-		return false, err
-	}
-	if installed == nil {
-		return false, l10n.Errorf("imported session disappeared")
-	}
-	*session = *installed
 	return true, nil
 }
 
@@ -402,8 +393,14 @@ func displayHomeRelative(path string) string {
 // backgroundBundleResolution is a bundle the import can proceed with, or the
 // question to settle first. Exactly one of the two is set.
 type backgroundBundleResolution struct {
-	ready        *string
+	ready        *resolvedImportBundle
 	confirmation *importBundlePrompt
+}
+
+// resolvedImportBundle is what resolveImportBundle chose.
+type resolvedImportBundle struct {
+	id          string
+	synthesized *core.ProjectBundle
 }
 
 func reportImportArchiveProgress(progress mjimport.ImportArchiveProgress, report importReport) {
@@ -424,17 +421,9 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 	if err != nil {
 		return backgroundBundleResolution{}, err
 	}
-	resolution, err := mjimport.ResolveBundle(config, &targets, nil)
+	bundleID, synthesized, err := resolveImportBundle(config, &targets, nil)
 	if err != nil {
 		return backgroundBundleResolution{}, err
-	}
-	var bundleID string
-	switch resolved := resolution.(type) {
-	case mjimport.BundleResolutionExisting:
-		bundleID = string(resolved)
-	case mjimport.BundleResolutionSynthesized:
-		config.ReplaceBundle(resolved.ID, resolved.Bundle)
-		bundleID = resolved.ID
 	}
 	bundle := config.Bundles[bundleID]
 	managedWorktree := core.ManagedWorktreeOptions{}
@@ -470,7 +459,7 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 		}
 		return backgroundBundleResolution{confirmation: &prompt}, nil
 	}
-	return backgroundBundleResolution{ready: &bundleID}, nil
+	return backgroundBundleResolution{ready: &resolvedImportBundle{id: bundleID, synthesized: synthesized}}, nil
 }
 
 // cloneImportController is Rust's `Controller { config: config.clone(),
@@ -528,7 +517,7 @@ func importSessionFromProfile(
 	if resolution.confirmation != nil {
 		return dashboardImportTaskResultNeedsBundle{prompt: *resolution.confirmation}, nil
 	}
-	bundleID := *resolution.ready
+	resolved := *resolution.ready
 	control := mjimport.ImportControl{
 		Cancelled:        cancelled,
 		Progress:         func(progress mjimport.ImportArchiveProgress) { reportImportArchiveProgress(progress, report) },
@@ -560,7 +549,7 @@ func importSessionFromProfile(
 		NativeSessionID:   source.NativeSessionID,
 		SourcePath:        source.SourcePath,
 		Transcript:        &transcript,
-		BundleID:          bundleID,
+		BundleID:          resolved.id,
 		ProfileID:         &profileID,
 		Title:             &title,
 		ArchiveDirectory:  archiveDirectory,
@@ -585,5 +574,6 @@ func importSessionFromProfile(
 		harness:           profile.Kind.DisplayName(),
 		sessionID:         imported.SessionID,
 		controller:        *ctrl,
+		bundle:            importedBundleMetadata(&imported, resolved.synthesized),
 	}}, nil
 }

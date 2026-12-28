@@ -114,6 +114,10 @@ func confirmationButtons(confirmation Confirmation) []string {
 		return []string{l10n.T("Cancel"), l10n.T("Interrupt all")}
 	case ConfirmationRecoverFailed:
 		switch {
+		case c.DestroyOnly:
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Destroy session")}
+		case c.RetryUpgrade:
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry upgrade")}
 		case c.RetryLaunch:
 			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry launch")}
 		case c.Recoverable:
@@ -564,7 +568,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		selectedTab = groupIndex
 	}
 	if len(groups) == 0 {
-		chat.TabStripRenderEnabled(frame, tabsArea, labels, 0, false, &form.Form, DialogControlSessionCpuReportTabs)
+		chat.TabStripRenderEnabled(frame, tabsArea, labels, 0, cpuTabIdentity(groups), false, &form.Form, DialogControlSessionCpuReportTabs)
 		form.DeclareWithEnabled(
 			DialogControlSessionCpuReportRows,
 			chat.ControlKindChoiceList{Len: 0, Selected: 0},
@@ -573,12 +577,13 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		frame.RenderWidget(dialogsTextParagraph(l10n.T("No active sessions.")).WithStyle(chat.Muted()), listArea)
 	} else {
 		group := &groups[selectedTab]
-		chat.TabStripRender(frame, tabsArea, labels, selectedTab, &form.Form, DialogControlSessionCpuReportTabs)
+		chat.TabStripRender(frame, tabsArea, labels, selectedTab, cpuTabIdentity(groups), &form.Form, DialogControlSessionCpuReportTabs)
 		chat.ChoiceListRenderWithRows(
 			frame,
 			listArea,
 			group.lines,
 			dialog.selectedRow,
+			group.listKind(dialog.selectedRow).Identity,
 			group.rowMap,
 			nil,
 			&form.Form,
@@ -611,6 +616,8 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		message = []chat.Line{chat.StyledLine(l10n.T("Reading the checkout")+chat.ThemeGlyphs().Ellipsis, chat.Muted())}
 	case status.Err != nil:
 		message = dialogsMessageLines(l10n.F("Could not read the checkout: %s", *status.Err), dialogsWarningStyle())
+	case status.Ok.Problem != "":
+		message = dialogsMessageLines(status.Ok.Problem.MessageIn(l10n.Current()), chat.Muted())
 	default:
 		files = status.Ok.Changed
 	}
@@ -809,7 +816,7 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 			uv.Rect(inner.Min.X, inner.Max.Y-2, inner.Dx(), 1),
 		)
 	}
-	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, &form.Form, DialogControlTargetList)
+	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, chat.ListKeys(dialog.targetIDs...), &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: dialog.testing == nil},
 		{ID: DialogControlTargetTest, Label: l10n.T("Test"), Enabled: dialog.testing == nil},
@@ -1830,10 +1837,11 @@ func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
 		if index > 0 {
 			lines = append(lines, chat.RawLine(""))
 		}
-		lines = append(lines, chat.StyledLine(
-			l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
-			dialogsWarningStyle(),
-		))
+		title := blocker.DisplayTitle()
+		if len(blocker.Paths) != 0 {
+			title = l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, title, len(blocker.Paths))
+		}
+		lines = append(lines, chat.StyledLine(title, dialogsWarningStyle()))
 		limit := len(blocker.Paths)
 		if !all {
 			limit = min(limit, 5)
@@ -1850,14 +1858,7 @@ func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
 }
 
 func abortedOperationsLine(operations []core.GitOperation) chat.Line {
-	kinds := make([]string, 0, len(operations))
-	for _, operation := range operations {
-		kinds = append(kinds, operation.DisplayName())
-	}
-	return chat.StyledLine(
-		l10n.F("In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.", strings.Join(kinds, ", ")),
-		dialogsWarningStyle(),
-	)
+	return chat.StyledLine(core.DisplayOperationsToAbort(operations), dialogsWarningStyle())
 }
 
 // untrackedPathLines lists paths, only the first few unless all.

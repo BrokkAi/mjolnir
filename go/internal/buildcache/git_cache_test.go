@@ -247,7 +247,22 @@ func TestTheOrphanCleanupSkipsSessionPruningWhenContainersCannotBeListed(t *test
 func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 	token := "github-token-that-must-stay-private"
 	root := t.TempDir()
-	recording := &recordingExecutor{status: 1}
+	cloned := false
+	executor := &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		assertTokenHidden(t, command, token)
+		value, set := command.SensitiveEnv("GH_TOKEN")
+		if slices.Contains(command.Args, "clone") {
+			cloned = true
+			if !set || value != token {
+				t.Fatal("the token does not reach git clone")
+			}
+			return output(1, "", "unavailable"), nil
+		}
+		if set {
+			t.Fatal("the token reached a local Git command")
+		}
+		return output(0, "", ""), nil
+	}}
 	_ = prepareRepository(
 		cacheLocation{},
 		root,
@@ -258,12 +273,10 @@ func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 		nil,
 		nil,
 		core.FixedGithubToken(&token),
-		recording.executor(),
+		executor,
 	)
-	command := recording.commands[len(recording.commands)-1]
-	assertTokenHidden(t, &command, token)
-	if value, ok := command.SensitiveEnv("GH_TOKEN"); !ok || value != token {
-		t.Fatalf("the token does not reach Git: %q", command.Args)
+	if !cloned {
+		t.Fatal("Git was never asked to clone the repository")
 	}
 }
 
@@ -534,13 +547,7 @@ func TestCacheGcEvictsTheOldestMirrorToMeetItsSoftCap(t *testing.T) {
 		t.Fatal("the trash lost the mirror")
 	}
 	for _, name := range []string{"recent", "gc"} {
-		lock, held, err := tryCacheLock(core.ProcessExecutor{}, filepath.Join(cacheRoot, "locks", name))
-		if err != nil || !held {
-			t.Fatalf("the %s lock remains: %v", name, err)
-		}
-		if err := lock.release(); err != nil {
-			t.Fatal(err)
-		}
+		assertCacheLockAvailable(t, cacheRoot, name)
 	}
 
 	// The next preparation must not wait for the eviction's lock.
@@ -938,10 +945,11 @@ func TestGithubCutoffLaunchOnlyNeedsCredentialsOnCacheMiss(t *testing.T) {
 // banner and footer are what the host's shell prints before and after the
 // helper runs.
 type sshCacheHelper struct {
-	banner   string
-	footer   string
-	commands []core.CommandSpec
-	requests []gitCachePrepare
+	hostSSHCommand string
+	banner         string
+	footer         string
+	commands       []core.CommandSpec
+	requests       []gitCachePrepare
 	// asked counts the helper's token requests.
 	asked int
 }
@@ -974,6 +982,27 @@ func (h *sshCacheHelper) executor(t *testing.T) *funcExecutor {
 		// The controller keeps the helper's input open until it finishes.
 		open, keepOpen := io.Pipe()
 		defer keepOpen.Close()
+		// The helper runs on the host, whose environment is not the
+		// controller's: it sees hostSSHCommand, or no GIT_SSH_COMMAND.
+		controller, controllerSet := os.LookupEnv("GIT_SSH_COMMAND")
+		if h.hostSSHCommand != "" {
+			err = os.Setenv("GIT_SSH_COMMAND", h.hostSSHCommand)
+		} else {
+			err = os.Unsetenv("GIT_SSH_COMMAND")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if controllerSet {
+				err = os.Setenv("GIT_SSH_COMMAND", controller)
+			} else {
+				err = os.Unsetenv("GIT_SSH_COMMAND")
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}()
 		err = runGitCacheHelper(io.MultiReader(bytes.NewReader(line), reader, open), writerFunc(write))
 		h.asked += strings.Count(stdout.String(), gitCacheTokenRequest)
 		write([]byte(h.footer))
@@ -1137,7 +1166,29 @@ func assertNoCacheLocks(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(locks) != 0 {
-		t.Fatalf("the helper kept the lock %s", locks[0].Name())
+	// Windows keeps the file after releasing the OS lock.
+	for _, entry := range locks {
+		assertCacheLockAvailable(t, root, entry.Name())
+	}
+}
+
+func assertCacheLockAvailable(t *testing.T, root, name string) {
+	t.Helper()
+	lock, held, err := tryCacheLock(core.ProcessExecutor{}, filepath.Join(root, "locks", name))
+	if err != nil || !held {
+		t.Fatalf("the %s lock remains: %v", name, err)
+	}
+	if err := lock.release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unsetenv removes a variable of this process for the rest of the test.
+func unsetenv(t *testing.T, name string) {
+	t.Helper()
+	// Setenv restores the variable when the test ends.
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
 	}
 }

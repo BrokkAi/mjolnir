@@ -5,6 +5,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,6 +55,40 @@ func preflightReady(t *testing.T, preflight core.ResumeRepositorySourcePreflight
 	return ready.Value
 }
 
+func TestResumePreflightUsesProvisioningImagePlatform(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	build := fmt.Sprintf("%s+%040x", core.PackageVersion, 0)
+	core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+	session := store.CheckpointTestSession(preflightSessionID)
+	session.State = core.SessionStateStopped
+	session.BundleID = "project"
+	config := ResumeCompatibilityConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle(t.TempDir())
+	platform := "linux/ARM64"
+	target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+	target.ContainerTemplate.Platform = &platform
+	config.Targets["podman"] = target
+	config.Images.Bundles = map[string]map[string]string{session.BundleID: {"linux/arm64": core.ReleaseContainerImage}}
+
+	installed, err := SessionTarget(&config, session.BundleID, "podman", nil)
+	requireNoError(t, err)
+	if installed.Container().Image != core.ReleaseContainerImage {
+		t.Fatal("provisioning did not select the release image")
+	}
+	c := preflightController(config, session)
+	requireNoError(t, c.ValidateResumeLaunch(&session, session.LastProfile, "podman", nil))
+
+	// A release image for a different architecture cannot supply this worker.
+	delete(config.Images.Bundles[session.BundleID], "linux/arm64")
+	config.Images.Bundles[session.BundleID]["linux/amd64"] = core.ReleaseContainerImage
+	if err := c.ValidateResumeLaunch(&session, session.LastProfile, "podman", nil); err == nil {
+		t.Fatal("a worker from the wrong platform was accepted")
+	}
+}
+
 func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -64,6 +100,8 @@ func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
 		session.Checkpoint = &checkpointMetadata
 		session.BundleID = "remote-project-a66373eef659f856"
 		session.TargetTemplateID = "localhost"
+		runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		session.TargetRuntime = &runtimeSettings
 		projectDirectory := "/mnt/optane/bifrost-fird"
 		session.ProjectDirectory = &projectDirectory
 		config := core.DefaultConfig()
@@ -75,7 +113,7 @@ func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
 
 		preflight, err := controller.PreflightResumeRepositorySources(
 			context.Background(),
-			preflightSessionID,
+			preflightSessionID, nil,
 			"localhost",
 			&RefusingExecutor{Value: "raw in-place preflight"},
 		)
@@ -90,6 +128,17 @@ func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
 	})
 }
 
+type barePreflightExecutor struct {
+	*ctlTestExecutor
+	stagingAttempts int
+}
+
+// Staged control commands yield before preparing the worker.
+func (e *barePreflightExecutor) YieldAdmissionIfResumable() bool {
+	e.stagingAttempts++
+	return false
+}
+
 func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
@@ -102,15 +151,18 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		checkpointMetadata := WriteNetworkCheckpointArchive(directory, preflightSessionID, 0)
 		session.Checkpoint = &checkpointMetadata
 		config := ResumeCompatibilityConfig()
+		config.Profiles[session.LastProfile] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 		config.Bundles["project"] = store.LocalBundle(repository)
 		controller := preflightController(config, session)
 		ctx := context.Background()
 
-		preflight, err := controller.PreflightResumeRepositorySources(ctx, preflightSessionID, "podman", core.ProcessExecutor{})
+		preflight, err := controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, "podman", core.ProcessExecutor{})
 		requireNoError(t, err)
 		preflightReady(t, preflight)
 
-		preflight, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, "local-bare", core.ProcessExecutor{})
+		// Exercise Move's repository check directly. Windows cannot admit a
+		// Linux container to local bare Resume.
+		preflight, err = controller.preflightMoveRepositorySources(controller.State.Sessions.GetShared(preflightSessionID), "local-bare", core.FixedGithubToken(nil), core.ProcessExecutor{})
 		requireNoError(t, err)
 		moved, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved)
 		if !ok {
@@ -126,7 +178,7 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		// Hard-won: 055d8a772 review: a stale locator hid source confirmation.
 		missingTarget := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "check for Mjolnir session container" {
-				return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+				return core.CommandOutput{Stdout: []byte("[]")}, nil
 			}
 			return core.ProcessExecutor{}.Execute(command)
 		}}
@@ -135,11 +187,116 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		container, err := core.ResourceName(preflightSessionID)
 		requireNoError(t, err)
 		row.Target = core.TargetLocatorLocalPodman{ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-		preflight, err = controller.PreflightResumeRepositorySourcesWithToken(preflightSessionID, "local-bare", nil, missingTarget)
+		preflight, err = controller.preflightMoveRepositorySources(row, "local-bare", core.FixedGithubToken(nil), missingTarget)
 		requireNoError(t, err)
 		if _, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved); !ok {
 			t.Fatalf("preflight = %#v, want repository moved", preflight)
 		}
+
+		// Repairing a missing bare checkout needs the same confirmation.
+		row.TargetTemplateID = "local-bare"
+		row.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, preflightSessionID)}
+		probes := resumeMissingCheckoutExecutor()
+		check := func(t *testing.T, recovery string, profile *string, transportErr error, advisory bool) {
+			t.Helper()
+			missingCheckout := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if command.Program == "git" {
+					return core.ProcessExecutor{}.Execute(command)
+				}
+				switch command.Purpose {
+				case "probe Mjolnir worker daemon liveness":
+					if transportErr != nil {
+						return core.CommandOutput{}, transportErr
+					}
+					return core.CommandOutput{Status: targets.WorkerControlUnstagedStatus}, nil
+				case "probe Mjolnir worker root":
+					return core.CommandOutput{Stdout: []byte(recovery)}, nil
+				}
+				output, err := probes.Execute(command)
+				if err != nil {
+					t.Error(err)
+				}
+				return output, err
+			}}
+			executor := &barePreflightExecutor{ctlTestExecutor: missingCheckout}
+			verify := func(result core.ResumeRepositorySourcePreflight, err error) {
+				t.Helper()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if advisory {
+					ready, ok := result.(core.ResumeRepositorySourcePreflightReady)
+					if !ok || ready.Value.CheckpointSha256 != "" || len(ready.Value.Repositories) != 0 {
+						t.Errorf("got %#v, want empty advisory receipt", result)
+					}
+					return
+				}
+				repair, ok := result.(core.ResumeRepositorySourcePreflightRepositoryMoved)
+				if !ok || repair.Value.MissingCommit != moved.Value.MissingCommit {
+					t.Errorf("missing bare checkout (%s): got %#v, want replacement confirmation for %s", recovery, result, moved.Value.MissingCommit)
+				}
+			}
+			verify(controller.PreflightResumeRepositorySources(ctx, row.ID, profile, row.TargetTemplateID, executor))
+			verify(controller.PreflightResumeRepositorySourcesWithToken(ctx, row.ID, profile, row.TargetTemplateID, nil, executor))
+			if executor.stagingAttempts != 0 {
+				t.Errorf("preflight attempted staging %d times", executor.stagingAttempts)
+			}
+		}
+		for _, recovery := range []string{"checkout-partial", "recoverable", "partial"} {
+			t.Run(recovery, func(t *testing.T) {
+				check(t, recovery, nil, nil, false)
+			})
+		}
+		other := "other"
+		_, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, &other, row.TargetTemplateID, probes)
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.HasPrefix(refusal.Message(), "Resume repairs the existing environment.") {
+			t.Fatalf("changed profile with missing bare checkout: %v", err)
+		}
+
+		// POSIX SSH exercises legacy status 78 even on Windows, where local
+		// liveness can answer without invoking the executor. A non-remote
+		// archive requires the host repository base on SSH too.
+		row.TargetTemplateID = "ssh-bare"
+		row.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + row.ID}
+		repo := NetworkCheckpointRepository(row.ID)
+		repo.Metadata.RemoteWorkspace = false
+		archive := writeCheckpointArchive(t.TempDir(), row.ID, 0, []checkpoint.RepositorySnapshot{repo}, nil)
+		row.Checkpoint = &archive
+		t.Run("empty root with moved repository", func(t *testing.T) {
+			check(t, "nothing", nil, nil, false)
+		})
+		t.Run("empty root without archive", func(t *testing.T) {
+			row.Checkpoint = nil
+			defer func() { row.Checkpoint = &archive }()
+			check(t, "nothing", nil, nil, true)
+		})
+		t.Run("empty root with transport error", func(t *testing.T) {
+			check(t, "nothing", nil, errors.New("connection lost"), true)
+		})
+		t.Run("empty root with changed profile", func(t *testing.T) {
+			check(t, "nothing", &other, nil, true)
+		})
+		t.Run("empty root with competing recovery copies", func(t *testing.T) {
+			installIsolatedWriter(t)
+			row.Checkpoint.CreatedAt = "2000-01-01T00:00:00Z"
+			requireNoError(t, store.SaveSession(row))
+			// Without worker fields the newer mirror can restore only Git.
+			manifest := checkpoint.Manifest{
+				Git:                 core.GitCaptureCaptured{},
+				RepositoriesCovered: []string{"project"},
+				Files:               slices.DeleteFunc(MirrorGitParts(row.ID, []string{"project"}), func(file checkpoint.ManifestFile) bool { return file.Path == "fields.json" }),
+			}
+			publishTestGeneration(t, row.ID, 1, "no-fields", mustMarshalManifest(t, &manifest))
+			gitOnly, err := selectRestoreSource(row, &config, restoreScopeGitOnly, nil)
+			requireNoError(t, err)
+			requireMirrorSource(t, gitOnly)
+			full, err := selectRestoreSource(row, &config, restoreScopeFullRestore, nil)
+			requireNoError(t, err)
+			requireLegacyArchiveSource(t, full)
+			check(t, "nothing", nil, nil, true)
+		})
+
 	})
 }
 
@@ -172,8 +329,14 @@ func TestRepositoryPreflightChecksIndependentSourcesConcurrentlyAndReceiptsAreSc
 	skipWhenUnported(t, func() {
 		barrier := newTestBarrier(2)
 		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "list checkpoint source refs" {
+				return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\trefs/heads/main\n" + strings.Repeat("b", 40) + "\trefs/heads/topic\n")}, nil
+			}
 			if command.Purpose == "check checkpoint base commit" {
 				barrier.wait()
+			}
+			if command.Purpose == "list checkpoint source commits" {
+				return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\n" + strings.Repeat("b", 40) + "\n")}, nil
 			}
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}
@@ -276,8 +439,10 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				return ctlStr("test-token"), nil
 			}).Once()
 			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-				if cmd.Purpose == "check checkpoint base commit" {
-					fetches.Add(1)
+				if cmd.Purpose == "list checkpoint source commits" {
+					return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\n")}, nil
+				}
+				if cmd.Purpose == "check checkpoint base commit" || cmd.Purpose == "list checkpoint source refs" {
 					url := tc.accepted
 					if tc.legacy {
 						url = https
@@ -293,6 +458,10 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 					} else if _, ok := cmd.Env["GH_TOKEN"]; ok || slices.Contains(cmd.Args, config[1]) {
 						t.Error("credentials sent to SSH")
 					}
+					if cmd.Purpose == "list checkpoint source refs" {
+						return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\trefs/heads/main\n")}, nil
+					}
+					fetches.Add(1)
 				}
 				return core.CommandOutput{}, nil
 			}}
@@ -314,5 +483,75 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				t.Fatalf("fetches %d, lookups %d, want %d and %d", fetches.Load(), lookups.Load(), tc.wantFetches, tc.wantLookups)
 			}
 		})
+	}
+}
+
+func TestRepositoryPreflightCancellationStopsAfterTipFetch(t *testing.T) {
+	repo := core.ProjectRepository{ID: "widgets", Local: ctlStr(t.TempDir())}
+	archived := checkpoint.CheckpointRepositoryBundle{Metadata: preflightMetadata(repo, strings.Repeat("a", 40))}
+	for _, cancelled := range []error{core.ErrOperationCancelled, context.Canceled} {
+		stopped := false
+		executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if stopped {
+				t.Fatalf("ran %s after cancellation", cmd.Purpose)
+			}
+			switch cmd.Purpose {
+			case "list checkpoint source refs":
+				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
+			case "check checkpoint base commit":
+				stopped = true
+				return core.CommandOutput{}, cancelled
+			}
+			return core.CommandOutput{}, nil
+		}}
+		_, _, err := checkpointSourceMissingCommit(&repo, nil, &archived, executor, core.FixedGithubToken(nil))
+		if !errors.Is(err, cancelled) {
+			t.Fatalf("got %v, want %v", err, cancelled)
+		}
+	}
+}
+
+func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
+	token := "secret-token"
+	source := core.NetworkGitSource{FetchURL: "https://github.com/acme/widgets.git?key=secret-query"}
+	repo := core.ProjectRepository{ID: "widgets", Github: ctlStr("acme/widgets")}
+	archived := checkpoint.CheckpointRepositoryBundle{Metadata: preflightMetadata(repo, strings.Repeat("a", 40))}
+	stderr := "fatal: remote error: upload-pack: not our ref " + archived.Metadata.HeadCommit + "\n" + source.FetchURL + " " + token
+	lookups := 0
+	credentials := func() (*string, error) {
+		lookups++
+		return &token, nil
+	}
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "check checkpoint base commit" || cmd.Purpose == "list checkpoint source refs" {
+			if cmd.Env["GH_TOKEN"] != token {
+				t.Fatal("missing credentials")
+			}
+			if cmd.Purpose == "list checkpoint source refs" {
+				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
+			}
+			if slices.Contains(cmd.Args, "--depth=1") {
+				if input, ok := cmd.SensitiveStdin(); !ok || string(input) != "HEAD:refs/mj-preflight/tips/0\n" {
+					t.Fatalf("unexpected HEAD fetch input %q", input)
+				}
+				return core.CommandOutput{Status: 128, Stderr: []byte("tip unavailable")}, nil
+			}
+			return core.CommandOutput{Status: 128, Stderr: []byte(stderr)}, nil
+		}
+		return core.CommandOutput{}, nil
+	}}
+	_, missing, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, credentials)
+	if lookups != 1 {
+		t.Fatalf("HEAD probe used %d token lookups, want one", lookups)
+	}
+	if missing || err == nil {
+		t.Fatalf("missing = %v, error = %v, want fetch failure", missing, err)
+	}
+	if msg := alternateErrorText(err); !strings.Contains(msg, "not our ref") || strings.Contains(msg, "secret-query") || strings.Contains(msg, token) {
+		t.Fatalf("expected redacted fetch diagnostic, got %q", msg)
+	}
+	stderr = ""
+	if _, _, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, credentials); err == nil || !strings.Contains(err.Error(), "git exited with status 128") {
+		t.Fatalf("expected fetch exit status for empty stderr, got %v", err)
 	}
 }

@@ -3,6 +3,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,6 +141,91 @@ func TestStorageLinesKeepOneRecordPerFilesystemAndPlaceEachPath(t *testing.T) {
 		"/home/jonathan/Projects: 42.95 GB free, 35.66 GB reserved for root",
 	}) {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A refusal names no amount to free: the check is an estimate, and an amount
+// computed from it can be too small (a write of unknown size counts as none).
+// It says why: the free space is not enough for this write and the reserve.
+func TestAStorageRefusalSaysWhyWithoutAnAmountToFree(t *testing.T) {
+	sampled := uint64(1)
+	for _, c := range []struct {
+		name  string
+		space FilesystemSpace
+		bytes uint64
+		want  string
+	}{
+		{"unknown size into the reserve", FilesystemSpace{Mount: "/", AvailableBytes: WriteReserveBytes - 100_000_000, Paths: []string{"/tmp"}}, 0,
+			"A disk on box has 973.7 MB free, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space there to continue."},
+		{"write larger than the free space", FilesystemSpace{Mount: "/", AvailableBytes: 20_000_000_000, Paths: []string{"/tmp"}}, 30_000_000_000,
+			"A disk on box has 20.00 GB free, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space there to continue."},
+		{"quota", FilesystemSpace{Mount: "/", AvailableBytes: 20_000_000_000, Paths: []string{"/tmp"}, QuotaLimited: true}, 30_000_000_000,
+			"The disk quota on box has 20.00 GB left, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue."},
+	} {
+		view := TargetStorageViewEvaluate("box", nil, []FilesystemSpace{c.space}, &sampled,
+			func(*FilesystemSpace) *string { return nil }, nil)
+		refusal, refused := view.RefuseWrite("/tmp/archive", c.bytes, "restore")
+		if !refused {
+			t.Fatalf("%s: the write was allowed", c.name)
+		}
+		if words := refusal.Sentence().English(); words != c.want {
+			t.Errorf("%s:\ngot  %s\nwant %s", c.name, words, c.want)
+		}
+	}
+}
+
+// The machine the board calls local is the daemon's, which a client over SSH
+// does not sit at, so a refusal never calls it "this computer". It is only the
+// view of (local, ""): an SSH host named `local` is another machine, named as
+// it is.
+func TestALocalStorageRefusalNamesTheComputerThatRunsMjolnir(t *testing.T) {
+	sampled := uint64(1)
+	failed := `scp: write remote "/home/alice/Projects/app/.mj/clones/abc/x": No space left on device`
+	for _, c := range []struct {
+		name         string
+		space        FilesystemSpace
+		noSpace      *string
+		unattributed *string
+	}{
+		{"disk", FilesystemSpace{Mount: "/", AvailableBytes: 0, Paths: []string{"/tmp"}}, nil, nil},
+		{"quota", FilesystemSpace{Mount: "/", AvailableBytes: 0, Paths: []string{"/tmp"}, QuotaLimited: true}, nil, nil},
+		{"full despite room", FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, Paths: []string{"/tmp"}}, &failed, nil},
+		{"unplaced failure", FilesystemSpace{Mount: "/srv", AvailableBytes: 40 << 30, Paths: []string{"/srv"}}, nil, &failed},
+	} {
+		for _, connection := range []string{"", StorageConnectionOf(&SshTarget{Destination: "build@local"})} {
+			view := TargetStorageViewEvaluate(LocalStorageHost, nil, []FilesystemSpace{c.space}, &sampled,
+				func(*FilesystemSpace) *string { return c.noSpace }, c.unattributed)
+			view.Connection = connection
+			refusal, refused := view.RefuseWrite("/tmp/upload", 0, "upload")
+			if !refused {
+				t.Fatalf("%s through %q: the write was allowed", c.name, connection)
+			}
+			if c.noSpace != nil || c.unattributed != nil {
+				paths := SessionStoragePaths{Host: view.Host, Connection: connection, WorkerRoot: "/tmp/upload"}
+				problem, _ := paths.ProblemIn([]TargetStorageView{view})
+				for _, text := range []string{view.Explanation(&view.Filesystems[0]), problem} {
+					if !strings.Contains(text, "failed for lack of space") || strings.Contains(text, "/home/alice") || strings.Contains(text, "scp:") {
+						t.Errorf("%s: unsafe or missing write explanation %q", c.name, text)
+					}
+				}
+				// Only a failure placed on the filesystem is said to be there.
+				explanation := view.Explanation(&view.Filesystems[0])
+				there, onHost := strings.Contains(explanation, "; a write there failed for lack of space"),
+					strings.Contains(explanation, "; a write on local failed for lack of space")
+				if there != (c.noSpace != nil) || onHost != (c.noSpace == nil) {
+					t.Errorf("%s: explanation %q places the failed write wrongly", c.name, explanation)
+				}
+				if cause := refusal.Unwrap(); cause == nil || !strings.Contains(cause.Error(), failed) {
+					t.Errorf("%s: missing failed write in cause %v", c.name, cause)
+				}
+			}
+			words := strings.ToLower(refusal.Sentence().English())
+			daemon := strings.Contains(words, "the computer that runs mjolnir")
+			if strings.Contains(words, "this computer") || daemon != (connection == "") ||
+				(connection != "" && !strings.Contains(words, "local")) {
+				t.Errorf("%s through %q: %s", c.name, connection, words)
+			}
+		}
 	}
 }
 
@@ -294,4 +381,129 @@ func storageProbeShell(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return shell
+}
+
+// The connection identity crosses the wire in the board's views, so it is the
+// opaque hash of the connection key: every difference in the destination or
+// the `ssh` arguments (an `-o HostName` that reroutes a destination, a port, a
+// configuration file) is a different connection, the same target is always the
+// same one, and none of the arguments' text is in it.
+func TestStorageConnectionIsTheOpaqueHashOfTheConnectionKey(t *testing.T) {
+	if got := StorageConnectionOf(nil); got != "" {
+		t.Errorf("this machine's connection is %q, want none", got)
+	}
+	targets := []*SshTarget{
+		{Destination: "build"},
+		{Destination: "bob@build"},
+		{Destination: "build", SSHArgs: []string{"-l", "bob"}},
+		{Destination: "build", SSHArgs: []string{"-p", "2222"}},
+		{Destination: "build", SSHArgs: []string{"-F", "/etc/secret-a.conf"}},
+		{Destination: "build", SSHArgs: []string{"-F", "/etc/secret-b.conf"}},
+		{Destination: "bob@build", SSHArgs: []string{"-o", "HostName=10.0.0.1"}},
+		{Destination: "bob@build", SSHArgs: []string{"-o", "HostName=10.0.0.2"}},
+	}
+	seen := map[string]int{}
+	for index, ssh := range targets {
+		id := StorageConnectionOf(ssh)
+		if other, ok := seen[id]; ok {
+			t.Errorf("targets %d and %d share the connection %q", other, index, id)
+		}
+		seen[id] = index
+		if again := StorageConnectionOf(&SshTarget{Destination: ssh.Destination, SSHArgs: slices.Clone(ssh.SSHArgs)}); again != id {
+			t.Errorf("target %d is %q, then %q", index, id, again)
+		}
+		sum := sha256.Sum256([]byte(connectionKey(ssh, SshTrafficClassControl)))
+		if id != hex.EncodeToString(sum[:]) {
+			t.Errorf("target %d is %q, want the SHA-256 of its connection key", index, id)
+		}
+		for _, text := range append([]string{ssh.Destination}, ssh.SSHArgs...) {
+			if len(text) > 3 && strings.Contains(id, text) {
+				t.Errorf("target %d: connection %q holds %q", index, id, text)
+			}
+		}
+	}
+}
+
+// A host's connections show as one disk: per mount the worst reading, then the one
+// with less room, and a connection's unattributed hold stays the host's, never
+// said to be on the mount.
+func TestAHostsConnectionViewsMergeForDisplayWithTheWorstReadingPerMount(t *testing.T) {
+	space := func(free uint64, quota bool, paths ...string) []FilesystemSpace {
+		return []FilesystemSpace{{Mount: "/", AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths, QuotaLimited: quota}}
+	}
+	evaluate := func(connection string, filesystems []FilesystemSpace, held *string) TargetStorageView {
+		view := TargetStorageViewEvaluate("box", nil, filesystems, nil, func(*FilesystemSpace) *string { return nil }, held)
+		view.Connection = connection
+		return view
+	}
+	hold := "write error"
+	views := []TargetStorageView{
+		evaluate("alice@box", space(40<<30, false, "/home/alice"), nil),
+		evaluate("bob@box", space(40<<30, false, "/home/bob"), &hold),
+		evaluate("carol@box", space(2<<30, true, "/home/carol"), nil),
+	}
+	merged := HostStorageViews(views, []string{"box"})
+	if len(merged) != 1 || len(merged[0].Filesystems) != 1 {
+		t.Fatalf("merged views = %+v", merged)
+	}
+	filesystem := &merged[0].Filesystems[0]
+	if filesystem.Condition != StorageConditionFull || merged[0].UnattributedNoSpace == nil || *merged[0].UnattributedNoSpace != hold {
+		t.Errorf("the merged view is %+v, want its filesystem full with bob's hold kept", merged[0])
+	}
+	if explanation := merged[0].Explanation(filesystem); !strings.Contains(explanation, "; a write on box failed for lack of space") {
+		t.Errorf("merged explanation %q, want the failed write on the host", explanation)
+	}
+	if got, want := strings.Join(filesystem.Paths, ","), "/home/alice,/home/bob,/home/carol"; got != want {
+		t.Errorf("merged paths %s, want %s", got, want)
+	}
+	if view := StorageViewFor(views, "box", "dave@box"); view != nil {
+		t.Errorf("a connection the host was not measured as reads %+v, want none", view)
+	}
+}
+
+// This machine's view is (local, ""). An SSH host named `local` shares its
+// host name, and a session there whose connection has no reading yet is not
+// measured: it never reads this machine's disk or its full-disk state.
+func TestASessionOnAnSSHHostNamedLocalDoesNotReadThisMachinesDisk(t *testing.T) {
+	held := "No space left on device"
+	full := []FilesystemSpace{{Mount: "/", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/srv/mj"}}}
+	views := []TargetStorageView{TargetStorageViewEvaluate(LocalStorageHost, nil, full, nil, func(*FilesystemSpace) *string { return nil }, &held)}
+	connection := StorageConnectionOf(&SshTarget{Destination: "user@local"})
+	if view := StorageViewFor(views, LocalStorageHost, connection); view != nil {
+		t.Fatalf("user@local with no reading reads %+v, want none", view)
+	}
+	paths := SessionStoragePaths{Host: LocalStorageHost, Connection: connection, WorkerRoot: "/srv/mj/worker"}
+	if problem, full := paths.ProblemIn(views); full {
+		t.Errorf("a session on user@local is disk-full from this machine's reading: %s", problem)
+	}
+}
+
+// A sub-agent borrows its owner's container and writes to the directories the
+// owner's container attaches now: not to the ones its own record copied when
+// it was registered, nor to the ones the owner saved for its next container
+// (#3210).
+func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
+	locator := TargetLocatorLocalPodman{ContainerID: "shared"}
+	rw := func(source string) []AdditionalMount {
+		return []AdditionalMount{{Source: source, Destination: "/data", Access: MountAccessRw}}
+	}
+	owner := SessionRecord{ID: "owner", State: SessionStateRunning, Target: locator,
+		AdditionalMounts: rw("/srv/attached/saved"),
+		TargetRuntime:    &TargetRuntimeSettings{ContainerSettings: &ContainerSettings{AdditionalMounts: rw("/srv/attached/applied")}}}
+	child := SessionRecord{ID: "child", State: SessionStateRunning, Target: locator, AdditionalMounts: rw("/srv/attached/stale")}
+	state := NewStateState()
+	state.Sessions.Insert(owner.ID, owner)
+	state.Sessions.Insert(child.ID, child)
+	state.EnvironmentOwners.Insert(owner.ID, owner.ID)
+	state.EnvironmentOwners.Insert(child.ID, owner.ID)
+	config := DefaultConfig()
+
+	paths, err := state.SessionStorage(&child, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached := slices.DeleteFunc(paths.All(), func(path string) bool { return !strings.HasPrefix(path, "/srv/attached/") })
+	if !slices.Equal(attached, []string{"/srv/attached/applied"}) {
+		t.Errorf("the borrowed session writes to attached directories %v, want only its owner's applied /srv/attached/applied", attached)
+	}
 }

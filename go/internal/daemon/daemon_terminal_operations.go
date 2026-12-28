@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -98,6 +99,45 @@ func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID
 	if request.CommandID == "" {
 		return errors.New("a queued startup prompt needs a command ID")
 	}
+	step := store.StartupStepPrompt{
+		Text:                request.Text,
+		Prompt:              request.Prompt,
+		EncodedDraft:        &request.EncodedDraft,
+		MoveOperationID:     request.MoveOperationID,
+		InheritedDraft:      request.InheritedDraft,
+		DismissPriorityItem: request.DismissPriorityItem,
+	}
+	admissionErr := validateStartupPrompt(sessionID, request)
+	r.startupEnqueue.Lock()
+	defer r.startupEnqueue.Unlock()
+	if admissionErr == nil {
+		admissionErr = r.queueStartupStepsAdmitted(ctx, sessionID, []struct {
+			V0 string
+			V1 store.StartupStep
+		}{{request.CommandID, step}}, nil)
+		if admissionErr == nil || errors.Is(admissionErr, wiretypes.StartupPromptIdentityConflict{}) {
+			return admissionErr
+		}
+	}
+	// A refusal today says nothing about an earlier admission. Check under
+	// the enqueue lock before returning ownership to the terminal.
+	existing, err := blocking(ctx, func() (*store.StartupDelivery, error) {
+		return store.LoadStartupDelivery(request.CommandID)
+	})
+	if err != nil {
+		return fmt.Errorf("%w: check startup prompt admission: %w", client.DeliveryUnconfirmed{}, err)
+	}
+	if existing == nil {
+		return admissionErr
+	}
+	stepJSON, err := core.SerdeJSON(step)
+	if err != nil {
+		return fmt.Errorf("%w: compare startup prompt: %w", client.DeliveryUnconfirmed{}, err)
+	}
+	return existing.CheckIdentity(sessionID, nil, string(stepJSON))
+}
+
+func validateStartupPrompt(sessionID string, request client.StartupPromptRequest) error {
 	if len(request.Prompt) == 0 {
 		return errors.New("a queued startup prompt needs content to send")
 	}
@@ -150,24 +190,7 @@ func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID
 			return errors.New("startup prompts support text, installed images, and installed files")
 		}
 	}
-	if err := core.EnsureSerializedBudget(core.RelayCommandPrompt{Prompt: request.Prompt}, core.RelayCommandByteBudget, "startup prompt"); err != nil {
-		return err
-	}
-	encodedDraft := request.EncodedDraft
-	return r.queueStartupStepsWithIDs(ctx, sessionID, []struct {
-		V0 string
-		V1 store.StartupStep
-	}{{
-		V0: request.CommandID,
-		V1: store.StartupStepPrompt{
-			Text:                request.Text,
-			Prompt:              request.Prompt,
-			EncodedDraft:        &encodedDraft,
-			MoveOperationID:     request.MoveOperationID,
-			InheritedDraft:      request.InheritedDraft,
-			DismissPriorityItem: request.DismissPriorityItem,
-		},
-	}}, nil)
+	return core.EnsureSerializedBudget(core.RelayCommandPrompt{Prompt: request.Prompt}, core.RelayCommandByteBudget, "startup prompt")
 }
 
 // Rust: `TerminalOperations::terminal_withdraw_startup_prompt`.
@@ -251,7 +274,10 @@ func (r *RuntimeState) TerminalWaitCreateSession(ctx context.Context, sessionID 
 	case createWaitFinished:
 		return nil
 	case createWaitFailed:
-		return outcome.value
+		if outcome.code == "" {
+			return outcome.value
+		}
+		return server.ApiFailureFromError(ctx, outcome.value).WithCode(&outcome.code)
 	default:
 		panic(fmt.Sprintf("unknown create wait %T", outcome))
 	}
@@ -271,7 +297,7 @@ func (r *RuntimeState) TerminalMoveSession(ctx context.Context, request core.Mov
 func (r *RuntimeState) TerminalMoveSources(ctx context.Context, sessionID string, request client.MoveSourcesRequest) ([]core.RetainedMoveSource, error) {
 	var admission *core.ForegroundAdmission
 	if request.CleanupOperationID != nil {
-		held, err := r.sessionGateField.EnterForeground(ctx, sessionID, "retained Move source cleanup", core.LifecycleOriginPerson, new(atomic.Bool), &core.ProcessExecutor{})
+		held, err := r.sessionGateField.EnterForegroundWithProgress(ctx, sessionID, "retained Move source cleanup", nil, r.sessionWait(sessionID))
 		if err != nil {
 			return nil, err
 		}
@@ -300,7 +326,7 @@ func (r *RuntimeState) TerminalMoveSources(ctx context.Context, sessionID string
 			if err != nil {
 				return nil, err
 			}
-			if err := loaded.CleanupRetainedMoveSource(owner.ScopeBlocking(ctx), sessionID, *request.CleanupOperationID, &core.ProcessExecutor{}); err != nil {
+			if err := loaded.CleanupRetainedMoveSource(owner.ScopeBlocking(ctx), sessionID, *request.CleanupOperationID, r.cleanupExecutor(sessionID)); err != nil {
 				return nil, err
 			}
 		}

@@ -197,7 +197,7 @@ func TestAGitmodulesThatGitCannotOpenIsRefused(t *testing.T) {
 			}
 
 			_, archive := InspectSubmodules(SystemGit{}, top)
-			_, live := inspectSnapshotSubmodules(SystemGit{}, top, nil, false)
+			_, live := inspectSnapshotSubmodules(SystemGit{}, top, CheckoutKey{}, nil, false)
 			for reader, err := range map[string]error{"archive check": archive, "live snapshot": live} {
 				if err == nil || !strings.Contains(err.Error(), "stage a .gitmodules that Git can read") {
 					t.Errorf("%s: error = %v", reader, err)
@@ -233,5 +233,24 @@ func TestALinkReplacesATrackedDirectoryInAnArchive(t *testing.T) {
 			requireSameEntry(t, from, to, name)
 		}
 		requireSameFile(t, from, to, "target/bar")
+	}
+}
+
+// Worker-owned Git must stay in the worker's group. Context-owned Git
+// can start a new session so SSH cannot open the caller's terminal.
+func TestSystemGitProcessGroup(t *testing.T) {
+	t.Parallel()
+	command := &GitCommand{Arguments: []string{"--version"}}
+	if attr := (SystemGit{}).prepareGitCommand("", command).SysProcAttr; attr != nil && (attr.Setsid || attr.Setpgid) {
+		t.Fatal("worker-owned Git left its process group")
+	}
+	git := SystemGit{Context: t.Context()}
+	if attr := git.prepareGitCommand("", command).SysProcAttr; attr == nil || !attr.Setsid || attr.Setpgid {
+		t.Fatal("context-owned Git needs a new session")
+	}
+	for _, command.ReadOnly = range []bool{false, true} {
+		if output, err := git.Run("", command); err != nil || output.Status != 0 {
+			t.Fatalf("read-only %t: %v %s", command.ReadOnly, err, output.Stderr)
+		}
 	}
 }

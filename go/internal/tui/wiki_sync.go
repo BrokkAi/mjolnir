@@ -189,7 +189,7 @@ func (d *DashboardState) ApplyWikiSync(dialog bool, episode uint64, status clien
 	var result client.DaemonResult[client.WikiSyncStatus]
 	finished := false
 	if err != nil {
-		result = client.DaemonErr[client.WikiSyncStatus](err.Error())
+		result = client.DaemonErr[client.WikiSyncStatus](client.FailureText(err))
 	} else {
 		result = client.DaemonOk(status)
 		finished = status.Target != nil && status.Finished >= *status.Target && status.Successful >= *status.Target

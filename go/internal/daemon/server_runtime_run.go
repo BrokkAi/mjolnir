@@ -26,7 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Logs how long each web viewer startup step took, and the total so far.
@@ -114,7 +113,15 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
-func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
+func checkLaunchWorkerSource(targetID, bundleID string) error {
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		return err
+	}
+	return loaded.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
+}
+
+func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
 	tcp, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
 		return server.ServerOptions{}, nil, fmt.Errorf("read the loopback API address: %s is not a TCP address", listener.Addr())
@@ -128,7 +135,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 			terminationCancel()
 		}
 	}()
-	daemonRevisions := daemonRuntime.revisions.subscribe()
+	daemonRevisions := revisions.subscribe()
 	daemonRevisions.BorrowAndUpdate()
 	apiBackend := services.Backend
 	daemonRuntime.installReportBackend(apiBackend)
@@ -150,7 +157,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	installedRuntimeConfig := initial.Metadata.Config
 	workspaces := initial.Metadata.Workspaces
 
-	browserRevisions := daemonRuntime.revisions.subscribe()
+	browserRevisions := revisions.subscribe()
 	browserRevisions.BorrowAndUpdate()
 	viewerStart := time.Now()
 	snapshotRx, err := daemonRuntime.subscribeBrowserViews()
@@ -168,7 +175,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		daemonRuntime.browserConversations(),
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
-			Revisions:          daemonRuntime.revisions.subscribe(),
+			Revisions:          revisions.subscribe(),
 			WatchConversations: func() func() { _, release := daemonRuntime.acquireBrowserConversations(); return release },
 			ProjectConversation: func(reqCtx context.Context, id string) (*client.WebBrowserTranscript, error) {
 				return daemonRuntime.projectBrowserConversation(reqCtx, terminationCtx, id)
@@ -206,25 +213,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	options.SetSubagentBackend(subagentBackend)
 	// A launch onto a target the daemon has no worker binary for is refused at
 	// admission, from the configuration as it is on disk right now.
-	options.SetWorkerSourceCheck(func(targetID string, bundleID *string) *string {
-		loaded, err := controller.ControllerLoad()
-		if err != nil {
-			return nil
-		}
-		bundle := ""
-		if bundleID != nil {
-			bundle = *bundleID
-		}
-		template, err := controller.SessionTarget(&loaded.Config, bundle, targetID, core.ProcessExecutor{})
-		if err != nil {
-			return nil
-		}
-		problem, found := workerstaging.WorkerSourceProblem(template, core.ProcessExecutor{})
-		if !found {
-			return nil
-		}
-		return &problem
-	})
+	options.SetWorkerSourceCheck(checkLaunchWorkerSource)
 	imageBuilds := options.ImageBuilds
 	loopbackOptions := options
 	loopbackOptions.SecureCookie = false
@@ -361,11 +350,12 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-							conversationProjections.enqueue(tail)
+							conversationProjections.enqueuePublication(transcripts.GetShared(id), tail)
 						} else {
 							conversationProjections.forget(id)
 						}
 					}
+					conversationProjections.resumeRejected(&published)
 				}
 				transcripts = published.Transcripts
 				installCapturedRecords(&controllerArg, &published)
@@ -404,8 +394,8 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
-						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					if daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration) {
+						conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID))
 					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast
@@ -555,23 +545,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				case server.ControllerActionCancel:
-					var outcome server.ActionOutcome
-					cancelled, err := daemonRuntime.cancelLifecycleOrDormantMove(ctx, action.SessionID)
-					switch {
-					case err != nil:
-						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(errorChainText(err))}
-					case cancelled == cancelLifecycleOutcomeCancelledActive ||
-						cancelled == cancelLifecycleOutcomeStartedDormantCancel ||
-						cancelled == cancelLifecycleOutcomeCompletingDispatchReleased:
-						outcome = server.AcceptedOutcome()
-					case requestPhoneActionCancellation(action.SessionID, actionSessions, actionCancellations):
-						outcome = server.AcceptedOutcome()
-					default:
-						outcome = server.ActionOutcomeNotCancellable{}
-					}
-					if !request.Reply.Send(outcome) {
-						slog.Debug("phone cancellation reply dropped after client disconnect", "session_id", action.SessionID)
-					}
+					daemonRuntime.cancelPhoneAction(ctx, action.SessionID, request.Reply, actionSessions, actionCancellations)
 					runtime.Gosched()
 					continue
 				case server.ControllerActionSuspend:

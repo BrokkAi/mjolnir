@@ -38,12 +38,16 @@ func ProjectGitExecutor(executor core.CommandExecutor, ssh *core.SshTarget) *tar
 }
 
 func (p *ProjectGit) Executor() *targets.RemoteGitExecutor {
-	return &targets.RemoteGitExecutor{Executor: p.executor, SSH: *p.ssh, WindowsGit: func(executor core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec) (core.CommandOutput, error) {
+	return &targets.RemoteGitExecutor{Executor: p.executor, SSH: *p.ssh, WindowsGit: func(executor core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec, skipWhenEnvSet string) (core.CommandOutput, error) {
 		if command.Program != "git" && command.Program != "git.exe" {
 			return core.CommandOutput{}, fmt.Errorf("expected Git command, got %q", command.Program)
 		}
-		return p.run(executor, command, core.WindowsGitRequest{Args: command.Args, Env: command.Env})
+		return p.run(executor, command, windowsGitRequest(command, skipWhenEnvSet))
 	}}
+}
+
+func windowsGitRequest(command *core.CommandSpec, skipWhenEnvSet string) core.WindowsGitRequest {
+	return core.WindowsGitRequest{Args: command.Args, Env: command.Env, EnvRemove: command.EnvRemove, SkipWhenEnvSet: skipWhenEnvSet}
 }
 
 func (p *ProjectGit) run(executor core.CommandExecutor, inner *core.CommandSpec, request core.WindowsGitRequest) (core.CommandOutput, error) {
@@ -125,7 +129,7 @@ func WithPreparedProject[T any](executor core.CommandExecutor, template core.Tar
 // own installed worker. Unlike the daemon's pinned helper, that worker is
 // there for as long as the session is, including after a daemon upgrade, and
 // needs no command to find out which build the host takes.
-func RunWindowsSessionGit(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, args []string, purpose string) (core.CommandOutput, error) {
+func RunWindowsSessionGit(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, git *core.CommandSpec) (core.CommandOutput, error) {
 	ssh := WindowsHost(locator)
 	if ssh == nil {
 		return core.CommandOutput{}, errors.New("Windows host required")
@@ -134,12 +138,12 @@ func RunWindowsSessionGit(executor core.CommandExecutor, locator *core.TargetsTa
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: args})
+	encoded, err := core.EncodeWindowsGitRequest(windowsGitRequest(git, ""))
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
 	command := targets.WindowsWorkerCommand(core.SshTrafficClassControl, ssh, root,
-		[]string{"--hel-run", "windows-git", "--request", encoded}).WithPurpose(purpose)
+		[]string{"--hel-run", "windows-git", "--request", encoded}).WithPurpose(git.Purpose)
 	return runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
 		output, err := executor.Execute(&command)
 		if err == nil && windowsStoreDidNotStart(output) {

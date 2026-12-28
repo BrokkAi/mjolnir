@@ -567,10 +567,19 @@ case "$1 $2" in
     'container exists'|'volume exists') exit 1 ;;
     'info ') exit 0 ;;
     'container ls'|'volume ls')
+        if [ "$MJ_PODMAN_TEST_MODE" = broken ]; then
+            echo 'invalid internal status: could not find any running process' >&2
+            exit 1
+        fi
+        if [ "$*" = 'container ls --all --no-trunc --format json' ]; then
+            case $MJ_PODMAN_TEST_MODE in
+                sibling) n=$n-move-0123456789abcdef ;;
+                empty) echo '[]'; exit 0 ;;
+            esac
+            printf '[{"ID":"%s","Names":["other","%s"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"%s"},"State":"exited"}]\n' "$MJ_PODMAN_TEST_ID" "$n" "$MJ_PODMAN_TEST_SESSION"
+            exit 0
+        fi
         case $MJ_PODMAN_TEST_MODE in
-            broken)
-                echo 'invalid internal status: could not find any running process' >&2
-                exit 1 ;;
             live)
                 if [ "$2" = ls ] && [ "$1" = container ]; then
                     printf '%s other,%s|exited\n' "$MJ_PODMAN_TEST_ID" "$n"
@@ -601,10 +610,6 @@ esac
 		Kind: core.TargetsPodmanWorkspaceLocatorVolume,
 		Name: name + "-workspace",
 	})
-	recovery, err := TargetRecoveryPlan(locator, testSession)
-	if err != nil || recovery == nil {
-		t.Fatalf("%v %v", recovery, err)
-	}
 	absence := podmanAbsenceCommand(nil, name, &locator.WorkspaceStorage, testSession)
 	quiesce, err := QuiescePlan(locator, testSession)
 	if err != nil || quiesce == nil {
@@ -615,23 +620,28 @@ esac
 		t.Fatal(err)
 	}
 	calls := filepath.Join(root, "calls")
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("MJ_PODMAN_TEST_LOG", calls)
+	t.Setenv("MJ_PODMAN_TEST_SESSION", testSession)
+	t.Setenv("MJ_PODMAN_TEST_NAME", name)
+	t.Setenv("MJ_PODMAN_TEST_ID", id)
+	state := func(container, mode string) ContainerState {
+		t.Helper()
+		t.Setenv("MJ_PODMAN_TEST_MODE", mode)
+		parked, err := ParkedContainerOf(localPodmanLocator(container, locator.WorkspaceStorage), testSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := parked.State(core.ProcessExecutor{})
+		if (err != nil) != (mode == "broken") {
+			t.Fatalf("recovery in %s mode: %v, %v", mode, got, err)
+		}
+		return got
+	}
 	run := func(command *core.CommandSpec, mode string) int {
 		t.Helper()
-		cloned := command.Clone()
-		if cloned.Env == nil {
-			cloned.Env = map[string]string{}
-		}
-		cloned.Env["PATH"] = bin + ":/usr/bin:/bin"
-		for _, entry := range [][2]string{
-			{"MJ_PODMAN_TEST_LOG", calls},
-			{"MJ_PODMAN_TEST_SESSION", testSession},
-			{"MJ_PODMAN_TEST_NAME", name},
-			{"MJ_PODMAN_TEST_ID", id},
-			{"MJ_PODMAN_TEST_MODE", mode},
-		} {
-			cloned.Env[entry[0]] = entry[1]
-		}
-		output, err := core.ProcessExecutor{}.Execute(&cloned)
+		t.Setenv("MJ_PODMAN_TEST_MODE", mode)
+		output, err := core.ProcessExecutor{}.Execute(command)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -660,7 +670,7 @@ esac
 
 	// A failed listing is unknown everywhere, including post-stop/remove
 	// verification and the storage steps, and nothing is removed.
-	expect(run(&recovery.Exists, "broken"), 125)
+	state(name, "broken")
 	expect(run(&absence, "broken"), 2)
 	if run(&quiesce.Commands[0], "broken") == 0 {
 		t.Fatal("quiesce succeeded on a broken engine")
@@ -677,10 +687,11 @@ esac
 	// The listing shows live resources while `exists` still says 1 and
 	// `info` is healthy: they are present, whether the locator is the name
 	// or an ID.
-	expect(run(&recovery.Exists, "live"), 0)
-	byID := recovery.Exists.Clone()
-	byID.Args[len(byID.Args)-1] = id[:12]
-	expect(run(&byID, "live"), 0)
+	for _, container := range []string{name, id[:12]} {
+		if got := state(container, "live"); got != ContainerStateStopped {
+			t.Fatalf("live container %s: %v", container, got)
+		}
+	}
 	expect(run(&absence, "live"), 1)
 	expect(run(&quiesce.Commands[0], "live"), 0)
 	if run(&cleanup.Commands[0], "live") == 0 {
@@ -699,11 +710,15 @@ esac
 	}
 
 	// A sibling generation (`<name>-move-…`) is not this container.
-	expect(run(&recovery.Exists, "sibling"), 1)
+	if got := state(name, "sibling"); got != ContainerStateMissing {
+		t.Fatalf("sibling state: %v", got)
+	}
 	expect(run(&absence, "sibling"), 0)
 
 	// Healthy and truly absent is accepted.
-	expect(run(&recovery.Exists, "empty"), 1)
+	if got := state(name, "empty"); got != ContainerStateMissing {
+		t.Fatalf("empty state: %v", got)
+	}
 	expect(run(&absence, "empty"), 0)
 	expect(run(&quiesce.Commands[0], "empty"), 0)
 	for _, status := range cleanupStatuses("empty") {

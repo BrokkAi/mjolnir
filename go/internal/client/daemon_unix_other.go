@@ -6,11 +6,6 @@
 package client
 
 import (
-	"context"
-	"os/exec"
-	"strconv"
-	"strings"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -20,12 +15,7 @@ import (
 // systems share no process-table interface in Go, so this asks ps(1), whose
 // state column starts with Z for a zombie.
 func ProcessIsZombie(pid uint32) bool {
-	output, err := core.Capture(context.Background(),
-		exec.Command("ps", "-o", "stat=", "-p", strconv.FormatUint(uint64(pid), 10)))
-	if err != nil || !output.Status.Success() {
-		return false
-	}
-	return strings.HasPrefix(strings.TrimSpace(string(output.Stdout)), "Z")
+	return core.ProcessIsZombie(pid)
 }
 
 // daemonNonChildIsAlive is the liveness of a daemon this process cannot

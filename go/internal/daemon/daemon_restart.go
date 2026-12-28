@@ -49,6 +49,11 @@ func (r *RuntimeState) RestartSessionControlled(ctx context.Context, sessionID s
 }
 
 func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string, acknowledgeContainerRecreation bool, control *LifecycleControl) (startedLifecycle, error) {
+	// Restart relaunches the session's profile, parked or running, so a held
+	// account is refused before the worker is stopped or a parked target
+	// started. Recovery of a recorded Restart does not come here. A Move that
+	// still owns the environment is named first, as the profile it may
+	// leave is not the one a Restart would launch; admission asks again.
 	workspaceID, err := blocking(ctx, func() (string, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -58,7 +63,10 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		if session == nil {
 			return "", fmt.Errorf("unknown session %s", sessionID)
 		}
-		return session.WorkspaceID, nil
+		if err := refuseRestartDuringMove(sessionID); err != nil {
+			return "", err
+		}
+		return session.WorkspaceID, r.accountHolds().Refusal(session.LastProfile)
 	})
 	if err != nil {
 		return startedLifecycle{}, err
@@ -89,7 +97,7 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})
-			}, state.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
+			}, state.restartWorker(&loaded, sessionID, control, prepared), state.accountHolds()); err != nil {
 				return nil, err
 			}
 			if err := state.ReloadController(ctx); err != nil {
@@ -135,7 +143,7 @@ func refuseRestartDuringMove(sessionID string) error {
 		return err
 	}
 	if core.WorkerRestartMachineAdmission(operation != nil && operation.HoldsSourceEnvironment(), false) != core.WorkerRestartMachineEffectWriteIntent {
-		return errors.New("a Move still owns this environment; retry Move on its recorded destination")
+		return core.MoveEnvironmentHeldRefusal()
 	}
 	return nil
 }
@@ -316,12 +324,8 @@ func (r *RuntimeState) restartAdmitted(ctx context.Context, sessionAdmission *co
 
 func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
 	cancelled := control.Cancelled
-	moveOperation, err := store.LoadMoveOperation(sessionID)
-	if err != nil {
+	if err := refuseRestartDuringMove(sessionID); err != nil {
 		return nil, err
-	}
-	if moveOperation != nil && moveOperation.HoldsSourceEnvironment() {
-		return nil, errors.New("a Move still owns this environment; retry Move on its recorded destination")
 	}
 	if intent.SessionID != sessionID {
 		return nil, errors.New("Restart intent belongs to another session")
@@ -440,7 +444,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 				return nil, err
 			}
 		}
-		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
+		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared), nil); err != nil {
 			return nil, err
 		}
 		if err := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); err != nil {
@@ -620,7 +624,7 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 				return nil, err
 			}
 			if saved == nil || saved.OperationID != operationID || saved.ContainerUpgrade == nil {
-				return nil, errors.New("container upgrade changed during worker preparation")
+				return nil, core.RefusalPreconditionf("The container upgrade changed while this request waited. Retry the upgrade.")
 			}
 			current, err := reloadAcceptedController(loaded)
 			if err != nil {
@@ -683,8 +687,12 @@ func (r *RuntimeState) tryCommitContainerUpgrade(sessionID string, operationID s
 			return decision{}, err
 		}
 		if waiting, isWaiting := commit.(store.ContainerUpgradeCommitWaiting); isWaiting {
-			notice := "Container upgrade waiting for " + strings.Join(waiting.Value, ", ")
-			changed := active.notice == nil || *active.notice != notice
+			joined := waiting.Value[0]
+			for _, blocker := range waiting.Value[1:] {
+				joined = l10n.Msg("%s, %s", joined, blocker)
+			}
+			notice := l10n.Msg("Container upgrade waiting for %s", joined)
+			changed := active.notice == nil || active.notice.English() != notice.English()
 			active.notice = &notice
 			return decision{changed: changed}, nil
 		}

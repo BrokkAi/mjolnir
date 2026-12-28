@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -351,6 +353,22 @@ func TestRestartDuringAParkWakesTheSession(t *testing.T) {
 	_ = waitForResult(t, ended, "the wake")
 }
 
+func requireMoveRefusal(t *testing.T, err error, want core.Refusal) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the operation was admitted during Move")
+	}
+	got, ok := core.RefusalOf(err)
+	failure := server.ApiFailureFromError(t.Context(), err)
+	if !ok || !got.Equal(want) || failure.Status != http.StatusConflict || !failure.Final {
+		t.Fatalf("got %v (HTTP %d, final %t), want a final 409 for %q", err, failure.Status, failure.Final, want)
+	}
+	fr := l10n.For("fr")
+	if text := failure.Words.In(fr); text == "" || text == failure.Message || text != want.MessageIn(fr) {
+		t.Fatalf("French Move refusal = %q, want %q", text, want.MessageIn(fr))
+	}
+}
+
 // A failed Move that holds a parked source needs it as it is for a retry, so
 // Restart starts nothing there.
 func TestRestartLeavesTheParkedSourceOfAFailedMove(t *testing.T) {
@@ -369,9 +387,7 @@ func TestRestartLeavesTheParkedSourceOfAFailedMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.RestartSession(t.Context(), record.ID, false); err == nil || !strings.Contains(err.Error(), "a Move still owns this environment") {
-		t.Fatalf("restart of a held Move source: %v", err)
-	}
+	requireMoveRefusal(t, state.RestartSession(t.Context(), record.ID, false), core.MoveEnvironmentHeldRefusal())
 	if kind, ok := activeLifecycleKind(state, record.ID); ok {
 		t.Fatalf("the refused restart ran as %v, which can start the parked target", kind)
 	}
@@ -469,7 +485,7 @@ func TestAPromptQueuedDuringAParkIsDeliveredOnce(t *testing.T) {
 
 // A session that cannot be started gives a queued prompt back to the person. A
 // daemon handoff is not such a failure: the next daemon delivers the prompt.
-func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
+func TestAQueuedPromptBecomesADetachedDraftWhenTheSessionCannotStart(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -486,14 +502,18 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 	}
 	t.Run("failure", func(t *testing.T) {
 		_, request := queue(t, "cannot-start")
-		pollDaemonTest(t, daemonTestWait, "the prompt returns to the draft", func() bool {
+		pollDaemonTest(t, daemonTestWait, "the prompt to become a detached draft", func() bool {
 			outcomes, err := store.StartupPromptOutcomes("cannot-start", []string{request.CommandID})
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, refused := outcomes[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
+			receipt, refused := outcomes[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
+			if refused && (receipt.EncodedDraft != "" || receipt.Reason == "") {
+				t.Fatalf("unexpected refusal receipt: %+v", receipt)
+			}
 			return refused
 		})
+		checkDetachedStartupDrafts(t, "cannot-start", request.EncodedDraft)
 	})
 	t.Run("handoff", func(t *testing.T) {
 		logs := startupRetryLogs(t)

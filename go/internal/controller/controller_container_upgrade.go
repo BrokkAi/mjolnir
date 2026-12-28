@@ -310,14 +310,8 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
 		return false, err
 	}
-	intent, err := store.LoadWorkerRestart(sessionID)
-	if err != nil {
+	if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
 		return false, err
-	}
-	if intent != nil {
-		if err := store.FinishWorkerRestart(ctx, sessionID, intent.OperationID); err != nil {
-			return false, err
-		}
 	}
 	if lease != nil {
 		replacing := lease
@@ -418,12 +412,12 @@ func waitForContainerUpgrade(ctx context.Context, executor core.CommandExecutor)
 }
 
 func (c *Controller) RecoverRemovedRestartContainer(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, false, nil)
+	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, false, nil, nil)
 }
 
-func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) error {
-	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, discardQueue, rebindWorkspaceID)
-	if result != nil {
+func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, accountHolds AccountHolds) error {
+	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, discardQueue, rebindWorkspaceID, accountHolds)
+	if result != nil && !isAccountHold(result) {
 		current := c.State.Sessions.GetMut(sessionID)
 		if current == nil {
 			return errors.New("repair session missing")
@@ -438,7 +432,7 @@ func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionI
 	return result
 }
 
-func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, discardQueue bool, rebindWorkspaceID *string) error {
+func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, discardQueue bool, rebindWorkspaceID *string, accountHolds AccountHolds) error {
 	record, ok := c.State.Sessions.Get(sessionID)
 	if !ok {
 		return errors.New("session missing")
@@ -583,6 +577,14 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if restoreRepositories {
 		return errors.New("retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept")
 	}
+	// Only the recreated container can show which account the Move committed.
+	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
+		return c.settleRepairFailure(sessionID, err)
+	}
+	record = *c.State.Sessions.GetShared(sessionID)
+	if err := accountHolds.Refusal(record.LastProfile); err != nil {
+		return c.settleRepairFailure(sessionID, err)
+	}
 	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {
 	case resumeEnvironmentCheckoutMissing:
@@ -594,7 +596,7 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		return err
 	case resumeEnvironmentWorkerMissing:
 		if record.NativeSessionID == nil {
-			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{})
+			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
 			return err
 		}
 	case resumeEnvironmentUnknown:
@@ -616,18 +618,26 @@ func (c *Controller) sessionForUpdate(sessionID string) *core.SessionRecord {
 	return current
 }
 
-func (c *Controller) PlanContainerUpgrade(sessionID string, operationID string, executor core.CommandExecutor) (targets.RetainedContainer, error) {
-	return c.planContainerReplacement(sessionID, operationID, nil, executor)
+func (c *Controller) containerSettingsSession(sessionID string) (*core.SessionRecord, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, core.RefusalPreconditionf("session is missing")
+	}
+	return session, nil
+}
+
+func (c *Controller) PlanContainerUpgrade(sessionID string, operationID string, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, error) {
+	return c.planContainerReplacement(sessionID, operationID, nil, executor, accountHolds)
 }
 
 // PlanContainerSettingsReplacement plans the replacement that applies settings
 // to the session's container now. It reports false when the settings can only
 // wait for the next container. Planning starts nothing: a parked session is
 // woken once its owner has confirmed the plan.
-func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor) (targets.RetainedContainer, bool, error) {
-	record := c.State.Sessions.GetShared(sessionID)
-	if record == nil {
-		return targets.RetainedContainer{}, false, errors.New("session is missing")
+func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, bool, error) {
+	record, err := c.containerSettingsSession(sessionID)
+	if err != nil {
+		return targets.RetainedContainer{}, false, err
 	}
 	switch record.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked:
@@ -641,9 +651,9 @@ func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operatio
 	if err != nil {
 		return targets.RetainedContainer{}, false, err
 	}
-	template, ok := c.Config.Targets[record.TargetTemplateID]
-	if !ok {
-		return targets.RetainedContainer{}, false, errors.New("session target template is missing")
+	template, err := c.Config.ConfiguredTarget(record.TargetTemplateID)
+	if err != nil {
+		return targets.RetainedContainer{}, false, err
 	}
 	configured := core.TargetRuntimeSettingsFromTemplate(template)
 	if configured.Kind != current.Kind || !targetConnectionsEqual(configured.Connection, current.Connection) {
@@ -662,7 +672,7 @@ func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operatio
 	if _, err := c.ValidateSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, executor); err != nil {
 		return targets.RetainedContainer{}, false, err
 	}
-	plan, err := c.planContainerReplacement(sessionID, operationID, settings, executor)
+	plan, err := c.planContainerReplacement(sessionID, operationID, settings, executor, accountHolds)
 	if errors.Is(err, targets.ErrRetainedContainerMissing) {
 		return targets.RetainedContainer{}, false, nil
 	}
@@ -732,10 +742,10 @@ func replaceableContainerTemplate(template core.TargetTemplate) (core.ContainerT
 	}
 }
 
-func (c *Controller) planContainerReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor) (targets.RetainedContainer, error) {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return targets.RetainedContainer{}, core.RefusalPreconditionf("session is missing")
+func (c *Controller) planContainerReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, error) {
+	session, err := c.containerSettingsSession(sessionID)
+	if err != nil {
+		return targets.RetainedContainer{}, err
 	}
 	if session.Target == nil {
 		return targets.RetainedContainer{}, core.RefusalPreconditionf("session has no retained container")
@@ -791,6 +801,21 @@ func (c *Controller) planContainerReplacement(sessionID string, operationID stri
 	}
 	if !(container.PullPolicy != core.ImagePullPolicyNever || plan.PreparedImage != nil) {
 		return targets.RetainedContainer{}, core.RefusalPreconditionf("target image is not cached and pull_policy is never; fetch the image before requesting an upgrade")
+	}
+	// The replacement relaunches the session's current profile in the
+	// retained runtime. Every route to a new replacement plans here first,
+	// and a confirmation plans again before it records anything, so this is
+	// the one check that the account can log in there and is not held. A
+	// recorded replacement does not plan again, so its recovery finishes.
+	profile, err := c.Config.NamedProfile(session.LastProfile)
+	if err != nil {
+		return targets.RetainedContainer{}, err
+	}
+	if err := c.launchRefusal(session, session.LastProfile, profile, session.TargetTemplateID, true); err != nil {
+		return targets.RetainedContainer{}, err
+	}
+	if err := accountHolds.Refusal(session.LastProfile); err != nil {
+		return targets.RetainedContainer{}, err
 	}
 	return plan, nil
 }

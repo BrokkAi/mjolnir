@@ -35,112 +35,98 @@ while [ "$i" -lt 12 ]; do
 done
 exit 75`
 
-type ec2ImdsWatcherKey struct{ target, operation string }
-
 type ec2ImdsWatcher struct {
 	operation string
 	cancel    context.CancelFunc
 	recheck   bool
 }
 
-func (s *ec2ReplacementService) ensureImdsWatcher(name, operation string) {
+func (s *ec2ReplacementService) ensureImdsWatcher(operation string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cfg.imdsExecutorFactory == nil || s.ctx.Err() != nil {
 		return
 	}
-	key := ec2ImdsWatcherKey{target: name, operation: operation}
-	if current := s.imdsWatchers[key]; current != nil {
+	if current := s.imdsWatchers[operation]; current != nil {
 		current.recheck = true
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	watcher := &ec2ImdsWatcher{operation: operation, cancel: cancel}
-	s.imdsWatchers[key] = watcher
+	s.imdsWatchers[operation] = watcher
 	s.wg.Add(1)
-	go s.runImdsWatcher(ctx, name, watcher)
+	go s.runImdsWatcher(ctx, watcher)
 }
-func (s *ec2ReplacementService) stopImdsWatcher(name string) {
+func (s *ec2ReplacementService) stopImdsWatcher(operation string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for key, watcher := range s.imdsWatchers {
-		if key.target == name {
-			watcher.cancel()
-			delete(s.imdsWatchers, key)
-		}
-	}
-}
-func (s *ec2ReplacementService) stopImdsWatcherForOperation(name, op string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := ec2ImdsWatcherKey{target: name, operation: op}
-	if watcher := s.imdsWatchers[key]; watcher != nil {
+	if watcher := s.imdsWatchers[operation]; watcher != nil {
 		watcher.cancel()
-		delete(s.imdsWatchers, key)
+		delete(s.imdsWatchers, operation)
 	}
 }
 func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 	cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
-	for op, name := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
+	for op := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
 		if ctx.Err() != nil {
 			return
 		}
-		identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-		if !ec2ImdsTargetConfig(cfg, name, identity) {
+		if _, ok := ec2ImdsMachine(cfg, s.cfg.recordsRoot, op); !ok {
 			continue
 		}
 		rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
 		if err == nil && (!found || !ec2ImdsRecordEligible(rec)) {
 			continue
 		}
-		row, err := store.LoadEc2HostReplacement(name)
-		if err == nil && row != nil && row.OldOperation == op && (ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row, rec)) {
+		row, err := store.LoadEc2HostReplacementForOperation(op)
+		if err == nil && row != nil && (ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row, rec)) {
 			continue
 		}
-		s.ensureImdsWatcher(name, op)
+		s.ensureImdsWatcher(op)
 	}
 }
-func (s *ec2ReplacementService) preprovisionNoticeTime(op string) (time.Time, bool) {
+func (s *ec2ReplacementService) preprovisionNoticeTime(op string) (time.Time, *ec2RetryEpisode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.preprovisionNoticed[op] {
-		return time.Time{}, false
+	episode := s.preprovisionNoticed[op]
+	if episode == nil {
+		return time.Time{}, nil
 	}
 	started, ok := s.interruptionAt[op]
 	if !ok || started.IsZero() {
-		return s.cfg.nowFunc(), true
+		return s.cfg.nowFunc(), episode
 	}
 	if s.cfg.preprovisionNoticeTimeout > 0 && s.cfg.nowFunc().Sub(started) >= s.cfg.preprovisionNoticeTimeout {
-		return time.Time{}, false
+		return time.Time{}, nil
 	}
-	return started, true
+	return started, episode
 }
 func (s *ec2ReplacementService) hasPreprovisionNotice(op string) bool {
-	_, ok := s.preprovisionNoticeTime(op)
-	return ok
+	_, episode := s.preprovisionNoticeTime(op)
+	return episode != nil
 }
 func (s *ec2ReplacementService) hasActivePreprovisionNotice(op string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.preprovisionNoticed[op]
+	return s.preprovisionNoticed[op] != nil
 }
-func (s *ec2ReplacementService) expireUnclaimedPreprovisionNotice(name, op string) bool {
+func (s *ec2ReplacementService) expireUnclaimedPreprovisionNotice(op string) bool {
 	if s.cfg.preprovisionNoticeTimeout <= 0 {
 		return false
 	}
 	s.mu.Lock()
-	pre := s.preprovisionNoticed[op]
+	pre := s.preprovisionNoticed[op] != nil
 	started, ok := s.interruptionAt[op]
 	s.mu.Unlock()
 	if !pre || !ok || started.IsZero() || s.cfg.nowFunc().Sub(started) < s.cfg.preprovisionNoticeTimeout {
 		return false
 	}
-	row, err := store.LoadEc2HostReplacement(name)
-	if err != nil || (row != nil && row.OldOperation == op && row.Phase == core.Ec2ReplacementPhasePreprovisioning) {
+	row, err := store.LoadEc2HostReplacementForOperation(op)
+	if err != nil || (row != nil && row.Phase == core.Ec2ReplacementPhasePreprovisioning) {
 		return false
 	}
 	s.mu.Lock()
-	expired := s.preprovisionNoticed[op] && s.interruptionAt[op].Equal(started)
+	expired := s.preprovisionNoticed[op] != nil && s.interruptionAt[op].Equal(started)
 	if expired {
 		delete(s.preprovisionNoticed, op)
 		s.abortedNoticeDetail[op] = s.lastNoticeDetail[op]
@@ -155,7 +141,7 @@ func (s *ec2ReplacementService) hasAbortedPreprovisionNotice(op string) bool {
 	defer s.mu.Unlock()
 	return s.abortedNoticeDetail[op] != ""
 }
-func (s *ec2ReplacementService) finishPreprovisionNotice(name, op string, phase core.Ec2HostReplacementPhase) {
+func (s *ec2ReplacementService) finishPreprovisionNotice(op string, phase core.Ec2HostReplacementPhase) {
 	s.mu.Lock()
 	delete(s.preprovisionNoticed, op)
 	if phase == core.Ec2ReplacementPhasePreprovisionAborted {
@@ -165,7 +151,7 @@ func (s *ec2ReplacementService) finishPreprovisionNotice(name, op string, phase 
 	}
 	s.mu.Unlock()
 	if phase == core.Ec2ReplacementPhaseFencing {
-		s.stopImdsWatcherForOperation(name, op)
+		s.stopImdsWatcher(op)
 	}
 }
 func (s *ec2ReplacementService) isInterruptionNoticed(op string) bool {
@@ -188,70 +174,79 @@ func (s *ec2ReplacementService) loadImdsConfig() (core.Config, error) {
 	return cfg, nil
 }
 
-func (s *ec2ReplacementService) imdsAutoReplace(name, op string) bool {
+// imdsAutoReplace is whether operation's host replaces itself after a Spot
+// interruption: its record asks for it and its lineage's template is
+// configured on it.
+func (s *ec2ReplacementService) imdsAutoReplace(op string) bool {
 	cfg, err := s.loadImdsConfig()
 	if err != nil {
-		slog.Warn("EC2 Spot watcher could not check automatic replacement configuration", "target_id", name, "operation", op, "error", err)
-		return false
-	}
-	if !ec2ClaimEIPConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")) {
+		slog.Warn("EC2 Spot watcher could not check automatic replacement configuration", "operation", op, "error", err)
 		return false
 	}
 	record, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
 	if err != nil {
-		slog.Warn("EC2 Spot watcher could not check automatic replacement", "target_id", name, "operation", op, "error", err)
+		slog.Warn("EC2 Spot watcher could not check automatic replacement", "operation", op, "error", err)
 		return false
 	}
-	return found && record.AutoReplace && record.LaunchSpec != nil && record.LaunchSpec.Runtime == controller.Ec2Runtime("podman")
+	return found && ec2BoundToOperation(cfg, s.cfg.recordsRoot, record.Target, op) && record.AutoReplace && record.LaunchSpec != nil && record.LaunchSpec.Runtime == controller.Ec2Runtime("podman")
 }
 
-func (s *ec2ReplacementService) wakeImdsReplacement(name, op string) {
-	if s.imdsAutoReplace(name, op) {
-		s.wakes.wake(name, true)
+func (s *ec2ReplacementService) wakeImdsReplacement(op string) {
+	if s.imdsAutoReplace(op) {
+		s.wakes.wake(op, true)
 	}
+}
+
+// ec2ImdsTarget is what a watcher may act on: the host's SSH address, its
+// running sessions, and the lineage its record names, for notices.
+type ec2ImdsTarget struct {
+	ssh      core.SshTarget
+	sessions []string
+	lineage  string
 }
 
 // imdsEligible reloads durable state off the UI and actor paths before every cycle.
 // It distinguishes transient read errors (err != nil) from definitive ineligibility (ok == false, err == nil).
-func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op string) (core.SshTarget, []string, bool, error) {
-	var empty core.SshTarget
+func (s *ec2ReplacementService) imdsEligible(ctx context.Context, op string) (ec2ImdsTarget, bool, error) {
+	var empty ec2ImdsTarget
 	if ctx.Err() != nil {
-		return empty, nil, false, nil
+		return empty, false, nil
 	}
 	cfg, err := s.loadImdsConfig()
 	if err != nil {
-		return empty, nil, false, err
+		return empty, false, err
 	}
 	identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-	if !ec2ImdsTargetConfig(cfg, name, identity) {
-		return empty, nil, false, nil
+	machine, ok := ec2ImdsMachine(cfg, s.cfg.recordsRoot, op)
+	if !ok {
+		return empty, false, nil
 	}
 	rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
 	if err != nil {
-		return empty, nil, false, fmt.Errorf("read EC2 record %s: %w", op, err)
+		return empty, false, fmt.Errorf("read EC2 record %s: %w", op, err)
 	}
 	if !found || !ec2ImdsRecordEligible(rec) {
-		return empty, nil, false, nil
+		return empty, false, nil
 	}
 	s.mu.Lock()
 	_, suppressed := s.suppressed[op]
 	s.mu.Unlock()
-	row, err := store.LoadEc2HostReplacement(name)
+	row, err := store.LoadEc2HostReplacementForOperation(op)
 	if err != nil {
-		return empty, nil, false, fmt.Errorf("load replacement row: %w", err)
+		return empty, false, fmt.Errorf("load replacement row: %w", err)
 	}
-	if row != nil && row.OldOperation == op {
+	if row != nil {
 		if ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row, rec) {
-			return empty, nil, false, nil
+			return empty, false, nil
 		}
 	} else if suppressed {
-		return empty, nil, false, nil
+		return empty, false, nil
 	}
 	snapshot, err := s.state.indexedState()
 	if err != nil {
-		return empty, nil, false, fmt.Errorf("load sessions: %w", err)
+		return empty, false, fmt.Errorf("load sessions: %w", err)
 	}
-	var sessions []string
+	target := ec2ImdsTarget{lineage: rec.Target}
 	active := false
 	for session := range snapshot.records(snapshot.indexes.active) {
 		if !ec2FenceMatches(session, identity) {
@@ -259,16 +254,16 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		}
 		if session.State == core.SessionStateRunning {
 			active = true
-			sessions = append(sessions, session.ID)
-		} else if (session.State == core.SessionStateDisconnected || session.State == core.SessionStateParked) && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && ec2ClaimEIPConfig(cfg, name, identity) {
+			target.sessions = append(target.sessions, session.ID)
+		} else if (session.State == core.SessionStateDisconnected || session.State == core.SessionStateParked) && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && ec2BoundToOperation(cfg, s.cfg.recordsRoot, rec.Target, op) {
 			active = true
 		}
 	}
 	if !active || ctx.Err() != nil {
-		return empty, nil, false, nil
+		return empty, false, nil
 	}
-	machine := cfg.Machines[core.MachineID(name)].(core.MachineSsh)
-	return core.SshTargetFromSshConnection(&machine.SSH), sessions, true, nil
+	target.ssh = core.SshTargetFromSshConnection(&machine.SSH)
+	return target, true, nil
 }
 func ec2ImdsBackoff(base time.Duration, attempt int) time.Duration {
 	if base <= 0 {
@@ -310,8 +305,8 @@ func ec2ImdsWait(ctx context.Context, delay time.Duration) bool {
 		return true
 	}
 }
-func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string, watcher *ec2ImdsWatcher) {
-	key := ec2ImdsWatcherKey{target: name, operation: watcher.operation}
+func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, watcher *ec2ImdsWatcher) {
+	key := watcher.operation
 	defer s.wg.Done()
 	defer watcher.cancel()
 	defer func() {
@@ -322,6 +317,15 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		s.mu.Unlock()
 	}()
 	op := watcher.operation
+	// name is the lineage the record names, once an eligibility check read it.
+	name := op
+	eligible := func() (core.SshTarget, []string, bool, error) {
+		target, ok, err := s.imdsEligible(ctx, op)
+		if ok {
+			name = target.lineage
+		}
+		return target.ssh, target.sessions, ok, err
+	}
 	clearRecheck := func() {
 		s.mu.Lock()
 		watcher.recheck = false
@@ -380,7 +384,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 	}
 	for {
 		clearRecheck()
-		ssh, runningSessions, ok, eligErr := s.imdsEligible(ctx, name, op)
+		ssh, runningSessions, ok, eligErr := eligible()
 		if eligErr != nil {
 			if err := core.ReachTestHook("ec2_imds_eligibility_error"); err != nil {
 				slog.Warn("EC2 interruption watcher test hook failed", "error", err)
@@ -440,16 +444,16 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 				lastErr = detail
 			}
 			if s.hasAbortedPreprovisionNotice(op) {
-				s.wakeImdsReplacement(name, op)
+				s.wakeImdsReplacement(op)
 			}
-			_, liveSessions, stillOK, checkErr := s.imdsEligible(ctx, name, op)
+			_, liveSessions, stillOK, checkErr := eligible()
 			if checkErr == nil && stillOK {
-				if len(liveSessions) == 0 && s.imdsAutoReplace(name, op) {
+				if len(liveSessions) == 0 && s.imdsAutoReplace(op) {
 					// Parked/disconnected sessions have no live relay to report a
 					// disconnect if SSH fails before an IMDS notice is read.
-					s.wakeImdsReplacement(name, op)
+					s.wakeImdsReplacement(op)
 				} else if detail != reportedErr && len(liveSessions) > 0 {
-					if s.imdsAutoReplace(name, op) {
+					if s.imdsAutoReplace(op) {
 						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.", name, detail))
 					} else {
 						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); pre-termination mirror and keep flushes may not run.", name, detail))
@@ -466,7 +470,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		for {
 			clearRecheck()
 			var eligOK bool
-			_, sessions, eligOK, eligErr = s.imdsEligible(ctx, name, op)
+			_, sessions, eligOK, eligErr = eligible()
 			if eligErr != nil {
 				slog.Warn("EC2 Spot interruption watcher could not refresh sessions after notice", "target_id", name, "operation", op, "error", eligErr)
 				sessions = runningSessions
@@ -484,13 +488,13 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		if stamp := strings.TrimSpace(actionTime); stamp != "" {
 			noticeKey = strings.ToLower(action) + "|" + stamp
 		}
-		pre := parsed && core.Ec2SpotActionTriggersPreprovision(action) && s.imdsAutoReplace(name, op)
+		pre := parsed && core.Ec2SpotActionTriggersPreprovision(action) && s.imdsAutoReplace(op)
 		s.mu.Lock()
 		if ctx.Err() != nil || s.imdsWatchers[key] != watcher {
 			s.mu.Unlock()
 			return
 		}
-		if resuming && !s.preprovisionNoticed[op] {
+		if resuming && s.preprovisionNoticed[op] == nil {
 			// The notice was cleared during the eligibility refresh. Probe again
 			// instead of treating the skipped SSH command as an empty notice.
 			s.mu.Unlock()
@@ -503,7 +507,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			// Suppress another speculative standby for the same notice while
 			// still flushing mirrors and waking AWS confirmation until IMDS
 			// clears the notice or AWS confirms termination.
-			s.wakeImdsReplacement(name, op)
+			s.wakeImdsReplacement(op)
 			wait := ec2ImdsBackoff(s.cfg.imdsRetryDelay, abortedAttempts)
 			if !flushSessions(sessions, wait) {
 				return
@@ -523,7 +527,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			s.interruptionAt[op] = s.cfg.nowFunc()
 			s.lastNoticeDetail[op] = noticeKey
 			if pre {
-				s.preprovisionNoticed[op] = true
+				s.preprovisionNoticed[op] = &ec2RetryEpisode{}
 			}
 		}
 		started := s.interruptionAt[op]
@@ -531,7 +535,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		if !seen {
 			slog.Info("EC2 Spot interruption notice received", "target_id", name, "operation", op, "action", action, "action_time", actionTime, "detail", strings.TrimSpace(string(out.Stdout)))
 			if pre {
-				s.wakes.wake(name, true)
+				s.wakes.wake(op, true)
 				s.emitNotice(l10n.F("Spot interruption notice received for %s; flushing session mirrors and checking replacement eligibility.", name))
 			} else {
 				s.emitNotice(l10n.F("Spot interruption notice received for %s; flushing session mirrors before termination.", name))
@@ -543,7 +547,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if ctx.Err() != nil {
 				return
 			}
-			if !s.isInterruptionNoticed(op) || s.expireUnclaimedPreprovisionNotice(name, op) {
+			if !s.isInterruptionNoticed(op) || s.expireUnclaimedPreprovisionNotice(op) {
 				break
 			}
 			roundStart := time.Now()
@@ -552,7 +556,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			elapsed := s.cfg.nowFunc().Sub(started)
 			if elapsed >= s.cfg.imdsFallbackWakeDelay {
 				fallbackAttempts++
-				s.wakeImdsReplacement(name, op)
+				s.wakeImdsReplacement(op)
 				wait = ec2ImdsBackoff(s.cfg.imdsFlushInterval, fallbackAttempts)
 			} else if untilFallback := s.cfg.imdsFallbackWakeDelay - elapsed; untilFallback < wait {
 				wait = untilFallback
@@ -579,7 +583,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			for {
 				clearRecheck()
 				nextSessions, eligOK, eligErr := func() ([]string, bool, error) {
-					_, sList, ok, err := s.imdsEligible(ctx, name, op)
+					_, sList, ok, err := eligible()
 					return sList, ok, err
 				}()
 				if eligErr != nil {

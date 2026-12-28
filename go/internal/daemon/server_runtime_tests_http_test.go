@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -396,7 +397,7 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 			t.Fatalf("git %v: %s", args, output.Stderr)
 		}
 	}
-	created, err := http.CreateProject(ctx, []string{project})
+	created, _, err := http.CreateProject(ctx, []string{project})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,14 +470,17 @@ func TestPhoneResumePreviewUsesTheSelectedMirrorAfterCheckoutDisappears(t *testi
 		}
 	}
 	config, state, id := phoneRawMirrorSession(t, checkout, fmt.Sprintf("git://127.0.0.1:%d/remote.git", port), false)
-	result := runResumePreflight(config, state, id, "podman", new(atomic.Bool))
+	result := runResumePreflight(config, state, id, nil, "podman", false, new(atomic.Bool))
 	converting, ok := result.Value.(server.PreflightResumeConvertingRawCheckout)
 	if !ok {
 		t.Fatalf("expected mirror conversion preview: %#v", result)
 	}
 	preview := converting.Preview
-	if preview.Branch == nil || *preview.Branch != "refs/heads/captured-branch" {
-		t.Fatalf("preview branch = %v, want refs/heads/captured-branch", preview.Branch)
+	if preview.Branch == nil {
+		t.Fatal("missing preview branch")
+	}
+	if *preview.Branch != "captured-branch" {
+		t.Fatalf("preview branch = %q, want captured-branch", *preview.Branch)
 	}
 	if preview.CaptureDescription == nil {
 		t.Fatal("the preview has no capture description")
@@ -559,4 +563,87 @@ func phoneRawMirrorSession(t *testing.T, checkout string, origin string, keepChe
 		t.Fatal(err)
 	}
 	return config, state, id
+}
+
+func TestBundleCredentialNoticeHTTP(t *testing.T) {
+	if !isolatedTestStore(t, serverRuntimeTestsModule) {
+		return
+	}
+	var logs syncBuffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	api := startTestHTTPAPI(t, testRuntimeStateLoadingTheStore(t))
+	language := l10n.Active()
+	defer l10n.Configure(string(language))
+	l10n.Configure("fr")
+	body, err := client.HttpPostJSON[json.RawMessage](t.Context(), api.HTTP, "/api/v1/bundles", map[string]any{
+		"sources":         []string{"https://user:secret@github.com/org/repo.git", "https://u2:s2@github.com/org/other.git"},
+		"include_project": true,
+	})
+	api.Stop(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := logs.take()
+	if !strings.Contains(captured, "Git URL credentials removed") {
+		t.Fatal("missing credential removal warning")
+	}
+	for _, s := range []string{"secret", "s2", "user:", "u2:"} {
+		if strings.Contains(string(body), s) || strings.Contains(captured, s) {
+			t.Fatal("credentials in response or logs")
+		}
+	}
+	var response map[string]any
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := response["Notices"]; ok {
+		t.Error("internal notices serialized")
+	}
+	// The web viewer shows the created bundle from this project alone.
+	if project, ok := response["project"].(map[string]any); !ok || project["bundle_id"] != response["bundle_id"] {
+		t.Errorf("project = %v, want the saved project of bundle %v", response["project"], response["bundle_id"])
+	}
+	if got, want := response["notice"], core.GitURLCredentialsRemoved().In(l10n.For("fr")); got != want {
+		t.Errorf("notice = %v, want %q", got, want)
+	}
+}
+
+func TestBundleHTTPMutationsImmediatelyUpdateOptions(t *testing.T) {
+	const child = "MJ_TEST_BUNDLE_OPTIONS_CHILD"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(serverRuntimeTestsModule, t.Name())).Env(child, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	state := testRuntimeStateLoadingTheStore(t)
+	// Neither background consumer can capture the runtime on a revision.
+	http := startTestHTTPAPIWithRevisions(t, state, newRuntimeRevisions(0)).HTTP
+	ctx := t.Context()
+	check := func(id string, want bool) {
+		t.Helper()
+		options, err := client.HttpGetJSON[server.LaunchOptions](ctx, http, "/api/v1/options")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(options.Bundles, func(b server.LaunchBundle) bool { return b.ID == id }) != want {
+			t.Errorf("options bundles = %v, want %q present = %t", options.Bundles, id, want)
+		}
+	}
+	for _, body := range []map[string]any{{"source": "https://github.com/example/quick"}, {"sources": []string{"https://github.com/example/picked"}}} {
+		created, err := client.HttpPostJSON[server.CreateBundleResponse](ctx, http, "/api/v1/bundles", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(created.BundleID, true)
+		// Seed the removal check independently of the creation result.
+		if _, err := state.browserViews(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := http.RemoveProject(ctx, created.BundleID); err != nil {
+			t.Fatal(err)
+		}
+		check(created.BundleID, false)
+	}
 }

@@ -90,18 +90,12 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 		return row, false, err
 	}
 	oldKey := filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519")
-	newKey := filepath.Join(d.recordsRoot, *row.CompletedNewOperation, "id_ed25519")
-	machine, machineOK := cfg.Machines[core.MachineID(row.TargetName)].(core.MachineSsh)
-	target, targetOK := cfg.Targets[row.TargetName].(core.TargetTemplateSshPodman)
-	_, disabled := cfg.DisabledTargets[row.TargetName]
-	var resolved core.MachineID
-	var resolvedOK bool
-	if targetOK {
-		resolved, resolvedOK = core.TargetMachineID(target, cfg.Machines)
-	}
-	targetOK = targetOK && !disabled && resolvedOK && resolved == core.MachineID(row.TargetName)
-	match := func(p *string, key string) bool { return p != nil && core.HostPathEqual(*p, key) }
-	input := core.Ec2SwapInput{MachineMatchesOld: machineOK && match(machine.SSH.IdentityFile, oldKey), MachineMatchesNew: machineOK && match(machine.SSH.IdentityFile, newKey), TargetMatchesOld: targetOK && match(target.SSH.IdentityFile, oldKey), TargetMatchesNew: targetOK && match(target.SSH.IdentityFile, newKey)}
+	// One binding holds the machine and the template; a mixed state is bound
+	// to neither key.
+	binding, bound := cfg.Ec2ManagedBinding(row.TargetName, d.recordsRoot)
+	matchesOld := bound && binding.Operation == row.OldOperation
+	matchesNew := bound && binding.Operation == *row.CompletedNewOperation
+	input := core.Ec2SwapInput{MachineMatchesOld: matchesOld, MachineMatchesNew: matchesNew, TargetMatchesOld: matchesOld, TargetMatchesNew: matchesNew}
 	newRecord, found, err := controller.LoadEc2Record(d.recordsRoot, *row.CompletedNewOperation)
 	if err != nil {
 		return row, false, err

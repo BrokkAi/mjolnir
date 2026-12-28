@@ -21,6 +21,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -292,19 +293,24 @@ const GuardianTranscriptBytes = (20_000 + 10_000) * 4
 const GuardianProjectInstructionsBytes = 32 * 1024
 
 // CollectProjectInstructions collects repository instruction files from the
-// working directory's scope; ok is false when there are none.
-func CollectProjectInstructions(cwd string) (string, bool) {
+// working directory's scope; ok is false when there are none. The error is
+// ctx's, once ctx ends while the scope is decided.
+func CollectProjectInstructions(ctx context.Context, cwd string) (string, bool, error) {
 	canonical, err := Canonicalize(cwd)
 	if err != nil {
-		return "", false
+		return "", false, nil
 	}
 	if info, err := os.Stat(canonical); err != nil || !info.IsDir() {
-		return "", false
+		return "", false, nil
 	}
 	ancestors := guardianAncestors(canonical)
 	repoRoot := ""
 	for _, dir := range ancestors {
-		if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil && (info.Mode().IsRegular() || info.IsDir()) {
+		top, err := IsCheckoutTop(ctx, dir)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, ctxErr
+		}
+		if err == nil && top {
 			repoRoot = dir
 			break
 		}
@@ -379,9 +385,9 @@ func CollectProjectInstructions(cwd string) (string, bool) {
 		}
 	}
 	if instructions.Len() == 0 {
-		return "", false
+		return "", false, nil
 	}
-	return instructions.String(), true
+	return instructions.String(), true, nil
 }
 
 // guardianAncestors is Path::ancestors of a clean absolute path: the path,

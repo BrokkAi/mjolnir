@@ -105,6 +105,40 @@ func LoadEc2HostReplacement(targetName string) (*core.Ec2HostReplacementRecord, 
 	defer c.Close()
 	return loadEc2Replacement(c, targetName)
 }
+
+// LoadEc2HostReplacementForOperation is the replacement of the host that ran
+// operation, whichever lineage name the row is stored under. Two rows never
+// replace one operation: a claim is refused while its lineage's row names it.
+func LoadEc2HostReplacementForOperation(operation string) (*core.Ec2HostReplacementRecord, error) {
+	c, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	rows, err := c.Query("SELECT "+ec2ReplacementColumns+" FROM ec2_host_replacements WHERE old_operation=?", operation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []core.Ec2HostReplacementRecord
+	for rows.Next() {
+		r, err := scanEc2Replacement(rows)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	switch len(found) {
+	case 0:
+		return nil, nil
+	case 1:
+		return &found[0], nil
+	}
+	return nil, fmt.Errorf("EC2 operation %s has %d replacement rows", operation, len(found))
+}
 func listEc2Replacements(attention bool) ([]core.Ec2HostReplacementRecord, error) {
 	c, err := openReader(DatabasePath())
 	if err != nil {

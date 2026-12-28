@@ -50,6 +50,14 @@ func (c *ChatState) SetSessionModes(modes *schema.SessionModeState) {
 	c.rebuildCommandChoices()
 }
 
+// adoptOperationalModes takes the session's modes from the relay fold's
+// operational state, which owns the current mode; the legacy list only says
+// which modes are offered.
+func (c *ChatState) adoptOperationalModes(operational *core.RelayOperationalState) {
+	c.acpSurface.AdoptOperationalModes(operational.Config, cloneSessionModes(operational.Modes))
+	c.rebuildCommandChoices()
+}
+
 func (c *ChatState) SetHarnessKind(harnessKind core.HarnessKind) {
 	c.acpSurface.SetHarnessKind(harnessKind)
 	c.rebuildCommandChoices()
@@ -542,10 +550,25 @@ func (c *ChatState) SetSessionReview(session *core.SessionRecord) {
 	if session.Review != nil {
 		c.sessionReview = *session.Review
 	}
-	c.reviewUnavailable = nil
+	c.plainReviewReason = nil
 	if reason, unavailable := session.ReviewUnavailable(); unavailable {
-		c.reviewUnavailable = &reason
+		c.plainReviewReason = &reason
 	}
+}
+
+func (c *ChatState) SetStartReviewOffer(offer wiretypes.SessionOffer) {
+	changed := c.startReview.Offered() != offer.Offered()
+	c.startReview = offer
+	if changed {
+		c.rebuildCommandChoices()
+	}
+}
+
+func (c *ChatState) startReviewReason() *l10n.Message {
+	if c.startReview == wiretypes.SessionOfferPlainDirectory {
+		return c.plainReviewReason
+	}
+	return c.startReview.ReviewReason()
 }
 
 // ReviewConfig is `[review]` as it applies to this session: Rust's

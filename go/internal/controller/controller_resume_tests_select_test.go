@@ -103,11 +103,7 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 	retained.Git = core.GitCaptureRetained{Checkout: checkout}
 	retained.GitOrdinal = nil
 	retained.RetainedCheckouts = map[string]string{"project": checkout}
-	type retainedOwner = struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
-	owner := &retainedOwner{V0: worktree.Target, V1: checkout}
+	owner := &mirrorCheckoutOwner{worktree.Target, checkout}
 	requireNoError(t, validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", executor))
 	err = validateMirrorGitPreflight(mirror, &retained, worktree, nil, owner, "local-mirror", executor)
 	if err == nil {
@@ -121,7 +117,7 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 		return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte("fatal: injected failure")}, nil
 	}}
 	err = validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", unreadable)
-	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") {
+	if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") || !strings.Contains(err.Error(), "injected failure") {
 		t.Fatalf("a failed Git check answered %v", err)
 	}
 	restored := filepath.Join(source, "restored")
@@ -139,6 +135,64 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 	requireNoError(t, os.RemoveAll(checkout))
 	if err := validateMirrorGitPreflight(mirror, &retained, worktree, worktree.Target, owner, "local-mirror", executor); err == nil {
 		t.Fatal("a retained checkout that is gone was accepted")
+	}
+}
+
+// The preflight asks Git about the retained checkout itself: a repository in
+// a parent directory is not the checkout (#3319), and neither is a `.git`
+// configured bare, which has no working tree (#3432).
+func TestRetainedCheckoutPreflightIgnoresTheRepositoryAroundIt(t *testing.T) {
+	outer := CommittedRepository(t)
+	nested := filepath.Join(outer, "nested checkout")
+	store.TestGit(outer, []string{"init", nested})
+	linked := filepath.Join(outer, "linked worktree")
+	store.TestGit(outer, []string{"worktree", "add", "--detach", linked})
+	configuredBare := filepath.Join(outer, "checkout configured bare")
+	store.TestGit(outer, []string{"init", configuredBare})
+	store.TestGit(configuredBare, []string{"config", "core.bare", "true"})
+	plain := filepath.Join(outer, "plain directory")
+	requireNoError(t, os.Mkdir(plain, 0o777))
+	emptyGit := filepath.Join(outer, "empty git directory")
+	requireNoError(t, os.MkdirAll(filepath.Join(emptyGit, ".git"), 0o777))
+	broken := filepath.Join(outer, "broken gitfile")
+	requireNoError(t, os.Mkdir(broken, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(outer, "missing")+"\n"), 0o666))
+
+	targetShell, err := core.POSIXShell()
+	requireNoError(t, err)
+	sshShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "ssh" || len(command.Args) == 0 {
+			t.Fatalf("expected an ssh command: %+v", command)
+		}
+		shell := core.NewCommandSpec(targetShell, []string{"-c", command.Args[len(command.Args)-1]})
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+	for _, on := range []struct {
+		name     string
+		target   core.ManagedWorktreeTarget
+		executor core.CommandExecutor
+		path     func(string) string
+	}{
+		{"local", core.ManagedWorktreeTargetLocal{}, core.ProcessExecutor{}, func(path string) string { return path }},
+		{"ssh", core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}, sshShim, filepath.ToSlash},
+	} {
+		check := func(checkout string) error {
+			checkout = on.path(checkout)
+			owner := &mirrorCheckoutOwner{on.target, checkout}
+			origin := snapshotOriginRetained{checkout: checkout, owner: owner, ownerName: on.name}
+			return validateSnapshotOrigin(origin, nil, nil, on.target, on.executor)
+		}
+		for _, checkout := range []string{nested, linked} {
+			if err := check(checkout); err != nil {
+				t.Errorf("%s: retained checkout %s was refused: %v", on.name, checkout, err)
+			}
+		}
+		for _, checkout := range []string{configuredBare, plain, emptyGit, broken, filepath.Join(outer, "removed")} {
+			err := check(checkout)
+			if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") {
+				t.Errorf("%s: retained checkout %s answered %v", on.name, checkout, err)
+			}
+		}
 	}
 }
 
@@ -821,23 +875,30 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	history := mustMarshalManifest(t, &checkpoint.Manifest{HistoryOnly: true, Git: core.GitCaptureBorrowed{}})
+	const restore = "The attached directory is missing. Restore it at its original path"
+	const lost = "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work."
 	for i, tc := range []struct {
-		name, manifest        string
-		missingArchive, final bool
+		name, manifest          string
+		missingArchive, managed bool
+		want                    string
 	}{
-		{"no copy", "", false, true},
-		{"history only", history, false, true},
-		{"invalid mirror", "{", false, false},
-		{"history and missing archive", history, true, false},
+		{name: "attached no copy", want: restore},
+		{name: "attached history only", manifest: history, want: restore},
+		{name: "managed no copy", managed: true, want: lost},
+		{name: "managed history only", manifest: history, managed: true, want: lost},
+		{name: "invalid mirror", manifest: "{"},
+		{name: "history and missing archive", manifest: history, missingArchive: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			id := strings.Repeat(string("1234"[i]), 32)
+			id := strings.Repeat(string("123456"[i]), 32)
 			session := store.CheckpointTestSession(id)
 			session.State = core.SessionStateError
 			session.TargetTemplateID = "ssh-bare"
 			session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + id}
 			missingCheckout := "/missing-checkout"
-			session.ProjectDirectory = &missingCheckout
+			if !tc.managed {
+				session.ProjectDirectory = &missingCheckout
+			}
 			session.Checkpoint = nil
 			if tc.missingArchive {
 				session.Checkpoint = &core.CheckpointMetadata{
@@ -857,15 +918,15 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 			check := func(what string, err error) {
 				t.Helper()
 				refusal, ok := core.RefusalOf(err)
-				if tc.final {
-					if !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work." {
-						t.Fatalf("%s: want final precondition refusal, got %T: %v", what, err, err)
+				if tc.want != "" {
+					if !ok || refusal.IsFinal() != tc.managed || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != tc.want {
+						t.Fatalf("%s: want precondition %q (final=%t), got %T: %v", what, tc.want, tc.managed, err, err)
 					}
 				} else if ok || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
 					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)
 				}
 			}
-			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, session.TargetTemplateID, resumeMissingCheckoutExecutor())
+			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, nil, session.TargetTemplateID, resumeMissingCheckoutExecutor())
 			check("preflight", err)
 			var accepted atomic.Bool
 			err = store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {

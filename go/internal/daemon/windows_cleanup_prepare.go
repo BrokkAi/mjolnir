@@ -117,7 +117,9 @@ func prepareRecoveringCreateHosts(ctx context.Context, session *core.SessionReco
 		if err != nil {
 			return hosts, err
 		}
-		if err := checked.ValidateProvisioningTargetAccess(session); err != nil {
+		if _, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, checked.ValidateRetryLaunchPlacement(session)
+		}); err != nil {
 			return hosts, err
 		}
 		prepareErr := prepareWindowsCreateHosts(ctx, hosts, control)
@@ -435,7 +437,7 @@ func prepareWindowsCleanupHostsReporting(ctx context.Context, locators []core.Ta
 				}
 				// The target-loss and cleanup policies decide what an unreachable host
 				// means. Preparation must not prevent destroying a lost target.
-				slog.Log(ctx, failures.Level(err.Error()), "could not prepare Windows cleanup worker", "error", err)
+				slog.Log(ctx, failures.Level(err), "could not prepare Windows cleanup worker", "error", err)
 			}
 			if ctx.Err() != nil || executor.CancellationRequested() {
 				if err := ctx.Err(); err != nil {
@@ -455,29 +457,32 @@ func prepareWindowsCleanupHostsReporting(ctx context.Context, locators []core.Ta
 	return result
 }
 
-// afterStartupWindowsCleanupRecovery waits without admission and abandons
-// preparation on shutdown or handoff. The durable intent remains for the
-// next daemon when it cannot run.
+// startRecoveryUnlessDraining cancels Windows preparation before admission.
+// A successful start owns the operation even if a drain raced its return.
+func startRecoveryUnlessDraining(ctx context.Context, start func(context.Context) error) error {
+	prep, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	_, stop := cancelOnDrain(prep, func() { cancel(core.UpgradeHandoffWaitingRefusal()) })
+	defer stop()
+	err := start(prep)
+	if prep.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)) {
+		return context.Cause(prep)
+	}
+	return err
+}
+
+// Periodic startup cleanup already retries on its own tick. Stop this
+// attempt on a drain so it gives up its session reservation immediately.
 func afterStartupWindowsCleanupRecovery(ctx, shutdown context.Context, work func(context.Context) error) error {
-	recoveryCtx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(shutdown, cancel)()
-	drained, stopWatching := watchDraining(recoveryCtx, true)
-	defer stopWatching()
-	if !waitForStartupRecoveryUnlessStopped(recoveryCtx, shutdown, drained) {
+	drained, stop := cancelOnDrain(ctx, cancel)
+	defer stop()
+	if !waitForStartupRecoveryUnlessStopped(ctx, shutdown, drained) {
 		return context.Canceled
 	}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-drained:
-			cancel()
-		case <-done:
-		case <-recoveryCtx.Done():
-		}
-	}()
-	return work(recoveryCtx)
+	return work(ctx)
 }
 
 type suspendPreparationKey struct{}

@@ -5,6 +5,7 @@
 package checkpoint
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -382,13 +383,20 @@ func TestMovePreviewNamesEveryKeepPathTheCopyRefuses(t *testing.T) {
 			preview := snapMust(SuspendPreflight(&core.WorkerSuspendPreflightSpec{SessionID: "session", MoveKeep: &spec}, fileGit{}))
 			var named []string
 			for _, blocker := range preview.Blockers {
+				var wantSkips []string
 				for _, path := range blocker.Paths {
 					relative := snapMust(filepath.Rel(keep, path))
 					named = append(named, relative)
-					inside := !strings.HasPrefix(relative, ".")
+					inside := relative != "." && filepath.IsLocal(relative)
+					if inside {
+						wantSkips = append(wantSkips, relative)
+					}
 					if blocker.Kind != core.SuspendBlockerUncopyableKeepFiles || strings.Contains(strings.ToLower(blocker.Remedy), "skip") != inside {
 						t.Fatalf("%+v", blocker)
 					}
+				}
+				if !slices.Equal(blocker.SkipPaths, wantSkips) {
+					t.Fatalf("skip paths %q, want %q", blocker.SkipPaths, wantSkips)
 				}
 			}
 			if !slices.Equal(named, tc.want) {
@@ -661,12 +669,505 @@ func TestSubmoduleWithADanglingGitLinkIsNotCheckedOut(t *testing.T) {
 	sub := addSubmodule(r, newSnapRepo(t))
 	snapMustDo(os.Remove(filepath.Join(sub, ".git")))
 	snapMustDo(os.Symlink("missing", filepath.Join(sub, ".git")))
-	modules, err := inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+	modules, err := inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 	if err != nil || len(modules.initialized) != 0 {
 		t.Fatalf("initialized %v, error %v", modules.initialized, err)
 	}
 	inspection, err := InspectSubmodules(fileGit{}, r.checkout)
 	if err != nil || len(inspection.Dirty) != 0 {
 		t.Fatalf("dirty %v, error %v", inspection.Dirty, err)
+	}
+}
+
+func TestRelinkWorktreesRefusesFIFO(t *testing.T) {
+	r := newSnapRepo(t)
+	live, moved := filepath.Join(r.temp, "live"), filepath.Join(r.temp, "moved")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	backlink := filepath.Join(snapGit(live, "rev-parse", "--absolute-git-dir"), "gitdir")
+	snapMustDo(os.Remove(backlink))
+	snapMustDo(syscall.Mkfifo(backlink, 0600))
+	snapMustDo(os.Rename(live, moved))
+	dot := filepath.Join(moved, ".git")
+	before := string(snapMust(os.ReadFile(dot)))
+	done := make(chan error, 1)
+	go func() { done <- RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), backlink) {
+			t.Fatalf("expected error naming %s, got %v", backlink, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked reading FIFO")
+	}
+	if string(snapMust(os.ReadFile(dot))) != before || snapMust(os.Lstat(backlink)).Mode()&os.ModeNamedPipe == 0 {
+		t.Fatal("changed worktree links")
+	}
+}
+
+func TestRelinkWorktreesSymlinkedRegistration(t *testing.T) {
+	r := newSnapRepo(t)
+	live, moved := filepath.Join(r.temp, "live"), filepath.Join(r.temp, "moved")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	admin := snapGit(live, "rev-parse", "--absolute-git-dir")
+	external := filepath.Join(r.temp, "external")
+	snapMustDo(os.Rename(admin, external))
+	snapMustDo(os.Symlink(external, admin))
+	snapMustDo(os.WriteFile(filepath.Join(admin, "commondir"), []byte(filepath.Dir(filepath.Dir(admin))+"\n"), 0644))
+	snapMustDo(os.Rename(live, moved))
+	for _, target := range []string{admin, external} {
+		snapMustDo(os.WriteFile(filepath.Join(moved, ".git"), []byte("gitdir: "+target+"\n"), 0644))
+		for range 2 {
+			snapMustDo(RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}))
+			snapGit(moved, "status", "--porcelain")
+		}
+	}
+}
+
+func TestRelinkWorktreesThroughSymlinkedParent(t *testing.T) {
+	r := newSnapRepo(t)
+	alias := filepath.Join(t.TempDir(), "alias")
+	snapMustDo(os.Symlink(r.temp, alias))
+	live, moved := filepath.Join(alias, "live"), filepath.Join(r.temp, "moved")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	snapMustDo(os.Rename(live, moved))
+	snapMustDo(RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}))
+	snapGit(moved, "status", "--porcelain")
+}
+
+// inPlaceRestoreCase sets up one case of the in-place restore tests below in
+// checkout, whose two nested worktrees, A at .mj/lanes/a on branch lane and
+// B at sub/b, were captured and are registered in repository. It returns
+// what to check after the restore.
+func inPlaceRestoreCase(t *testing.T, repository, checkout, temp, name string) func(error) {
+	t.Helper()
+	a, b := filepath.Join(checkout, ".mj", "lanes", "a"), filepath.Join(checkout, "sub", "b")
+	gitDirOf := func(path string) string {
+		return gitLine(path, "rev-parse", "--path-format=absolute", "--git-dir")
+	}
+	aAdmin, bAdmin := gitDirOf(a), gitDirOf(b)
+	// The registration of another worktree of the repository, with its
+	// gitdir file as it was.
+	kept := func(admin string) func() {
+		gitdir := checkpointReadFile(t, filepath.Join(admin, "gitdir"))
+		return func() {
+			if got := checkpointReadFile(t, filepath.Join(admin, "gitdir")); !bytes.Equal(got, gitdir) {
+				t.Fatalf("%s/gitdir = %q, want %q", admin, got, gitdir)
+			}
+		}
+	}
+	// A missing worktree at the same path below the folder outside names.
+	sibling := func(outside string) (string, func()) {
+		path := filepath.Join(outside, "lanes", "a")
+		gitLine(repository, "worktree", "add", "--detach", path)
+		admin := gitDirOf(path)
+		checkpointNoError(t, os.RemoveAll(path))
+		return admin, kept(admin)
+	}
+	commit := func(paths ...string) {
+		gitLine(checkout, append([]string{"add", "--"}, paths...)...)
+		gitLine(checkout, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "seed")
+	}
+	gitLine(checkout, "checkout", "-q", "-b", "seed")
+	restored := func(err error) {
+		checkpointNoError(t, err)
+		gitLine(repository, "worktree", "prune")
+		if got := gitLine(a, "branch", "--show-current"); got != "lane" {
+			t.Fatalf("restored branch = %q", got)
+		}
+		gitLine(b, "rev-parse", "--git-dir")
+	}
+	refused := func(err error, want string) {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected an error naming %q, got %v", want, err)
+		}
+	}
+	outside := filepath.Join(temp, "outside")
+	switch name {
+	case "tracked file":
+		// No folder above A to look into.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		checkpointWriteFile(t, filepath.Join(checkout, ".mj"), []byte("a file\n"))
+		commit(".mj")
+		return restored
+	case "tracked link", "untracked link":
+		// The checkout replaces the tracked link; the untracked one stays,
+		// and A is not added through it.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		_, siblingKept := sibling(outside)
+		checkpointNoError(t, os.Symlink(outside, filepath.Join(checkout, ".mj")))
+		if name == "tracked link" {
+			commit(".mj")
+			return func(err error) { siblingKept(); restored(err) }
+		}
+		return func(err error) { siblingKept(); refused(err, "traverses a symlink") }
+	case "alias registration":
+		// Another missing worktree, whose folder above is now a link to the
+		// folder above A, names a different path and is not A's.
+		checkpointNoError(t, os.RemoveAll(a))
+		checkpointNoError(t, os.RemoveAll(b))
+		alias := filepath.Join(temp, "alias")
+		aliasAdmin, aliasKept := sibling(alias)
+		modules := filepath.Join(aliasAdmin, "modules")
+		checkpointMkdirAll(t, modules)
+		checkpointNoError(t, os.RemoveAll(alias))
+		checkpointNoError(t, os.Symlink(filepath.Join(checkout, ".mj"), alias))
+		return func(err error) {
+			aliasKept()
+			if !checkpointExists(modules) {
+				t.Fatalf("%s was removed", modules)
+			}
+			// Git itself finds that registration at A's path through the
+			// link and refuses to add A there, which the restore reports.
+			if err != nil && strings.Contains(err.Error(), modules) {
+				t.Fatalf("refused for another worktree's submodules: %v", err)
+			}
+		}
+	case "live behind a link":
+		// A is still there, reached through a link where its folder was.
+		moved := filepath.Join(temp, "moved")
+		checkpointNoError(t, os.Rename(filepath.Join(checkout, ".mj"), moved))
+		checkpointNoError(t, os.Symlink(moved, filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		aKept := kept(aAdmin)
+		return func(err error) {
+			refused(err, "traverses a symlink")
+			aKept()
+			gitLine(filepath.Join(moved, "lanes", "a"), "rev-parse", "--git-dir")
+		}
+	case "tracked link loop":
+		// A link to itself above A reaches nothing, and the checkout
+		// replaces it.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		checkpointNoError(t, os.Symlink(".mj", filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		return restored
+	case "foreign file behind a tracked link", "foreign folder behind a tracked link":
+		// The link leads to another repository's checkout at A's path: a
+		// .git is there, but not A's, so A's registration is stale.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		foreign := filepath.Join(outside, "lanes", "a")
+		if name == "foreign folder behind a tracked link" {
+			checkpointMkdirAll(t, foreign)
+			gitLine(foreign, "init", "-q")
+		} else {
+			other := filepath.Join(temp, "other")
+			checkpointMkdirAll(t, other)
+			gitLine(other, "init", "-q")
+			gitLine(other, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "other")
+			gitLine(other, "worktree", "add", "-q", "--detach", foreign)
+		}
+		checkpointNoError(t, os.Symlink(outside, filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		return func(err error) {
+			restored(err)
+			if got := registrationsAt(t, checkout, a); len(got) != 1 {
+				t.Fatalf("registrations at %s = %q", a, got)
+			}
+			gitLine(foreign, "rev-parse", "--git-dir")
+		}
+	case "live behind a tracked link", "relative live behind a tracked link":
+		// A is still there, reached only through a tracked link that the
+		// checkout replaces: its registration stays, and A is not added
+		// again beside it.
+		moved := filepath.Join(temp, "moved")
+		checkpointNoError(t, os.Rename(filepath.Join(checkout, ".mj"), moved))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		if name == "relative live behind a tracked link" {
+			// Relative to where A now is, as the system resolves it.
+			from := checkpointMust(filepath.EvalSymlinks(filepath.Join(moved, "lanes", "a")))(t)
+			to := checkpointMust(filepath.EvalSymlinks(aAdmin))(t)
+			pointer := checkpointMust(filepath.Rel(from, to))(t)
+			checkpointWriteFile(t, filepath.Join(from, ".git"), []byte("gitdir: "+pointer+"\n"))
+		}
+		checkpointNoError(t, os.Symlink(moved, filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		aKept := kept(aAdmin)
+		return func(err error) {
+			refused(err, "is still registered")
+			aKept()
+			gitLine(filepath.Join(moved, "lanes", "a"), "rev-parse", "--git-dir")
+		}
+	case "submodules below a tracked link":
+		// B's registration holds submodule repositories: the restore refuses
+		// before it changes anything, A's registration and the checkout's
+		// HEAD included.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		modules := filepath.Join(bAdmin, "modules")
+		checkpointMkdirAll(t, modules)
+		checkpointMkdirAll(t, outside)
+		checkpointNoError(t, os.Symlink(outside, filepath.Join(checkout, "sub")))
+		commit("sub")
+		aKept := kept(aAdmin)
+		return func(err error) {
+			refused(err, modules)
+			aKept()
+			if got := gitLine(checkout, "symbolic-ref", "HEAD"); got != "refs/heads/seed" {
+				t.Fatalf("HEAD = %s after the refusal", got)
+			}
+		}
+	}
+	t.Fatalf("unknown case %s", name)
+	return nil
+}
+
+var inPlaceRestoreCases = []string{
+	"tracked file", "tracked link", "tracked link loop", "untracked link", "alias registration", "live behind a link",
+	"foreign file behind a tracked link", "foreign folder behind a tracked link",
+	"live behind a tracked link", "relative live behind a tracked link", "submodules below a tracked link",
+}
+
+// The stale registrations are removed before the checkout is restored, when
+// what stands above a nested worktree's path may still be what the checkout
+// replaces. They are matched by the path their gitdir file names, as Git
+// matches a duplicate, and never through a link, so a link cannot make
+// another worktree's registration match, and a refusal comes before any
+// change (#3264).
+func TestAnInPlaceLegacyRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutReplaces(t *testing.T) {
+	t.Parallel()
+	for _, name := range inPlaceRestoreCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			spec, _ := checkpointFixture(t, temp)
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			gitLine(repo, "worktree", "add", "-b", "lane", filepath.Join(repo, ".mj", "lanes", "a"))
+			gitLine(repo, "worktree", "add", "--detach", filepath.Join(repo, "sub", "b"))
+			snapshot := checkpointMust(CollectGitSnapshot(SystemGit{}, repo, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "app", History: GitHistoryModeNoBundle{},
+			}))(t)
+			if len(snapshot.LinkedWorktrees) != 2 {
+				t.Fatalf("captured worktrees = %d", len(snapshot.LinkedWorktrees))
+			}
+			check := inPlaceRestoreCase(t, repo, repo, temp, name)
+			check(RestoreGitSnapshot(SystemGit{}, repo, &snapshot))
+		})
+	}
+}
+
+// TestAnInPlaceLegacyRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutReplaces
+// for an origin-delta snapshot.
+func TestAnInPlaceSnapshotRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutReplaces(t *testing.T) {
+	t.Parallel()
+	for _, name := range inPlaceRestoreCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			root := filepath.Join(r.temp, "root")
+			snapGit(r.checkout, "worktree", "add", "-b", "managed", root)
+			snapGit(root, "worktree", "add", "-b", "lane", filepath.Join(root, ".mj", "lanes", "a"))
+			snapGit(root, "worktree", "add", "--detach", filepath.Join(root, "sub", "b"))
+			snapshot := snapMust(CaptureWorkspaceSnapshot(fileGit{}, root, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil))
+			if len(snapshot.Metadata.Worktrees) != 2 {
+				t.Fatalf("captured worktrees = %d", len(snapshot.Metadata.Worktrees))
+			}
+			check := inPlaceRestoreCase(t, r.checkout, root, r.temp, name)
+			_, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, root)
+			check(err)
+		})
+	}
+}
+
+func TestCheckpointTransportUploadPack(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"configured", "explicit", "accepted"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			other := filepath.Join(r.temp, "other.git")
+			snapGit(r.temp, "clone", "--bare", r.origin, other)
+			// Only the selected remote has this tip, forcing an object fetch.
+			tip := snapGit(r.origin, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream")
+			snapGit(r.origin, "update-ref", "refs/heads/main", tip)
+
+			log := logOriginUploadPack(r)
+			input := RawSnapshotInput("workspace", r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack"))
+			if source != "configured" {
+				snapGit(r.checkout, "remote", "set-url", "origin", other)
+				if source == "explicit" {
+					input.Exclusions = ExclusionSource{Kind: ExclusionSourceRemote, Remote: r.origin}
+				} else {
+					input.OriginOverride = &r.origin
+				}
+			}
+			inventory := snapMust(repositoryInventory(fileGit{}, input, source == "accepted"))
+			var want string
+			if source == "configured" {
+				snapGit(r.checkout, "remote", "set-url", "origin", other)
+				snapGit(r.checkout, "config", "remote.origin.uploadpack", "false")
+				want = strings.Repeat(r.origin+"\n", 2) // ls-remote and fetch
+			}
+			var packs []string
+			snapMust(capturePreparedWorkspace(fileGit{}, input, anyConsent(), nil, repositoryKey(input.ID), &packs, inventory))
+			if got := string(snapMust(os.ReadFile(log))); got != want {
+				t.Errorf("origin upload-pack calls %q, want %q", got, want)
+			}
+			snapGit(r.checkout, "cat-file", "-e", tip)
+		})
+	}
+}
+
+func logOriginUploadPack(r *snapRepo) string {
+	wrapper := filepath.Join(r.temp, "upload pack")
+	log := wrapper + ".log"
+	snapMustDo(os.WriteFile(log, nil, 0o600))
+	snapMustDo(os.WriteFile(wrapper, []byte(`echo "$1" >> "$0.log"
+exec git-upload-pack "$@"
+`), 0o600))
+	snapGit(r.checkout, "config", "remote.origin.uploadpack", "sh "+core.PosixQuote(wrapper))
+	return log
+}
+
+func TestLiveCaptureRedirectedAcceptedOrigin(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	log := logOriginUploadPack(r)
+	redirected := filepath.Join(r.temp, "redirected.git")
+	snapGit(r.temp, "init", "--bare", redirected)
+
+	snapGit(r.checkout, "remote", "set-url", "origin", "alias:repo.git")
+	snapGit(r.checkout, "config", "url."+r.origin+".insteadOf", "alias:repo.git")
+	snapGit(r.checkout, "config", "url."+redirected+".insteadOf", r.origin)
+
+	accepted := r.origin
+	snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout,
+		filepath.Join(r.temp, "accepted.pack"), &accepted, nil, nil, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
+		t.Errorf("recorded origin = %v, want %q", got, accepted)
+	}
+	if got := string(snapMust(os.ReadFile(log))); got != "" {
+		t.Errorf("origin upload-pack calls %q, want none", got)
+	}
+
+	fresh := filepath.Join(r.temp, "fresh")
+	snapGit(r.temp, "init", "--initial-branch=main", fresh)
+	snapGit(fresh, "config", "url."+redirected+".insteadOf", accepted)
+	checkFreshRestore(t, r, snapshot, fresh)
+}
+
+func checkFreshRestore(t *testing.T, r *snapRepo, snapshot WorkspaceSnapshot, fresh string) {
+	t.Helper()
+	if _, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, fresh); err != nil {
+		t.Fatalf("restore into fresh repository: %v", err)
+	}
+	if got, want := snapGit(fresh, "rev-parse", "HEAD"), snapGit(r.checkout, "rev-parse", "HEAD"); got != want {
+		t.Errorf("restored HEAD = %s, want checkout HEAD %s", got, want)
+	}
+}
+
+func configurePrivateOrigin(r *snapRepo, url, rules string) {
+	snapGit(r.checkout, "config", "--unset", "remote.origin.url")
+	config := filepath.Join(r.temp, "private.config")
+	data := fmt.Sprintf("[remote \"origin\"]\nurl = %s\n%s", url, rules)
+	snapMustDo(os.WriteFile(config, []byte(data), 0o600))
+	snapGit(r.checkout, "config", "include.path", config)
+}
+
+func TestLiveCaptureCredentialedRewrite(t *testing.T) {
+	t.Parallel()
+	for _, preferOverride := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preferOverride=%t", preferOverride), func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			log := logOriginUploadPack(r)
+			redirected := filepath.Join(r.temp, "redirected.git")
+			snapGit(r.temp, "init", "--bare", redirected)
+			accepted := "http://127.0.0.1:1/repo.git"
+			const configured = "http://token:secret@127.0.0.1:1/repo.git"
+			configurePrivateOrigin(r, configured, fmt.Sprintf("[url %q]\ninsteadOf = %s\n", r.origin, configured))
+			snapGit(r.checkout, "config", "url."+redirected+".insteadOf", accepted)
+
+			var override *string
+			wantOrigin, wantCalls := r.origin, r.origin+"\n"
+			if preferOverride {
+				override = &accepted
+				wantOrigin, wantCalls = accepted, ""
+			}
+			snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout,
+				filepath.Join(r.temp, "accepted.pack"), override, nil, nil, preferOverride, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snapshot.Metadata.OriginURL; got == nil || *got != wantOrigin {
+				t.Errorf("expected recorded origin %q", wantOrigin)
+			}
+			if got := string(snapMust(os.ReadFile(log))); got != wantCalls {
+				t.Errorf("origin upload-pack calls %q, want %q", got, wantCalls)
+			}
+
+			fresh := filepath.Join(r.temp, "fresh")
+			snapGit(r.temp, "init", "--initial-branch=main", fresh)
+			snapGit(fresh, "config", "url."+redirected+".insteadOf", accepted)
+			checkFreshRestore(t, r, snapshot, fresh)
+		})
+	}
+}
+
+func configureLocalSSH(r *snapRepo, repo string) {
+	host, upload := "token@example.invalid", "git-upload-pack"
+	if repo == r.checkout {
+		host = "token:secret@example.invalid"
+		upload = snapGit(repo, "config", "remote.origin.uploadpack")
+	}
+	wrapper := filepath.Join(repo, ".git", "ssh")
+	script := fmt.Sprintf(`set -eu
+test "$1" = %s
+test "$2" = %s
+exec %s %s
+`, core.PosixQuote(host), core.PosixQuote(upload+" '/repo.git'"), upload, core.PosixQuote(r.origin))
+	snapMustDo(os.WriteFile(wrapper, []byte(script), 0o600))
+	snapGit(repo, "config", "ssh.variant", "simple")
+	snapGit(repo, "config", "core.sshCommand", "sh "+core.PosixQuote(wrapper))
+}
+
+func TestLiveCaptureAcceptedTransport(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"matching", "credentials", "alias", "repointed", "relative collision"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			log := logOriginUploadPack(r)
+			accepted := r.origin
+			want := r.origin + "\n"
+			switch source {
+			case "credentials":
+				accepted = "ssh://token@example.invalid/repo.git"
+				configurePrivateOrigin(r, "ssh://token:secret@example.invalid/repo.git", "")
+				configureLocalSSH(r, r.checkout)
+			case "alias":
+				snapGit(r.checkout, "remote", "set-url", "origin", "mirror:repo.git")
+				snapGit(r.checkout, "config", "url."+r.origin+".insteadOf", "mirror:repo.git")
+			case "repointed":
+				snapGit(r.checkout, "remote", "set-url", "origin", filepath.Join(r.temp, "other.git"))
+				want = ""
+			case "relative collision":
+				configureCollidingRelativeOrigin(t, r)
+				want = ""
+			}
+			snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "accepted.pack"),
+				&accepted, nil, nil, true, false)
+			if got := string(snapMust(os.ReadFile(log))); got != want {
+				t.Errorf("origin upload-pack calls %q, want %q", got, want)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
+				t.Errorf("expected recorded origin %q", accepted)
+			}
+			if source == "credentials" {
+				fresh := filepath.Join(r.temp, "fresh")
+				snapGit(r.temp, "init", "--initial-branch=main", fresh)
+				configureLocalSSH(r, fresh)
+				checkFreshRestore(t, r, snapshot, fresh)
+			}
+		})
 	}
 }

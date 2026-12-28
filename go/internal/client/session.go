@@ -27,6 +27,13 @@ type ManagedSessionView struct {
 	// a real reconnect from a routine update.
 	ConnectionGeneration uint64
 	Error                *wiretypes.ViewError
+	// WorkspaceMissing marks a TargetMissing Error published because the
+	// worker's working directory is missing. The daemon then records the
+	// session's error worded from its recovery copy. It stays in this process.
+	WorkspaceMissing bool `json:"-"`
+	// TailRevision tracks transcript row changes in the terminal feed,
+	// including presentation changes with no new relay event.
+	TailRevision uint64 `json:"-"`
 }
 
 // RelayConnectivity distinguishes a pending first report from a lost worker.
@@ -364,9 +371,10 @@ type TranscriptHistoryBackend interface {
 // GithubTokenBackend is the optional SessionHandleBackend method that makes
 // the worker hold the GitHub token a controller-owned operation resolved, or
 // no token when it is nil, before that operation needs the newest
-// credential. Without it the refresh is unavailable.
+// credential. An unreachable worker's actor runs writeRoot in place of
+// the relay operation. Without this backend the refresh is unavailable.
 type GithubTokenBackend interface {
-	SyncGithubToken(ctx context.Context, token *string) error
+	SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error
 }
 
 // SubagentClaimBackend is the optional SessionHandleBackend method that
@@ -593,9 +601,9 @@ func (h SessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID 
 	return h.backend.StopBackgroundTask(ctx, backgroundTaskID)
 }
 
-func (h SessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
+func (h SessionHandle) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
 	if github, ok := h.backend.(GithubTokenBackend); ok {
-		return github.SyncGithubToken(ctx, token)
+		return github.SyncGithubToken(ctx, token, writeRoot)
 	}
 	return errors.New("GitHub token refresh is unavailable")
 }

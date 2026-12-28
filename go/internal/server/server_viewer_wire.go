@@ -70,7 +70,7 @@ var metadataFields = [...]string{
 // `container_upgrade_supported`, `resource_allocation`, `created_at`,
 // `updated_at`, `has_error`, `configuration_issue`, `launch_error`,
 // `launch_error_kind`,
-// `storage_problem`, `project_label`, `display_location`, `lifecycle`,
+// `storage_problem`, `review_unavailable`, `push_unavailable`, `project_label`, `display_location`, `lifecycle`,
 // `transitioning`, `waking`, `verdict`, `last_activity_at_ms`, `last_message_at_ms`,
 // `capacity_retry`, `retry_assessment_pending`,
 // `question_message`,
@@ -110,6 +110,8 @@ var summaryFields = []string{
 	"launch_error",
 	"launch_error_kind",
 	"storage_problem",
+	"review_unavailable",
+	"push_unavailable",
 	"project_label",
 	"display_location",
 	"lifecycle",
@@ -151,7 +153,10 @@ func isBrowserFeedStopped(row *ViewerSession) bool {
 }
 
 func viewerSuspendedRow(row *ViewerSession) bool {
-	return row != nil && row.SubagentParentID == nil && (row.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended || row.Capabilities.Resume)
+	return row != nil && row.SubagentParentID == nil && (row.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended ||
+		row.Capabilities.Resume ||
+		(row.State == core.SessionStateLost.AsStr() && row.Verdict.RecoveryHold() == core.RecoveryHoldFailedDestroy) ||
+		(row.State == core.SessionStateError.AsStr() && row.Verdict.RecoveryHold() != core.RecoveryHoldNone))
 }
 
 func viewerStoppedRoot(row *ViewerSession) bool {
@@ -496,7 +501,8 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 //
 // The notices and the questions in Priority are worded in language, the language
 // of the browser it is for. The browser draws Priority's text as it is, so it is
-// drawn as the terminal draws it (PriorityItem.Drawn).
+// drawn as the terminal draws it (PriorityItem.Drawn), and the launch failures'
+// errors have their controls escaped as Priority's launch errors do.
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
 		PriorityNotifications:   snapshot.PriorityNotifications.In(language).Drawn(),
@@ -525,7 +531,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 		Bundles:                 snapshot.Bundles,
 		ReviewConfig:            snapshot.ReviewConfig,
 		Capacity:                snapshot.Capacity,
-		LaunchFailures:          snapshot.LaunchFailures,
+		LaunchFailures:          launchFailuresDrawn(snapshot.LaunchFailures),
 		Notices:                 wiretypes.NoticesIn(snapshot.Notices, language),
 	}, "viewer metadata")
 }

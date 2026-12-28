@@ -66,6 +66,23 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 	return controller
 }
 
+// moveKeepDirReply is Git's reply to each of resolveMoveKeepDir's commands
+// for a session whose directory is the top level of the checkout /source.
+// The top level and the prefix are asked for in separate commands (#3297).
+func moveKeepDirReply(t *testing.T, command *core.CommandSpec) core.CommandOutput {
+	t.Helper()
+	if n := len(command.Args); n >= 2 && command.Args[n-2] == "rev-parse" {
+		switch command.Args[n-1] {
+		case "--show-toplevel":
+			return core.CommandOutput{Stdout: []byte("/source\n")}
+		case "--show-prefix":
+			return core.CommandOutput{Stdout: []byte("\n")}
+		}
+	}
+	t.Errorf("keep-directory lookup ran %q, want rev-parse --show-toplevel or --show-prefix", command.Args)
+	return core.CommandOutput{Status: 128, Stderr: []byte("unexpected keep-directory command")}
+}
+
 type topLevelWakeTarget struct {
 	*wakeTarget
 	started     bool
@@ -85,22 +102,21 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		return core.ProcessExecutor{}.Execute(command)
 	case "resolve checkout top level for session keep directory":
 		w.recordPurpose(command.Purpose)
-		return core.CommandOutput{Stdout: []byte("\n/source\n")}, nil
+		return moveKeepDirReply(w.t, command), nil
 	case "start detached Mjolnir worker":
 		if w.failCapture {
 			return core.CommandOutput{}, fmt.Errorf("injected parked capture start failure")
 		}
 	case "check for Mjolnir Docker session container":
 		w.recordPurpose(command.Purpose)
-		return core.CommandOutput{}, nil
+		return dockerListing(w.t, core.LatchRelaySession), nil
 	case "inspect Mjolnir Docker session container":
 		w.recordPurpose(command.Purpose)
 		status := "exited"
 		if w.started {
 			status = "running"
 		}
-		data, err := json.Marshal([]any{map[string]any{"Config": map[string]any{"Labels": map[string]string{core.ManagedLabel: "true", core.SessionLabel: core.LatchRelaySession}}, "State": map[string]string{"Status": status}}})
-		return core.CommandOutput{Stdout: data}, err
+		return recoveryInspect(w.t, core.LatchRelaySession, core.LatchRelaySession, status), nil
 	case "start stopped Mjolnir Docker session container":
 		w.recordPurpose(command.Purpose)
 		w.started = true
@@ -217,7 +233,7 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			t.Errorf("wake accepted with state %v, boot intent %v, commands %v", accepted.State, intent, executor.recordedPurposes())
 		}
 	}
-	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, onLaunched, executor, prepareTestWake(t, &controller, ctx, executor)))
+	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, onLaunched, executor, prepareTestWake(t, &controller, ctx, executor), nil))
 	if launches != 1 {
 		t.Fatalf("the wake was accepted %d times", launches)
 	}
@@ -269,6 +285,9 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		{"removing", checkpoint, core.SessionStateError, "Resume the session"},
 	} {
 		record := parked
+		if test.container == "removing" {
+			parkDuringRemoval(&controller, &record)
+		}
 		record.Checkpoint = test.checkpoint
 		requireNoError(t, store.SaveSession(&record))
 		controller.State.Sessions.Insert(record.ID, record)
@@ -280,7 +299,7 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		if err == nil || !strings.Contains(err.Error(), test.advice) || errors.Is(err, targets.ErrContainerRemovalInterrupted) != (test.container == "removing") {
 			t.Fatalf("suspend of a %s container with a recovery copy %v: %v, want advice %q", test.container, test.checkpoint != nil, err, test.advice)
 		}
-		err = controller.UnparkSession(context.Background(), &admission, record.ID, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
+		err = controller.UnparkSession(context.Background(), &admission, record.ID, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor), nil)
 		if err == nil || !strings.Contains(err.Error(), test.advice) || errors.Is(err, targets.ErrContainerRemovalInterrupted) != (test.container == "removing") {
 			t.Fatalf("wake of a %s container: %v, want advice %q", test.container, err, test.advice)
 		}
@@ -309,7 +328,7 @@ func TestUnparkTopLevelFailureRollsBackWithoutChildRecord(t *testing.T) {
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
 	executor.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: failedBootMarkerAbsent}
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
+	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor), nil)
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("wake error = %v", err)
 	}
@@ -833,7 +852,7 @@ func TestUnparkTerminatedEc2HostWithoutSSH(t *testing.T) {
 		controller := loadedParkController(t)
 		executor := newWakeTarget(t)
 		admission := store.SessionAdmission(session.ID)
-		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, nil, executor, controller.PrepareWake(t.Context(), session.ID, executor))
+		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, nil, executor, controller.PrepareWake(t.Context(), session.ID, executor), nil)
 		var refusal core.Refusal
 		if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this session was terminated") || !strings.Contains(err.Error(), tc.advice) {
 			t.Fatalf("wake: %v", err)
@@ -885,7 +904,7 @@ func TestBorrowedTerminatedEc2HostWakeAndStartupCleanupWithoutSSH(t *testing.T) 
 	environments[0].Placement.Runtime = nil
 	store.WorkerTestScope(t.Context(), child.ID, func(ctx context.Context) struct{} {
 		requireNoError(t, stopWorkersInEnvironmentsWithLoss(ctx, child.ID, &controller.Config, executor, []*store.EnvironmentRecord{&environments[0]}, nil))
-		requireNoError(t, controller.CleanupFailedStartupControlled(ctx, child.ID, executor))
+		requireNoError(t, controller.CleanupFailedStartupControlled(ctx, child.ID, executor, nil))
 		return struct{}{}
 	})
 	stored, err := store.ReadDurableSessionRecord(child.ID)
@@ -1012,7 +1031,7 @@ func TestMoveAfterAWakeCapturesTheParkedSourceAgain(t *testing.T) {
 			}
 
 			admission := store.SessionAdmission(id)
-			err = controller.UnparkSession(ctx, &admission, id, nil, nil, executor, prepareTestWake(t, &controller, ctx, executor))
+			err = controller.UnparkSession(ctx, &admission, id, nil, nil, executor, prepareTestWake(t, &controller, ctx, executor), nil)
 			if (err != nil) != mode.wakeDies {
 				t.Fatalf("wake: %v", err)
 			}

@@ -85,13 +85,17 @@ type RuntimeLaunchConfig struct {
 // RuntimeStateUpdate carries records and lifecycle ownership, which must
 // reach the surface in the same frame.
 type RuntimeStateUpdate struct {
-	PriorityNotifications  *core.PriorityNotifications
-	PriorityActivity       *core.PriorityActivity
-	Verdicts               core.SnapshotMap[string, wiretypes.SessionVerdict]
-	SubagentParents        map[string]struct{}
-	OperatorPresence       core.OperatorPresence
-	SessionCPU             core.SnapshotMap[string, wiretypes.SessionCpuView]
-	LaunchPreferences      core.LaunchPreferences
+	PriorityNotifications *core.PriorityNotifications
+	PriorityActivity      *core.PriorityActivity
+	Verdicts              core.SnapshotMap[string, wiretypes.SessionVerdict]
+	SubagentParents       map[string]struct{}
+	OperatorPresence      core.OperatorPresence
+	SessionCPU            core.SnapshotMap[string, wiretypes.SessionCpuView]
+	LaunchPreferences     core.LaunchPreferences
+	// ContainerSizes is the container size remembered for each host. The
+	// feed is the dashboard's only source for it, so a failed read of the
+	// stored metadata cannot leave it stale.
+	ContainerSizes         core.SnapshotMap[string, core.HostContainerSize]
 	NativeAgents           core.SnapshotMap[string, core.NativeAgentView]
 	WorkspaceNames         map[string]string
 	DefaultWorkspaceExists bool

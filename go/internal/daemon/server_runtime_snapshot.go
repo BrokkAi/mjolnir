@@ -51,24 +51,13 @@ func viewerReviews(reviews []wiretypes.RuntimeReviewView) map[string][]wiretypes
 // Project the capacity service's readings and refresh status for the phone.
 func viewerCapacity(metadata *wiretypes.RuntimeMetadata, now uint64) []server.ViewerTargetCapacity {
 	hostCapacities := *metadata.HostCapacities.Get()
-	storageViews := *metadata.Storage.Get()
 	containerCapacities := *metadata.ContainerCapacities.Get()
 	result := make([]server.ViewerTargetCapacity, 0, len(hostCapacities))
 	for i := range hostCapacities {
 		capacity := &hostCapacities[i]
 		reading := &capacity.Reading
-		hosts := map[string]struct{}{}
-		for _, filesystem := range reading.Filesystems {
-			hosts[filesystem.Host] = struct{}{}
-		}
-		var storage []*core.TargetStorageView
-		for j := range storageViews {
-			if _, found := hosts[storageViews[j].Host]; found {
-				storage = append(storage, &storageViews[j])
-			}
-		}
 		row := server.ViewerTargetCapacity{
-			Storage:               server.ViewerTargetStorageList(storage, reading.Kind == core.DeploymentCapacityKindAwsFleet),
+			Storage:               server.ViewerTargetStorageList(reading.StorageViews, reading.Kind == core.DeploymentCapacityKindAwsFleet),
 			ID:                    reading.ID,
 			Label:                 reading.Host,
 			TargetIDs:             reading.TargetIDs,
@@ -115,17 +104,15 @@ type targetContainerSizing struct {
 	source   core.ContainerSizeSource
 }
 
-// snapshotTargetContainerSizing resolves a target's default container size
-// from the bundle default (nil when there is no session or bundle), the
-// target's configured size, the host's remembered size and the host's
-// latest totals, through the one resolver.
-func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity, bundle *core.HostContainerSize) (targetContainerSizing, bool) {
+// snapshotTargetContainerSizing resolves the default container size of
+// targetID, whose template is template, from the bundle default (nil when
+// there is no session or bundle), the target's configured size, the host's
+// remembered size and the totals of the target's budget on its host, through
+// the one resolver.
+func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, targetID string, bundle *core.HostContainerSize) (targetContainerSizing, bool) {
 	var capacity *core.HostContainerCapacity
-	if host != nil {
-		if found, ok := (*metadata.ContainerCapacities.Get())[host.Reading.ID]; ok {
-			value := found.Capacity
-			capacity = &value
-		}
+	if found, ok := wiretypes.ContainerCapacityOf(*metadata.ContainerCapacities.Get(), targetID); ok {
+		capacity = &found
 	}
 	var limits *core.HostContainerSize
 	if capacity != nil {
@@ -140,6 +127,7 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 }
 
 // Turn one lifecycle operation into the projection a phone follows.
+// Leave out lifecycle notices, which can contain private paths and stderr.
 func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperation {
 	var kind server.ViewerOperationKind
 	switch view.Kind {
@@ -178,7 +166,6 @@ func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperatio
 		Kind:                  kind,
 		StartedAtEpochSeconds: view.StartedAtEpochSeconds,
 		Stages:                stages,
-		Notice:                clonedPointer(view.Notice),
 		Cancellable:           view.Cancellable,
 	}
 }
@@ -210,21 +197,24 @@ func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOp
 		}
 	}
 	return server.ViewerSessionCapabilities{
+		StartReview:  verdict.StartReview.Offered(),
+		PushBranch:   verdict.PushBranch.Offered(),
 		ClearContext: live && !mutationBusy && operational != nil && operational.ClearContext,
 		Open: session.ConversationAvailable &&
 			!session.Transitioning &&
 			session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive,
 		// Settled by the caller, which holds the state that defines it.
-		ReadHistory:         false,
-		Prompt:              acceptsInput,
-		RunShell:            acceptsInput,
-		InterruptTurn:       verdict.Interrupt,
-		CancelOperation:     operation != nil && operation.Cancellable,
-		Suspend:             verdict.Stop.Offered(),
-		Destroy:             destroy,
-		DismissNotification: session.NotificationDismissal != nil,
-		Rename:              !session.Transitioning,
-		Resume:              !parked && verdict.Resume.Offered(),
+		ReadHistory:           false,
+		Prompt:                acceptsInput,
+		RunShell:              acceptsInput,
+		InterruptTurn:         verdict.Interrupt,
+		CancelOperation:       operation != nil && operation.Cancellable,
+		Suspend:               verdict.Stop.Offered(),
+		Destroy:               destroy,
+		DismissNotification:   session.NotificationDismissal != nil,
+		Rename:                !session.Transitioning,
+		RetryContainerUpgrade: !parked && verdict.ContainerUpgradeRetry.Offered(),
+		Resume:                !parked && verdict.Resume.Offered(),
 		// A retry finishes the Move that a new one would be refused for.
 		MoveSession: verdict.MoveSession.Offered() || verdict.MoveRetry,
 		SetConfig:   live && attached && facts != nil && !mutationBusy,
@@ -309,7 +299,7 @@ func phoneCommands(session *server.ViewerSession, operational *core.RelayOperati
 			command("plan", "toggle plan mode", argument("message")),
 			command("implement", "leave plan mode and implement", argument("instruction")))
 	}
-	if session.Capabilities.Prompt || session.TurnReview != nil {
+	if session.Capabilities.Prompt || session.Capabilities.StartReview || session.TurnReview != nil {
 		commands = append(commands, command("review", "review the finished turn now, or report how review is configured", argument("status")))
 	}
 	// These names are handled by Mjolnir even when the corresponding control
@@ -406,8 +396,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			continue
 		}
 		target.ResourceAllocationKind = core.ResourceAllocationKindFrom(template)
-		host := hostCapacityForTarget(metadata, target.ID)
-		sizing, ok := snapshotTargetContainerSizing(template, metadata, host, nil)
+		sizing, ok := snapshotTargetContainerSizing(template, metadata, target.ID, nil)
 		if !ok {
 			continue
 		}
@@ -615,6 +604,10 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		session.Verdict = wiretypes.SessionVerdict{}
 		if verdict := verdicts.GetShared(session.ID); verdict != nil {
 			session.Verdict = *verdict
+			session.ResumeSource = verdict.RecoveryAvailable
+			if verdict.RecoveryHold() != core.RecoveryHoldNone {
+				session.FailedLaunchRetry = false
+			}
 		}
 		session.Transitioning = session.Verdict.Transition != nil
 		if session.State == string(core.SessionStateDisconnected) && session.Operation != nil &&
@@ -623,7 +616,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		session.StorageProblem = nil
 		if record := controllerArg.State.Sessions.GetShared(session.ID); record != nil {
-			if storage, err := controllerArg.State.SessionStorage(record); err == nil {
+			if storage, err := controllerArg.State.SessionStorage(record, &controllerArg.Config); err == nil {
 				if problem, ok := storage.ProblemIn(*metadata.Storage.Get()); ok {
 					session.StorageProblem = &problem
 				}

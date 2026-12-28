@@ -41,7 +41,7 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 		return err
 	}
 	if sourceEnvironment != nil {
-		executor.NotifyNotice("Retiring source environment")
+		executor.NotifyNotice(l10n.Msg("Retiring source environment"))
 		// The timer ends with the retirement, before the phase is recorded.
 		err := func() error {
 			timing := newMovePhaseTimer(id, "source environment retirement")
@@ -295,7 +295,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		if err := func() error {
 			startingQueue := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageStarting})
 			defer startingQueue.End()
-			executor.NotifyNotice("Starting queued work")
+			executor.NotifyNotice(l10n.Msg("Starting queued work"))
 			retained := operation.QueueCommandIDsFromPrompts(captured.queuedPrompts)
 			if operation.InPlaceContinuationCommandID != nil {
 				retained[*operation.InPlaceContinuationCommandID] = struct{}{}
@@ -466,13 +466,14 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 		}
 		return selected, &mailbox, nil
 	}
-	loaded, _, queued, err := loadMirrorCut(id, fields)
+	cut, err := loadMirrorCut(id, fields)
 	if err != nil {
 		return nil, nil, err
 	}
+	queued := cut.queue
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
-	if loaded != nil {
-		dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
+	if cut.projection != nil {
+		dedupeMirrorReplayQueuedPrompts(cut.projection, queued, &mailbox)
 	}
 	return queued, &mailbox, nil
 }
@@ -499,27 +500,29 @@ func (c *Controller) validateMoveBundleSources(operation *core.MoveOperation, ma
 	if !found {
 		return nil
 	}
-	var host string
-	if operation.SourceTarget == nil {
-		host = "the source host"
-	} else if core.LocatorNeedsConnection(operation.SourceTarget) {
-		host = core.SessionStoragePathsOf(operation.SourceTarget, operation.Selection.SessionID, nil).Host
-		if host == "" {
-			host = "the source host"
-		}
-	} else {
+	display := core.DisplayURL(origin)
+	// Without a name for the host, the refusal is a sentence of its own, so
+	// that each language words the unnamed host itself.
+	host := ""
+	unnamed := l10n.Msg("Git source %s is reachable only from the source host, and Move clones from the source. Keep the existing environment on the source host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.", display)
+	switch {
+	case operation.SourceTarget == nil:
+	case core.LocatorNeedsConnection(operation.SourceTarget):
+		host = core.SessionStorageHost(operation.SourceTarget, operation.Selection.SessionID)
+	default:
 		// Read the name of the engine host, outside the source container.
 		command := core.NewCommandSpec("hostname", nil).WithPurpose("identify the source container host")
-		host = "the local container host"
+		unnamed = l10n.Msg("Git source %s is reachable only from the local container host, and Move clones from the source. Keep the existing environment on the local container host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.", display)
 		if output, err := executor.Execute(&command); err == nil && output.Status == 0 && utf8.Valid(output.Stdout) {
-			if name := strings.TrimSpace(string(output.Stdout)); name != "" {
-				host = name
-			}
+			host = strings.TrimSpace(string(output.Stdout))
 		}
+	}
+	if host == "" {
+		return core.RefusalPreconditionMsg(unnamed)
 	}
 	return core.RefusalPreconditionf(
 		"Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.",
-		core.DisplayURL(origin), host, host)
+		display, host, host)
 }
 
 func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core.MoveOperation, preparation *core.MovePreparation, manager *sessionruntime.SessionManagerControl, executor core.CommandExecutor) error {
@@ -685,7 +688,8 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 		return err
 	}
 	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil {
-		preflight, err := c.preflightRepositorySources(id, *operation.Selection.TargetTemplateID, true, githubToken, executor)
+		targetID := *operation.Selection.TargetTemplateID
+		preflight, err := c.preflightMoveRepositorySources(session, targetID, githubToken, executor)
 		if err != nil {
 			return err
 		}
@@ -694,4 +698,17 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 		}
 	}
 	return nil
+}
+
+func (c *Controller) preflightMoveRepositorySources(session *core.SessionRecord, targetID string, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
+	environment := c.resumeRetainedEnvironment(context.Background(), session, targetID, nil, executor)
+	// Move checks the checkout after selecting a recovery copy. Only
+	// confirmed absence requires verifying repository sources.
+	observeCheckout := func() resumeObservation {
+		if available, err := resumeCheckoutAvailable(context.Background(), c, session.ID, executor); err == nil && !available {
+			return observationAbsent
+		}
+		return observationUnknown
+	}
+	return c.preflightRepositorySources(session.ID, targetID, githubToken, resumeObservationOf(environment).restoreScope(), observeCheckout, executor)
 }

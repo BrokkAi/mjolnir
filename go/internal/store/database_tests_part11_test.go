@@ -769,7 +769,7 @@ func TestAgentMessageThroughAnOrdinalIgnoresNewerReplies(t *testing.T) {
 	dtOK(t, SaveMaterializedSessionTo(database, &materialized))
 	connection := dtOpen(t, database)
 	through := func(ordinal *uint64) *string {
-		_, text, ok, err := lastMaterializedAgentMessageIn(connection, "session-1", 0, nil, ordinal)
+		_, text, ok, err := lastMaterializedAgentMessageIn(connection, "session-1", 0, ordinal)
 		dtOK(t, err)
 		if !ok {
 			return nil
@@ -1607,7 +1607,7 @@ func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T)
 		Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"earlier report"}}`)},
 		Streaming: false,
 	}
-	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',?1)",
+	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,update_ordinal,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',3,?1)",
 		string(dtMust(databaseMarshalJSON(agent))))
 	for _, key := range []string{"parent-1", "parent-2"} {
 		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('session-1',?1,1,'wake','mailbox-wake-12345678',1)", key)
@@ -1620,6 +1620,25 @@ func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T)
 	dtEqual(t, report.FinalMessage, dtPtr("earlier report"))
 	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
 	dtEqual(t, mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusUnanswered), []string{"parent-1", "parent-2"})
+}
+
+func TestMailboxDeliveryStateProjectsPendingUnpark(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	dtExec(t, connection, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at) VALUES
+		('pending','session-1','{"created_at_ms":1}',1,1,'now',NULL),
+		('quiet','session-1','{"created_at_ms":1}',1,0,'now',NULL),
+		('accepted','session-1','{"created_at_ms":1}',1,1,'now','later'),
+		('merged','session-1','{"created_at_ms":1}',1,1,'now',NULL)`)
+	dtExec(t, connection, `INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms)
+		VALUES ('session-1','merged',0,'wake','prompt',1)`)
+	wakes := map[string]bool{}
+	for _, delivery := range dtMust(LoadProjectedMailboxDeliveries(connection, record.ID)) {
+		wakes[delivery.EventKey] = delivery.WakesRecipient
+	}
+	dtEqual(t, wakes, map[string]bool{"pending": true, "quiet": false, "accepted": false, "merged": true})
 }
 
 func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {

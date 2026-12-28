@@ -104,12 +104,6 @@ func checkpointFixture(t testing.TB, temp string) (CheckpointExportSpec, string)
 	}, output
 }
 
-// cloneRepositorySpecs copies a spec's repository list so a test can change
-// one entry without changing another spec that shares it.
-func cloneRepositorySpecs(specs []CheckpointRepositorySpec) []CheckpointRepositorySpec {
-	return slices.Clone(specs)
-}
-
 // noGit is a runner for a plain project folder, where any Git use is a bug,
 // so it refuses to answer.
 type noGit struct{ t testing.TB }
@@ -261,27 +255,10 @@ func (g *appendDuringGit) Run(repository string, command *GitCommand) (GitOutput
 
 // captureSpecFromExport is the capture spec for the same session, target and
 // repositories as an export spec.
-func captureSpecFromExport(spec *CheckpointExportSpec, stagePath string) CheckpointCaptureSpec {
-	return CheckpointCaptureSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		Session:          spec.Session,
-		Target:           spec.Target,
-		Bundle:           spec.Bundle,
-		RelayRoot:        spec.RelayRoot,
-		HarnessHome:      spec.HarnessHome,
-		WorkspaceRoot:    spec.WorkspaceRoot,
-		Repositories:     cloneRepositorySpecs(spec.Repositories),
-		AllowEmptyNative: false,
-		StagePath:        stagePath,
-		RefreshExisting:  false,
-	}
-}
-
-// Hard-won: 7d68f8bde: the staged copy must own its size when the live source changes at EOF.
-func TestStagedCheckpointPreservesExportContentsAndDefersCanonicalHistory(t *testing.T) {
+func TestCheckpointSealsNativeContentsBeforeGit(t *testing.T) {
 	t.Parallel()
 	temp := t.TempDir()
-	exportSpec, legacyPath := checkpointFixture(t, temp)
+	exportSpec, _ := checkpointFixture(t, temp)
 	largeNative := filepath.Join(exportSpec.HarnessHome, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl")
 	checkpointWriteFile(t, largeNative, []byte(strings.Repeat("n", 128*1024)))
 	// The same stream used by capture can reach EOF just before the harness
@@ -310,75 +287,6 @@ func TestStagedCheckpointPreservesExportContentsAndDefersCanonicalHistory(t *tes
 	}
 	if info := checkpointMust(os.Stat(largeNative))(t); info.Size() <= int64(len(captured)) {
 		t.Fatal("the source did not grow during Git")
-	}
-	checkpointWriteFile(t, largeNative, captured)
-
-	reports := filepath.Join(exportSpec.WorkspaceRoot, core.ReportRootDir, "large-child")
-	checkpointMkdirAll(t, reports)
-	artifact := checkpointMust(os.Create(filepath.Join(reports, "build-artifact")))(t)
-	checkpointNoError(t, artifact.Truncate(int64(core.MaxCheckpointReportBytes+1)))
-	checkpointNoError(t, artifact.Close())
-
-	stagePath := filepath.Join(exportSpec.RelayRoot, "checkpoint-stage-test")
-	captureSpec := captureSpecFromExport(&exportSpec, stagePath)
-	captureJSON := checkpointMust(json.Marshal(captureSpec))(t)
-	if strings.Contains(string(captureJSON), "queued-1") {
-		t.Fatal("canonical history crossed the barrier in the capture request")
-	}
-	capturedStage := checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	if capturedStage.ReusedNative {
-		t.Fatal("a fresh capture reused native history")
-	}
-	if capturedStage.OmittedReports.Files != 1 || capturedStage.OmittedReports.Bytes != core.MaxCheckpointReportBytes+1 {
-		t.Fatalf("omitted reports = %+v", capturedStage.OmittedReports)
-	}
-	if capturedStage.NativeBytes < 128*1024 {
-		t.Fatalf("native bytes = %d", capturedStage.NativeBytes)
-	}
-	if info, err := os.Stat(filepath.Join(stagePath, captureCheckpointStageManifest)); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("stage manifest: %v", err)
-	}
-	nativeStage := filepath.Join(stagePath, "native/00000000")
-	nativeStageModified := checkpointMust(os.Stat(nativeStage))(t).ModTime()
-	refreshSpec := captureSpec
-	refreshSpec.RefreshExisting = true
-	refreshed := checkpointMust(CaptureCheckpoint(&refreshSpec, SystemGit{}))(t)
-	if !refreshed.ReusedNative {
-		t.Fatal("an unchanged prestage was recaptured")
-	}
-	if !reflect.DeepEqual(refreshed.OmittedReports, capturedStage.OmittedReports) {
-		t.Fatalf("omitted reports = %+v, want %+v", refreshed.OmittedReports, capturedStage.OmittedReports)
-	}
-	if refreshed.NativeBytes != capturedStage.NativeBytes {
-		t.Fatalf("native bytes = %d, want %d", refreshed.NativeBytes, capturedStage.NativeBytes)
-	}
-	if modified := checkpointMust(os.Stat(nativeStage))(t).ModTime(); !modified.Equal(nativeStageModified) {
-		t.Fatal("barrier catch-up rewrote unchanged native history")
-	}
-
-	stagedPath := filepath.Join(exportSpec.RelayRoot, "staged.hel.zip")
-	packSpec := CheckpointPackSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		RelayRoot:        exportSpec.RelayRoot,
-		StagePath:        stagePath,
-		CanonicalSession: exportSpec.CanonicalSession,
-		OutputPath:       stagedPath,
-	}
-	packed := checkpointMust(PackCheckpoint(&packSpec))(t)
-	if packed.EventFrontier != exportSpec.CanonicalSession.EventFrontier {
-		t.Fatalf("event frontier = %d", packed.EventFrontier)
-	}
-	if checkpointExists(stagePath) {
-		t.Fatal("consumed stage was not removed")
-	}
-
-	legacy = checkpointMust(ReadArchiveVerified(legacyPath))(t)
-	staged := checkpointMust(ReadArchiveVerified(stagedPath))(t)
-	if !reflect.DeepEqual(staged.Manifest, legacy.Manifest) {
-		t.Fatalf("staged manifest = %+v, want %+v", staged.Manifest, legacy.Manifest)
-	}
-	if !reflect.DeepEqual(staged.Payloads, legacy.Payloads) {
-		t.Fatal("staged payloads differ from the export's")
 	}
 }
 
@@ -423,84 +331,8 @@ func TestLegacyCheckpointStreamsLargeRepositoryAndLinkedWorktreePayloads(t *test
 		dirty = append(dirty, state)
 	}
 
-	stagePath := filepath.Join(spec.RelayRoot, "checkpoint-stage-stream")
-	captured := checkpointMust(CaptureCheckpoint(&CheckpointCaptureSpec{
-		ProtocolVersion:   CheckpointStagingProtocolVersion,
-		Session:           spec.Session,
-		Target:            spec.Target,
-		Bundle:            spec.Bundle,
-		RelayRoot:         spec.RelayRoot,
-		HarnessHome:       spec.HarnessHome,
-		WorkspaceRoot:     spec.WorkspaceRoot,
-		Repositories:      cloneRepositorySpecs(spec.Repositories),
-		ReportDirectories: nil,
-		AllowEmptyNative:  false,
-		StagePath:         stagePath,
-		RefreshExisting:   false,
-	}, SystemGit{}))(t)
-	var stagedManifest checkpointStageManifest
-	checkpointNoError(t, json.Unmarshal(checkpointReadFile(t, filepath.Join(stagePath, captureCheckpointStageManifest)), &stagedManifest))
-	repositories := checkpointMust(readSealedCheckpointRepositories(stagePath, stagedManifest.Repositories))(t)
-	snapshot := &repositories[0]
-	worktree := &snapshot.LinkedWorktrees[0]
-	var payloadBytes uint64
-	for _, payload := range []stagedPayload{
-		snapshot.CommittedBundle,
-		snapshot.StagedPatch,
-		snapshot.UnstagedPatch,
-		snapshot.UntrackedTar,
-		worktree.StagedPatch,
-		worktree.UnstagedPatch,
-		worktree.UntrackedTar,
-	} {
-		if payload.file == nil {
-			t.Fatal("repository payload was buffered in memory")
-		}
-		path := *payload.file
-		if !checkpointPathStartsWith(path, stagePath) {
-			t.Fatalf("%s is outside the stage %s", path, stagePath)
-		}
-		payloadSize := checkpointMust(repositoryPayloadSize(payload))(t)
-		if payloadSize < size {
-			t.Fatalf("%s contains only %d bytes", path, payloadSize)
-		}
-		payloadBytes += payloadSize
-	}
-	if captured.RepositoryBytes != payloadBytes {
-		t.Fatalf("repository bytes = %d, want %d", captured.RepositoryBytes, payloadBytes)
-	}
-
-	atomicPath := filepath.Join(spec.RelayRoot, "atomic.hel.zip")
-	nativeArtifacts := make([]core.NativeArtifact, 0, len(stagedManifest.NativeArtifacts))
-	for _, artifact := range stagedManifest.NativeArtifacts {
-		nativeArtifacts = append(nativeArtifacts, core.NativeArtifact{
-			RelativePath: artifact.RelativePath,
-			Data:         core.NativeArtifactDataFile(filepath.Join(stagePath, artifact.BodyPath)),
-			Mode:         artifact.Mode,
-		})
-	}
-	atomic := checkpointMust(writeArchiveAtomicWithPayloads(atomicPath, &ArchiveInputOf[stagedPayload]{
-		Session:          stagedManifest.Session,
-		Target:           stagedManifest.Target,
-		Bundle:           stagedManifest.Bundle,
-		CanonicalSession: spec.CanonicalSession,
-		NativeArtifacts:  nativeArtifacts,
-		Repositories:     repositories,
-	}))(t)
-	checkpointMust(PackCheckpoint(&CheckpointPackSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		RelayRoot:        spec.RelayRoot,
-		StagePath:        stagePath,
-		CanonicalSession: spec.CanonicalSession,
-		OutputPath:       spec.OutputPath,
-	}))(t)
-	if checkpointExists(stagePath) {
-		t.Fatal("consumed stage was not removed")
-	}
-	verified := checkpointMust(VerifyArchiveStreaming(spec.OutputPath))(t)
-	if !reflect.DeepEqual(verified.Manifest, atomic.Manifest) {
-		t.Fatalf("packed manifest = %+v, want %+v", verified.Manifest, atomic.Manifest)
-	}
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	checkpointMust(VerifyArchiveStreaming(spec.OutputPath))(t)
 
 	restoredRoot := filepath.Join(temp, "restored")
 	checkpointNoError(t, os.Mkdir(restoredRoot, 0o777))
@@ -540,28 +372,6 @@ func TestLegacyCheckpointStreamsLargeRepositoryAndLinkedWorktreePayloads(t *test
 	}
 }
 
-func TestPrestageCatchUpRecapturesNativeHistoryThatChangedBeforeTheBarrier(t *testing.T) {
-	t.Parallel()
-	temp := t.TempDir()
-	exportSpec, _ := checkpointFixture(t, temp)
-	captureSpec := captureSpecFromExport(&exportSpec, filepath.Join(exportSpec.RelayRoot, "checkpoint-stage-test"))
-	first := checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	if first.ReusedNative {
-		t.Fatal("a fresh capture reused native history")
-	}
-	rollout := filepath.Join(captureSpec.HarnessHome, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl")
-	checkpointWriteFile(t, rollout, []byte("native changed before barrier"))
-
-	captureSpec.RefreshExisting = true
-	refreshed := checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	if refreshed.ReusedNative {
-		t.Fatal("a changed prestage was reused")
-	}
-	if refreshed.NativeBytes <= first.NativeBytes {
-		t.Fatalf("native bytes = %d, first = %d", refreshed.NativeBytes, first.NativeBytes)
-	}
-}
-
 func TestCheckpointPackagingThroughput(t *testing.T) {
 	t.Parallel()
 	source := os.Getenv("MJ_CHECKPOINT_BENCH_ARCHIVE")
@@ -597,50 +407,6 @@ func TestCheckpointPackagingThroughput(t *testing.T) {
 	}
 	payloadBytes += uint64(len(checkpointMust(json.Marshal(canonicalSession))(t)))
 	readElapsed := time.Since(readStarted)
-	stageFixture := t.TempDir()
-	relayRoot := filepath.Join(stageFixture, "worker")
-	harnessHome := filepath.Join(stageFixture, "harness")
-	workspaceRoot := filepath.Join(stageFixture, "workspace")
-	repositoryRoot := filepath.Join(workspaceRoot, "app")
-	checkpointMkdirAll(t, relayRoot)
-	checkpointMkdirAll(t, harnessHome)
-	checkpointMkdirAll(t, repositoryRoot)
-	for i := range nativeArtifacts {
-		artifact := &nativeArtifacts[i]
-		checkpointNoError(t, writePrivateFile(harnessHome, artifact.RelativePath,
-			checkpointMust(core.NativeArtifactDataBytesOf(artifact.Data))(t), artifact.Mode))
-	}
-	gitLine(repositoryRoot, "init")
-	gitLine(repositoryRoot, "config", "user.email", "hel@example.test")
-	gitLine(repositoryRoot, "config", "user.name", "Hel Test")
-	checkpointWriteFile(t, filepath.Join(repositoryRoot, "README.md"), []byte("benchmark"))
-	gitLine(repositoryRoot, "add", ".")
-	gitLine(repositoryRoot, "commit", "-m", "benchmark")
-	captureSpec := CheckpointCaptureSpec{
-		ProtocolVersion: CheckpointStagingProtocolVersion,
-		Session:         archive.Manifest.Session,
-		Target:          archive.Manifest.Target,
-		Bundle:          archive.Manifest.Bundle,
-		RelayRoot:       relayRoot,
-		HarnessHome:     harnessHome,
-		WorkspaceRoot:   workspaceRoot,
-		Repositories: []CheckpointRepositorySpec{{
-			ID:                  "app",
-			RelativeDestination: "app",
-			Capture:             CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureMetadataOnly},
-		}},
-		AllowEmptyNative: false,
-		StagePath:        filepath.Join(stageFixture, "worker/checkpoint-stage"),
-		RefreshExisting:  false,
-	}
-	prestageStarted := time.Now()
-	checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	prestageElapsed := time.Since(prestageStarted)
-	catchUpStarted := time.Now()
-	catchUp := captureSpec
-	catchUp.RefreshExisting = true
-	checkpointMust(CaptureCheckpoint(&catchUp, SystemGit{}))(t)
-	catchUpElapsed := time.Since(catchUpStarted)
 	output := filepath.Join(t.TempDir(), "benchmark.hel.zip")
 	packStarted := time.Now()
 	checkpointMust(WriteArchiveHashed(output, &ArchiveInput{
@@ -651,8 +417,8 @@ func TestCheckpointPackagingThroughput(t *testing.T) {
 		NativeArtifacts:  nativeArtifacts,
 		Repositories:     repositories,
 	}))(t)
-	fmt.Fprintf(os.Stderr, "checkpoint benchmark: payload_bytes=%d read_ms=%d prestage_ms=%d catch_up_ms=%d pack_ms=%d\n",
-		payloadBytes, readElapsed.Milliseconds(), prestageElapsed.Milliseconds(), catchUpElapsed.Milliseconds(), time.Since(packStarted).Milliseconds())
+	fmt.Fprintf(os.Stderr, "checkpoint benchmark: payload_bytes=%d read_ms=%d pack_ms=%d\n",
+		payloadBytes, readElapsed.Milliseconds(), time.Since(packStarted).Milliseconds())
 }
 
 func TestCodexRootArchiveThroughput(t *testing.T) {
@@ -1010,22 +776,6 @@ func TestCheckpointsCollectMemoryThroughALegacyWorkerProfileLink(t *testing.T) {
 				string(checkpointMust(legacy.Payload(&descriptor))(t)) == body
 		}) {
 			t.Fatalf("states home %v: the memory is missing from the archive", statesHome)
-		}
-
-		stagePath := filepath.Join(spec.RelayRoot, "checkpoint-stage")
-		captureSpec := captureSpecFromExport(&spec, stagePath)
-		checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-		packedPath := filepath.Join(spec.RelayRoot, "packed.zip")
-		checkpointMust(PackCheckpoint(&CheckpointPackSpec{
-			ProtocolVersion:  CheckpointStagingProtocolVersion,
-			RelayRoot:        spec.RelayRoot,
-			StagePath:        stagePath,
-			CanonicalSession: spec.CanonicalSession,
-			OutputPath:       packedPath,
-		}))(t)
-		packed := checkpointMust(ReadArchiveVerified(packedPath))(t)
-		if !reflect.DeepEqual(packed.Manifest, legacy.Manifest) || !reflect.DeepEqual(packed.Payloads, legacy.Payloads) {
-			t.Fatalf("states home %v: the packed archive differs from the export", statesHome)
 		}
 
 		// Accepting the home alias must not relax the memory containment
@@ -1654,7 +1404,7 @@ func TestRestoreCheckpointWithNoticesUsesPrimaryRepositoryRootForOriginDelta(t *
 	// reach the person who resumes. The restore itself adds none.
 	manifest := checkpointMust(ReadCheckpointManifest(spec.OutputPath))(t)
 	if captured := manifest.Repositories[0].Metadata.OriginDelta.Notices; !slices.Equal(notices, captured) ||
-		!slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "(bisect) was not saved") }) {
+		!slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "(project: bisect) was not saved") }) {
 		t.Fatalf("notices %q, want those of the capture %q", notices, captured)
 	}
 	if branch := gitLine(primaryRoot, "symbolic-ref", "--short", "HEAD"); branch != "feature/cross-target" {
@@ -1729,5 +1479,295 @@ func TestAWorkspaceRestoreRefusesABranchBeingRebasedOnlyInAnotherWorktree(t *tes
 				t.Fatal("restore changed the destination")
 			}
 		})
+	}
+}
+
+func TestCloneRestoreKeepsBranchesHeldByOtherWorktrees(t *testing.T) {
+	t.Parallel()
+	// The checkpoint saves B at a commit only B has. Afterwards the branch
+	// "shared" starts from the base with a commit of its own, moved, and the
+	// restore runs into a linked worktree beside the main one.
+	for _, test := range []struct {
+		name string
+		// alias makes B a symbolic ref to shared; otherwise B is moved to
+		// moved, unless holder is "unmoved".
+		alias bool
+		// holder is what the main worktree does: "HEAD" has B as its HEAD,
+		// "shared" has shared, "rebase" is rebasing B, "unmoved" has B at the
+		// saved commit, and "" is detached.
+		holder string
+		// kept: B keeps moved, and its saved commit is pinned and reported.
+		kept bool
+		// headAlias makes the checkpoint's own branch a symbolic ref to
+		// shared, which the restore must refuse to check out.
+		headAlias bool
+	}{
+		{name: "HEAD", holder: "HEAD", kept: true},
+		{name: "rebase", holder: "rebase", kept: true},
+		{name: "unmoved", holder: "unmoved"},
+		{name: "none"},
+		{name: "alias to a held branch", alias: true, holder: "shared", kept: true},
+		{name: "alias held", alias: true, holder: "HEAD", kept: true},
+		{name: "alias held nowhere", alias: true},
+		{name: "checked-out alias", holder: "shared", headAlias: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			spec, path := checkpointFixture(t, temp)
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			head := gitLine(repo, "symbolic-ref", "--short", "HEAD")
+			base := gitLine(repo, "rev-parse", "HEAD")
+			spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: base}
+			gitLine(repo, "switch", "-c", "B")
+			checkpointWriteFile(t, filepath.Join(repo, "b.txt"), []byte("B"))
+			gitLine(repo, "add", "b.txt")
+			gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-m", "B only")
+			saved := gitLine(repo, "rev-parse", "HEAD")
+			gitLine(repo, "switch", head)
+			checkpointMust(ExportCheckpoint(&spec))(t)
+			archive := checkpointMust(ReadArchiveVerified(path))(t)
+			metadata := archive.Manifest.Repositories[0].Metadata
+			if metadata.BaseCommit != base || metadata.SavedRefs["refs/heads/B"] != saved {
+				t.Fatalf("expected clone checkpoint with B at %s, got %+v", saved, metadata)
+			}
+
+			gitLine(repo, "switch", "-c", "shared")
+			checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("later"))
+			gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "later")
+			moved := gitLine(repo, "rev-parse", "HEAD")
+			switch {
+			case test.alias:
+				gitLine(repo, "update-ref", "-d", "refs/heads/B")
+				gitLine(repo, "symbolic-ref", "refs/heads/B", "refs/heads/shared")
+			case test.headAlias:
+				gitLine(repo, "update-ref", "-d", "refs/heads/"+head)
+				gitLine(repo, "symbolic-ref", "refs/heads/"+head, "refs/heads/shared")
+			case test.holder != "unmoved":
+				gitLine(repo, "branch", "-f", "B", moved)
+			}
+			switch test.holder {
+			case "HEAD":
+				gitLine(repo, "symbolic-ref", "HEAD", "refs/heads/B")
+			case "rebase":
+				gitLine(repo, "switch", "B")
+				stopSessionRebaseOnConflict(t, repo)
+			case "unmoved":
+				gitLine(repo, "switch", "B")
+			case "":
+				gitLine(repo, "switch", "--detach")
+			}
+			holderHead := gitLine(repo, "rev-parse", "HEAD")
+			root := filepath.Join(temp, "restore")
+			gitLine(repo, "worktree", "add", "--detach", filepath.Join(root, "app"), base)
+
+			notices, err := restoreRepositoriesFromArchive(path, &archive, root, nil, nil, SystemGit{}, true)
+
+			if test.headAlias {
+				if err == nil || !strings.Contains(err.Error(), "is checked out in another worktree") {
+					t.Fatalf("error = %v", err)
+				}
+			} else {
+				checkpointNoError(t, err)
+			}
+			symbolic := func(name string) string {
+				output, err := runGit(SystemGit{}, repo, []string{"symbolic-ref", "--quiet", name}, nil)
+				checkpointNoError(t, err)
+				return strings.TrimSpace(string(output.Stdout))
+			}
+			if got := gitLine(repo, "rev-parse", "refs/heads/shared"); got != moved {
+				t.Fatalf("shared = %s, want %s", got, moved)
+			}
+			if test.holder != "rebase" && (gitLine(repo, "rev-parse", "HEAD") != holderHead || gitLine(repo, "status", "--porcelain") != "") {
+				t.Fatal("the restore changed the main worktree")
+			}
+			if test.headAlias {
+				if symbolic("refs/heads/"+head) != "refs/heads/shared" {
+					t.Fatalf("the refused restore replaced the symbolic ref %s", head)
+				}
+				return
+			}
+			want, wantSymbolic := saved, ""
+			if test.kept {
+				want = moved
+				if test.alias {
+					wantSymbolic = "refs/heads/shared"
+				}
+			}
+			if got := gitLine(repo, "rev-parse", "refs/heads/B"); got != want || symbolic("refs/heads/B") != wantSymbolic {
+				t.Fatalf("B = %s (symbolic %q), want %s (symbolic %q); saved %s", got, symbolic("refs/heads/B"), want, wantSymbolic, saved)
+			}
+			recovery := gitLine(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/mj/recovery/")
+			if test.kept {
+				ref := "refs/mj/recovery/" + archive.Manifest.Session.ID + "/" + saved
+				if recovery != ref+" "+saved {
+					t.Fatalf("recovery refs = %q, want %s at the saved commit", recovery, ref)
+				}
+				notice := "Kept branch 'B' at " + moved + " instead of restoring its saved commit " + saved + " (saved at " + ref + ")"
+				if !strings.Contains(strings.Join(notices, "\n"), notice) {
+					t.Fatalf("notices %q lack %q", notices, notice)
+				}
+				return
+			}
+			if recovery != "" || slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "branch 'B'") }) {
+				t.Fatalf("recovery refs %q and notices %q for a branch the restore did not skip", recovery, notices)
+			}
+		})
+	}
+}
+
+// A destination already on the restored branch may move it only when no
+// other worktree has it checked out or will move it when its rebase
+// finishes. The destination's own rebase does not count, whether the
+// destination is the main worktree or a linked one.
+func TestAWorkspaceRestoreOntoTheDestinationsOwnBranchChecksTheOtherWorktrees(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// destinationMain restores into the main worktree; otherwise into a
+		// linked one.
+		destinationMain bool
+		// holder is how the branch is held besides the destination's HEAD:
+		// "" not at all, "head" by another worktree's HEAD, "update-refs" by
+		// another worktree's `rebase --update-refs`, "own update-refs" by
+		// the destination's, and "tag" not at all while a tag has its name.
+		holder  string
+		refused bool
+	}{
+		{name: "linked, held nowhere else", holder: ""},
+		{name: "main, held nowhere else", destinationMain: true, holder: ""},
+		{name: "linked, beside a tag of its name", holder: "tag"},
+		{name: "linked, on another worktree's HEAD", holder: "head", refused: true},
+		{name: "main, on another worktree's HEAD", destinationMain: true, holder: "head", refused: true},
+		{name: "linked, in another worktree's update-refs", holder: "update-refs", refused: true},
+		{name: "main, in another worktree's update-refs", destinationMain: true, holder: "update-refs", refused: true},
+		{name: "linked, in its own update-refs", holder: "own update-refs"},
+		{name: "main, in its own update-refs", destinationMain: true, holder: "own update-refs"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			spec, archivePath := checkpointFixture(t, temp)
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			gitLine(repo, "switch", "-c", "mj/session")
+			checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("session"))
+			gitLine(repo, "commit", "-am", "session")
+			saved := gitLine(repo, "rev-parse", "HEAD")
+			checkpointMust(ExportCheckpoint(&spec))(t)
+			// The branch moves on after the checkpoint, and a branch above it
+			// gives a rebase something to carry it along with.
+			checkpointWriteFile(t, filepath.Join(repo, "later.txt"), []byte("later"))
+			gitLine(repo, "add", "later.txt")
+			gitLine(repo, "commit", "-m", "later")
+			moved := gitLine(repo, "rev-parse", "HEAD")
+			gitLine(repo, "switch", "-c", "above")
+			checkpointWriteFile(t, filepath.Join(repo, "above.txt"), []byte("above"))
+			gitLine(repo, "add", "above.txt")
+			gitLine(repo, "commit", "-m", "above")
+			gitLine(repo, "switch", "--detach", moved)
+
+			root, destination, other := spec.WorkspaceRoot, repo, filepath.Join(temp, "other")
+			gitLine(repo, "worktree", "add", "--detach", other, moved)
+			if !test.destinationMain {
+				root = filepath.Join(temp, "restore")
+				destination, other = filepath.Join(root, "app"), repo
+				gitLine(repo, "worktree", "add", "--detach", destination, moved)
+			}
+			// A rebase that stops after its first commit, with the branch
+			// listed in rebase-merge/update-refs and HEAD detached at it.
+			rebase := func(checkout string) {
+				gitLine(checkout, "switch", "above")
+				output, err := runGit(SystemGit{}, checkout,
+					[]string{"rebase", "--update-refs", "--exec", "false", saved}, nil)
+				checkpointNoError(t, err)
+				refs, err := os.ReadFile(gitLine(checkout, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge/update-refs"))
+				if output.Status == 0 || err != nil || !strings.HasPrefix(string(refs), "refs/heads/mj/session\n") ||
+					gitLine(checkout, "rev-parse", "HEAD") != moved {
+					t.Fatalf("expected a stopped rebase holding the branch: %v %q %s", err, refs, output.Stderr)
+				}
+			}
+			switch test.holder {
+			case "head":
+				gitLine(other, "symbolic-ref", "HEAD", "refs/heads/mj/session")
+			case "update-refs":
+				rebase(other)
+			case "own update-refs":
+				rebase(destination)
+			case "tag":
+				gitLine(repo, "tag", "mj/session", moved)
+			}
+			gitLine(destination, "symbolic-ref", "HEAD", "refs/heads/mj/session")
+
+			err := RestoreRepositories(archivePath, root, git231{})
+
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), "is checked out in another worktree") {
+					t.Fatalf("error = %v; branch moved to the saved commit: %v", err,
+						gitLine(repo, "rev-parse", "refs/heads/mj/session") == saved)
+				}
+				if gitLine(repo, "rev-parse", "refs/heads/mj/session") != moved ||
+					gitLine(destination, "symbolic-ref", "HEAD") != "refs/heads/mj/session" ||
+					gitLine(destination, "status", "--porcelain") != "" {
+					t.Fatal("a refused restore changed the branch or the destination")
+				}
+				return
+			}
+			checkpointNoError(t, err)
+			if gitLine(repo, "rev-parse", "refs/heads/mj/session") != saved ||
+				gitLine(destination, "symbolic-ref", "HEAD") != "refs/heads/mj/session" {
+				t.Fatal("the restore did not put the destination on the saved branch commit")
+			}
+		})
+	}
+}
+
+func TestRestoreOntoBranchKeepsArchivedHeadOverSavedBranch(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, path := checkpointFixture(t, temp)
+	repo := filepath.Join(spec.WorkspaceRoot, "app")
+	head := gitLine(repo, "rev-parse", "HEAD")
+	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: head}
+	gitLine(repo, "switch", "-c", "mj/session")
+	checkpointWriteFile(t, filepath.Join(repo, "other.txt"), []byte("only on the saved branch"))
+	gitLine(repo, "add", "other.txt")
+	gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-m", "other work")
+	saved := gitLine(repo, "rev-parse", "HEAD")
+	gitLine(repo, "switch", "-")
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(path))(t)
+	metadata := archive.Manifest.Repositories[0].Metadata
+	if metadata.HeadCommit != head || metadata.SavedRefs["refs/heads/mj/session"] != saved || saved == head {
+		t.Fatalf("expected archive HEAD %s and saved branch %s, got %+v", head, saved, metadata)
+	}
+
+	checkout := filepath.Join(temp, "session")
+	gitLine(repo, "worktree", "add", "-B", "mj/session", checkout, head)
+	notices := checkpointMust(RestoreSingleRepositoryOntoBranch(path, checkout, "mj/session", SystemGit{}))(t)
+	if got := gitLine(checkout, "rev-parse", "refs/heads/mj/session"); got != head {
+		t.Errorf("mj/session = %s, want archived HEAD %s (saved branch %s)", got, head, saved)
+	}
+	if staged := gitLine(checkout, "diff", "--cached", "--name-status"); staged != "" {
+		t.Errorf("clean checkpoint restored with staged changes %q", staged)
+	}
+	recovery := "refs/mj/recovery/" + archive.Manifest.Session.ID + "/" + saved
+	if !strings.Contains(strings.Join(notices, "\n"), recovery) || gitLine(checkout, "rev-parse", recovery) != saved {
+		t.Errorf("expected the displaced tip at %s and a notice, got %q", recovery, notices)
+	}
+}
+
+func TestEnsureBranchAvailableAllowsCurrentCheckoutSymbolicAliases(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	repository := filepath.Join(spec.WorkspaceRoot, "app")
+	gitLine(repository, "branch", "-m", "main")
+	gitLine(repository, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+	gitLine(repository, "symbolic-ref", "HEAD", "refs/heads/alias")
+
+	for _, branch := range []string{"main", "alias"} {
+		if err := ensureBranchAvailableForCheckout(SystemGit{}, repository, branch); err != nil {
+			t.Errorf("ensureBranchAvailableForCheckout(%q): %v", branch, err)
+		}
 	}
 }

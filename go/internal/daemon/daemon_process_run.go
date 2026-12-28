@@ -166,14 +166,11 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	}
 	// Checked before the store is locked so a bad value fails fast and leaves
 	// no daemon state behind.
-	ownerPID, hasOwner, err := ownerPIDToWatch()
+	owner, stopWatching, err := core.ContextUntilFixtureOwnerExits(nil)
 	if err != nil {
 		return err
 	}
-	var owner *uint32
-	if hasOwner {
-		owner = &ownerPID
-	}
+	defer stopWatching()
 	cancellation := newCancellationToken(targets.CoordinatorInstall(nil, nil).Token())
 	opening := time.Now()
 	layout := core.CurrentDataLayout()
@@ -331,7 +328,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
 	logStartupPhase("open the store", opening)
 	var epilogue epilogueClock
-	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogue, owner, cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
+	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogue, owner.Done(), cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
 	cancelToken(cancellation)
 	if epilogue.began.IsZero() {
 		// Initialization failed before the runtime-owned epilogue existed.
@@ -425,7 +422,7 @@ type startupOwnership struct {
 	moveCloses     map[string]struct{}
 }
 
-func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *uint32, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
+func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited <-chan struct{}, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
 	if configErr != nil {
 		return configErr
 	}
@@ -486,9 +483,13 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	loading := time.Now()
 	type loadedSessions struct {
 		controller controller.Controller
-		retiredIDs map[string]struct{}
+		skipReplay map[string]struct{}
 	}
 	loadedState, err := blockingTask(ctx, "prepare persisted daemon sessions", func() (loadedSessions, error) {
+		skipReplay, err := prepareFailedDestroys()
+		if err != nil {
+			return loadedSessions{}, err
+		}
 		state, err := store.LoadState()
 		if err != nil {
 			return loadedSessions{}, err
@@ -512,16 +513,15 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			slog.Warn("retired-harness sessions still own environments; run `mj doctor` for details or `mj destroy --session <id>` to remove one",
 				"count", len(outstanding), "sessions", strings.Join(outstanding, ", "))
 		}
-		retiredIDs := map[string]struct{}{}
 		for index := range retired {
-			retiredIDs[retired[index].SessionID] = struct{}{}
+			skipReplay[retired[index].SessionID] = struct{}{}
 		}
-		return loadedSessions{controller: loaded, retiredIDs: retiredIDs}, nil
+		return loadedSessions{controller: loaded, skipReplay: skipReplay}, nil
 	})
 	if err != nil {
 		return err
 	}
-	loaded, retiredIDs := loadedState.controller, loadedState.retiredIDs
+	loaded, skipReplay := loadedState.controller, loadedState.skipReplay
 	startupConfig := core.DeepClone(loaded.Config)
 	if _, err := core.SpawnBlockingIn(ctx, func() struct{} {
 		syncRoleAssignments(&startupConfig)
@@ -816,8 +816,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			return startupOwnership{}, err
 		}
 		moveOperations := slices.DeleteFunc(recovery.operations, func(operation core.MoveOperation) bool {
-			_, retired := retiredIDs[operation.Selection.SessionID]
-			return retired
+			_, skip := skipReplay[operation.Selection.SessionID]
+			return skip
 		})
 		moves := len(moveOperations)
 		moveSessions := map[string]struct{}{}
@@ -827,7 +827,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		// Prune stale grants before admitting recovered Moves; reconciliation
 		// runs under the daemon lifetime, including idle shutdown.
 		controller.SpawnEC2GrantReconcileBackground(cancellation, map[string]struct{}{})
-		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, retiredIDs)
+		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, skipReplay)
 		if err != nil {
 			return startupOwnership{}, err
 		}
@@ -836,17 +836,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		if err != nil {
 			return startupOwnership{}, err
 		}
-		restartIntents = slices.DeleteFunc(restartIntents, func(intent store.SessionRestartIntent) bool {
-			_, retired := retiredIDs[intent.SessionID]
-			return retired
-		})
-		// Keep held upgrades here too. Suspend recovery refuses to run over a committed upgrade.
+		restartIntents, destroys := state.partitionRestarts(startupActive, restartIntents, skipReplay)
+		maps.Copy(lifecycleOwned, skipReplay)
 		for index := range restartIntents {
 			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
-		}
-		restartIntents, destroys, err := state.partitionRestarts(ctx, startupActive, loaded.State.CloseKinds, restartIntents)
-		if err != nil {
-			return startupOwnership{}, err
 		}
 		restarts := len(restartIntents)
 		restarted, err := state.recoverRestarts(ctx, restartIntents)
@@ -859,8 +852,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			return startupOwnership{}, err
 		}
 		createIntents = slices.DeleteFunc(createIntents, func(intent store.SessionCreateIntent) bool {
-			_, retired := retiredIDs[intent.SessionID]
-			return retired
+			_, skip := skipReplay[intent.SessionID]
+			return skip
 		})
 		creates := len(createIntents)
 		created, err := state.recoverCreates(ctx, cancellation, createIntents)
@@ -894,7 +887,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	delegationServices, delegationTask = delegationSpawn(state, managerControl, *delegationUpdates, cancellation)
 	historyBackend = delegationServices.Backend
 	close(historyReady)
-	apiOptions, apiTask, err := startAPI(ctx, apiListener, apiEndpoint.Token, cancellation, managerControl, state, delegationServices)
+	apiOptions, apiTask, err := startAPI(ctx, apiListener, apiEndpoint.Token, cancellation, managerControl, state, delegationServices, state.revisions)
 	if err != nil {
 		return startupFailed(err)
 	}
@@ -1127,8 +1120,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	_, exitWhenIdle := core.EnvOverrideOS("DAEMON_EXIT_WHEN_IDLE")
 	idleTick, stopIdleTick := startInterval(100 * time.Millisecond)
 	defer stopIdleTick()
-	ownerTick, stopOwnerTick := startInterval(500 * time.Millisecond)
-	defer stopOwnerTick()
 	recoveryTick, stopRecoveryTick := startInterval(250 * time.Millisecond)
 	defer stopRecoveryTick()
 	backgroundPolicyTick, stopBackgroundPolicyTick := startInterval(time.Second)
@@ -1156,7 +1147,9 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		// connection may be unavailable for minutes and must not hold startup
 		// admission after the daemon begins serving.
 		// An accepted origin-delta suspend waits on its worker, which owns the
-		// durable stop request; the next daemon resumes that wait.
+		// durable stop request; the next daemon resumes that wait. Any other
+		// recovery holds startup admission only until its suspend's lifecycle
+		// registers and owns admission itself (recoverSuspension).
 		var upgradeWork *core.UpgradeWork
 		hosts, hostErr := windowsCleanupHosts(ctx, sessionID)
 		deferred := hostErr != nil || len(hosts) != 0
@@ -1165,19 +1158,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		}
 		id := sessionID
 		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
-			defer upgradeWork.Release()
-			recoverCtx, stopRecovering := context.WithCancel(ctx)
-			defer stopRecovering()
-			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
-			var recovered error
-			if deferred {
-				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverSuspension(ctx, id) })
-			} else {
-				recovered = recoveryState.recoverSuspension(recoverCtx, id)
-			}
-			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
-				(deferred && errors.Is(recovered, context.Canceled))) {
-				// A handoff leaves the durable operation for its successor.
+			report, recovered := recoveryState.recoverInterruptedSuspend(ctx, recoveryShutdown, id, deferred, upgradeWork)
+			if !report {
 				return struct{}{}
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
@@ -1209,19 +1191,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		}
 		id := sessionID
 		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
-			defer upgradeWork.Release()
-			recoverCtx, stopRecovering := context.WithCancel(ctx)
-			defer stopRecovering()
-			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
-			var recovered error
-			if deferred {
-				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverDestruction(ctx, id) })
-			} else {
-				recovered = recoveryState.recoverDestruction(recoverCtx, id)
-			}
-			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
-				(deferred && errors.Is(recovered, context.Canceled))) {
-				// A handoff leaves the durable operation for its successor.
+			report, recovered := recoveryState.recoverInterruptedDestroy(ctx, recoveryShutdown, id, deferred, upgradeWork)
+			if !report {
 				return struct{}{}
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
@@ -1461,10 +1432,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			if exitWhenIdle && state.everAttached.Load() {
 				idle = idleTick
 			}
-			var owner <-chan struct{}
-			if ownerPID != nil {
-				owner = ownerTick
-			}
 			select {
 			case <-cancellation.Done():
 				return nil
@@ -1500,12 +1467,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 				if empty {
 					return nil
 				}
-			case <-owner:
-				progress.phase(servingPhaseOwnerCheck)
-				if !client.ProcessIsAlive(*ownerPID) {
-					slog.Info("daemon owner process exited; shutting down", "owner_pid", *ownerPID)
-					return nil
-				}
+			case <-ownerExited:
+				return nil
 			case <-recoveryTick:
 				progress.phase(servingPhaseRecovery)
 				publishBackgroundResults(state, func(yield func(WorkerUpgradeResult) bool) {
@@ -1604,10 +1567,15 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 				}
 				if detail, observedUpdatedAt, missing := state.missingTargetRecord(update.SessionID, &update.View); missing {
 					sessionID := update.SessionID
+					workspaceMissing := update.View.WorkspaceMissing
 					clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
 						// Shutdown cancels this task. An uncommitted write
 						// is rediscovered from the next daemon's actor.
-						state.persistMissingTarget(taskCtx, sessionID, detail, observedUpdatedAt)
+						if workspaceMissing {
+							state.persistMissingWorkspace(taskCtx, sessionID, observedUpdatedAt)
+						} else {
+							state.persistMissingTarget(taskCtx, sessionID, detail, observedUpdatedAt)
+						}
 						return struct{}{}
 					})
 				}
@@ -1761,4 +1729,57 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	epilogue.begin("persist pending Activity").record(&outcome, errorResult(state.drainActivity()))
 	epilogue.begin("release runtime resources")
 	return outcome.Err
+}
+
+func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
+	var skipped bool
+	report, err := runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
+		var err error
+		skipped, err = r.recoverSuspension(ctx, sessionID, hold)
+		return err
+	})
+	if skipped {
+		slog.Debug("startup recovery found no pending close", "session_id", sessionID)
+	}
+	return report && !skipped, err
+}
+
+func (r *RuntimeState) recoverInterruptedDestroy(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
+	var skipped bool
+	report, err := runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
+		var err error
+		skipped, err = r.recoverDestruction(ctx, sessionID, hold)
+		return err
+	})
+	return report && !skipped, err
+}
+
+// runStartupRecovery reports only the final outcome. A handoff refusal made
+// no mutation. If the drain lapses this daemon still owns the durable work.
+// Gate closure or shutdown leaves it for the next daemon without a report.
+func runStartupRecovery(ctx, shutdown context.Context, deferred bool, startupHold *core.UpgradeWork, attempt func(context.Context, *core.UpgradeWork) error) (bool, error) {
+	defer startupHold.Release()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(shutdown, cancel)()
+	if deferred && core.UpgradeWaitForStartupRecovery(ctx) != nil {
+		return false, nil
+	}
+	for ctx.Err() == nil && shutdown.Err() == nil {
+		err := attempt(ctx, startupHold)
+		if err != nil && (ctx.Err() != nil || shutdown.Err() != nil) {
+			return false, nil
+		}
+		if !isUpgradeHandoffRefusal(err) {
+			return true, err
+		}
+		// A handoff waits for every startup hold. The next attempt takes
+		// its own lifecycle admission, as it does after deferred startup.
+		startupHold.Release()
+		startupHold = nil
+		if !core.UpgradeGate().WaitAfterDraining(ctx) {
+			break
+		}
+	}
+	return false, nil
 }

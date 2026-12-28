@@ -87,7 +87,7 @@ func LoginSchemeOf(scheme AuthScheme) LoginScheme {
 		return LoginSchemeNativeFile
 	case AuthSchemeNativeLoginStore:
 		return LoginSchemeNativeStore
-	case AuthSchemeApiKey, AuthSchemeInlineApiKey, AuthSchemeAwsCredentialChain, AuthSchemeCloudProvider, AuthSchemeNoAuthentication:
+	case AuthSchemeApiKey, AuthSchemeInlineApiKey, AuthSchemeAws, AuthSchemeCloudProvider, AuthSchemeNoAuthentication:
 		return LoginSchemeNoFile
 	}
 	panic("unclassified auth scheme")

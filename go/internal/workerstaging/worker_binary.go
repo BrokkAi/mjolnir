@@ -9,10 +9,12 @@ package workerstaging
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"runtime"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -46,8 +48,13 @@ func rustArch() string {
 // isFile is Rust's `Path::is_file`: path exists, after following links, as
 // a regular file.
 func isFile(path string) bool {
+	regular, _ := probeRegularFile(path)
+	return regular
+}
+
+func probeRegularFile(path string) (bool, error) {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
+	return err == nil && info.Mode().IsRegular(), err
 }
 
 // lossyText is Rust's String::from_utf8_lossy for command output.
@@ -73,6 +80,8 @@ func onDedicatedThread[T any](work func() (T, error)) (T, error) {
 	go func() {
 		defer func() {
 			if panicked := recover(); panicked != nil {
+				p := async.CapturePanic(panicked)
+				slog.Error("blocking HTTP thread panicked", "panic", p.Error(), "stack", p.Stack)
 				var zero T
 				done <- outcome{zero, fmt.Errorf("blocking HTTP thread panicked: %s", core.CommandThreadPanicMessage(panicked))}
 			}

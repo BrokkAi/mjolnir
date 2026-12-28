@@ -66,7 +66,7 @@ func (d *DashboardState) BuildCachePreviewed(generation uint64, key any, preview
 	var notice string
 	switch {
 	case err != nil:
-		notice = l10n.F("Could not resolve the build cache defaults: %s", err.Error())
+		notice = l10n.F("Could not resolve the build cache defaults: %s", client.FailureText(err))
 	case preview == nil:
 		notice = l10n.T("This target kind cannot share a build cache.")
 	default:
@@ -86,7 +86,7 @@ func (d *DashboardState) BuildCachePreviewed(generation uint64, key any, preview
 	}
 	var result BuildCachePreviewResult = BuildCachePreviewResultReady{value: preview}
 	if err != nil {
-		result = BuildCachePreviewResultFailed{value: err.Error()}
+		result = BuildCachePreviewResultFailed{value: client.FailureText(err)}
 	}
 	for _, machineID := range machines {
 		dialog.buildCachePreviews[machineID] = BuildCachePreviewState{
@@ -190,9 +190,9 @@ func (d *DashboardState) ArchiveSpacePreviewed(generation uint64, olderThanDays 
 	// carries a failure to measure.
 	var result ArchiveSpacePreviewResult = ArchiveSpacePreviewResultReady{value: preview}
 	if err != nil {
-		notice := l10n.F("Could not measure what sessions use: %s", err.Error())
+		notice := l10n.F("Could not measure what sessions use: %s", client.FailureText(err))
 		dialog.notice = &notice
-		result = ArchiveSpacePreviewResultFailed{value: err.Error()}
+		result = ArchiveSpacePreviewResultFailed{value: client.FailureText(err)}
 	}
 	var key *uint32
 	if olderThanDays != nil {
@@ -232,7 +232,7 @@ func (d *DashboardState) setupPathResolved(generation uint64, draft any, path []
 		field.input.text().SetValue(resolved)
 		applied = dialog.applyPending(path)
 	} else {
-		message := err.Error()
+		message := client.FailureText(err)
 		field.err = &message
 		applied = errors.New(message)
 	}
@@ -286,7 +286,7 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, revie
 				d.SetNotice(l10n.F("Saved — %s", client.ReviewWithoutOracleWarning.T()))
 			}
 		} else {
-			d.SetFailureNotice(l10n.F("Could not save Settings: %s", err.Error()))
+			d.SetFailureNotice(l10n.F("Could not save Settings: %s", client.FailureText(err)))
 		}
 		return
 	}
@@ -327,11 +327,11 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, revie
 	}
 	if dialog := setupDialogMut(d.mode); dialog != nil {
 		dialog.saving = false
-		notice := l10n.F("Could not save: %s", err.Error())
+		notice := l10n.F("Could not save: %s", client.FailureText(err))
 		dialog.notice = &notice
 		dialog.prepare()
 	} else {
-		d.SetFailureNotice(err.Error())
+		d.SetFailureNotice(client.FailureText(err))
 	}
 }
 
@@ -441,7 +441,7 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 		return
 	}
 	if err != nil {
-		notice := l10n.F("Detection failed: %s", err.Error())
+		notice := l10n.F("Detection failed: %s", client.FailureText(err))
 		dialog.notice = &notice
 		dialog.prepare()
 		return

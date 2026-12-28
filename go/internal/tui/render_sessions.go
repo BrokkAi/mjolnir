@@ -22,11 +22,10 @@ import (
 // folds back into the combined surface's mouse hitboxes once the borrow of
 // the session list has ended.
 //
-// The pairs are Rust's `(usize, Rect)` (an index into ordered_sessions())
-// and `(String, Rect)` (a project key), in the shape DashboardState keeps
-// them.
+// The pairs name what each row drew, a session ID or a project key, in the
+// shape DashboardState keeps them.
 type SessionRowsRendered struct {
-	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
+	sessionRowAreas     []wiretypes.DaemonPair[string, uv.Rectangle]
 	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
 	priorityRowArea     *uv.Rectangle
 }
@@ -140,43 +139,41 @@ func paneSizeControlAreas(area uv.Rectangle, pane SupportPane, maximizeEnabled b
 
 // DrawnSessionRow is one table row of the Sessions pane, already laid out.
 type DrawnSessionRow struct {
-	// session is the index into ordered_sessions() for the session this row
-	// draws.
-	session *int
+	// sessionID is the session this row draws.
+	sessionID string
 	// heading is the project key of the heading this row carries, if it
 	// opens a group.
 	heading *string
 	lines   []chat.Line
-	height  int
 	// spacing is the blank rows drawn under this one, to separate groups.
 	spacing int
 }
 
 // SessionRowsRenderOptions says which form of the Sessions rows to draw.
 type SessionRowsRenderOptions struct {
-	summaryOnly        bool
-	showProjectNumbers bool
-	showSelection      bool
+	summaryOnly         bool
+	showProjectHeadings bool
+	showSelection       bool
 }
 
 // sessionRowsRenderOptionsDashboard is SessionRowsRenderOptions::DASHBOARD,
 // the full pane.
 var sessionRowsRenderOptionsDashboard = SessionRowsRenderOptions{
-	summaryOnly:        false,
-	showProjectNumbers: true,
-	showSelection:      true,
+	summaryOnly:         false,
+	showProjectHeadings: true,
+	showSelection:       true,
 }
 
 // sessionRowsRenderOptionsMinimized is SessionRowsRenderOptions::MINIMIZED,
 // one terse row per session.
 var sessionRowsRenderOptionsMinimized = SessionRowsRenderOptions{
-	summaryOnly:        true,
-	showProjectNumbers: true,
-	showSelection:      true,
+	summaryOnly:         true,
+	showProjectHeadings: true,
+	showSelection:       true,
 }
 
 func (r *DrawnSessionRow) contentHeight() int {
-	return r.height
+	return len(r.lines)
 }
 
 // drawnSessionRows lays the pane out without drawing it, so the layout can
@@ -216,16 +213,12 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 		case SessionsRowPriority:
 			// Drawn pinned above the table, not as one of its rows.
 		case SessionsRowProjectHeading:
-			if !inRange(position) {
+			if !options.showProjectHeadings || !inRange(position) {
 				continue
 			}
-			var number *int
-			if options.showProjectNumbers {
-				number = row.Number
-			}
 			hotkey := ""
-			if number != nil {
-				hotkey = fmt.Sprintf("[%d] ", *number)
+			if row.Number != nil {
+				hotkey = fmt.Sprintf("[%d] ", *row.Number)
 			}
 			// A heading is drawn inside the row beneath it, so the table's
 			// selection index keeps counting sessions and nothing else.
@@ -397,13 +390,11 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 					lines[i].Style = chat.Selection(false).Patch(lines[i].Style)
 				}
 			}
-			sessionIndex := index
 			rows = append(rows, DrawnSessionRow{
-				session: &sessionIndex,
-				heading: headingKey,
-				lines:   lines,
-				height:  presentation.height(),
-				spacing: presentation.spacing,
+				sessionID: session.ID,
+				heading:   headingKey,
+				lines:     lines,
+				spacing:   presentation.spacing,
 			})
 		}
 	}
@@ -1197,7 +1188,7 @@ func (p RowPresentation) height() int {
 
 func rowPresentation(dashboard *DashboardState, session *core.SessionRecord, expanded bool, minimized bool, heading bool) RowPresentation {
 	var form SessionRowForm
-	if _, issue := dashboard.state.Get().ConfigurationIssue(session, dashboard.config.Get()); issue {
+	if _, issue := dashboard.configurationRepairIssue(session); issue {
 		form = SessionRowFormRepair{Hint: expanded && !minimized}
 	} else if kind := dashboard.TransitionKind(session.ID); kind != nil {
 		form = SessionRowFormTransition{Kind: *kind, Failed: false}
@@ -1623,15 +1614,22 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// While a filter is in force, the title ends with a chip that clears it.
 	clear := *dashboard.sessionsFilter.Get() != nil
 	minimized := dashboard.SessionsMinimized()
-	headerHeight := sessionActionsHeight
-	if hasSyncLine {
-		headerHeight++
-	}
 	emptyLines := 1
 	if len(layout.shapes) == 0 && content.Dx() > 0 {
 		emptyLines = max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(content.Dx()), 1)
 	}
-	priorityRows, priorityGap, priorityPadded := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
+	priorityHeight := dashboard.prioritySidebarHeight()
+	layoutPriority := func(withSync bool) (int, int, bool) {
+		return priorityHeaderLayout(area.Dy(), priorityHeight, minimized, withSync, len(layout.shapes) > 0, emptyLines)
+	}
+	syncInHeader := hasSyncLine
+	priorityRows, priorityGap, priorityPadded := layoutPriority(syncInHeader)
+	if syncInHeader && sessionActionsHeight+1+priorityRows+priorityGap >= content.Dy() {
+		// Leave the last list row available for a match or the empty state.
+		syncInHeader = false
+		priorityRows, priorityGap, priorityPadded = layoutPriority(false)
+	}
+	headerHeight := sessionActionsHeight + combinedFlag(syncInHeader)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
@@ -1656,6 +1654,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	badgeLevel, badgeCount, hasBadge := dashboard.sessionsAttentionSummary()
 	block, clearChip := sessionsBlock(focused, filterLabel, area.Dx(), dashboard.PaneSize(SupportPaneSessions),
 		badgeLevel, badgeCount, hasBadge, maximizeEnabled, clear)
+	if hasSyncLine && !syncInHeader && area.Dy() >= 2 {
+		block = block.WithTitleBottom(syncLine)
+	}
 	frame.RenderWidget(block, area)
 	if clearChip != nil {
 		// The title starts one cell in, after the border's corner.
@@ -1663,7 +1664,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		renderSessionsFilterClear(frame, uv.Rect(area.Min.X+1+*clearChip, area.Min.Y, chipWidth, min(area.Dy(), 1)), dashboard)
 	}
 	renderSessionButtons(frame, actionsArea, dashboard)
-	if hasSyncLine {
+	if syncInHeader {
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(syncLine)), uv.Rect(
 			content.Min.X,
 			content.Min.Y+sessionActionsHeight,
@@ -1706,6 +1707,8 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if minimized {
 		options = sessionRowsRenderOptionsMinimized
 	}
+	// A lone line belongs to the clickable session title.
+	options.showProjectHeadings = viewport > 1
 	drawn := drawnSessionRowsInRange(dashboard, layout, options, offset, end)
 	tableRows := make([]TableRow, len(drawn))
 	for i := range drawn {
@@ -1743,16 +1746,14 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 				Second: uv.Rect(rowsArea.Min.X, rowY, rowsArea.Dx(), 1),
 			})
 		}
-		if row.session != nil {
-			sessionY := rowY + headingRows
-			height := max(row.contentHeight()-headingRows, 0)
-			visibleHeight := min(height, max(rowsArea.Max.Y-sessionY, 0))
-			if sessionY < rowsArea.Max.Y && visibleHeight > 0 {
-				rendered.sessionRowAreas = append(rendered.sessionRowAreas, wiretypes.DaemonPair[int, uv.Rectangle]{
-					First:  *row.session,
-					Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), visibleHeight),
-				})
-			}
+		sessionY := rowY + headingRows
+		height := max(row.contentHeight()-headingRows, 0)
+		visibleHeight := min(height, max(rowsArea.Max.Y-sessionY, 0))
+		if sessionY < rowsArea.Max.Y && visibleHeight > 0 {
+			rendered.sessionRowAreas = append(rendered.sessionRowAreas, wiretypes.DaemonPair[string, uv.Rectangle]{
+				First:  row.sessionID,
+				Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), visibleHeight),
+			})
 		}
 		rowY += row.contentHeight() + row.spacing
 	}

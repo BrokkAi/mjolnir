@@ -205,24 +205,47 @@ func (p *preparedImport) register() error {
 		return linkErr
 	}
 	registered := func() error {
+		// The session is recorded before the config lock is released.
+		// RemoveBundle reads the sessions under the same lock, so it either
+		// removes the project before the import checks it, or sees the
+		// imported session and refuses. A session in a project directory
+		// does not keep its project from removal (BundleUsers), so it needs
+		// no check. Lock order is config lock, then the SQLite writer.
+		if bundle != nil && bundle.BundleID != session.BundleID {
+			return core.RefusalUnusablef("The import names project %s for a session recorded under project %s, so no session was created.",
+				core.RustDebugString(bundle.BundleID), core.RustDebugString(session.BundleID))
+		}
+		if bundle == nil && (session.BundleID == "" || session.ProjectDirectory != nil) {
+			return store.SaveImportedSession(session, &materialized)
+		}
+		fresh, guard, err := core.ConfigLoadLocked()
+		if err != nil {
+			return err
+		}
+		defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+		bundleID, want := session.BundleID, (*core.ProjectBundle)(nil)
 		if bundle != nil {
-			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-				existing, found := config.Bundles[bundle.BundleID]
-				if !found {
-					config.ReplaceBundle(bundle.BundleID, bundle.Bundle)
-					return struct{}{}, nil
-				}
-				// An older client omits cpus/memory; that is not a change.
-				// Repository identity decides, and the configured entry
-				// (with its sizing) is kept untouched.
-				if !existing.SameRepositoryDefinition(bundle.Bundle) {
-					return struct{}{}, fmt.Errorf("bundle %s changed during import; retry the import", core.RustDebugString(bundle.BundleID))
-				}
+			want = &bundle.Bundle
+		} else if session.Project != nil {
+			want = &session.Project.Bundle
+		}
+		existing, found := fresh.Bundles[bundleID]
+		switch {
+		case !found && bundle == nil:
+			return core.RefusalPreconditionf(
+				"Project %s was removed while the session was being imported, so no session was created.", core.RustDebugString(bundleID))
+		case !found:
+			if _, _, err := core.ConfigUpdateLocked(guard, func(config *core.Config) (struct{}, error) {
+				config.ReplaceBundle(bundleID, *want)
 				return struct{}{}, nil
-			})
-			if err != nil {
+			}); err != nil {
 				return err
 			}
+		case want != nil && !existing.SameRepositoryDefinition(*want):
+			// An older client omits cpus/memory; that is not a change.
+			// Repository identity decides, and the configured entry (with
+			// its sizing) is kept untouched.
+			return fmt.Errorf("bundle %s changed during import; retry the import", core.RustDebugString(bundleID))
 		}
 		return store.SaveImportedSession(session, &materialized)
 	}()

@@ -28,7 +28,8 @@ func TestARestartWaitsOnAFullWorkingDirectoryButNotOnAFullBuildCache(t *testing.
 		state := core.NewStateState()
 		state.Sessions.Insert(session.ID, session)
 		state.EnvironmentOwners.Insert(session.ID, session.ID)
-		storage, err := state.SessionStorage(&session)
+		config := core.DefaultConfig()
+		storage, err := state.SessionStorage(&session, &config)
 		if err != nil {
 			t.Fatal(err)
 		}

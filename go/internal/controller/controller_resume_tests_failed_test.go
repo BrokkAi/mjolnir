@@ -24,7 +24,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -215,7 +217,7 @@ func TestLostBundleSessionsReachResumeCompatibilityBeforeTheRecordChanges(t *tes
 	if err == nil {
 		t.Fatal("resuming onto a retired EC2 target succeeded")
 	}
-	if !strings.Contains(alternateErrorText(err), core.LegacyEC2TargetNotice) {
+	if !strings.Contains(alternateErrorText(err), core.LegacyEC2TargetRefusal().Message()) {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
 	if got := *controller.State.Sessions.GetShared(sessionID); !reflect.DeepEqual(got, previous) {
@@ -604,6 +606,32 @@ func TestFailedResumeProvisioningPreservesCheckpointAndProjectionLineage(t *test
 	failedRequireSameJSON(t, "durable projection", *loaded, expectedProjection)
 }
 
+type rollbackNoticeRecorder struct {
+	core.CommandExecutor
+	retained []string
+}
+
+func (r *rollbackNoticeRecorder) ReportSessionNotice(notice core.SessionNotice) {
+	r.retained = append(r.retained, notice.Words.English())
+}
+
+func TestRollbackNoticesThroughExecutorViews(t *testing.T) {
+	var progress noticeRecorder
+	recorder := rollbackNoticeRecorder{CommandExecutor: &progress}
+	view := core.NewWithoutDeadline(core.NewCleanupTimeout(core.NewShutdownOnly(&recorder), time.Second))
+	defer view.End()
+	cross := &crossHarnessProvisionExecutor[*core.WithoutDeadline]{inner: view, cancellation: t.Context()}
+	staged := newStagedExecutor(cross, core.ProvisionStage{Kind: core.ProvisionStageCloning})
+	defer staged.End()
+
+	core.NotifySessionNotice(&staged, l10n.Msg("cleanup warning"))
+	staged.NotifyNotice(l10n.Msg("progress"))
+	core.NotifySessionNotice(&progress, l10n.Msg("plain executor warning"))
+	if !slices.Equal(recorder.retained, []string{"cleanup warning"}) || !slices.Equal(progress.notices, []string{"progress", "plain executor warning"}) {
+		t.Fatalf("retained=%q progress=%q", recorder.retained, progress.notices)
+	}
+}
+
 func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	mirrorCase, inChild := os.LookupEnv(failedRetiredWorktreeResumeChild)
 	if !inChild {
@@ -676,6 +704,21 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	_, err := store.PublishTestGeneration(sessionID, 1, 0, "bad", mirrorJSON, false)
 	requireNoError(t, err)
 
+	// The local mbx release runs through a POSIX shell.
+	var progress noticeRecorder
+	executor.notice = func(notice string) { progress.notices = append(progress.notices, notice) }
+	recorder := rollbackNoticeRecorder{CommandExecutor: executor}
+	if runtime.GOOS != "windows" {
+		bin := t.TempDir()
+		core.InstallScriptOnlyFake(bin, "mbx", `#!/bin/sh
+[ "$1" = --version ] && exit 0
+echo "rollback cache failure" >&2
+exit 1
+`)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Cleanup(buildcache.EnableForTest())
+	}
+
 	err = store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {
 		_, err := controller.ResumeSessionControlled(
 			ctx,
@@ -683,7 +726,7 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 			"codex",
 			"local-bare",
 			store.SessionResumeOptions{},
-			executor,
+			&recorder,
 		)
 		return err
 	})
@@ -691,7 +734,7 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 		t.Fatal("a resume that stopped after recreating the checkout succeeded")
 	}
 
-	if !strings.Contains(alternateErrorText(err), "stop after recreating the checkout") {
+	if got := alternateErrorText(err); !strings.Contains(got, "stop after recreating the checkout") || strings.Contains(got, "rollback cache failure") {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
 	if _, err := os.Stat(worktree.WorktreeRoot); err == nil {
@@ -705,6 +748,17 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	requireNoError(t, err)
 	if !output.Status.Success() {
 		t.Fatalf("resume rollback must retain the branch: %s", core.LossyUTF8(output.Stderr))
+	}
+	if runtime.GOOS != "windows" {
+		failures := buildcache.RecentReleaseFailures()
+		if len(failures) != 1 || !strings.Contains(failures[0].Error, "rollback cache failure") {
+			t.Fatalf("expected failed mbx cleanup, got %+v", failures)
+		}
+		if !slices.ContainsFunc(recorder.retained, func(n string) bool {
+			return strings.Contains(n, "rollback cache failure") && strings.Contains(n, "mj doctor")
+		}) {
+			t.Fatalf("Resume cleanup warning: retained=%q progress=%q", recorder.retained, progress.notices)
+		}
 	}
 }
 
@@ -802,7 +856,7 @@ func TestReplacementShutdownRollbackPreservesDurableSource(t *testing.T) {
 		requireNoError(t, store.SaveResumedSession(&current, nil))
 		c, err := ControllerLoad()
 		requireNoError(t, err)
-		failure, err := c.RollbackFailedResume(t.Context(), previous.ID, &previous, nil, false, errors.New("upload interrupted"), preserve)
+		failure, err := c.RollbackFailedResume(t.Context(), previous.ID, &previous, nil, false, errors.New("upload interrupted"), preserve, nil)
 		requireNoError(t, err)
 		got, err := store.ReadDurableSessionRecord(previous.ID)
 		requireNoError(t, err)
@@ -864,6 +918,8 @@ func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
 	parent.HarnessKind = core.HarnessKindClaude
 	parent.LastProfile = "claude"
 	parent.TargetTemplateID = "local-bare"
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	parent.TargetRuntime = &runtimeSettings
 	parent.ProjectDirectory = &checkout
 	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(parentID)}
 	requireNoError(t, store.SaveSession(&parent))
@@ -940,11 +996,14 @@ func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
 func TestMuseResumeWorkspaceRoots(t *testing.T) {
 	const child = "MJ_TEST_MUSE_RESUME_ROOTS"
 	if os.Getenv(child) == "" {
-		runIsolatedChild(t, failedIsolatedTest(t).Env(child, "1").IsolatedStore(t.TempDir()))
+		// The in-place Nitro case reaches the worker preflight, which only
+		// reads the source's build stamp, so it gets the same stamped worker
+		// on every OS; the launcher supplies none on Windows.
+		runIsolatedChild(t, failedIsolatedTest(t).Env(child, "1").Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).IsolatedStore(t.TempDir()))
 		return
 	}
 	archive := WriteNetworkCheckpointArchive(t.TempDir(), failedSessionID, 3)
-	mounts := []core.AdditionalMount{{}}
+	mounts := []core.AdditionalMount{{Source: t.TempDir(), Destination: "/extra", Access: core.MountAccessRo}}
 	for _, tc := range []struct {
 		name, target string
 		roots        string
@@ -958,7 +1017,9 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 		{"single repository Nitro", "nitro", "single", false},
 		{"folder", "other", "folder", false},
 		{"folder Nitro", "nitro", "folder", false},
-		{"saved directories Nitro", "nitro", "directories", true},
+		{"saved directories Nitro", "nitro", "directories", false},
+		{"multi saved directories Nitro", "nitro", "multi directories", true},
+		{"in place applied directories Nitro", "nitro", "applied", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := registrationConfig()
@@ -972,7 +1033,7 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 				session.TargetTemplateID = "local"
 				config.Targets["local"] = core.TargetTemplateLocalBare{}
 			}
-			if tc.roots == "multi" || tc.roots == "folder" {
+			if tc.roots == "multi" || tc.roots == "multi directories" || tc.roots == "folder" {
 				b := config.Bundles[session.BundleID]
 				b.Repositories = append(b.Repositories, core.ProjectRepository{ID: "second", Destination: "second", Github: ctlStr("owner/second")})
 				config.Bundles[session.BundleID] = b
@@ -984,17 +1045,28 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 				if tc.roots == "directories" {
 					session.TargetRuntime = &core.TargetRuntimeSettings{ContainerSettings: &core.ContainerSettings{AdditionalMounts: mounts}}
 				}
-			} else if tc.roots == "directories" {
+			} else if tc.roots == "applied" {
+				session.TargetTemplateID = "nitro"
+				containerID, err := core.ResourceName(session.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				session.Target = core.TargetLocatorSshNitro{Host: "builder", ContainerID: containerID}
 				session.Checkpoint = &archive
+				settings := core.TargetRuntimeSettingsFromTemplate(config.Targets[tc.target])
+				settings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: mounts}
+				session.TargetRuntime = &settings
+			} else if tc.roots == "directories" || tc.roots == "multi directories" {
 				if tc.target == "nitro" {
 					session.AdditionalMounts = mounts
 				} else {
+					session.Checkpoint = &archive
 					options.AdditionalMounts = &mounts
 				}
 			}
 			c := preflightController(config, session)
 			err := store.WorkerTestScopeAsync(t.Context(), session.ID, func(ctx context.Context) error {
-				if tc.target == "podman" {
+				if tc.target == "podman" || tc.roots == "applied" {
 					_, err := c.planInPlaceRestore(&session, "muse", tc.target, core.ProcessExecutor{}, inPlaceRestoreModeLegacyRecovery{}, nil)
 					return err
 				}
@@ -1002,6 +1074,12 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 				return err
 			})
 			// Without an archive, a single root reaches recovery. A multi-repository bundle must fail before that step.
+			if tc.roots == "applied" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			if !tc.refused {
 				requireErrorContains(t, err, noRecoveryCopyRefusal().Error())
 				return

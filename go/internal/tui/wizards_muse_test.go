@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -273,7 +274,7 @@ func TestNewSessionMuseCodeConflictAfterTheCheckBlocksCreate(t *testing.T) {
 		assertMuseAllowed(t, dashboard)
 		generation := dashboard.SessionPreflightGeneration()
 		if failed {
-			dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("remote unavailable"))
+			dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
 			wzContains(t, museReviewText(dashboard), "Retry")
 		} else {
 			dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil)
@@ -356,7 +357,7 @@ func TestMuseAutoReviewMountChanges(t *testing.T) {
 		w := newWizard(d)
 		w.form.Focus(WizardControlAdd)
 		readyKey(d, key(tea.KeyEnter))
-		w.mounts.history = []string{"/opt/cache"}
+		setWizardMountHistory(d, "/opt/cache")
 		w.form.Focus(WizardControlMountHistory)
 		if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
 			t.Fatal("expected mount validation")
@@ -487,9 +488,21 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		}
 		return draw.Generation
 	}
+	t.Run("unrelated refusal stays on Target", func(t *testing.T) {
+		d, g := begin(t, true, false, false, "podman")
+		err := &client.HttpApiError{Status: 400, Message: "no matching account"}
+		wzAction(t, d.ApplyProviderProfileSelection(g, "", err), DashboardActionNone{})
+		if w := resumeWizard(d); w.step != WizardStepTarget || w.drawRefusal != nil {
+			t.Errorf("step %v refusal %v", w.step, w.drawRefusal)
+		}
+		if notice, ok := d.notices.Current(); !ok || notice != err.Message {
+			t.Errorf("notice %q", notice)
+		}
+	})
+	code := core.WorkspaceLaunchRefusedCode
 	refuse := func(t *testing.T, d *DashboardState, g uint64) {
 		t.Helper()
-		wzAction(t, d.ApplyProviderProfileSelection(g, "", errors.New("no matching account")), DashboardActionNone{})
+		wzAction(t, d.ApplyProviderProfileSelection(g, "", &client.HttpApiError{Status: 400, Code: &code, Message: "blocked"}), DashboardActionNone{})
 		w := resumeWizard(d)
 		if w.step != WizardStepReview || w.preparing || !w.submitEnabled(d) {
 			t.Fatalf("expected Retry on Review, step %v", w.step)
@@ -500,7 +513,10 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 			}
 		}
 		view := museReviewText(d)
-		wzContains(t, view, "no matching account")
+		wzContains(t, view, "blocked")
+		if strings.Contains(view, "HTTP 400") || strings.Contains(view, "Could not select profile") {
+			t.Errorf("Move profile: %s", view)
+		}
 		wzContains(t, view, "Retry")
 	}
 	prepare := func(t *testing.T, d *DashboardState, g uint64, id string) DashboardActionMoveSession {

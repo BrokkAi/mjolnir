@@ -106,6 +106,7 @@ func (p *PathInput) CompletionPending() (string, bool) {
 // ControlKind is the control declaration this field registers with a form.
 func (p *PathInput) ControlKind() ControlKind {
 	return ControlKindPathField{
+		Identity: ListKeys(p.completion.candidates...),
 		Len:      len(p.completion.candidates),
 		Selected: p.completion.selected,
 		Expanded: p.IsCompleting(),

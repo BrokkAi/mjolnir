@@ -244,7 +244,7 @@ func TestDemotedTerminalKeepsLateOutcomeWithoutItsBody(t *testing.T) {
 
 func TestMalformedOlderCallsDoNotLeakTheirTitlesOrPayloads(t *testing.T) {
 	invalid := json.RawMessage(`{"title":"SECRET_TITLE", "rawInput":"SECRET_INPUT", "status":"completed"}`)
-	compact := string(mustMarshalJSONValue(toolValue(invalid, nil, false)))
+	compact := string(mustMarshalJSONValue(toolValue(invalid, nil, nil, false)))
 	if !strings.Contains(compact, "invalid tool call") || strings.Contains(compact, "SECRET") {
 		t.Fatalf("compact %s", compact)
 	}

@@ -15,17 +15,47 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-// Limits are the destination host's latest totals when a reading is
-// available, so a destination-default size is clamped exactly as a new
-// launch on that target is; nil leaves it unclamped.
-func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits *core.HostContainerSize) (core.MovePreparation, error) {
+// AccountHolds is why no launch may use a profile's account, wherever it
+// runs: the provider refused its login, or holds the account until its owner
+// verifies it. Only the daemon knows these facts; nil means no source of them.
+type AccountHolds func(profileID string) (l10n.Message, bool)
+
+// Refusal refuses a launch on profileID when its account is held, saying why
+// and what to do. It is nil when the account is not held or holds is nil.
+func (holds AccountHolds) Refusal(profileID string) error {
+	if holds == nil {
+		return nil
+	}
+	if reason, held := holds(profileID); held {
+		return core.RefusalPreconditionf("profile %s is unavailable: %s", profileID, reason).WithCode(accountHeldCode)
+	}
+	return nil
+}
+
+// accountHeldCode marks the refusal of a launch on a held account.
+const accountHeldCode = "account-held"
+
+// isAccountHold is whether err is a refusal of a launch on a held account
+// (AccountHolds.Refusal).
+func isAccountHold(err error) bool {
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		return false
+	}
+	code, ok := refusal.Code()
+	return ok && code == accountHeldCode
+}
+
+// PrepareMoveSessionControlled consults limits when sealing a destination
+// default and refuses launches on held accounts.
+func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits MoveHostLimits, accountHolds AccountHolds) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
 	if err := c.EnsureSupportedOnWindowsTarget(selection.SessionID, selection.TargetTemplateID, "move"); err != nil {
 		return none, err
@@ -140,12 +170,11 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		!source.LifecycleGenerationPinned {
 		return none, fmt.Errorf("this Move cannot be retried. %s", missingMoveCheckpointRecovery(&c.State, source.ID).English())
 	}
-	retry := previous != nil &&
-		(previous.RetryRetained() || (!previous.IsResolved() && source.LifecycleGenerationPinned))
+	retry := MoveRetries(previous, source)
 	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
 		source.State == core.SessionStateParked ||
 		retry) {
-		return none, fmt.Errorf("only active sessions can move; run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session", source.ID)
+		return none, core.RefusalPreconditionf("Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", source.ID)
 	}
 	if selection.ProfileID == nil {
 		profile := source.LastProfile
@@ -325,42 +354,32 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if _, hasHost := core.MountHistoryHost(target); len(requestedMounts) != 0 && !hasHost {
 		return none, errors.New("attached resources are unsupported for this target; select compatible resources explicitly")
 	}
-	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
+	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, resolved.AttachesDirectories); refused {
 		return none, core.RefusalUnusableMsg(reason)
 	}
 	if err := core.ValidateRequestedAdditionalMounts(target, c.State.MoveInheritedSettings(source).AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
-	var containerUpgrade *core.ContainerUpgradePreview
-	// A parked session moves as it is. A replacement would first wake it, with
-	// the profile that this Move may be leaving.
-	if !retry && targetID == source.TargetTemplateID && !inPlace && source.State != core.SessionStateParked {
-		settings := core.ContainerSettingsChange{
-			ResourceAllocation: MoveRequestedAllocation(&c.State, source, &selection),
-			Mounts:             slices.Clone(requestedMounts),
-			MountHistory:       nil,
-		}
-		plan, planned, err := c.PlanContainerSettingsReplacement(source.ID, "preview", &settings, executor)
-		if err != nil {
-			return none, err
-		}
-		if planned {
-			if !moveKeepsProfileAndPolicy(source, &selection) {
-				return none, core.RefusalPreconditionf(
-					"Apply the container size and mounts first, then Move to change the profile or policy.",
-				).WithCode("container-settings-with-profile-move")
-			}
-			preview := plan.SettingsPreview(source.ID, settings)
-			containerUpgrade = &preview
-		}
+	containerUpgrade, err := c.MoveContainerReplacement(source, resolved, retry, executor, accountHolds)
+	if err != nil {
+		return none, err
+	}
+	if containerUpgrade != nil && !moveKeepsProfileAndPolicy(source, &selection) {
+		return none, ContainerSettingsWithProfileMoveRefusal()
 	}
 	keepsWorkspace := inPlace || containerUpgrade != nil
 	// Move can recover an unavailable source separately. A failed directory
 	// probe belongs to the best-effort inventory below, not a refusal.
 	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
 	if captureSource && !retry {
-		if missing := c.missingCheckout(source.ID, executor); missing != "" {
-			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", missing)
+		// The words reach the client, so they name the SSH host but no path;
+		// the trace they point to has it.
+		if missing := c.missingCheckout(source.ID, executor); missing != nil {
+			trace := missing.traceCommand(source.ID)
+			if missing.sshHost != "" {
+				return none, core.RefusalPreconditionf("Cannot move the session because its working directory on %s no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
+			}
+			return none, core.RefusalPreconditionf("Cannot move the session because its working directory no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		}
 	}
 	var plannedConversion *rawToWorkspaceConversion
@@ -384,14 +403,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	sourceRecord := resolved.LaunchSource
 	// Refuse here, before anything is confirmed or stopped, a profile the
 	// launch this Move makes would refuse. Three preparations launch nothing:
-	// a container replacement preview (its own command relaunches the current
-	// profile), a Move that changes nothing, and a retry that only finishes
-	// admitting queued work on a destination that already runs.
+	// a container replacement preview (the replacement planner checks the
+	// relaunch of the current profile, its account included), a Move that changes nothing, and a
+	// retry that only finishes admitting queued work on a destination that
+	// already runs.
 	launches := containerUpgrade == nil &&
 		!(!retry && moveChangesNothing(&c.State, source, &selection)) &&
 		!(previous != nil && previous.QueueAdmissionIncomplete())
 	if launches {
-		if err := c.moveLaunchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
+		if err := c.launchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
+			return none, err
+		}
+		if err := accountHolds.Refusal(profileID); err != nil {
 			return none, err
 		}
 	}
@@ -400,17 +423,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, err
 	}
 	crossHarness := !continuity
-	// A compatible in-place Move already has its worker, mounts and
-	// runtime. Only reconstruction needs provisioning prerequisites.
+	// A compatible in-place Move reuses the live worker. On wake, a
+	// bare target needs a host worker. Only after starting a retained
+	// container can PrepareWake check the worker its image carries.
 	if !keepsWorkspace || crossHarness || retry {
-		workerTarget, err := SessionTarget(&c.Config, sourceRecord.BundleID, targetID, executor)
-		if err != nil {
-			return none, err
-		}
-		if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
+		if err := c.preflightLaunchWorker(targetID, sourceRecord.BundleID, executor); err != nil {
 			return none, err
 		}
 		if _, _, err := preflightTarget(target, executor, targetCheckLaunch); err != nil {
+			return none, err
+		}
+	} else if launches && source.State == core.SessionStateParked && core.TargetLocatorIsBare(source.Target) {
+		if err := c.CheckLaunchWorkerSource(targetID, sourceRecord.BundleID, executor); err != nil {
 			return none, err
 		}
 	}
@@ -527,7 +551,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
-}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func(), worker LifecycleWorker) (core.MoveOutcome, error) {
+}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func(), worker LifecycleWorker, accountHolds AccountHolds) (core.MoveOutcome, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(request.Preparation.Selection.SessionID, request.Preparation.Selection.TargetTemplateID, "move"); err != nil {
 		return core.MoveOutcome{}, err
 	}
@@ -539,7 +563,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			return none, err
 		}
 		started := time.Now()
-		executor.NotifyNotice("Checking destination")
+		executor.NotifyNotice(l10n.Msg("Checking destination"))
 		// The Move's hold on the source relay is released on every exit
 		// that has not handed it to `ExecuteMove`, as Rust drops it.
 		var sourceRelay MoveSourceRelay
@@ -556,7 +580,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				// The sealed selection already carries its resolved size, so
 				// this re-preparation resolves no destination default and
 				// needs no host limits.
-				checked, err := c.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+				checked, err := c.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil, accountHolds)
 				if err != nil {
 					return core.MovePreparation{}, err
 				}
@@ -651,6 +675,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		checked.StopsSubagents = prepared.StopsSubagents
 		source := *c.State.Sessions.Index(id)
+		retry, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return none, err
+		}
+		if retry != nil && !core.RetryMoveOperation(retry, &source, &checked.Selection) {
+			retry = nil
+		}
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
 			core.CrossTargetMoveCapturesSource(source.State) {
 			if checked.SuspendPreflight == nil {
@@ -663,13 +694,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			if checked.SuspendPreflight.HasBlockers() {
 				return none, core.MoveBlockedRefusal(checked.SuspendPreflight.Blockers)
 			}
-		}
-		retry, err := store.LoadMoveOperation(id)
-		if err != nil {
-			return none, err
-		}
-		if retry != nil && !core.RetryMoveOperation(retry, &source, &checked.Selection) {
-			retry = nil
+			// A sealed retry reuses its capture. Only a fresh Move can discard
+			// files that appeared since the user reviewed the preview.
+			if retry == nil {
+				if refusal, missing := missingCaptureConsent(checked.SuspendPreflight, &checked.Selection.Consent, true); missing {
+					return none, refusal.WithCode(core.MoveConsentRequiredCode)
+				}
+			}
 		}
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
@@ -776,7 +807,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		onAccepted()
 		if updatesRetryPolicy {
-			executor.NotifyNotice("Retrying the sealed Move with the updated destination sub-agent policy.")
+			executor.NotifyNotice(l10n.Msg("Retrying the sealed Move with the updated destination sub-agent policy."))
 		}
 		reason := "source environment unavailable or previously released"
 		if operation.InPlace {
@@ -806,27 +837,69 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 	})
 }
 
-// MoveLaunchSite is where a Move of source to targetID launches: an
-// in-place Move keeps the session's recorded runtime, under the destination
-// template that settling records (workerlaunch reads it the same way); any
-// other Move records a new runtime from the destination template, as
-// provisioning does. Preparation and the draw of a Move's account both ask
-// it, so they check the same site.
-func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string, inPlace bool) (core.LaunchSite, error) {
-	if inPlace {
+// MoveRetries is whether a Move of source retries previous, its stored Move
+// operation. Preparation and the draw of a Move's account both ask it.
+func MoveRetries(previous *core.MoveOperation, source *core.SessionRecord) bool {
+	return previous != nil && !core.MoveNeedsFreshCapture(previous, source) &&
+		(previous.RetryRetained() || (!previous.IsResolved() && source.LifecycleGenerationPinned))
+}
+
+// MoveContainerReplacement is the replacement a Move resolved as environment
+// makes of the session's container, keeping its storage, or nil when the Move
+// keeps the environment or launches afresh. The replacement relaunches the
+// session's current profile in the recorded runtime. Preparation and the draw
+// of a Move's account both ask it, so they agree which launch the Move makes.
+// The planner refuses the replacement when accountHolds holds the current
+// account (PlanContainerSettingsReplacement). It queries the target, so
+// callers run it outside the runtime owner.
+func (c *Controller) MoveContainerReplacement(source *core.SessionRecord, environment MoveEnvironment, retry bool, executor core.CommandExecutor, accountHolds AccountHolds) (*core.ContainerUpgradePreview, error) {
+	// Replacing a parked container would wake it with its old profile.
+	if retry || *environment.Selection.TargetTemplateID != source.TargetTemplateID || environment.InPlace || source.State == core.SessionStateParked {
+		return nil, nil
+	}
+	settings := core.ContainerSettingsChange{
+		ResourceAllocation: MoveRequestedAllocation(&c.State, source, &environment.Selection),
+		Mounts:             slices.Clone(environment.Mounts),
+	}
+	plan, planned, err := c.PlanContainerSettingsReplacement(source.ID, "preview", &settings, executor, accountHolds)
+	if err != nil || !planned {
+		return nil, err
+	}
+	preview := plan.SettingsPreview(source.ID, settings)
+	return &preview, nil
+}
+
+// ContainerSettingsWithProfileMoveRefusal refuses a Move that replaces the
+// container and also changes the profile or delegation policy.
+func ContainerSettingsWithProfileMoveRefusal() core.Refusal {
+	return core.RefusalPreconditionf(
+		"Apply the container size and mounts first, then Move to change the profile or policy.",
+	).WithCode("container-settings-with-profile-move")
+}
+
+// MoveLaunchSite is where a Move of source to targetID launches. A Move that
+// keeps the runtime (in place, or a container replacement) launches at the
+// session's recorded runtime, under the destination template that settling
+// records (workerlaunch reads it the same way); any other Move records a new
+// runtime from the destination template, as provisioning does. Preparation
+// and the draw of a Move's account both ask it, so they check the same site.
+func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string, keepsRuntime bool) (core.LaunchSite, error) {
+	if keepsRuntime {
 		runtime, err := core.TargetRuntimeSettingsFor(source.ID, targetID, source.MachineID, source.Target, source.TargetRuntime, &c.Config)
 		if err != nil {
 			return core.LaunchSite{}, err
 		}
-		return runtime.LaunchSite()
+		return runtime.LaunchSite(source.NoGithubCredentials)
 	}
 	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(c.Config.Targets[targetID], c.Config.Guardian)
-	return runtime.LaunchSite()
+	return runtime.LaunchSite(source.NoGithubCredentials)
 }
 
-// moveLaunchRefusal is why the Move's launch of profile would refuse it, as a
-// precondition refusal, or nil, asked at the site MoveLaunchSite names.
-func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
+// launchRefusal is why launching profile for source would refuse it, as a
+// precondition refusal, or nil, asked at the site MoveLaunchSite names. Move
+// preparation asks it for the launch a Move makes; the container replacement
+// planner asks it for the relaunch in the retained runtime.
+func (c *Controller) launchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
 	site, err := c.MoveLaunchSite(source, targetID, inPlace)
 	if err != nil {
 		return err
@@ -834,8 +907,8 @@ func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID str
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
 	}
-	if err := profile.RefusalAt(profileID, site); err != nil {
-		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, err)
+	if reason, refused := profile.RefusalAt(profileID, site); refused {
+		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, reason.Words()).Wrap(reason.Unwrap())
 	}
 	return nil
 }

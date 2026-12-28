@@ -149,7 +149,7 @@ function withQuery(path: string, query: ApiRequest['query']): string {
   return text ? `${path}?${text}` : path;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
     const done = () => { signal?.removeEventListener('abort', abort); resolve(); };
@@ -537,6 +537,13 @@ export function dispatchAction(action: ControllerAction, options?: ActionOptions
   });
 }
 
+/**
+ * The container upgrade the daemon retained for a session whose upgrade
+ * committed; the upgrade request echoes it unchanged.
+ */
+export const getContainerUpgradePreview = (id: string, signal?: AbortSignal) =>
+  apiFetch<ContainerUpgradePreview>(`/api/v1/sessions/${seg(id)}/container-upgrade`, { signal });
+
 /** `ControllerAction::Destroy` is `#[serde(skip)]`; destroy has its own route. */
 export const destroySession = (id: string) =>
   apiFetch<void>(`/api/v1/sessions/${seg(id)}/destroy`, { method: 'POST', json: {} });
@@ -557,8 +564,8 @@ export const getLaunchOptions = (signal?: AbortSignal) =>
 export const getProjects = (signal?: AbortSignal) =>
   apiFetch<ProjectCatalogView>('/api/v1/projects', { signal });
 
-export const refreshProjects = (retry = false) =>
-  apiFetch<ProjectCatalogView>('/api/v1/projects', { method: 'POST', query: { retry } });
+export const refreshProjects = (retry = false, signal?: AbortSignal) =>
+  apiFetch<ProjectCatalogView>('/api/v1/projects', { method: 'POST', query: { retry }, signal });
 
 export const discoverProjects = (request: ProjectDiscoveryRequest, signal?: AbortSignal) =>
   apiFetch<ProjectDiscovery>('/api/v1/projects/discover', { method: 'POST', json: request, signal });
@@ -570,7 +577,7 @@ export const completePath = (request: CompletePathRequest, signal?: AbortSignal)
   apiFetch<PathCompletion>('/api/v1/paths/complete', { method: 'POST', json: request, signal });
 
 export const createBundle = (request: CreateBundleRequest) =>
-  apiFetch<CreateBundleResponse>('/api/v1/bundles', { method: 'POST', json: request });
+  apiFetch<CreateBundleResponse>('/api/v1/bundles', { method: 'POST', json: { ...request, include_project: true } });
 
 export const deleteBundle = (bundleId: string) =>
   apiFetch<void>(`/api/v1/bundles/${seg(bundleId)}`, { method: 'DELETE' });

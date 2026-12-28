@@ -208,7 +208,7 @@ func TestLegacyLinkedWorktreeOriginDeltaCaptureAndRestoreAsClone(t *testing.T) {
 		upgradedClone.BaseCommit = nil
 		manifest, err := checkpoint.ReadCheckpointManifest(archivePath)
 		requireNoError(t, err)
-		_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &upgradedClone, archivePath, &manifest)
+		_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &upgradedClone, archivePath, &manifest, nil)
 		requireNoError(t, err)
 
 		if got := store.TestGit(upgradedClone.WorktreeRoot, []string{"branch", "--show-current"}); got != "mj/"+sessionID {
@@ -311,6 +311,7 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 	requireNoError(t, os.WriteFile(filepath.Join(legacyWT, "session.txt"), []byte("unstaged edit\n"), 0o666))
 	requireNoError(t, os.WriteFile(filepath.Join(legacyWT, "untracked.txt"), []byte("untracked\n"), 0o666))
 
+	store.TestGit(legacyWT, []string{"worktree", "add", "--detach", "nested"})
 	// Capture a legacy DeltaFrom snapshot whose saved branch is `main`
 	// (which already exists on origin at a different commit -> collision!).
 	snapshot, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, legacyWT, &checkpoint.GitCollectionSpec{
@@ -359,6 +360,20 @@ func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAnd
 		SourceProjectDirectory: source,
 		Kind:                   core.ManagedCheckoutKindWorktree,
 		Target:                 core.ManagedWorktreeTargetLocal{},
+	}
+	for _, kind := range []string{"linked", "clone"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("LC_ALL", "C")
+			clone := upgradeLegacyWorktreeToClone(&legacyRecord, "legacy-"+kind)
+			var check func()
+			executor := &staleRegistrationExecutor{afterClone: func(staging string) {
+				check = occupyLegacyRegistration(t, staging, clone.WorktreeRoot, kind)
+			}}
+			_, err := restoreLegacyWorktreeAsManagedClone(executor, &clone, archivePath, &verified.Manifest, nil)
+			requireNoError(t, err)
+			check()
+			checkLegacyNested(t, clone.WorktreeRoot)
+		})
 	}
 	upgradedClone := upgradeLegacyWorktreeToClone(&legacyRecord, "legacy-sess")
 	if upgradedClone.Kind != core.ManagedCheckoutKindClone {
@@ -566,6 +581,17 @@ func TestLegacyRawConversionPacksAgainstSelectedNonOriginRemote(t *testing.T) {
 	head := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
 	store.TestGit(checkout, []string{"push", "origin", "HEAD:main"})
 
+	// The unused origin rewrites to a relative path; its absolute spelling
+	// rewrites to a decoy if resolved before Git applies insteadOf.
+	decoy := filepath.Join(temp, "decoy.git")
+	store.TestGit(temp, []string{"init", "--bare", "-b", "main", decoy})
+	relativeOrigin := filepath.Join("..", "origin.git")
+	store.TestGit(checkout, []string{"remote", "set-url", "origin", "alias:repo"})
+	store.TestGit(checkout, []string{"config", "url." + relativeOrigin + ".insteadOf", "alias:repo"})
+	relocatedOrigin, err := filepath.EvalSymlinks(filepath.Join(checkout, relativeOrigin))
+	requireNoError(t, err)
+	store.TestGit(checkout, []string{"config", "url." + decoy + ".insteadOf", relocatedOrigin})
+
 	source := core.NetworkGitSource{
 		FetchURL: upstream,
 		PushURLs: []string{upstream},
@@ -579,6 +605,9 @@ func TestLegacyRawConversionPacksAgainstSelectedNonOriginRemote(t *testing.T) {
 	store.TestGit(temp, []string{"clone", "-c", "core.autocrlf=false", upstream, restored})
 	if captured.repository.Metadata.OriginDelta == nil {
 		t.Fatal("origin_delta metadata")
+	}
+	if got := captured.repository.Metadata.OriginDelta.OriginURL; got == nil || *got != upstream {
+		t.Fatalf("snapshot origin URL = %v, want selected upstream %q", got, upstream)
 	}
 	snapshot := checkpoint.WorkspaceSnapshot{
 		Metadata: *captured.repository.Metadata.OriginDelta,
@@ -633,7 +662,7 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &baseCommit,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny, nil))
 
 	store.TestGit(worktreeRoot, []string{"update-index", "--skip-worktree", "README.md"})
 	requireNoError(t, os.WriteFile(filepath.Join(worktreeRoot, "README.md"), []byte("discard this edit\n"), 0o666))
@@ -735,12 +764,12 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 	requireNoError(t, os.RemoveAll(worktreeRoot))
 	missingBase := worktree
 	missingBase.BaseCommit = ctlStr("0000000000000000000000000000000000000001")
-	restoredHead, restored, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase)
+	restoredHead, restored, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase, nil)
 	requireNoError(t, err)
 	if !restored || restoredHead != freshHead {
 		t.Fatalf("restored head = %q, %v; want %q", restoredHead, restored, freshHead)
 	}
-	if again, restoredAgain, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase); err != nil || restoredAgain {
+	if again, restoredAgain, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase, nil); err != nil || restoredAgain {
 		t.Fatalf("a second restore = %q, %v, %v; want none", again, restoredAgain, err)
 	}
 	requireNoError(t, controller.recordFreshManagedCloneHead(sessionID, restoredHead))
@@ -775,5 +804,165 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 	}
 	if _, err := os.Stat(external); err != nil {
 		t.Fatalf("the external checkout is gone: %v", err)
+	}
+}
+
+// A fresh legacy clone has no other registrations unless another process
+// creates one while the clone is being restored.
+type staleRegistrationExecutor struct {
+	core.ProcessExecutor
+	afterClone func(string)
+}
+
+func (e *staleRegistrationExecutor) Execute(c *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.ProcessExecutor.Execute(c)
+	if err == nil && out.Status == 0 && c.Purpose == "clone origin for legacy worktree resume" {
+		e.afterClone(c.Args[len(c.Args)-1])
+	}
+	return out, err
+}
+
+func occupyLegacyRegistration(t *testing.T, repo, published, kind string) func() {
+	temp := t.TempDir()
+	other := filepath.Join(temp, "other")
+	occupied := filepath.Join(temp, "occupied")
+	repairGit(t, repo, "worktree", "add", "--detach", occupied)
+	requireNoError(t, os.Rename(occupied, filepath.Join(temp, "moved")))
+	repairGit(t, temp, "clone", repo, other)
+	if kind == "linked" {
+		repairGit(t, other, "worktree", "add", "--detach", occupied)
+	} else {
+		repairGit(t, temp, "clone", other, occupied)
+	}
+	// Compare the whole registration and either the foreign .git file
+	// or the regular clone's entire .git directory.
+	files := func(root string) map[string]string {
+		result := map[string]string{}
+		requireNoError(t, filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			name, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			raw, err := os.ReadFile(path)
+			result[name] = string(raw)
+			return err
+		}))
+		return result
+	}
+	dotGit := filepath.Join(occupied, ".git")
+	const registration = ".git/worktrees/occupied"
+	before, old := files(dotGit), files(filepath.Join(repo, registration))
+	admin := repairGit(t, occupied, "rev-parse", "--absolute-git-dir")
+	return func() {
+		if got := repairGit(t, occupied, "rev-parse", "--absolute-git-dir"); got != admin || !reflect.DeepEqual(files(dotGit), before) {
+			t.Error("recovery changed unrelated checkout")
+		}
+		if !reflect.DeepEqual(files(filepath.Join(published, registration)), old) {
+			t.Error("recovery changed unrelated registration")
+		}
+	}
+}
+
+func checkLegacyNested(t *testing.T, root string) {
+	nested := filepath.Join(root, "nested")
+	list := repairGit(t, root, "worktree", "list", "--porcelain")
+	for _, path := range []string{root, nested} {
+		repairGit(t, path, "status", "--porcelain")
+		real, err := core.Canonicalize(path)
+		requireNoError(t, err)
+		if !strings.Contains(list, "worktree "+filepath.ToSlash(real)+"\n") {
+			t.Fatalf("missing %s in %s", real, list)
+		}
+	}
+	common := func(path string) string {
+		return repairGit(t, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	}
+	if !core.HostPathEqual(common(nested), common(root)) {
+		t.Fatal("wrong common directory")
+	}
+}
+
+// Both source-repository checks ask about the source repository itself, not
+// a repository in a parent directory (#3331). The origin override is what
+// Git's local transport opens for the path, so it agrees with `git ls-remote`
+// and accepts a bare repository and a sibling `<path>.git`; the clone
+// exclusion is written with `git -C <path>` in a working tree, so only a
+// working-tree top level holds one; a checkout configured bare has none.
+func TestSourceRepositoryChecksIgnoreTheRepositoryAroundIt(t *testing.T) {
+	outer := CommittedRepository(t)
+	checkout := filepath.Join(outer, "nested checkout")
+	store.TestGit(outer, []string{"init", checkout})
+	linked := filepath.Join(outer, "linked worktree")
+	store.TestGit(outer, []string{"worktree", "add", "--detach", linked})
+	bare := filepath.Join(outer, "bare repository")
+	store.TestGit(outer, []string{"init", "--bare", bare})
+	configuredBare := filepath.Join(outer, "checkout configured bare")
+	store.TestGit(outer, []string{"init", configuredBare})
+	store.TestGit(configuredBare, []string{"config", "core.bare", "true"})
+	plain := filepath.Join(outer, "plain directory")
+	requireNoError(t, os.Mkdir(plain, 0o777))
+	sibling := filepath.Join(outer, "sibling")
+	requireNoError(t, os.Mkdir(sibling, 0o777))
+	store.TestGit(outer, []string{"init", "--bare", sibling + ".git"})
+	broken := filepath.Join(outer, "broken gitfile")
+	requireNoError(t, os.Mkdir(broken, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(outer, "missing")+"\n"), 0o666))
+
+	targetShell, err := core.POSIXShell()
+	requireNoError(t, err)
+	sshShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "ssh" || len(command.Args) == 0 {
+			t.Fatalf("expected an ssh command: %+v", command)
+		}
+		shell := core.NewCommandSpec(targetShell, []string{"-c", command.Args[len(command.Args)-1]})
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+	clone := CommittedRepository(t)
+	for _, c := range []struct {
+		source   string
+		override bool
+		holdsGit bool
+	}{
+		{checkout, true, true},
+		{linked, true, true},
+		{bare, true, false},
+		{configuredBare, true, false},
+		{sibling, true, false},
+		{plain, false, false},
+		{filepath.Join(outer, "nested"), false, false},
+		{broken, false, false},
+		{filepath.Join(outer, "removed"), false, false},
+	} {
+		worktree := core.ManagedWorktree{
+			Kind:             core.ManagedCheckoutKindClone,
+			SourceRepository: c.source,
+			WorktreeRoot:     clone,
+			Target:           core.ManagedWorktreeTargetLocal{},
+		}
+		override, overridden := managedOriginOverride(&worktree)
+		if overridden != c.override || (overridden && override != c.source) {
+			t.Errorf("origin override for %s = %q, %v; want %v", c.source, override, overridden, c.override)
+		}
+		lsRemote := core.NewCommandSpec("git", []string{"ls-remote", "--", c.source})
+		answer, err := core.ProcessExecutor{}.Execute(&lsRemote)
+		requireNoError(t, err)
+		if (answer.Status == 0) != c.override {
+			t.Errorf("git ls-remote %s exited with status %d, but the origin override is %v", c.source, answer.Status, c.override)
+		}
+		holdsGit, err := sourceRepositoryHoldsGit(core.ProcessExecutor{}, &worktree)
+		requireNoError(t, err)
+		if holdsGit != c.holdsGit {
+			t.Errorf("source repository %s holds Git = %v, want %v", c.source, holdsGit, c.holdsGit)
+		}
+		worktree.SourceRepository = filepath.ToSlash(c.source)
+		worktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}
+		holdsGit, err = sourceRepositoryHoldsGit(sshShim, &worktree)
+		requireNoError(t, err)
+		if holdsGit != c.holdsGit {
+			t.Errorf("source repository %s on an SSH target holds Git = %v, want %v", c.source, holdsGit, c.holdsGit)
+		}
 	}
 }

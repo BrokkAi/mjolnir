@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -79,19 +79,6 @@ func withLifecycleFailureReason(err error, reason sessiontypes.LifecycleFailureR
 // Rust: `anyhow!("{error:#}")`: the whole chain, joined by ": ".
 func alternateErrorText(err error) string {
 	return strings.Join(core.ErrorChain(err), ": ")
-}
-
-// Rust: `<[u8]>::trim_ascii`: ASCII whitespace is space, tab, newline, form
-// feed and carriage return.
-func originTrimASCII(data []byte) []byte {
-	isSpace := func(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r' }
-	for len(data) > 0 && isSpace(data[0]) {
-		data = data[1:]
-	}
-	for len(data) > 0 && isSpace(data[len(data)-1]) {
-		data = data[:len(data)-1]
-	}
-	return data
 }
 
 // A relay rejection of InvalidState means the cut moved: the stop is deferred
@@ -234,36 +221,23 @@ func workerIdentityIsAlive(backend *core.TargetsTargetLocator, sessionID string,
 	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).SuspendIdentityAlive(executor, sessionID, root, worker, allowUnsupported)
 }
 
-func checkoutHasOriginRemote(git checkpoint.GitCommandRunner, repository string) (bool, error) {
-	origin, err := git.Run(repository, &checkpoint.GitCommand{Arguments: []string{"config", "--get", "remote.origin.url"}})
-	if err != nil {
-		return false, err
-	}
-	return origin.Status == 0 && len(originTrimASCII(origin.Stdout)) != 0, nil
-}
-
 func managedOriginOverride(worktree *core.ManagedWorktree) (string, bool) {
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); !local {
 		return "", false
 	}
-	origin, err := checkpoint.SystemGit{}.Run(worktree.WorktreeRoot, &checkpoint.GitCommand{Arguments: []string{"config", "--get", "remote.origin.url"}})
-	if err != nil {
+	hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(checkpoint.SystemGit{}, worktree.WorktreeRoot)
+	if err != nil || hasOrigin {
 		return "", false
 	}
-	if origin.Status == 0 && len(originTrimASCII(origin.Stdout)) != 0 {
+	// The override is recorded as the origin that restore clones and
+	// fetches from, so ask what Git's local transport opens for the path:
+	// it accepts a bare repository and never looks in a parent directory,
+	// as `git -C <path> rev-parse` does (#3331).
+	repository, err := checkpoint.LocalTransportRepository(checkpoint.SystemGit{}, checkpoint.LocalRegularFile, "/", worktree.SourceRepository)
+	if err != nil || repository == "" {
 		return "", false
 	}
-	if _, err := os.Stat(worktree.SourceRepository); err != nil {
-		return "", false
-	}
-	gitDir, err := checkpoint.SystemGit{}.Run(worktree.SourceRepository, &checkpoint.GitCommand{Arguments: []string{"rev-parse", "--git-dir"}})
-	if err != nil {
-		return "", false
-	}
-	if gitDir.Status == 0 {
-		return worktree.SourceRepository, true
-	}
-	return "", false
+	return worktree.SourceRepository, true
 }
 
 var allSuspendWireFiles = []string{core.WorkerSuspendAccepted, core.WorkerSuspendRequest, core.WorkerSuspendReceipt, core.WorkerSuspendProgress, core.WorkerSuspendRestart}
@@ -405,9 +379,21 @@ func originDeltaSuspendApplies(controller *Controller, sessionID string, executo
 		git := executorGitForSession(executor, &backend, sessionID)
 		var origins []bool
 		for _, repository := range originPlanRepositories(plan) {
-			hasOrigin, err := checkoutHasOriginRemote(&git, repository)
+			// A missing, replaced, or non-repository checkout exits nonzero
+			// (e.g. status 128) here; treat it as having no origin so Suspend
+			// still accepts and reaches its missing-checkout handling, matching
+			// ReadSuspendOrigins on remote targets.
+			output, err := git.Run(repository, &checkpoint.GitCommand{Arguments: core.RemoteURLArgs("origin")})
 			if err != nil {
 				return false, err
+			}
+			hasOrigin := false
+			if output.Status == 0 {
+				urls, err := core.ParseRemoteURLs((*core.CommandOutput)(&output))
+				if err != nil {
+					return false, err
+				}
+				hasOrigin = urls.FetchURL() != nil
 			}
 			origins = append(origins, hasOrigin)
 			if !hasOrigin {
@@ -650,6 +636,30 @@ func (o *originDeltaSuspend) captureScope() core.SuspendCapture {
 		ChildSessions:       slices.Clone(o.childSessions),
 		SkipCheckoutHolders: o.skipCheckoutHolders,
 	}
+}
+
+func (o *originDeltaSuspend) cancellationReason() string {
+	if o.alreadyQuiescent() {
+		return "operation cancelled before parked capture"
+	}
+	return "suspend was cancelled"
+}
+
+// Handoff can interrupt the target write. The local Closing intent then
+// carries the same veto, without replacing an earlier restart reason.
+func (o *originDeltaSuspend) loadClosingCancellation() error {
+	if o.restart != nil {
+		return nil
+	}
+	cancelled, err := store.LoadClosingCancelRequested(o.sessionID)
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		reason := o.cancellationReason()
+		o.restart = &reason
+	}
+	return nil
 }
 
 func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
@@ -957,20 +967,10 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 		default:
 			return pollErr
 		}
-		notice := "Waiting for the session's processes to stop"
-		if o.restart != nil {
-			notice = "Restarting after the previous agent exits"
-		}
-		if progress != nil && progress.Operation == o.operation && len(progress.RemainingPids) != 0 {
-			pids := make([]string, 0, len(progress.RemainingPids))
-			for _, pid := range progress.RemainingPids {
-				pids = append(pids, strconv.FormatUint(uint64(pid), 10))
-			}
-			notice += fmt.Sprintf(" (PIDs %s)", strings.Join(pids, ", "))
-		}
-		if displayedNotice != notice {
+		notice := o.stopNotice(progress)
+		if text := notice.English(); displayedNotice != text {
 			executor.NotifyNotice(notice)
-			displayedNotice = notice
+			displayedNotice = text
 		}
 		select {
 		case <-ctx.Done():
@@ -978,6 +978,46 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+func (o *originDeltaSuspend) stopNotice(progress *core.SuspendProgress) l10n.Message {
+	notice := l10n.Msg("Waiting for the session's processes to stop")
+	if o.restart != nil {
+		notice = l10n.Msg("Restarting after the previous agent exits")
+	}
+	if progress == nil || progress.Operation != o.operation {
+		return notice
+	}
+	if len(progress.RemainingPids) != 0 {
+		notice = l10n.Msg("%s (PIDs %s)", notice, suspendPIDList(progress.RemainingPids))
+	}
+	var details l10n.Message
+	switch {
+	case progress.InstallRoot != "":
+		details = l10n.Msg("Waiting for the mise installation in %s to stop.", progress.InstallRoot)
+	case progress.WaitingForWriters:
+		details = l10n.Msg("The worker is waiting for writes to finish.")
+	}
+	if len(progress.KernelWaitPids) != 0 {
+		wait := l10n.Msg("Uninterruptible kernel wait on the target (PIDs %s).", suspendPIDList(progress.KernelWaitPids))
+		if details.IsZero() {
+			details = wait
+		} else {
+			details = l10n.Msg("%s %s", details, wait)
+		}
+	}
+	if details.IsZero() {
+		return notice
+	}
+	return l10n.Msg("%s. %s Check that the target filesystem is responding.", notice, details)
+}
+
+func suspendPIDList(pids []uint32) string {
+	ids := make([]string, 0, len(pids))
+	for _, pid := range pids {
+		ids = append(ids, strconv.FormatUint(uint64(pid), 10))
+	}
+	return strings.Join(ids, ", ")
 }
 
 func (o *originDeltaSuspend) liveWorkerMode(executor core.CommandExecutor) (core.WorkerRunMode, bool, error) {
@@ -1029,8 +1069,10 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		}
 		launch.RunMode = runMode
 		launch.SuspendCapture = nil
-		scope := o.captureScope()
-		if runMode == core.WorkerRunModeCheckpointOnly {
+		// Inspecting a possible seal during rollback must not drain the
+		// checkout or its borrowers. Only a new capture needs a scope.
+		if runMode == core.WorkerRunModeCheckpointOnly && o.restart == nil {
+			scope := o.captureScope()
 			launch.SuspendCapture = &scope
 		}
 		restart := installedWorkerRestart{
@@ -1075,7 +1117,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		var connection sessionruntime.StandaloneSession
 		reattached := false
 		if existing != nil && existing.RunMode == runMode {
-			pending, err := store.LoadWorkerRestart(sessionID)
+			owner, err := store.Require(ctx, sessionID)
 			if err != nil {
 				return nil, err
 			}
@@ -1093,19 +1135,16 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				return nil, observeErr
 			}
 			connection = observed
-			if pending != nil {
-				if err := store.FinishWorkerRestart(ctx, sessionID, pending.OperationID); err != nil {
-					connection.Close()
-					return nil, err
-				}
+			if err := controller.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
+				connection.Close()
+				return nil, err
 			}
-			// A worker checks its launch scope once, before it serves. One
-			// started without this scope proves nothing about the checkout, so
-			// it may only finish an accepted close; replace it for a capture.
+			// A worker checks its scope only at launch. An unscoped worker
+			// can report a seal, but cannot prove a checkout safe for capture.
 			execution := connection.OperationalState().Execution
 			sealed := execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed
-			reattached = runMode != core.WorkerRunModeCheckpointOnly || sealed ||
-				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(scope))
+			reattached = launch.SuspendCapture == nil || sealed ||
+				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(*launch.SuspendCapture))
 			if !reattached {
 				connection.Close()
 			}
@@ -1137,7 +1176,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			}
 			owner, err := store.Require(ctx, sessionID)
 			if err == nil {
-				err = owner.FinishRestart(ctx)
+				err = controller.settleWorkerRestart(owner, restarted.Snapshot())
 			}
 			if err != nil {
 				restarted.Close()

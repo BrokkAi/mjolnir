@@ -13,6 +13,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -84,11 +85,7 @@ func collectManagedSessions(value any, sessions *[]ManagedSession) {
 			if !ok {
 				continue
 			}
-			managed, ok := labelValue(labels, core.ManagedLabel)
-			if !ok || managed != "true" {
-				continue
-			}
-			if session, ok := labelValue(labels, core.SessionLabel); ok {
+			if session, err := managedContainerOwner(labels); err == nil {
 				entry := ManagedSession{SessionID: session, Container: containerListedName(value)}
 				if instance, ok := labelValue(labels, core.InstanceLabel); ok {
 					entry.Instance = &instance
@@ -120,12 +117,16 @@ func containerListedName(container map[string]any) string {
 		names = strings.Split(listed, ",")
 	}
 	for _, name := range names {
-		if name = strings.TrimPrefix(strings.TrimSpace(name), "/"); name != "" && !strings.Contains(name, "/") {
+		if name = listedName(name); name != "" && !strings.Contains(name, "/") {
 			return name
 		}
 	}
 	name, _ := container["id"].(string)
 	return name
+}
+
+func listedName(name string) string {
+	return strings.TrimPrefix(strings.TrimSpace(name), "/")
 }
 
 func labelValue(labels any, key string) (string, bool) {
@@ -144,6 +145,218 @@ func labelValue(labels any, key string) (string, bool) {
 	return "", false
 }
 
+// Listings may encode labels as comma-separated text. Inspections require
+// the engine's label map before applying the same ownership rules.
+func managedContainerOwner(labels any) (string, error) {
+	if managed, _ := labelValue(labels, core.ManagedLabel); managed != "true" {
+		return "", errors.New("container target Mjolnir does not own")
+	}
+	session, ok := labelValue(labels, core.SessionLabel)
+	if !ok || session == "" {
+		return "", errors.New("container session target has no readable session label")
+	}
+	return session, nil
+}
+
+var ErrContainerOwnerMismatch = errors.New("the container does not belong to this session")
+
+func checkContainerOwnership(labels map[string]any, sessionID string) error {
+	if labels == nil {
+		return fmt.Errorf("%w: container session target has no ownership labels", ErrContainerOwnerMismatch)
+	}
+	owner, err := managedContainerOwner(labels)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrContainerOwnerMismatch, err)
+	}
+	if owner != sessionID {
+		return fmt.Errorf("%w: container target owned by another session", ErrContainerOwnerMismatch)
+	}
+	return nil
+}
+
+// Podman lists ownership and state even when removal has made inspect
+// impossible. Docker's text listing supplies only identity, never labels.
+type listedContainer struct {
+	ID     string
+	Names  []string
+	Labels map[string]any
+	State  string
+}
+
+func listedRecoveryContainer(endpoint core.ContainerEndpoint, stdout []byte) (*listedContainer, error) {
+	if !utf8.Valid(stdout) {
+		return nil, errors.New("container listing is not valid UTF-8")
+	}
+	var rows []listedContainer
+	switch endpoint.Engine {
+	case "podman":
+		if err := json.Unmarshal(stdout, &rows); err != nil {
+			return nil, fmt.Errorf("parse Podman container list: %w", err)
+		}
+		if rows == nil {
+			return nil, errors.New("expected a Podman container list")
+		}
+	case "docker":
+		for _, line := range libLines(string(stdout)) {
+			id, names, _ := strings.Cut(line, " ")
+			rows = append(rows, listedContainer{ID: id, Names: strings.Split(names, ",")})
+		}
+	default:
+		panic("engine has no container listing")
+	}
+
+	want := endpoint.ContainerID
+	byID := core.IsRuntimeContainerID(want)
+	if byID {
+		want = strings.ToLower(want)
+	}
+	var match *listedContainer
+	for i := range rows {
+		row := &rows[i]
+		if !fullRuntimeID(row.ID) || len(row.Names) == 0 {
+			return nil, errors.New("container listing has an unreadable identity")
+		}
+		matches := byID && strings.HasPrefix(row.ID, want)
+		for _, name := range row.Names {
+			name = listedName(name)
+			if name == "" || strings.ContainsAny(name, " \t\n\r") {
+				return nil, errors.New("container listing has an unreadable name")
+			}
+			if name == want {
+				if byID && !matches {
+					return nil, fmt.Errorf("container name %q conflicts with the recorded ID", name)
+				}
+				matches = true
+			}
+		}
+		if matches {
+			if match != nil {
+				return nil, fmt.Errorf("container identity %q is ambiguous", want)
+			}
+			match = row
+		}
+	}
+	return match, nil
+}
+
+// A locator may use an ID prefix. Engine observations must supply the full
+// 32-byte ID before we can address a command to that container.
+func fullRuntimeID(id string) bool {
+	return len(id) == 64 && core.IsRuntimeContainerID(id)
+}
+
+// findRecoveryTarget is also the lock-free negative check. Only a successful
+// lookup with no match returns (nil, nil). Docker and Nitro still need an
+// inspection before a positive result can authorize any action.
+func findRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (*listedContainer, error) {
+	output, err := executor.Execute(&plan.Exists)
+	if err != nil {
+		return nil, fmt.Errorf("check whether container session target exists: %w", err)
+	}
+	if plan.Endpoint.Engine == core.MicrovmEngine && output.Status == 1 {
+		return nil, nil
+	}
+	if _, err := core.CheckedCommandOutput(&plan.Exists, output); err != nil {
+		// A stopped Docker daemon or broken rootless Podman runtime can
+		// make a direct listing exit 1. Nitro's exists uses 1 for absence.
+		switch {
+		case output.Status == core.SSHTransportExitStatus && plan.Endpoint.SSH != nil,
+			output.Status == 125,
+			output.Status == 1 && (plan.Endpoint.Engine == "podman" || plan.Endpoint.Engine == "docker"):
+			return nil, fmt.Errorf("%w: %w", errContainerUnreachable, err)
+		default:
+			return nil, fmt.Errorf("check whether container session target exists: %w", err)
+		}
+	}
+	if plan.Endpoint.Engine == core.MicrovmEngine {
+		// Nitro's exists command supplies no ID or labels.
+		return &listedContainer{}, nil
+	}
+	row, err := listedRecoveryContainer(plan.Endpoint, output.Stdout)
+	if err != nil || row == nil || plan.Endpoint.Engine != "podman" {
+		return row, err
+	}
+	if err := checkContainerOwnership(row.Labels, plan.SessionID); err != nil {
+		return nil, err
+	}
+	switch row.State {
+	case "":
+		return nil, errors.New("Podman container listing has no state")
+	case "removing":
+		return nil, ErrContainerRemovalInterrupted
+	}
+	return row, nil
+}
+
+// recoveryObservation binds one operation to the full ID whose labels we
+// verified. The shared plan keeps its original locator for the next attempt.
+type recoveryObservation struct {
+	core.ContainerEndpoint
+	status string
+}
+
+func observeRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (*recoveryObservation, error) {
+	row, err := findRecoveryTarget(executor, plan)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	if plan.Endpoint.Engine != "podman" {
+		return inspectRecoveryTarget(executor, plan, row.ID)
+	}
+	endpoint := plan.Endpoint
+	endpoint.ContainerID = row.ID
+	return &recoveryObservation{endpoint, row.State}, nil
+}
+
+// Only Nitro's initial inspection needs to resolve the recorded operand.
+// Every later inspection must find the same ID and original generated name.
+func inspectRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan, expectedID string) (*recoveryObservation, error) {
+	endpoint := plan.Endpoint
+	operand := expectedID
+	if endpoint.Engine == core.MicrovmEngine && expectedID == "" {
+		operand = endpoint.ContainerID
+	}
+	inspect := recoveryCommand(endpoint, "inspect", "container", "inspect", operand)
+	output, err := executor.Execute(&inspect)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := core.CheckedCommandOutput(&inspect, output); err != nil {
+		return nil, fmt.Errorf("inspect container session target for recovery: %w", err)
+	}
+	var values []struct {
+		ID, Name string
+		Config   struct{ Labels map[string]any }
+		State    struct{ Status string }
+	}
+	if err := json.Unmarshal(output.Stdout, &values); err != nil {
+		return nil, fmt.Errorf("parse container target inspection: %w", err)
+	}
+	if len(values) != 1 {
+		return nil, fmt.Errorf("container inspection returned %d targets instead of one", len(values))
+	}
+	target := values[0]
+	if err := checkContainerOwnership(target.Config.Labels, plan.SessionID); err != nil {
+		return nil, err
+	}
+	if !fullRuntimeID(target.ID) || expectedID != "" && target.ID != expectedID {
+		return nil, errors.New("container inspection did not confirm the expected runtime ID")
+	}
+	want := endpoint.ContainerID
+	if core.IsRuntimeContainerID(want) {
+		if !strings.HasPrefix(target.ID, strings.ToLower(want)) {
+			return nil, errors.New("inspected container ID does not match the recorded ID")
+		}
+	} else if listedName(target.Name) != want {
+		return nil, errors.New("inspected container no longer has the recorded name")
+	}
+	if target.State.Status == "" {
+		return nil, errors.New("container session target inspection has no state")
+	}
+	endpoint.ContainerID = target.ID
+	return &recoveryObservation{endpoint, target.State.Status}, nil
+}
+
 type TargetAvailability int
 
 const (
@@ -152,90 +365,84 @@ const (
 	TargetAvailabilityUnreachable
 )
 
-// AppleContainerAvailability checks the exact retained Apple container ID.
-// Restart and Resume can start a confirmed retained container. Read-only
-// probes only list containers.
-func AppleContainerAvailability(endpoint core.ContainerEndpoint, executor core.CommandExecutor, start bool) (TargetAvailability, error) {
-	retained, err := appleContainerRetained(endpoint, executor)
-	if err != nil || !start || retained != TargetAvailabilityReachable {
-		return retained, err
-	}
-	current, err := appleContainerRunning(endpoint, executor)
-	if err != nil || current != TargetAvailabilityMissing {
-		return current, err
-	}
-	started, err := retainedAppleContainerCommand(endpoint, executor, []string{"start", endpoint.ContainerID}, "start retained Apple container")
-	if err != nil {
-		return 0, err
-	}
-	if started == nil {
-		return TargetAvailabilityUnreachable, nil
-	}
-	current, err = appleContainerRunning(endpoint, executor)
-	if err != nil {
-		return 0, err
-	}
-	if current == TargetAvailabilityMissing {
-		return 0, errors.New("retained Apple container did not become running")
-	}
-	return current, nil
-}
+var errContainerUnreachable = errors.New("the container engine is unreachable")
 
-// appleContainerState is the container's state, without starting it.
-func appleContainerState(endpoint core.ContainerEndpoint, executor core.CommandExecutor) (ContainerState, error) {
-	unreachable := errors.New("the container's host is unreachable")
-	retained, err := appleContainerRetained(endpoint, executor)
-	switch {
-	case err != nil:
-		return 0, err
-	case retained == TargetAvailabilityUnreachable:
-		return 0, unreachable
-	case retained == TargetAvailabilityMissing:
-		return ContainerStateMissing, nil
-	}
-	running, err := appleContainerRunning(endpoint, executor)
-	switch {
-	case err != nil:
-		return 0, err
-	case running == TargetAvailabilityUnreachable:
-		return 0, unreachable
-	case running == TargetAvailabilityMissing:
-		return ContainerStateStopped, nil
-	}
-	return ContainerStateRunning, nil
-}
-
-func appleContainerRetained(endpoint core.ContainerEndpoint, executor core.CommandExecutor) (TargetAvailability, error) {
-	return appleContainerListed(endpoint, executor, []string{"list", "--all", "--quiet"}, "check retained Apple container")
-}
-
-// appleContainerRunning: the default list includes only running containers.
-func appleContainerRunning(endpoint core.ContainerEndpoint, executor core.CommandExecutor) (TargetAvailability, error) {
-	return appleContainerListed(endpoint, executor, []string{"list", "--quiet"}, "list running Apple containers")
-}
-
-func appleContainerListed(endpoint core.ContainerEndpoint, executor core.CommandExecutor, args []string, purpose string) (TargetAvailability, error) {
-	stdout, err := retainedAppleContainerCommand(endpoint, executor, args, purpose)
-	if err != nil {
-		return 0, err
-	}
-	if stdout == nil {
-		return TargetAvailabilityUnreachable, nil
-	}
-	listed, err := libFromUTF8(stdout)
-	if err != nil {
-		return 0, fmt.Errorf("decode Apple container list: %w", err)
-	}
-	for _, id := range libLines(listed) {
-		if strings.TrimSpace(id) == endpoint.ContainerID {
-			return TargetAvailabilityReachable, nil
+func (p *ParkedContainer) appleContainerAvailability(executor core.CommandExecutor, check ContainerCheck) (TargetAvailability, error) {
+	state, err := p.appleContainerState(executor)
+	if err == nil && check == StartIfStopped && state == ContainerStateStopped {
+		if _, err = retainedAppleContainerCommand(p.endpoint, executor, []string{"start", p.endpoint.ContainerID}, "start retained Apple container"); err == nil {
+			state, err = p.appleContainerState(executor)
+			if err == nil && state != ContainerStateRunning {
+				return 0, errors.New("retained Apple container did not become running")
+			}
 		}
 	}
-	return TargetAvailabilityMissing, nil
+	switch {
+	case errors.Is(err, errContainerUnreachable):
+		return TargetAvailabilityUnreachable, nil
+	case err != nil:
+		return 0, err
+	case state == ContainerStateStopping && check != CheckRetention:
+		return 0, ErrContainerStopping
+	case state == ContainerStateStopped && check == CheckBeforeExec:
+		return 0, errors.New("the Apple container is stopped. Start the owning session before trying again")
+	case state == ContainerStateMissing:
+		return TargetAvailabilityMissing, nil
+	default:
+		return TargetAvailabilityReachable, nil
+	}
 }
 
-// retainedAppleContainerCommand returns the command's stdout; nil when SSH could not
-// reach the host.
+// Read the ID, ownership and state from the same listing. Recovery scans
+// discard unmanaged rows, but here only an absent ID proves absence.
+func (p *ParkedContainer) appleContainerState(executor core.CommandExecutor) (ContainerState, error) {
+	stdout, err := retainedAppleContainerCommand(p.endpoint, executor, []string{"list", "--all", "--format", "json"}, "check retained Apple container")
+	if err != nil {
+		return 0, err
+	}
+	var rows []struct {
+		Configuration struct {
+			ID     string
+			Labels map[string]any
+		}
+		Status any
+	}
+	if err := json.Unmarshal(stdout, &rows); err != nil {
+		return 0, fmt.Errorf("parse Apple container list: %w", err)
+	}
+	if rows == nil {
+		return 0, errors.New("expected an Apple container list")
+	}
+	for _, row := range rows {
+		if row.Configuration.ID == "" {
+			return 0, errors.New("Apple container listing has no configuration ID")
+		}
+		if row.Configuration.ID != p.endpoint.ContainerID {
+			continue
+		}
+		if err := checkContainerOwnership(row.Configuration.Labels, p.owner); err != nil {
+			return 0, err
+		}
+		// Apple container 1.0 moved the status string to status.state.
+		status, ok := row.Status.(string)
+		if !ok {
+			fields, _ := row.Status.(map[string]any)
+			status, _ = fields["state"].(string)
+		}
+		switch status {
+		case "running":
+			return ContainerStateRunning, nil
+		case "stopping":
+			return ContainerStateStopping, nil
+		case "stopped":
+			return ContainerStateStopped, nil
+		default:
+			return 0, fmt.Errorf("unexpected Apple container state %q", status)
+		}
+	}
+	return ContainerStateMissing, nil
+}
+
 func retainedAppleContainerCommand(endpoint core.ContainerEndpoint, executor core.CommandExecutor, args []string, purpose string) ([]byte, error) {
 	command := endpoint.HostCommand(core.SshTrafficClassControl,
 		core.NewCommandSpec("container", args).WithPurpose(purpose))
@@ -244,14 +451,11 @@ func retainedAppleContainerCommand(endpoint core.ContainerEndpoint, executor cor
 		return nil, fmt.Errorf("%s: %w", command.Purpose, err)
 	}
 	if output.Status == 255 && endpoint.SSH != nil {
-		return nil, nil
+		return nil, errContainerUnreachable
 	}
 	if output.Status != 0 {
 		return nil, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status,
 			strings.TrimSpace(lossyText(output.Stderr)))
-	}
-	if output.Stdout == nil {
-		return []byte{}, nil
 	}
 	return output.Stdout, nil
 }

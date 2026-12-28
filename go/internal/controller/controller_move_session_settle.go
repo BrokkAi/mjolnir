@@ -49,6 +49,32 @@ func (c *Controller) cleanupSettledKeepS3(ctx context.Context, sessionID string,
 	}
 }
 
+func moveDestinationProfile(op *core.MoveOperation) string {
+	if op.Selection.ProfileID != nil {
+		return *op.Selection.ProfileID
+	}
+	return op.SourceProfileID
+}
+
+// movedWithoutNativeHistory reports whether the session is on the destination
+// of an in-place Move that did not carry its native conversation over, and has
+// named no conversation since. It reads only what the Move fixed when it was
+// accepted, because a reload that fails after its commit releases the fence.
+func (c *Controller) movedWithoutNativeHistory(record *core.SessionRecord) (bool, error) {
+	if record.NativeSessionID != nil {
+		return false, nil
+	}
+	op, err := store.LoadMoveOperation(record.ID)
+	if err != nil {
+		return false, err
+	}
+	if op == nil || !op.InPlace || record.LastProfile != moveDestinationProfile(op) {
+		return false, nil
+	}
+	continuity, err := c.moveNativeContinuity(op)
+	return !continuity, err
+}
+
 func (c *Controller) moveNativeContinuity(operation *core.MoveOperation) (bool, error) {
 	if preparation := operation.AcceptedPreparation; preparation != nil {
 		return !preparation.CrossHarness, nil
@@ -63,11 +89,7 @@ func (c *Controller) moveNativeContinuity(operation *core.MoveOperation) (bool, 
 	if profile, err := c.Config.NamedProfile(operation.SourceProfileID); err == nil {
 		sourceKind = profile.Kind
 	}
-	destinationProfileID := operation.SourceProfileID
-	if operation.Selection.ProfileID != nil {
-		destinationProfileID = *operation.Selection.ProfileID
-	}
-	return c.Config.NativeContinuity(sourceKind, operation.SourceProfileID, destinationProfileID)
+	return c.Config.NativeContinuity(sourceKind, operation.SourceProfileID, moveDestinationProfile(operation))
 }
 
 func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) error {
@@ -75,10 +97,7 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 	if err != nil {
 		return err
 	}
-	profileID := operation.SourceProfileID
-	if operation.Selection.ProfileID != nil {
-		profileID = *operation.Selection.ProfileID
-	}
+	profileID := moveDestinationProfile(operation)
 	profile, err := c.Config.NamedProfile(profileID)
 	if err != nil {
 		return err
@@ -109,6 +128,54 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 	return nil
 }
 
+func (c *Controller) settleRecoveredReloadFailure(operation *core.MoveOperation, executor core.CommandExecutor, message string) error {
+	launch, found, err := c.committedInPlaceLaunch(operation, executor)
+	if err != nil {
+		return err
+	}
+	failure := committedReloadFailure{message: message}
+	if found {
+		session := c.State.Sessions.Index(operation.Selection.SessionID)
+		failure.aws = launch.WorkerAWS(session.HostOS(&c.Config))
+	}
+	return c.settleInPlaceReloadFailure(operation, failure)
+}
+
+// Publish the new profile and the worker's commitment together. Recovery
+// must know the switch happened even if the worker disappears immediately.
+func (c *Controller) adoptInPlaceDestination(operation *core.MoveOperation, previous *core.SessionRecord, nativeContinuity bool) error {
+	adopted := *operation
+	event := core.MoveMachineEventKindReloadCommitted
+	if nativeContinuity {
+		event = core.MoveMachineEventKindHandoffInstalled
+	}
+	core.MoveMachineStep(&adopted, core.MoveMachineEvent{Kind: event})
+	adopted.UpdatedAt = now()
+	id := operation.Selection.SessionID
+	if err := store.AdoptMoveDestination(&adopted, c.State.Sessions.Index(id)); err != nil {
+		// Repair can save this session again when it reports the failure.
+		c.State.Sessions.Insert(id, *previous)
+		return err
+	}
+	*operation = adopted
+	return nil
+}
+
+// Keep the cross-harness handoff pending until the relay accepts the context.
+func installInPlaceHandoff(ctx context.Context, operation *core.MoveOperation, conn *sessionruntime.StandaloneSession, handoff string) error {
+	if err := conn.Client.InstallPromptContext(ctx, handoff); err != nil {
+		return err
+	}
+	installed := *operation
+	core.MoveMachineStep(&installed, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
+	installed.UpdatedAt = now()
+	if err := store.SaveMoveOperation(&installed); err != nil {
+		return err
+	}
+	*operation = installed
+	return nil
+}
+
 func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, failure committedReloadFailure) error {
 	sessionID := operation.Selection.SessionID
 	current := c.State.Sessions.GetShared(sessionID)
@@ -126,17 +193,28 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 	session.State = core.SessionStateError
 	lastError := failure.message
 	session.LastError = &lastError
-	session.StagedAwsProfile = failure.awsProfile
+	failure.aws.Apply(session)
 	if err := store.SaveResumedSession(session, nil); err != nil {
 		c.State.Sessions.Insert(sessionID, previous)
 		return err
 	}
+	// Only the first settlement after dispatch release closes queue admission.
+	notice := core.NoInPlaceMoveNotice
+	if operation.QueueAdmissionIncomplete() {
+		notice = core.InPlaceMoveReloadFailed
+	}
 	// Unfence only after the row names the same account as committed disk.
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
-	message := failure.message
-	operation.Error = &message
-	operation.UpdatedAt = now()
-	return store.SaveMoveOperation(operation)
+	// Keep finishMoveResult from saving the settlement without its notice
+	// if this transaction fails.
+	settled := *operation
+	core.MoveMachineStep(&settled, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
+	settled.Error = &failure.message
+	settled.UpdatedAt = now()
+	if err := store.SaveMoveOperationWithNotice(&settled, notice); err != nil {
+		return err
+	}
+	*operation = settled
+	return nil
 }
 
 func pendingMoveReload(backend *core.TargetsTargetLocator, id, root string, layout core.WorkerRootLayout, executor core.CommandExecutor) (core.PendingInPlaceReload, bool, error) {
@@ -251,11 +329,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if !found {
 		return committedReloadFailure{}, false, nil
 	}
-	var awsProfile *string
-	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-		awsProfile = &profile
-	}
-	return committedReloadFailure{message: failure.Message, awsProfile: awsProfile}, true, nil
+	return committedReloadFailure{message: failure.Message, aws: launch.WorkerAWS(backend.HostOS())}, true, nil
 }
 
 // Close takes over only after the Move owner has actually stopped. A
@@ -309,7 +383,7 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 					if err != nil || !gone {
 						return false, err
 					}
-					candidate.recordEc2Loss(source, &instance)
+					candidate.noteEc2Loss(source, &instance)
 				}
 				placement := environment.Placement
 				placementSession := &core.SessionRecord{TargetRuntime: placement.Runtime}
@@ -488,9 +562,12 @@ func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAd
 		if provisionalDestination != nil {
 			sourceWorktree := sourceEnvironment.Placement.ManagedWorktree
 			destinationWorktree := provisionalDestination.Placement.ManagedWorktree
+			// A destination that may be the source checkout is never
+			// removed: a spelling of its SSH arguments read with doubt
+			// keeps the checkout rather than proving it another one.
 			if sourceWorktree != nil && destinationWorktree != nil &&
-				!(sourceWorktree.WorktreeRoot != destinationWorktree.WorktreeRoot ||
-					!sourceWorktree.Target.SameLocation(destinationWorktree.Target)) {
+				sourceWorktree.WorktreeRoot == destinationWorktree.WorktreeRoot &&
+				sourceWorktree.Target.MayShareLocation(destinationWorktree.Target) {
 				return false, errors.New("provisional Move destination still names the source checkout")
 			}
 			if _, _, err := retireOwnedEnvironment(ctx, *provisionalDestination, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {

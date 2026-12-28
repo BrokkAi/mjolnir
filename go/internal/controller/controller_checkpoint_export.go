@@ -134,12 +134,15 @@ func (s *ScratchCheckout) discard() {
 // Every phase stops when the executor reports cancellation: archive
 // verification, pack spooling and each Git command run through it. The
 // executor is cloned into the archive reader's cancellation probe.
-func MaterializeScratchCheckout(record *core.SessionRecord, executor core.CommandExecutor) (ScratchCheckout, error) {
+//
+// githubToken authenticates a fetch from origin into the scratch checkout
+// (ManagedCheckoutGithubToken).
+func MaterializeScratchCheckout(record *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (ScratchCheckout, error) {
 	prepared, err := verifyCheckpoint(record, executor)
 	if err != nil {
 		return ScratchCheckout{}, err
 	}
-	return materializeVerified(record, executor, &prepared)
+	return materializeVerified(record, executor, &prepared, githubToken)
 }
 
 // A stored checkpoint whose archive has been read and checked, with its
@@ -212,7 +215,7 @@ func (e scratchGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.
 	return core.ExecuteCommandToFile(e.CommandExecutor, scratchGitCommand(command), output)
 }
 
-func materializeVerified(record *core.SessionRecord, executor core.CommandExecutor, checkpointArg *verifiedCheckpoint) (ScratchCheckout, error) {
+func materializeVerified(record *core.SessionRecord, executor core.CommandExecutor, checkpointArg *verifiedCheckpoint, githubToken core.GithubTokenSource) (ScratchCheckout, error) {
 	executor = scratchGitExecutor{executor}
 	verified := &checkpointArg.verified
 	primary := &checkpointArg.primary
@@ -221,7 +224,7 @@ func materializeVerified(record *core.SessionRecord, executor core.CommandExecut
 	case originDelta != nil && originDelta.HistoryCutoff:
 		return ScratchCheckout{}, exportRefused("this session's checkpoint covers a history-cutoff checkout, which cannot be rebuilt outside its workspace without fetching later history; resume the session and export from there")
 	case originDelta != nil && originDelta.OriginURL == nil:
-		return ScratchCheckout{}, exportRefused("this session's checkpoint has no Git origin to rebuild its work from: the raw checkout stayed in place on its original target, so resume the session there and export from it")
+		return ScratchCheckout{}, exportRefused("this session's checkpoint has no Git origin to rebuild its work from, so its work can be exported only from the session's own checkout; if that checkout still exists, resume the session and export from there")
 	case originDelta == nil && len(verified.Manifest.Repositories) != 1:
 		return ScratchCheckout{}, exportRefused("this older checkpoint holds several repositories and cannot be rebuilt for export; resume the session and export from there")
 	}
@@ -245,7 +248,7 @@ func materializeVerified(record *core.SessionRecord, executor core.CommandExecut
 	worktree := scratchWorktree(record, directory, topLevel, &primary.Metadata)
 	var restoreErr error
 	if originDelta != nil {
-		outcome, err := restoreManagedCloneOriginDelta(executor, &worktree, verified.ArchivePath, &manifest)
+		outcome, err := restoreManagedCloneOriginDelta(executor, &worktree, verified.ArchivePath, &manifest, githubToken)
 		switch {
 		case err != nil:
 			restoreErr = err
@@ -289,8 +292,8 @@ type CheckpointPatch struct {
 // record names, else the base the checkpoint recorded. A checkpoint that
 // recorded neither is compared with its saved `HEAD`, and the notice says so
 // because commits the session made are then not in the patch.
-func ExportCheckpointPatch(record *core.SessionRecord, executor core.CommandExecutor) (CheckpointPatch, error) {
-	scratch, err := MaterializeScratchCheckout(record, executor)
+func ExportCheckpointPatch(record *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (CheckpointPatch, error) {
+	scratch, err := MaterializeScratchCheckout(record, executor, githubToken)
 	if err != nil {
 		return CheckpointPatch{}, err
 	}
@@ -371,7 +374,7 @@ const noCommitsRefusal l10n.Text = "no commits beyond the session base; use `mj 
 // does not have. Only the branches and tags the session saved are bundled,
 // not what the seed repository has gained since. A session with no commits
 // beyond that base is refused, pointing at the patch export for its edits.
-func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExecutor) (CheckpointBundle, error) {
+func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (CheckpointBundle, error) {
 	stored, err := verifyCheckpoint(record, executor)
 	if err != nil {
 		return CheckpointBundle{}, err
@@ -379,7 +382,7 @@ func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExe
 	if stored.primary.Metadata.OriginDelta == nil {
 		return storedBundle(&stored, executor)
 	}
-	scratch, err := materializeVerified(record, executor, &stored)
+	scratch, err := materializeVerified(record, executor, &stored, githubToken)
 	if err != nil {
 		return CheckpointBundle{}, err
 	}
@@ -481,8 +484,8 @@ func scratchWorktree(record *core.SessionRecord, directory string, topLevel stri
 		worktree.SourceProjectDirectory = recorded.SourceProjectDirectory
 		worktree.SourceRepository = recorded.SourceRepository
 	}
-	if metadata.Branch != nil {
-		worktree.Branch = *metadata.Branch
+	if branch := metadata.BranchName(); branch != nil {
+		worktree.Branch = *branch
 	}
 	if record.ManagedWorktree != nil && record.ManagedWorktree.BaseCommit != nil {
 		base := *record.ManagedWorktree.BaseCommit

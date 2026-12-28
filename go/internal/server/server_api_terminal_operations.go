@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -320,7 +321,7 @@ func terminalSuspendPreflight(ctx context.Context, state *serverState, r *http.R
 	if err != nil {
 		return nil, err
 	}
-	preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, preflight), nil
 }
 
@@ -687,9 +688,9 @@ func runDetached[T any](ctx context.Context, label string, work func(ctx context
 		defer func() {
 			// A panicking task is the join error Rust's `.context(label)`
 			// reports, not a crashed daemon.
-			if recovered := recover(); recovered != nil {
-				slog.Error("daemon HTTP operation panicked", "label", label, "panic", recovered)
-				result = outcome{err: fmt.Errorf("%s: task panicked: %v", label, recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("daemon HTTP operation panicked", "label", label, "panic", p.Error(), "stack", p.Stack)
+				result = outcome{err: fmt.Errorf("%s: task panicked: %v", label, p.Value)}
 			}
 			done <- result
 		}()

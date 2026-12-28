@@ -344,19 +344,6 @@ func TestProjectIdentityReadsTheCachedDefaultBranchThroughFetchRefspecs(t *testi
 			probes: 1,
 		},
 		{
-			// Origin's HEAD is main, so branch fork/main, which tracks
-			// another remote, does not identify the project.
-			name: "a ref that a remote named origin/fork also maps",
-			setup: [][]string{
-				{"remote", "add", "origin/fork", "https://github.com/me/fork.git"},
-				{"update-ref", "refs/remotes/origin/fork/main", "HEAD"},
-				{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork/main"},
-				{"remote", "add", "publish", "https://github.com/me/publish.git"},
-				{"config", "branch.fork/main.remote", "publish"},
-			},
-			probes: 1,
-		},
-		{
 			name:   "a ref that the remote's tags can also be fetched into",
 			setup:  [][]string{{"config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/remotes/origin/*"}},
 			probes: 1,
@@ -469,11 +456,7 @@ func TestStaleTrackingRepairIsReviewableAndPreservesFetchAndPushIntent(t *testin
 			t.Fatalf("push URLs = %q", repairs[0].PushURLs)
 		}
 		configured := func(key string) string {
-			value, err := gitConfig(path, key, ProcessExecutor{})
-			if err != nil || value == nil {
-				t.Fatalf("%s = %v, %v", key, value, err)
-			}
-			return *value
+			return GitOutputLine(readTestGit(t, path, "config", "--get", key))
 		}
 		if got := configured("branch.main.remote"); got != "missing" {
 			t.Fatalf("branch remote = %q before repair", got)
@@ -519,7 +502,7 @@ func TestTrackingRepairRejectsChangedDestinationsAndUnrelatedRepositories(t *tes
 	if ApplyRepositoryRemoteRepairs(&bundle, repairs, ProcessExecutor{}) == nil {
 		t.Fatal("applied a repair whose destination changed")
 	}
-	value, err := gitConfig(path, "branch.main.remote", ProcessExecutor{})
+	value, err := configuredRemoteName(path, "branch.main.remote", ProcessExecutor{})
 	if err != nil || value == nil || *value != "missing" {
 		t.Fatalf("branch remote = %v, %v", value, err)
 	}
@@ -639,6 +622,155 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 	if cause := fmt.Sprint(errors.Unwrap(err)); !strings.Contains(cause, private) || !strings.Contains(cause, "local repository path") {
 		t.Fatalf("private diagnostic = %q", cause)
 	}
+}
+
+// Integration: Git prints a remote's URLs as they are set, including an empty
+// one or one holding a space, and uses them unchanged. Such a URL, and a
+// default branch that tracks a missing remote or one off the network, are
+// the caller's to fix, so each reader is refused with the setting to change
+// and never the URL. So is a remote name holding ASCII whitespace, which
+// Git lists from a hand-written section but refuses to create, and one
+// holding other Unicode whitespace, which Git allows but other readers of
+// remote names trim; the refusal does not repeat the name. A URL that is
+// not UTF-8 is a failure to read it.
+func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
+	const network = "https://github.com/acme/app.git"
+	resolve := func(path string) error { _, err := ResolveLocalRepository(path, ProcessExecutor{}); return err }
+	discover := func(path string) error { _, _, err := DiscoverProjectSource(path, ProcessExecutor{}); return err }
+	identify := func(path string) error { _, err := IdentityFetchURL(path, ProcessExecutor{}); return err }
+	origin := func(path string) error { _, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); return err }
+	everyReader := map[string]func(string) error{"resolve": resolve, "discover": discover, "identify": identify, "origin": origin}
+	// Written as bytes: Windows passes Git arguments as UTF-16, which can
+	// change them.
+	appendConfig := func(t *testing.T, path, text string) {
+		t.Helper()
+		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = config.WriteString(text)
+		if closeErr := config.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The default branch is main, read from the cached origin/HEAD, so no
+	// remote is asked.
+	defaultBranch := [][]string{{"remote", "add", "origin", network}, {"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"}}
+	for _, test := range []struct {
+		name    string
+		setup   [][]string
+		config  string
+		read    map[string]func(string) error
+		setting string
+	}{
+		{
+			name:    "a fetch URL with a space",
+			setup:   [][]string{{"remote", "add", "origin", "../upstream copy.git"}},
+			read:    map[string]func(string) error{"resolve": resolve, "discover": discover},
+			setting: "remote.origin.url",
+		},
+		{
+			name:    "an empty fetch URL",
+			setup:   [][]string{{"config", "remote.origin.url", ""}},
+			read:    map[string]func(string) error{"resolve": resolve, "discover": discover},
+			setting: "remote.origin.url",
+		},
+		{
+			name:    "a push URL with a space",
+			setup:   [][]string{{"remote", "add", "origin", network}, {"remote", "set-url", "--push", "origin", "../push copy.git"}},
+			read:    map[string]func(string) error{"resolve": resolve},
+			setting: "remote.origin.pushurl",
+		},
+		{
+			name:    "a default branch that tracks a missing remote",
+			setup:   append(slices.Clone(defaultBranch), []string{"config", "branch.main.remote", "gone"}),
+			read:    map[string]func(string) error{"identify": identify},
+			setting: "branch.main.remote",
+		},
+		{
+			name:    "a default branch that tracks a local remote",
+			setup:   append(slices.Clone(defaultBranch), []string{"remote", "add", "mirror", "../private-mirror.git"}, []string{"config", "branch.main.remote", "mirror"}),
+			read:    map[string]func(string) error{"identify": identify},
+			setting: "remote.mirror.url",
+		},
+		{
+			name:    "a remote name with a space",
+			setup:   [][]string{{"config", "remote.private copy.url", network}},
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that is only whitespace",
+			setup:   [][]string{{"config", "remote. .url", network}},
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that starts with a no-break space",
+			config:  "[remote \"\u00a0copy\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name with a no-break space inside",
+			config:  "[remote \"private\u00a0copy\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that ends in a no-break space",
+			config:  "[remote \"copy\u00a0\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a default branch that tracks a remote name with a no-break space",
+			setup:   defaultBranch,
+			config:  "[branch \"main\"]\n\tremote = origin\u00a0\n",
+			read:    map[string]func(string) error{"resolve": resolve, "identify": identify},
+			setting: "branch.main.remote",
+		},
+		{
+			name:    "a remote name that ends in a carriage return",
+			config:  "[remote \"copy\r\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+	} {
+		for name, read := range test.read {
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				path := initializedTestRepository(t)
+				for _, args := range test.setup {
+					runTestGit(t, path, args...)
+				}
+				if test.config != "" {
+					appendConfig(t, path, test.config)
+				}
+				err := read(path)
+				refusal, ok := RefusalOf(err)
+				if !ok || refusal.Kind() != RefusalKindUnusable {
+					t.Fatalf("not refused: %v", err)
+				}
+				if message := refusal.Message(); !strings.Contains(message, test.setting) || strings.Contains(message, "copy") || strings.Contains(message, "private") {
+					t.Fatalf("refusal = %q", message)
+				}
+			})
+		}
+	}
+	t.Run("a URL that is not UTF-8", func(t *testing.T) {
+		path := initializedTestRepository(t)
+		appendConfig(t, path, "[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
+		for name, read := range map[string]func(string) error{"resolve": resolve, "discover": discover} {
+			if err := read(path); err == nil || !strings.Contains(err.Error(), "utf-8") {
+				t.Errorf("%s: error = %v", name, err)
+			} else if _, refused := RefusalOf(err); refused {
+				t.Errorf("%s: a URL Git printed that could not be read was refused: %v", name, err)
+			}
+		}
+	})
 }
 
 func TestResolverReportsMissingAndAmbiguousRemoteSelection(t *testing.T) {
@@ -769,7 +901,7 @@ func TestGitStatusParsingJoinsPorcelainNamesWithNumstatCounts(t *testing.T) {
 	if got := clean.RowText(); got != "⎇ main" {
 		t.Fatalf("clean row = %q", got)
 	}
-	none := SessionGitStatus{Checkout: "/work", Branch: "not a git checkout"}
+	none := SessionGitStatus{Checkout: "/work", Problem: GitStatusPlainFolder, Branch: "Not a Git checkout"}
 	if got := none.RowText(); got != "" {
 		t.Fatalf("no repository row = %q", got)
 	}
@@ -1026,5 +1158,49 @@ func TestLocalGitRepositoryAbsenceStopsWaitingForAStalledSearch(t *testing.T) {
 	case <-started:
 		t.Fatal("a canceled caller started the search")
 	default:
+	}
+}
+
+func TestRemoteURLListResets(t *testing.T) {
+	for _, tc := range []struct {
+		configured string
+		want       []string
+	}{
+		{"first\x00second\x00", []string{"first", "second"}},
+		{"first\x00\x00second\x00third\x00", []string{"second", "third"}},
+		{"first\x00\x00", nil},
+		{"\x00", nil},
+		{"line\nbreak\x00second\x00", []string{"line\nbreak", "second"}},
+		{"first\x00\x00line\nbreak\x00", []string{"line\nbreak"}},
+		{"", nil},
+	} {
+		got, err := ParseRemoteURLs(&CommandOutput{Stdout: []byte(tc.configured)})
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("ParseRemoteURLs(%q) = %q, %v, want %q", tc.configured, got, err, tc.want)
+		}
+	}
+}
+
+func TestLocalTrackingPreservesBranchWhitespace(t *testing.T) {
+	const branch = "main\u00a0"
+	const upstream = "https://github.com/acme/canonical.git"
+	path := initializedTestRepository(t)
+	runTestGit(t, path, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	runTestGit(t, path, "remote", "add", "origin", "https://github.com/acme/app.git")
+	runTestGit(t, path, "remote", "add", "upstream", upstream)
+	runTestGit(t, path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
+	runTestGit(t, path, "config", "branch."+branch+".remote", "upstream")
+	if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != "upstream" {
+		t.Errorf("current branch remote = %q, %v, want upstream", source.Remote, err)
+	}
+	if identity, err := IdentityFetchURL(path, ProcessExecutor{}); err != nil || identity == nil || *identity != upstream {
+		t.Errorf("cached default branch did not select %q: %v", upstream, err)
+	}
+}
+
+func TestRowTextShowsUnavailableFixBranch(t *testing.T) {
+	status := ParseGitStatus("/work", "## unavailable-fix\x00", "")
+	if got := status.RowText(); got != "⎇ unavailable-fix" {
+		t.Errorf("row = %q", got)
 	}
 }

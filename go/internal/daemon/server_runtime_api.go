@@ -105,7 +105,9 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error)
 	// (Rust provides a default body.)
-	CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error)
+	CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportSource, error)
+	// ResumeWithoutRestore is RuntimeState.ResumeWithoutRestore.
+	ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error)
 	// StoppedCheckoutKept is controller.Controller.StoppedCheckoutKept for
 	// the session's current record.
 	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
@@ -190,6 +192,15 @@ type ExportRuntime interface {
 	// The in-memory record for a session, or `None` when the daemon holds
 	// none.
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	// CheckoutRecord is SessionRecord with whether the session has a live
+	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
+	// configuration held in the same snapshot.
+	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
+	CheckPushLifecycle(sessionID string) error
+	// ObserveFailedCheckoutRead looks for a failed session's managed target
+	// after a read of its checkout failed, and reports whether it recorded the
+	// target as missing, so the session no longer has a live checkout.
+	ObserveFailedCheckoutRead(ctx context.Context, sessionID string) bool
 	// CandidatePlacement is what a candidate check for host reads, in one
 	// snapshot.
 	CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error)
@@ -209,6 +220,7 @@ type ExportRuntime interface {
 	WorkspaceSession(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error)
 	// (Rust provides a default body.)
 	SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
+	ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error)
 	// (Rust provides a default body.)
 	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error)
 	// (Rust provides a default body.)
@@ -281,53 +293,38 @@ func (r *RuntimeState) SubmitHumanPrompt(ctx context.Context, handle *client.Ses
 	return r.submitHumanPrompt(ctx, handle.SessionID(), handle, commandID, prompt, historyText, nil)
 }
 
-// Rust: `ExportRuntime::checkpoint_for_export`.
-func (r *RuntimeState) CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	type prepared struct {
-		record  core.SessionRecord
-		archive *checkpoint.TransientArchive
-	}
-	result, err := withStoredCopiesHeld(ctx, r, record.ID, "prepare checkpoint export", func(current *controller.Controller, session *core.SessionRecord, guard *core.ProjectMemorySyncGuard) (prepared, error) {
-		record, archive, err := current.CheckpointForExport(session, guard)
-		return prepared{record, archive}, err
-	})
-	if err != nil {
-		return core.SessionRecord{}, nil, err
-	}
-	return result.record, result.archive, nil
+// CheckpointForExport runs inside the blocking task that consumes the archive.
+func (r *RuntimeState) CheckpointForExport(ctx context.Context, sessionID string) (controller.ExportSource, error) {
+	return withStoredCopiesHeld(ctx, r, sessionID, (*controller.Controller).CheckpointForExport)
 }
 
 func (r *RuntimeState) StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error) {
-	return withStoredCopiesHeld(ctx, r, sessionID, "check a stopped session's checkout", func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
-		return current.StoppedCheckoutKept(session)
+	return apiBlocking(ctx, "check a stopped session's checkout", func() (bool, error) {
+		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
+			return current.StoppedCheckoutKept(session)
+		})
 	})
 }
 
-// withStoredCopiesHeld runs work on a blocking task against the session's
-// current record while its project-memory sync slot is held, so no
-// publication changes its recovery copies meanwhile.
-func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID, label string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
+// withStoredCopiesHeld reads the current session and excludes publication
+// while work selects a recovery copy. Its caller runs on a blocking task.
+func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
 	var zero T
 	slot := r.sessionGate().ProjectMemorySyncSlot(sessionID)
 	guard, err := slot.Checkpoint(ctx)
 	if err != nil {
 		return zero, err
 	}
+	defer guard.Release()
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		held := owner.controller()
 		return controller.Controller{Config: held.Config, State: held.State}
 	})
 	session, found := current.State.Sessions.Get(sessionID)
 	if !found {
-		guard.Release()
 		return zero, errors.New("session disappeared during export")
 	}
-	// The guard moves into the blocking work, as Rust moves it into the
-	// closure: it is held until the work ends, even when the caller gives up.
-	return apiBlocking(ctx, label, func() (T, error) {
-		defer guard.Release()
-		return work(&current, &session, guard)
-	})
+	return work(&current, &session, guard)
 }
 
 // Rust: `ExportRuntime::subscribe_github`.
@@ -444,7 +441,7 @@ func (r *RuntimeState) PushNoticef(sessionID string, format l10n.Text, args ...a
 
 // Rust: `ExportRuntime::workspace_admission`.
 func (r *RuntimeState) WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error) {
-	admission, err := r.sessionGate().EnterForeground(ctx, sessionID, "workspace file upload", core.LifecycleOriginPerson, cancelled, core.ProcessExecutor{})
+	admission, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "workspace file upload", cancelled.Load, r.sessionWait(sessionID))
 	if err != nil {
 		return core.SessionAdmission{}, err
 	}
@@ -665,6 +662,13 @@ func (r *RuntimeState) RemoveProject2(ctx context.Context, id string) error {
 	return r.RemoveProject(ctx, id)
 }
 
+// How long the working context and git status probes, and the target check
+// after one of them fails, wait for their commands.
+const (
+	workingContextTimeout = 3 * time.Second
+	gitStatusTimeout      = 8 * time.Second
+)
+
 // Rust: `ExportRuntime::session_working_context`.
 func (r *RuntimeState) SessionWorkingContext(ctx context.Context, sessionID string) (client.SessionWorkingContext, bool, error) {
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
@@ -674,18 +678,22 @@ func (r *RuntimeState) SessionWorkingContext(ctx context.Context, sessionID stri
 	type probed struct {
 		context client.SessionWorkingContext
 		found   bool
+		unread  bool
 	}
 	result, err := apiBlocking(ctx, "session_working_context probe", func() (probed, error) {
 		if !current.State.Sessions.ContainsKey(sessionID) {
 			return probed{}, nil
 		}
-		executor := core.CancellableProcessExecutorWithTimeout(3 * time.Second)
-		cwd, branch, err := current.SessionWorkingContext(sessionID, executor)
+		executor := core.CancellableProcessExecutorWithTimeout(workingContextTimeout)
+		working, unread, err := current.SessionWorkingContext(sessionID, executor)
 		if err != nil {
 			return probed{}, err
 		}
-		return probed{client.SessionWorkingContext{Cwd: cwd, Branch: branch}, true}, nil
+		return probed{working, true, unread}, nil
 	})
+	if checkoutReadFailed(ctx, err, result.unread) {
+		r.observeFailedCheckoutRead(ctx, sessionID, workingContextTimeout)
+	}
 	if err != nil {
 		return client.SessionWorkingContext{}, false, err
 	}
@@ -701,18 +709,22 @@ func (r *RuntimeState) SessionGitStatus(ctx context.Context, sessionID string) (
 	type probed struct {
 		status core.SessionGitStatus
 		found  bool
+		unread bool
 	}
 	result, err := apiBlocking(ctx, "session_git_status probe", func() (probed, error) {
 		if !current.State.Sessions.ContainsKey(sessionID) {
 			return probed{}, nil
 		}
-		executor := core.CancellableProcessExecutorWithTimeout(8 * time.Second)
-		status, err := current.SessionGitStatus(sessionID, executor)
+		executor := core.CancellableProcessExecutorWithTimeout(gitStatusTimeout)
+		status, unread, err := current.SessionGitStatus(sessionID, executor)
 		if err != nil {
 			return probed{}, err
 		}
-		return probed{status, true}, nil
+		return probed{status, true, unread}, nil
 	})
+	if checkoutReadFailed(ctx, err, result.unread) {
+		r.observeFailedCheckoutRead(ctx, sessionID, gitStatusTimeout)
+	}
 	if err != nil {
 		return core.SessionGitStatus{}, false, err
 	}
@@ -882,8 +894,9 @@ func (q *quotaWait) wait(ctx context.Context) error {
 //
 // The workspace a profile drawn for host opens is the session's, read from
 // the same snapshot, for a session host, and the one host describes for a
-// new session.
-func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateCheck, error) {
+// new session. kind says whether a session host's draw is for that session
+// itself or for a new child of it (resolveCandidateSite).
+func (a *ApiBackend) candidatePlacement(host server.CandidateHost, kind candidateKind) (candidateCheck, error) {
 	if p := host.Placed; p != nil {
 		return candidateCheck{config: p.Config, site: p.Site, placed: true, bundle: p.Bundle, attached: p.Attached}, nil
 	}
@@ -894,12 +907,13 @@ func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateChe
 	check := candidateCheck{config: placing.Config, bundle: placing.Bundle, attached: placing.Attached}
 	if host.SessionID == "" {
 		check.bundle, check.attached = host.Bundle(&check.config), host.HasAdditionalMounts
+		if host.TargetTemplateID == "" {
+			check.site = core.LaunchSite{OS: core.ThisMachineOS(), NoGithubCredentials: check.config.Github.WithholdsCredentials(host.NoGithubCredentials)}
+			return check, nil
+		}
+		check.attached = core.AttachesDirectories(check.config.Targets[host.TargetTemplateID], host.HasAdditionalMounts)
 	}
-	if host.SessionID == "" && host.TargetTemplateID == "" {
-		check.site = core.ProfileOnlySite(core.ThisMachineOS())
-		return check, nil
-	}
-	site, err := resolveCandidateSite(host, placing.Session, placing.Found, &check.config)
+	site, err := resolveCandidateSite(host, kind, placing.Session, placing.Found, &check.config)
 	if err != nil {
 		return candidateCheck{}, err
 	}
@@ -924,14 +938,16 @@ type candidateCheck struct {
 // it whatever the profile: the workspace it opens
 // (core.WorkspaceLaunchRefusal) or, once the host names where it runs, that
 // host's system (core.TargetLaunchRefusal).
-func (c candidateCheck) launchRefusal(harness core.HarnessKind) (l10n.Message, bool) {
+func (c candidateCheck) launchRefusal(harness core.HarnessKind) (core.Refusal, bool) {
 	if words, refused := core.WorkspaceLaunchRefusal(harness, c.bundle, c.attached); refused {
-		return words, true
+		return core.RefusalUnusableMsg(words).WithCode(core.WorkspaceLaunchRefusedCode), true
 	}
 	if c.placed {
-		return core.TargetLaunchRefusal(harness, c.site.OS)
+		if words, refused := core.TargetLaunchRefusal(harness, c.site.OS); refused {
+			return core.RefusalUnusableMsg(words), true
+		}
 	}
-	return l10n.Message{}, false
+	return core.Refusal{}, false
 }
 
 // resolveCandidateSite is where a profile chosen for host runs, read from
@@ -940,7 +956,13 @@ func (c candidateCheck) launchRefusal(harness core.HarnessKind) (l10n.Message, b
 // launches use it; a template's is checked the way a launch from it is, so a
 // turned-off or unknown runtime is refused with the reason the launch would
 // give.
-func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, found bool, config *core.Config) (*core.LaunchSite, error) {
+//
+// Its GitHub credential policy is the one the launched session records. A
+// session draw (configuredPool) relaunches the session itself, which keeps
+// its record's; a sub-agent or reviewer draw on a session host launches a
+// child, which also withholds credentials when the configuration does, as
+// sub-agent registration records it.
+func resolveCandidateSite(host server.CandidateHost, kind candidateKind, record core.SessionRecord, found bool, config *core.Config) (*core.LaunchSite, error) {
 	if host.SessionID != "" {
 		if !found {
 			return nil, core.RefusalPreconditionf("Session %s is missing", host.SessionID)
@@ -949,7 +971,11 @@ func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, 
 		if err != nil {
 			return nil, err
 		}
-		site, err := runtime.LaunchSite()
+		withholds := record.NoGithubCredentials || host.NoGithubCredentials
+		if kind != configuredPool {
+			withholds = config.Github.WithholdsCredentials(withholds)
+		}
+		site, err := runtime.LaunchSite(withholds)
 		if err != nil {
 			return nil, err
 		}
@@ -960,6 +986,7 @@ func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, 
 		return nil, err
 	}
 	site := core.TemplateSite(target)
+	site.NoGithubCredentials = config.Github.WithholdsCredentials(host.NoGithubCredentials)
 	return &site, nil
 }
 
@@ -1010,14 +1037,14 @@ func candidateWorkspace(record *core.SessionRecord, checkout core.Checkout, conf
 // unavailable (partitionEligibleProfiles). When every profile is refused for
 // its harness with the same reason, the answer is that refusal; refusals that
 // differ stay each profile's own reason, so none is hidden.
-func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
+func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, kind candidateKind, ids []struct {
 	V0 string
 	V1 core.HarnessKind
 }) ([]struct {
 	V0 string
 	V1 core.HarnessKind
 }, []accounts.UnavailableProfile, error) {
-	eligible, unavailable, shared, err := a.partitionEligibleProfiles(ctx, host, ids)
+	eligible, unavailable, shared, err := a.partitionEligibleProfiles(ctx, host, kind, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1040,7 +1067,7 @@ func (a *ApiBackend) sessionProfileEligible(ctx context.Context, host server.Can
 	if index < 0 {
 		return false, nil
 	}
-	eligible, _, _, err := a.partitionEligibleProfiles(ctx, host, profileKindPairs(candidates[index:index+1]))
+	eligible, _, _, err := a.partitionEligibleProfiles(ctx, host, configuredPool, profileKindPairs(candidates[index:index+1]))
 	return len(eligible) == 1, err
 }
 
@@ -1055,14 +1082,14 @@ func (a *ApiBackend) sessionProfileEligible(ctx context.Context, host server.Can
 // file. shared is the refusal every profile shares when each was refused for
 // its harness with the same reason, and nil otherwise. The file checks run on
 // a blocking goroutine so they never hold up the caller's context.
-func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
+func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.CandidateHost, kind candidateKind, ids []struct {
 	V0 string
 	V1 core.HarnessKind
 }) (eligible []struct {
 	V0 string
 	V1 core.HarnessKind
 }, unavailable []accounts.UnavailableProfile, shared error, err error) {
-	check, err := a.candidatePlacement(host)
+	check, err := a.candidatePlacement(host, kind)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1078,62 +1105,42 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	}
 	// launchErr is the refusal every profile refused so far shares, nil once
 	// two differ.
-	var launchErr error
-	var sharedEnglish string
+	var launchErr *core.Refusal
 	refusedCount := 0
 	eligible = make([]profileKind, 0, len(ids))
 	var toCheck []pendingCheck
-	unverified := map[string]l10n.Message{}
-	func() {
-		reports := a.quotaReports.Lock()
-		defer a.quotaReports.Unlock()
-		for id, publication := range *reports {
-			if reason, found := publication.VerificationRefusalWords(id); found {
-				unverified[id] = reason
-			}
+	for _, id := range ids {
+		profileID, harness := id.V0, id.V1
+		// The profile comes from the same configuration as the site, so a
+		// profile just edited is checked as it now is, and one whose harness
+		// changed since the catalogue saw it is not drawn.
+		profile, enabled := placing.EnabledProfile(profileID)
+		if !enabled {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("it is no longer an enabled profile")})
+			continue
 		}
-	}()
-	func() {
-		rejected := a.rejectedLogins.Lock()
-		defer a.rejectedLogins.Unlock()
-		for _, id := range ids {
-			profileID, harness := id.V0, id.V1
-			// The profile comes from the same configuration as the site, so
-			// a profile just edited is checked as it now is, and one whose
-			// harness changed since the catalogue saw it is not drawn.
-			profile, enabled := placing.EnabledProfile(profileID)
-			if !enabled {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("it is no longer an enabled profile")})
-				continue
-			}
-			if profile.Kind != harness {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
-				continue
-			}
-			if words, refused := check.launchRefusal(profile.Kind); refused {
-				english := words.English()
-				if refusedCount == 0 {
-					launchErr, sharedEnglish = core.RefusalUnusableMsg(words), english
-				} else if english != sharedEnglish {
-					launchErr = nil
-				}
-				refusedCount++
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: words})
-				continue
-			}
-			if reason, found := rejected.RefusalWords(profileID); found {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
-				continue
-			}
-			if reason, found := unverified[profileID]; found {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
-				continue
-			}
-			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
+		if profile.Kind != harness {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
+			continue
 		}
-	}()
+		if refusal, refused := check.launchRefusal(profile.Kind); refused {
+			if refusedCount == 0 {
+				launchErr = &refusal
+			} else if launchErr != nil && !launchErr.Equal(refusal) {
+				launchErr = nil
+			}
+			refusedCount++
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: refusal.Words()})
+			continue
+		}
+		if reason, refused := a.accountRefusal(profileID); refused {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
+			continue
+		}
+		toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
+	}
 	if launchErr != nil && refusedCount == len(ids) {
-		return nil, unavailable, launchErr, nil
+		return nil, unavailable, *launchErr, nil
 	}
 	type checkedProfile struct {
 		profileID string
@@ -1144,8 +1151,8 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 		out := make([]checkedProfile, 0, len(toCheck))
 		for _, pending := range toCheck {
 			var missing *l10n.Message
-			if err := pending.profile.RefusalAt(pending.profileID, site); err != nil {
-				reason := l10n.Msg("%s", err)
+			if refusal, refused := pending.profile.RefusalAt(pending.profileID, site); refused {
+				reason := refusal.Words()
 				missing = &reason
 			}
 			out = append(out, checkedProfile{pending.profileID, pending.harness, missing})
@@ -1163,6 +1170,35 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 		}
 	}
 	return eligible, unavailable, nil, nil
+}
+
+// accountRefusal is why no launch may use profileID, wherever it runs: the
+// provider refused its login, or holds its account until its owner verifies
+// it. A draw leaves such a profile out (partitionEligibleProfiles), and a Move
+// that would launch one is refused (controller.AccountHolds).
+func (a *ApiBackend) accountRefusal(profileID string) (l10n.Message, bool) {
+	rejected := a.rejectedLogins.Lock()
+	reason, refused := rejected.RefusalWords(profileID)
+	a.rejectedLogins.Unlock()
+	if refused {
+		return reason, true
+	}
+	reports := a.quotaReports.Lock()
+	defer a.quotaReports.Unlock()
+	publication, found := (*reports)[profileID]
+	if !found {
+		return l10n.Message{}, false
+	}
+	return publication.VerificationRefusalWords(profileID)
+}
+
+// accountHolds is the daemon's source of account holds for Move preparation,
+// nil before the report backend is installed, when none can be known.
+func (r *RuntimeState) accountHolds() controller.AccountHolds {
+	if backend := r.quotaReportBackend(); backend != nil {
+		return backend.accountRefusal
+	}
+	return nil
 }
 
 // addCandidate adds a profile whose choices are known to candidates. The
@@ -1208,7 +1244,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// A profile whose login the provider has refused or whose required
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
-	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, ids)
+	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, candidateKind, ids)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -2513,12 +2549,7 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 		delete(byID, id)
 		obs := lifecycle[id]
 		record := obs.record
-		state, output, finished := subagentStatus(record, child.summary, starts[id], nil, obs.closeRequested, &child.progress, obs.isAutoSuspended())
-		state, output, finished = inputs.Status(id, record, struct {
-			V0 string
-			V1 *string
-			V2 bool
-		}{state, output, finished}, obs.isAutoSuspended())
+		state, output, finished := inputs.childStatus(id, obs, child.summary, starts[id], &child.progress, deliveries[id], a.accountRefusal)
 		var identity *core.SubagentFinishIdentity
 		if finished {
 			held := finishIdentity(state, output, &child.progress)
@@ -3448,38 +3479,85 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 	return a.exports.ParkSubagent(ctx, childSessionID, completedOrdinal)
 }
 
-// Refuse a request that needs the session's checkout when the session has
-// none to read (core.SessionRecord.HasLiveCheckout), rather than run a command
-// on a target that no longer holds its work or cannot be addressed at all. A
+// liveTargetFacts is what requireLiveTarget reads: ExportRuntime's, and the
+// runtime's own for the session terminal.
+type liveTargetFacts interface {
+	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
+	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
+}
+
+// Refuse a request that needs the session's checkout or its worker when the
+// session has no checkout to read (core.SessionRecord.HasLiveCheckout),
+// rather than run a command on a target that no longer holds its work or
+// cannot be addressed at all, or reach a resource that now has its name. A
 // stopped session whose target may still hold a checkout no verified recovery
 // copy covers (controller.Controller.StoppedCheckoutKept) is told where that
 // checkout is, since Resume runs the same refused cleanup first.
-func (a *ApiBackend) requireLiveTarget(ctx context.Context, sessionID string) error {
-	record, found := a.exports.SessionRecord(sessionID)
+func requireLiveTarget(ctx context.Context, exports liveTargetFacts, sessionID string) error {
+	record, live, found := exports.CheckoutRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if !record.HasLiveCheckout() {
-		if record.State == core.SessionStateStopped && record.Target != nil {
-			kept, err := a.exports.StoppedCheckoutKept(ctx, sessionID)
-			if err != nil {
-				return err
-			}
-			if kept {
-				return record.KeptCheckoutRefusal()
-			}
-		}
-		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
-		}
-		return core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
-	}
-	return nil
+	return liveTargetRefusal(ctx, exports, &record, live)
 }
 
-// Refuse a push while the agent is still working. A push mid-turn would
-// publish a tree the agent is in the middle of changing.
-func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) error {
+// liveTargetRefusal is requireLiveTarget's decision on a record the caller
+// already read, and live is HasLiveCheckout of it under the configuration of
+// the same snapshot, so a caller that goes on to use that snapshot decides
+// and acts on one record. The other facts only choose the refusal's words.
+func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *core.SessionRecord, live bool) error {
+	if live {
+		return nil
+	}
+	if record.State == core.SessionStateStopped && record.Target != nil {
+		kept, err := exports.StoppedCheckoutKept(ctx, record.ID)
+		if err != nil {
+			return err
+		}
+		if kept {
+			return record.KeptCheckoutRefusal()
+		}
+	}
+	if _, life, _, found := exports.ChildParkSnapshot(record.ID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
+		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", record.ID, record.ID)
+	}
+	return core.RefusalPreconditionf("session %s has no live target; resume it first", record.ID)
+}
+
+// lostCheckoutRefusal is what a failed read of a session's checkout returns:
+// the refusal of a session with no checkout when the failure found its
+// target gone (ExportRuntime.ObserveFailedCheckoutRead), else err.
+func (a *ApiBackend) lostCheckoutRefusal(ctx context.Context, sessionID string, err error) error {
+	if !a.checkoutLost(ctx, sessionID, err) {
+		return err
+	}
+	if refusal := requireLiveTarget(ctx, a.exports, sessionID); refusal != nil {
+		return refusal
+	}
+	return err
+}
+
+// checkoutLost is whether a failed read of a session's checkout found its
+// target gone (ExportRuntime.ObserveFailedCheckoutRead).
+func (a *ApiBackend) checkoutLost(ctx context.Context, sessionID string, err error) bool {
+	return checkoutReadFailed(ctx, err, false) && a.exports.ObserveFailedCheckoutRead(ctx, sessionID)
+}
+
+func pushTurnActive(session *core.MaterializedSession) bool {
+	_, running := session.Execution.(core.MaterializedExecutionStateRunning)
+	return running || session.ActiveTurn != nil
+}
+
+// Check the daemon's lifecycle decision even before the worker or record
+// reflects it. The worker snapshot still owns the latest turn state.
+func (a *ApiBackend) requirePushReady(ctx context.Context, sessionID string) error {
+	if err := a.exports.CheckPushLifecycle(sessionID); err != nil {
+		return err
+	}
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
+		return err
+	}
 	handle, err := a.sessions.Session(ctx, sessionID)
 	if err != nil {
 		return nil
@@ -3488,8 +3566,7 @@ func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) erro
 	if snapshot == nil {
 		return nil
 	}
-	_, running := snapshot.Materialized.Execution.(core.MaterializedExecutionStateRunning)
-	if running || snapshot.Materialized.ActiveTurn != nil {
+	if pushTurnActive(&snapshot.Materialized) {
 		return core.RefusalPreconditionf("this session is running a turn; cancel or wait for it before pushing")
 	}
 	return nil
@@ -3690,7 +3767,7 @@ func statusProgress(progress *childProgress) core.Progress {
 		Answer:               progress.Answer,
 		WaitingForWorker:     waitingForWorker,
 		Failure:              failure,
-		WakeError:            progress.wakeError != nil,
+		WakeError:            progress.wakeError != nil || progress.accountHeld(),
 		ReportView:           reportView,
 	}
 }
@@ -3702,6 +3779,29 @@ func statusProgress(progress *childProgress) core.Progress {
 func finishIdentity(state string, output *string, progress *childProgress) core.SubagentFinishIdentity {
 	status := statusProgress(progress)
 	return core.FinishIdentity(state, output, &status)
+}
+
+// Queued input predicts a running child only if its wake can proceed.
+// Account holds can change without a write to the child's record or mail.
+func (i *inputProgress) childStatus(id string, obs childLifecycleObservation, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, progress *childProgress, deliveries []store.ProjectedMailboxDelivery, holds controller.AccountHolds) (string, *string, bool) {
+	auto := obs.isAutoSuspended()
+	_, pending := start.(sessionruntime.StartStatusPending)
+	_, failed := start.(sessionruntime.StartStatusFailed)
+	if !obs.closeRequested && !pending && !failed && obs.record != nil && obs.life != nil &&
+		(*obs.life == core.ChildLifeParked || *obs.life == core.ChildLifeAutoSuspended) &&
+		slices.ContainsFunc(deliveries, func(d store.ProjectedMailboxDelivery) bool { return d.WakesRecipient }) {
+		progress.memoryDependent = true
+		if reason, held := holds(obs.record.LastProfile); held {
+			progress.state = childStateFailed{state: "failed", reason: reason.English(), accountHeld: true}
+			return subagentStatus(obs.record, summary, start, nil, false, progress, auto)
+		}
+	}
+	state, output, finished := subagentStatus(obs.record, summary, start, nil, obs.closeRequested, progress, auto)
+	return i.Status(id, obs.record, struct {
+		V0 string
+		V1 *string
+		V2 bool
+	}{state, output, finished}, auto)
 }
 
 // subagentStatus classifies a child session and chooses the output its parent
@@ -3891,6 +3991,7 @@ type childStateFailed struct {
 	state           string
 	reason          string
 	providerFailure bool
+	accountHeld     bool
 }
 
 func (childStateNoFailure) isChildState()        {}
@@ -4234,7 +4335,7 @@ func listTargets(projection *wiretypes.RuntimeProjection, parentID string, now u
 				memory = &usage
 			}
 		}
-		sizing, hasSizing := snapshotTargetContainerSizing(template, metadata, host, bundleSize)
+		sizing, hasSizing := snapshotTargetContainerSizing(template, metadata, id, bundleSize)
 		var defaultContainerSize any
 		var defaultContainerSizeSource any
 		var capacity any
@@ -4455,6 +4556,11 @@ func markParkedObserved(entry any, observation childLifecycleObservation) {
 	}
 }
 
+func (c *childProgress) accountHeld() bool {
+	failure, ok := c.state.(childStateFailed)
+	return ok && failure.accountHeld
+}
+
 // Say in a notification or `list_agents` entry that a child whose last turn
 // failed or was interrupted can still be given work: `send_message` runs it
 // again. [`SessionState::can_receive_child_work`] decides this for every
@@ -4462,7 +4568,7 @@ func markParkedObserved(entry any, observation childLifecycleObservation) {
 // child whose login the provider refused is repaired first, so it is not
 // marked.
 func markPromptable(entry any, state string, progress *childProgress, record *core.SessionRecord, auto ...bool) {
-	if state != "failed" && state != "interrupted" {
+	if (state != "failed" && state != "interrupted") || progress.accountHeld() {
 		return
 	}
 	switch progress.state.(type) {
@@ -4966,27 +5072,58 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 }
 
 // Make a session hold token, or no token when it is nil, through its live
-// actor when one is attached and directly in its worker root otherwise. The
-// caller holds the session's delivery turn.
+// actor when attached. An unreachable worker's actor uses the same root
+// operation as a retained checkout. The caller holds the delivery turn.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there. A failure is the
-// caller's to report: a branch push still runs and lets Git decide, so after
-// a failed removal Git may still find the previous token (#3156).
+// caller's to report: a branch push still runs and lets Git decide, with the
+// credential it resolved rather than the copy left behind (#3156).
 func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager) error {
 	handle, err := sessions.FindSession(ctx, sessionID)
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
 	}
-	if handle != nil {
-		if err := handle.SyncGithubToken(ctx, token); err != nil {
-			return server.ExportErrorFailed{Err: err}
+	writeRoot := func(actorCtx context.Context, admission *core.ForegroundAdmission) error {
+		runCtx := ctx
+		if actorCtx != nil && actorCtx != ctx {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(actorCtx, cancel)
+			defer stop()
 		}
-		return nil
+		// On cancellation, keep ownership until the target command exits.
+		var work sync.WaitGroup
+		defer work.Wait()
+		return core.TrackBlockingWork(runCtx, &work, func(ctx context.Context) error {
+			return writeSessionGithubToken(ctx, sessionID, layout, token, stager, admission)
+		})
 	}
+	if handle == nil {
+		return writeRoot(ctx, nil)
+	}
+	if err := handle.SyncGithubToken(ctx, token, writeRoot); err != nil {
+		return server.ExportErrorFailed{Err: err}
+	}
+	return nil
+}
+
+func writeSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager, admission *core.ForegroundAdmission) error {
 	root, err := core.WorkerRoot(&layout.Backend, sessionID)
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
+	}
+	if admission != nil {
+		owner, err := store.WorkerPermitAcquire(ctx, sessionID, admission)
+		if err != nil {
+			return err
+		}
+		defer owner.Release()
+		ctx = owner.Scope(ctx)
+		if err := workerstaging.VerifyLaunchPlacement(ctx, owner, &layout.Backend, root); err != nil {
+			return err
+		}
 	}
 	if token == nil {
 		// The worker that runs the push removes the copy, so the removal
@@ -5188,42 +5325,16 @@ func storedViewerWork[T any](ctx context.Context, label string, work func() (T, 
 	return server.InnerOk[T, string](value), nil
 }
 
-func savedProject(ctx context.Context, created *controller.QuickBundleCreation) (core.SavedProject, error) {
-	bundleID := created.BundleID
-	bundle, found := created.Config.Bundles[bundleID]
-	if !found {
-		return core.SavedProject{}, errors.New("created project is missing")
+// bundleFailure is what a browser learns of a failed bundle creation: a
+// refusal it can act on, or that the controller failed. The source
+// interpreter decides which; the detail of a controller failure stays here.
+func bundleFailure(err error) server.BundleFailure {
+	if refusal, ok := core.RefusalOf(err); ok {
+		slog.Debug("phone bundle creation was refused", "error", err.Error())
+		return server.BundleFailureRefused{Refusal: refusal}
 	}
-	snapshotted, err := core.SpawnBlockingIn(ctx, func() async.Result[core.ProjectBundleSnapshot] {
-		project, err := mjimport.Snapshot(&bundle, core.CancellableProcessExecutorWithTimeout(15*time.Second), false)
-		return async.Result[core.ProjectBundleSnapshot]{Value: project, Err: err}
-	}).Join(ctx)
-	if err != nil {
-		return core.SavedProject{}, err
-	}
-	if snapshotted.Err != nil {
-		return core.SavedProject{}, snapshotted.Err
-	}
-	project := snapshotted.Value
-	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}, nil
-}
-
-func bundleFailure(errorArg controller.QuickBundleFailure) server.BundleFailure {
-	switch failure := errorArg.(type) {
-	case controller.QuickBundleFailureInvalidSource:
-		slog.Debug("phone bundle source was invalid", "error", failure.Value.Error())
-		if refusal, ok := core.RefusalOf(failure.Value); ok {
-			return server.BundleFailureRefused{Refusal: refusal}
-		}
-		return server.BundleFailureInvalidSource{}
-	case controller.QuickBundleFailurePersistence:
-		slog.Warn("phone bundle creation failed", "error", failure.Value.Error())
-		if refusal, ok := core.RefusalOf(failure.Value); ok {
-			return server.BundleFailureRefused{Refusal: refusal}
-		}
-		return server.BundleFailureController{}
-	}
-	panic(fmt.Sprintf("unknown quick bundle failure %T", errorArg))
+	slog.Warn("phone bundle creation failed", "error", err.Error())
+	return server.BundleFailureController{}
 }
 
 // Rust: `SubagentBackend::live_checkpoint_published_at`.
@@ -5357,22 +5468,14 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 		defer slot.Release()
 		created, err := exports.CreateViewerBundle(detached, source, exactSources, discovered)
 		if err != nil {
-			var failure controller.QuickBundleFailure
-			if !errors.As(err, &failure) {
-				failure = controller.QuickBundleFailurePersistence{Value: err}
-			}
-			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(failure))
+			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err))
 		}
 		var project *core.SavedProject
 		if includeProject {
-			saved, err := savedProject(detached, &created)
-			if err != nil {
-				slog.Warn("created bundle snapshot failed", "error", err)
-				return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](server.BundleFailureController{})
-			}
-			project = &saved
+			shown := mjimport.ShownProject(created.BundleID, created.Project)
+			project = &shown
 		}
-		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project})
+		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices})
 	}).Join(ctx)
 	return joinViewerTask(async.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
 }
@@ -5399,12 +5502,12 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		if err == nil {
 			return server.InnerOk[core.CreatedProject, core.Refusal](created)
 		}
-		slog.Warn("project creation failed", "error", err)
-		refusal, ok := core.RefusalOf(err)
-		if !ok {
-			refusal = core.RefusalPreconditionf("The project could not be created: %s", err)
+		if refusal, ok := core.RefusalOf(err); ok {
+			slog.Debug("project creation was refused", "error", errorChainText(err))
+			return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
 		}
-		return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
+		slog.Warn("project creation failed", "error", err.Error())
+		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
@@ -5417,19 +5520,25 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	if err != nil || created.Directory != nil {
 		return created, err
 	}
-	project, err := func() (core.SavedProject, error) {
-		// As a URL, because a folder on this computer can have the same
-		// relative path as `owner/name`.
-		bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
-		if err != nil {
-			return core.SavedProject{}, err
-		}
-		return savedProject(ctx, &bundle)
-	}()
+	// As a URL, because a folder on this computer can have the same
+	// relative path as `owner/name`.
+	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
 	if err != nil {
-		return core.CreatedProject{}, core.RefusalPreconditionf("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, err).
-			WithCode(core.GithubRepositoryExistsCode).Wrap(err)
+		// bundleFailure logs the save's own error, which can name host paths.
+		var words l10n.Message
+		switch failure := bundleFailure(err).(type) {
+		case server.BundleFailureRefused:
+			// The refusal itself, not its words: one made without words
+			// reads as its English text.
+			words = l10n.Msg("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, failure.Refusal)
+		case server.BundleFailureController:
+			words = l10n.Msg("%s is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.", created.Repository)
+		default:
+			panic(fmt.Sprintf("unclassified bundle failure %T", failure))
+		}
+		return core.CreatedProject{}, core.RefusalPreconditionMsg(words).WithCode(core.GithubRepositoryExistsCode)
 	}
+	project := mjimport.ShownProject(bundle.BundleID, bundle.Project)
 	created.Project = &project
 	return created, nil
 }
@@ -5537,7 +5646,7 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 
 // Rust: `SubagentBackend::preflight_resume`.
 // Rust: `SubagentBackend::preflight_resume`.
-func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targetID string) (server.InnerResult[server.PreflightResume, server.PreflightFailure], error) {
+func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, profileID *string, targetID string) (server.InnerResult[server.PreflightResume, server.PreflightFailure], error) {
 	slot, err := a.preflightSlot(ctx)
 	if err != nil {
 		return server.InnerResult[server.PreflightResume, server.PreflightFailure]{}, err
@@ -5553,7 +5662,16 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targ
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
-		return runResumePreflight(config, state, sessionID, targetID, cancelled)
+		// Once teardown begins, only Destroy can continue; say so before any
+		// host is probed, as Resume itself does.
+		if err := refuseAfterTeardown(sessionID); err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
+		decided, err := a.exports.ResumeWithoutRestore(sessionID, profileID, targetID, &publication)
+		if err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
+		return runResumePreflight(config, state, sessionID, profileID, targetID, decided != nil, cancelled)
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -5763,9 +5881,9 @@ func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string,
 		allocation = *resourceAllocation
 	}
 	settings := core.ContainerSettingsChange{
-		ResourceAllocation: allocation,
-		Mounts:             mounts,
-		MountHistory:       nil,
+		ResourceAllocation:    allocation,
+		Mounts:                mounts,
+		ForgottenMountSources: nil,
 	}
 	preview, previewed, err := exports.SetContainerSettings(ctx, sessionID, settings)
 	if err == nil {
@@ -6165,7 +6283,7 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, host server
 	})
 	// Refused logins and missing login files fail at launch, so they
 	// are reported instead of probed.
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, reviewerPool, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6229,7 +6347,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host s
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, reviewerPool, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6327,7 +6445,7 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, reviewerPool, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6452,6 +6570,11 @@ func (a *ApiBackend) WikiRestore(ctx context.Context, request client.WikiRestore
 		return nil, err
 	}
 	return &registered, nil
+}
+
+func (a *ApiBackend) ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error) {
+	record, err := a.exports.ReplaySubagent(ctx, parent, kind, key)
+	return record, retryDelegationAfterHandoff(err)
 }
 
 // Rust: `SubagentBackend::start_subagent`.
@@ -6644,11 +6767,22 @@ func (a *ApiBackend) StartStatus(ctx context.Context, sessionID string) (session
 	return a.exports.StartupStatus(ctx, sessionID)
 }
 
-// Rust: `SubagentBackend::transcript`.
+func (a *ApiBackend) TranscriptHistory(ctx context.Context, sessionID string, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error) {
+	page, err := a.SubagentBackendDefaults.TranscriptHistory(ctx, sessionID, before)
+	if err == nil {
+		err = nameStoredMessages(page.Items)
+	}
+	return page, err
+}
+
 // Rust: `SubagentBackend::transcript`.
 func (a *ApiBackend) Transcript(ctx context.Context, sessionID string, afterSeq uint64, limit int, roles []core.TranscriptRole, finishedOnly bool) (*core.TranscriptPage, error) {
 	return apiBlocking(ctx, "load transcript page", func() (*core.TranscriptPage, error) {
-		return store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		page, err := store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		if err == nil && page != nil {
+			err = nameStoredMessages(page.Items)
+		}
+		return page, err
 	})
 }
 
@@ -6659,12 +6793,12 @@ func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.
 }
 
 func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return "", err
 	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return "", err
+		return "", a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	arguments, err := sessionDiffArguments(&layout, options)
 	if err != nil {
@@ -6672,7 +6806,7 @@ func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.
 	}
 	stdout, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
 	if err != nil {
-		return "", err
+		return "", a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	if reason := rustUTF8Error(stdout); reason != "" {
 		return "", server.ExportErrorFailed{Err: fmt.Errorf("the session diff was not UTF-8: %s", reason)}
@@ -6687,37 +6821,50 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct b
 }
 
 func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
-	record, found := a.exports.SessionRecord(sessionID)
-	if !found {
-		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
+	patch, err := a.exportPatchOnce(ctx, sessionID)
+	if a.checkoutLost(ctx, sessionID, err) {
+		// The session has no checkout now, so it exports its recovery copy.
+		return a.exportPatchOnce(ctx, sessionID)
 	}
-	if record.HasLiveCheckout() {
-		layout, err := exportLayout(ctx, sessionID)
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		arguments, err := sessionDiffArguments(&layout, server.DiffOptions{})
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		arguments = append(arguments, "--patch")
-		bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
-		if err != nil {
-			return server.ExportPatch{}, err
-		}
-		return server.ExportPatch{Bytes: bytes, Notice: nil}, nil
-	}
-	checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
+	return patch, err
+}
+
+// checkpointExportGithubToken is the token a checkpoint export's scratch
+// checkout fetches the session's origin with, looked up only if it does
+// (controller.ManagedCheckoutGithubToken). The lookup reads the same GitHub
+// settings as that rule, so it cannot fall back to the daemon's own login.
+func (a *ApiBackend) checkpointExportGithubToken(ctx context.Context, sessionID string) (core.GithubTokenSource, error) {
+	github, err := a.exports.GithubConfig()
 	if err != nil {
-		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
+		return nil, err
 	}
-	patch, err := exportFromCheckpoint(ctx, checkpointed, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointPatch, error) {
-		return controller.ExportCheckpointPatch(record, executor)
-	})
+	return controller.ManagedCheckoutGithubToken(github, core.GithubTokenSource(func() (*string, error) {
+		return sessionruntime.GithubTokenForSession(ctx, sessionID, github)
+	}).Once()), nil
+}
+
+func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (server.ExportPatch, error) {
+	patch, notice, stored, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointPatch)
 	if err != nil {
 		return server.ExportPatch{}, err
 	}
-	return server.ExportPatch{Bytes: patch.Bytes, Notice: patch.Notice}, nil
+	if stored {
+		return server.ExportPatch{Bytes: patch.Bytes, Notice: patch.Notice, RecoveryNotice: notice}, nil
+	}
+	layout, err := exportLayout(ctx, sessionID)
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	arguments, err := sessionDiffArguments(&layout, server.DiffOptions{})
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	arguments = append(arguments, "--patch")
+	bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
+	if err != nil {
+		return server.ExportPatch{}, err
+	}
+	return server.ExportPatch{Bytes: bytes}, nil
 }
 
 // Rust: `SubagentBackend::read_file`.
@@ -6727,20 +6874,24 @@ func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string
 }
 
 func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
-	return read(ctx, sessionID, path, mode)
+	fetched, err := read(ctx, sessionID, path, mode)
+	if err != nil {
+		return checkpoint.FetchedPath{}, a.lostCheckoutRefusal(ctx, sessionID, err)
+	}
+	return fetched, nil
 }
 
 // Rust: `SubagentBackend::read_context_file`.
 func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path string) ([]byte, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return nil, err
 	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	root, err := agentWorkingDirectory(&layout)
 	if err != nil {
@@ -6753,7 +6904,11 @@ func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path
 		"--path",
 		strings.TrimLeft(targets.TargetJoin("", path), "/"),
 	}
-	return workerCommand(ctx, layout, sessionID, arguments, "sub-agent context file read")
+	bytes, err := workerCommand(ctx, layout, sessionID, arguments, "sub-agent context file read")
+	if err != nil {
+		return nil, a.lostCheckoutRefusal(ctx, sessionID, err)
+	}
+	return bytes, nil
 }
 
 // Rust: `SubagentBackend::write_file`.
@@ -6804,16 +6959,27 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 }
 
 // refreshSessionGithubToken gives the session the token it should hold now,
-// or removes its copy when it should hold none, so a push does not use a copy
-// that sync last wrote: a session with no live actor never receives another,
-// and a live one may push before the next sync pass. The token is resolved
-// afresh and delivered in the session's delivery turn, the one a sync pass
-// takes, so a pass that read the previous token cannot overwrite it. Its
-// source is the daemon's current GitHub settings, read in that turn.
-func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) error {
-	return a.rejectedLogins.DeliverGithubToken(ctx, sessionID, a.exports.GithubConfig, func(ctx context.Context, token *string) error {
+// or removes its copy when it should hold none: a session with no live actor
+// never receives another, and a live one may push before the next sync pass.
+// The token is resolved afresh and delivered in the session's delivery turn,
+// the one a sync pass takes, so a pass that read the previous token cannot
+// overwrite it. Its source is the daemon's current GitHub settings, read in
+// that turn.
+//
+// It returns the credential the push itself uses, and the token when that is
+// core.BranchPushGithubToken. The push takes them from this resolution, not
+// from the session's copy, which a failed delivery leaves as it was (#3156).
+// When the token cannot be resolved, the push gets no GitHub credential.
+func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) (core.BranchPushGithubCredential, *string, error) {
+	credential, resolved := core.BranchPushGithubNone, (*string)(nil)
+	err := a.rejectedLogins.DeliverGithubToken(ctx, sessionID, a.exports.GithubConfig, func(ctx context.Context, token *string) error {
+		credential, resolved = core.BranchPushGithubTargetLogin, token
+		if token != nil {
+			credential = core.BranchPushGithubToken
+		}
 		return deliverSessionGithubToken(ctx, &a.sessions, sessionID, layout, token, stager)
 	})
+	return credential, resolved, err
 }
 
 // Rust: `SubagentBackend::push_branch`.
@@ -6825,10 +6991,7 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 // pushBranch is PushBranch with the stager that installs the current build's
 // worker when the root's own cannot serve the push.
 func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
-		return server.PushedBranch{}, err
-	}
-	if err := a.requireIdleTurn(ctx, sessionID); err != nil {
+	if err := a.requirePushReady(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
 	record, found := a.exports.SessionRecord(sessionID)
@@ -6836,17 +6999,24 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	// its target to receive a current token.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return server.PushedBranch{}, err
+		return server.PushedBranch{}, a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	// Git decides whether this push is authorized. The GitHub token does not
 	// matter to a push over SSH or to a directory, and the App may not cover
 	// the repository, so failing to refresh it does not stop the push. A
 	// credential-free session never holds a token.
 	var refreshErr error
+	var credential core.BranchPushGithubCredential
+	var input *[]byte
 	if found && !record.NoGithubCredentials {
-		refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout, stager)
+		var token *string
+		credential, token, refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout, stager)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
+		}
+		if token != nil {
+			bare := []byte(*token)
+			input = &bare
 		}
 	}
 	repository, err := agentWorkingDirectory(&layout)
@@ -6872,8 +7042,18 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 		// option, so the push runs on the current build's worker instead.
 		arguments = append(arguments, "--session-git-environment")
 	}
-	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", nil, stager)
+	if credential != "" {
+		// A worker from before #3156 refuses the option, so the push runs
+		// on the current build's worker instead, with the same input.
+		arguments = append(arguments, "--github-credential", string(credential))
+	}
+	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", input, stager)
 	if err != nil {
+		if a.checkoutLost(ctx, sessionID, err) {
+			if refusal := requireLiveTarget(ctx, a.exports, sessionID); refusal != nil {
+				return server.PushedBranch{}, refusal
+			}
+		}
 		var failed server.ExportErrorFailed
 		if refreshErr != nil && errors.As(err, &failed) {
 			// %v: a refusal inside the refresh error is not this push's.
@@ -6898,23 +7078,22 @@ func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) 
 }
 
 func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
-	record, found := a.exports.SessionRecord(sessionID)
-	if !found {
-		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
+	bundle, err := a.bundleOnce(ctx, sessionID)
+	if a.checkoutLost(ctx, sessionID, err) {
+		// The session has no checkout now, so it bundles its recovery copy.
+		return a.bundleOnce(ctx, sessionID)
 	}
-	// A session with no checkout has only its stored checkpoint, which
-	// is rebuilt into a scratch checkout and bundled from there, unless its
-	// target may hold work the checkpoint lacks (CheckpointForExport refuses).
-	if !record.HasLiveCheckout() {
-		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
-		if err != nil {
-			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
-		}
-		return bundleFromStoredCheckpoint(ctx, checkpointed)
+	return bundle, err
+}
+
+func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.BundleExport, error) {
+	bundle, notice, stored, err := exportFromCheckpoint(ctx, a, sessionID, controller.ExportCheckpointBundle)
+	if err != nil {
+		return server.BundleExport{}, err
 	}
-	// A live session's committed history is in its checkout, so Git
-	// writes the bundle there. No checkpoint is taken, so the export
-	// neither waits for nor competes with the session's own lifecycle.
+	if stored {
+		return server.BundleExport{Repository: bundle.Repository, Bytes: bundle.Bytes, RecoveryNotice: notice}, nil
+	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
 		return server.BundleExport{}, err
@@ -6937,49 +7116,65 @@ func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.Bundl
 	return server.BundleExport{Repository: repository, Bytes: bytes}, nil
 }
 
-// Rebuild a stopped session's work from its stored checkpoint in a scratch
-// checkout, which can take minutes for a large repository. It is blocking
-// work that owns nothing the daemon must wait for at handoff, so it holds no
-// admission; dropping this future (the client left, or the server is
-// stopping) cancels its archive reads and Git processes.
-func exportFromCheckpoint[T any](ctx context.Context, record core.SessionRecord, export func(*core.SessionRecord, *core.CancellableProcessExecutor) (T, error)) (T, error) {
-	type exported struct {
-		value T
-		err   error
-	}
-	// Cancelling `ctx` (the client left, or the server is stopping) cancels
-	// the archive reads and Git processes.
-	joined, joinErr := core.SpawnBlockingIn(ctx, func() exported {
-		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
-		value, err := export(&record, &executor)
-		return exported{value, err}
-	}).Join(ctx)
+// exportFromCheckpoint returns stored=false to use the live worker.
+// A live checkout can bypass the sync slot without interrupting a turn
+// sync. Only the record read under the slot can select a stored copy.
+// Rebuilding it may take minutes, so this cancellable read holds no
+// upgrade admission.
+func exportFromCheckpoint[T any](ctx context.Context, a *ApiBackend, sessionID string, export func(*core.SessionRecord, core.CommandExecutor, core.GithubTokenSource) (T, error)) (T, l10n.Message, bool, error) {
 	var zero T
-	if joinErr != nil {
-		return zero, server.ExportErrorFailed{Err: fmt.Errorf("the checkpoint export task panicked: %w", joinErr)}
+	_, live, found := a.exports.CheckoutRecord(sessionID)
+	if !found {
+		return zero, l10n.Message{}, false, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if joined.err != nil {
-		var refused controller.CheckpointExportErrorRefused
-		if errors.As(joined.err, &refused) {
-			return zero, core.RefusalPreconditionMsg(refused.Words)
-		}
-		var failed controller.CheckpointExportErrorFailed
-		if errors.As(joined.err, &failed) {
-			return zero, server.ExportErrorFailed{Err: failed.Value}
-		}
-		return zero, server.ExportErrorFailed{Err: joined.err}
+	if live {
+		return zero, l10n.Message{}, false, nil
 	}
-	return joined.value, nil
-}
-
-func bundleFromStoredCheckpoint(ctx context.Context, record core.SessionRecord) (server.BundleExport, error) {
-	bundle, err := exportFromCheckpoint(ctx, record, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointBundle, error) {
-		return controller.ExportCheckpointBundle(record, executor)
+	type exported struct {
+		stored bool
+		value  T
+		notice l10n.Message
+	}
+	// Selection and consumption share one task so even a cancelled request
+	// releases the transient mirror archive only after the reader finishes.
+	result, err := exportBlocking(ctx, "checkpoint export", func() (exported, error) {
+		source, err := a.exports.CheckpointForExport(ctx, sessionID)
+		if err != nil {
+			return exported{}, err
+		}
+		var selected controller.ExportCheckpoint
+		switch source := source.(type) {
+		case controller.ExportSourceLiveCheckout:
+			return exported{}, nil
+		case controller.ExportSourceStoredCopy:
+			selected = source.Checkpoint
+		}
+		if selected.Archive != nil {
+			defer func() {
+				if err := selected.Archive.Close(); err != nil {
+					slog.Warn("could not remove the temporary export archive", "session_id", sessionID, "error", err)
+				}
+			}()
+		}
+		githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
+		if err != nil {
+			return exported{}, err
+		}
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+		value, err := export(&selected.Record, &executor, githubToken)
+		return exported{stored: true, value: value, notice: selected.Notice}, err
 	})
 	if err != nil {
-		return server.BundleExport{}, err
+		var refused controller.CheckpointExportErrorRefused
+		if errors.As(err, &refused) {
+			err = core.RefusalPreconditionMsg(refused.Words)
+		}
+		var failed controller.CheckpointExportErrorFailed
+		if errors.As(err, &failed) {
+			err = server.ExportErrorFailed{Err: failed.Value}
+		}
 	}
-	return server.BundleExport{Repository: bundle.Repository, Bytes: bundle.Bytes}, nil
+	return result.value, result.notice, result.stored, err
 }
 
 func refreshedProfileChoices(ctx context.Context, model *string, discover func(context.Context, *string) (core.ProfileConfig, error)) (core.ProfileConfig, *string, error) {

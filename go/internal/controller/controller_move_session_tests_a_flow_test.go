@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -88,7 +89,7 @@ func testMoveRejectsChangedProviderAfterPreflight(t *testing.T, changeKind strin
 	requireProviderRefusal(&selection)
 	controller.Config.Profiles[InPlaceDestinationProfile] = profile
 	catalog := profilecatalog.NewProfileCatalog(ctx)
-	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, nil)
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, nil, nil)
 	requireNoError(t, err)
 	before, err := store.ReadDurableSessionRecord(selection.SessionID)
 	requireNoError(t, err)
@@ -117,7 +118,7 @@ func testMoveRejectsChangedProviderAfterPreflight(t *testing.T, changeKind strin
 	accepted := false
 	_, err = controller.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
 		Preparation: preparation, ExpectedProvider: core.QuotaProviderOpenAI{}, AcknowledgeInterruption: true,
-	}, nil, executor, &channels.Control, func() { accepted = true }, LifecycleWorker{})
+	}, nil, executor, &channels.Control, func() { accepted = true }, LifecycleWorker{}, nil)
 	if changeKind == "home" {
 		if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
 			t.Fatalf("expected reprepare refusal, got %v", err)
@@ -186,7 +187,7 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 		OracleChoice: nil,
 	}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
-	_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
+	_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil, nil)
 	if err == nil {
 		t.Fatal("an explicit size for a bare target must be refused")
 	}
@@ -201,7 +202,9 @@ type noticeRecorder struct {
 	notices []string
 }
 
-func (r *noticeRecorder) NotifyNotice(notice string) { r.notices = append(r.notices, notice) }
+func (r *noticeRecorder) NotifyNotice(notice l10n.Message) {
+	r.notices = append(r.notices, notice.English())
+}
 
 func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*Controller, core.SessionRecord, func(*[]core.AdditionalMount) (core.MovePreparation, error)) {
 	t.Helper()
@@ -235,7 +238,7 @@ func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*
 			AdditionalMounts:        mounts,
 			SkipKeepPaths:           []string{},
 		}
-		return controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil)
+		return controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil, nil)
 	}
 	return &controller, session, prepare
 }
@@ -266,8 +269,11 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	profile := "muse"
 	controller.Config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
 	controller.Config.Targets["other"] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	controller.Config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
 	remote := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
+		case "detect target platform":
+			return core.CommandOutput{}, fmt.Errorf("stop at remote preflight")
 		case "verify SSH connectivity":
 			return core.CommandOutput{}, nil
 		case "verify control-state transfer support":
@@ -281,28 +287,51 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 		mounts  *[]core.AdditionalMount
 		refused bool
 	}{
-		{"other", nil, true}, {"other", &[]core.AdditionalMount{}, false}, {"bare", nil, false},
+		{"nitro", nil, false}, {"other", nil, true}, {"other", &[]core.AdditionalMount{}, false}, {"bare", nil, false},
 	} {
 		selection := core.MoveSelection{SessionID: session.ID, ProfileID: &profile, TargetTemplateID: &tc.target, AdditionalMounts: tc.mounts, ClearResourceAllocation: true}
 		var executor core.CommandExecutor = core.ProcessExecutor{}
-		if tc.target == "other" {
+		if tc.target != "bare" {
 			executor = remote
 		}
-		_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil)
+		_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil, nil)
 		if tc.refused {
 			reason, _ := core.WorkspaceLaunchRefusal(core.HarnessKindMuse, nil, true)
 			if err == nil || err.Error() != reason.English() {
 				t.Errorf("inherited directories: %v", err)
 			}
+		} else if tc.target == "nitro" {
+			requireErrorContains(t, err, "stop at remote preflight")
 		} else if err != nil {
 			t.Errorf("without directories on %s: %v", tc.target, err)
 		}
 	}
+	t.Run("reconfigured-podman", func(t *testing.T) {
+		live := session
+		live.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		runtimeSettings := core.TargetRuntimeSettingsFromTemplate(controller.Config.Targets["podman"])
+		runtimeSettings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: live.AdditionalMounts}
+		live.TargetRuntime = &runtimeSettings
+		requireNoError(t, store.SaveSession(&live))
+		controller.State.Sessions.Insert(live.ID, live)
+		controller.Config.Targets["podman"] = controller.Config.Targets["nitro"]
+		selection := core.MoveSelection{SessionID: live.ID, TargetTemplateID: &live.TargetTemplateID, ProfileID: &profile}
+		resolved, err := controller.ResolveMoveEnvironment(&live, selection, nil, nil)
+		requireNoError(t, err)
+		if !resolved.InPlace {
+			t.Fatal("profile-only Move should keep the live Podman container")
+		}
+		_, err = controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, remote, nil, nil)
+		reason, _ := core.WorkspaceLaunchRefusal(core.HarnessKindMuse, nil, true)
+		if err == nil || err.Error() != reason.English() {
+			t.Errorf("live directories: %v", err)
+		}
+	})
 }
 
-// A Move that only resizes a running session's container offers to replace the
-// container, and cannot change the profile with it. A parked session moves as it
-// is, because a replacement would first wake it with the profile it leaves.
+// Resizing a running container by Move requires a usable current profile.
+// A held account or profile change rules out replacement. A parked session
+// moves as it is because replacement would wake it with the profile it leaves.
 func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 	if !taInChild(t, "MJ_PARKED_RESIZE_CHILD", core.TestWorkerExecutable()) {
 		return
@@ -344,6 +373,13 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		}
 		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
 	}}
+	// The replacement relaunches the current profile in the retained runtime,
+	// and the planner refuses it when that profile cannot log in there: its
+	// key is set in neither the retained runtime nor the host.
+	t.Setenv("RESIZE_KEY", "")
+	keylessHome := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(keylessHome, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'RESIZE_KEY'\n"), 0o600))
+	config.Profiles["keyless"] = core.NewHarnessProfile(core.HarnessKindCodex, keylessHome)
 	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
 		for _, profile := range []string{"source", "other"} {
 			session.State = state
@@ -351,12 +387,21 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 			controller := Controller{Config: config, State: core.NewStateState()}
 			controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
 			controller.State.Sessions.Insert(session.ID, session)
-			prepared, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{
+			selection := core.MoveSelection{
 				SessionID:          session.ID,
 				ProfileID:          &profile,
 				ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
 				SkipKeepPaths:      []string{},
-			}, executor, nil)
+			}
+			if state == core.SessionStateRunning && profile == session.LastProfile {
+				reason := l10n.Msg("%s", "verification required")
+				holds := func(id string) (l10n.Message, bool) { return reason, id == profile }
+				_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil, holds)
+				if want := AccountHolds(holds).Refusal(profile).Error(); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("resize with held profile: %v, want %q", err, want)
+				}
+			}
+			prepared, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil, nil)
 			if state == core.SessionStateRunning && profile == "other" {
 				if refusal, _ := core.RefusalOf(err); err == nil || !strings.Contains(refusal.Error(), "then Move to change the profile") {
 					t.Errorf("a running session resized and changed its profile: %v", err)
@@ -371,6 +416,21 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 				t.Errorf("%s with profile %s: replaces its container %v, in place %v", state, profile, replaces, prepared.InPlace)
 			}
 		}
+	}
+	session.State, session.LastProfile = core.SessionStateRunning, "keyless"
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	keyless := "keyless"
+	_, err = controller.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{
+		SessionID:          session.ID,
+		ProfileID:          &keyless,
+		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+		SkipKeepPaths:      []string{},
+	}, executor, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "The variable named by `env_key`") || strings.Contains(err.Error(), "RESIZE_KEY") {
+		t.Errorf("a running session resized with a current profile that cannot log in at the retained runtime: %v", err)
 	}
 }
 
@@ -477,7 +537,7 @@ func TestASubagentMoveWithoutSettingsKeepsItsEnvironment(t *testing.T) {
 			ClearResourceAllocation: tc.clear,
 			SkipKeepPaths:           []string{},
 		}
-		prepared, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil)
+		prepared, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil, nil)
 		if tc.refusal != "" {
 			if err == nil || !strings.Contains(taOuterMessage(err), "sub-agent sessions can only move in place on their current target: "+tc.refusal) {
 				t.Errorf("%s: got %v, want the refusal %q", tc.name, err, tc.refusal)
@@ -596,7 +656,8 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 		{&core.HostContainerSize{Cpus: 1, MemoryBytes: 8 * 1024 * 1024 * 1024}, "need at least 2 CPUs"},
 		{&core.HostContainerSize{Cpus: 8, MemoryBytes: 3 * 1024 * 1024 * 1024}, "need at least 4 GiB of RAM"},
 	} {
-		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, limits.size)
+		lookup := func(string) (*core.HostContainerSize, error) { return limits.size, nil }
+		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, lookup, nil)
 		if err == nil {
 			t.Fatalf("clearing onto a host with totals %+v must be refused", limits.size)
 		}
@@ -665,7 +726,7 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 				prepare := func(selection core.MoveSelection) core.MovePreparation {
 					t.Helper()
 					selection.SessionID, selection.ProfileID, selection.SkipKeepPaths = session.ID, &other, []string{}
-					preparation, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
+					preparation, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil, nil)
 					if err != nil {
 						t.Fatal(alternateErrorText(err))
 					}
@@ -776,7 +837,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 
 		OracleChoice: nil,
 	}
-	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil, nil)
 	requireNoError(t, err)
 	if !preparation.CrossHarness {
 		t.Fatal("the preparation is not cross-harness")
@@ -799,7 +860,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		if !orchestrators {
 			requested.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
 		}
-		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil)
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil, nil)
 		requireNoError(t, err)
 		expected := *savedPolicy
 		expected.Orchestrators = orchestrators
@@ -809,7 +870,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		if prepared.Selection.InheritWorkerChoices {
 			t.Fatal("inheritance intent leaked into the prepared selection")
 		}
-		reprepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+		reprepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil, nil)
 		requireNoError(t, err)
 		if !reflect.DeepEqual(reprepared.Selection.Subagents, &expected) || reprepared.Selection.InheritWorkerChoices {
 			t.Fatalf("re-prepared policy = %+v", reprepared.Selection.Subagents)
@@ -818,7 +879,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 			changed := *savedPolicy
 			changed.Orchestrators = true
 			controller.State.Sessions.GetMut(selection.SessionID).Subagents = &changed
-			rechecked, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+			rechecked, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil, nil)
 			requireNoError(t, err)
 			if rechecked.Fingerprint == prepared.Fingerprint {
 				t.Fatal("source policy change did not invalidate the prepared Move")
@@ -828,7 +889,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	}
 	plain := selection
 	plain.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	plainPrepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, plain, executor, nil)
+	plainPrepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, plain, executor, nil, nil)
 	requireNoError(t, err)
 	if !reflect.DeepEqual(plainPrepared.Selection.Subagents, plain.Subagents) {
 		t.Fatalf("plain Mjolnir request inherited choices: %+v", plainPrepared.Selection.Subagents)
@@ -837,7 +898,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		reset := selection
 		reset.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		reset.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
-		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, reset, executor, nil)
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, reset, executor, nil, nil)
 		requireNoError(t, err)
 		if !reflect.DeepEqual(prepared.Selection.Subagents, reset.Subagents) {
 			t.Fatalf("explicit reset inherited worker choices: %+v", prepared.Selection.Subagents)
@@ -848,11 +909,11 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	sourceProfile := "source"
 	oracleMove.ProfileID = &sourceProfile
 	oracleMove.OracleChoice = &core.SubagentChoice{Model: "unavailable-model"}
-	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil {
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil, nil); err == nil {
 		t.Fatal("same-policy Move accepted an unavailable oracle")
 	}
 	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = oracleMove.OracleChoice
-	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil); err == nil || !strings.Contains(err.Error(), "[subagents.oracle]") {
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, oracleMove, executor, nil, nil); err == nil || !strings.Contains(err.Error(), "[subagents.oracle]") {
 		t.Fatalf("explicitly reselecting an unavailable oracle: %v", err)
 	}
 	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = nil
@@ -861,13 +922,13 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	unsupported.ProfileID = &kimi
 	unsupported.Subagents = savedPolicy
 	unsupported.OracleChoice = &core.SubagentChoice{Model: "destination-model"}
-	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
 		t.Fatalf("unsupported explicit delegation: %v", err)
 	}
 	// An unmodified Move can retain a historical incompatible policy.
 	unsupported.Subagents = nil
 	unsupported.OracleChoice = nil
-	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, unsupported, executor, nil, nil)
 	requireNoError(t, err)
 	current := controller.State.Sessions.GetMut(selection.SessionID)
 	current.HarnessKind = core.HarnessKindKimi
@@ -880,7 +941,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		} else {
 			requested.OracleChoice = current.OracleChoice
 		}
-		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
+		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil, nil); err == nil || !strings.Contains(err.Error(), "Mjolnir sub-agents need") {
 			t.Fatalf("unsupported unchanged %s: %v", explicit, err)
 		}
 	}
@@ -888,7 +949,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		requested := unsupported
 		requested.Subagents = &core.SubagentPolicy{Mode: mode}
 		requested.OracleChoice = current.OracleChoice
-		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil); err != nil {
+		if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil, nil); err != nil {
 			t.Fatalf("dormant oracle with %s: %v", mode, err)
 		}
 	}
@@ -902,16 +963,16 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	sessionRecord := controller.State.Sessions.GetMut(selection.SessionID)
 	sessionRecord.Subagents = &none
 	sessionRecord.OracleChoice = &choice
-	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil, nil)
 	requireNoError(t, err)
 	activate := selection
 	activate.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil); err == nil {
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil, nil); err == nil {
 		t.Fatal("Move activated an unavailable dormant oracle")
 	}
 	activate.InheritWorkerChoices = true
 	controller.State.Sessions.GetMut(selection.SessionID).OracleChoice = nil
-	activated, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil)
+	activated, err := controller.PrepareMoveSessionControlled(ctx, catalog, activate, executor, nil, nil)
 	requireNoError(t, err)
 	if activated.Selection.InheritWorkerChoices {
 		t.Fatal("inheritance intent leaked when the source has no Mjolnir policy")
@@ -927,13 +988,13 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
 		controller.State.Sessions.GetMut(session.ID).State = state
 		selection := preparation.Selection
-		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil, nil)
 		requireNoError(t, err)
 		if !prepared.InPlace {
 			t.Fatalf("a sub-agent in state %v must move in place", state)
 		}
 		selection.OracleChoice = &core.SubagentChoice{Model: "other"}
-		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil, nil)
 		if err == nil || !strings.Contains(taOuterMessage(err), "cannot change delegation or oracle") {
 			t.Fatalf("a sub-agent changed its oracle choice: %v", err)
 		}
@@ -966,7 +1027,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 				MemoryBytes: 1024 * 1024 * 1024,
 			}
 		}
-		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
+		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil, nil)
 		if err == nil {
 			t.Fatalf("%s: the change was accepted", obstacle)
 		}
@@ -979,7 +1040,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	aliasSelection := preparation.Selection
 	alias := "local-bare-yolo"
 	aliasSelection.TargetTemplateID = &alias
-	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, aliasSelection, executor, nil)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, aliasSelection, executor, nil, nil)
 	if err == nil {
 		t.Fatal("a sub-agent moved to another target template")
 	}
@@ -993,7 +1054,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	requireNoError(t, err)
 	reviewer.ReviewerLaunch = &launch
 	taUpdateSubagentRecord(t, session.ID, &reviewer)
-	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor, nil)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor, nil, nil)
 	if err == nil {
 		t.Fatal("a reviewer moved to a different harness")
 	}
@@ -1003,7 +1064,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	sameHarness := preparation.Selection
 	source := "source"
 	sameHarness.ProfileID = &source
-	prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, sameHarness, executor, nil)
+	prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, sameHarness, executor, nil, nil)
 	requireNoError(t, err)
 	if !prepared.InPlace {
 		t.Fatal("a reviewer's same-harness profile switch must move in place")
@@ -1023,7 +1084,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		},
 		Subtle: nil,
 	}
-	prepared, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor, nil)
+	prepared, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor, nil, nil)
 	requireNoError(t, err)
 	if !prepared.InPlace {
 		t.Fatal("an orchestrator's cross-harness Move must stay in place")
@@ -1035,18 +1096,18 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		cross := preparation.Selection
 		otherTarget := "local-bare-yolo"
 		cross.TargetTemplateID = &otherTarget
-		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil, nil)
 		requireNoError(t, err)
 		// A different target kind reaches normal destination validation too.
 		otherTarget = "other-target"
-		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil, nil)
 		if err == nil || !strings.Contains(taOuterMessage(err), "raw session has no accepted project bundle") {
 			t.Fatalf("owning orchestrator in state %v did not reach destination validation: %v", state, err)
 		}
 		controller.State.Sessions.Insert(parent.ID, parent)
 		controller.State.EnvironmentOwners.Insert(parent.ID, parent.ID)
 		controller.State.EnvironmentOwners.Insert(session.ID, parent.ID)
-		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil, nil)
 		if err == nil || !strings.Contains(taOuterMessage(err), "sub-agent sessions can only move in place on their current target: target changed") {
 			t.Fatalf("borrowed orchestrator in state %v: got %v", state, err)
 		}
@@ -1169,11 +1230,11 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	requireNoError(t, store.SaveMoveOperation(&retained))
 	retainedSelection := retained.Selection
 	retainedSelection.InheritWorkerChoices = true
-	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, retainedSelection, executor, nil)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, retainedSelection, executor, nil, nil)
 	requireNoError(t, err)
 	changed := retained.Selection
 	changed.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
-	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, changed, executor, nil); err == nil {
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, changed, executor, nil, nil); err == nil {
 		t.Fatal("changed retry delegation accepted an unavailable oracle")
 	}
 
@@ -1182,7 +1243,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	requireNoError(t, store.SaveMoveOperation(&failed))
 	retrySelection := failed.Selection
 	retrySelection.InheritWorkerChoices = true
-	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, retrySelection, executor, nil)
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, retrySelection, executor, nil, nil)
 	requireNoError(t, err)
 	if preparation.Selection.InheritWorkerChoices {
 		t.Fatal("retry kept the preparation-only inheritance intent")
@@ -1216,6 +1277,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 		&channels.Control,
 		func() { rejectedAccepted.Store(true) },
 		LifecycleWorker{},
+		nil,
 	)
 	if mismatch == nil {
 		t.Fatal("a conflicting queue choice on a locked retry must be refused")
@@ -1254,6 +1316,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 			}
 		},
 		LifecycleWorker{},
+		nil,
 	)
 	if !omittedAccepted.Load() {
 		t.Fatal("omitting queue on a locked retry should inherit the original Start choice")
@@ -1268,7 +1331,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 		QueuedAtMs: 1,
 	})
 	requireNoError(t, store.SaveMoveOperation(&failed))
-	preparation, err = controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor, nil)
+	preparation, err = controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor, nil, nil)
 	requireNoError(t, err)
 	if len(preparation.QueuedCommands) != 1 {
 		t.Fatalf("queued commands = %d, want 1", len(preparation.QueuedCommands))
@@ -1301,6 +1364,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 			}
 		},
 		LifecycleWorker{},
+		nil,
 	)
 	if !queuedOmittedAccepted.Load() {
 		t.Fatal("omitting queue on a locked retry with captured prompts should inherit Start")
@@ -1669,12 +1733,111 @@ func TestParkedWindowsSSHChildInPlaceMoveIsRefusedBeforeMutation(t *testing.T) {
 	state.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
 	controller := Controller{Config: config, State: state}
 	profile := "other"
-	_, err := controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile}, core.ProcessExecutor{}, nil)
+	_, err := controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile}, core.ProcessExecutor{}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "not yet supported on Windows") {
 		t.Fatalf("parked Windows in-place Move: %v", err)
 	}
 	operation, err := store.LoadMoveOperation(id)
 	if err != nil || operation != nil {
 		t.Fatalf("Move intent after refusal = %+v, %v", operation, err)
+	}
+}
+
+type moveInventoryExecutor struct {
+	core.ProcessExecutor
+	inventory core.WorkerSuspendPreflightResult
+}
+
+func (e *moveInventoryExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if cmd.Program == "podman" {
+		if slices.Contains(cmd.Args, "mj-read-suspend-origins") {
+			return core.CommandOutput{Stdout: []byte(teProbeFrame("accepted", "", 44) + teProbeFrame("origin0", "https://example.org/project", 0))}, nil
+		}
+		if strings.Contains(strings.Join(cmd.Args, " "), "present") {
+			return core.CommandOutput{Stdout: []byte("present")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+	}
+	return e.ProcessExecutor.Execute(cmd)
+}
+
+func (e *moveInventoryExecutor) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	var spec core.WorkerSuspendPreflightSpec
+	if err := json.NewDecoder(input).Decode(&spec); err != nil {
+		return core.CommandOutput{}, err
+	}
+	e.inventory.AcceptedOrigins = map[string]*string{}
+	for _, repo := range spec.Repositories {
+		e.inventory.AcceptedOrigins[repo.ID] = nil
+	}
+	data, err := json.Marshal(e.inventory)
+	return core.CommandOutput{Stdout: data}, err
+}
+
+func TestMoveRefusesLateUntrackedBeforeAcceptance(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_LATE_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	executor := &moveInventoryExecutor{}
+	controller, session, prepare := bareMoveFixture(t, t.TempDir(), executor)
+	session.State = core.SessionStateParked
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	controller.State.Sessions.Insert(session.ID, session)
+	requireNoError(t, store.SaveSession(&session))
+	prepared, err := prepare(nil)
+	requireNoError(t, err)
+	if prepared.SuspendPreflight == nil || prepared.SuspendPreflight.UntrackedDiscardCount() != 0 {
+		t.Fatalf("expected clean inventory: %+v", prepared.SuspendPreflightFailure)
+	}
+	executor.inventory.Untracked = []core.UntrackedPath{{Checkout: core.CheckoutKey{RepositoryID: "project"}, Path: "late.txt"}}
+	admission := store.SessionAdmission(session.ID)
+	defer admission.Release()
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	_, err = controller.MoveSessionManagedControlledWithAdmission(context.Background(), &admission, catalog, core.MoveSessionRequest{Preparation: prepared, AcknowledgeInterruption: true}, nil, executor, nil, func() { t.Fatal("Move accepted without discard consent") }, LifecycleWorker{}, nil)
+	refusal, ok := core.RefusalOf(err)
+	if code, _ := refusal.Code(); !ok || code != "move_consent_required" || !strings.Contains(refusal.Error(), "late.txt") {
+		t.Fatalf("missing late file refusal: %v", err)
+	}
+
+	// Capture still checks for files arriving after acceptance, but one yes
+	// covers even those files the refreshed preview didn't name.
+	keep := &core.MoveKeepSpec{}
+	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{}, keep, nil, executor)
+	refusal, ok = core.RefusalOf(err)
+	if _, coded := refusal.Code(); !ok || coded || !strings.Contains(refusal.Error(), "late.txt") {
+		t.Fatalf("unexpected capture refusal: %v", err)
+	}
+	executor.inventory.Untracked = append(executor.inventory.Untracked, core.UntrackedPath{Checkout: core.CheckoutKey{RepositoryID: "project"}, Path: "later.txt"})
+	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{DiscardUntracked: true}, keep, nil, executor)
+	requireNoError(t, err)
+}
+
+func TestMoveConfirmationPreservesConversionDestinations(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	preview := core.RawConversionPreview{
+		FetchURL: "git@github.com:o/r.git",
+		PushURLs: []string{"https://github.com/o/r.git?token=x"},
+	}
+	fingerprint := func() string {
+		_, _, value, err := fixture.Controller.moveConfirmation(&operation.Selection, &preview)
+		requireNoError(t, err)
+		return value
+	}
+	before := fingerprint()
+	_ = preview.SummaryLine()
+	_, err := json.Marshal(preview)
+	requireNoError(t, err)
+	if fingerprint() != before {
+		t.Fatal("display changed the confirmation fingerprint")
+	}
+	preview.PushURLs[0] = "https://github.com/o/r.git?token=y"
+	if fingerprint() == before {
+		t.Fatal("confirmation ignored a change hidden by redaction")
 	}
 }

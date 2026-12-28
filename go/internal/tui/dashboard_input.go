@@ -307,18 +307,10 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 		}
 		// A right-clicked session row opens a small menu for that session,
 		// anchored at the click.
-		for _, area := range d.sessionRowAreas {
-			if !rectContains(area.Second, column, row) {
-				continue
-			}
-			if index := area.First; index >= 0 && index < len(d.sessionMenuIDs) {
-				if id := d.sessionMenuIDs[index]; d.state.Get().Sessions.ContainsKey(id) {
-					d.beginSessionRowMenu(id, uv.Pos(column, row))
-					d.recordEventHandled()
-					return DashboardActionNone{}
-				}
-			}
-			break
+		if id, ok := d.sessionRowAt(column, row); ok {
+			d.beginSessionRowMenu(id, uv.Pos(column, row))
+			d.recordEventHandled()
+			return DashboardActionNone{}
 		}
 	}
 	if d.componentModalOpen() {
@@ -422,11 +414,9 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 			d.recordEventHandled()
 			return d.handlePriorityRowClick()
 		}
-		for _, area := range d.sessionRowAreas {
-			if rectContains(area.Second, column, row) {
-				d.recordEventHandled()
-				return d.handleRowClick(FocusSessions, area.First)
-			}
+		if id, ok := d.sessionRowAt(column, row); ok {
+			d.recordEventHandled()
+			return d.handleRowClick(id)
 		}
 		// The click missed every row; forget any pending double click so a
 		// stray click elsewhere can't pair up with the next row click.
@@ -548,36 +538,47 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	return DashboardActionNone{}
 }
 
-// handleRowClick selects the clicked row and, if it's the second click on
-// the same row within chat.DoubleClickInterval, performs the same action Enter
-// would.
-func (d *DashboardState) handleRowClick(focus Focus, index int) DashboardAction {
+// sessionRowAt is the session whose row the last frame drew at the cell, if
+// that session is still on the Sessions list. A row whose session has left
+// the list since is no row at all: the pointer acts on the session it saw
+// drawn or on nothing, never on whichever session now sits in that place.
+func (d *DashboardState) sessionRowAt(column, row int) (string, bool) {
+	for _, area := range d.sessionRowAreas {
+		if rectContains(area.Second, column, row) {
+			if _, listed := d.orderedSessionPosition(area.First); listed {
+				return area.First, true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// handleRowClick selects the clicked session and, if it's the second click
+// on the same session within chat.DoubleClickInterval, performs the same
+// action Enter would.
+func (d *DashboardState) handleRowClick(sessionID string) DashboardAction {
 	// Clicking a row selects it wherever the dial has left the pane.
 	d.recenterOnSelection = nil
-	d.focus = focus
+	d.focus = FocusSessions
 	d.setSessionActionFocus(nil)
-	if focus == FocusSessions {
-		if sessions := d.orderedSessions(); index >= 0 && index < len(sessions) {
-			d.SelectActiveSession(sessions[index].ID)
-		}
-	} else {
-		d.setSelectionFor(focus, index)
-	}
+	d.SelectActiveSession(sessionID)
+	return d.recordRowClick(sessionID)
+}
+
+// recordRowClick opens the selection when the click is the second on the
+// same Sessions-pane row within chat.DoubleClickInterval, and otherwise
+// remembers it as a first click. sessionID is empty for the Priority row.
+func (d *DashboardState) recordRowClick(sessionID string) DashboardAction {
 	now := d.now()
 	last := d.lastRowClick
-	isDoubleClick := last != nil && last.focus == focus && last.index == index &&
-		max(now.Sub(last.at), 0) <= chat.DoubleClickInterval
-	if isDoubleClick {
+	if last != nil && last.sessionID == sessionID && max(now.Sub(last.at), 0) <= chat.DoubleClickInterval {
 		d.lastRowClick = nil
 		return d.openSelectedSession()
 	}
-	d.lastRowClick = &rowClick{focus: focus, index: index, at: now}
+	d.lastRowClick = &rowClick{sessionID: sessionID, at: now}
 	return DashboardActionNone{}
 }
-
-// priorityRowClickIndex stands for the Priority row in a double click's
-// bookkeeping; no session row has a negative index.
-const priorityRowClickIndex = -1
 
 // handlePriorityRowClick shows Priority, and a second click on the row within
 // the double-click interval hands the keyboard to the deck, as Enter does.
@@ -592,15 +593,7 @@ func (d *DashboardState) showPriorityFromBand() {
 
 func (d *DashboardState) handlePriorityRowClick() DashboardAction {
 	d.showPriorityFromBand()
-	now := d.now()
-	last := d.lastRowClick
-	if last != nil && last.focus == FocusSessions && last.index == priorityRowClickIndex &&
-		max(now.Sub(last.at), 0) <= chat.DoubleClickInterval {
-		d.lastRowClick = nil
-		return d.openSelectedSession()
-	}
-	d.lastRowClick = &rowClick{focus: FocusSessions, index: priorityRowClickIndex, at: now}
-	return DashboardActionNone{}
+	return d.recordRowClick("")
 }
 
 // handleDashboardKey handles keys for the combined surface's panes.
@@ -828,6 +821,14 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 	return nil
 }
 
+// A recovery hold owns Enter and its row hint even if the profile is missing.
+func (d *DashboardState) configurationRepairIssue(session *core.SessionRecord) (string, bool) {
+	if d.verdict(session.ID).RecoveryHold() != core.RecoveryHoldNone {
+		return "", false
+	}
+	return d.state.Get().ConfigurationIssue(session, d.config.Get())
+}
+
 // openSelectedSession opens the selected session's conversation and hands
 // the keyboard to its composer.
 //
@@ -856,7 +857,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 	if d.IsNativeAgent(session.ID) || d.IsStoppedSubagent(session.ID) {
 		return DashboardActionOpen{SessionID: session.ID}
 	}
-	if issue, ok := d.state.Get().ConfigurationIssue(session, d.config.Get()); ok {
+	if issue, ok := d.configurationRepairIssue(session); ok {
 		dialog := d.confirmDialog(ConfirmationConfigurationRepair{
 			SessionID: session.ID,
 			Error:     issue,
@@ -894,12 +895,27 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}
 	}
-	if _, ok := d.failedLaunchRetries[session.ID]; ok {
-		return recoverFailed(true, true)
-	}
+	verdict := d.verdict(session.ID)
 	if transition := d.TransitionKind(session.ID); transition != nil {
 		d.notices.Set(l10n.F("%s is in progress; select another session while it completes.", transition.Label()))
 		return DashboardActionNone{}
+	}
+	if hold := verdict.RecoveryHold(); hold != core.RecoveryHoldNone {
+		if d.resumeInProgress(verdict) {
+			return DashboardActionNone{}
+		}
+		dialog := d.confirmDialog(ConfirmationRecoverFailed{
+			SessionID:    session.ID,
+			Error:        session.LastError,
+			Refusal:      recoveryRefusal(session.ID, verdict),
+			DestroyOnly:  hold.DestroyOnly(),
+			RetryUpgrade: verdict.ContainerUpgradeRetry.Offered(),
+		})
+		d.mode = ModeConfirm{&dialog}
+		return DashboardActionNone{}
+	}
+	if _, ok := d.failedLaunchRetries[session.ID]; ok {
+		return recoverFailed(true, true)
 	}
 	if d.TransitionFailureKind(session.ID) != nil {
 		return recoverFailed(d.verdict(session.ID).RecoveryAvailable, false)

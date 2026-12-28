@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
@@ -579,6 +580,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 		update.Subagents,
 		update.EnvironmentOwners,
 		update.LaunchPreferences,
+		update.ContainerSizes,
 	)
 	c.dashboard.SetNativeAgentSnapshot(update.NativeAgents)
 	c.dashboard.SetSessionCPU(update.SessionCPU)
@@ -717,6 +719,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 	subagents core.SnapshotMap[string, core.SubagentMetadata],
 	environmentOwners core.SnapshotMap[string, string],
 	launchPreferences core.LaunchPreferences,
+	containerSizes core.SnapshotMap[string, core.HostContainerSize],
 ) {
 	sessions := records
 	preserveReadPositions(&sessions, c.controller.State.Sessions)
@@ -729,6 +732,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 	}
 	preferencesChanged := c.controller.State.ApplyLaunchPreferences(launchPreferences)
 	if !preferencesChanged &&
+		c.controller.State.ContainerSizes.Equal(containerSizes, derivedEqual[core.HostContainerSize]) &&
 		c.controller.State.Sessions.Equal(sessions, derivedEqual[core.SessionRecord]) &&
 		c.controller.State.Subagents.Equal(subagents, derivedEqual[core.SubagentMetadata]) &&
 		c.controller.State.EnvironmentOwners.Equal(environmentOwners, derivedEqual[string]) {
@@ -738,6 +742,9 @@ func (c *dashboardContext) applyRuntimeRecords(
 	for id, record := range c.controller.State.Sessions.Changes(sessions, derivedEqual[core.SessionRecord]) {
 		if record == nil || !sessionruntime.SessionTargetIsPollable(record) {
 			retiredIDs = append(retiredIDs, id)
+		}
+		if record == nil {
+			c.clearSessionReadFailures(id)
 		}
 		last := c.controller.State.Sessions.GetShared(id)
 		if _, chatOpen := c.chats[id]; record == nil && last != nil && chatOpen {
@@ -754,6 +761,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 	c.controller.State.Sessions = sessions
 	c.controller.State.Subagents = subagents
 	c.controller.State.EnvironmentOwners = environmentOwners
+	c.controller.State.ContainerSizes = containerSizes
 	c.dashboard.SetState(c.controller.State)
 	for _, id := range retiredIDs {
 		c.workerDiagnoses.Observe(id, true, nil)
@@ -839,7 +847,7 @@ func (c *dashboardContext) drainImportTasks() {
 			if update.err != nil {
 				c.dashboard.FinishImport()
 				slog.Info("Session import failed", "error", update.err.Error())
-				c.dashboard.ShowImportFailure(update.err.Error())
+				c.dashboard.ShowImportFailure(client.FailureText(update.err))
 				continue
 			}
 			switch result := update.result.(type) {
@@ -859,8 +867,8 @@ func (c *dashboardContext) drainImportTasks() {
 				c.pendingImport = &pending
 			case dashboardImportTaskResultImported:
 				c.dashboard.FinishImport()
-				c.dashboard.SetNotice(l10n.T("Saving imported session…"))
-				spawnImportedSessionApply(*result.success, update.pending, c.dashboardIoTx, c.criticalOperations)
+				c.dashboard.SetNotice(l10n.T("Opening imported session…"))
+				spawnImportedSessionApply(*result.success, update.pending, c.dashboardIoTx)
 			case dashboardImportTaskResultCancelled:
 				c.dashboard.FinishImport()
 				c.dashboard.SetNotice(l10n.T("Import cancelled; no Mjolnir files were changed."))
@@ -876,24 +884,44 @@ func (c *dashboardContext) drainLifecycleUpdates() {
 			break
 		}
 		c.controllerChanged = true
-		sessionID := update.sessionID
-		completion := takeLifecycleCompletion(c.lifecycleOperations, &update)
-		if completion.superseded {
-			if update.failure != nil {
-				slog.Warn("superseded lifecycle operation failed", "session_id", sessionID, "error", update.failure.Error())
-			}
-			continue
+		if reload, current := c.takeLifecycleUpdate(update); current {
+			c.spawnLifecycleReload(reload)
 		}
-		// Local operation identity cannot retire a different daemon
-		// operation. If a newer daemon operation is already present in the
-		// coherent runtime snapshot, retain its overlay; the next snapshot
-		// that removes that operation will settle it. This prevents an old
-		// local callback from hiding an authoritative newer operation.
-		if _, remote := c.remoteLifecycleOperations[sessionID]; !remote && !c.dashboard.MoveOperationActive(sessionID) {
-			c.dashboard.FinishSessionOperation(sessionID)
-		}
-		spawnLifecycleReload(lifecycleReload{update: update, operation: completion.operation}, c.dashboardIoTx)
 	}
+}
+
+// takeLifecycleUpdate settles the local side of a finished lifecycle
+// operation and returns the reload that reports it, or false when a newer
+// local operation for the session replaced it.
+func (c *dashboardContext) takeLifecycleUpdate(update dashboardLifecycleUpdate) (lifecycleReload, bool) {
+	sessionID := update.sessionID
+	// Ended before the superseded check: a registration applied later must
+	// not show a launch that has finished either way. The archive claim
+	// goes here too, so the archive can be restored again once the launch
+	// has ended, even while the registration still waits for the feed or
+	// has expired.
+	if launch := update.launch; launch != nil {
+		launch.ended = true
+		c.releaseLaunchArchiveRestore(launch)
+	}
+	completion := takeLifecycleCompletion(c.lifecycleOperations, &update)
+	if completion.superseded {
+		if update.failure != nil {
+			slog.Warn("superseded lifecycle operation failed", "session_id", sessionID, "error", update.failure.Error())
+		}
+		return lifecycleReload{}, false
+	}
+	// Local operation identity cannot retire a different daemon
+	// operation. If a newer daemon operation is already present in the
+	// coherent runtime snapshot, retain its overlay; the next snapshot
+	// that removes that operation will settle it. This prevents an old
+	// local callback from hiding an authoritative newer operation. A
+	// launch has no local operation: the feed's create lifecycle owns its
+	// overlay.
+	if _, remote := c.remoteLifecycleOperations[sessionID]; update.launch == nil && !remote && !c.dashboard.MoveOperationActive(sessionID) {
+		c.dashboard.FinishSessionOperation(sessionID)
+	}
+	return lifecycleReload{update: update, operation: completion.operation}, true
 }
 
 func (c *dashboardContext) drainDashboardIo() bool {
@@ -978,6 +1006,7 @@ func refreshSubagentCounts(chats map[string]*chat.ActiveChat, dashboard *tui.Das
 		session := conversation.SessionID()
 		conversation.SetSubagentCount(dashboard.SubagentCountFor(session))
 		conversation.SetReviewerCounts(dashboard.ReviewerCountsFor(session))
+		conversation.SetStartReviewOffer(dashboard.StartReviewOffer(session))
 		conversation.SetSubagentWorkingCount(dashboard.WorkingSubagentCountFor(session))
 	}
 }

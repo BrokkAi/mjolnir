@@ -196,11 +196,7 @@ func requestFailure(err error) (*ApiFailure, bool) {
 		return apiFailureFromApiError(typed), true
 	}
 	if refusal, ok := core.RefusalOf(err); ok {
-		status := http.StatusBadRequest
-		if refusal.Kind() == core.RefusalKindPrecondition {
-			status = http.StatusConflict
-		}
-		return apiFailureFromApiError(apiErrorFromRefusal(status, refusal)), true
+		return apiFailureFromApiError(apiErrorFromCallerRefusal(refusal)), true
 	}
 	return nil, false
 }

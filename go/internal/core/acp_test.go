@@ -253,3 +253,104 @@ func TestRuntimeEventMailboxSteerRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// The relay fold owns the session mode. It drops the mode when the catalogue
+// drops the selector that set it, and a fresh open or a harness change forgets
+// it, while the legacy mode list keeps saying Plan. Facts read from that
+// operational state must not bring the retired Plan back (#3201). A legacy
+// session-mode harness whose fold holds Plan keeps it, with its modes offered.
+func TestOperationalFactsTakeTheModeFromTheRelayFoldOnly(t *testing.T) {
+	legacyModes := func(current string) *schema.SessionModeState {
+		return &schema.SessionModeState{
+			CurrentModeID: schema.SessionModeId(current),
+			AvailableModes: []schema.SessionMode{
+				{ID: "default", Name: "Default"},
+				{ID: "plan", Name: "Plan"},
+				{ID: "build", Name: "Build"},
+				{ID: "agent", Name: "Agent"},
+			},
+		}
+	}
+	harnesses := []HarnessKind{
+		HarnessKindClaude, HarnessKindKimi, HarnessKindAntigravity, HarnessKindGrok,
+		HarnessKindOpenCode, HarnessKindDsh, HarnessKindCopilot, HarnessKindMuse, HarnessKindCodex,
+	}
+	facts := func(harness HarnessKind, snapshot *RelaySnapshot) AcpSessionFacts {
+		state := snapshot.OperationalState()
+		return AcpSessionFactsFromOperational(harness, state.Config, state.ConfigOptions, state.Modes)
+	}
+	for _, harness := range harnesses {
+		plan := harness.PlanModeID()
+		key := harness.PlanSelectorKey()
+		choices := []schema.SessionConfigSelectOption{
+			surfaceChoice("default", "Default"),
+			surfaceChoice(plan, "Plan"),
+			surfaceChoice("build", "Build"),
+			surfaceChoice("agent", "Agent"),
+			surfaceChoice(CopilotAgentMode, "Agent"),
+		}
+		selector := surfaceSelect(key, "Mode", plan, choices...)
+
+		dropped := NewRelaySnapshot("session")
+		dropped.ApplySessionModesConfigured(legacyModes(plan))
+		dropped.ApplySessionConfigured([]schema.SessionConfigOption{selector})
+		dropped.ApplySessionConfigured([]schema.SessionConfigOption{})
+		if _, ok := dropped.Config[key]; ok {
+			t.Errorf("%s: the fold kept the mode of a dropped selector: %v", harness, dropped.Config)
+		}
+		if got := facts(harness, &dropped); got.PlanModeActive() {
+			t.Errorf("%s: a dropped selector's Plan came back from the legacy mode list", harness)
+		}
+
+		// A fresh open or a harness change forgets the mode and the
+		// selectors, but not the legacy list.
+		forgotten := RelayOperationalState{Config: map[string]string{}, Modes: legacyModes(plan)}
+		if got := AcpSessionFactsFromOperational(harness, forgotten.Config, forgotten.ConfigOptions, forgotten.Modes); got.PlanModeActive() {
+			t.Errorf("%s: a forgotten mode came back from the legacy mode list", harness)
+		}
+
+		selected := NewRelaySnapshot("session")
+		selected.ApplySessionModesConfigured(legacyModes("default"))
+		selected.ApplySessionConfigured([]schema.SessionConfigOption{selector})
+		if got := facts(harness, &selected); !got.SupportsPlanMode() || !got.PlanModeActive() {
+			t.Errorf("%s: the catalogue's Plan is not active", harness)
+		}
+
+		// Workers released before the fold kept collaboration_mode in
+		// Config, and a selector that has not caught up with a later mode
+		// update: the catalogue's own value decides while it has one.
+		withoutConfig := AcpSessionFactsFromOperational(harness, map[string]string{}, []schema.SessionConfigOption{selector}, nil)
+		if !withoutConfig.PlanModeActive() {
+			t.Errorf("%s: the catalogue's Plan is not active without a Config value", harness)
+		}
+		left := surfaceSelect(key, "Mode", "default", choices...)
+		staleConfig := AcpSessionFactsFromOperational(harness, map[string]string{key: plan}, []schema.SessionConfigOption{left}, nil)
+		if staleConfig.PlanModeActive() {
+			t.Errorf("%s: a Config value overrode the catalogue's mode", harness)
+		}
+	}
+
+	// Legacy session-mode harnesses keep Plan the fold holds, and still
+	// offer the modes to leave it.
+	for _, harness := range []HarnessKind{HarnessKindClaude, HarnessKindKimi, HarnessKindAntigravity, HarnessKindGrok} {
+		legacy := NewRelaySnapshot("session")
+		legacy.ApplySessionModesConfigured(legacyModes("default"))
+		if _, err := legacy.ApplySessionUpdate(&RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+			Kind:              schema.SessionUpdateKindCurrentModeUpdate,
+			CurrentModeUpdate: &schema.CurrentModeUpdate{CurrentModeID: "plan"},
+		}}, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+		got := facts(harness, &legacy)
+		if !got.PlanModeActive() {
+			t.Errorf("%s: the fold's legacy Plan is not active", harness)
+		}
+		if _, err := got.PlanControl(false); err != nil {
+			t.Errorf("%s: cannot leave Plan: %v", harness, err)
+		}
+	}
+	// Grok takes Plan without advertising a mode list.
+	if got := AcpSessionFactsFromOperational(HarnessKindGrok, map[string]string{"mode": "plan"}, nil, nil); !got.PlanModeActive() {
+		t.Error("grok: the fold's Plan is not active without a mode list")
+	}
+}

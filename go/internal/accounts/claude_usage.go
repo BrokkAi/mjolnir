@@ -34,6 +34,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -350,15 +351,27 @@ func queryAPI(ctx context.Context, logger *slog.Logger, httpClient *http.Client,
 		return ClaudeUsageReport{}, ClaudeUsageErrorParse{}
 	}
 	report.MonthlyPriceUsd = monthlyPriceUsd(credentials)
-	if extra, ok := quotaJSONGet(payload, "extra_usage"); ok {
-		if enabled, _ := quotaJSONGet(extra, "is_enabled"); enabled == true {
-			accountIdentityHash, credits, err := queryPaidCredits(ctx, httpClient, usageEndpoint, token, extra)
-			report.AccountIdentityHash = accountIdentityHash
-			if err != nil {
-				logger.Warn("Claude paid-credit balance unavailable", "error", quotaDisplay(err.Error()))
-			} else {
-				report.PaidCredits = &credits
-			}
+
+	// Bind the reading to the token that supplied it, even if the login at
+	// this home changes. A profile refusal must not trigger a usage retry.
+	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.ForceQuery = "/api/oauth/profile", "", "", false
+	extra := enabledClaudeExtraUsage(payload)
+	profile, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, nil)
+	if err != nil {
+		if extra != nil {
+			logger.Warn("Claude paid-credit balance unavailable", "error", quotaDisplay(err.Error()))
+		} else {
+			logger.Debug("Claude profile unavailable, keeping usage without account identity or paid credits", "error", quotaDisplay(err.Error()))
+		}
+		return *report, nil
+	}
+	report.AccountIdentityHash = accountIdentityHashAt(profile, core.HarnessKindClaude, "/account/uuid", "/organization/uuid", "/account/email")
+	if extra != nil {
+		credits, err := queryPaidCredits(ctx, httpClient, *endpoint, token, profile, extra)
+		if err != nil {
+			logger.Warn("Claude paid-credit balance unavailable", "error", quotaDisplay(err.Error()))
+		} else {
+			report.PaidCredits = &credits
 		}
 	}
 	return *report, nil
@@ -421,66 +434,58 @@ func claudeIsTimeout(err error) bool {
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
-// queryPaidCredits is the wallet balance plus the account identity from the
-// profile answer. The identity is returned whenever the profile read
-// succeeded, even if the wallet read failed afterwards.
-func queryPaidCredits(ctx context.Context, httpClient *http.Client, usageEndpoint string, token string, extra any) (*string, wiretypes.PaidCredits, error) {
+func enabledClaudeExtraUsage(payload any) any {
+	extra := quotaJSONIndex(payload, "extra_usage")
+	if quotaJSONIndex(extra, "is_enabled") != true {
+		return nil
+	}
+	return extra
+}
+
+func queryPaidCredits(ctx context.Context, httpClient *http.Client, endpoint url.URL, token string, profile, extra any) (wiretypes.PaidCredits, error) {
 	invalid := ClaudeUsageErrorQuery{Value: "invalid paid-credit balance or spending cap"}
-	endpoint, err := url.Parse(usageEndpoint)
-	if err != nil {
-		return nil, wiretypes.PaidCredits{}, invalid
+	uuid, _ := quotaJSONPointer(profile, "/organization/uuid")
+	organization, ok := uuid.(string)
+	if !ok || organization == "" {
+		return wiretypes.PaidCredits{}, invalid
 	}
-	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.ForceQuery = "/api/oauth/profile", "", "", false
-	profile, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, nil)
+	endpoint.Path = "/api/oauth/organizations/" + organization + "/prepaid/credits"
+	endpoint.RawPath = "/api/oauth/organizations/" + claudePathSegment(organization) + "/prepaid/credits"
+	wallet, err := queryOauthJSON(ctx, httpClient, &endpoint, token, 5*time.Second, &organization)
 	if err != nil {
-		return nil, wiretypes.PaidCredits{}, err
+		return wiretypes.PaidCredits{}, err
 	}
-	accountIdentityHash := accountIdentityHashAt(profile, core.HarnessKindClaude, "/account/uuid", "/organization/uuid", "/account/email")
-	credits, err := func() (wiretypes.PaidCredits, error) {
-		uuid, _ := quotaJSONPointer(profile, "/organization/uuid")
-		organization, ok := uuid.(string)
-		if !ok || organization == "" {
-			return wiretypes.PaidCredits{}, invalid
-		}
-		endpoint.Path = "/api/oauth/organizations/" + organization + "/prepaid/credits"
-		endpoint.RawPath = "/api/oauth/organizations/" + claudePathSegment(organization) + "/prepaid/credits"
-		wallet, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, &organization)
-		if err != nil {
-			return wiretypes.PaidCredits{}, err
-		}
-		amount, _ := quotaJSONGet(wallet, "amount")
-		balance, ok := quotaJSONF64(amount)
+	amount, _ := quotaJSONGet(wallet, "amount")
+	balance, ok := quotaJSONF64(amount)
+	if !ok {
+		return wiretypes.PaidCredits{}, invalid
+	}
+	limit, hasLimit := quotaJSONGet(extra, "monthly_limit")
+	switch {
+	case hasLimit && limit != nil:
+		cap, ok := quotaJSONF64(limit)
 		if !ok {
 			return wiretypes.PaidCredits{}, invalid
 		}
-		limit, hasLimit := quotaJSONGet(extra, "monthly_limit")
-		switch {
-		case hasLimit && limit != nil:
-			cap, ok := quotaJSONF64(limit)
-			if !ok {
-				return wiretypes.PaidCredits{}, invalid
-			}
-			spent, _ := quotaJSONGet(extra, "used_credits")
-			used, ok := quotaJSONF64(spent)
-			if !ok {
-				return wiretypes.PaidCredits{}, invalid
-			}
-			balance = min(balance, cap-used)
-		case !hasLimit:
+		spent, _ := quotaJSONGet(extra, "used_credits")
+		used, ok := quotaJSONF64(spent)
+		if !ok {
 			return wiretypes.PaidCredits{}, invalid
 		}
-		spend, spendOK := quotaJSONGetString(extra, "currency")
-		funds, fundsOK := quotaJSONGetString(wallet, "currency")
-		if spendOK && fundsOK && core.ASCIILowercase(spend) != core.ASCIILowercase(funds) {
-			return wiretypes.PaidCredits{}, ClaudeUsageErrorQuery{Value: "paid-credit currencies disagree"}
-		}
-		credits := wiretypes.NewPaidCreditsLimited(balance)
-		if credits == nil {
-			return wiretypes.PaidCredits{}, invalid
-		}
-		return *credits, nil
-	}()
-	return accountIdentityHash, credits, err
+		balance = min(balance, cap-used)
+	case !hasLimit:
+		return wiretypes.PaidCredits{}, invalid
+	}
+	spend, spendOK := quotaJSONGetString(extra, "currency")
+	funds, fundsOK := quotaJSONGetString(wallet, "currency")
+	if spendOK && fundsOK && core.ASCIILowercase(spend) != core.ASCIILowercase(funds) {
+		return wiretypes.PaidCredits{}, ClaudeUsageErrorQuery{Value: "paid-credit currencies disagree"}
+	}
+	credits := wiretypes.NewPaidCreditsLimited(balance)
+	if credits == nil {
+		return wiretypes.PaidCredits{}, invalid
+	}
+	return *credits, nil
 }
 
 // claudePathSegment percent-encodes one path segment as the url crate's
@@ -1428,7 +1433,8 @@ func renewLocked(ctx context.Context, active any, source LoginSource, environmen
 		var result renewed
 		func() {
 			defer func() {
-				if failure := recover(); failure != nil {
+				if failure := async.CapturePanic(recover()); failure != nil {
+					slog.Error("Claude login renewal panicked", "panic", failure.Error(), "stack", failure.Stack)
 					result = renewed{err: ClaudeUsageErrorRefresh{Value: fmt.Sprintf("worker failed: %v", failure)}}
 				}
 			}()
@@ -1508,7 +1514,8 @@ func runClaudeUsage(ctx context.Context, environment map[string]string, executor
 		var result executed
 		func() {
 			defer func() {
-				if failure := recover(); failure != nil {
+				if failure := async.CapturePanic(recover()); failure != nil {
+					slog.Error("Claude usage query panicked", "panic", failure.Error(), "stack", failure.Stack)
 					result = executed{err: fmt.Errorf("worker failed: %v", failure)}
 				}
 			}()
@@ -1569,7 +1576,8 @@ func runClaudeRefresh(credentials any, source LoginSource, environment map[strin
 	var executeErr error
 	func() {
 		defer func() {
-			if failure := recover(); failure != nil {
+			if failure := async.CapturePanic(recover()); failure != nil {
+				slog.Error("Claude login refresh command panicked", "panic", failure.Error(), "stack", failure.Stack)
 				output, executeErr = core.CommandOutput{}, ClaudeUsageErrorRefresh{Value: fmt.Sprintf("worker failed: %v", failure)}
 			}
 		}()
@@ -1803,8 +1811,7 @@ func parseAPIUsage(logger *slog.Logger, payload any) *ClaudeUsageReport {
 		}
 	}
 
-	extraEnabled, _ := quotaJSONPointer(payload, "/extra_usage/is_enabled")
-	if fiveHour == nil && week == nil && len(scopedWeeks) == 0 && extraEnabled != true {
+	if fiveHour == nil && week == nil && len(scopedWeeks) == 0 && enabledClaudeExtraUsage(payload) == nil {
 		return nil
 	}
 	if scopedWeeks == nil {

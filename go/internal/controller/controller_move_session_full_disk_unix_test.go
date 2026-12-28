@@ -3,51 +3,30 @@
 package controller
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // A full disk must be recognised on a host that does not use English (#2578).
 func TestMoveOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
-	sha := transportSHA256([]byte("archive"))
-	elsewhere := transportSSHBare("user@elsewhere")
-	for name, write := range map[string]func(host *targets.FullDiskHost, destination *core.TargetsTargetLocator, archive, path string) error{
-		"daemon stream": func(_ *targets.FullDiskHost, destination *core.TargetsTargetLocator, archive, path string) error {
-			return transferDaemonStream(&elsewhere, archive, destination, path, sha, core.ProcessExecutor{})
-		},
-		"same host": func(host *targets.FullDiskHost, destination *core.TargetsTargetLocator, archive, path string) error {
-			return transferSameHost(host.Bare(), archive, destination, path, sha, core.ProcessExecutor{})
-		},
-		// The key belongs to the host, whatever the session there runs in.
-		"key on the host": func(_ *targets.FullDiskHost, destination *core.TargetsTargetLocator, _, path string) error {
-			host := hostShellLocator(destination)
-			return stageMode0600File(core.ProcessExecutor{}, &host, path, []byte("key"))
-		},
+	// The key belongs to the host, whatever the session there runs in.
+	for name, destination := range map[string]func(*targets.FullDiskHost) *core.TargetsTargetLocator{
+		"host": (*targets.FullDiskHost).Bare, "container": (*targets.FullDiskHost).Container,
 	} {
-		for _, inContainer := range []bool{false, true} {
-			t.Run(name+map[bool]string{false: "/host", true: "/container"}[inContainer], func(t *testing.T) {
-				host := targets.NewFullDiskHost(t)
-				archive := filepath.Join(t.TempDir(), "archive.hel.zip")
-				if err := os.WriteFile(archive, []byte("archive"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				destination, full := host.Bare(), host.Home
-				if inContainer {
-					destination = host.Container()
-				}
-				// One command reads and writes a same-host transfer, so it
-				// states no path.
-				if inContainer && name != "key on the host" || name == "same host" {
-					full = targets.WholeHost
-				}
-				err := write(host, destination, archive, host.Home+"/moved/file")
-				host.CheckRecorded(t, err, full)
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			host := targets.NewFullDiskHost(t)
+			locator := hostShellLocator(destination(host))
+			err := stageMode0600File(core.ProcessExecutor{}, &locator, host.Home+"/moved/file", []byte("key"))
+			host.CheckRecorded(t, err, host.Home)
+		})
 	}
 }
 
@@ -60,14 +39,15 @@ func TestSameHostMoveOutOfAContainerRecordsTheFullEngineStorage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			host := targets.NewFullDiskHost(t)
 			host.SetRoom(t, true)
+
 			bin := t.TempDir()
-			// Only the writer has `-i`.
-			core.InstallScriptOnlyFake(bin, "podman", `[ "$2" != -i ] || { cat >/dev/null; exit 1; }
+			core.InstallScriptOnlyFake(bin, "podman", `case "$*" in *receive-move-stream*) cat >/dev/null; exit 1 ;; esac
 echo "Error: open $HOME/`+core.ContainerStoragePodman.Path()+`/exec: no space left on device" >&2
 exit 125
 `)
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			err := transferSameHost(host.Container(), "/var/lib/hel/archive", destination(host), host.Home+"/moved/file", transportSHA256(nil), core.ProcessExecutor{})
+			cfg := WorkerStreamConfig{SourceWorkerBin: "false", DestinationWorkerBin: "false"}
+			_, err := transferSameHostStreamConfig(host.Container(), "/var/lib/hel/archive", destination(host), host.Home+"/moved/file", transportSHA256(nil), core.ProcessExecutor{}, &cfg)
 			host.CheckRecorded(t, err, targets.EngineStorageMount)
 		})
 	}
@@ -79,6 +59,8 @@ func TestSnapshotCacheOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
+
+	// Recovery finds a partial destination checkout that the stopped source never owned.
 	for name, write := range map[string]func(host *targets.FullDiskHost, archive string) error{
 		"promote": func(host *targets.FullDiskHost, archive string) error {
 			_, err := PromoteHostSnapshotCache(&HostCachePromotion{
@@ -98,6 +80,7 @@ func TestSnapshotCacheOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Without hard links the archive is copied.
+
 			bin := t.TempDir()
 			core.InstallScriptOnlyFake(bin, "ln", "exit 1\n")
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -126,5 +109,50 @@ func TestCheckpointIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
 			}
 			host.CheckRecorded(t, write(host.Container(), archive), targets.WholeHost)
 		})
+	}
+}
+
+func TestMoveRecoveryRetainsCleanupWarning(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_RECOVERY_WARNING") {
+		return
+	}
+	installIsolatedWriter(t)
+
+	// Recovery finds a partial destination checkout that the stopped source never owned.
+	destination := ManagedWorktreeSession(CommittedRepository(t), failedSessionID)
+	destination.State = core.SessionStateError
+	destination.Target = nil
+	source := store.CheckpointTestSession(destination.ID)
+	source.BundleID, source.WorkspaceID = destination.BundleID, destination.WorkspaceID
+	source.State = core.SessionStateStopped
+	op := SourceRecoveryOperation(&source)
+	op.RecoverySession = &source
+	op.Phase = core.MovePhaseRestoring
+	op.CancellationRequested = true
+	controller := preflightController(ResumeCompatibilityConfig(), destination)
+	requireNoError(t, store.SaveState(&controller.State))
+	requireNoError(t, store.SaveMoveOperation(&op))
+
+	bin := t.TempDir()
+	core.InstallScriptOnlyFake(bin, "mbx", `#!/bin/sh
+[ "$1" = --version ] && exit 0
+echo "move cache failure" >&2
+exit 1
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(buildcache.EnableForTest())
+
+	var progress noticeRecorder
+	recorder := rollbackNoticeRecorder{CommandExecutor: &progress}
+	admission := store.SessionAdmission(destination.ID)
+	defer admission.Release()
+	_, err := store.RunAdmitted(context.Background(), &admission, destination.ID, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.recoverMoveManagedBody(ctx, &admission, &op, &recorder, nil, LifecycleWorker{})
+	})
+	if err == nil || !strings.Contains(err.Error(), "destination restoration was interrupted") {
+		t.Fatalf("unexpected recovery result: %v", err)
+	}
+	if !strings.Contains(strings.Join(recorder.retained, "\n"), "move cache failure") || strings.Contains(strings.Join(progress.notices, "\n"), "move cache failure") {
+		t.Fatalf("retained=%q transient=%q recovery=%v", recorder.retained, progress.notices, err)
 	}
 }

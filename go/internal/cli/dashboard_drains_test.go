@@ -128,11 +128,10 @@ func TestDelayedLifecycleCallbackCannotRemoveANewerOperation(t *testing.T) {
 	current := new(atomic.Bool)
 	operations := map[string]*activeLifecycleOperation{
 		"session": {
-			retirement:  nil,
-			cancelled:   current,
-			kind:        tui.SessionOperationKindResuming,
-			retryLaunch: nil,
-			noticeName:  "session",
+			retirement: nil,
+			cancelled:  current,
+			kind:       tui.SessionOperationKindResuming,
+			noticeName: "session",
 		},
 	}
 	update := dashboardLifecycleUpdate{
@@ -179,9 +178,10 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 			watch := async.NewWatchCell(daemonfeed.NoticePublication{})
 			feed := daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))
 			c := dashboardContext{
-				dashboard:      dashboard,
-				controller:     controller.Controller{Config: config, State: state},
-				runtimeNotices: feed,
+				dashboard:           dashboard,
+				controller:          controller.Controller{Config: config, State: state},
+				runtimeNotices:      feed,
+				lifecycleOperations: map[string]*activeLifecycleOperation{},
 			}
 			explanation := "No Git commit yet: this conversation edits the folder directly."
 			named := "Session " + tui.FitSessionName(title, tui.NoticeNameCells) + ": " + explanation
@@ -199,11 +199,12 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				t.Fatalf("drained notice %v does not contain explanation", drainsTestDescribe(got))
 			}
 			retry := tui.DashboardActionCreateSession{ProviderOfProfile: "source-profile"}
-			c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+			registered := &registeredDashboardSession{
 				retryLaunch: retry,
 				session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
 				cancelled:   new(atomic.Bool),
-			}})
+			}
+			c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: registered})
 			// What creation changed stands alone: joined with the status or
 			// the session's name, it overflows an 80-column footer and is cut
 			// for the history hint.
@@ -216,9 +217,8 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 			} else if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, "Choosing a profile from") || strings.Contains(*got, explanation) {
 				t.Fatalf("registered notice %v, want Launching without pre-registration copy suffix or explanation", drainsTestDescribe(got))
 			}
-			c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
-				sessionID: "created", success: daemonfeed.LifecycleSuccessCreated{},
-			}}})
+			reload, _ := c.takeLifecycleUpdate(launchEnded(registered, daemonfeed.LifecycleSuccessCreated{}, nil))
+			c.applyLifecycleReloaded(&lifecycleReloaded{reload: reload})
 			got = drainsTestNotice(dashboard)
 			if tc.wantExplanation {
 				if got == nil || *got != explanation {
@@ -338,9 +338,10 @@ func TestLaunchShowingItsChangeAgainAddsNoEntryAfterAnotherNotice(t *testing.T) 
 	dashboard.ShareNotices(notices)
 	watch := async.NewWatchCell(daemonfeed.NoticePublication{})
 	c := dashboardContext{
-		dashboard:      dashboard,
-		controller:     controller.Controller{Config: config, State: state},
-		runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch)),
+		dashboard:           dashboard,
+		controller:          controller.Controller{Config: config, State: state},
+		runtimeNotices:      daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch)),
+		lifecycleOperations: map[string]*activeLifecycleOperation{},
 	}
 	untitled := "Session " + core.ShortID("first-session") + ": " + direct
 	first, second := "Session Fix the parser: "+direct, "Session Write the docs: "+direct
@@ -369,18 +370,18 @@ func TestLaunchShowingItsChangeAgainAddsNoEntryAfterAnotherNotice(t *testing.T) 
 	dashboard.SetState(state)
 	c.controller.State = state
 	dashboard.SetActiveWorkspace(pointer("other"))
-	c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+	registered := &registeredDashboardSession{
 		retryLaunch: tui.DashboardActionCreateSession{},
 		session:     launching,
 		cancelled:   new(atomic.Bool),
-	}})
+	}
+	c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: registered})
 	drainsTestEqualNotice(t, drainsTestNotice(dashboard), new("In workspace Main: "+direct))
 	wantRecent("registered", second, untitled)
 
 	dashboard.SetActiveWorkspace(pointer("main"))
-	c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
-		sessionID: "first-session", success: daemonfeed.LifecycleSuccessCreated{},
-	}}})
+	reload, _ := c.takeLifecycleUpdate(launchEnded(registered, daemonfeed.LifecycleSuccessCreated{}, nil))
+	c.applyLifecycleReloaded(&lifecycleReloaded{reload: reload})
 	drainsTestEqualNotice(t, drainsTestNotice(dashboard), new(direct))
 	wantRecent("ready", second, untitled)
 

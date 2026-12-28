@@ -24,8 +24,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -108,8 +110,12 @@ func (c *crossHarnessProvisionExecutor[E]) StageFinished(stage core.ProvisionSta
 }
 
 // Rust: `CommandExecutor::notify_notice`.
-func (c *crossHarnessProvisionExecutor[E]) NotifyNotice(notice string) {
+func (c *crossHarnessProvisionExecutor[E]) NotifyNotice(notice l10n.Message) {
 	c.inner.NotifyNotice(notice)
+}
+
+func (c *crossHarnessProvisionExecutor[E]) ReportSessionNotice(notice core.SessionNotice) {
+	notice.ReportTo(c.inner)
 }
 
 // Rust: `CommandExecutor::execute_with_stdin`.
@@ -215,6 +221,8 @@ func spawnCrossHarnessLane[T any](ctx context.Context, owner *store.WorkerPermit
 		var result crossHarnessLaneResult[T]
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("cross-harness thread panicked", "lane", name, "panic", p.Error(), "stack", p.Stack)
 				result = crossHarnessLaneResult[T]{err: fmt.Errorf("%s thread panicked: %s", name, core.CommandThreadPanicMessage(recovered))}
 			}
 			lanePermit.Release()
@@ -408,6 +416,8 @@ func nativePriorSourceWhileCancellable(ctx context.Context, sessionID string, so
 		var result outcome
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("native compaction thread panicked", "session_id", sessionID, "panic", p.Error(), "stack", p.Stack)
 				result = outcome{err: fmt.Errorf("native compaction thread panicked: %s", core.CommandThreadPanicMessage(recovered))}
 			}
 			done <- result
@@ -452,7 +462,8 @@ func utilityHandoffWhileCancellable(ctx context.Context, sessionID string, confi
 	phase := newResumePhaseTimer(sessionID, "cross-harness handoff")
 	defer phase.Drop()
 	cancelledError := core.OperationCancelled("operation cancelled while compacting the cross-harness handoff")
-	if executor.CancellationRequested() {
+	cancelled := func() bool { return cancellation.Err() != nil || executor.CancellationRequested() }
+	if cancelled() {
 		return "", cancelledError
 	}
 	compacting := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageCompacting})
@@ -468,6 +479,8 @@ func utilityHandoffWhileCancellable(ctx context.Context, sessionID string, confi
 		var result outcome
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("handoff compaction thread panicked", "session_id", sessionID, "panic", p.Error(), "stack", p.Stack)
 				result = outcome{err: fmt.Errorf("handoff compaction thread panicked: %s", core.CommandThreadPanicMessage(recovered))}
 			}
 			done <- result
@@ -479,8 +492,8 @@ func utilityHandoffWhileCancellable(ctx context.Context, sessionID string, confi
 	for {
 		select {
 		case result := <-done:
-			if result.err != nil && cancellation.Err() != nil {
-				// The compaction stopped because this lane was cancelled.
+			// Both the result and cancellation can be ready at once.
+			if cancelled() {
 				return "", cancelledError
 			}
 			return result.context, result.err
@@ -533,35 +546,57 @@ func resolveMoveKeepDir(executor core.CommandExecutor, backend *core.TargetsTarg
 	// local command takes the variable directly; a container or an SSH
 	// target runs it through `env`, as the archive checkout check does.
 	local := backend.Kind == core.TargetsTargetLocatorLocalBare
-	var args []string
-	if !local {
-		args = append(args, "env", "LC_ALL=C")
-	}
-	args = append(args, "git", "-C", cwd, "rev-parse", "--show-prefix", "--show-toplevel")
-	command, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		backend,
-		sessionID,
-		args,
-		"resolve checkout top level for session keep directory",
-	)
-	if err != nil {
-		return "", err
-	}
-	if local {
-		if command.Env == nil {
-			command.Env = map[string]string{}
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3297).
+	revParse := func(option string) (core.CommandOutput, error) {
+		var args []string
+		if !local {
+			args = append(args, "env", "LC_ALL=C")
 		}
-		command.Env["LC_ALL"] = "C"
+		args = append(args, "git", "-C", cwd, "rev-parse", option)
+		command, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			backend,
+			sessionID,
+			args,
+			"resolve checkout top level for session keep directory",
+		)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if local {
+			if command.Env == nil {
+				command.Env = map[string]string{}
+			}
+			command.Env["LC_ALL"] = "C"
+		}
+		return executor.Execute(&command)
 	}
-	output, err := executor.Execute(&command)
+	output, err := revParse("--show-toplevel")
 	if err != nil {
 		return "", err
 	}
 	status := output.Status
-	topLevel, _, err := core.InterpretCheckoutTopLevelAsGiven(cwd, status, output.Stdout, output.Stderr, core.ReadGitRepositoryAbsence(status, output.Stderr))
+	topLevel, found, err := core.InterpretCheckoutTopLevel(cwd, status, output.Stdout, output.Stderr, core.ReadGitRepositoryAbsence(status, output.Stderr))
 	if err != nil {
 		return "", err
+	}
+	if found {
+		// Git spells the top level with symlinks resolved (`/var` is
+		// `/private/var` on macOS) and absolute where a session records it
+		// relative to the target user's home, while a Move's preview and
+		// capture find the keep directory under the session's recorded
+		// checkout. A cwd that is itself the top level is used as given.
+		prefix, err := revParse("--show-prefix")
+		if err != nil {
+			return "", err
+		}
+		if prefix.Status != 0 {
+			return "", fmt.Errorf("resolve checkout prefix %s: %s", cwd, strings.TrimSpace(core.LossyUTF8(prefix.Stderr)))
+		}
+		if core.GitOutputLine(string(prefix.Stdout)) == "" {
+			topLevel = cwd
+		}
 	}
 	return checkpoint.SessionKeepDir(topLevel, sessionID)
 }

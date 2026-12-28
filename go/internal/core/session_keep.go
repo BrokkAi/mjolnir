@@ -197,8 +197,8 @@ func NormalizeKeepPath(path string) (string, error) {
 // ResolveSessionKeepDir locates `<checkout>/.mj/keep/<session-id>` without
 // creating it, refusing symlinked `.mj`, `.mj/keep`, or `<session-id>`
 // components just like InstallSessionKeepDir.
-func ResolveSessionKeepDir(cwd, sessionID string) (string, error) {
-	checkout, _, err := locateSessionKeep(context.Background(), cwd, sessionID, func(string) {})
+func ResolveSessionKeepDir(ctx context.Context, cwd, sessionID string) (string, error) {
+	checkout, _, err := locateSessionKeep(ctx, cwd, sessionID, func(string) {})
 	if err != nil {
 		return "", err
 	}
@@ -286,7 +286,7 @@ func InterpretCheckoutTopLevel(cwd string, status int, stdout, stderr []byte, ab
 		if !utf8.Valid(stdout) {
 			return "", false, errors.New("decode Git checkout top level: stream did not contain valid UTF-8")
 		}
-		top := strings.TrimSpace(string(stdout))
+		top := GitOutputLine(string(stdout))
 		if top == "" {
 			return "", false, errors.New("Git returned an empty checkout top level")
 		}
@@ -296,30 +296,6 @@ func InterpretCheckoutTopLevel(cwd string, status int, stdout, stderr []byte, ab
 		return cwd, false, nil
 	}
 	return "", false, fmt.Errorf("resolve checkout %s: %s", cwd, strings.TrimSpace(lossyUTF8(stderr)))
-}
-
-// InterpretCheckoutTopLevelAsGiven interprets `git -C <cwd> rev-parse
-// --show-prefix --show-toplevel` as InterpretCheckoutTopLevel does, except
-// that a cwd which is itself the top level is returned as given. Git spells
-// the top level with symlinks resolved (`/var` is `/private/var` on macOS)
-// and absolute where a session records it relative to the target user's
-// home, while a Move's preview and capture find the keep directory under the
-// session's recorded checkout.
-func InterpretCheckoutTopLevelAsGiven(cwd string, status int, stdout, stderr []byte, absence GitRepositoryAbsence) (string, bool, error) {
-	if status != 0 {
-		return InterpretCheckoutTopLevel(cwd, status, stdout, stderr, absence)
-	}
-	if !utf8.Valid(stdout) {
-		return "", false, errors.New("decode Git checkout top level: stream did not contain valid UTF-8")
-	}
-	prefix, top, found := strings.Cut(string(stdout), "\n")
-	if !found {
-		return "", false, errors.New("Git did not report the checkout prefix and top level")
-	}
-	if prefix == "" {
-		return cwd, true, nil
-	}
-	return InterpretCheckoutTopLevel(cwd, status, []byte(top), stderr, absence)
 }
 
 func checkoutTopLevel(ctx context.Context, cwd string, reading func(path string)) (string, bool, error) {

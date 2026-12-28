@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 type TargetRuntimeSettings struct {
@@ -98,13 +101,15 @@ func (s *TargetRuntimeSettings) EnvironmentOrigin(key string) ValueSource {
 }
 
 // LaunchSite is where a harness launched from these settings runs: this
-// target's system and its LaunchEnvironment. It fails as LaunchEnvironment does.
-func (s *TargetRuntimeSettings) LaunchSite() (LaunchSite, error) {
+// target's system and its LaunchEnvironment, for a session whose GitHub
+// credential policy is noGithubCredentials (SessionRecord.NoGithubCredentials).
+// It fails as LaunchEnvironment does.
+func (s *TargetRuntimeSettings) LaunchSite(noGithubCredentials bool) (LaunchSite, error) {
 	environment, err := s.LaunchEnvironment()
 	if err != nil {
 		return LaunchSite{}, err
 	}
-	return LaunchSite{OS: s.HostOS(), Environment: environment}, nil
+	return LaunchSite{OS: s.HostOS(), Environment: environment, NoGithubCredentials: noGithubCredentials}, nil
 }
 
 // IsYolo reports whether the harness runs without approvals here: the
@@ -288,15 +293,22 @@ func (s *TargetRuntimeSettings) FollowingMachine(machine Machine) *TargetRuntime
 	if !ok {
 		return nil
 	}
-	recorded := recordedConnection.SSH
-	if !sameSSHPlace(recorded, ssh.SSH) {
+	if !sameSSHPlace(recordedConnection.SSH, ssh.SSH) {
 		return nil
 	}
+	return s.withSSHOptionsOf(recordedConnection.SSH, ssh.SSH)
+}
+
+// withSSHOptionsOf is these settings with recorded, the connection they
+// hold, taking how to connect from now, which reaches the same place. The
+// host and user stay as recorded: the placement's locator names that host,
+// and sameSSHPlace has shown they give ssh the same destination as now's.
+func (s *TargetRuntimeSettings) withSSHOptionsOf(recorded, now SshConnection) *TargetRuntimeSettings {
 	refreshed := *s
 	refreshed.Environment = maps.Clone(s.Environment)
 	connection := recorded
-	connection.IdentityFile = ssh.SSH.IdentityFile
-	connection.ExtraArgs = slices.Clone(ssh.SSH.ExtraArgs)
+	connection.IdentityFile = cloneStringPtr(now.IdentityFile)
+	connection.ExtraArgs = slices.Clone(now.ExtraArgs)
 	refreshed.Connection = TargetConnectionSsh{SSH: connection}
 	return &refreshed
 }
@@ -330,20 +342,229 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 	panic(fmt.Sprintf("unknown machine %T", machine))
 }
 
-// sameSSHPlace reports whether two SSH connections reach the same place: the
-// same host, login user and port, and the same EC2 provisioning operation (or
-// none for both). The other options say how to connect, not where.
+// SameSshPlace reports whether two targets reach the same SSH destination
+// even when their access settings differ.
+func SameSshPlace(a, b *SshTarget) bool {
+	left, right := sshConnectionTo(a.Destination, a.SSHArgs), sshConnectionTo(b.Destination, b.SSHArgs)
+	return compareSSHPlaces(left, right) == sshPlaceSame || SameSshTarget(a, b)
+}
+
+// sameSSHPlace reports whether two SSH connections certainly reach the same
+// place (compareSSHPlaces) with the same EC2 provisioning operation, or none
+// for both, so recorded settings may take how to connect from now.
 func sameSSHPlace(recorded, now SshConnection) bool {
 	recOp, recOK := Ec2OperationOf(recorded)
 	nowOp, nowOK := Ec2OperationOf(now)
-	if recOK != nowOK || recOp != nowOp {
-		return false
+	return recOK == nowOK && recOp == nowOp && compareSSHPlaces(recorded, now) == sshPlaceSame
+}
+
+// sshPlaceMatch is what two SSH connections' settings say about whether
+// they reach one place.
+type sshPlaceMatch int
+
+const (
+	// sshPlaceUnknown: the settings cannot tell. A user or port only one
+	// side states may be what ~/.ssh/config gives the other, and an
+	// argument this does not read (-F, -J, -o HostName=, a quoted value)
+	// may change where ssh connects.
+	sshPlaceUnknown sshPlaceMatch = iota
+	sshPlaceSame
+	sshPlaceDifferent
+)
+
+// compareSSHPlaces compares where two SSH connections reach: the host, the
+// login user and the port. It reads only plain settings and does not try to
+// copy ssh's own reading, which depends on ~/.ssh/config.
+//
+// Only connections that give ssh the same destination text are the same
+// place. Among those, settings that differ only in options that say how to
+// connect are one place, whatever the other arguments mean; otherwise every
+// argument must be read, the arguments not read as a user or port must be
+// the same on both sides, and the user and port must agree. Different
+// destination text is at most unknown, unless the host or a plain user or
+// port certainly differs; for that the destination is split as ssh splits
+// it, at its last `@`, since a machine's host may hold a user (`bob@box`).
+// Routing acts only on sshPlaceSame; removing a checkout or a machine needs
+// sshPlaceDifferent.
+func compareSSHPlaces(a, b SshConnection) sshPlaceMatch {
+	sameDestination := sshDestination(&a) == sshDestination(&b)
+	a, b = sshConnectionTo(sshDestination(&a), a.ExtraArgs), sshConnectionTo(sshDestination(&b), b.ExtraArgs)
+	if a.Host != b.Host {
+		return sshPlaceDifferent
 	}
-	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
-		target := SshTargetFromSshConnection(ssh)
-		return ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
+	placeA, placeB := readSSHPlace(a), readSSHPlace(b)
+	if sameDestination && slices.Equal(placeA.where, placeB.where) {
+		return sshPlaceSame
 	}
-	return location(&recorded).SameLocation(location(&now))
+	if !placeA.read || !placeB.read || !slices.Equal(placeA.other, placeB.other) {
+		return sshPlaceUnknown
+	}
+	user, port := compareSSHValues(placeA.user, placeB.user), compareSSHValues(placeA.port, placeB.port)
+	switch {
+	case user == sshPlaceDifferent || port == sshPlaceDifferent:
+		return sshPlaceDifferent
+	case sameDestination && user == sshPlaceSame && port == sshPlaceSame:
+		return sshPlaceSame
+	}
+	return sshPlaceUnknown
+}
+
+// compareSSHValues compares a login user or port two connections state ("" when
+// they state none). Windows logins ignore case, so a user that differs only
+// in case is not certainly another one.
+func compareSSHValues(a, b string) sshPlaceMatch {
+	switch {
+	case a == b:
+		return sshPlaceSame
+	case plainSSHWord(a) && plainSSHWord(b) && !strings.EqualFold(a, b):
+		return sshPlaceDifferent
+	}
+	return sshPlaceUnknown
+}
+
+// sshPlace is what a connection's settings plainly say about where ssh
+// connects.
+type sshPlace struct {
+	// where is every argument, as written and in order, except flags
+	// without an operand other than -4 and -6 (kept alone, out of their
+	// cluster), -i, -S, -c, -m, -E and the -o options in sshAccessOptions,
+	// which only say how to connect.
+	where []string
+	// read reports that every argument was read: where each flag's operand
+	// is, and every user and port value.
+	read bool
+	// user and port are the first values -l, -p, -o User= and -o Port=
+	// give, ssh's precedence, or "". The user falls back to the
+	// destination's user@.
+	user, port string
+	// other is where without the user and port options.
+	other []string
+}
+
+// ssh(1)'s short flags, from OpenSSH's getopt string, split by whether
+// they take an operand.
+const (
+	sshFlagsWithOperand    = "bceilmopBDEFIJLOPQRSwW"
+	sshFlagsWithoutOperand = "1246afgknqstvxyACGKMNTVXY"
+)
+
+// sshAccessOptions are -o keywords, in lower case, that say how ssh
+// connects, not where: keys, host-key checks, timeouts, keepalives and
+// connection sharing. They follow the machine's current configuration.
+var sshAccessOptions = []string{
+	"addkeystoagent", "batchmode", "certificatefile", "checkhostip", "compression",
+	"connectionattempts", "connecttimeout", "controlmaster", "controlpath",
+	"controlpersist", "forwardagent", "globalknownhostsfile", "identitiesonly",
+	"identityagent", "identityfile", "loglevel", "passwordauthentication",
+	"preferredauthentications", "pubkeyauthentication", "serveraliveinterval",
+	"serveralivecountmax", "stricthostkeychecking", "tcpkeepalive", "updatehostkeys",
+	"userknownhostsfile",
+}
+
+// DestinationLabel shows the configured SSH destination with any explicit
+// user and port, without consulting SSH configuration or exposing other options.
+func (t SshTarget) DestinationLabel() string {
+	ssh := sshConnectionTo(t.Destination, t.SSHArgs)
+	place := readSSHPlace(ssh)
+	if !place.read {
+		return t.Destination
+	}
+	if place.user != "" {
+		ssh.User = &place.user
+	}
+	if place.port != "" {
+		ssh.Host = net.JoinHostPort(ssh.Host, place.port)
+	}
+	return sshDestination(&ssh)
+}
+
+// readSSHPlace reads a connection's arguments one at a time as ssh's getopt
+// does: flags without an operand, alone or leading a cluster, of which it
+// keeps only -4 and -6; -i, -S, -c,
+// -m and -E; -l and -p; and -o lines whose keyword ends at `=`, a space or a tab. A user, port
+// or -o line in another spelling is kept as written but not read. When it
+// cannot tell which argument is which (a word that is not a flag, an
+// unknown flag, a missing operand), it keeps the rest as written and stops.
+func readSSHPlace(ssh SshConnection) sshPlace {
+	place := sshPlace{read: true}
+	args := ssh.ExtraArgs
+	for index := 0; index < len(args); index++ {
+		first, arg := index, args[index]
+		rest := ""
+		if len(arg) >= 2 && arg[0] == '-' {
+			// Flags without an operand may lead a cluster (-4p2222). Of
+			// them only -4 and -6 say where: a name may reach another
+			// machine over IPv4 than over IPv6.
+			rest = strings.TrimLeft(arg[1:], sshFlagsWithoutOperand)
+			for _, family := range arg[1 : len(arg)-len(rest)] {
+				if family == '4' || family == '6' {
+					place.where = append(place.where, "-"+string(family))
+					place.other = append(place.other, "-"+string(family))
+				}
+			}
+			if rest == "" {
+				continue
+			}
+		}
+		if rest == "" || strings.IndexByte(sshFlagsWithOperand, rest[0]) < 0 || rest[1:] == "" && index+1 == len(args) {
+			place.where = append(place.where, args[first:]...)
+			place.read = false
+			break
+		}
+		flag, operand := rest[0], rest[1:]
+		if operand == "" {
+			index++
+			operand = args[index]
+		}
+		unit := args[first : index+1]
+		keyword, value := string(flag), operand
+		if flag == 'o' {
+			at := strings.IndexAny(operand, "= \t")
+			if at <= 0 || strings.Trim(operand[:at], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
+				keyword = ""
+			} else {
+				keyword, value = strings.ToLower(operand[:at]), operand[at+1:]
+			}
+		}
+		// -i (key), -S (ControlPath), -c (ciphers), -m (MACs) and -E (log
+		// file) only say how to connect.
+		if flag != 'o' && strings.IndexByte("iScmE", flag) >= 0 ||
+			flag == 'o' && slices.Contains(sshAccessOptions, keyword) && !strings.ContainsAny(value, "\r\n") {
+			continue
+		}
+		place.where = append(place.where, unit...)
+		switch {
+		case keyword == "l" || keyword == "user":
+			// ssh splits an -o line into words, but takes -l as written.
+			if value == "" || keyword == "user" && !plainSSHWord(value) {
+				place.read = false
+			} else if place.user == "" {
+				place.user = value
+			}
+		case keyword == "p" || keyword == "port":
+			port, err := strconv.ParseUint(value, 10, 16)
+			if err != nil || port == 0 {
+				place.read = false
+			} else if place.port == "" {
+				place.port = strconv.FormatUint(port, 10)
+			}
+		case keyword == "":
+			place.read = false
+		default:
+			place.other = append(place.other, unit...)
+		}
+	}
+	if place.user == "" && ssh.User != nil {
+		place.user = *ssh.User
+	}
+	return place
+}
+
+// plainSSHWord is whether ssh uses a user name or port exactly as written:
+// ASCII letters, digits, `.`, `_` and `-`. Any other character may be
+// quoted, escaped or expanded by ssh.
+func plainSSHWord(word string) bool {
+	return word != "" && strings.Trim(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
 }
 
 // WithCurrentSSHOptions is these recorded settings with the SSH options
@@ -371,13 +592,7 @@ func (s *TargetRuntimeSettings) WithCurrentSSHOptions(current *TargetRuntimeSett
 	if !sameSSHPlace(recorded, now) {
 		return nil
 	}
-	refreshed := *s
-	refreshed.Environment = maps.Clone(s.Environment)
-	connection := recorded
-	connection.IdentityFile = now.IdentityFile
-	connection.ExtraArgs = slices.Clone(now.ExtraArgs)
-	refreshed.Connection = TargetConnectionSsh{SSH: connection}
-	return &refreshed
+	return s.withSSHOptionsOf(recorded, now)
 }
 
 // TargetRuntimeSettingsFromTemplate is From<&TargetTemplate> for

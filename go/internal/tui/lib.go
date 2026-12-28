@@ -224,17 +224,46 @@ const testVersionLabel = "vX.Y.Z"
 
 // CarriedLaunchSettings are settings a launch copies from an existing session
 // because the wizard has no step for them: "New session with these settings"
-// sets them, and every wizard launch leaves them at their defaults.
+// sets them, and so does the wizard it opens when the copy cannot be built.
+// Every other wizard launch leaves them at their defaults.
 type CarriedLaunchSettings struct {
 	NoProjectMemory     bool
 	NoGithubEvents      bool
 	NoGithubCredentials bool
-	// Note is what the copy changed because a setting could not apply now,
-	// in a sentence the launch notices show. Nil when nothing changed.
+	// Note is what the launch notices add, in sentences: what the copy
+	// changed because a setting could not apply now, or what the wizard
+	// opened in its place keeps from the copied session. Nil when there is
+	// nothing to say.
 	Note *string
 }
 
-// Annotate is notice followed by the note, when the copy changed something.
+// carriedLaunchSettingsOf is what a launch copies from source that the
+// wizard cannot set.
+func carriedLaunchSettingsOf(source *core.SessionRecord) CarriedLaunchSettings {
+	return CarriedLaunchSettings{
+		NoProjectMemory:     source.NoProjectMemory,
+		NoGithubEvents:      source.NoGithubEvents,
+		NoGithubCredentials: source.NoGithubCredentials,
+	}
+}
+
+// keptSentences says, one sentence for each, which settings the launch
+// keeps from the copied session; none when all are at their defaults.
+func (c CarriedLaunchSettings) keptSentences() []string {
+	var kept []string
+	if c.NoProjectMemory {
+		kept = append(kept, l10n.T("Like the copied session, the new session starts with no project memory."))
+	}
+	if c.NoGithubEvents {
+		kept = append(kept, l10n.T("Like the copied session, the new session receives no GitHub events."))
+	}
+	if c.NoGithubCredentials {
+		kept = append(kept, l10n.T("Like the copied session, the new session gets no GitHub credentials."))
+	}
+	return kept
+}
+
+// Annotate is notice followed by the note, when there is one.
 func (c CarriedLaunchSettings) Annotate(notice string) string {
 	if c.Note != nil {
 		return notice + " " + *c.Note
@@ -458,6 +487,10 @@ type DashboardActionValidateSessionMounts struct {
 	Mounts           []core.AdditionalMount
 	Launch           DashboardAction
 }
+
+// DashboardActionLoadContainerHistory reads the stored metadata for the
+// container editor that waits for LoadID (DashboardState.ContainerHistoryLoaded).
+type DashboardActionLoadContainerHistory struct{ LoadID uint64 }
 
 type DashboardActionResolveContainerPath struct {
 	TargetTemplateID string
@@ -873,11 +906,11 @@ type DashboardActionSaveSpinnerStyle struct {
 type DashboardActionSaveContainerSettings struct {
 	// SaveID names this save, for its answer to find the editor that waits
 	// for it. No two saves have the same one.
-	SaveID             uint64
-	SessionID          string
-	ResourceAllocation core.SessionResourceAllocation
-	AdditionalMounts   []core.AdditionalMount
-	MountHistory       []string
+	SaveID                uint64
+	SessionID             string
+	ResourceAllocation    core.SessionResourceAllocation
+	AdditionalMounts      []core.AdditionalMount
+	ForgottenMountSources []string
 }
 
 // DashboardActionSelectWorkspace selects a workspace in the dashboard's local
@@ -991,6 +1024,7 @@ func (DashboardActionDiscoverProjects) isDashboardAction()               {}
 func (DashboardActionCompletePath) isDashboardAction()                   {}
 func (DashboardActionValidateMountSource) isDashboardAction()            {}
 func (DashboardActionValidateSessionMounts) isDashboardAction()          {}
+func (DashboardActionLoadContainerHistory) isDashboardAction()           {}
 func (DashboardActionResolveContainerPath) isDashboardAction()           {}
 func (DashboardActionResolveSetupPath) isDashboardAction()               {}
 func (DashboardActionPreviewBuildCache) isDashboardAction()              {}
@@ -1388,11 +1422,12 @@ type paneSizeControlArea struct {
 	area uv.Rectangle
 }
 
-// rowClick is the pane, row index, and time of a left click on a session row.
+// rowClick is the session and time of a left click on a Sessions-pane row.
 type rowClick struct {
-	focus Focus
-	index int
-	at    time.Time
+	// sessionID is the clicked row's session; empty for the Priority row,
+	// which is no session.
+	sessionID string
+	at        time.Time
 }
 
 // modalClickTransition is the cell and time of the click that opened or
@@ -1589,11 +1624,7 @@ type DashboardState struct {
 	// the selection back into view.
 	sessionsWheelScrolledFrom *string
 	capacityIndex             int
-	// capacityDisksAreas are the last rendered Disks button bounds, indexed
-	// like capacityDetails. Keyboard commands use this geometry to anchor
-	// the details dropdown.
-	capacityDisksAreas []*uv.Rectangle
-	quotaSelection     QuotaRow
+	quotaSelection            QuotaRow
 	// quotaExpanded is the set of expanded groups, in Rust's BTreeSet order.
 	quotaExpanded []QuotaGroup
 	// newWizardExpandedProviders are the provider groups retained across
@@ -1661,7 +1692,6 @@ type DashboardState struct {
 	// while the pane itself keeps the selected session anchored to the
 	// conversation.
 	sessionActionFocus *CommandId
-	sessionMenuIDs     []string
 	// sessionsFilter is the Sessions pane's search and state filter, when one
 	// is open.
 	sessionsFilter Tracked[*SessionsFilter]
@@ -1705,11 +1735,12 @@ type DashboardState struct {
 	// resumeRowsField, from the same merge, so the tabs a person is not
 	// looking at can still say where their hits are.
 	resumeHitCounts []int
-	// sessionRowAreas are row hitboxes for the Active pane, keyed by the
-	// row's index into the active session list. Each rect spans the summary
-	// line and every visible preview line beneath it, so a click anywhere on
-	// the row selects it.
-	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
+	// sessionRowAreas are the last frame's row hitboxes for the Sessions
+	// pane, keyed by the session each row drew, so a pointer event acts on
+	// that session even when the list has changed since. Each rect spans the
+	// summary line and every visible preview line beneath it, so a click
+	// anywhere on the row selects it.
+	sessionRowAreas     []wiretypes.DaemonPair[string, uv.Rectangle]
 	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
 	// priorityRowArea is the pinned Priority row's hitbox; nil when the
 	// Sessions list is not on screen.
@@ -1734,9 +1765,9 @@ type DashboardState struct {
 	// them.
 	decisionCards   Tracked[publishedDecisions]
 	inlineDecisions inlineDecisionPane
-	// lastRowClick is the pane, row index, and time of the most recent left
-	// click on a session row, so the next click can be recognized as a
-	// double click.
+	// lastRowClick is the session and time of the most recent left click on
+	// a Sessions-pane row, so the next click can be recognized as a double
+	// click.
 	lastRowClick           *rowClick
 	mode                   Mode
 	usageRequestGeneration uint64
@@ -1744,6 +1775,9 @@ type DashboardState struct {
 	// containerSaveID is the id of the last save of container settings. It is
 	// kept outside the editor, so a late answer cannot match one opened later.
 	containerSaveID uint64
+	// containerLoadID is the id of the last read the container editor asked
+	// for, kept outside the editor for the same reason.
+	containerLoadID uint64
 	// goMode is Rust's `go` field (a Go keyword).
 	goMode     *GoMode
 	simpleMode bool

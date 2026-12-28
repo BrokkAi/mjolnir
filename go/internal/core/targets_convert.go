@@ -16,6 +16,7 @@ package core
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // pathText is the single place path text crosses into an execution plan.
@@ -121,11 +122,27 @@ func SSHMachineIdentity(ssh *SshTarget) (string, bool) {
 // SshTargetFromSshConnection is the execution-plan form of a configured SSH
 // connection (Rust: From<&SshConnection> for targets::SshTarget).
 func SshTargetFromSshConnection(ssh *SshConnection) SshTarget {
-	destination := ssh.Host
+	return SshTarget{Destination: sshDestination(ssh), SSHArgs: SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile), Os: ssh.Os}
+}
+
+// sshDestination is the destination ssh is given for a connection.
+func sshDestination(ssh *SshConnection) string {
 	if ssh.User != nil {
-		destination = *ssh.User + "@" + ssh.Host
+		return *ssh.User + "@" + ssh.Host
 	}
-	return SshTarget{Destination: destination, SSHArgs: SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile), Os: ssh.Os}
+	return ssh.Host
+}
+
+// sshConnectionTo is the connection a destination and arguments describe,
+// with the user and host split as ssh splits a destination: at the last
+// `@`, so a user name that holds `@` stays whole.
+func sshConnectionTo(destination string, args []string) SshConnection {
+	connection := SshConnection{Host: destination, ExtraArgs: args}
+	if at := strings.LastIndexByte(destination, '@'); at >= 0 {
+		user := destination[:at]
+		connection.User, connection.Host = &user, destination[at+1:]
+	}
+	return connection
 }
 
 // TargetTemplateImageHost is the host that downloads this configured
@@ -253,6 +270,33 @@ func TargetsTargetLocatorFromStoredTarget(stored TargetsStoredTarget) (TargetsTa
 		Locator:   stored.Locator,
 		Runtime:   &runtime,
 		SessionID: stored.SessionID,
+	})
+}
+
+// RecordedBackendLocator is the execution-plan locator for a session's
+// stored target under config: the recorded runtime, refreshed the way
+// TargetRuntimeSettingsFor says, converted by
+// TargetsTargetLocatorFromRecordedTarget.
+func RecordedBackendLocator(
+	locator TargetLocator,
+	sessionID string,
+	targetTemplateID string,
+	runtime *TargetRuntimeSettings,
+	machineID *MachineID,
+	config *Config,
+) (TargetsTargetLocator, error) {
+	var settings *TargetRuntimeSettings
+	if runtime != nil || LocatorNeedsConnection(locator) {
+		resolved, err := TargetRuntimeSettingsFor(sessionID, targetTemplateID, machineID, locator, runtime, config)
+		if err != nil {
+			return TargetsTargetLocator{}, err
+		}
+		settings = resolved
+	}
+	return TargetsTargetLocatorFromRecordedTarget(RecordedTarget{
+		Locator:   locator,
+		Runtime:   settings,
+		SessionID: sessionID,
 	})
 }
 

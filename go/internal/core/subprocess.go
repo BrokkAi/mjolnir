@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -50,7 +51,67 @@ type preparationCancellationKey struct{}
 // SpawnChild starts command. On Linux, in a worker that reaps adopted
 // children, it registers the child so the reaper leaves its wait to its
 // owner (Rust's spawn_child and spawn_async_child).
-func SpawnChild(command *exec.Cmd) error { return spawnChild(command) }
+func SpawnChild(command *exec.Cmd) error {
+	return ClassifyStartFailure(command, spawnChild(command))
+}
+
+// ProgramNotFoundError marks the failure to start a command because its
+// program does not exist. It is the only evidence that a program is missing:
+// a bare "no such file or directory" can also name a missing working
+// directory, a missing device or a missing file the command's caller opened.
+// The message and the wrapped error are the start failure's own.
+type ProgramNotFoundError struct{ Err error }
+
+func (e ProgramNotFoundError) Error() string { return e.Err.Error() }
+func (e ProgramNotFoundError) Unwrap() error { return e.Err }
+
+// IsProgramNotFound reports whether err, at any depth of its wrapped chain,
+// is a command that could not start because its program does not exist. Only
+// SpawnChild, SpawnChildInDirectory, CaptureUntilOwnerExits and
+// ClassifyStartFailure say so; other errors, such as one that merely wraps
+// fs.ErrNotExist, are not evidence.
+func IsProgramNotFound(err error) bool {
+	var missing ProgramNotFoundError
+	return errors.As(err, &missing)
+}
+
+// ClassifyStartFailure marks the failure of command's own start as a missing
+// program when Go's error says so, and reports a missing working directory as
+// a *fs.PathError with Op "chdir" that names it. It reads only the error the
+// start returned, not what an error wraps, so a failure that an earlier step
+// stored in command.Err is not taken for a missing program. SpawnChild applies
+// it; a caller that must start command another way, such as the microVM guest
+// agent's spawners, applies it to that start's error.
+func ClassifyStartFailure(command *exec.Cmd, err error) error {
+	switch failure := err.(type) {
+	case nil:
+		return nil
+	case *exec.Error:
+		// The program was not found by name.
+		if errors.Is(failure.Err, exec.ErrNotFound) || errors.Is(failure.Err, fs.ErrNotExist) {
+			return ProgramNotFoundError{Err: err}
+		}
+	case *fs.PathError:
+		if failure.Op != "fork/exec" || !errors.Is(failure.Err, fs.ErrNotExist) {
+			return err
+		}
+		if command.Dir == "" {
+			return ProgramNotFoundError{Err: err}
+		}
+		// Go reports the working directory's chdir and the program's exec alike
+		// once SysProcAttr is set, and off Linux always, so ask the file system
+		// which one was missing.
+		info, statErr := os.Stat(command.Dir)
+		var statPath *fs.PathError
+		switch {
+		case statErr == nil && info.IsDir():
+			return ProgramNotFoundError{Err: err}
+		case errors.As(statErr, &statPath) && errors.Is(statErr, fs.ErrNotExist):
+			return &fs.PathError{Op: "chdir", Path: command.Dir, Err: statPath.Err}
+		}
+	}
+	return err
+}
 
 // WithPreparationCancellation gives all preparation commands run under the
 // returned context the same owner: token. Blocking work receives
@@ -575,13 +636,17 @@ func (o *limitedOutput) Write(chunk []byte) (int, error) {
 // reports true, which it is asked every 25 ms until stop is called. It takes
 // a cancellation flag to work that wants a context.
 func ContextCancelledWhen(parent context.Context, cancelled func() bool) (context.Context, context.CancelFunc) {
+	return contextCancelledWhen(parent, 25*time.Millisecond, cancelled, nil)
+}
+
+func contextCancelledWhen(parent context.Context, interval time.Duration, cancelled func() bool, beforeCancel func()) (context.Context, context.CancelFunc) {
 	derived, stop := context.WithCancel(parent)
 	if cancelled() {
 		stop()
 		return derived, stop
 	}
 	go func() {
-		ticker := time.NewTicker(25 * time.Millisecond)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -589,6 +654,9 @@ func ContextCancelledWhen(parent context.Context, cancelled func() bool) (contex
 				return
 			case <-ticker.C:
 				if cancelled() {
+					if beforeCancel != nil {
+						beforeCancel()
+					}
 					stop()
 					return
 				}
@@ -596,6 +664,51 @@ func ContextCancelledWhen(parent context.Context, cancelled func() bool) (contex
 		}
 	}()
 	return derived, stop
+}
+
+// FixtureOwnerEnv names the test process responsible for a local fixture.
+// It is never set to the daemon PID. Workers outlive daemon replacement.
+const FixtureOwnerEnv = "MJ_DAEMON_OWNER_PID"
+
+// ContextUntilFixtureOwnerExits rejects launches whose test has already
+// exited and cancels live ones when it exits without running cleanup.
+// beforeCancel runs only on observed owner death after the initial check.
+// It lets a worker snapshot descendants before shutdown orphans them.
+func ContextUntilFixtureOwnerExits(beforeCancel func()) (context.Context, context.CancelFunc, error) {
+	value, ok := os.LookupEnv(FixtureOwnerEnv)
+	if !ok {
+		return context.Background(), func() {}, nil
+	}
+	pid, ok := parseRustU32(value)
+	if !ok {
+		return nil, nil, fmt.Errorf("MJ_DAEMON_OWNER_PID must be a process id, but it is %s", RustDebugString(value))
+	}
+	ctx, cancel := contextCancelledWhen(context.Background(), 500*time.Millisecond, func() bool {
+		if ProcessIsAlive(pid) {
+			return false
+		}
+		slog.Info("fixture owner process exited; shutting down", "owner_pid", pid)
+		return true
+	}, beforeCancel)
+	if ctx.Err() != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("MJ_DAEMON_OWNER_PID names process %d, which is not running", pid)
+	}
+	return ctx, cancel, nil
+}
+
+// parseRustU32 is `value.trim().parse::<u32>()`: decimal digits with an
+// optional leading plus sign.
+func parseRustU32(value string) (uint32, bool) {
+	digits := strings.TrimPrefix(strings.TrimSpace(value), "+")
+	if digits == "" || digits[0] == '-' || digits[0] == '+' {
+		return 0, false
+	}
+	parsed, err := strconv.ParseUint(digits, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(parsed), true
 }
 
 // ContextUntilInputCloses is a context that ends with parent, or once input
@@ -908,8 +1021,9 @@ func RunForwardedWithOptionalStdoutFile(ctx context.Context, command *exec.Cmd, 
 
 // RunToFileAsync streams combined output straight to a log without a
 // deadline or pipe buffers. Cancelling ctx kills the process group, including
-// package-manager children.
-func RunToFileAsync(ctx context.Context, command *exec.Cmd, output *os.File) (*os.ProcessState, error) {
+// package-manager children. As in RunBoundedObserved, spawned receives
+// the PID before the wait starts.
+func RunToFileAsync(ctx context.Context, command *exec.Cmd, output *os.File, spawned func(int)) (*os.ProcessState, error) {
 	command.Stdin = nil
 	command.Stdout, command.Stderr = output, output
 	prepareOwnedGroup(command)
@@ -920,6 +1034,9 @@ func RunToFileAsync(ctx context.Context, command *exec.Cmd, output *os.File) (*o
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
 	defer group.Close()
+	if spawned != nil {
+		spawned(command.Process.Pid)
+	}
 	waited := make(chan waitResult, 1)
 	go func() { waited <- waitForExit(command) }()
 	select {

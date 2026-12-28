@@ -315,17 +315,21 @@ func (c *CodexUsageClient) stop(ctx context.Context, logger *slog.Logger) *core.
 	// launched directly (never through npx), so killing the recorded child
 	// is sufficient if it does not notice EOF promptly.
 	_ = c.stdin.Close()
+	var killErr error
 	if exited, _ := c.child.TryWait(); exited == nil {
-		if err := c.child.StartKill(); err != nil && !strings.Contains(err.Error(), "can't kill an exited process") {
-			logger.Warn("could not stop the Codex quota process", "error", err)
-		}
+		killErr = c.child.StartKill()
 	}
-	if _, err := c.child.Wait(context.WithoutCancel(ctx)); err != nil {
-		logger.Warn("could not reap the Codex quota process", "error", err)
-	}
+	_, waitErr := c.child.Wait(context.WithoutCancel(ctx))
 	c.child.Close()
-	// The installation's leases stay held until the child has stopped.
+	// Keep the lease until the child stops. Finish cleanup before logging
+	// so a panic in a diagnostic cannot strand the process or its lease.
 	c.program.release()
+	if killErr != nil && !strings.Contains(killErr.Error(), "can't kill an exited process") {
+		logger.Warn("could not stop the Codex quota process", "error", killErr)
+	}
+	if waitErr != nil {
+		logger.Warn("could not reap the Codex quota process", "error", waitErr)
+	}
 	return c.stderrReader
 }
 
@@ -604,7 +608,7 @@ func spawnAppServer(launcher, cwd string, env map[string]string) (*targets.Proxy
 	core.SetEnvironmentForTarget(spec.Env, "RUST_LOG", "error", core.ThisMachineOS())
 	stdio, err := targets.SpawnProxy(&spec)
 	if err != nil {
-		if targets.IsMissingProgram(err) {
+		if core.IsProgramNotFound(err) {
 			detail := fmt.Sprintf("launcher %s could not be found", launcher)
 			return nil, codexQueryError{kind: codexQueryNotInstalled, detail: &detail}
 		}

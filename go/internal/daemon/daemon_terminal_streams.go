@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -269,7 +270,15 @@ func (s *loginStream) Close() {
 }
 
 func (r *RuntimeState) streamAdoption(ctx context.Context, request client.RecoveryAdoptionRequest, localizer l10n.Localizer, output async.MpscSender[*ndjsonLineLine], cancellation *adoptionCancellation) {
-	progress, waiting := async.NewWatch[*[]l10n.Message](nil)
+	sendWaiting := func(blockers []string, destroyCommand *string) {
+		line := ndjsonLine(client.AdoptionEventWaiting{Blockers: blockers, DestroyCommand: destroyCommand}, nil)
+		sendCtx, stopSending := contextEndedBy(ctx, cancellation.token)
+		defer stopSending()
+		if output.Send(sendCtx, line) != nil {
+			line.acknowledged.Drop()
+		}
+	}
+	progress, waiting := async.NewWatch(sessionruntime.AdoptionWait{})
 	defer waiting.Close()
 	installed, installation := async.NewOneshot[controller.AdoptionPublication]()
 	defer installation.Drop()
@@ -303,83 +312,44 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 		return outcome, nil
 	})
 
-	// The installation and the waiting blockers arrive on their own
-	// receivers; each is read by one goroutine that the loop joins.
-	bridges, stopBridges := context.WithCancel(ctx)
-	var bridging sync.WaitGroup
-	type installEvent struct {
-		publication controller.AdoptionPublication
-		err         error
-	}
-	installEvents := make(chan installEvent, 1)
-	bridging.Add(1)
-	go func() {
-		defer bridging.Done()
-		publication, err := installation.Recv(bridges)
-		installEvents <- installEvent{publication: publication, err: err}
-	}()
-	waitingContext, stopWaiting := context.WithCancel(bridges)
-	defer stopWaiting()
-	waitingEvents := make(chan error)
-	bridging.Add(1)
-	go func() {
-		defer bridging.Done()
-		for {
-			err := waiting.Changed(waitingContext)
-			select {
-			case waitingEvents <- err:
-			case <-waitingContext.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	installing := true
-	waitingOpen := true
-	var previousBlockers *[]l10n.Message
-	for finished := false; !finished; {
-		// Finished work comes first, as Rust's select is biased.
+	installReady := installation.Ready()
+	var previous sessionruntime.AdoptionWait
+progressLoop:
+	for {
 		select {
 		case <-work.Done():
-			finished = true
-			continue
+		case <-installReady:
+		case <-waiting.ChangedReady():
+		}
+		// Prefer completion, then installation, over stale progress.
+		select {
+		case <-work.Done():
+			break progressLoop
 		default:
 		}
-		var installChannel <-chan installEvent
-		if installing {
-			installChannel = installEvents
-		}
-		var waitingChannel <-chan error
-		if waitingOpen {
-			waitingChannel = waitingEvents
-		}
-		select {
-		case <-work.Done():
-			finished = true
-		case event := <-installChannel:
-			installing = false
-			waitingOpen = false
-			stopWaiting()
-			if event.err == nil {
-				refreshRuntimeController(ctx, r)
-				sendAdoptionResult(ctx, output, cancellation.token,
-					client.AdoptionEventInstalled{SessionID: request.SessionID, GuessedWorkspace: event.publication.GuessedWorkspace},
-					&event.publication.Admission, event.publication.Acknowledged)
-			}
-		case err := <-waitingChannel:
-			if err != nil {
-				waitingOpen = false
-				stopWaiting()
+		if installReady != nil {
+			if publication, pending, err := installation.TryRecv(); !pending {
+				installReady = nil
+				if err == nil {
+					// The controller waits for acknowledgement before reattaching.
+					// Discard pre-install blockers while that boundary still holds.
+					waiting.BorrowAndUpdate()
+					previous = sessionruntime.AdoptionWait{}
+					refreshRuntimeController(ctx, r)
+					sendAdoptionResult(ctx, output, cancellation.token,
+						client.AdoptionEventInstalled{SessionID: request.SessionID, GuessedWorkspace: publication.GuessedWorkspace},
+						&publication.Admission, publication.Acknowledged)
+				}
 				continue
 			}
-			blockers := waiting.BorrowAndUpdate()
-			if blockersEqual(blockers, previousBlockers) || cancellation.token.Err() != nil {
-				continue
-			}
-			previousBlockers = blockers
-			if blockers == nil {
+		}
+		wait := waiting.BorrowAndUpdate()
+		if wait.Blockers == nil || adoptionWaitEqual(wait, previous) || cancellation.token.Err() != nil {
+			continue
+		}
+		var destroyCommand *string
+		if wait.WorkerIdle {
+			if installReady == nil {
 				continue
 			}
 			advice := request
@@ -391,7 +361,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 				command, err := controller.AdoptionDestroyCommand(advice.SessionID, advice.TargetID, chosen.Load(), advice.AllInstances)
 				return destroyAdvice{command: command, err: err}
 			}).Join(ctx)
-			var destroyCommand *string
+
 			switch {
 			case err != nil:
 				slog.Warn("adoption destroy advice task failed", "error", err)
@@ -400,33 +370,30 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 			default:
 				destroyCommand = &prepared.command
 			}
-			texts := make([]string, len(*blockers))
-			for i, message := range *blockers {
-				texts[i] = message.In(localizer)
+
+			// Advice reads the store. A newer wait or installation may have
+			// superseded this worker wait while the read ran.
+			select {
+			case <-work.Done():
+				break progressLoop
+			case <-installReady:
+				continue
+			case <-waiting.ChangedReady():
+				continue
+			default:
 			}
-			line := ndjsonLine(client.AdoptionEventWaiting{Blockers: texts, DestroyCommand: destroyCommand}, nil)
-			sendCtx, stopSending := contextEndedBy(ctx, cancellation.token)
-			if output.Send(sendCtx, line) != nil {
-				line.acknowledged.Drop()
-			}
-			stopSending()
 		}
-	}
-	stopBridges()
-	bridging.Wait()
-	// A publication the loop never took is dropped, which releases what it holds.
-	releasePublication := func(publication *controller.AdoptionPublication) {
-		publication.Admission.Release()
-		publication.Acknowledged.Drop()
-	}
-	select {
-	case event := <-installEvents:
-		if event.err == nil {
-			releasePublication(&event.publication)
+		previous = wait
+		texts := make([]string, len(wait.Blockers))
+		for i, message := range wait.Blockers {
+			texts[i] = message.In(localizer)
 		}
-	default:
+		sendWaiting(texts, destroyCommand)
+	}
+	if installReady != nil {
 		if publication, pending, err := installation.TryRecv(); !pending && err == nil {
-			releasePublication(&publication)
+			publication.Admission.Release()
+			publication.Acknowledged.Drop()
 		}
 	}
 	outcome, joinErr := work.Join(ctx)
@@ -453,11 +420,8 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 	sendAdoptionResult(ctx, output, cancellation.token, event, adopted.Admission, nil)
 }
 
-func blockersEqual(a, b *[]l10n.Message) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return slices.EqualFunc(*a, *b, func(x, y l10n.Message) bool { return x.English() == y.English() })
+func adoptionWaitEqual(a, b sessionruntime.AdoptionWait) bool {
+	return a.WorkerIdle == b.WorkerIdle && slices.EqualFunc(a.Blockers, b.Blockers, func(x, y l10n.Message) bool { return x.English() == y.English() })
 }
 
 // contextEndedBy is a context that ends with parent or with other.
@@ -593,8 +557,8 @@ func spawnAdoptionOperation[T any](operation func(ctx context.Context) (T, error
 	return core.Spawn(func() async.Result[T] {
 		result := func() (result async.Result[T]) {
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					slog.Error("adoption controller task panicked", "panic", recovered)
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("adoption controller task panicked", "panic", p.Error(), "stack", p.Stack)
 					result = async.Result[T]{Err: l10n.NewError("adoption controller task panicked; check session state before retrying")}
 				}
 			}()

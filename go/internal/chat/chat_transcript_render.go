@@ -270,16 +270,9 @@ func renderTranscriptEntry(entry *core.ChatEntry, width int, mode client.Transcr
 	return renderTranscriptEntryWithOptions(entry, width, mode, ToolViewSummary{})
 }
 
-// renderTranscriptEntryExpanded renders a completed tool after the user
-// opens it from a compact Rich row. The header keeps the active transcript
-// mode, while the body uses the full provider title and attached details
-// just like Raw mode.
-func renderTranscriptEntryExpanded(entry *core.ChatEntry, width int) []Line {
-	return renderTranscriptEntryWithOptions(entry, width, client.TranscriptRenderModeRich, ToolViewExpanded{})
-}
-
 func renderTranscriptEntryWithOptions(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, tool ToolView) []Line {
-	return renderEntryTracking(entry, width, mode, tool, nil)
+	rows, _ := renderEntryTracking(entry, width, mode, tool, nil)
+	return rows
 }
 
 // trackTranscriptEntry is what rendering one entry with the given options
@@ -377,7 +370,7 @@ func inlineToolRows(entry *core.ChatEntry, width int, outputLines int, copies *[
 	presentation := entry.ToolPresentation
 	var source string
 	if presentation == nil {
-		source = transcript.ToolDisplayTitle(entry.Text)
+		source = entryDisplayText(entry, client.TranscriptRenderModeRaw)
 	} else {
 		source = presentation.Source.Text()
 	}
@@ -465,16 +458,15 @@ func inlineOutput(entry *core.ChatEntry, limit int) []string {
 	return rows
 }
 
-// renderEntryTracking renders one entry, and records its link cells and row
-// copies when track is not nil. Every caller shares this so what it records
-// matches the drawn rows.
-func renderEntryTracking(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, tool ToolView, track *RowTrack) []Line {
+// renderEntryTracking returns the rendered rows and the row where the body
+// begins. It records link cells and row copies when track is not nil.
+func renderEntryTracking(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, tool ToolView, track *RowTrack) ([]Line, int) {
 	if mode == client.TranscriptRenderModeRich {
 		if rows, mailboxTrack, ok := renderDisclosureEntry(entry, width, nil); ok {
 			if track != nil {
 				*track = mailboxTrack
 			}
-			return rows
+			return rows, len(rows)
 		}
 	}
 	if inline, ok := tool.(ToolViewInline); ok &&
@@ -489,7 +481,7 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 		if track != nil {
 			track.Copies = append(track.Copies, rowCopy{})
 		}
-		return out
+		return out, len(out)
 	}
 	visual := entryVisual(entry)
 	out, headerCopies := entryHeaderRows(entry, &visual, width, tool)
@@ -509,7 +501,7 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 	if track != nil {
 		track.Copies = append(track.Copies, rowCopy{})
 	}
-	return out
+	return out, headerRowCount
 }
 
 // entryHeaderRows is the rows of an entry's mark, label and time.
@@ -577,13 +569,22 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 			body += plainRowCount(ThemeGlyphs().Pending+" "+item.Text, contentWidth, 2)
 		}
 	} else {
-		source := entryBodySource(entry, mode)
+		parts := entryBodyParts(entry, mode)
 		if mode == client.TranscriptRenderModeRich {
 			// Markdown drops the newline that ends the last paragraph.
-			source = strings.TrimRight(source, "\n")
+			for len(parts) > 0 {
+				last := len(parts) - 1
+				parts[last] = strings.TrimRight(parts[last], "\n")
+				if parts[last] != "" || last == 0 {
+					break
+				}
+				parts = parts[:last]
+			}
 		}
-		for line := range strings.SplitSeq(source, "\n") {
-			body += plainRowCount(line, contentWidth, leadingSpaceWidth(line))
+		for _, part := range parts {
+			for line := range strings.SplitSeq(part, "\n") {
+				body += plainRowCount(line, contentWidth, leadingSpaceWidth(line))
+			}
 		}
 	}
 	return body + 2
@@ -592,7 +593,10 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 // entryDisclosures are the entry's disclosures as this terminal's reader is
 // shown them.
 func entryDisclosures(entry *core.ChatEntry) []client.TranscriptDisclosure {
-	disclosures := client.TranscriptDisclosures(entry.Role, rustStrLines(entry.Text), entry.Words)
+	if entry.Role != core.ChatRoleSystem || len(entry.TerminalOutput) > 0 {
+		return nil
+	}
+	disclosures := client.TranscriptDisclosures(entry.Role, rustStrLines(entryDisplayText(entry, client.TranscriptRenderModeRich)), entry.Words)
 	for i, disclosure := range disclosures {
 		disclosures[i] = disclosure.In(l10n.Current())
 	}
@@ -838,7 +842,7 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 	}
 
 	if expandedTool && mode == client.TranscriptRenderModeRich && entry.Role == core.ChatRoleTool {
-		title := transcript.ToolDisplayTitle(entry.Text)
+		title := entryDisplayText(entry, client.TranscriptRenderModeRaw)
 		// A shell command the title already shows, once the terminal sanitizer
 		// has treated both alike (CRLF and LF compare equal), is not repeated
 		// as an input argument.
@@ -991,43 +995,40 @@ func toolInputPretty(input json.RawMessage) string {
 	return pretty.String()
 }
 
-// entryBodySource is the text an entry's body is drawn from. Plans and
-// opened tool calls draw their own bodies and do not use it.
-func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode) string {
-	details := toolDetails(entry)
-	if mode == client.TranscriptRenderModeRaw && entry.ToolInput != nil {
-		input := core.SanitizeTerminalText(toolInputPretty(entry.ToolInput))
-		details = slices.Insert(details, 0, l10n.T("Input arguments")+"\n"+input)
+func entryDisplayParts(entry *core.ChatEntry, mode client.TranscriptRenderMode) []string {
+	parts := client.EntryTextPartsIn(entry, mode, l10n.Current())
+	if entry.Role == core.ChatRoleTool && (mode == client.TranscriptRenderModeRaw || entry.ToolSummary == nil) {
+		parts[0] = transcript.ToolDisplayTitle(parts[0])
 	}
-	if mode == client.TranscriptRenderModeRaw && entry.ToolError != nil {
-		details = append(details, l10n.T("Error")+"\n"+core.SanitizeTerminalText(*entry.ToolError))
-	}
-	text := entry.Text
-	if entry.Role == core.ChatRoleTool {
-		text = transcript.ToolDisplayTitle(entry.Text)
-	}
-	var source string
-	switch {
-	case mode == client.TranscriptRenderModeRaw && len(details) > 0:
-		source = text + "\n" + strings.Join(details, "\n")
-	case mode == client.TranscriptRenderModeRich && len(entry.ToolDiffstats) > 0:
-		summary := text
-		if entry.ToolSummary != nil {
-			summary = *entry.ToolSummary
-		}
-		source = summary + "\n" + strings.Join(entry.ToolDiffstats, "\n")
-	case mode == client.TranscriptRenderModeRich && entry.Role == core.ChatRoleTool:
-		source = text
-		if entry.ToolSummary != nil {
-			source = *entry.ToolSummary
-		}
-	default:
-		source = text
-	}
+	return parts
+}
+
+func entryDisplayText(entry *core.ChatEntry, mode client.TranscriptRenderMode) string {
+	return strings.Join(entryDisplayParts(entry, mode), "\n")
+}
+
+// entryBodyParts keeps output separate from the title and status until a
+// visible row needs one string. Estimates walk the same parts in place.
+func entryBodyParts(entry *core.ChatEntry, mode client.TranscriptRenderMode) []string {
+	parts := entryDisplayParts(entry, mode)
 	if entry.LeadingOmitted {
-		source = l10n.T("[… earlier content omitted …]") + "\n" + source
+		parts = slices.Insert(parts, 0, l10n.T("[… earlier content omitted …]"))
 	}
-	return source
+	if mode == client.TranscriptRenderModeRich {
+		return append(parts, entry.ToolDiffstats...)
+	}
+	if entry.ToolInput != nil {
+		parts = append(parts, l10n.T("Input arguments"), core.SanitizeTerminalText(toolInputPretty(entry.ToolInput)))
+	}
+	parts = append(parts, toolDetails(entry)...)
+	if entry.ToolError != nil {
+		parts = append(parts, l10n.T("Error"), core.SanitizeTerminalText(*entry.ToolError))
+	}
+	return parts
+}
+
+func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode) string {
+	return strings.Join(entryBodyParts(entry, mode), "\n")
 }
 
 // roleGlyph is the mark a transcript header draws for one entry, in the

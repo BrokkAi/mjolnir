@@ -1243,7 +1243,7 @@ func BeginSessionDestroy(sessionID string) ([]string, error) {
 			return nil, err
 		}
 		defer transaction.Rollback()
-		if _, err := transaction.Exec("UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id=?1", sessionID); err != nil {
+		if _, err := transaction.Exec("UPDATE sessions SET state='destroying', close_kind='close', destroy_started=1 WHERE session_id=?1", sessionID); err != nil {
 			return nil, err
 		}
 		if _, err := settleRecipientMailboxWith(transaction, sessionID, "recipient destroyed before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {

@@ -3,17 +3,12 @@
 package checkpoint
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
-	"maps"
 	"math"
-	"math/bits"
 	"os"
 	"slices"
 	"strconv"
@@ -25,455 +20,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
 
-// captureCheckpointStageManifest is the stage's manifest file name (Rust
-// CHECKPOINT_STAGE_MANIFEST; prefixed because the stage manifest type owns
-// the plain name).
-const captureCheckpointStageManifest = "stage.json"
-
-// CheckpointCaptureTemporaryPrefix is the name a capture gives the directory
-// it fills before sealing it as the stage, beside the stage. A capture that
-// is killed leaves it behind.
+// CheckpointCaptureTemporaryPrefix identifies scratch directories for leftover cleanup.
 const CheckpointCaptureTemporaryPrefix = ".checkpoint-capture-"
-
-// createCaptureDirectory makes a private (0700) temporary capture directory
-// in parent, as Rust's create_capture_directory does; os.MkdirTemp already
-// creates it 0700.
-func createCaptureDirectory(parent string) (string, error) {
-	return os.MkdirTemp(parent, CheckpointCaptureTemporaryPrefix+"*")
-}
-
-// CaptureCheckpoint captures mutable target-owned state into a sealed,
-// uncompressed generation. The caller holds the relay barrier only for this
-// operation; packaging the generation is intentionally a separate command.
-func CaptureCheckpoint(spec *CheckpointCaptureSpec, git GitCommandRunner) (CapturedCheckpoint, error) {
-	return CaptureCheckpointWithNativeState(spec, git, noNativeCheckpointState{})
-}
-
-func CaptureCheckpointWithNativeState(spec *CheckpointCaptureSpec, git GitCommandRunner, nativeState NativeCheckpointState) (CapturedCheckpoint, error) {
-	if spec.ProtocolVersion != CheckpointStagingProtocolVersion {
-		return CapturedCheckpoint{}, fmt.Errorf("unsupported checkpoint staging protocol version %d; worker supports %d",
-			spec.ProtocolVersion, CheckpointStagingProtocolVersion)
-	}
-	resolved := *spec
-	var err error
-	if resolved.RelayRoot, err = ResolveTargetPath(resolved.RelayRoot); err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	requestedHome, err := ResolveTargetPath(resolved.HarnessHome)
-	if err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	if resolved.HarnessHome, err = CheckpointHarnessHome(resolved.RelayRoot, requestedHome); err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	if resolved.WorkspaceRoot, err = ResolveTargetPath(resolved.WorkspaceRoot); err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	if resolved.StagePath, err = ResolveTargetPath(resolved.StagePath); err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	if err := validateCaptureSpec(&resolved); err != nil {
-		return CapturedCheckpoint{}, err
-	}
-
-	sourceFingerprintBefore, err := checkpointSourceFingerprint(resolved.HarnessHome, resolved.WorkspaceRoot, resolved.ReportDirectories)
-	if err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	if resolved.RefreshExisting && checkpointIsDir(resolved.StagePath) {
-		captured, err := refreshCheckpointStage(&resolved, sourceFingerprintBefore, git)
-		if err != nil {
-			return CapturedCheckpoint{}, err
-		}
-		if captured != nil {
-			return *captured, nil
-		}
-		if err := core.RemoveDirAllChecked(resolved.StagePath); err != nil {
-			return CapturedCheckpoint{}, fmt.Errorf("remove stale checkpoint prestage %s: %w", resolved.StagePath, err)
-		}
-	}
-
-	nativeArtifacts, omittedReports, err := collectCheckpointNativeArtifactsWithReports(
-		&resolved.Session,
-		resolved.RelayRoot,
-		resolved.HarnessHome,
-		resolved.WorkspaceRoot,
-		resolved.ReportDirectories,
-		resolved.AllowEmptyNative,
-		nativeState,
-	)
-	if err != nil {
-		return CapturedCheckpoint{}, err
-	}
-
-	parent, ok := checkpointParent(resolved.StagePath)
-	if !ok {
-		return CapturedCheckpoint{}, errors.New("checkpoint stage has no parent")
-	}
-	if err := os.MkdirAll(parent, 0o777); err != nil {
-		return CapturedCheckpoint{}, fmt.Errorf("create checkpoint stage parent %s: %w", parent, err)
-	}
-	if checkpointExists(resolved.StagePath) {
-		return CapturedCheckpoint{}, fmt.Errorf("checkpoint stage already exists at %s", resolved.StagePath)
-	}
-	temporary, err := createCaptureDirectory(parent)
-	if err != nil {
-		return CapturedCheckpoint{}, fmt.Errorf("create temporary checkpoint stage in %s: %w", parent, err)
-	}
-	// Rust's TempDir removes the unsealed stage when the capture fails.
-	sealed := false
-	defer func() {
-		if !sealed {
-			core.RemoveAllLeftover(temporary, core.LeftoverScratch)
-		}
-	}()
-
-	stagedNative := make([]stagedNativeArtifact, 0, len(nativeArtifacts))
-	var nativeBytes uint64
-	for index := range nativeArtifacts {
-		artifact := &nativeArtifacts[index]
-		bodyPath := fmt.Sprintf("native/%08d", index)
-		reader, err := artifact.Reader()
-		if err != nil {
-			return CapturedCheckpoint{}, err
-		}
-		size, err := writePrivateReader(temporary, bodyPath, reader, 0o600)
-		reader.Close()
-		if err != nil {
-			return CapturedCheckpoint{}, err
-		}
-		total, carry := bits.Add64(nativeBytes, size, 0)
-		if carry != 0 {
-			return CapturedCheckpoint{}, errors.New("native checkpoint size overflow")
-		}
-		nativeBytes = total
-		stagedNative = append(stagedNative, stagedNativeArtifact{
-			RelativePath: artifact.RelativePath,
-			Mode:         artifact.Mode,
-			Size:         size,
-			BodyPath:     bodyPath,
-		})
-	}
-	// Native bytes are copied before repository collection, which can take
-	// long enough for the harness to append more history; the stage must hold
-	// the native state selected above, as it did when bodies were read eagerly.
-	repositories, err := collectCheckpointRepositories(resolved.WorkspaceRoot, resolved.Repositories, git, temporary)
-	if err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	repositoryBytes, err := checkpointRepositoryBytes(repositories)
-	if err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	stagedRepositories, err := writeStagedRepositories(temporary, repositories)
-	if err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	sourceFingerprintAfter, err := checkpointSourceFingerprint(resolved.HarnessHome, resolved.WorkspaceRoot, resolved.ReportDirectories)
-	if err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	manifest := checkpointStageManifest{
-		OmittedReports:  omittedReports,
-		ProtocolVersion: CheckpointStagingProtocolVersion,
-		Session:         resolved.Session,
-		Target:          resolved.Target,
-		Bundle:          resolved.Bundle,
-		NativeArtifacts: stagedNative,
-		Repositories:    stagedRepositories,
-	}
-	if sourceFingerprintBefore == sourceFingerprintAfter {
-		manifest.SourceFingerprint = &sourceFingerprintAfter
-	}
-	body, err := checkpointMarshal(manifest)
-	if err != nil {
-		return CapturedCheckpoint{}, fmt.Errorf("serialize checkpoint stage manifest: %w", err)
-	}
-	if err := writePrivateFile(temporary, captureCheckpointStageManifest, body, 0o600); err != nil {
-		return CapturedCheckpoint{}, err
-	}
-	if err := os.Rename(temporary, resolved.StagePath); err != nil {
-		return CapturedCheckpoint{}, fmt.Errorf("seal checkpoint stage %s: %w", resolved.StagePath, err)
-	}
-	sealed = true
-
-	return CapturedCheckpoint{
-		OmittedReports:  omittedReports,
-		StagePath:       resolved.StagePath,
-		NativeBytes:     nativeBytes,
-		RepositoryBytes: repositoryBytes,
-		ReusedNative:    false,
-	}, nil
-}
-
-// refreshCheckpointStage reuses a sealed prestage whose native sources are
-// unchanged; nil when the prestage is stale.
-func refreshCheckpointStage(spec *CheckpointCaptureSpec, sourceFingerprintBefore string, git GitCommandRunner) (*CapturedCheckpoint, error) {
-	manifestBody, err := readStagedFile(spec.StagePath, captureCheckpointStageManifest, 8*1024*1024)
-	if err != nil {
-		return nil, err
-	}
-	var manifest checkpointStageManifest
-	if err := json.Unmarshal(manifestBody, &manifest); err != nil {
-		return nil, fmt.Errorf("parse checkpoint stage manifest: %w", err)
-	}
-	if manifest.ProtocolVersion != CheckpointStagingProtocolVersion {
-		return nil, fmt.Errorf("unsupported sealed checkpoint stage version %d", manifest.ProtocolVersion)
-	}
-	if manifest.Session != spec.Session ||
-		!checkpointSameTarget(&manifest.Target, &spec.Target) ||
-		manifest.Bundle != spec.Bundle ||
-		manifest.SourceFingerprint == nil || *manifest.SourceFingerprint != sourceFingerprintBefore {
-		return nil, nil
-	}
-
-	stageParent, ok := checkpointParent(spec.StagePath)
-	if !ok {
-		return nil, errors.New("checkpoint stage has no parent")
-	}
-	temporary, err := createCaptureDirectory(stageParent)
-	if err != nil {
-		return nil, err
-	}
-	// Rust's TempDir removes what the refresh did not move into the stage.
-	defer core.RemoveAllLeftover(temporary, core.LeftoverScratch)
-	repositories, err := collectCheckpointRepositories(spec.WorkspaceRoot, spec.Repositories, git, temporary)
-	if err != nil {
-		return nil, err
-	}
-	repositoryBytes, err := checkpointRepositoryBytes(repositories)
-	if err != nil {
-		return nil, err
-	}
-	sourceFingerprintAfter, err := checkpointSourceFingerprint(spec.HarnessHome, spec.WorkspaceRoot, spec.ReportDirectories)
-	if err != nil {
-		return nil, err
-	}
-	if sourceFingerprintAfter != sourceFingerprintBefore {
-		return nil, nil
-	}
-	repositoriesRoot := core.Join(spec.StagePath, "repositories")
-	if checkpointExists(repositoriesRoot) {
-		if err := core.RemoveDirAllChecked(repositoriesRoot); err != nil {
-			return nil, fmt.Errorf("replace prestaged repository state %s: %w", repositoriesRoot, err)
-		}
-	}
-	if manifest.Repositories, err = writeStagedRepositories(spec.StagePath, repositories); err != nil {
-		return nil, err
-	}
-	manifest.SourceFingerprint = &sourceFingerprintAfter
-	body, err := checkpointMarshal(manifest)
-	if err != nil {
-		return nil, fmt.Errorf("serialize refreshed checkpoint stage manifest: %w", err)
-	}
-	if err := writePrivateFile(spec.StagePath, captureCheckpointStageManifest, body, 0o600); err != nil {
-		return nil, err
-	}
-	var nativeBytes uint64
-	for _, artifact := range manifest.NativeArtifacts {
-		total, carry := bits.Add64(nativeBytes, artifact.Size, 0)
-		if carry != 0 {
-			return nil, errors.New("native checkpoint size overflow")
-		}
-		nativeBytes = total
-	}
-	return &CapturedCheckpoint{
-		OmittedReports:  manifest.OmittedReports,
-		StagePath:       spec.StagePath,
-		NativeBytes:     nativeBytes,
-		RepositoryBytes: repositoryBytes,
-		ReusedNative:    true,
-	}, nil
-}
-
-// checkpointSameTarget is TargetManifest's derived equality: a missing and
-// an empty details map are the same BTreeMap to Rust.
-func checkpointSameTarget(left, right *core.TargetManifest) bool {
-	return left.TemplateID == right.TemplateID &&
-		left.TargetKind == right.TargetKind &&
-		maps.Equal(left.Details, right.Details)
-}
-
-func checkpointRepositoryBytes(repositories []RepositorySnapshotOf[stagedPayload]) (uint64, error) {
-	var total uint64
-	add := func(payloads ...stagedPayload) error {
-		for _, payload := range payloads {
-			size, err := repositoryPayloadSize(payload)
-			if err != nil {
-				return err
-			}
-			sum, carry := bits.Add64(total, size, 0)
-			if carry != 0 {
-				return errors.New("repository checkpoint size overflow")
-			}
-			total = sum
-		}
-		return nil
-	}
-	for i := range repositories {
-		repository := &repositories[i]
-		if err := add(repository.CommittedBundle, repository.StagedPatch, repository.UnstagedPatch, repository.UntrackedTar); err != nil {
-			return 0, err
-		}
-		if payloads := repository.OperationPayloads; payloads != nil {
-			if err := add(payloads.ConflictedWorktreeTar, payloads.StateTar); err != nil {
-				return 0, err
-			}
-		}
-		for j := range repository.LinkedWorktrees {
-			worktree := &repository.LinkedWorktrees[j]
-			if err := add(worktree.StagedPatch, worktree.UnstagedPatch, worktree.UntrackedTar); err != nil {
-				return 0, err
-			}
-			if payloads := worktree.OperationPayloads; payloads != nil {
-				if err := add(payloads.ConflictedWorktreeTar, payloads.StateTar); err != nil {
-					return 0, err
-				}
-			}
-		}
-	}
-	return total, nil
-}
-
-// installStagedPayload puts a payload at relative below root: it writes an
-// in-memory payload and moves a file-backed one into place.
-func installStagedPayload(root string, relative string, payload stagedPayload) error {
-	if payload.file == nil {
-		return writePrivateFile(root, relative, payload.inline, 0o600)
-	}
-	destination, err := preparePrivateDestination(root, relative)
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(*payload.file, destination); err != nil {
-		return fmt.Errorf("stage repository payload at %s: %w", destination, err)
-	}
-	return nil
-}
-
-// writeStagedOperationPayloads writes a Git operation's two payloads under
-// root and returns their paths, or nils when there is no operation.
-func writeStagedOperationPayloads(stageRoot string, root string, payloads *GitOperationPayloadsOf[stagedPayload]) (*string, *string, error) {
-	if payloads == nil {
-		return nil, nil, nil
-	}
-	worktreePath := core.Join(root, "conflicted-worktree.tar")
-	statePath := core.Join(root, "operation-state.tar")
-	if err := installStagedPayload(stageRoot, worktreePath, payloads.ConflictedWorktreeTar); err != nil {
-		return nil, nil, err
-	}
-	if err := installStagedPayload(stageRoot, statePath, payloads.StateTar); err != nil {
-		return nil, nil, err
-	}
-	return &worktreePath, &statePath, nil
-}
-
-func writeStagedRepositories(stageRoot string, repositories []RepositorySnapshotOf[stagedPayload]) ([]stagedRepository, error) {
-	staged := make([]stagedRepository, 0, len(repositories))
-	for index := range repositories {
-		repository := &repositories[index]
-		root := fmt.Sprintf("repositories/%08d", index)
-		committedBundlePath := core.Join(root, "committed.bundle")
-		stagedPatchPath := core.Join(root, "staged.patch")
-		unstagedPatchPath := core.Join(root, "unstaged.patch")
-		untrackedTarPath := core.Join(root, "untracked.tar")
-		for _, file := range []struct {
-			path string
-			data stagedPayload
-		}{
-			{committedBundlePath, repository.CommittedBundle},
-			{stagedPatchPath, repository.StagedPatch},
-			{unstagedPatchPath, repository.UnstagedPatch},
-			{untrackedTarPath, repository.UntrackedTar},
-		} {
-			if err := installStagedPayload(stageRoot, file.path, file.data); err != nil {
-				return nil, err
-			}
-		}
-		conflictedWorktreeTarPath, operationStateTarPath, err := writeStagedOperationPayloads(stageRoot, root, repository.OperationPayloads)
-		if err != nil {
-			return nil, err
-		}
-		linkedWorktrees := make([]stagedLinkedWorktree, 0, len(repository.LinkedWorktrees))
-		for worktreeIndex := range repository.LinkedWorktrees {
-			worktree := &repository.LinkedWorktrees[worktreeIndex]
-			worktreeRoot := core.Join(root, fmt.Sprintf("worktrees/%08d", worktreeIndex))
-			stagedPatchPath := core.Join(worktreeRoot, "staged.patch")
-			unstagedPatchPath := core.Join(worktreeRoot, "unstaged.patch")
-			untrackedTarPath := core.Join(worktreeRoot, "untracked.tar")
-			for _, file := range []struct {
-				path string
-				data stagedPayload
-			}{
-				{stagedPatchPath, worktree.StagedPatch},
-				{unstagedPatchPath, worktree.UnstagedPatch},
-				{untrackedTarPath, worktree.UntrackedTar},
-			} {
-				if err := installStagedPayload(stageRoot, file.path, file.data); err != nil {
-					return nil, err
-				}
-			}
-			conflictedWorktreeTarPath, operationStateTarPath, err := writeStagedOperationPayloads(stageRoot, worktreeRoot, worktree.OperationPayloads)
-			if err != nil {
-				return nil, err
-			}
-			linkedWorktrees = append(linkedWorktrees, stagedLinkedWorktree{
-				Metadata:                  worktree.Metadata,
-				StagedPatchPath:           stagedPatchPath,
-				UnstagedPatchPath:         unstagedPatchPath,
-				UntrackedTarPath:          untrackedTarPath,
-				ConflictedWorktreeTarPath: conflictedWorktreeTarPath,
-				OperationStateTarPath:     operationStateTarPath,
-			})
-		}
-		staged = append(staged, stagedRepository{
-			Metadata:                  repository.Metadata,
-			CommittedBundlePath:       committedBundlePath,
-			StagedPatchPath:           stagedPatchPath,
-			UnstagedPatchPath:         unstagedPatchPath,
-			UntrackedTarPath:          untrackedTarPath,
-			ConflictedWorktreeTarPath: conflictedWorktreeTarPath,
-			OperationStateTarPath:     operationStateTarPath,
-			LinkedWorktrees:           linkedWorktrees,
-		})
-	}
-	return staged, nil
-}
-
-func nativeSourceFingerprint(root string) (string, error) {
-	digest := sha256.New()
-	if err := fingerprintTree(root, root, digest); err != nil {
-		return "", err
-	}
-	return core.LowerHex(digest.Sum(nil)), nil
-}
-
-// checkpointSourceFingerprint is what a prestaged generation's native
-// artifacts were read from: the harness home and, when there is one, the
-// sub-agent report directory. A report written after the prestage makes the
-// prestage stale, like a harness file. Without a report directory it is the
-// harness home's own fingerprint.
-func checkpointSourceFingerprint(harnessHome string, workspaceRoot string, reportDirectories *[]string) (string, error) {
-	roots, err := checkpointReportSources(workspaceRoot, reportDirectories)
-	if err != nil {
-		return "", err
-	}
-	if len(roots) == 0 {
-		return nativeSourceFingerprint(harnessHome)
-	}
-	digest := sha256.New()
-	if err := fingerprintTree(harnessHome, harnessHome, digest); err != nil {
-		return "", err
-	}
-	for _, source := range roots {
-		digest.Write([]byte("\x00sub-agent reports\x00"))
-		digest.Write([]byte(checkpointLossy([]byte(source.prefix))))
-		if err := fingerprintTree(source.root, source.root, digest); err != nil {
-			return "", err
-		}
-	}
-	return core.LowerHex(digest.Sum(nil)), nil
-}
 
 // checkpointReportSource is one report root and the prefix its files take
 // in the archive (a Rust (PathBuf, PathBuf) pair, ordered root first).
@@ -482,8 +30,6 @@ type checkpointReportSource struct {
 	prefix string
 }
 
-// checkpointReportSources: both collection and invalidation use this exact
-// ownership selection.
 func checkpointReportSources(workspaceRoot string, directories *[]string) ([]checkpointReportSource, error) {
 	var roots []checkpointReportSource
 	if directories == nil {
@@ -658,324 +204,7 @@ func readSubagentReport(path string, limit uint64, total uint64) (data []byte, g
 	return data, nil, nil
 }
 
-func fingerprintTree(root string, path string, digest hash.Hash) error {
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return fmt.Errorf("scan checkpoint source %s: %w", path, err)
-	}
-	// os.ReadDir sorts by name, as Rust sorts by DirEntry::file_name.
-	for _, entry := range entries {
-		path := core.Join(path, entry.Name())
-		relative, ok := checkpointStripPrefix(path, root)
-		if !ok {
-			return fmt.Errorf("checkpoint source escaped its root: %w", errCheckpointPrefixNotFound)
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return fmt.Errorf("inspect checkpoint source %s: %w", path, err)
-		}
-		digest.Write([]byte(checkpointLossy([]byte(relative))))
-		digest.Write([]byte{0})
-		digest.Write(binary.LittleEndian.AppendUint64(nil, uint64(info.Size())))
-		digest.Write(checkpointUnixNanosLE(info.ModTime()))
-		if mode, ok := checkpointRawMode(info); ok {
-			digest.Write(binary.LittleEndian.AppendUint32(nil, mode))
-		}
-		switch {
-		case info.IsDir():
-			digest.Write([]byte("directory"))
-			if err := fingerprintTree(root, path, digest); err != nil {
-				return err
-			}
-		case info.Mode().IsRegular():
-			digest.Write([]byte("file"))
-		default:
-			digest.Write([]byte("other"))
-		}
-	}
-	return nil
-}
-
-// checkpointUnixNanosLE is a modification time as Rust hashes it: the u128
-// nanoseconds since the Unix epoch in little-endian order, zero before it.
-func checkpointUnixNanosLE(modified time.Time) []byte {
-	encoded := make([]byte, 16)
-	seconds := modified.Unix()
-	if seconds < 0 {
-		return encoded
-	}
-	high, low := bits.Mul64(uint64(seconds), uint64(time.Second))
-	low, carry := bits.Add64(low, uint64(modified.Nanosecond()), 0)
-	high += carry
-	binary.LittleEndian.PutUint64(encoded[:8], low)
-	binary.LittleEndian.PutUint64(encoded[8:], high)
-	return encoded
-}
-
-// PackCheckpoint packages a previously sealed target generation with the
-// controller's canonical projection. This operation runs after ACP dispatch
-// resumes.
-func PackCheckpoint(spec *CheckpointPackSpec) (TargetCheckpoint, error) {
-	started := time.Now()
-	if spec.ProtocolVersion != CheckpointStagingProtocolVersion {
-		return TargetCheckpoint{}, fmt.Errorf("unsupported checkpoint staging protocol version %d; worker supports %d",
-			spec.ProtocolVersion, CheckpointStagingProtocolVersion)
-	}
-	if err := spec.CanonicalSession.Validate(); err != nil {
-		return TargetCheckpoint{}, err
-	}
-	relayRoot, err := ResolveTargetPath(spec.RelayRoot)
-	if err != nil {
-		return TargetCheckpoint{}, err
-	}
-	stagePath, err := ResolveTargetPath(spec.StagePath)
-	if err != nil {
-		return TargetCheckpoint{}, err
-	}
-	outputPath, err := ResolveTargetPath(spec.OutputPath)
-	if err != nil {
-		return TargetCheckpoint{}, err
-	}
-	if err := validateStagePath(relayRoot, stagePath, "checkpoint stage"); err != nil {
-		return TargetCheckpoint{}, err
-	}
-	if err := validateStagePath(relayRoot, outputPath, "checkpoint archive"); err != nil {
-		return TargetCheckpoint{}, err
-	}
-	if !checkpointIsDir(stagePath) {
-		return TargetCheckpoint{}, errors.New("checkpoint stage is missing")
-	}
-
-	result, resultErr := packStagedCheckpoint(spec, stagePath, outputPath, started)
-	if cleanupErr := core.RemoveDirAllChecked(stagePath); cleanupErr != nil {
-		if resultErr == nil {
-			return TargetCheckpoint{}, fmt.Errorf("remove consumed checkpoint stage %s: %w", stagePath, cleanupErr)
-		}
-		return TargetCheckpoint{}, fmt.Errorf("also failed to remove checkpoint stage %s: %v: %w", stagePath, cleanupErr, resultErr)
-	}
-	return result, resultErr
-}
-
-// packStagedCheckpoint is the part of PackCheckpoint after which the stage
-// is removed whatever the outcome.
-func packStagedCheckpoint(spec *CheckpointPackSpec, stagePath, outputPath string, started time.Time) (TargetCheckpoint, error) {
-	manifestBody, err := readStagedFile(stagePath, captureCheckpointStageManifest, 8*1024*1024)
-	if err != nil {
-		return TargetCheckpoint{}, err
-	}
-	var manifest checkpointStageManifest
-	if err := json.Unmarshal(manifestBody, &manifest); err != nil {
-		return TargetCheckpoint{}, fmt.Errorf("parse checkpoint stage manifest: %w", err)
-	}
-	if manifest.ProtocolVersion != CheckpointStagingProtocolVersion {
-		return TargetCheckpoint{}, fmt.Errorf("unsupported sealed checkpoint stage version %d", manifest.ProtocolVersion)
-	}
-	nativeStarted := time.Now()
-	nativeArtifacts := make([]core.NativeArtifact, 0, len(manifest.NativeArtifacts))
-	for _, artifact := range manifest.NativeArtifacts {
-		if err := validateRelativePath(artifact.BodyPath); err != nil {
-			return TargetCheckpoint{}, err
-		}
-		path := core.Join(stagePath, artifact.BodyPath)
-		if err := ensureNoSymlinkAncestors(stagePath, artifact.BodyPath); err != nil {
-			return TargetCheckpoint{}, err
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return TargetCheckpoint{}, err
-		}
-		if !info.Mode().IsRegular() {
-			return TargetCheckpoint{}, errors.New("staged native artifact is not a file")
-		}
-		if uint64(info.Size()) != artifact.Size {
-			return TargetCheckpoint{}, errors.New("staged native artifact size changed")
-		}
-		nativeArtifacts = append(nativeArtifacts, core.NativeArtifact{
-			RelativePath: artifact.RelativePath,
-			Data:         core.NativeArtifactDataFile(path),
-			Mode:         artifact.Mode,
-		})
-	}
-	nativeMs := uint64(time.Since(nativeStarted).Milliseconds())
-	repositoriesStarted := time.Now()
-	repositories, err := readSealedCheckpointRepositories(stagePath, manifest.Repositories)
-	if err != nil {
-		return TargetCheckpoint{}, err
-	}
-	repositoriesMs := uint64(time.Since(repositoriesStarted).Milliseconds())
-	eventFrontier := spec.CanonicalSession.EventFrontier
-	eventFrontierDigest := spec.CanonicalSession.EventFrontierDigest
-	archiveStarted := time.Now()
-	sha, archiveManifest, err := writeArchiveHashedRepositoryPayloads(
-		outputPath,
-		&manifest.Session,
-		&manifest.Target,
-		&manifest.Bundle,
-		&spec.CanonicalSession,
-		nativeArtifacts,
-		repositories,
-	)
-	if err != nil {
-		return TargetCheckpoint{}, err
-	}
-	archiveMs := uint64(time.Since(archiveStarted).Milliseconds())
-	return TargetCheckpoint{
-		Path:                outputPath,
-		Sha256:              sha,
-		EventFrontier:       eventFrontier,
-		EventFrontierDigest: eventFrontierDigest,
-		Timings: &CheckpointExportTimings{
-			NativeMs:       nativeMs,
-			RepositoriesMs: repositoriesMs,
-			ArchiveMs:      archiveMs,
-			TotalMs:        uint64(time.Since(started).Milliseconds()),
-		},
-		Manifest: &archiveManifest,
-	}, nil
-}
-
-func readSealedCheckpointRepositories(stagePath string, repositories []stagedRepository) ([]RepositorySnapshotOf[stagedPayload], error) {
-	snapshots := make([]RepositorySnapshotOf[stagedPayload], 0, len(repositories))
-	for _, repository := range repositories {
-		snapshot := RepositorySnapshotOf[stagedPayload]{Metadata: repository.Metadata}
-		for _, file := range []struct {
-			path string
-			into *stagedPayload
-		}{
-			{repository.CommittedBundlePath, &snapshot.CommittedBundle},
-			{repository.StagedPatchPath, &snapshot.StagedPatch},
-			{repository.UnstagedPatchPath, &snapshot.UnstagedPatch},
-			{repository.UntrackedTarPath, &snapshot.UntrackedTar},
-		} {
-			payload, err := stagedPayloadAt(stagePath, file.path)
-			if err != nil {
-				return nil, err
-			}
-			*file.into = payload
-		}
-		operation, err := stagedOperation(stagePath, repository.ConflictedWorktreeTarPath, repository.OperationStateTarPath)
-		if err != nil {
-			return nil, err
-		}
-		snapshot.OperationPayloads = operation
-		snapshot.LinkedWorktrees = make([]LinkedWorktreeSnapshotOf[stagedPayload], 0, len(repository.LinkedWorktrees))
-		for _, worktree := range repository.LinkedWorktrees {
-			linked := LinkedWorktreeSnapshotOf[stagedPayload]{Metadata: worktree.Metadata}
-			for _, file := range []struct {
-				path string
-				into *stagedPayload
-			}{
-				{worktree.StagedPatchPath, &linked.StagedPatch},
-				{worktree.UnstagedPatchPath, &linked.UnstagedPatch},
-				{worktree.UntrackedTarPath, &linked.UntrackedTar},
-			} {
-				payload, err := stagedPayloadAt(stagePath, file.path)
-				if err != nil {
-					return nil, err
-				}
-				*file.into = payload
-			}
-			operation, err := stagedOperation(stagePath, worktree.ConflictedWorktreeTarPath, worktree.OperationStateTarPath)
-			if err != nil {
-				return nil, err
-			}
-			linked.OperationPayloads = operation
-			snapshot.LinkedWorktrees = append(snapshot.LinkedWorktrees, linked)
-		}
-		snapshots = append(snapshots, snapshot)
-	}
-	return snapshots, nil
-}
-
-func stagedOperation(stagePath string, worktree, state *string) (*GitOperationPayloadsOf[stagedPayload], error) {
-	switch {
-	case worktree == nil && state == nil:
-		return nil, nil
-	case worktree != nil && state != nil:
-		conflicted, err := stagedPayloadAt(stagePath, *worktree)
-		if err != nil {
-			return nil, err
-		}
-		stateTar, err := stagedPayloadAt(stagePath, *state)
-		if err != nil {
-			return nil, err
-		}
-		return &GitOperationPayloadsOf[stagedPayload]{ConflictedWorktreeTar: conflicted, StateTar: stateTar}, nil
-	}
-	return nil, errors.New("staged snapshot has only one of its Git operation payloads")
-}
-
-// stagedPayloadAt is Rust's staged_payload: the checked staged file, by path.
-func stagedPayloadAt(root string, relative string) (stagedPayload, error) {
-	path, _, err := inspectStagedFile(root, relative)
-	if err != nil {
-		return stagedPayload{}, err
-	}
-	return fileStagedPayload(path), nil
-}
-
-func validateStagePath(relayRoot string, path string, name string) error {
-	parent, ok := checkpointParent(path)
-	if !ok {
-		parent = "."
-	}
-	if !checkpointPathStartsWith(parent, relayRoot) {
-		return fmt.Errorf("%s must be beneath relay root", name)
-	}
-	return nil
-}
-
-func inspectStagedFile(root string, relative string) (string, fs.FileInfo, error) {
-	if err := validateRelativePath(relative); err != nil {
-		return "", nil, err
-	}
-	if err := ensureNoSymlinkAncestors(root, relative); err != nil {
-		return "", nil, err
-	}
-	path := core.Join(root, relative)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return "", nil, fmt.Errorf("inspect staged checkpoint file %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", nil, errors.New("staged checkpoint path is not a file")
-	}
-	return path, info, nil
-}
-
-func readStagedFile(root string, relative string, maximum uint64) ([]byte, error) {
-	path, info, err := inspectStagedFile(root, relative)
-	if err != nil {
-		return nil, err
-	}
-	if uint64(info.Size()) > maximum {
-		return nil, errors.New("staged checkpoint file is too large")
-	}
-	file, err := core.NativeArtifactDataOpenFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("open staged checkpoint file %s: %w", path, err)
-	}
-	defer file.Close() //nolint:errcheck // read-only handle
-	body := make([]byte, 0, info.Size())
-	buffer := bytesWriter{body: body}
-	if _, err := io.Copy(&buffer, file); err != nil {
-		return nil, fmt.Errorf("read staged checkpoint file %s: %w", path, err)
-	}
-	if int64(len(buffer.body)) != info.Size() {
-		return nil, errors.New("staged checkpoint file size changed")
-	}
-	return buffer.body, nil
-}
-
-// bytesWriter appends to a slice whose capacity the caller sized, as Rust's
-// read_to_end into Vec::with_capacity does.
-type bytesWriter struct{ body []byte }
-
-func (w *bytesWriter) Write(data []byte) (int, error) {
-	w.body = append(w.body, data...)
-	return len(data), nil
-}
-
+// ExportCheckpoint builds legacy archive fixtures shared by restore and transfer tests.
 func ExportCheckpoint(spec *CheckpointExportSpec) (TargetCheckpoint, error) {
 	return ExportCheckpointWithGit(spec, &SystemGit{})
 }
@@ -985,7 +214,6 @@ func ExportCheckpointWithGit(spec *CheckpointExportSpec, git GitCommandRunner) (
 }
 
 func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandRunner, nativeState NativeCheckpointState) (TargetCheckpoint, error) {
-	started := time.Now()
 	protocolVersion := CheckpointRepositoryCaptureExportProtocolVersion(spec.Repositories)
 	if spec.ProtocolVersion != protocolVersion {
 		return TargetCheckpoint{}, fmt.Errorf("unsupported checkpoint export protocol version %d; worker supports %d",
@@ -1017,16 +245,12 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	if err := validateCheckpointSource(&spec.Session, relayRoot, harnessHome, workspaceRoot, spec.Repositories); err != nil {
 		return TargetCheckpoint{}, err
 	}
-	if err := validateStagePath(relayRoot, outputPath, "checkpoint archive"); err != nil {
-		return TargetCheckpoint{}, err
-	}
 	eventFrontier := spec.CanonicalSession.EventFrontier
 	eventFrontierDigest := spec.CanonicalSession.EventFrontierDigest
 	// A native session that never received a prompt legitimately has no
 	// harness artifacts yet; requiring them would make an unused session, or
 	// one just replaced by `/clear`, impossible to close cleanly (R4-5).
 	allowEmptyNative := CurrentNativeSessionIsUnused(&spec.CanonicalSession, &spec.Session.NativeSessionID)
-	nativeStarted := time.Now()
 	nativeArtifacts, err := collectCheckpointNativeArtifacts(
 		&spec.Session,
 		relayRoot,
@@ -1041,15 +265,18 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	}
 	// The barrier stops dispatch, but a harness can still finish an async
 	// native write. Own the captured bytes before repository collection and
-	// ZIP planning, just as the staged capture path does.
+	// ZIP planning.
 	parent, ok := checkpointParent(outputPath)
 	if !ok {
 		return TargetCheckpoint{}, errors.New("checkpoint archive has no parent")
 	}
+	if !checkpointPathStartsWith(parent, relayRoot) {
+		return TargetCheckpoint{}, errors.New("checkpoint archive must be beneath relay root")
+	}
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return TargetCheckpoint{}, err
 	}
-	nativeSnapshot, err := createCaptureDirectory(parent)
+	nativeSnapshot, err := os.MkdirTemp(parent, CheckpointCaptureTemporaryPrefix+"*")
 	if err != nil {
 		return TargetCheckpoint{}, err
 	}
@@ -1071,8 +298,6 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 		}
 		artifact.Data = core.NativeArtifactDataFile(core.Join(nativeSnapshot, relative))
 	}
-	nativeMs := uint64(time.Since(nativeStarted).Milliseconds())
-	repositoriesStarted := time.Now()
 	if slices.ContainsFunc(spec.Repositories, func(repository CheckpointRepositorySpec) bool {
 		return repository.Capture.Equal(CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureOriginDelta})
 	}) {
@@ -1085,12 +310,6 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	if err != nil {
 		return TargetCheckpoint{}, err
 	}
-	repositoriesMs := uint64(time.Since(repositoriesStarted).Milliseconds())
-	// The export runs while the relay's barrier freezes ACP dispatch, so it
-	// hashes the archive it just wrote instead of structurally re-reading it.
-	// `CheckpointTransfer::execute` checks the controller's copy against this
-	// digest; resume/import performs full structural verification when read.
-	archiveStarted := time.Now()
 	sha, archiveManifest, err := writeArchiveHashedRepositoryPayloads(
 		outputPath,
 		&spec.Session,
@@ -1103,19 +322,12 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	if err != nil {
 		return TargetCheckpoint{}, err
 	}
-	archiveMs := uint64(time.Since(archiveStarted).Milliseconds())
 	return TargetCheckpoint{
 		Path:                outputPath,
 		Sha256:              sha,
 		EventFrontier:       eventFrontier,
 		EventFrontierDigest: eventFrontierDigest,
-		Timings: &CheckpointExportTimings{
-			NativeMs:       nativeMs,
-			RepositoriesMs: repositoriesMs,
-			ArchiveMs:      archiveMs,
-			TotalMs:        uint64(time.Since(started).Milliseconds()),
-		},
-		Manifest: &archiveManifest,
+		Manifest:            &archiveManifest,
 	}, nil
 }
 
@@ -1246,11 +458,6 @@ func captureOneRepository(git GitCommandRunner, input RepositoryInput, consent *
 // capture: its metadata and pack, and no legacy Git payloads.
 func originDeltaRepositorySnapshot(repository *CheckpointRepositorySpec, location checkoutLocation, origin string, baseCommit string, snapshot WorkspaceSnapshot) RepositorySnapshotOf[stagedPayload] {
 	metadata := snapshot.Metadata
-	var branch *string
-	if metadata.Head.Kind == core.SnapshotHeadBranch {
-		name := metadata.Head.Name
-		branch = &name
-	}
 	return RepositorySnapshotOf[stagedPayload]{
 		Metadata: core.RepositoryMetadata{
 			ID:                   repository.ID,
@@ -1259,7 +466,7 @@ func originDeltaRepositorySnapshot(repository *CheckpointRepositorySpec, locatio
 			Origin:               origin,
 			BaseCommit:           baseCommit,
 			HeadCommit:           metadata.Head.Commit,
-			Branch:               branch,
+			Branch:               metadata.Head.BranchName(),
 			OriginDelta:          &metadata,
 		},
 		OriginDeltaPack: snapshot.Pack,
@@ -1756,13 +963,6 @@ func readProjectMemoryCheckpointEndpoint(path string) (projectMemoryCheckpointLa
 		return projectMemoryCheckpointLaunch{}, fmt.Errorf("parse worker launch config %s: %w", path, err)
 	}
 	return launch, nil
-}
-
-func validateCaptureSpec(spec *CheckpointCaptureSpec) error {
-	if err := validateCheckpointSource(&spec.Session, spec.RelayRoot, spec.HarnessHome, spec.WorkspaceRoot, spec.Repositories); err != nil {
-		return err
-	}
-	return validateStagePath(spec.RelayRoot, spec.StagePath, "checkpoint stage")
 }
 
 func validateCheckpointSource(session *core.SessionManifest, relayRoot string, harnessHome string, workspaceRoot string, repositories []CheckpointRepositorySpec) error {

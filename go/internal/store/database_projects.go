@@ -329,14 +329,26 @@ type ProjectAlias struct {
 	Project     core.ProjectBundleSnapshot
 }
 
+// PendingProjectAliases are the aliases whose duplicate configured bundle
+// has not been consolidated yet.
 func PendingProjectAliases() ([]ProjectAlias, error) {
+	return readProjectAliases("config_pending=1")
+}
+
+// ProjectAliasesOf are every alias of the catalog project canonicalID,
+// consolidated or not.
+func ProjectAliasesOf(canonicalID string) ([]ProjectAlias, error) {
+	return readProjectAliases("canonical_id=?1", canonicalID)
+}
+
+func readProjectAliases(where string, args ...any) ([]ProjectAlias, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
 	type aliasRow struct{ id, canonical, json string }
-	rows, err := valuesQueryMap(connection, "SELECT bundle_id,canonical_id,snapshot_json FROM project_aliases WHERE config_pending=1 ORDER BY bundle_id", nil,
+	rows, err := valuesQueryMap(connection, "SELECT bundle_id,canonical_id,snapshot_json FROM project_aliases WHERE "+where+" ORDER BY bundle_id", args,
 		func(rows *sql.Rows) (aliasRow, error) {
 			var row aliasRow
 			err := rows.Scan(&row.id, &row.canonical, &row.json)
@@ -663,28 +675,40 @@ func DiscoveryErrors() ([]string, error) {
 
 // SavedProject is the canonical id and snapshot a bundle id names; ok is
 // false when the catalog has neither (Rust's Option<(String,
-// ProjectBundleSnapshot)>).
+// ProjectBundleSnapshot)>). It also finds a hidden (removed) project.
 func SavedProject(bundleID string) (canonical string, project core.ProjectBundleSnapshot, ok bool, err error) {
-	connection, err := openReader(DatabasePath())
-	if err != nil {
-		return "", core.ProjectBundleSnapshot{}, false, err
-	}
-	defer connection.Close()
-	canonical, err = canonicalProjectID(connection, bundleID)
-	if err != nil {
-		return "", core.ProjectBundleSnapshot{}, false, err
-	}
-	var snapshot string
-	found, err := valuesOptional(connection.QueryRow("SELECT snapshot_json FROM project_aliases WHERE bundle_id=?1 UNION ALL SELECT snapshot_json FROM project_catalog WHERE bundle_id=?1 LIMIT 1", bundleID).Scan(&snapshot))
-	if err != nil || !found {
-		return "", core.ProjectBundleSnapshot{}, false, err
-	}
-	if err := json.Unmarshal([]byte(snapshot), &project); err != nil {
-		return "", core.ProjectBundleSnapshot{}, false, err
-	}
-	return canonical, project, true, nil
+	canonical, project, _, ok, err = CatalogProject(bundleID)
+	return canonical, project, ok, err
 }
 
+// CatalogProject is SavedProject with whether the canonical project's row is
+// hidden, as HideCatalogProject leaves a removed project, read in one
+// statement. An alias whose canonical row is missing counts as hidden.
+func CatalogProject(bundleID string) (canonical string, project core.ProjectBundleSnapshot, hidden bool, ok bool, err error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return "", core.ProjectBundleSnapshot{}, false, false, err
+	}
+	defer connection.Close()
+	var snapshot string
+	found, err := valuesOptional(connection.QueryRow(`SELECT a.canonical_id,a.snapshot_json,COALESCE(p.hidden,1) FROM project_aliases a
+ LEFT JOIN project_catalog p ON p.bundle_id=a.canonical_id WHERE a.bundle_id=?1
+ UNION ALL SELECT bundle_id,snapshot_json,hidden FROM project_catalog WHERE bundle_id=?1 LIMIT 1`, bundleID).Scan(&canonical, &snapshot, &hidden))
+	if err != nil || !found {
+		return "", core.ProjectBundleSnapshot{}, false, false, err
+	}
+	if err := json.Unmarshal([]byte(snapshot), &project); err != nil {
+		return "", core.ProjectBundleSnapshot{}, false, false, err
+	}
+	return canonical, project, hidden, true, nil
+}
+
+// HideCatalogProject hides a removed project and finishes every alias that
+// names it, as the alias or as its canonical project. The caller removed
+// those aliases' configured bundles in the same config transaction, so none
+// is left to consolidate, and a pending alias can never point at a hidden
+// project. Storing a bundle again unhides the project and records a new
+// pending alias (StoreCatalogProject).
 func HideCatalogProject(bundleID string) error {
 	_, err := projectsWrite("hide_catalog_project", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivity("remove project catalog entry")
@@ -694,8 +718,18 @@ func HideCatalogProject(bundleID string) error {
 			return struct{}{}, err
 		}
 		defer connection.Close()
-		_, err = connection.Exec("UPDATE project_catalog SET hidden=1 WHERE bundle_id=?1", bundleID)
-		return struct{}{}, err
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("UPDATE project_catalog SET hidden=1 WHERE bundle_id=?1", bundleID); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec("UPDATE project_aliases SET config_pending=0 WHERE canonical_id=?1 OR bundle_id=?1", bundleID); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
 	})
 	return err
 }

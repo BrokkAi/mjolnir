@@ -278,6 +278,7 @@ func ImportNativeSession(
 		return ImportedClaudeSession{}, err
 	}
 	var projectDirectory *string
+	var targetRuntime *core.TargetRuntimeSettings
 	recordedTargetID := targetID
 	if raw {
 		directory := rawDirectory
@@ -286,6 +287,15 @@ func ImportNativeSession(
 		}
 		projectDirectory = &directory
 		recordedTargetID = rawTargetID
+		// A raw project session stays in its checkout on the daemon's
+		// machine, so it records that local bare target's access settings,
+		// as a session registered now does: Resume then knows the host
+		// (for one, whether it runs Windows) without waiting for the
+		// daemon's next start to backfill them. A bundle session's target
+		// is only a default for its first resume, not where it ran, so it
+		// records none.
+		settings := core.TargetRuntimeSettingsFromTemplateWithGuardian(config.Targets[rawTargetID], config.Guardian)
+		targetRuntime = &settings
 	}
 	recordedNativeSessionID := nativeSessionID
 	state.Sessions.Insert(sessionID, core.SessionRecord{
@@ -293,7 +303,7 @@ func ImportNativeSession(
 		OracleChoice:         nil,
 		NotificationsIgnored: false,
 		Project:              &project,
-		TargetRuntime:        nil,
+		TargetRuntime:        targetRuntime,
 		LaunchBase:           nil,
 		LaunchBranch:         nil,
 		Checkout:             nil,
@@ -696,13 +706,16 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 // HEAD, but offline the import cannot tell which ancestry a newly
 // provisioned clone has, and Hel never bundles full history.
 func importDeltaBase(path string, fetchURL string) (base string, unverifiable error, err error) {
-	remotes, _, err := gitOptionalText(path, "remote")
+	listed, err := gitOutput(path, nil, "remote")
 	if err != nil {
 		return "", nil, err
 	}
-	all := importLines(remotes)
+	remotes, err := core.ParseRemoteNames(listed)
+	if err != nil {
+		return "", nil, err
+	}
 	var matching []string
-	for _, remote := range all {
+	for _, remote := range remotes {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
 			return "", nil, err
@@ -726,10 +739,9 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	if len(matching) == 0 {
 		return "", nil, fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
 	}
-	// A ref names its remote by the fetch refspecs that write it, not by its
-	// path: a remote's name can hold a slash, and a refspec can write into
-	// another remote's refs/remotes/<name>/.
-	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
+	// A ref is a selected remote's by the fetch refspecs that write it, not
+	// by its path: a refspec can write anywhere under refs/remotes/.
+	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, matching)
 	if err != nil {
 		return "", nil, err
 	}
@@ -870,7 +882,7 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 		exclusions = append(exclusions, "^"+commit+"\n"...)
 	}
 	if newest == "" && contested {
-		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path), nil
+		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because its fetch refspecs write branches or tags and other refs, such as pull requests, to the same refs; map them to separate refs under refs/remotes/ and fetch again", path), nil
 	}
 	if newest == "" {
 		return "", false, nil, nil

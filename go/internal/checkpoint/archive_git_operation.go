@@ -21,7 +21,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -359,7 +358,15 @@ func entryExists(path string) (bool, error) {
 
 // gitPaths is where Git keeps each named Git-directory entry in this
 // checkout, as (name, absolute path) pairs in the order of `names`.
+//
+// Git prints each path as it is, followed by one line feed, and a path may
+// hold line breaks (#3297). One line feed per name therefore proves that no
+// path holds one, and the output splits exactly. With more line feeds, each
+// name is asked for alone.
 func gitPaths(runner GitCommandRunner, repository string, names []string) ([][2]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
 	arguments := []string{"rev-parse", "--path-format=absolute"}
 	for _, name := range names {
 		arguments = append(arguments, "--git-path", name)
@@ -368,18 +375,22 @@ func gitPaths(runner GitCommandRunner, repository string, names []string) ([][2]
 	if err != nil {
 		return nil, err
 	}
-	lines := bytes.Split(bytes.TrimSuffix(output, []byte("\n")), []byte("\n"))
-	if len(lines) != len(names) {
-		return nil, fmt.Errorf("git rev-parse located %d of %d Git directory entries", len(lines), len(names))
-	}
 	located := make([][2]string, 0, len(names))
-	for index, name := range names {
-		path, err := core.FromGitBytes(lines[index])
+	if bytes.HasSuffix(output, []byte("\n")) && bytes.Count(output, []byte("\n")) == len(names) {
+		lines := bytes.Split(bytes.TrimSuffix(output, []byte("\n")), []byte("\n"))
+		for index, name := range names {
+			path, err := absoluteGitPath(repository, lines[index])
+			if err != nil {
+				return nil, err
+			}
+			located = append(located, [2]string{name, path})
+		}
+		return located, nil
+	}
+	for _, name := range names {
+		path, err := gitPath(runner, repository, name)
 		if err != nil {
 			return nil, err
-		}
-		if !filepath.IsAbs(path) {
-			return nil, fmt.Errorf("Git reported a relative location %s for %s", path, name)
 		}
 		located = append(located, [2]string{name, path})
 	}

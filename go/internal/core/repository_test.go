@@ -134,12 +134,53 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 		t.Fatalf("orphan branch = %#v, %v", resolved, err)
 	}
 
-	// A plain local session must not require the Git executable itself.
-	missingGit := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
-		return CommandOutput{}, &fs.PathError{Op: "exec", Path: "git", Err: fs.ErrNotExist}
+	// A plain local session must not require the Git executable itself:
+	// not found on PATH, or a named program that is not there. The real
+	// executor starts it, so its mark is what reaches the resolution.
+	withoutGit := func(git string, args ...string) CommandExecutor {
+		return fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
+			if len(args) == 0 || slices.Contains(command.Args, args[0]) {
+				command.Program = git
+			}
+			return executor.Execute(command)
+		}}
+	}
+	for _, git := range []string{"mj-test-no-such-git", filepath.Join(t.TempDir(), "git")} {
+		if resolved, err := ResolveLocalDirectory(directory, withoutGit(git)); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
+			t.Fatalf("missing git (%s) = %#v, %v", git, resolved, err)
+		}
+	}
+	// Another missing file met while starting Git is not missing Git.
+	missingDirectory := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
+		return CommandOutput{}, &fs.PathError{Op: "chdir", Path: filepath.Join(directory, "gone"), Err: fs.ErrNotExist}
 	}}
-	if resolved, err := ResolveLocalDirectory(directory, missingGit); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
-		t.Fatalf("missing git = %#v, %v", resolved, err)
+	if resolved, err := ResolveLocalDirectory(directory, missingDirectory); err == nil || IsProgramNotFound(err) {
+		t.Fatalf("missing working directory = %#v, %v", resolved, err)
+	}
+
+	// Only Git that cannot start is unavailable Git. A checkout that is gone
+	// by the time Git has named it is a missing path, and an error (#3298).
+	committed := t.TempDir()
+	runTestGit(t, committed, "init", "-q")
+	runTestGit(t, committed, "-c", "user.name=Repository Test", "-c", "user.email=repository@example.invalid", "commit", "--allow-empty", "-qm", "initial")
+	vanished := filepath.Join(t.TempDir(), "vanished")
+	vanishedCheckout := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
+		if slices.Contains(command.Args, "--show-toplevel") {
+			return CommandOutput{Stdout: []byte(vanished + "\n")}, nil
+		}
+		return executor.Execute(command)
+	}}
+	if resolved, err := ResolveLocalDirectory(committed, vanishedCheckout); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("vanished checkout = %#v, %v", resolved, err)
+	}
+	missing := filepath.Join(t.TempDir(), "git")
+	if resolved, err := ResolveLocalDirectory(committed, withoutGit(missing, "--verify")); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
+		t.Fatalf("commit check without Git = %#v, %v", resolved, err)
+	}
+	// Only the first Git command and the commit check find out whether Git is
+	// there. Git that is gone by a later command is an error.
+	if resolved, err := ResolveLocalDirectory(committed, withoutGit(missing, "--git-common-dir")); err == nil || !IsProgramNotFound(err) {
+		t.Fatalf("Git gone mid-resolution = %#v, %v", resolved, err)
 	}
 
 	// A directory that is not there is still an error, not a project.
@@ -282,26 +323,33 @@ func TestUnavailableLocalHistoryIsDistinctFromGitFailures(t *testing.T) {
 	}
 	_, err = ResolveDirectory(directory, nil, refusedGit)
 	var unavailable RepositoryUnavailable
-	if err == nil || errors.As(err, &unavailable) || !strings.Contains(err.Error(), "dubious ownership") {
+	if _, refused := RefusalOf(err); !refused || errors.As(err, &unavailable) || !strings.Contains(err.Error(), "dubious ownership") {
 		t.Fatalf("refused error = %v", err)
 	}
 }
 
 func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.T) {
+	// Absence is expected; a directory Git refuses for a reason the caller
+	// can fix is a refusal; anything else is a failure to read it.
 	for _, row := range []struct {
 		status      int
 		diagnostic  string
 		unavailable bool
+		refused     bool
 	}{
-		{128, "fatal: cannot change to '/projects/deleted': No such file or directory", true},
-		{128, "fatal: cannot change to '/projects/file/child': Not a directory", true},
-		{128, "fatal: not a git repository (or any of the parent directories): .git", true},
-		{128, "fatal: not a git repository: /projects/gone/.git/worktrees/checkout", true},
-		{128, "fatal: gitfile does not point to a valid repository: /projects/checkout/.git", true},
-		{128, "fatal: cannot change to '/projects/private': Permission denied", false},
-		{128, "fatal: detected dubious ownership in repository", false},
-		{255, "ssh: connect to host remote port 22: No route to host", false},
-		{255, "fatal: cannot change to '/projects/deleted': No such file or directory", false},
+		{128, "fatal: cannot change to '/projects/deleted': No such file or directory", true, false},
+		{128, "fatal: cannot change to '/projects/file/child': Not a directory", true, false},
+		{128, "fatal: not a git repository (or any of the parent directories): .git", true, false},
+		{128, "fatal: not a git repository: /projects/gone/.git/worktrees/checkout", true, false},
+		{128, "fatal: gitfile does not point to a valid repository: /projects/checkout/.git", true, false},
+		{128, "fatal: cannot change to '/projects/private': Permission denied", false, false},
+		{128, "fatal: detected dubious ownership in repository at '/projects/checkout'\nTo add an exception for this directory, call:\n", false, true},
+		{128, "fatal: this operation must be run in a work tree", false, true},
+		{128, "fatal: cannot use bare repository '/projects/checkout' (safe.bareRepository is 'explicit')", false, true},
+		{128, "Welcome to remote\nfatal: detected dubious ownership in repository at '/projects/checkout'", false, true},
+		{255, "ssh: connect to host remote port 22: No route to host", false, false},
+		{255, "fatal: cannot change to '/projects/deleted': No such file or directory", false, false},
+		{255, "fatal: this operation must be run in a work tree", false, false},
 	} {
 		failed := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
 			if command.Env["LC_ALL"] != "C" {
@@ -318,59 +366,65 @@ func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.
 		if errors.As(err, &unavailable) != row.unavailable {
 			t.Fatalf("%d: %s: unavailable = %v", row.status, row.diagnostic, !row.unavailable)
 		}
+		if _, refused := RefusalOf(err); refused != row.refused {
+			t.Fatalf("%d: %s: refused = %v", row.status, row.diagnostic, refused)
+		}
 	}
 }
 
-// gitRootsExecutor answers `rev-parse` with fixed roots, says the repository
-// is not bare, and answers every other Git command with empty success.
-func gitRootsExecutor(roots string) fakeGitExecutor {
+// gitRootsExecutor answers `rev-parse` with a fixed checkout root and
+// common Git directory, says the repository is not bare, and answers every
+// other Git command with empty success.
+func gitRootsExecutor(checkout, common string) fakeGitExecutor {
 	return fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
 		stdout := ""
 		switch {
 		case slices.Contains(command.Args, "--is-bare-repository"):
 			stdout = "false\n"
-		case slices.Contains(command.Args, "rev-parse"):
-			stdout = roots
+		case slices.Contains(command.Args, "--show-toplevel"):
+			stdout = checkout
+		case slices.Contains(command.Args, "--git-common-dir"):
+			stdout = common
 		}
 		return CommandOutput{Status: 0, Stdout: []byte(stdout)}, nil
 	}}
 }
 
 func TestRemoteDirectoryResolutionSupportsSubdirectoriesAndLinkedCheckouts(t *testing.T) {
-	for _, row := range [][4]string{
+	for _, row := range [][5]string{
 		// A repository at a drive root keeps the root.
-		{"D:/", "D:/\nD:/.git\n", "D:/", "D:/"},
-		{`D:\`, "D:/\nD:\\.git\n", "D:/", `D:\`},
-		{"D:/sub", "D:/\nD:/.git\n", "D:/", "D:/"},
+		{"D:/", "D:/\n", "D:/.git\n", "D:/", "D:/"},
+		{`D:\`, "D:/\n", "D:\\.git\n", "D:/", `D:\`},
+		{"D:/sub", "D:/\n", "D:/.git\n", "D:/", "D:/"},
 		// A Windows host's Git prints drive paths with `/`.
-		{`C:\work\repo\sub`, "C:/work/repo\nC:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
-		{"/projects/app/subdir", "/projects/app\n/projects/app/.git\n", "/projects/app", "/projects/app"},
-		{"/worktrees/app-side", "/worktrees/app-side\n/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
+		{`C:\work\repo\sub`, "C:/work/repo\n", "C:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
+		{"/projects/app/subdir", "/projects/app\n", "/projects/app/.git\n", "/projects/app", "/projects/app"},
+		{"/worktrees/app-side", "/worktrees/app-side\n", "/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
 	} {
 		host := "remote-host"
-		resolved, err := ResolveDirectory(row[0], &host, gitRootsExecutor(row[1]))
+		resolved, err := ResolveDirectory(row[0], &host, gitRootsExecutor(row[1], row[2]))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if comparePaths(resolved.CheckoutRoot, row[2]) != 0 || comparePaths(resolved.RepositoryRoot, row[3]) != 0 {
+		if comparePaths(resolved.CheckoutRoot, row[3]) != 0 || comparePaths(resolved.RepositoryRoot, row[4]) != 0 {
 			t.Fatalf("%s resolved to %#v", row[0], resolved)
 		}
-		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row[3]}) {
+		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row[4]}) {
 			t.Fatalf("identity = %#v", resolved.Identity)
 		}
 	}
 }
 
 func TestSuccessfulGitExitDoesNotAcceptInvalidProjectRoots(t *testing.T) {
-	for _, roots := range []string{
-		"--path-format=absolute\n/projects/app\n/projects/app/.git\n",
-		"/projects/app\n--path-format=absolute\n",
-		"/projects/app\n.git\nextra\n",
-		"/projects/app\n",
-		"\n.git\n",
+	// A Git without --path-format prints the option back before the path.
+	for _, roots := range [][2]string{
+		{"--path-format=absolute\n/projects/app\n", "/projects/app/.git\n"},
+		{"/projects/app\n", "--path-format=absolute\n.git\n"},
+		{"/projects/app\n", ""},
+		{"\n", ".git\n"},
 	} {
 		host := "host"
-		if _, err := ResolveDirectory("/projects/app", &host, gitRootsExecutor(roots)); err == nil {
+		if _, err := ResolveDirectory("/projects/app", &host, gitRootsExecutor(roots[0], roots[1])); err == nil {
 			t.Fatalf("accepted %q", roots)
 		}
 	}
@@ -386,5 +440,18 @@ func TestNetworkIdentityKeepsCaseSensitivePathsAndRemovesCredentials(t *testing.
 	}
 	if local := RepositoryIdentityFromRemote("../local"); local != nil {
 		t.Fatalf("local path has an identity: %#v", local)
+	}
+}
+
+func TestProjectDisplayKeepsTheSourceKey(t *testing.T) {
+	const url = "https://host/repo?access_token=secret#fragment"
+	project := &ProjectBundleSnapshot{
+		Bundle:     ProjectBundle{PrimaryRepo: "app", Repositories: []ProjectRepository{{ID: "app"}}},
+		Identities: map[string]RepositoryIdentity{"app": RepositoryIdentityFromRemote(url)},
+	}
+	record := SessionRecord{Project: project}
+	source := record.ProjectSource(nil)
+	if source.Key != "git:"+url || source.Short != "repo" || source.Full != "git:https://host/repo" || record.ProjectName(nil) != "repo" || project.Name() != "repo?access_token=secret#fragment" {
+		t.Fatalf("source = %+v, heading = %q, stored name = %q", source, record.ProjectName(nil), project.Name())
 	}
 }

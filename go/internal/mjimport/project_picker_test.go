@@ -486,13 +486,18 @@ func TestGithubFailuresAreActionableAndNeverExposeSubprocessOutput(t *testing.T)
 			t.Fatalf("not a refusal the daemon words for its reader: %#v", err)
 		}
 	}
-	executor := newFakeGh(fakeGhOutput{err: &fs.PathError{Op: "exec", Path: "secret-token", Err: fs.ErrNotExist}})
+	executor := newFakeGh(fakeGhOutput{err: core.ProgramNotFoundError{Err: &fs.PathError{Op: "fork/exec", Path: "secret-token", Err: fs.ErrNotExist}}})
 	_, err := Discover(request, executor)
 	if err == nil || !strings.Contains(err.Error(), "Install it") {
 		t.Fatalf("error = %v", err)
 	}
 	if strings.Contains(fmt.Sprintf("%#v", err), "secret-token") {
 		t.Fatalf("debug error leaks: %#v", err)
+	}
+	// Another missing file, such as a working directory, is not a missing gh.
+	executor = newFakeGh(fakeGhOutput{err: &fs.PathError{Op: "chdir", Path: "secret-token", Err: fs.ErrNotExist}})
+	if _, err := Discover(request, executor); err == nil || strings.Contains(err.Error(), "Install it") || !strings.Contains(err.Error(), "could not run") {
+		t.Fatalf("error = %v", err)
 	}
 	executor = newFakeGh(fakeGhOutput{output: core.CommandOutput{Status: 0, Stdout: []byte("secret-token")}})
 	if _, err := Discover(request, executor); err == nil || !strings.Contains(err.Error(), "unreadable") {
@@ -524,5 +529,26 @@ func TestWireContractRoundTripsAndRejectsUnboundedInputBeforeWork(t *testing.T) 
 		if _, err := Discover(core.ProjectDiscoveryRequestDirectory{Path: input}, noCommands()); err == nil {
 			t.Fatal("a directory was accepted")
 		}
+	}
+}
+
+func TestBrowsingDistinguishesABareDotGitParentFromItsLinkedWorktree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projects")
+	src := t.TempDir()
+	importTestGit(t, src, "init", "-b", "main")
+	importTestGit(t, src, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
+	bare := filepath.Join(root, ".git")
+	importTestGit(t, src, "clone", "--bare", src, bare)
+	importTestGit(t, bare, "worktree", "add", "-b", "feat", "../feat")
+	sub := filepath.Join(root, "sub")
+	mustMkdirAll(t, sub)
+
+	parent := browse(t, filepath.Dir(root)).Entries
+	if len(parent) != 1 || parent[0].Kind != core.ProjectEntryKindDirectory {
+		t.Errorf("expected projects to be a directory, got %+v", parent)
+	}
+	entries := browse(t, root).Entries
+	if len(entries) != 2 || entries[0].Name != "feat" || entries[0].Kind != core.ProjectEntryKindRepository || entries[0].Description != "Git repository" || entries[1].Name != "sub" || entries[1].Kind != core.ProjectEntryKindDirectory {
+		t.Errorf("expected only feat repository and sub directory, got %+v", entries)
 	}
 }

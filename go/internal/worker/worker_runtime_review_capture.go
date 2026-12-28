@@ -232,9 +232,9 @@ func scopedRepositories(git checkpoint.SystemGit, cwd string, discovered []strin
 		if !utf8.Valid(output) {
 			return "", errors.New("Git common directory is not UTF-8")
 		}
-		trimmed := strings.TrimSpace(string(output))
+		directory := core.GitOutputLine(string(output))
 		path, err := checkpoint.LocalFileRead(git, "Git common directory", func() (string, error) {
-			return reviewCaptureCanonicalize(trimmed)
+			return reviewCaptureCanonicalize(directory)
 		})
 		if err != nil {
 			return "", fmt.Errorf("resolve Git common directory for %s: %w", root, err)

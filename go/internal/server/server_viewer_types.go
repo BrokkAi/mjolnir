@@ -135,6 +135,25 @@ func (r ViewerTurnReview) In(l l10n.Localizer) ViewerTurnReview {
 	return ViewerTurnReviewFromRuntime(&worded)
 }
 
+// drawn is the review as a browser draws it: SanitizeTerminalText removes
+// escape sequences and other draw controls from its status, its roles' labels
+// and its verdict's text, which a reviewing agent or its harness may have
+// written. IDs and states stay as received. r itself stays raw, because it
+// shares its roles and verdict with every reader.
+func (r ViewerTurnReview) drawn() ViewerTurnReview {
+	r.Status = core.SanitizeTerminalText(r.Status)
+	r.Roles = slices.Clone(r.Roles)
+	for i := range r.Roles {
+		r.Roles[i].Label = core.SanitizeTerminalText(r.Roles[i].Label)
+	}
+	if r.Verdict != nil {
+		verdict := *r.Verdict
+		verdict.Text = core.SanitizeTerminalText(verdict.Text)
+		r.Verdict = &verdict
+	}
+	return r
+}
+
 // ViewerReviewRole is one reviewing agent of a ViewerTurnReview. Rust:
 // deny_unknown_fields.
 type ViewerReviewRole struct {
@@ -213,7 +232,12 @@ type ViewerSnapshot struct {
 	// because they are disabled. Pickers never offer them, but a request that
 	// names one explicitly may use it. Controller-private: never sent to
 	// clients (`#[serde(skip)]`).
-	DisabledProfileIDs      map[string]struct{}          `json:"-"`
+	DisabledProfileIDs map[string]struct{} `json:"-"`
+	// TargetRefusals are configured runtimes left out of Targets because
+	// they take no new work, each with Config.EnsureTargetEnabled's refusal,
+	// so a request naming one is refused with that reason rather than as an
+	// unknown target. Controller-private: never sent to clients.
+	TargetRefusals          map[string]core.Refusal      `json:"-"`
 	Targets                 []ViewerTarget               `json:"targets"`
 	TargetAvailabilityNotes []wiretypes.AvailabilityNote `json:"target_availability_notes,omitempty" serde:"default"`
 	// NoContainerEngine is the daemon's RuntimeAvailability.NoContainerEngine.
@@ -362,6 +386,24 @@ type ViewerLaunchFailure struct {
 	SessionID *string `json:"session_id,omitempty" serde:"default"`
 	// Error is why the launch failed, when the action recorded a reason.
 	Error *string `json:"error,omitempty" serde:"default"`
+}
+
+// launchFailuresDrawn is a copy of failures as a browser draws them: each
+// error, which a provisioning tool may have written, has its controls escaped
+// in place (core.VisibleReport). failures itself stays raw, because `mj wait`
+// reports the error as written. A nil list stays nil.
+func launchFailuresDrawn(failures []ViewerLaunchFailure) []ViewerLaunchFailure {
+	if failures == nil {
+		return nil
+	}
+	drawn := slices.Clone(failures)
+	for i := range drawn {
+		if text := drawn[i].Error; text != nil {
+			escaped := core.VisibleReport(*text)
+			drawn[i].Error = &escaped
+		}
+	}
+	return drawn
 }
 
 // ViewerKeptEnvironment is the size and attached directories of the
@@ -675,6 +717,13 @@ func ViewerSnapshotFromConfigRecords(
 			disabledProfileIDs[id] = struct{}{}
 		}
 	}
+	targetRefusals := map[string]core.Refusal{}
+	for id := range config.Targets {
+		_, err := config.EnsureTargetEnabled(id)
+		if refusal, refused := core.RefusalOf(err); refused {
+			targetRefusals[id] = refusal
+		}
+	}
 	var viewerTargets []ViewerTarget
 	for id, target := range config.EnabledTargets() {
 		viewerTarget := ViewerTarget{
@@ -714,7 +763,7 @@ func ViewerSnapshotFromConfigRecords(
 		for _, repository := range bundle.Repositories {
 			viewerBundle.Repositories = append(viewerBundle.Repositories, ViewerRepository{
 				ID:          repository.ID,
-				Github:      cloneStringPointer(repository.Github),
+				Github:      repository.DisplayGithub(),
 				Destination: repository.Destination,
 			})
 		}
@@ -747,6 +796,7 @@ func ViewerSnapshotFromConfigRecords(
 		Sessions:                sessions,
 		Profiles:                profiles,
 		DisabledProfileIDs:      disabledProfileIDs,
+		TargetRefusals:          targetRefusals,
 		Targets:                 viewerTargets,
 		Bundles:                 bundles,
 		ReviewConfig: ViewerReviewConfig{
@@ -812,8 +862,8 @@ type ViewerSession struct {
 	OracleChoice         *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	ReviewTrigger        core.ReviewTrigger   `json:"review_trigger" serde:"default"`
 	ReviewCount          int                  `json:"review_count" serde:"default"`
-	// ReviewUnavailable is why review cannot run for this session, when it
-	// cannot.
+	// Reasons for unavailable actions, worded for each reader in shownIn.
+	PushUnavailable   *string `json:"push_unavailable,omitempty" serde:"default"`
 	ReviewUnavailable *string `json:"review_unavailable,omitempty" serde:"default"`
 	// ReviewUnavailableWords is ReviewUnavailable in pieces: each delivery
 	// words it in the language of the client it goes to (shownIn). Not on
@@ -1464,6 +1514,8 @@ type ViewerRepository struct {
 // harness never advertised the option a control would change. Rust:
 // deny_unknown_fields.
 type ViewerSessionCapabilities struct {
+	StartReview  bool `json:"start_review" serde:"default"`
+	PushBranch   bool `json:"push_branch" serde:"default"`
 	ClearContext bool `json:"clear_context" serde:"default"`
 	Open         bool `json:"open"`
 	// ReadHistory is a stopped sub-agent whose stored conversation can be read
@@ -1490,7 +1542,8 @@ type ViewerSessionCapabilities struct {
 	SetPlanMode bool `json:"set_plan_mode"`
 	// ChangeWorkspace moves the session, and the sub-agents under it, to
 	// another workspace.
-	ChangeWorkspace bool `json:"change_workspace" serde:"default"`
+	ChangeWorkspace       bool `json:"change_workspace" serde:"default"`
+	RetryContainerUpgrade bool `json:"retry_container_upgrade,omitempty" serde:"default"`
 	// ContainerSettings records the session's container size overrides and
 	// attached directories. Only a session whose target runs in a container
 	// has these, and they apply the next time its container is created.
@@ -1584,8 +1637,11 @@ func clonePointer[T any](value *T) *T {
 //
 // The browser draws that text as it is, and a browser shows an escape
 // sequence's payload and reorders text around a bidirectional control. So the
-// agent's text in the questions and the card's form is drawn as the terminal
-// draws it (ElicitationRequest.Drawn); IDs and answers stay as written.
+// agent's text in the questions, the card's form and the review is drawn as
+// the terminal draws it (ElicitationRequest.Drawn, ViewerTurnReview.drawn),
+// and the launch error, a report whose exact characters matter, has its
+// controls escaped in place (core.VisibleReport); IDs and answers stay as
+// written.
 func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 	shown := *s
 	if requests := core.ElicitationsIn(s.PendingElicitations, l); requests != nil {
@@ -1606,15 +1662,35 @@ func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 		shown.NotificationCard = &worded
 	}
 	if s.TurnReview != nil {
-		worded := s.TurnReview.In(l)
-		shown.TurnReview = &worded
+		drawn := s.TurnReview.In(l).drawn()
+		shown.TurnReview = &drawn
 	}
-	if s.LaunchError != nil && s.LaunchErrorWords != nil {
-		worded := s.LaunchErrorWords.In(l)
-		shown.LaunchError = &worded
+	if s.LaunchError != nil {
+		text := *s.LaunchError
+		if s.LaunchErrorWords != nil {
+			text = s.LaunchErrorWords.In(l)
+		}
+		drawn := core.VisibleReport(text)
+		shown.LaunchError = &drawn
+	}
+	switch s.Verdict.PushBranch {
+	case wiretypes.SessionOfferTransitioning:
+		reason := wiretypes.SessionTransitionReason().In(l)
+		shown.PushUnavailable = &reason
+	case wiretypes.SessionOfferNoLiveCheckout:
+		reason := l.F("session %s has no live target; resume it first", s.ID)
+		shown.PushUnavailable = &reason
+	case wiretypes.SessionOfferActive:
+		reason := l.T("this session is running a turn; cancel or wait for it before pushing")
+		shown.PushUnavailable = &reason
+	default:
+		shown.PushUnavailable = nil
 	}
 	if s.ReviewUnavailable != nil && s.ReviewUnavailableWords != nil {
 		worded := s.ReviewUnavailableWords.In(l)
+		shown.ReviewUnavailable = &worded
+	} else if reason := s.Verdict.StartReview.ReviewReason(); reason != nil {
+		worded := reason.In(l)
 		shown.ReviewUnavailable = &worded
 	}
 	// The notice is the launch error the Move owns (WithPublicFailure), so
@@ -1622,8 +1698,8 @@ func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 	// every reader.
 	if recovery := s.MoveRecovery; recovery != nil && recovery.FailureNotice != nil {
 		copied := *recovery
-		worded := s.LaunchErrorWords.WordedAs(*recovery.FailureNotice, l)
-		copied.FailureNotice = &worded
+		drawn := core.VisibleReport(s.LaunchErrorWords.WordedAs(*recovery.FailureNotice, l))
+		copied.FailureNotice = &drawn
 		shown.MoveRecovery = &copied
 	}
 	return shown

@@ -28,6 +28,14 @@ type GithubConfig struct {
 	Watch GithubWatchConfig `json:"watch" toml:"watch"`
 }
 
+// WithholdsCredentials is the GitHub credential policy a new session records
+// (SessionRecord.NoGithubCredentials) when its request asks for requested:
+// withheld when the request asks, or when sessions do not share GitHub
+// credentials. A child passes its parent's opt-out as part of requested.
+func (g GithubConfig) WithholdsCredentials(requested bool) bool {
+	return requested || !g.SessionCredentials
+}
+
 // DefaultGithubConfig is GithubConfig's Default.
 func DefaultGithubConfig() GithubConfig {
 	return GithubConfig{SessionCredentials: true, Watch: DefaultGithubWatchConfig()}
@@ -140,6 +148,12 @@ type GithubAppConfig struct {
 	// TokenPermissions is the complete permission grant requested by
 	// `mj github-token`. Nil keeps the installation's full permission grant.
 	TokenPermissions *GithubPermissionSet `json:"token_permissions,omitempty" toml:"token_permissions,omitempty"`
+}
+
+// IdentityKey identifies the complete App configuration without exposing
+// its private key path or installation and permission settings in logs.
+func (g GithubAppConfig) IdentityKey() string {
+	return sha256JSONHex(g, "GitHub App configuration serializes")
 }
 
 // UnmarshalJSON requires `app_id` and `private_key_path`, as serde does.

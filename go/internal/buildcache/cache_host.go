@@ -439,7 +439,9 @@ func (h CacheHost) commandWithAgentForwarding(remote []string, purpose string) c
 	}
 	forwarded := *h.SSH
 	forwarded.SSHArgs = append(append([]string{}, h.SSH.SSHArgs...), "-o", "ForwardAgent=yes")
-	return CacheHost{SSH: &forwarded}.Command(remote, purpose)
+	// The forwarded copy is a different connection to ssh, but the same
+	// account and disk: a full disk it finds is the original's.
+	return CacheHost{SSH: &forwarded}.Command(remote, purpose).WithStorageOwner(h.SSH)
 }
 
 func sshAgentForwardingIsConfigured(ssh *core.SshTarget) bool {

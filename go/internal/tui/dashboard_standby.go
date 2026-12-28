@@ -159,6 +159,10 @@ func (d *DashboardState) verdict(sessionID string) wiretypes.SessionVerdict {
 	return sessionVerdict(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
 }
 
+func (d *DashboardState) StartReviewOffer(id string) wiretypes.SessionOffer {
+	return d.verdict(id).StartReview
+}
+
 func (d *DashboardState) verdictOK(sessionID string) (wiretypes.SessionVerdict, bool) {
 	return sessionVerdictOK(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
 }
@@ -202,9 +206,19 @@ func (d *DashboardState) stoppedNotificationRow(sessionID string) bool {
 		d.isListedTopLevelSession(session, session.WorkspaceID)
 }
 
+func recoveryRefusal(id string, verdict wiretypes.SessionVerdict) string {
+	if refusal, ok := verdict.RecoveryHold().Refusal(id, verdict.Transition); ok {
+		return refusal.MessageIn(l10n.Current())
+	}
+	return ""
+}
+
 // The actions menu can be available even when a configuration failure
 // has no recorded failure to dismiss.
 func (d *DashboardState) stoppedFailureGuidance(sessionID string) string {
+	if refusal := recoveryRefusal(sessionID, d.verdict(sessionID)); refusal != "" {
+		return refusal
+	}
 	hints := []string{l10n.T("Sessions")}
 	enter := d.keyLabels(CommandIdOpenSession)
 	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil && len(enter) > 0 {

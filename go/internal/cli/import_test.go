@@ -269,7 +269,7 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, choice := range choices {
+	for i, choice := range choices {
 		choice := choice
 		imported, ok := importWith(dashboardImportSafety{projectRoot: nil, accepted: true, createManagedWorktree: &choice}).(dashboardImportTaskResultImported)
 		if !ok {
@@ -278,6 +278,22 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 		record, found := imported.success.controller.State.Sessions.Get(imported.success.sessionID)
 		if !found {
 			t.Fatalf("session %s is not in the controller state", imported.success.sessionID)
+		}
+		metadata := imported.success.bundle
+		if i > 0 {
+			if _, configured := config.Bundles[record.BundleID]; !configured {
+				t.Fatalf("expected to reuse project %q", record.BundleID)
+			}
+			if metadata != nil {
+				t.Fatalf("configured project %q sent metadata %+v", record.BundleID, metadata)
+			}
+		} else {
+			definition := imported.success.controller.Config.Bundles[record.BundleID]
+			if metadata == nil || metadata.BundleID != record.BundleID || !reflect.DeepEqual(metadata.Bundle, definition) {
+				t.Fatalf("metadata = %+v, want synthesized project %q %+v", metadata, record.BundleID, definition)
+			}
+			// The next import should reuse this project.
+			config.ReplaceBundle(record.BundleID, definition)
 		}
 		if record.CreateManagedWorktree == nil || *record.CreateManagedWorktree != choice {
 			t.Fatalf("create_managed_worktree = %v, want %v", record.CreateManagedWorktree, choice)
@@ -303,6 +319,17 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 		if saved.CreateManagedWorktree == nil || *saved.CreateManagedWorktree != choice {
 			t.Fatalf("saved create_managed_worktree = %v, want %v", saved.CreateManagedWorktree, choice)
 		}
+	}
+
+	destination := filepath.Join(directory, "relocated")
+	relocated, ok := importWith(dashboardImportSafety{projectRoot: &destination, accepted: true}).(dashboardImportTaskResultImported)
+	if !ok {
+		t.Fatal("relocated import must complete")
+	}
+	success := relocated.success
+	record, found := success.controller.State.Sessions.Get(success.sessionID)
+	if !found || record.Project == nil || success.bundle == nil || success.bundle.BundleID != record.BundleID || !reflect.DeepEqual(success.bundle.Bundle, record.Project.Bundle) {
+		t.Fatalf("expected metadata for relocated session %s, got %+v", success.sessionID, success.bundle)
 	}
 
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("modified\n"), 0o644); err != nil {

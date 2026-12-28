@@ -61,11 +61,10 @@ fi
 const awsAllocatedCapacityScript = `
 awk '/^MemTotal:/ { printf "memory.total=%.0f\n", $2 * 1024 }' /proc/meminfo
 printf 'logical.cores=%s\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
-df -B1 -P -- "$1" | awk 'NR == 2 { print "disk.total=" $2 }'
 `
 
-// ec2StoragePaths is where Mjolnir writes on an EC2 instance besides its
-// workspace.
+// ec2StoragePaths is where Mjolnir writes on an EC2 instance besides the paths
+// of its sessions.
 var ec2StoragePaths = [5]string{
 	core.RemoteWorkersDirectory,
 	core.RemoteProfilesDirectory,
@@ -91,26 +90,26 @@ func SSHHostStorageCommand(ssh *core.SshTarget, storagePaths []string) core.Comm
 	return core.SSHCommand(core.SshTrafficClassControl, ssh, words).WithPurpose("measure deployment host free space")
 }
 
-// SSHNitroHostCapacityCommand is SSHHostCapacityCommand for a host that runs
-// Nitro sandboxes: the same sample, then the engine's report appended as one
-// `microvm.info=<json>` line.
+// SSHNitroHostCapacityCommand is SSHHostCapacityCommand for a host with
+// Nitro sandbox targets: the same sample, then the sandbox memory pool from
+// the Nitro Enclaves driver as `memory.pool.total=` and `memory.pool.free=`
+// lines, in bytes.
 //
-// Sandbox memory comes from the pool reserved at boot, not from what the
-// host has free, so the pool is the host's total for admission. The engine
-// is optional here: before the first session installs it, this reports the
-// host's own totals, and the next sample after that corrects them. A probe
-// that required the engine would refuse the very launch that installs it.
-// Only an absent engine is optional: an installed engine that cannot report
-// fails the sample, rather than passing physical memory off as the pool.
+// Sandbox memory comes from the pool reserved at boot, so the pool is the
+// sandboxes' budget for admission. The driver's counters are host-wide and
+// readable by every user, so every login reports the same pool, whatever it
+// runs and whether or not the engine is installed. A host without the
+// driver's memory pool reports physical memory alone; a memory pool whose
+// counters cannot be read fails the sample, rather than passing physical
+// memory off as the pool.
 func SSHNitroHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
 	command := SSHHostCapacityCommand(ssh)
-	engine := core.EngineShellWords(core.MicrovmEngine)
 	if len(command.Args) == 0 {
 		panic("an SSH command ends with the remote command line")
 	}
 	last := len(command.Args) - 1
-	command.Args[last] = fmt.Sprintf(`%s && if [ -e "$HOME/%s" ]; then info=$(%s info --format json) || exit 1; printf 'microvm.info=%%s\n' "$(printf '%%s' "$info" | tr -d '\n')"; fi`,
-		command.Args[last], core.MicrovmEngineWorker, engine)
+	command.Args[last] = fmt.Sprintf(`%[1]s && if [ -d %[2]s/mem_pool ]; then total=$(cat %[2]s/mem_pool/total) && free=$(cat %[2]s/mem_pool/free) || exit 1; printf 'memory.pool.total=%%s\nmemory.pool.free=%%s\n' "$total" "$free"; fi`,
+		command.Args[last], core.NitroEnclavesSysfs)
 	return command
 }
 
@@ -145,16 +144,12 @@ printf '%s\n' "$cpu" | awk '
 printf 'logical.cores=%s\n' "$cores"
 `
 
+// AWSAllocatedCapacityCommand samples the instance's CPU and memory totals.
 func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
 	if locator.Kind != core.TargetsTargetLocatorAwsEc2 {
 		return core.CommandSpec{}, errors.New("AWS allocated-capacity probes require an EC2 locator")
 	}
-	args := []string{
-		"sh", "-c",
-		awsAllocatedCapacityScript + "\n" + core.StorageProbeScript,
-		"sh", locator.Workspace,
-	}
-	args = append(args, ec2StoragePaths[:]...)
+	args := []string{"sh", "-c", awsAllocatedCapacityScript}
 	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "sample EC2 allocated capacity")
 }
 
@@ -205,13 +200,23 @@ func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	if err != nil {
 		return core.DeploymentCapacityUsage{}, err
 	}
-	info, memoryPool := values["microvm.info"]
+	_, hasPoolTotal := values["memory.pool.total"]
+	_, hasPoolFree := values["memory.pool.free"]
+	memoryPool := hasPoolTotal || hasPoolFree
 	var physicalMemory *core.HostMemoryUsage
 	if memoryPool {
 		physicalMemory = &core.HostMemoryUsage{UsedBytes: used, TotalBytes: total}
-		if used, total, err = nitroPoolMemory(info); err != nil {
+		if total, err = parseRequiredU64(values, "memory.pool.total"); err != nil {
 			return core.DeploymentCapacityUsage{}, err
 		}
+		free, err := parseRequiredU64(values, "memory.pool.free")
+		if err != nil {
+			return core.DeploymentCapacityUsage{}, err
+		}
+		if free > total {
+			return core.DeploymentCapacityUsage{}, errors.New("capacity probe reported more free sandbox pool memory than the pool holds")
+		}
+		used = total - free
 	}
 	var instanceType *string
 	if value, ok := values["ec2.instance_type"]; ok && value != "" {
@@ -241,7 +246,7 @@ func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	}, nil
 }
 
-func ParseAWSAllocatedCapacity(output []byte, host string) (core.DeploymentCapacityUsage, error) {
+func ParseAWSAllocatedCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	values := parseKeyValues(output)
 	memoryTotal, err := parseRequiredU64(values, "memory.total")
 	if err != nil {
@@ -251,15 +256,10 @@ func ParseAWSAllocatedCapacity(output []byte, host string) (core.DeploymentCapac
 	if err != nil {
 		return core.DeploymentCapacityUsage{}, err
 	}
-	disk, err := parseRequiredU64(values, "disk.total")
-	if err != nil {
-		return core.DeploymentCapacityUsage{}, err
-	}
 	return core.DeploymentCapacityUsage{
 		MemoryTotalBytes: memoryTotal,
 		LogicalCores:     cores,
-		DiskTotalBytes:   &disk,
-		Storage:          StorageSamples(output, host),
+		Storage:          []core.HostStorageSample{},
 	}, nil
 }
 

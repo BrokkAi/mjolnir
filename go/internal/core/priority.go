@@ -280,12 +280,19 @@ func (a *PriorityActivity) Drawn() *PriorityActivity {
 // (the headline, the form's message, and the answer's choice and note). An
 // agent, an MCP server or the guardian model wrote those texts, and a
 // sequence's payload would otherwise draw as visible text or reorder what the
-// person reads. IDs and references stay as received: they are keys, not
-// labels. So does the launch error, which is not agent text. The item itself
-// stays raw, because the TUI and the guardian read it as written.
+// person reads. The launch error, which a provisioning tool may have written,
+// is a report whose exact characters matter, so VisibleReport escapes its
+// controls in place instead. IDs and references stay as received: they are
+// keys, not labels. The item itself stays raw, because the TUI and the
+// guardian read it as written.
 func (i *PriorityItem) Drawn() PriorityItem {
 	drawn := *i
 	drawn.Headline = SanitizeTerminalText(i.Headline)
+	if launch := i.Launch; launch != nil {
+		copied := *launch
+		copied.Error = VisibleReport(launch.Error)
+		drawn.Launch = &copied
+	}
 	if form := i.Form; form != nil {
 		copied := *form
 		copied.Message = SanitizeTerminalText(form.Message)

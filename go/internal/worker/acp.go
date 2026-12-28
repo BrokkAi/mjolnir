@@ -312,21 +312,6 @@ func WorkerExitCause(err error) string {
 	return cause
 }
 
-// hiddenContextBlock is the first block of a prompt the relay attached
-// controller-only context to (project memory, shell results, a hand-off): an
-// embedded resource named core.HiddenPromptContextURI. promptForHarness
-// decides the form the harness's bridge receives.
-func hiddenContextBlock(text string) schema.ContentBlock {
-	return schema.ContentBlock{
-		Kind: schema.ContentBlockKindResource,
-		Resource: &schema.EmbeddedResource{
-			Resource: schema.EmbeddedResourceResource{
-				TextResourceContents: &schema.TextResourceContents{Text: text, URI: core.HiddenPromptContextURI},
-			},
-		},
-	}
-}
-
 // promptForHarness is a prompt as the harness's bridge receives it.
 //
 // Codex receives the hidden context as the embedded resource. codex-acp
@@ -1176,7 +1161,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 				var outcome reloadOutcome
 				outcome, notification = awaitHarnessReloadApplied(reporting, events, restarting, applied)
 				if notification == nil {
-					spec.RestorePlan = spec.ResumeSession != nil && outcome.restorePlan
+					spec.RestorePlan = outcome.restorePlan
 					switch {
 					case outcome.failure != nil:
 						if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
@@ -1225,7 +1210,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 		unlock()
 		if openedSession != nil {
 			spec.ContextRestore = nil
-			spec.RestorePlan = false
+			spec.RestorePlan = ""
 			if !openedSession.resumed {
 				// session/new establishes the proof for this new identity,
 				// including when it just replaced another unused thread.
@@ -1427,20 +1412,19 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 // environment, its working directory, and piped standard streams.
 func startBridgeProcess(ctx context.Context, spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	launchError := func(err error) error {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
-			if info, statErr := os.Stat(spec.Cwd); statErr != nil || !info.IsDir() {
-				return fmt.Errorf("ACP bridge working directory %s does not exist or is not a directory: %s",
-					spec.Cwd, acpIOError(err))
-			}
+		switch {
+		case core.IsProgramNotFound(err):
 			return fmt.Errorf("ACP bridge executable %s was not found while starting in working directory %s: %s",
 				spec.Command, spec.Cwd, acpIOError(err))
+		case errors.Is(err, fs.ErrNotExist):
+			// The start found its program, so what is missing is the
+			// directory it changes to.
+			return fmt.Errorf("ACP bridge working directory %s does not exist or is not a directory: %s",
+				spec.Cwd, acpIOError(err))
 		}
 		return fmt.Errorf("launch ACP bridge %s in working directory %s: %s", spec.Command, spec.Cwd, acpIOError(err))
 	}
-	program, err := bridgeExecutable(spec.Command, spec.Environment)
-	if err != nil {
-		return nil, nil, nil, nil, launchError(err)
-	}
+	program, lookupErr := bridgeExecutable(spec.Command, spec.Environment)
 	stdinRead, stdinWrite, err := os.Pipe()
 	if err != nil {
 		return nil, nil, nil, nil, launchError(err)
@@ -1460,6 +1444,10 @@ func startBridgeProcess(ctx context.Context, spec *LaunchSpec, extraArgs ...stri
 	}
 	command := exec.Command(program, append(slices.Clone(spec.Args), extraArgs...)...)
 	command.Args[0] = spec.Command
+	if lookupErr != nil {
+		// A program found nowhere fails to start, which marks it missing.
+		command.Err = lookupErr
+	}
 	command.Env = workerRuntimeEnvironmentList(spec.Environment)
 	command.Dir = spec.Cwd
 	command.Stdin = stdinRead
@@ -1619,8 +1607,9 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	stderrDone := make(chan stderrTail, 1)
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				stderrDone <- stderrTail{err: fmt.Errorf("ACP stderr collector task failed: %v", recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("ACP stderr collector task panicked", "panic", p.Error(), "stack", p.Stack)
+				stderrDone <- stderrTail{err: fmt.Errorf("ACP stderr collector task failed: %v", p)}
 			}
 		}()
 		tail, err := readStderrTail(stderr)

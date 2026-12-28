@@ -71,7 +71,7 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	catalog := profilecatalog.NewProfileCatalog(ctx)
 	executor := moveSessionRecordingExecutor()
 	bare := "local-bare"
-	preparation, err := ctl.PrepareMoveSessionControlled(ctx, catalog, core.MoveSelection{SessionID: record.ID, TargetTemplateID: &bare, ClearResourceAllocation: true, SkipKeepPaths: []string{}}, executor, nil)
+	preparation, err := ctl.PrepareMoveSessionControlled(ctx, catalog, core.MoveSelection{SessionID: record.ID, TargetTemplateID: &bare, ClearResourceAllocation: true, SkipKeepPaths: []string{}}, executor, nil, nil)
 	moveSessionMust(t, err)
 	wire, err := json.Marshal(preparation)
 	moveSessionMust(t, err)
@@ -94,7 +94,7 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 			purpose := ""
 			executor.FailPurpose = &purpose
 		}
-	}, controller.LifecycleWorker{})
+	}, controller.LifecycleWorker{}, nil)
 	moveSessionMust(t, err)
 	want := "interrupted"
 	if flow == "cancelled" || flow == "failed" {

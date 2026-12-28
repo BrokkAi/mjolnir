@@ -8,12 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,7 +185,7 @@ func TestDockerDesktopAttachmentsAreMountedReadOnlyAndReported(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.HasPrefix(notices[0], "Mounted /Users/dev/project read-only: Docker runs in a VM") {
+	if !strings.HasPrefix(notices[0].English(), "Mounted /Users/dev/project read-only: Docker runs in a VM") {
 		t.Fatalf("%q", notices)
 	}
 }
@@ -222,7 +226,7 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("%s: %q", id, notices)
 		}
-		if !strings.Contains(notices[0], reason) {
+		if !strings.Contains(notices[0].English(), reason) {
 			t.Fatalf("%s: %q", id, notices)
 		}
 		if mounts[0].Access != core.MountAccessRo {
@@ -257,7 +261,7 @@ func TestNitroAcceptsAttachedDirectoriesItLeavesOut(t *testing.T) {
 	requireNoError(t, err)
 	mounts := []core.AdditionalMount{{Source: "/opt/cache", Destination: "/mnt/cache", Access: core.MountAccessRo}}
 	notices := dropNitroHostDirectories(&target, &mounts)
-	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0], "/opt/cache") {
+	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0].English(), "/opt/cache") {
 		t.Fatalf("mounts %v, notices %q", mounts, notices)
 	}
 }
@@ -275,7 +279,7 @@ func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.Contains(notices[0], "Mounted /nfs/share read-only: the overlay is unreliable on nfs (network filesystem)") {
+	if !strings.Contains(notices[0].English(), "Mounted /nfs/share read-only: the overlay is unreliable on nfs (network filesystem)") {
 		t.Fatalf("%q", notices)
 	}
 	bundle := probeBundle()
@@ -308,7 +312,7 @@ func TestAProbeThatCannotAnswerKeepsTheOverlayAndSaysSo(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.Contains(notices[0], "keep the copy-on-write overlay") || !strings.Contains(notices[0], "cannot read file system information") {
+	if !strings.Contains(notices[0].English(), "keep the copy-on-write overlay") || !strings.Contains(notices[0].English(), "cannot read file system information") {
 		t.Fatalf("%q", notices)
 	}
 	bundle := probeBundle()
@@ -849,7 +853,7 @@ func TestStartupCleanupNotifiesOnceAcrossRetries(t *testing.T) {
 	requireNoError(t, controller.Config.Save())
 	cleanup := func(executor core.CommandExecutor) error {
 		return store.WorkerTestScope(t.Context(), childID, func(ctx context.Context) error {
-			return controller.CleanupFailedStartupControlled(ctx, childID, executor)
+			return controller.CleanupFailedStartupControlled(ctx, childID, executor, nil)
 		})
 	}
 	checkNotice := func() {
@@ -885,7 +889,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	controller, childID := startupCleanupFixture(t, false)
 	stop := provRecordingExecutorFailing("stop Mjolnir worker daemon")
 	err := store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.CleanupFailedStartupControlled(ctx, childID, stop)
+		return controller.CleanupFailedStartupControlled(ctx, childID, stop, nil)
 	})
 	if err == nil {
 		t.Fatal("a failed stop finished the startup")
@@ -913,7 +917,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	}
 	cleanup := &durableStateAtCleanup{sessionID: childID}
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return recovered.CleanupFailedStartupControlled(ctx, childID, cleanup)
+		return recovered.CleanupFailedStartupControlled(ctx, childID, cleanup, nil)
 	}))
 	for _, seen := range cleanup.observed() {
 		if seen.state != core.SessionStateStartupCleanup {
@@ -1177,7 +1181,7 @@ func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
 	commands = nil
 	mu.Unlock()
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.CleanupFailedStartupControlled(ctx, childID, executor)
+		return controller.CleanupFailedStartupControlled(ctx, childID, executor, nil)
 	}))
 	assertStopThenRemove("terminal cleanup")
 }
@@ -1263,7 +1267,7 @@ func TestFailedOwnedChildStartupRetiresItsEnvironmentAndKeepsTheRelation(t *test
 	controller, childID := startupCleanupFixture(t, true)
 	stop := provRecordingExecutorSucceeding()
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.CleanupFailedStartupControlled(ctx, childID, stop)
+		return controller.CleanupFailedStartupControlled(ctx, childID, stop, nil)
 	}))
 	durable, err := ControllerLoad()
 	requireNoError(t, err)
@@ -1401,6 +1405,9 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 		{"a provider the profile selects over the target's", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, vertex, "Refresh the Microsoft Foundry credentials used by the profile"},
 		{"the provider both select", core.HarnessKindClaude, vertex, vertex, "Refresh the Google Vertex AI credentials used by the profile"},
 		{"a provider the profile selects", core.HarnessKindClaude, vertex, nil, "Refresh the Google Vertex AI credentials used by the profile"},
+		{"Mantle the target selects", core.HarnessKindClaude, nil, map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "The target's environment selects Amazon Bedrock (Mantle)"},
+		{"Claude Platform key in the target", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace"}, map[string]string{"ANTHROPIC_AWS_API_KEY": "s3cret-target"}, "Update ANTHROPIC_AWS_API_KEY in the target's environment"},
+		{"Mantle auth skipped despite key", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "AWS_BEARER_TOKEN_BEDROCK": "s3cret-profile"}, map[string]string{"CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}, "Check CLAUDE_CODE_SKIP_MANTLE_AUTH in the target's environment"},
 		{"Bedrock the target selects", core.HarnessKindClaude, nil, bedrock, "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"},
 		{"a Bedrock key in the target", core.HarnessKindClaude, nil, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "s3cret-target"}, "Update AWS_BEARER_TOKEN_BEDROCK in the target's environment in Settings > Runtimes"},
 		{"AWS variables in the target", core.HarnessKindClaude, bedrock, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
@@ -1616,6 +1623,58 @@ func TestALaunchRefusesACodexProfileWithoutItsLogin(t *testing.T) {
 	}
 }
 
+// The worker removes the GitHub Enterprise token variables only from a session
+// that withholds GitHub credentials, so a custom provider whose env_key is one
+// of them, supplied by the target, is refused for that session's provisioning
+// and for a reviewer launched from it, and accepted for any other (#3378).
+func TestProvisioningAndReviewerLaunchApplyTheSessionsGithubCredentialPolicyToTheProfilesKey(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, name := range core.GithubAuthenticationEnvironment {
+		t.Setenv(name, "")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	box := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+		Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})}}
+	// A reviewer registers as a child, which also withholds credentials when
+	// the configuration does; provisioning reads the session's own record.
+	for _, tc := range []struct {
+		name                                       string
+		noGithubCredentials, configWithholds       bool
+		provisioningRefused, reviewerLaunchRefused bool
+	}{
+		{"session with credentials", false, false, false, false},
+		{"session without credentials", true, false, true, true},
+		{"configuration withholds", false, true, false, true},
+	} {
+		c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+		c.Config.Github.SessionCredentials = !tc.configWithholds
+		c.Config.Targets = map[string]core.TargetTemplate{"box": box}
+		c.Config.Profiles = map[string]core.HarnessProfile{"codex": profile}
+		session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "codex", HarnessKind: core.HarnessKindCodex, NoGithubCredentials: tc.noGithubCredentials}
+		c.State.Sessions.Insert(session.ID, *session)
+		refusedForKey := func(err error) bool {
+			return err != nil && strings.Contains(strings.Join(core.ErrorChain(err), " "), "withholds GitHub credentials")
+		}
+		// Later steps need an engine this test does not have; only the
+		// profile's key is in question.
+		_, err := c.prepareProvisioningPlan(session.ID, session, nil, core.FixedGithubToken(nil))
+		if got := refusedForKey(err); got != tc.provisioningRefused {
+			t.Errorf("%s: provisioning refused for the key = %v: %v", tc.name, got, err)
+		}
+		runtime := core.TargetRuntimeSettingsFromTemplate(box)
+		c.State.Sessions.GetMut(session.ID).TargetRuntime = &runtime
+		_, err = c.ReviewerLaunchConfig(session.ID, "codex", 1, nil)
+		if got := refusedForKey(err); got != tc.reviewerLaunchRefused {
+			t.Errorf("%s: reviewer launch refused for the key = %v: %v", tc.name, got, err)
+		}
+	}
+}
+
 // Claude Code uses a cloud provider the environment selects ahead of any
 // login, and the session's host decides which spelling of the switch counts.
 func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
@@ -1627,8 +1686,8 @@ func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
 	}{
 		{map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, core.SshHostOsPosix, "Refresh the Google Vertex AI credentials used by the profile"},
 		{map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, core.SshHostOsPosix, "Refresh the Microsoft Foundry credentials used by the profile"},
-		{map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_USE_VERTEX": "1"}, core.SshHostOsPosix, "Refresh the Amazon Bedrock (Mantle) credentials used by the profile"},
-		{map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, core.SshHostOsPosix, "Refresh the Claude Platform on AWS credentials used by the profile"},
+		{map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_USE_VERTEX": "1"}, core.SshHostOsPosix, "Refresh the AWS credentials used by the profile for Amazon Bedrock (Mantle)"},
+		{map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, core.SshHostOsPosix, "Set ANTHROPIC_AWS_WORKSPACE_ID for Claude Platform on AWS"},
 		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsWindows, "Refresh the Google Vertex AI credentials used by the profile"},
 		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsPosix, signIn},
 	} {
@@ -1643,6 +1702,58 @@ func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
 		got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
 		if !strings.Contains(got, tc.want) || strings.Contains(got, signIn) != (tc.want == signIn) {
 			t.Fatalf("%v on %v: %s", tc.environment, tc.os, got)
+		}
+	}
+}
+
+func TestStartupCleanupAWSRetries(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_STARTUP_AWS", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if action := r.FormValue("Action"); action != "TerminateInstances" {
+			t.Errorf("unexpected action %s", action)
+		}
+		n := requests.Add(1)
+		code := "UnauthorizedOperation"
+		if n == 3 {
+			code = "AuthFailure"
+		}
+		id := fmt.Sprintf("req-%d", n)
+		w.Header().Set("x-amzn-RequestId", id)
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `<Response><Errors><Error><Code>%s</Code><Message>denied</Message></Error></Errors><RequestID>%s</RequestID></Response>`, code, id)
+	}))
+	defer server.Close()
+	configureCleanupEC2(t, server)
+	controller, childID := startupCleanupFixtureOn(t, true, func(id string) core.TargetLocator {
+		return core.TargetLocatorAwsEc2{InstanceID: "i-" + id[:17], Address: ctlStr("fixture")}
+	})
+	controller.Config.Targets["podman"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+	requireNoError(t, controller.Config.Save())
+	var failures core.FailureLog
+	var logs cleanupLogBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	for i, want := range []string{"WARN", "DEBUG", "WARN"} {
+		err := store.WorkerTestScope(t.Context(), childID, func(ctx context.Context) error {
+			return controller.CleanupFailedStartupControlled(ctx, childID, provRecordingExecutorSucceeding(), &failures)
+		})
+		if !errors.Is(err, core.ErrRetryScheduled) {
+			t.Fatalf("expected retry, got %v", err)
+		}
+		const message = "failed startup cleanup remains pending; retry in 30s"
+		if logs.count(message) != i+1 || logs.count(message, "level="+want, fmt.Sprintf("req-%d", i+1)) != 1 {
+			t.Errorf("want %s on attempt %d, got %d warnings and %d debug lines: %v", want, i+1, logs.count(message, "level=WARN"), logs.count(message, "level=DEBUG"), err)
+		}
+		notices, err := store.LoadSessionNotices(childID)
+		requireNoError(t, err)
+		if len(notices) != 1 {
+			t.Errorf("notices: %+v", notices)
 		}
 	}
 }

@@ -53,9 +53,13 @@ const (
 // AcpSessionSurface is the ACP controls and commands available to one live
 // session.
 type AcpSessionSurface struct {
-	harnessKind           *HarnessKind
-	configOptions         []schema.SessionConfigOption
-	sessionModes          *schema.SessionModeState
+	harnessKind   *HarnessKind
+	configOptions []schema.SessionConfigOption
+	sessionModes  *schema.SessionModeState
+	// Keep the source key with the fallback so a legacy permission mode
+	// cannot become Codex's collaboration mode on a harness refresh.
+	modeOutsideCatalogue  *string
+	outsideModeKey        string
 	currentMode           *string
 	agentCommands         []schema.AvailableCommand
 	currentModel          *string
@@ -74,16 +78,17 @@ func AcpSessionSurfaceFromConfiguration(configuration map[string]any) AcpSession
 	}
 	// Rust: `.get("collaboration_mode").or_else(|| .get("mode")).and_then(as_str)`:
 	// a present non-string collaboration_mode hides mode.
-	var currentMode *string
+	key := "mode"
 	if _, ok := configuration["collaboration_mode"]; ok {
-		currentMode = text("collaboration_mode")
-	} else {
-		currentMode = text("mode")
+		key = "collaboration_mode"
 	}
+	currentMode := text(key)
 	return AcpSessionSurface{
-		currentMode:   currentMode,
-		currentModel:  text("model"),
-		currentEffort: text("effort"),
+		currentMode:          currentMode,
+		modeOutsideCatalogue: currentMode,
+		outsideModeKey:       key,
+		currentModel:         text("model"),
+		currentEffort:        text("effort"),
 	}
 }
 
@@ -112,14 +117,46 @@ func (s *AcpSessionSurface) ConfigOptions() []schema.SessionConfigOption {
 	return s.configOptions
 }
 
+// SetSessionModes takes the legacy session modes an agent reported live,
+// current mode included.
 func (s *AcpSessionSurface) SetSessionModes(modes *schema.SessionModeState) {
-	// The surface owns its copy, as Rust's by-value Option does:
-	// ApplyCurrentModeUpdate writes into it.
+	var current *string
+	if modes != nil {
+		mode := string(modes.CurrentModeID)
+		current = &mode
+	}
+	s.setSessionModes(modes, "mode", current)
+}
+
+// AdoptOperationalModes takes the session's modes from a relay snapshot's
+// operational state. Outside the catalogue, the relay fold owns the current
+// mode and keeps it in configuration. It leaves the mode out on purpose when
+// the catalogue drops the selector that set it, and when a fresh open or a
+// harness change forgets it, while the legacy list keeps its last current
+// mode. So the legacy list only says which modes are offered (#3201).
+func (s *AcpSessionSurface) AdoptOperationalModes(configuration map[string]string, modes *schema.SessionModeState) {
+	key := s.modeConfigKey()
+	current := OperationalSessionMode(configuration, s.configOptions, key)
+	if current != nil && ConfigCurrentValue(s.configOptions, key) != nil {
+		// Retain the resolved selector across refresh, but not after its removal.
+		if key == "mode" {
+			UpdateSessionModeOption(&s.configOptions, *current)
+		}
+		current = nil
+	}
+	s.setSessionModes(modes, key, current)
+}
+
+func (s *AcpSessionSurface) setSessionModes(modes *schema.SessionModeState, key string, current *string) {
+	// The surface owns its copy, as Rust's by-value Option does.
+	// modeOutsideCatalogue holds the current mode, so the copy carries none.
 	if modes != nil {
 		copied := *modes
+		copied.CurrentModeID = ""
 		modes = &copied
 	}
 	s.sessionModes = modes
+	s.outsideModeKey, s.modeOutsideCatalogue = key, current
 	s.syncPlanMode()
 }
 
@@ -127,19 +164,8 @@ func (s *AcpSessionSurface) ApplyCurrentModeUpdate(mode string) {
 	if s.modeConfigKey() == "collaboration_mode" {
 		return
 	}
-	if s.sessionModes != nil {
-		s.sessionModes.CurrentModeID = schema.SessionModeId(mode)
-	}
-	if s.planModeChangePending {
-		return
-	}
-	if ConfigCurrentValue(s.configOptions, s.modeConfigKey()) != nil {
-		// Claude can publish a mode change before its matching config-option
-		// update. Keep the selector authoritative when it exists.
-		s.syncPlanMode()
-	} else {
-		s.currentMode = &mode
-	}
+	s.outsideModeKey, s.modeOutsideCatalogue = "mode", &mode
+	s.syncPlanMode()
 }
 
 func (s *AcpSessionSurface) ApplyProjectedConfiguration(configuration map[string]any) {
@@ -343,7 +369,7 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 	case HarnessKindMuse:
 		// muse-acp 0.10 runs Plan read-only, and leaving it keeps the
 		// separate `approval_mode`; see ForwardsPlanCommand.
-		if s.exactConfigHasPlanPair("mode") {
+		if exactConfigHasPlanPair(s.configOptions, "mode") {
 			return PlanControlSetConfig{Key: "mode", Value: value}, nil
 		}
 		return failure(PlanControlErrorIncompatible)
@@ -352,7 +378,7 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 		// `mode` select whose normal value is not `default`, so Hel's plan
 		// toggle maps onto that value instead.
 		execution := s.executionModeID()
-		if s.exactConfigHasPair("mode", execution) {
+		if exactConfigHasPair(s.configOptions, "mode", s.planModeID(), execution) {
 			if active {
 				return PlanControlSetConfig{Key: "mode", Value: s.planModeID()}, nil
 			}
@@ -360,12 +386,12 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 		}
 		return failure(PlanControlErrorIncompatible)
 	case HarnessKindCodex:
-		if s.exactConfigHasPlanPair("collaboration_mode") {
+		if exactConfigHasPlanPair(s.configOptions, "collaboration_mode") {
 			return PlanControlSetConfig{Key: "collaboration_mode", Value: value}, nil
 		}
 		return failure(PlanControlErrorCodexIncompatible)
 	case HarnessKindClaude, HarnessKindKimi, HarnessKindAntigravity:
-		if s.exactConfigHasPlanPair("mode") {
+		if exactConfigHasPlanPair(s.configOptions, "mode") {
 			return PlanControlSetConfig{Key: "mode", Value: value}, nil
 		}
 		if s.advertisedPlanModes() {
@@ -387,15 +413,12 @@ func (s *AcpSessionSurface) syncPlanMode() {
 	if s.planModeChangePending {
 		return
 	}
-	if value := ConfigCurrentValue(s.configOptions, s.modeConfigKey()); value != nil {
-		s.currentMode = value
-	} else if s.harnessKind == nil || *s.harnessKind != HarnessKindCodex {
-		s.currentMode = nil
-		if s.sessionModes != nil {
-			mode := string(s.sessionModes.CurrentModeID)
-			s.currentMode = &mode
-		}
+	key := s.modeConfigKey()
+	outside := s.modeOutsideCatalogue
+	if key != s.outsideModeKey {
+		outside = nil
 	}
+	s.currentMode = sessionMode(key, s.configOptions, outside)
 }
 
 // carriesExecutionModeOnPlanSelector reports Claude, Kimi and Antigravity,
@@ -438,13 +461,12 @@ func (s *AcpSessionSurface) configHasPlanPair(key string) bool {
 	return option != nil && SelectContains(option, "plan") && SelectContains(option, "default")
 }
 
-func (s *AcpSessionSurface) exactConfigHasPlanPair(key string) bool {
-	return s.exactConfigHasPair(key, "default")
+func exactConfigHasPlanPair(options []schema.SessionConfigOption, key string) bool {
+	return exactConfigHasPair(options, key, "plan", "default")
 }
 
-func (s *AcpSessionSurface) exactConfigHasPair(key, other string) bool {
-	plan := s.planModeID()
-	return slices.ContainsFunc(s.configOptions, func(option schema.SessionConfigOption) bool {
+func exactConfigHasPair(options []schema.SessionConfigOption, key, plan, other string) bool {
+	return slices.ContainsFunc(options, func(option schema.SessionConfigOption) bool {
 		return string(option.ID) == key &&
 			SelectContains(&option, plan) &&
 			SelectContains(&option, other)

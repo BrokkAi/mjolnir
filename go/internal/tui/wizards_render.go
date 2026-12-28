@@ -447,6 +447,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	}
 	var stepHelp []chat.Line
 	var title string
+	var identity chat.ListIdentity
 	var choices []PickerChoice
 	var selected int
 	var control WizardControl
@@ -456,6 +457,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		choices = newWizardProfileRows(dashboard, &wizard.profilePicker)
 		selected = wizard.ProfileListSelected(dashboard)
 		control = WizardControlProfileList
+		identity = wizard.ProfileIdentity(dashboard)
 	case WizardStepBundle:
 		title = l10n.F(" New session · %s choose a project ", stepCounter(3, 4, targetHidden, wizard))
 		ids := bundleIDsByRecentCreation(config, dashboard.launchRecency)
@@ -481,12 +483,14 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		selected = wizard.bundleRow(dashboard)
 		control = WizardControlBundleList
+		identity = chat.ListKeys(ids...)
 	case WizardStepTarget:
 		var rows []PickerChoice
 		rows, stepHelp, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
 		title = l10n.F(" New session · %s target ", stepCounter(2, 4, targetHidden, wizard))
 		choices = rows
 		control = WizardControlTargetList
+		identity = chat.ListKeys(dashboard.offeredTargets()...)
 	default:
 		panic("the review, mount, bundle and project directory steps were rendered above")
 	}
@@ -541,6 +545,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		choices,
 		help,
 		PickerNavigation{
+			identity:    identity,
 			resources:   targetResources(dashboard, wizard),
 			hasBack:     wizard.HasBack(),
 			selected:    selected,
@@ -694,7 +699,7 @@ func renderNewWizardProjectDirectory(
 		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(detailsRow+index, 1))
 	}
 	for _, row := range recentRows {
-		form.Register(WizardControlRecentProject(row.index), chat.ControlKindButton{}, viewport.Row(row.start, row.height), true)
+		form.Register(WizardControlRecentProject(row.index), chat.ControlKindButton{Identity: chat.ListKeys(wizard.projectHistory[row.index])}, viewport.Row(row.start, row.height), true)
 	}
 	row := func(start int) uv.Rectangle { return viewport.Row(start, 1) }
 	chat.CheckboxRender(frame, row(choiceRow), l10n.T("Create a new GitHub repository here"), wizard.newRepository.enabled, ready, &form.Form, WizardControlNewRepository)
@@ -738,8 +743,8 @@ func renderNewWizardProjectDirectory(
 // gave it: the GitHub name, else the local path with the home directory
 // written as `~`.
 func repositorySource(repository *core.ProjectRepository) string {
-	if repository.Github != nil {
-		return *repository.Github
+	if source := repository.DisplayGithub(); source != nil {
+		return *source
 	}
 	if repository.Local == nil {
 		return repository.ID
@@ -1025,11 +1030,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		} else if view.preparationError != nil {
 			lines = append(lines, blank)
 			switch issue := view.preparationError.(type) {
-			case PreparationIssueFailed:
-				lines = append(lines, dialogsMessageLines(l10n.F("Move preparation failed: %s", string(issue)), errorStyle)...)
-			case PreparationIssueRecoveryHint:
-				lines = append(lines, dialogsMessageLines(string(issue), errorStyle)...)
-			case PreparationIssueInventory:
+			case PreparationIssueFailed, PreparationIssueRecoveryHint, PreparationIssueInventory:
 				lines = append(lines, dialogsMessageLines(issue.Text(), errorStyle)...)
 			case PreparationIssueBlocked:
 				lines = append(lines, chat.StyledLine(l10n.T("Blockers:"), errorStyle))
@@ -1059,12 +1060,13 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		for _, box := range consent.boxes() {
 			lines = append(append(lines, blank), consent.lossLines(box.id)...)
 			// The checkbox draws the first row of its label.
-			label := chat.WrapLines([]chat.Line{chat.RawLine(box.label)}, max(width-2, 1))
+			prefixWidth := chat.RawLine(chat.CheckboxMarker(box.checked) + " ").Width()
+			label := chat.WrapLines([]chat.Line{chat.RawLine(box.label)}, max(width-prefixWidth, 1))
 			box.label = label[0].String()
 			boxes, rows, heights = append(boxes, box), append(rows, len(lines)), append(heights, len(label))
 			lines = append(lines, blank)
 			for _, rest := range label[1:] {
-				lines = append(lines, chat.RawLine("  "+rest.String()))
+				lines = append(lines, chat.RawLine(strings.Repeat(" ", prefixWidth)+rest.String()))
 			}
 			lastConsentRow = len(lines)
 		}
@@ -1079,7 +1081,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Checking prerequisites…"), mutedForeground))
 	case view.remotePreflightError != nil:
 		lines = append(lines, blank)
-		lines = append(lines, dialogsMessageLines(l10n.F("Prerequisite check failed: %s", *view.remotePreflightError), errorStyle)...)
+		lines = append(lines, dialogsMessageLines(*view.remotePreflightError, errorStyle)...)
 	case view.remoteRepositories != nil:
 		plan := l10n.T("Network clone plan:")
 		if view.localChangesExcluded {
@@ -1174,18 +1176,16 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		switch focused {
 		case WizardControlCreateManagedWorktree:
 			focusedRow = worktreeRow
-		case WizardControlWorkers, WizardControlOrchestrators, WizardControlOracle,
-			WizardControlDiscardUntracked, WizardControlAbortOperations:
-			for i, box := range boxes {
-				if box.id == focused {
-					focusedRow, focusedHeight = rows[i], heights[i]
-				}
-			}
 		case WizardControlReviewAttachments:
 			focusedRow = summaryHeight + min(mounts.selectedMount, max(len(mounts.mounts)-1, 0))
 		case WizardControlDiscardQueue:
 			focusedRow = summaryHeight + listHeight
 		default:
+			for i, box := range boxes {
+				if box.id == focused {
+					focusedRow, focusedHeight = rows[i], heights[i]
+				}
+			}
 		}
 	}
 	var focusedBlock *chat.RowRange
@@ -1219,7 +1219,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		if view.attachmentsFixed {
 			frame.RenderWidget(dialogsParagraph(rows), listArea)
 		} else {
-			chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, &form.Form, WizardControlReviewAttachments)
+			chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, mountIdentity(mounts.mounts), &form.Form, WizardControlReviewAttachments)
 		}
 	}
 	if queue := view.queue; queue != nil {
@@ -1339,6 +1339,7 @@ func accessDescription(access core.MountAccess) string {
 // accessComboKind is the form control kind for an access-mode combobox.
 func accessComboKind[K comparable](combo *chat.ComboBoxState[K], choices []core.MountAccess, access core.MountAccess, id K) chat.ControlKind {
 	return chat.ControlKindComboBox{
+		Identity: accessIdentity(choices),
 		Len:      len(choices),
 		Selected: combo.Selection(id, accessIndex(choices, access)),
 		Expanded: combo.IsOpen(id),
@@ -1368,7 +1369,7 @@ func renderAccessCombo[K comparable](frame *chat.Frame, bounds uv.Rectangle, fie
 	for _, choice := range choices {
 		options = append(options, chat.RawLine(accessDescription(choice)))
 	}
-	chat.ComboBoxRender(frame, bounds, field, value, options, selected, expanded, true, l10n.T(" Access "),
+	chat.ComboBoxRender(frame, bounds, field, value, options, selected, accessIdentity(choices), expanded, true, l10n.T(" Access "),
 		chat.PopupSideBelow, chat.ComboBoxDefaultMaxVisibleRows, form, id)
 }
 
@@ -1425,7 +1426,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	popup := wizardModal(frame, surfaces, area)
 	lines = chat.WrapLines(lines, max(popup.Dx()-4, 0))
 	infoHeight := min(len(lines), dialogsMaxU16)
-	history := mounts.availableHistory()
+	history := mounts.availableHistory(dashboard.mountHistoryFor(targetID))
 	historyHeight := 0
 	if len(history) > 0 {
 		historyHeight = 2 + min(len(history), 5)
@@ -1445,7 +1446,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		case WizardControlMountAccess:
 			row = infoHeight + 4
 		case WizardControlMountHistory:
-			row = infoHeight + 7 + min(mounts.historySelection, 4)
+			row = infoHeight + 7 + min(mounts.historyIndex(history), 4)
 		default:
 		}
 		if row >= 0 {
@@ -1498,7 +1499,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			rows = append(rows, chat.RawLine(path))
 		}
 		list := viewport.Row(infoHeight+7, min(len(rows), 5))
-		chat.ChoiceListRender(frame, list, rows, min(mounts.historySelection, len(rows)-1), &form.Form, WizardControlMountHistory)
+		chat.ChoiceListRender(frame, list, rows, mounts.historyIndex(history), chat.ListKeys(history...), &form.Form, WizardControlMountHistory)
 	}
 	form.RenderActions(frame, layout.Actions, []chat.ButtonSpec[WizardControl]{
 		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true},
@@ -1555,6 +1556,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	targetHidden := targetStepHidden(dashboard, wizard)
 	var title string
+	var identity chat.ListIdentity
 	var choices []PickerChoice
 	var selected int
 	var help []chat.Line
@@ -1604,11 +1606,13 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			selected = wizard.ProfileListSelected(dashboard)
 		}
 		control = WizardControlProfileList
+		identity = wizard.ProfileIdentity(dashboard)
 	case WizardStepTarget:
 		choices, help, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
 		step := l10n.F("%s new target", stepCounter(2, 3, targetHidden, wizard))
 		title = resumeWizardTitle(wizard, step, step)
 		control = WizardControlTargetList
+		identity = chat.ListKeys(dashboard.offeredTargets()...)
 	default:
 		panic("resume picker step has a list control")
 	}
@@ -1630,6 +1634,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		choices,
 		help,
 		PickerNavigation{
+			identity:    identity,
 			resources:   targetResources(dashboard, wizard),
 			hasBack:     wizard.HasBack(),
 			selected:    selected,
@@ -1793,4 +1798,8 @@ func sourceRecoveryOf(preparation *core.MovePreparation) *core.MoveRecoveryNotic
 		return nil
 	}
 	return preparation.SourceRecovery
+}
+
+func accessIdentity(choices []core.MountAccess) chat.ListIdentity {
+	return chat.ListKeysOf(choices, func(mode core.MountAccess) string { return string(mode) })
 }

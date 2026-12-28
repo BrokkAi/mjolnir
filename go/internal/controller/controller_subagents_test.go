@@ -628,10 +628,10 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	// commits, the writer must refuse a second launch at the same cap.
 	staleController := &Controller{Config: cloneConfigForTest(controller.Config), State: controller.State}
 	staleController.Config.Subagents.MaxConcurrent = 2
-	owner, err := controller.registerSubagentInner(makeRequest("primary-enabled", "owning", core.SubagentKindWorker, true), &placement, nil)
+	owner, _, err := controller.registerSubagentInner(makeRequest("primary-enabled", "owning", core.SubagentKindWorker, true), &placement, nil)
 	requireNoError(t, err)
 	requireNoError(t, staleController.ensureSubagentSlotAvailable("primary-enabled", core.SubagentKindWorker, nil))
-	_, err = staleController.registerSubagentInner(
+	_, _, err = staleController.registerSubagentInner(
 		makeRequest("primary-enabled", "over-cap", core.SubagentKindWorker, true),
 		&OrchestratorPlacement{
 			TargetID:   "localhost",
@@ -827,5 +827,119 @@ func TestBorrowedMuseRegistrationRefusesAParentWithMoreThanOneRoot(t *testing.T)
 	requireNoError(t, err)
 	if bundle, attached := record.WorkspaceRoots(checkout, &controller.Config); bundle == nil || len(bundle.Repositories) != 2 || !attached {
 		t.Fatalf("borrowed child roots = %+v, attached %v", bundle, attached)
+	}
+}
+
+// A child's launch is checked under its own GitHub credential policy, which is
+// its parent's, the request's or the configuration's: a custom provider whose
+// env_key is a GitHub Enterprise token is refused when that policy withholds
+// credentials, because the worker removes the variable (#3378).
+func TestSubagentRegistrationAppliesTheChildsGithubCredentialPolicyToTheProfilesKey(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_SUBAGENT_GITHUB_CREDENTIAL_POLICY_KEY", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, name := range core.GithubAuthenticationEnvironment {
+		t.Setenv(name, "")
+	}
+	workdir := t.TempDir()
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})
+	requireNoError(t, os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600))
+	config := core.DefaultConfig()
+	config.Subagents.MaxConcurrent = 8
+	config.Profiles["codex"] = loggedInCodexProfile(t, workdir)
+	config.Profiles["proxy"] = proxy
+	config.Targets["localhost"] = core.TargetTemplateLocalPodman{}
+	for _, id := range []string{"credentialed", "credential-free"} {
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateRunning
+		session.TargetTemplateID = "localhost"
+		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+		session.NoGithubCredentials = id == "credential-free"
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: "container-" + id}
+		requireNoError(t, store.SaveSession(&session))
+	}
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	controller := &Controller{Config: config, State: state}
+	for _, tc := range []struct {
+		name, parent    string
+		request, config bool
+		refused         bool
+	}{
+		{"parent with credentials", "credentialed", false, false, false},
+		{"parent without credentials", "credential-free", false, false, true},
+		{"request asks to withhold", "credentialed", true, false, true},
+		{"configuration withholds", "credentialed", false, true, true},
+	} {
+		controller.Config.Github.SessionCredentials = !tc.config
+		_, err := controller.RegisterSubagent(sessiontypes.RegisterSubagentRequest{
+			Kind:                core.SubagentKindWorker,
+			ParentSessionID:     tc.parent,
+			TaskName:            tc.name,
+			ProfileID:           "proxy",
+			WorkingDirectory:    workdir,
+			InitialPrompt:       "do work",
+			RequestKey:          "req-" + tc.name,
+			Category:            "straightforward",
+			NoGithubCredentials: tc.request,
+		})
+		if refused := err != nil && strings.Contains(err.Error(), "withholds GitHub credentials"); refused != tc.refused {
+			t.Errorf("%s: refused for the withheld key = %v, want %v: %v", tc.name, refused, tc.refused, err)
+		}
+	}
+}
+
+func TestStandaloneOrchestratorRefusesAProjectRemovedBeforeItIsRecorded(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_ORCHESTRATOR_PROJECT_REMOVAL", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	config := registrationConfig()
+	config.Profiles["codex"] = loggedInCodexProfile(t, dir)
+	parent := store.CheckpointTestSession("parent")
+	parent.BundleID = "parent-project"
+	parent.State = core.SessionStateRunning
+	parent.TargetTemplateID = "podman"
+	parent.Target = core.TargetLocatorLocalPodman{ContainerID: "parent-container"}
+	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	parent.ProjectDirectory = &dir
+	requireNoError(t, store.SaveSession(&parent))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	c := &Controller{Config: config, State: state}
+	bundle := config.Bundles["project"]
+	saveProject(t, "project", bundle)
+	project, shown := catalogShows(t, "project")
+	if !shown {
+		t.Fatal("missing project")
+	}
+	placement := OrchestratorPlacement{TargetID: "podman", BundleID: "project", Bundle: &bundle, Project: &project}
+	registerChild := func(task string) error {
+		_, _, err := c.registerSubagentInner(sessiontypes.RegisterSubagentRequest{
+			ParentSessionID: parent.ID, TaskName: task, ProfileID: "codex", WorkingDirectory: dir,
+			InitialPrompt: "do work", RequestKey: "req-" + task,
+			Kind: core.SubagentKindWorker, Orchestrator: true, Category: "orchestrator",
+		}, &placement, nil)
+		return err
+	}
+	_, err = RemoveBundle("project")
+	requireNoError(t, err)
+	err = registerChild("removed")
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "was removed while the session was starting") {
+		t.Errorf("expected refusal for removed project, got %v", err)
+	}
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	if durable.Sessions.Len() != 1 {
+		t.Fatalf("expected only parent, found %d sessions", durable.Sessions.Len())
+	}
+	saveProject(t, "project", bundle)
+	requireNoError(t, registerChild("saved"))
+	_, err = RemoveBundle("project")
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "saved") {
+		t.Fatalf("expected removal refusal naming child, got %v", err)
 	}
 }

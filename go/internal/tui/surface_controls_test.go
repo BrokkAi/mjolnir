@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"image/color"
 	"reflect"
@@ -202,17 +203,17 @@ func TestPointerReleaseOutsideOrAfterDisablingNeverCreatesASession(t *testing.T)
 	}
 }
 
-// surfaceControlsRowArea is the row index and area of the session row that
-// shows sessionID.
-func surfaceControlsRowArea(t *testing.T, dashboard *DashboardState, sessionID string) (int, uv.Rectangle) {
+// surfaceControlsRowArea is the area of the session row that shows
+// sessionID.
+func surfaceControlsRowArea(t *testing.T, dashboard *DashboardState, sessionID string) uv.Rectangle {
 	t.Helper()
 	for _, entry := range dashboard.sessionRowAreas {
-		if dashboard.sessionMenuIDs[entry.First] == sessionID {
-			return entry.First, entry.Second
+		if entry.First == sessionID {
+			return entry.Second
 		}
 	}
 	t.Fatalf("no row for %s", sessionID)
-	return 0, uv.Rectangle{}
+	return uv.Rectangle{}
 }
 
 // Hard-won: 213602c916: opening a row menu switched the visible conversation.
@@ -232,7 +233,7 @@ func TestSessionActionsTargetTheClickedRowWithoutSwitchingConversations(t *testi
 	dashboard.FocusPane(pinned)
 	dashboard.focus = FocusPrompt
 	surfaceControlsDraw(dashboard, 120, 40)
-	index, row := surfaceControlsRowArea(t, dashboard, "another-session")
+	row := surfaceControlsRowArea(t, dashboard, "another-session")
 	menu := uv.Pos(row.Max.X-2, row.Min.Y)
 	surfaceControlsClick(t, dashboard, menu)
 	surfaceControlsAssertSelection := func(stage string) {
@@ -268,8 +269,8 @@ func TestSessionActionsTargetTheClickedRowWithoutSwitchingConversations(t *testi
 
 	// A different pointer position clears the modal click transition.
 	surfaceControlsDraw(dashboard, 120, 40)
-	otherIndex, otherRow := surfaceControlsRowArea(t, dashboard, "session-1")
-	if index == otherIndex {
+	otherRow := surfaceControlsRowArea(t, dashboard, "session-1")
+	if row == otherRow {
 		t.Fatal("the two sessions have different rows")
 	}
 	otherMenu := uv.Pos(otherRow.Max.X-2, otherRow.Min.Y)
@@ -442,6 +443,94 @@ func surfaceControlsOrderedIDs(dashboard *DashboardState) []string {
 		ids = append(ids, session.ID)
 	}
 	return ids
+}
+
+func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
+	dashboard := dashboardWithSession(surfaceControlsTitled("a", "first"))
+	for _, id := range []string{"b", "c", "d", "e", "f"} {
+		dashboard.state.Mut().Sessions.Insert(id, surfaceControlsTitled(id, id))
+	}
+	publishFixtureVerdicts(dashboard)
+	dashboard.FocusSessions()
+	check := func(want int) {
+		t.Helper()
+		lines := surfaceControlsDraw(dashboard, 60, 23)
+		if ids := surfaceControlsOrderedIDs(dashboard); len(ids) != want || dashboard.OnlyTooSmallShown() {
+			t.Fatalf("want %d sessions and a fitting dashboard, got %v:\n%s", want, ids, strings.Join(lines, "\n"))
+		}
+	}
+
+	const progress, failure = "1204/3090", "database is locked"
+	checkTitle := func(height int, wantSync string, wantHeading bool) {
+		t.Helper()
+		lines := surfaceControlsDraw(dashboard, 60, height)
+		screen := strings.Join(lines, "\n")
+		if !surfaceControlsAnyLineContains(lines, "first") || !point(lines, "first").In(surfaceControlsRowArea(t, dashboard, "a")) {
+			t.Fatalf("60x%d should keep the title visible and clickable:\n%s", height, screen)
+		}
+		if wantSync == "" {
+			if strings.Contains(screen, progress) || strings.Contains(screen, failure) {
+				t.Errorf("60x%d: unexpected sync status:\n%s", height, screen)
+			}
+		} else {
+			row := dashboard.paneAreas[0].Max.Y - 1
+			if height == 22 {
+				row = dashboard.paneAreas[0].Min.Y + 1 + sessionActionsHeight
+			}
+			if strings.Count(screen, wantSync) != 1 || !strings.Contains(lines[row], wantSync) {
+				t.Errorf("60x%d: expected %q once on row %d:\n%s", height, wantSync, row, screen)
+			}
+		}
+		headings := dashboard.projectHeadingAreas
+		if !wantHeading {
+			if len(headings) != 0 {
+				t.Fatalf("60x%d: unexpected heading hitboxes %v", height, headings)
+			}
+			return
+		}
+		label := dashboard.ProjectSource(dashboard.orderedSessions()[0]).Short
+		if len(headings) != 1 || !surfaceControlsAnyLineContains(lines, label) || !point(lines, label).In(headings[0].Second) || headings[0].Second.Overlaps(surfaceControlsRowArea(t, dashboard, "a")) {
+			t.Fatalf("60x%d: expected a separate clickable heading %q, got %v:\n%s", height, label, headings, screen)
+		}
+	}
+
+	checkTitle(21, "", false)
+	dashboard.HandleKey(key('/'))
+	dashboard.HandleKey(key('z'))
+	request, query, ok := dashboard.NextSessionsTextSearch()
+	if !ok || query != "z" {
+		t.Fatalf("expected a text search for z, got %q (ok=%t)", query, ok)
+	}
+	check(1)
+	dashboard.ApplySessionsText(request, []client.SessionTextMatch{
+		surfaceControlsFound("a", client.SessionTextMatchKindUser),
+		surfaceControlsFound("c", client.SessionTextMatchKindAgent),
+	}, nil)
+	check(2)
+	episode, ok := dashboard.WikiSyncEpisode(false)
+	if !ok {
+		t.Fatal("expected a Sessions sync episode")
+	}
+	dashboard.ApplyWikiSync(false, episode, resumeSyncProgressStatus(), nil)
+	checkTitle(21, progress, false)
+	dashboard.ApplyWikiSync(false, episode, client.WikiSyncStatus{}, errors.New(failure))
+	checkTitle(21, failure, false)
+	checkTitle(22, failure, false)
+	dashboard.HandleKey(key('x'))
+	if query, _ := surfaceControlsFilterState(t, dashboard); query != "zx" {
+		t.Fatalf("query = %q, want zx", query)
+	}
+	check(2)
+	dashboard.HandleKey(key(tea.KeyEscape))
+	if *dashboard.sessionsFilter.Get() != nil {
+		t.Fatal("Escape did not clear the filter")
+	}
+	check(6)
+	checkTitle(21, failure, false)
+	checkTitle(22, failure, false)
+	dashboard.NextSessionsTextSearch()
+	checkTitle(21, "", false)
+	checkTitle(22, "", true)
 }
 
 // User request 2026-09-29: the Filter searches user and agent messages as

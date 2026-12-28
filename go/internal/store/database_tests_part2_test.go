@@ -21,8 +21,9 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(database, &record))
 	host := "local"
+	dtOK(t, rememberSources(database, host, []string{"/host/datasets", "/host/models"}))
 
-	dtOK(t, setSessionContainerSettingsTo(
+	dtMust(setSessionContainerSettingsTo(
 		database,
 		"session-1",
 		&ValidatedContainerSettings{
@@ -33,9 +34,7 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 					Destination: "/mnt/models",
 					Access:      core.MountAccessRo,
 				}},
-				// The dialog's edited list replaces the suggestions before the
-				// attached directory is remembered at their front.
-				MountHistory: &[]string{"/host/datasets", "/host/models"},
+				ForgottenMountSources: []string{"/host/models"},
 			},
 			Baseline:         ContainerSettingsBaselineOf(&record),
 			MountHistoryHost: &host,
@@ -108,7 +107,7 @@ func TestLifecycleSavePreservesContainerSettingsAndMounts(t *testing.T) {
 
 	// A read-only mount proves the flag survives a stale lifecycle save too.
 	attached := core.AdditionalMount{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}
-	dtOK(t, setSessionContainerSettingsTo(
+	dtMust(setSessionContainerSettingsTo(
 		database,
 		"session-1",
 		&ValidatedContainerSettings{
@@ -274,6 +273,10 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 	recoverable := dtSessionOf(loaded, "session-1")
 	dtEqual(t, recoverable.State, core.SessionStateError)
 	dtEqual(t, recoverable.LastError, dtPtr("managed container is missing"))
+	// It keeps the locator of the missing container, and with it the fact that
+	// the container is gone, so it has no live checkout to read (#3152).
+	dtEqual(t, recoverable.PlacementLoss, core.SessionFailureTargetMissing)
+	dtEqual(t, recoverable.Target != nil && !recoverable.HasLiveCheckout(&core.Config{}), true)
 
 	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, "session-1", "late duplicate", "2026-08-25T16:01:00Z")),
 		(*core.SessionState)(nil))
@@ -292,6 +295,65 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 
 	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, "session-2", "late duplicate", "2026-08-25T16:03:00Z")),
 		(*core.SessionState)(nil))
+
+	// A failed close replaces the message but cannot restore the checkout.
+	recoverable.LastError = dtPtr("close failed")
+	dtOK(t, saveLifecycleSessionTo(database, &recoverable))
+	read := func() core.SessionRecord { return dtSessionOf(dtMust(LoadStateFrom(database)), live.ID) }
+	saved := read()
+	dtEqual(t, saved.LastError, recoverable.LastError)
+	dtEqual(t, saved.PlacementLoss, core.SessionFailureTargetMissing)
+
+	for next, want := range map[core.SessionState]core.SessionFailureKind{
+		core.SessionStateClosing:        core.SessionFailureTargetMissing,
+		core.SessionStateDestroying:     core.SessionFailureTargetMissing,
+		core.SessionStateStopped:        core.SessionFailureTargetMissing,
+		core.SessionStateProvisioning:   core.SessionFailureTargetMissing,
+		core.SessionStateStartupCleanup: core.SessionFailureTargetMissing,
+		core.SessionStateLost:           core.SessionFailureTargetMissing,
+		core.SessionStateRunning:        "",
+		core.SessionStateDisconnected:   "",
+		core.SessionStateCheckpointing:  "",
+		core.SessionStateParked:         "",
+	} {
+		dtOK(t, SaveSessionTo(database, &live))
+		dtEqual(t, dtMarked(markSessionTargetMissingTo(database, live.ID, "missing", live.UpdatedAt)), dtPtr(core.SessionStateError))
+		record := read()
+		record.State = next
+		if next == core.SessionStateRunning {
+			_, err := markSessionWorkerConnectedTo(database, live.ID, nil, live.UpdatedAt, true)
+			dtOK(t, err)
+		} else {
+			dtOK(t, saveLifecycleSessionTo(database, &record))
+		}
+		saved := read()
+		dtEqual(t, saved.State, next)
+		dtEqual(t, saved.PlacementLoss, want, next.AsStr())
+		dtEqual(t, saved.HasLiveCheckout(&core.Config{}), want == "", next.AsStr())
+	}
+
+	// A full-restore Resume releases the lost target before it reserves a
+	// replacement, and a failed attempt can keep that replacement in Error.
+	// The loss described the released target, so the replacement is not
+	// known to be lost, even under the same locator.
+	dtOK(t, SaveSessionTo(database, &live))
+	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, live.ID, "missing", live.UpdatedAt)), dtPtr(core.SessionStateError))
+	resumed := read()
+	replacement := resumed.Target
+	resumed.State = core.SessionStateProvisioning
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	dtEqual(t, read().PlacementLoss, core.SessionFailureTargetMissing)
+	resumed.Target = nil
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	dtEqual(t, read().PlacementLoss, core.SessionFailureKind(""))
+	resumed.Target = replacement
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	resumed.State = core.SessionStateError
+	resumed.LastError = dtPtr("resume failed and kept its new target")
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	failedResume := read()
+	dtEqual(t, failedResume.PlacementLoss, core.SessionFailureKind(""))
+	dtEqual(t, failedResume.Target != nil && failedResume.HasLiveCheckout(&core.Config{}), true)
 }
 
 func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) {
@@ -327,6 +389,64 @@ func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) 
 		dtPtr(core.SessionStateError))
 }
 
+// A mirror published after the daemon observed a session does not change the
+// session's revision, so the observation stays current. The transaction that
+// chooses Error or Lost words the error from the same recovery-copy fact, so
+// the words cannot disagree with the state.
+func TestMissingWorkspaceErrorIsWordedFromTheCopyThatDecidesItsState(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	word := func(recovery WorkspaceRecovery) string {
+		switch recovery {
+		case WorkspaceFromCopy:
+			return "rebuild it from the copy"
+		case WorkspaceAttached:
+			return "restore the directory"
+		default:
+			return "no copy"
+		}
+	}
+	for _, test := range []struct {
+		id                  string
+		published, attached bool
+		state               core.SessionState
+		detail              string
+	}{
+		{"without-copy", false, false, core.SessionStateLost, "no copy"},
+		{"mirror-after-observation", true, false, core.SessionStateError, "rebuild it from the copy"},
+		{"attached", false, true, core.SessionStateError, "restore the directory"},
+		{"attached-with-mirror", true, true, core.SessionStateError, "restore the directory"},
+	} {
+		live := session(test.id, "project-1")
+		if test.attached {
+			live.ProjectDirectory = dtPtr("/srv/project-1")
+			live.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + test.id}
+		}
+		live.State = core.SessionStateRunning
+		live.Checkpoint = nil
+		live.UpdatedAt = "2026-12-27T00:00:00Z"
+		dtOK(t, SaveSessionTo(database, &live))
+		observed := live.UpdatedAt
+		connection := dtMust(open(database))
+		if test.published {
+			if _, err := connection.Exec("INSERT INTO session_mirrors(session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, 1, 1, '2026-12-27T00:00:30Z', 'build', '{}')", test.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state, detail, marked, err := markSessionWorkspaceMissingWith(connection, test.id, word, "2026-12-27T00:01:00Z", &observed)
+		if err != nil || !marked || state != test.state || detail != test.detail {
+			t.Fatalf("%s: mark = (%v, %q, %v, %v), want (%v, %q)", test.id, state, detail, marked, err, test.state, test.detail)
+		}
+		var storedState, storedError string
+		if err := connection.QueryRow("SELECT state, last_error FROM sessions WHERE session_id=?1", test.id).Scan(&storedState, &storedError); err != nil {
+			t.Fatal(err)
+		}
+		if storedState != test.state.AsStr() || storedError != test.detail {
+			t.Fatalf("%s: stored (%s, %q), want (%s, %q)", test.id, storedState, storedError, test.state.AsStr(), test.detail)
+		}
+		dtOK(t, connection.Close())
+	}
+}
+
 // Hard-won: b91beebe: a stale checkpoint write erased newer mounts and container settings
 func TestCheckpointedSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
@@ -335,7 +455,7 @@ func TestCheckpointedSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	dtOK(t, SaveSessionTo(database, &stale))
 
 	attached := core.AdditionalMount{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}
-	dtOK(t, setSessionContainerSettingsTo(
+	dtMust(setSessionContainerSettingsTo(
 		database,
 		"session-1",
 		&ValidatedContainerSettings{
@@ -739,9 +859,91 @@ func TestContainerSettingsStoreLegacyDirectory(t *testing.T) {
 	record := session("session-1", "project-1")
 	record.AdditionalMounts = []core.AdditionalMount{{Source: "/host/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
 	dtOK(t, SaveSessionTo(database, &record))
-	dtOK(t, setSessionContainerSettingsTo(database, record.ID, &ValidatedContainerSettings{
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &ValidatedContainerSettings{
 		Change:   core.ContainerSettingsChange{ResourceAllocation: dtContainerAllocation(6, 12<<30), Mounts: record.AdditionalMounts},
 		Baseline: ContainerSettingsBaselineOf(&record),
 	}, "2026-08-13T00:00:00Z"))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).AdditionalMounts, record.AdditionalMounts)
+}
+
+func TestMissingTargetOnErrorOnlyRecordsPlacementLoss(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	conn := dtOpen(t, database)
+	read := func(id string) core.SessionRecord { return dtSessionOf(dtMust(LoadStateFrom(database)), id) }
+	events := func() int { return dtQuery[int](t, conn, "SELECT count(*) FROM api_events") }
+	for _, id := range []string{"parent", "without-copy", "child", "running", "moving", "no-target"} {
+		s := session(id, "project")
+		s.State = core.SessionStateError
+		s.LastError = dtPtr("original error")
+		switch id {
+		case "without-copy":
+			s.Checkpoint = nil
+			s.LastError = nil
+		case "running":
+			s.State = core.SessionStateRunning
+		case "no-target":
+			s.Target = nil
+		}
+		if id == "child" {
+			relation := testSubagent("parent", id)
+			dtOK(t, registerTestSubagent(database, &s, &relation))
+		} else {
+			dtOK(t, SaveSessionTo(database, &s))
+		}
+		if id == "moving" {
+			op := moveTestOperation(&s)
+			moveTestSave(t, conn, &op)
+		}
+		eligible := id == "parent" || id == "without-copy" || id == "child"
+		if eligible {
+			saved := read(id)
+			dtOK(t, dismissRecordedFailureWith(conn, id, *core.FailureIdentityOf(&saved)))
+		}
+		before := read(id)
+		count := events()
+		mark := func(observed, updated string, want bool) {
+			t.Helper()
+			_, changed, err := markErrorTargetMissingWith(conn, id, updated, observed)
+			dtOK(t, err)
+			dtEqual(t, changed, want)
+		}
+		mark("stale", "later", false)
+		dtEqual(t, read(id), before)
+		mark(before.UpdatedAt, "later", eligible)
+		if eligible {
+			dtTrue(t, before.DismissedFailure != nil)
+			before.PlacementLoss = core.SessionFailureTargetMissing
+			before.UpdatedAt = "later"
+			after := read(id)
+			dtTrue(t, !after.HasLiveCheckout(&core.Config{}))
+			mark("later", "latest", false)
+		}
+		dtEqual(t, read(id), before)
+		dtEqual(t, events(), count)
+	}
+}
+
+// A save forgets only what the editor removed: a source remembered after the
+// editor read the history survives it (#3285).
+func TestContainerSettingsMergeCurrentHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		forgotten, want []string
+	}{
+		{"forget", []string{"/a"}, []string{"/c", "/b"}},
+		{"resize", nil, []string{"/c", "/a", "/b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := dtDatabase(t, "hel.sqlite3")
+			record := session("session-1", "project-1")
+			dtOK(t, SaveSessionTo(database, &record))
+			host := "local"
+			dtOK(t, rememberSources(database, host, []string{"/a", "/b"}))
+			settings := ValidatedContainerSettings{Baseline: ContainerSettingsBaselineOf(&record), MountHistoryHost: &host, Change: core.ContainerSettingsChange{ResourceAllocation: dtContainerAllocation(6, 12<<30), ForgottenMountSources: tc.forgotten}}
+			dtOK(t, rememberSources(database, host, []string{"/c"}))
+			dtMust(setSessionContainerSettingsTo(database, record.ID, &settings, "2026-08-13T00:00:00Z"))
+			state := dtMust(LoadStateFrom(database))
+			dtEqual(t, *state.MountHistory.Index(host), tc.want)
+		})
+	}
 }

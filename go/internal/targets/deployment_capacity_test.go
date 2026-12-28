@@ -59,3 +59,166 @@ func TestASessionOnAnSSHHostNamedLocalIsNotMeasuredOnTheDaemonsMachine(t *testin
 		})
 	}
 }
+
+// Two logins reach one host. A live session's paths are measured through its
+// own login, which reads them against its own home, and never through the
+// other login, even when the session's login is no longer configured.
+func TestALiveSessionsPathsAreMeasuredThroughItsOwnLogin(t *testing.T) {
+	const host = "shared.test"
+	alice, bob := "alice", "bob"
+	aliceTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: &alice}}
+	bobTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: &bob}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(bobTarget)
+	session := core.SessionRecord{
+		ID:               "bob-live",
+		TargetTemplateID: "bob-target",
+		State:            core.SessionStateRunning,
+		Target:           core.TargetLocatorSshBare{Host: host, Workspace: "/srv/bob/ws/bob-live"},
+		TargetRuntime:    &runtime,
+	}
+	for name, configured := range map[string]map[string]core.TargetTemplate{
+		"both logins configured":      {"alice-target": aliceTarget, "bob-target": bobTarget},
+		"the session's login removed": {"alice-target": aliceTarget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Targets = configured
+			state := core.NewStateState()
+			state.Sessions.Insert(session.ID, session)
+			state.EnvironmentOwners.Insert(session.ID, session.ID)
+
+			hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+			measuredBy := map[string]string{}
+			for _, entry := range hosts {
+				for _, probe := range entry.StorageProbes {
+					if probe.SSHDestination != nil && core.SSHHostName(*probe.SSHDestination) == host {
+						measuredBy[*probe.SSHDestination] += strings.Join(probe.Args, " ")
+					}
+				}
+			}
+			if args := measuredBy["alice@"+host]; strings.Contains(args, "bob-live") {
+				t.Errorf("alice's probe measures bob's session: %s", args)
+			}
+			if args := measuredBy["bob@"+host]; !strings.Contains(args, core.RemoteWorkersDirectory+"/bob-live") {
+				t.Errorf("no probe through bob@%s measures bob's worker root: %v", host, measuredBy)
+			}
+		})
+	}
+}
+
+// Two capacity entries (hosts written `alice@build` and `bob@build`) share the
+// clean host name `build`. A live session's route to it is probed once, by one
+// entry, with the common paths, its targets' paths and the session's own.
+func TestALiveRouteOfAHostTwoCapacityEntriesShareIsProbedOnce(t *testing.T) {
+	aliceTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alice@build"}}
+	bobTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "bob@build"}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(aliceTarget)
+	session := core.SessionRecord{
+		ID:               "alice-live",
+		TargetTemplateID: "alice-target",
+		State:            core.SessionStateRunning,
+		Target:           core.TargetLocatorSshBare{Host: "alice@build", Workspace: "/srv/alice/ws/alice-live"},
+		TargetRuntime:    &runtime,
+	}
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{"alice-target": aliceTarget, "bob-target": bobTarget}
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+
+	hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	var alice []core.CommandSpec
+	var identities []string
+	for _, entry := range hosts {
+		identities = append(identities, entry.StableIdentity.StorageConnections...)
+		for _, probe := range entry.StorageProbes {
+			if probe.SSHDestination != nil && *probe.SSHDestination == "alice@build" {
+				alice = append(alice, probe)
+			}
+		}
+	}
+	if len(alice) != 1 {
+		t.Fatalf("alice's route is probed %d times, want once", len(alice))
+	}
+	args := strings.Join(alice[0].Args, " ")
+	for _, want := range []string{core.RemoteWorkersDirectory + "/alice-live", "/srv/alice/ws/alice-live"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("the probe does not measure %s: %s", want, args)
+		}
+	}
+	if len(identities) != 2 {
+		t.Errorf("the entries name %d storage connections, want one for each route", len(identities))
+	}
+}
+
+// A host with a Nitro target reads the sandbox pool through every login,
+// besides reporting physical memory, because the sandboxes are admitted against
+// the pool and its other containers against physical memory. Every login runs
+// the same probe, whichever way the targets are named. The pool is the host's only
+// budget (StableIdentity.NitroPool) when nothing else draws on its memory: a
+// disabled sibling with no live session draws on none. A host with no Nitro
+// target has no pool to ask for.
+func TestAHostWithANitroTargetReadsItsPoolThroughEveryLogin(t *testing.T) {
+	connection := func(user string) core.SshConnection {
+		return core.SshConnection{Host: "shared.test", User: &user}
+	}
+	for _, test := range []struct {
+		name            string
+		disabled, live  bool
+		noNitro         bool
+		sharedLogin     bool
+		wantPoolIsAlone bool
+	}{
+		{name: "an enabled Podman target"},
+		{name: "an enabled Podman target through the same login", sharedLogin: true},
+		{name: "a disabled Podman target", disabled: true, wantPoolIsAlone: true},
+		{name: "a disabled Podman target through the same login", disabled: true, sharedLogin: true, wantPoolIsAlone: true},
+		{name: "a disabled Podman target with a live session", disabled: true, live: true},
+		{name: "only disabled Podman targets", disabled: true, noNitro: true},
+	} {
+		for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
+			t.Run(test.name+" named "+names[1], func(t *testing.T) {
+				podmanLogin := "bob"
+				if test.sharedLogin {
+					podmanLogin = "alice"
+				}
+				config := core.DefaultConfig()
+				config.Targets = map[string]core.TargetTemplate{
+					names[0]: core.TargetTemplateSshNitro{SSH: connection("alice")},
+					names[1]: core.TargetTemplateSshPodman{SSH: connection(podmanLogin)},
+				}
+				if test.disabled {
+					config.DisabledTargets = map[string]struct{}{names[1]: {}}
+				}
+				if test.noNitro {
+					config.Targets[names[0]] = core.TargetTemplateSshPodman{SSH: connection("alice")}
+					config.DisabledTargets[names[0]] = struct{}{}
+				}
+				state := core.NewStateState()
+				if test.live {
+					state.Sessions.Insert("live", core.SessionRecord{ID: "live", TargetTemplateID: names[1], State: core.SessionStateRunning})
+				}
+				hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+				index := slices.IndexFunc(hosts, func(host core.DeploymentCapacityTarget) bool {
+					return host.ID == core.SSHCapacityHostID("shared.test")
+				})
+				wantProbes := 2
+				if test.sharedLogin {
+					wantProbes = 1
+				}
+				if index < 0 || len(hosts[index].Probes) != wantProbes {
+					t.Fatalf("no host with %d capacity probes among %+v", wantProbes, hosts)
+				}
+				host := hosts[index]
+				for _, probe := range host.Probes {
+					if pool := strings.Contains(probe.Args[len(probe.Args)-1], "memory.pool.total="); pool != !test.noNitro {
+						t.Errorf("%s reads the pool: %t, want %t", *probe.SSHDestination, pool, !test.noNitro)
+					}
+				}
+				if host.StableIdentity.NitroPool != test.wantPoolIsAlone {
+					t.Errorf("the pool is the host's only budget: %t, want %t", host.StableIdentity.NitroPool, test.wantPoolIsAlone)
+				}
+			})
+		}
+	}
+}

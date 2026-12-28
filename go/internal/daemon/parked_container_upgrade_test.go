@@ -40,10 +40,15 @@ import (
 // refusal their language words. A settings save that lands while the upgrade
 // plans after the wake makes the upgrade's validated settings stale, so the
 // upgrade is refused and leaves that save's settings and suggestions (#3097).
+// An account hold blocks both preview and confirmation before the wake. A
+// hold that appears once the upgrade is recorded does not stop it. A Resume
+// or Restart of a parked session whose account is held is refused before the
+// container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
-		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped"} {
+		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped",
+		"parked-resume-held", "parked-restart-held", "parked-held", "parked-settings-held", "parked-confirm-held", "parked-settings-confirm-held", "parked-held-after-recording"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -121,6 +126,26 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			t.Logf("%s", log)
 		}
 	}()
+	if mode == "parked-resume-held" || mode == "parked-restart-held" {
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		holdForVerification(state, record.LastProfile)
+		write("continue", "")
+		if mode == "parked-restart-held" {
+			err = state.RestartSession(ctx, id, false)
+		} else {
+			err = state.ResumeSession(ctx, resumeRequest(id, record.WorkspaceID, record.LastProfile, record.TargetTemplateID))
+		}
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Errorf("parked request: %v, want mj quota --profile codex", err)
+		}
+		record, err = store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.State != core.SessionStateParked || exists("started") || exists("start") {
+			t.Errorf("session %s, container started %v, worker launched %v", record.State, exists("started"), exists("start"))
+		}
+		return
+	}
 	noUpgrade := func() {
 		t.Helper()
 		saved, err := store.LoadSessionRestart(id)
@@ -194,6 +219,32 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if mode == "parked-borrowed" {
 		_, err := preview()
 		requireFrenchRefusal(t, err, "un conteneur emprunté doit être mis à niveau depuis la session qui le possède")
+		noUpgrade()
+		return
+	}
+	if strings.HasSuffix(mode, "-held") {
+		confirm := strings.HasSuffix(mode, "-confirm-held")
+		var selection core.ContainerUpgradePreview
+		var err error
+		if confirm {
+			selection, err = preview()
+			must(err)
+		}
+		holdForVerification(state, "codex")
+		if confirm {
+			write("continue", "") // Let an unexpected wake finish.
+			err = state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
+		} else {
+			_, err = preview()
+		}
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Errorf("replacement with held account: %v, want mj quota --profile codex", err)
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.State != core.SessionStateParked || exists("started") || exists("replaced") {
+			t.Errorf("held account left session %s, container started %v", record.State, exists("started"))
+		}
 		noUpgrade()
 		return
 	}
@@ -275,6 +326,10 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 		defer release()
 	}
+	if mode == "parked-held-after-recording" {
+		containerUpgradeBeforeAcceptance = func(string, *async.WatchSender[*async.Result[struct{}]]) { holdForVerification(state, "codex") }
+		defer func() { containerUpgradeBeforeAcceptance = nil }()
+	}
 	commands, err := os.ReadFile(path("log"))
 	must(err)
 	done := make(chan error, 1)
@@ -289,9 +344,10 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		// directory waits for the next container, so this save is written at
 		// once, with the dialog's suggestions.
 		other := t.TempDir()
+		must(store.RememberMountSources("local", []core.AdditionalMount{{Source: "/srv/old"}, {Source: "/srv/newer"}}))
 		newer := core.ContainerSettingsChange{
-			Mounts:       []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
-			MountHistory: &[]string{"/srv/newer"},
+			Mounts:                []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
+			ForgottenMountSources: []string{"/srv/old"},
 		}
 		if _, replaces, err := state.SetContainerSettings(ctx, id, newer); err != nil || replaces {
 			t.Fatalf("the overlapping save: replaces %v, %v", replaces, err)
@@ -338,22 +394,28 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	}
 	if refusal := map[string]string{
 		"parked-broken":    "no space left on device",
-		"parked-stale":     "refresh the upgrade preview",
+		"parked-stale":     "Refresh the upgrade preview",
 		"parked-stalled":   handoff,
 		"parked-fenced":    handoff,
 		"parked-launching": handoff,
-		"parked-moving":    "a Move still owns this environment",
 
-		"parked-settings-replaced":  "container or settings changed since confirmation",
-		"parked-settings-removed":   "review settings again",
+		"parked-settings-replaced":  "The container or its settings changed since you confirmed them",
+		"parked-settings-removed":   "Review the settings again",
 		"parked-settings-gone":      "does not exist or is not a directory",
 		"parked-settings-oversized": "exceeds this host's reported CPU or memory limit",
-		"parked-settings-moving":    "a Move still owns this environment",
-	}[mode]; refusal != "" {
-		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
+	}[mode]; moving || refusal != "" {
+		if err := <-done; moving {
+			requireMoveRefusal(t, err, core.MoveEnvironmentHeldRefusal())
+		} else if err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
 		} else if isUpgradeHandoffRefusal(err) != (refusal == handoff) {
 			t.Fatalf("the upgrade answered %v, a handoff refusal: %v", err, refusal != handoff)
+		} else if slices.Contains([]string{"parked-stale", "parked-settings-replaced", "parked-settings-removed"}, mode) {
+			// A confirmation that no longer matches is a refusal the person can
+			// act on: refresh the preview or review the settings again.
+			if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Fatalf("the upgrade answered %v, want a final precondition refusal", err)
+			}
 		}
 		if mode == "parked-stalled" {
 			engineStopped()
@@ -403,7 +465,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if !state.sessionInputRouting(id) {
 		t.Error("the woken session may park before its upgrade is accepted")
 	}
-	if (mode == "parked-stopped" || mode == "parked-settings") != exists("started") {
+	if (mode == "parked-stopped" || mode == "parked-settings" || mode == "parked-held-after-recording") != exists("started") {
 		t.Errorf("container started: %v", exists("started"))
 	}
 	write("continue", "")
@@ -457,9 +519,7 @@ func TestContainerUpgradeLeavesTheRunningSourceOfAFailedMove(t *testing.T) {
 	saveHeldMove(t, &record)
 	state := testRuntimeStateLoadingTheStore(t)
 	err := state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{Selection: core.ContainerUpgradePreview{SessionID: record.ID, Available: true}, AcknowledgeWritableLayerLoss: true})
-	if err == nil || !strings.Contains(err.Error(), "a Move still owns this environment") {
-		t.Fatalf("upgrade of a held Move source: %v", err)
-	}
+	requireMoveRefusal(t, err, core.MoveEnvironmentHeldRefusal())
 	saved, err := store.LoadSessionRestart(record.ID)
 	resumeMust(t, err)
 	if saved != nil {

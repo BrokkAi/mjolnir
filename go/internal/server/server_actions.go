@@ -402,8 +402,10 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
-	DelegationFallback bool              `json:"-"`
-	ExpectedHarness    *core.HarnessKind `json:"-"`
+	// GitURLCredentialsRemoved records removal during project discovery.
+	GitURLCredentialsRemoved bool              `json:"-"`
+	DelegationFallback       bool              `json:"-"`
+	ExpectedHarness          *core.HarnessKind `json:"-"`
 	// ContainerSizeOverride is the CPU count or memory limit an API caller
 	// named without the other; the default size supplies the rest. Never set
 	// together with ResourceAllocation.
@@ -905,11 +907,15 @@ type ActionOutcomeAccepted struct {
 
 // NoticeIn is the notices in l's language, one per line, or nil for none.
 func (o ActionOutcomeAccepted) NoticeIn(l l10n.Localizer) *string {
-	if len(o.Notices) == 0 {
+	return noticesIn(o.Notices, l)
+}
+
+func noticesIn(notices []l10n.Message, l l10n.Localizer) *string {
+	if len(notices) == 0 {
 		return nil
 	}
-	lines := make([]string, 0, len(o.Notices))
-	for _, notice := range o.Notices {
+	lines := make([]string, 0, len(notices))
+	for _, notice := range notices {
 		lines = append(lines, notice.In(l))
 	}
 	joined := strings.Join(lines, "\n")
@@ -987,24 +993,24 @@ type ControllerRequest struct {
 
 // CreateBundleResponse answers a bundle creation.
 type CreateBundleResponse struct {
+	Notices  []l10n.Message     `json:"-"`
+	Notice   *string            `json:"notice,omitempty" serde:"default"`
 	BundleID string             `json:"bundle_id"`
 	Project  *core.SavedProject `json:"project,omitempty"`
 }
 
 // BundleFailure is a safe failure class for bundle creation. Detailed
-// controller errors stay in daemon logs; a browser only needs to know whether
-// to fix its source or report a server-side failure.
+// controller errors stay in daemon logs; a browser only needs the refusal
+// that tells it what to change, or to know the server failed.
 //
 //sumtype:decl
 type BundleFailure interface{ isBundleFailure() }
 
-type BundleFailureInvalidSource struct{}
 type BundleFailureRefused struct{ Refusal core.Refusal }
 type BundleFailureController struct{}
 
-func (BundleFailureInvalidSource) isBundleFailure() {}
-func (BundleFailureRefused) isBundleFailure()       {}
-func (BundleFailureController) isBundleFailure()    {}
+func (BundleFailureRefused) isBundleFailure()    {}
+func (BundleFailureController) isBundleFailure() {}
 
 // PreflightResume is what a resume preflight found.
 //

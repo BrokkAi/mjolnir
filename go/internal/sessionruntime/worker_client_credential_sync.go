@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -47,7 +48,8 @@ type DeliveryRegistry struct {
 // two runs second resolves afresh and delivers last: a pass that read the
 // previous token cannot overwrite this one. A delivery through the session's
 // actor is queued there before the turn ends, and the actor runs its jobs in
-// order, so that order holds even when a waiter gives up.
+// order, so that order holds even when a waiter gives up. A root write
+// claimed by the actor keeps the turn until the actor reaps the task.
 func (r *DeliveryRegistry) DeliverGithubToken(ctx context.Context, sessionID string, readSource func() (core.GithubConfig, error), deliver func(ctx context.Context, token *string) error) error {
 	turn, err := r.deliveries.Enter(ctx, sessionID)
 	if err != nil {
@@ -677,7 +679,7 @@ type coordinatorLoop struct {
 	// registry: every pass takes its targets and their generation from it, and
 	// every change to a delivery entry is judged against it. The watch is read
 	// only where a publication is consumed.
-	publication *core.TargetPublication
+	publication syncPublication
 }
 
 // SpawnCredentialSyncCoordinatorWithRegistry is a coordinator whose daemon
@@ -725,9 +727,7 @@ func spawnCredentialSyncCoordinator(ctx context.Context, relays SessionRelays, r
 		seenTargets:        initialTargets,
 		seenTargetsVersion: initialVersion,
 	}
-	rejected.Mu.Lock()
-	loop.publication = rejected.Logins.ConsumeTargets(initialTargets)
-	rejected.Mu.Unlock()
+	loop.consumeTargets()
 	// Sessions whose actor refused a job while leased or reconnecting say so
 	// here when they can take one again.
 	if actors, ok := relays.(SessionRelaysActors); ok {
@@ -789,8 +789,8 @@ func forwardChanged[T any](ctx context.Context, receiver *async.WatchReceiver[T]
 
 func (c *coordinatorLoop) run(ctx context.Context, triggers *async.Unbounded[core.SyncTrigger]) {
 	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Error("credential sync coordinator stopped", "panic", fmt.Sprint(recovered))
+		if p := async.CapturePanic(recover()); p != nil {
+			slog.Error("credential sync coordinator stopped", "panic", p.Error(), "stack", p.Stack)
 		}
 	}()
 	defer c.renewals.Close()
@@ -923,11 +923,8 @@ func (c *coordinatorLoop) targetsChanged() bool {
 func (c *coordinatorLoop) onTargetsChanged(ctx context.Context) {
 	// Copied out of the borrow: the owner publishes to this watch while it
 	// holds the runtime owner lock this handler may take.
-	consumed := c.seenTargets
 	previousPublication := c.publication
-	c.rejected.Mu.Lock()
-	c.publication = c.rejected.Logins.ConsumeTargets(consumed)
-	c.rejected.Mu.Unlock()
+	c.consumeTargets()
 	published := c.publication.Targets()
 	c.renewals.Sync(ctx, published, c.renewalEnv)
 	next := make(map[string]core.CredentialSyncTarget, len(published))
@@ -1069,7 +1066,7 @@ type credentialPass struct {
 	completed    *async.Unbounded[PassEvent]
 	trigger      core.SyncTrigger
 	targets      []core.CredentialSyncTarget
-	publication  *core.TargetPublication
+	publication  syncPublication
 	triggeredBy  *string
 	log          syncLog
 	profile      *ProfileLogin
@@ -1235,7 +1232,7 @@ func logMissingTargets(runtime CredentialSyncRuntime, profileID string, targets 
 // publication it took them from.
 type passTargets struct {
 	targets     []core.CredentialSyncTarget
-	publication *core.TargetPublication
+	publication syncPublication
 }
 
 // reconcileProfileObserved reconciles one profile with every live session that
@@ -1565,6 +1562,78 @@ func (AwsSyncInstall) isAwsSync()     {}
 func (AwsSyncPending) isAwsSync()     {}
 func (AwsSyncUnavailable) isAwsSync() {}
 
+// Removing the configured file withdraws the session copy. Only periodic sync
+// interprets a missing file this way. Launch, push and checkout still require it,
+// and a missing App key is a lookup failure.
+func githubTokenForSync(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
+	token, err := GithubTokenForSession(ctx, sessionID, github)
+	if read, ok := errors.AsType[*os.PathError](err); ok && github.SessionTokenPath != nil && errors.Is(read, os.ErrNotExist) {
+		// Only confirmed absence permits withdrawal. A link anywhere in the path may be broken.
+		if present, probeErr := core.DirectoryPresent(read.Path); !present && probeErr == nil {
+			return nil, nil
+		}
+	}
+	return token, err
+}
+
+// Passes retain this immutable snapshot. Only continuously published
+// sources share a FailureLog with passes from earlier publications.
+type syncPublication struct {
+	*core.TargetPublication
+	githubFailures map[string]*core.FailureLog
+}
+
+func (c *coordinatorLoop) consumeTargets() {
+	c.rejected.Mu.Lock()
+	targets := c.rejected.Logins.ConsumeTargets(c.seenTargets)
+	c.rejected.Mu.Unlock()
+	c.publication = newSyncPublication(targets, c.publication.githubFailures)
+}
+
+func newSyncPublication(targets *core.TargetPublication, previous map[string]*core.FailureLog) syncPublication {
+	failures := make(map[string]*core.FailureLog)
+	for _, target := range targets.Targets() {
+		source := githubLookupSource(&target)
+		if source == "" || failures[source] != nil {
+			continue
+		}
+		failure := previous[source]
+		if failure == nil {
+			failure = &core.FailureLog{}
+		}
+		failures[source] = failure
+	}
+	return syncPublication{targets, failures}
+}
+
+func githubLookupSource(target *core.CredentialSyncTarget) string {
+	if !target.SyncGithubToken {
+		return ""
+	}
+	if path := target.Github.SessionTokenPath; path != nil {
+		return "file:" + *path
+	}
+	if target.Github.App != nil {
+		// App coverage and permissions depend on the session's repositories.
+		return "app:" + target.SessionID + ":" + target.Github.App.IdentityKey()
+	}
+	return "" // lookupGithubCredential reports host failures across all callers.
+}
+
+func (p syncPublication) logGithubLookup(ctx context.Context, target *core.CredentialSyncTarget, err error) {
+	source := githubLookupSource(target)
+	failure := p.githubFailures[source]
+	if failure == nil {
+		return
+	}
+	if err == nil {
+		failure.Succeeded()
+		return
+	}
+	level := failure.Level(err)
+	slog.Log(ctx, level, "GitHub token lookup failed", "source", source, "error", err)
+}
+
 // GithubSync is the controller's GitHub token for a session, or why it could
 // not be read: a sealed interface over GithubSyncKnown and
 // GithubSyncUnavailable.
@@ -1649,7 +1718,7 @@ type passContext struct {
 	slopcopLogin HostSlopcopLogin
 	login        PassLogin
 	profile      *ProfileLogin
-	publication  *core.TargetPublication
+	publication  syncPublication
 	triggeredBy  *string
 	// ownLogin is the login this pass read, set only for an
 	// authentication-triggered pass.
@@ -1672,9 +1741,12 @@ type targetResult struct {
 // joinedFailures is the failures of a session's sync steps, as one message
 // for a log. A lost connection fails every step the same way, so a message is
 // said once.
-func joinedFailures(failures []core.StepFailure) (string, bool) {
+func joinedFailures(failures []core.StepFailure, logged ...core.SyncStep) (string, bool) {
 	var unique []string
 	for _, failure := range failures {
+		if slices.Contains(logged, failure.Step) {
+			continue
+		}
 		if !slices.Contains(unique, failure.Detail) {
 			unique = append(unique, failure.Detail)
 		}
@@ -1750,10 +1822,13 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 	requested := pass.profile.fingerprint(target)
 	// A failed GitHub token lookup is that step's failure, not the session's:
 	// skills and logins are independent of it.
+	var logged []core.SyncStep
 	var github GithubSync = GithubSyncKnown{}
 	if target.SyncGithubToken {
-		token, err := GithubTokenForSession(ctx, target.SessionID, target.Github)
+		token, err := githubTokenForSync(ctx, target.SessionID, target.Github)
+		pass.publication.logGithubLookup(ctx, target, err)
 		if err != nil {
+			logged = append(logged, core.SyncStepGithubToken)
 			github = GithubSyncUnavailable{Reason: err.Error()}
 		} else {
 			github = GithubSyncKnown{Token: token}
@@ -1822,7 +1897,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 			clean:        true,
 		}
 	}
-	if failure, ok := joinedFailures(sync.Failures); ok {
+	if failure, ok := joinedFailures(sync.Failures, logged...); ok {
 		slog.Warn("credential synchronization step failed for relay session",
 			"session_id", target.SessionID, "profile_id", target.ProfileID, "pass", passNumber+1, "error", failure)
 	}
@@ -3758,8 +3833,8 @@ func ReconcileGithubToken(ctx context.Context, relay *RelayClient, target *core.
 // reconcileGithubTokenObserved makes the session hold canonical: it installs
 // a token the session does not already hold, and removes the session's copy
 // when canonical is nil. observed is the session's prefetched token state,
-// nil to read it here. A worker that cannot report its state is skipped as
-// one that predates GitHub token sync.
+// nil to read it here. A worker too old to know GitHub token sync is skipped;
+// a current worker's refusal is returned.
 func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessionID string, canonical *string, observed *async.Result[core.RelayResponsePayload]) (*core.CredentialSyncAction, error) {
 	var session core.GithubTokenSnapshot
 	var err error
@@ -3773,7 +3848,7 @@ func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessi
 		session, err = relay.GithubTokenState(ctx)
 	}
 	if err != nil {
-		if SyncMethodUnsupported(err) {
+		if syncMethodUnsupported(relay, githubTokenSyncKnownProtocol, err) {
 			slog.Debug("worker predates GitHub token sync; skipping until the target is re-provisioned",
 				"session_id", sessionID)
 			return nil, nil
@@ -3898,7 +3973,7 @@ func reconcileSlopcopLoginObserved(ctx context.Context, relay *RelayClient, targ
 // reads and is sent in that format. Returns true when a push happened. Workers
 // old enough to predate skills sync answer the unknown method with
 // `InvalidRequest`; those sessions are skipped quietly until their target is
-// re-provisioned.
+// re-provisioned. A current worker's refusal is returned.
 func ReconcileSkills(ctx context.Context, relay *RelayClient, target *core.CredentialSyncTarget, canonical *core.SkillsArchive) (bool, error) {
 	return reconcileSkillsObserved(ctx, relay, target, canonical, nil)
 }
@@ -3917,7 +3992,7 @@ func reconcileSkillsObserved(ctx context.Context, relay *RelayClient, target *co
 		session, err = relay.SkillsState(ctx)
 	}
 	if err != nil {
-		if SyncMethodUnsupported(err) {
+		if syncMethodUnsupported(relay, skillsSyncKnownProtocol, err) {
 			slog.Debug("worker predates skills sync; skipping until the target is re-provisioned",
 				"session_id", target.SessionID, "profile_id", target.ProfileID)
 			return false, nil
@@ -3938,9 +4013,23 @@ func reconcileSkillsObserved(ctx context.Context, relay *RelayClient, target *co
 	return true, nil
 }
 
-// SyncMethodUnsupported is whether the worker answered the request with
-// `InvalidRequest`: it predates the method.
-func SyncMethodUnsupported(err error) bool {
+// The first relay protocol version whose workers know each sync method. Both
+// methods landed while an earlier version was current, and an older worker
+// answers an unknown method with `InvalidRequest`, the code a current worker
+// uses for a failed read. So the code alone does not tell them apart, but the
+// worker's protocol version does. Skills sync (202a92f096) came in at protocol 1
+// and the version rose to 2 after it (11997d6dd7); GitHub token sync
+// (7300a675b7) came in at protocol 5 and the version rose to 6 after it
+// (2ed710a2f2).
+const (
+	skillsSyncKnownProtocol      uint32 = 2
+	githubTokenSyncKnownProtocol uint32 = 6
+)
+
+// syncMethodUnsupported is whether the worker predates the method: it speaks a
+// protocol older than knownFrom and answered with `InvalidRequest`.
+func syncMethodUnsupported(relay *RelayClient, knownFrom uint32, err error) bool {
 	var rejected *RelayRejected
-	return errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidRequest
+	return relay.ProtocolVersion() < knownFrom &&
+		errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidRequest
 }

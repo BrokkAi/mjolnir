@@ -1454,14 +1454,6 @@ func (c Config) QuotaRecoveryEnabled() bool { return c.Jev.Active() }
 // GithubEventsEnabled: GitHub watching is independent of Jev.
 func (c Config) GithubEventsEnabled() bool { return c.Github.Watch.Enabled }
 
-// LegacyEC2TargetNotice: historical per-session EC2 records remain readable,
-// but new work uses a persistent SSH machine with a container runtime.
-//
-// Version 20 adds daemon placement; 21 adds review counts; 22 adds the session
-// GitHub credential default. Older strict configuration readers reject the new
-// fields instead of dropping them.
-const LegacyEC2TargetNotice = "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`."
-
 // ConfigurationDocumentationURL is the page that documents config.toml,
 // schema version included.
 const ConfigurationDocumentationURL = "https://mjolnir.brokk.ai/configuration/"
@@ -2513,9 +2505,9 @@ func (c Config) SessionImage(bundleID *string, targetID, platform string) (strin
 // SessionTarget applies the same resolution to a configured target without
 // changing it.
 func (c Config) SessionTarget(bundleID *string, targetID, platform string) (TargetTemplate, error) {
-	target, ok := c.Targets[targetID]
-	if !ok {
-		return nil, fmt.Errorf("unknown target %s", debugString(targetID))
+	target, err := c.ConfiguredTarget(targetID)
+	if err != nil {
+		return nil, err
 	}
 	if image, ok := c.SessionImage(bundleID, targetID, platform); ok {
 		container := target.Container()
@@ -2739,13 +2731,26 @@ func (c Config) EnabledTarget(id string) (TargetTemplate, bool) {
 	return target, true
 }
 
+// ConfiguredTarget looks up a runtime without requiring it to take new work.
+// A switched-off runtime can still be tested or used by an existing session.
+func (c Config) ConfiguredTarget(id string) (TargetTemplate, error) {
+	if target, ok := c.Targets[id]; ok {
+		return target, nil
+	}
+	// Only a valid identifier is safe to repeat in a public refusal.
+	if err := ValidateID("target", id); err != nil {
+		return nil, RefusalUnusablef("Invalid runtime ID. Choose a runtime in Settings › Runtimes.").Wrap(err)
+	}
+	return nil, RefusalUnusablef(
+		"unknown runtime %s; choose another runtime, or add it in Settings › Runtimes", debugString(id))
+}
+
 // EnsureTargetEnabled refuses new work on runtime id when it is not
 // configured or is switched off. Every launch, resume and move asks this.
 func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
-	target, ok := c.Targets[id]
-	if !ok {
-		return nil, RefusalUnusablef(
-			"unknown runtime %s; choose another runtime, or add it in Settings › Runtimes", debugString(id))
+	target, err := c.ConfiguredTarget(id)
+	if err != nil {
+		return nil, err
 	}
 	if notice, refused := target.LaunchRefusal(); refused {
 		// Retrying never helps: the runtime kind is gone for new work.
@@ -2794,8 +2799,12 @@ type SessionSite struct {
 // profile's.
 func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 	sites := []SessionSite{}
+	// A new session withholds GitHub credentials at least when the
+	// configuration does.
+	withholds := c.Github.WithholdsCredentials(false)
 	for id, target := range c.SessionTargets(harness) {
 		site := TemplateSite(target)
+		site.NoGithubCredentials = withholds
 		index := slices.IndexFunc(sites, func(known SessionSite) bool { return known.Same(site) })
 		if index < 0 {
 			sites = append(sites, SessionSite{LaunchSite: site})
@@ -2804,7 +2813,7 @@ func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 		sites[index].TargetIDs = append(sites[index].TargetIDs, id)
 	}
 	if len(sites) == 0 {
-		return []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}}
+		return []SessionSite{{LaunchSite: LaunchSite{OS: ThisMachineOS(), NoGithubCredentials: withholds}}}
 	}
 	here := ThisMachineOS()
 	slices.SortStableFunc(sites, func(a, b SessionSite) int {

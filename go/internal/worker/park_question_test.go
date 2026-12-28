@@ -431,7 +431,9 @@ func TestTheParkQuestionLeavesTheLastTurnsStateAlone(t *testing.T) {
 			relay.Write(func(owner *DurableRelay) {
 				parkClaimQuestion(owner, question)
 				end.run(owner, question)
-				if changed := parkChangedMembers(&before, &owner.snapshot); !slices.Equal(changed, []string{"idle_since_ms", "park_inquiry"}) {
+				// The question ends the last reply's stream, as the transcript
+				// does, so no later text joins that reply.
+				if changed := parkChangedMembers(&before, &owner.snapshot); !slices.Equal(changed, []string{"idle_since_ms", "message_stream", "park_inquiry"}) {
 					t.Errorf("the question changed %q", changed)
 				}
 			})
@@ -459,6 +461,25 @@ func TestAParkQuestionAnsweredWithWorkIsAnOrdinaryTurn(t *testing.T) {
 		finishPrompt(owner, question)
 		if turn := owner.snapshot.TurnCompletion; turn == nil || turn.CommandID != question {
 			t.Errorf("the latest finished turn is %#v", turn)
+		}
+	})
+}
+
+// A legacy mode list the fold no longer reads, after the catalogue that set
+// the mode dropped its selector (#3196), does not block a park question.
+func TestStaleLegacyPlanDoesNotBlockParkQuestion(t *testing.T) {
+	relay := parkTestRelay(t, t.TempDir())
+	defer relay.Close()
+	relay.Write(func(owner *DurableRelay) {
+		owner.SetTurnVerdictHarness(core.HarnessKindOpenCode)
+		owner.snapshot.Modes = &schema.SessionModeState{CurrentModeID: "plan"}
+		inquiry := owner.snapshot.CurrentParkInquiry()
+		if reason := owner.parkQuestionBlocker(core.ParkQuestionCommandID(inquiry.Since), inquiry); reason != "" {
+			t.Errorf("stale legacy Plan blocker = %q", reason)
+		}
+		owner.snapshot.Config["mode"] = "plan"
+		if reason := owner.parkQuestionBlocker(core.ParkQuestionCommandID(inquiry.Since), inquiry); !strings.Contains(reason, "plan mode") {
+			t.Errorf("recorded Plan blocker = %q", reason)
 		}
 	})
 }

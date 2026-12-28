@@ -265,7 +265,7 @@ func TestAFailedLifecyclePersistsItsConversationNotice(t *testing.T) {
 		t.Fatalf("notice session = %q", notices[0].SessionID)
 	}
 	// No worker is attached, so a delivery round must keep the row.
-	deliverPendingNoticesWith(ctx, state, "notice-session", 1)
+	deliverPendingNoticesWith(ctx, state, "notice-session", 1, nil)
 	notices, err = store.LoadSessionNotices("notice-session")
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +276,10 @@ func TestAFailedLifecyclePersistsItsConversationNotice(t *testing.T) {
 }
 
 func TestAClosePastItsVerifiedCheckpointCannotBeCancelled(t *testing.T) {
-	isolateTestStore(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
 	ctx := t.Context()
 	// Whether a person may cancel an operation admitted on a record in this
 	// state, before the operation itself commits.
@@ -284,7 +287,14 @@ func TestAClosePastItsVerifiedCheckpointCannotBeCancelled(t *testing.T) {
 		t.Helper()
 		state := testRuntimeState(t)
 		if durable != nil {
-			insertTestSession(state, runtimeTestSession("session-1", "workspace", *durable))
+			session := runtimeTestSession("session-1", "default", *durable)
+			if session.State == core.SessionStateClosing {
+				// Suspend persists cancellation even when closing_consent starts NULL.
+				if err := store.SaveSession(&session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			insertTestSession(state, session)
 		}
 		if kind == lifecycleKindPark || kind == lifecycleKindUnpark {
 			// Only a sub-agent's park and unpark are published as operations.
@@ -300,17 +310,19 @@ func TestAClosePastItsVerifiedCheckpointCannotBeCancelled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() {
+			close(release)
+			_, _ = runtimeStateWaitLifecycleResult(ctx, result)
+		}()
 		active := state.ActiveLifecycles()
 		if len(active) == 0 {
 			t.Fatalf("%v on %v: no active lifecycle", kind, durable)
 		}
 		cancellable := active[0].Cancellable
 		_, cancelErr := state.CancelLifecycleIfActive(ctx, "session-1")
-		if refused := cancelErr != nil; refused != !cancellable {
-			t.Fatalf("%v on %v: cancel refused = %v, cancellable = %v", kind, durable, refused, cancellable)
+		if (cancelErr == nil) != cancellable {
+			t.Fatalf("%v on %v: cancel error = %v, cancellable = %v", kind, durable, cancelErr, cancellable)
 		}
-		close(release)
-		_, _ = runtimeStateWaitLifecycleResult(ctx, result)
 		return cancellable
 	}
 	some := func(s core.SessionState) *core.SessionState { return &s }

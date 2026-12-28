@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -27,6 +28,17 @@ import (
 // Snapshot resolves a configured bundle's repository identities, and with
 // launch also its network sources.
 func Snapshot(bundle *core.ProjectBundle, executor core.CommandExecutor, launch bool) (core.ProjectBundleSnapshot, error) {
+	project, _, err := snapshot(bundle, executor, launch)
+	return project, err
+}
+
+// LaunchSnapshot also reports whether reading the network sources removed credentials.
+func LaunchSnapshot(bundle *core.ProjectBundle, executor core.CommandExecutor) (core.ProjectBundleSnapshot, bool, error) {
+	return snapshot(bundle, executor, true)
+}
+
+func snapshot(bundle *core.ProjectBundle, executor core.CommandExecutor, launch bool) (core.ProjectBundleSnapshot, bool, error) {
+	var credentialsRemoved bool
 	project := core.ProjectBundleSnapshot{
 		Bundle: core.ProjectBundle{
 			PrimaryRepo:  bundle.PrimaryRepo,
@@ -41,31 +53,32 @@ func Snapshot(bundle *core.ProjectBundle, executor core.CommandExecutor, launch 
 		if repository.Github != nil {
 			identity = core.RepositoryIdentityFromRemote(*repository.Github)
 			if identity == nil {
-				return core.ProjectBundleSnapshot{}, errors.New("invalid project remote")
+				return core.ProjectBundleSnapshot{}, false, errors.New("invalid project remote")
 			}
 		} else {
 			if repository.Local == nil {
-				return core.ProjectBundleSnapshot{}, errors.New("project source is missing")
+				return core.ProjectBundleSnapshot{}, false, errors.New("project source is missing")
 			}
 			var err error
 			identity, err = core.LocalIdentity(*repository.Local, executor)
 			if err != nil {
-				return core.ProjectBundleSnapshot{}, err
+				return core.ProjectBundleSnapshot{}, false, err
 			}
 		}
 		project.Identities[repository.ID] = identity
 		if launch {
-			source, err := core.ResolveRepository(repository, executor)
+			source, err := core.ResolveRepositorySource(repository, executor)
 			if err != nil {
-				return core.ProjectBundleSnapshot{}, err
+				return core.ProjectBundleSnapshot{}, false, err
 			}
-			project.NetworkSources[repository.ID] = source
+			project.NetworkSources[repository.ID] = source.Network
+			credentialsRemoved = credentialsRemoved || source.CredentialsRemoved
 		}
 	}
 	if _, err := project.Key(); err != nil {
-		return core.ProjectBundleSnapshot{}, err
+		return core.ProjectBundleSnapshot{}, false, err
 	}
-	return project, nil
+	return project, credentialsRemoved, nil
 }
 
 func hasNoRecordedCheckoutDirectory(state *core.StateState, session *core.SessionRecord) bool {
@@ -264,7 +277,7 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 					return err
 				}
 			}
-			if _, err := store.StoreCatalogProject(id, &project, true); err != nil {
+			if err := storeIfStillConfigured(id, bundle, &project); err != nil {
 				return err
 			}
 		case errors.As(resolveErr, &unavailable):
@@ -288,6 +301,26 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 		}
 	}
 	return nil
+}
+
+// storeIfStillConfigured writes a configured bundle's catalog row only while
+// the config still defines id as bundle. The scan read its config before
+// resolving the bundle, and every bundle edit that writes or hides the row
+// (controller.RemoveBundle, controller.PersistProjectSources) does so inside
+// its config transaction. Deciding under the same lock means a bundle removed
+// or replaced since the scan read the config cannot be written back. The lock
+// covers only the row write, never Git or memory migration.
+func storeIfStillConfigured(id string, bundle core.ProjectBundle, project *core.ProjectBundleSnapshot) error {
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return err
+	}
+	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	if current, ok := fresh.Bundles[id]; !ok || !current.SameRepositoryDefinition(bundle) {
+		return nil
+	}
+	_, err = store.StoreCatalogProject(id, project, true)
+	return err
 }
 
 // consolidateAlias removes one durable alias's duplicate configured bundle,
@@ -707,15 +740,17 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 // Catalog coalesces refresh requests and serves the catalog view. Its zero
 // value is ready to use (Rust: Catalog::default()).
 type Catalog struct {
-	requested atomic.Bool
-	retry     atomic.Bool
 	// notify holds at most one pending wake-up, as tokio's Notify stores
 	// one permit for notify_one. Created on first use.
 	notifyOnce sync.Once
 	notify     chan struct{}
-	// mu guards status.
-	mu     sync.Mutex
-	status core.ProjectCatalogStatus
+	// mu is the one decision point for whether a refresh is owed and what
+	// status is shown, so a request and the end of a refresh cannot
+	// interleave between those two facts.
+	mu        sync.Mutex
+	requested bool
+	retry     bool
+	status    core.ProjectCatalogStatus
 }
 
 func (c *Catalog) wake() chan struct{} {
@@ -725,11 +760,11 @@ func (c *Catalog) wake() chan struct{} {
 
 // Request asks for a refresh; retry also revisits durable failures.
 func (c *Catalog) Request(retry bool) {
-	if retry {
-		c.retry.Store(true)
-	}
-	c.requested.Store(true)
 	c.mu.Lock()
+	if retry {
+		c.retry = true
+	}
+	c.requested = true
 	c.status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateRefreshing}
 	c.mu.Unlock()
 	select {
@@ -738,31 +773,58 @@ func (c *Catalog) Request(retry bool) {
 	}
 }
 
+// ShownProject formats the name and network sources for API responses.
+// Creation replies keep the exact bundle for the dashboard to match
+// against the runtime configuration (awaitingRuntime).
+func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.SavedProject {
+	sources := make(map[string]core.NetworkGitSource, len(project.NetworkSources))
+	for key, source := range project.NetworkSources {
+		source.FetchURL = core.DisplayNetworkURL(source.FetchURL)
+		source.PushURLs = core.DisplayNetworkURLs(source.PushURLs)
+		sources[key] = source
+	}
+	project.NetworkSources = sources
+	return core.SavedProject{BundleID: bundleID, Name: project.DisplayName(), Project: project}
+}
+
 // View is the stored catalog with network URLs made displayable, and the
 // current refresh status.
+//
+// The status is read before the rows. Run commits a refresh's rows before it
+// publishes that refresh's Ready or Failed status under mu, so rows read after
+// a finished status are at least as new as the refresh it reports. Reading
+// the rows first could pair rows from before a refresh with the status it
+// ends with, and a poller would stop with the scan's projects missing.
 func (c *Catalog) View() (core.ProjectCatalogView, error) {
+	c.mu.Lock()
+	status := core.ProjectCatalogStatus{State: c.status.State, Errors: slices.Clone(c.status.Errors)}
+	c.mu.Unlock()
 	view, err := store.ReadProjectCatalog()
 	if err != nil {
 		return core.ProjectCatalogView{}, err
 	}
 	for index := range view.Projects {
-		sources := view.Projects[index].Project.NetworkSources
-		for key, source := range sources {
-			source.FetchURL = core.DisplayNetworkURL(source.FetchURL)
-			source.PushURLs = core.DisplayNetworkURLs(source.PushURLs)
-			sources[key] = source
+		saved := &view.Projects[index]
+		*saved = ShownProject(saved.BundleID, saved.Project)
+		for i, repository := range saved.Project.Bundle.Repositories {
+			saved.Project.Bundle.Repositories[i].Github = repository.DisplayGithub()
+		}
+		for key, identity := range saved.Project.Identities {
+			saved.Project.Identities[key] = core.DisplayRepositoryIdentity(identity)
 		}
 	}
-	c.mu.Lock()
-	view.Status = core.ProjectCatalogStatus{State: c.status.State, Errors: slices.Clone(c.status.Errors)}
-	c.mu.Unlock()
+	for i, location := range view.Locations {
+		view.Locations[i].Identity = core.DisplayRepositoryIdentity(location.Identity)
+	}
+	view.Status = status
 	return view, nil
 }
 
 // refreshOutcome is one refresh's result as its goroutine reports it.
 type refreshOutcome struct {
-	errors []string
-	err    error
+	panicMessage string
+	errors       []string
+	err          error
 }
 
 // runRefresh runs one refresh on its own goroutine and reports its outcome,
@@ -771,8 +833,9 @@ func runRefresh(executor core.CommandExecutor, retry bool) <-chan refreshOutcome
 	done := make(chan refreshOutcome, 1)
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				done <- refreshOutcome{err: fmt.Errorf("project discovery task panicked: %v", recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("project discovery task panicked", "panic", p.Error(), "stack", p.Stack)
+				done <- refreshOutcome{panicMessage: fmt.Sprintf("project discovery task panicked: %v", p)}
 			}
 		}()
 		errs, err := refresh(executor, retry)
@@ -802,10 +865,13 @@ func (c *Catalog) Run(ctx context.Context) {
 			return
 		case <-c.wake():
 		}
-		if !c.requested.Swap(false) {
+		c.mu.Lock()
+		requested, retry := c.requested, c.retry
+		c.requested, c.retry = false, false
+		c.mu.Unlock()
+		if !requested {
 			continue
 		}
-		retry := c.retry.Swap(false)
 		cancelled := new(atomic.Bool)
 		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(projectDiscoveryDeadline)
 		done := runRefresh(executor, retry)
@@ -833,18 +899,20 @@ func (c *Catalog) Run(ctx context.Context) {
 		}
 		status := core.ProjectCatalogStatus{State: core.ProjectCatalogStateReady}
 		switch {
+		case outcome.panicMessage != "":
+			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: []string{outcome.panicMessage}}
 		case outcome.err != nil:
 			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: []string{outcome.err.Error()}}
 		case len(outcome.errors) != 0:
 			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: outcome.errors}
 		}
-		if status.State == core.ProjectCatalogStateFailed {
+		if status.State == core.ProjectCatalogStateFailed && outcome.panicMessage == "" {
 			for _, message := range status.Errors {
 				slog.Warn("project discovery failed", "error", message)
 			}
 		}
 		c.mu.Lock()
-		if c.requested.Load() {
+		if c.requested {
 			c.status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateRefreshing}
 		} else {
 			c.status = status

@@ -253,7 +253,7 @@ func TestADshHomeWithoutAKeyIsReportedOnlyWhereNoEntrySuppliesOne(t *testing.T) 
 			if ready && err != nil {
 				t.Errorf("%q, %v: %v", host, test.entries, err)
 			}
-			if !ready && (err == nil || !strings.Contains(err.Error(), dshCredentialsFile)) {
+			if !ready && (err == nil || !strings.Contains(strings.Join(ErrorChain(err), ": "), dshCredentialsFile)) {
 				t.Errorf("%q, %v: the unreadable file is not the reason: %v", host, test.entries, err)
 			}
 		}

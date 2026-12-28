@@ -76,7 +76,7 @@ type ClaudeEnvironmentAuthKind int
 
 const (
 	ClaudeEnvironmentAuthToken ClaudeEnvironmentAuthKind = iota
-	ClaudeEnvironmentAuthBedrock
+	ClaudeEnvironmentAuthAWS
 	ClaudeEnvironmentAuthExternalProvider
 )
 
@@ -88,13 +88,15 @@ type ClaudeEnvironmentAuth struct {
 	// in ClaudeTokenVariables order, for ClaudeEnvironmentAuthToken.
 	Tokens []string
 	// Switch is the cloud provider switch that selected the provider, for
-	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider,
+	// ClaudeEnvironmentAuthAWS and ClaudeEnvironmentAuthExternalProvider,
 	// and CLAUDE_CODE_USE_GATEWAY for a ClaudeEnvironmentAuthToken in gateway
 	// mode.
 	Switch string
 	// Provider is the cloud provider's name as a person reads it, for
 	// ClaudeEnvironmentAuthExternalProvider.
 	Provider string
+	// AWS describes the selected provider for ClaudeEnvironmentAuthAWS.
+	AWS AuthSchemeAws
 }
 
 // ClaudeEnvironmentAuthFrom is ClaudeEnvironmentAuthFromForTarget for a
@@ -113,11 +115,11 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 // Measured with `claude auth status --json` and `claude -p`, one and two
 // switches at a time (#2705).
 var claudeCloudProviders = []ClaudeEnvironmentAuth{
-	{Kind: ClaudeEnvironmentAuthBedrock, Switch: "CLAUDE_CODE_USE_BEDROCK"},
+	{Kind: ClaudeEnvironmentAuthAWS, Switch: "CLAUDE_CODE_USE_BEDROCK", AWS: bedrock},
 	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_FOUNDRY", Provider: "Microsoft Foundry"},
-	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_AWS", Provider: "Claude Platform on AWS"},
+	{Kind: ClaudeEnvironmentAuthAWS, Switch: "CLAUDE_CODE_USE_ANTHROPIC_AWS", AWS: anthropicAWS},
 	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", Provider: "Claude Platform on Google Cloud"},
-	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_MANTLE", Provider: "Amazon Bedrock (Mantle)"},
+	{Kind: ClaudeEnvironmentAuthAWS, Switch: "CLAUDE_CODE_USE_MANTLE", AWS: mantle},
 	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_VERTEX", Provider: "Google Vertex AI"},
 }
 
@@ -127,6 +129,18 @@ var ClaudeCloudProviderVariables = func() []string {
 	names := make([]string, 0, len(claudeCloudProviders))
 	for _, provider := range claudeCloudProviders {
 		names = append(names, provider.Switch)
+	}
+	return names
+}()
+
+// ClaudeAWSAPIKeyVariables are the keys print compaction may inherit.
+// Each invocation receives only its selected provider's key.
+var ClaudeAWSAPIKeyVariables = func() []string {
+	var names []string
+	for _, provider := range claudeCloudProviders {
+		if provider.Kind == ClaudeEnvironmentAuthAWS && !slices.Contains(names, provider.AWS.APIKey) {
+			names = append(names, provider.AWS.APIKey)
+		}
 	}
 	return names
 }()
@@ -328,18 +342,12 @@ func ValidateGithubToken(bytes []byte) (string, error) {
 // ReadGithubToken reads the token at path; a missing file is an absent
 // snapshot and a nil token.
 func ReadGithubToken(path string) (GithubTokenSnapshot, *string, error) {
-	if err := refuseSymlinkedToken("GitHub token", path); err != nil {
+	bytes, stored, err := readTokenFile("GitHub token", path)
+	if err != nil {
 		return GithubTokenSnapshot{}, nil, err
 	}
-	fileKind, bytes, err := ReadRegularFile(path)
-	if err != nil {
-		return GithubTokenSnapshot{}, nil, fmt.Errorf("read GitHub token %s: %w", path, err)
-	}
-	if fileKind == RegularFileAbsent {
+	if !stored {
 		return GithubTokenSnapshotAbsent(), nil, nil
-	}
-	if fileKind == RegularFileNotRegular {
-		return GithubTokenSnapshot{}, nil, fmt.Errorf("GitHub token %s is not a regular file", path)
 	}
 	token, err := ValidateGithubToken(bytes)
 	if err != nil {
@@ -452,20 +460,21 @@ func prepareTokenPath(label, path string) error {
 	return SyncDirectory(filepath.Dir(path))
 }
 
-// readTokenFile is the content of a token file Mjolnir keeps, or false when
-// there is none.
+// readTokenFile is the token in a token file Mjolnir keeps, or false when
+// there is none. The file ends the token with one line end, which is not
+// part of the token, so the token's size limit applies without it.
 func readTokenFile(label, path string) ([]byte, bool, error) {
 	if err := refuseSymlinkedToken(label, path); err != nil {
 		return nil, false, err
 	}
-	fileKind, bytes, err := ReadRegularFile(path)
+	fileKind, content, err := ReadRegularFile(path)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s %s: %w", label, path, err)
 	}
 	if fileKind == RegularFileNotRegular {
 		return nil, false, fmt.Errorf("%s %s is not a regular file", label, path)
 	}
-	return bytes, fileKind != RegularFileAbsent, nil
+	return bytes.TrimSuffix(content, []byte("\n")), fileKind != RegularFileAbsent, nil
 }
 
 // writeTokenFile replaces a token file Mjolnir keeps, readable by its owner
@@ -1414,8 +1423,8 @@ func LoginCommand(profile *HarnessProfile, sites []SessionSite) (string, []strin
 		return "", nil, fmt.Errorf("this profile authenticates with the %s API key, from its `environment` entry, a runtime's environment or the environment Mjolnir started with, so it has no interactive login", scheme.EnvKey)
 	case AuthSchemeInlineApiKey:
 		return "", nil, errors.New("this profile inlines its provider API key in its Codex `config.toml`, so it has no interactive login")
-	case AuthSchemeAwsCredentialChain:
-		return "", nil, errors.New("this profile authenticates with the AWS credential chain, so it has no interactive login")
+	case AuthSchemeAws:
+		return "", nil, fmt.Errorf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
 	case AuthSchemeCloudProvider:
 		return "", nil, fmt.Errorf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
 	case AuthSchemeNoAuthentication:
@@ -2609,13 +2618,52 @@ func Enqueue(queue *[]SyncTrigger, trigger SyncTrigger) {
 	*queue = append(*queue, trigger)
 }
 
+// HarnessWithheldGithubEnvironment is the GitHub token variables the worker
+// removes from every harness's environment, whichever layer sets them and
+// whatever the session's GitHub credential policy: in a session, GitHub
+// credentials reach only the session's own `gh` and Git launchers. A
+// credential-free session also removes CredentialFreeWithheldGithubEnvironment.
+var HarnessWithheldGithubEnvironment = [2]string{"GH_TOKEN", "GITHUB_TOKEN"}
+
+// CredentialFreeWithheldGithubEnvironment is the GitHub Enterprise token
+// variables the worker removes from a harness's environment only in a session
+// that withholds GitHub credentials (LaunchSite.NoGithubCredentials). Other
+// sessions keep them, so GitHub Enterprise `gh` use works there.
+var CredentialFreeWithheldGithubEnvironment = [2]string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+
+// HarnessWithholds reports whether the worker removes name from the
+// environment of the harness at site: one of HarnessWithheldGithubEnvironment
+// anywhere, or of CredentialFreeWithheldGithubEnvironment where the session
+// withholds GitHub credentials. Names match under the site's rules: exact on
+// POSIX, without regard to case on Windows, as RemoveEnvironmentForTarget
+// matches them.
+func HarnessWithholds(name string, site LaunchSite) bool {
+	return withholdsAmong(HarnessWithheldGithubEnvironment[:], name, site.OS) ||
+		site.NoGithubCredentials && withholdsAmong(CredentialFreeWithheldGithubEnvironment[:], name, site.OS)
+}
+
+func withholdsAmong(withheld []string, name string, target SshHostOs) bool {
+	return slices.ContainsFunc(withheld, func(withheld string) bool {
+		return name == withheld || target.IsWindows() && strings.EqualFold(name, withheld)
+	})
+}
+
+// RemoveHarnessWithheldEnvironment removes HarnessWithheldGithubEnvironment
+// from a harness's environment on this machine.
+func RemoveHarnessWithheldEnvironment(environment map[string]string) {
+	for _, name := range HarnessWithheldGithubEnvironment {
+		RemoveEnvironmentForTarget(environment, name, ThisMachineOS())
+	}
+}
+
 // GithubAuthenticationEnvironment is the authentication variables understood
-// by GitHub CLI on github.com and enterprise hosts.
+// by GitHub CLI on github.com and enterprise hosts: everything a
+// credential-free session withholds from its harness.
 var GithubAuthenticationEnvironment = [4]string{
-	"GH_TOKEN",
-	"GITHUB_TOKEN",
-	"GH_ENTERPRISE_TOKEN",
-	"GITHUB_ENTERPRISE_TOKEN",
+	HarnessWithheldGithubEnvironment[0],
+	HarnessWithheldGithubEnvironment[1],
+	CredentialFreeWithheldGithubEnvironment[0],
+	CredentialFreeWithheldGithubEnvironment[1],
 }
 
 // RemoveGithubAuthenticationEnvironment removes them: a credential-free

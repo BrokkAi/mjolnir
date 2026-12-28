@@ -636,7 +636,6 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var clearProfile workerCommandClearWindowsProfile
 	var proxy workerCommandProxy
 	var acpSupervisor workerCommandAcpSupervisor
-	var exportCheckpoint workerCommandExportCheckpoint
 	var resolveSuspendBlockers workerCommandResolveSuspendBlockers
 	var suspendPreflight workerCommandSuspendPreflight
 	var restoreCheckpoint workerCommandRestoreCheckpoint
@@ -839,10 +838,6 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("acp-supervisor", "Supervise the ACP bridge process tree for a worker daemon", false,
 			func(flags *pflag.FlagSet) { path(flags, &acpSupervisor.spec, "spec", "") },
 			func() workerCommand { return acpSupervisor }),
-		leaf("export-checkpoint", "Build a target-side archive for verified controller transfer", false,
-			func(flags *pflag.FlagSet) {
-				path(flags, &exportCheckpoint.spec, "spec", "Export specification path, or `-` to read it from standard input")
-			}, func() workerCommand { return exportCheckpoint }),
 		leaf("resolve-suspend-blockers", "Clear hidden index flags and move eligible external worktrees inside the clone", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &resolveSuspendBlockers.spec, "spec", "")
@@ -851,10 +846,6 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			func(flags *pflag.FlagSet) {
 				path(flags, &suspendPreflight.spec, "spec", "Preflight specification path, or `-` to read it from standard input")
 			}, func() workerCommand { return suspendPreflight }),
-		leaf("capture-checkpoint", "Seal target-owned checkpoint inputs while ACP dispatch is frozen", true,
-			nil, func() workerCommand { return workerCommandCaptureCheckpoint{} }),
-		leaf("pack-checkpoint", "Package a sealed checkpoint after ACP dispatch has resumed", true,
-			nil, func() workerCommand { return workerCommandPackCheckpoint{} }),
 		leaf("remove-raw-launch-record", "Remove an attached checkout's launch baseline", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &removeRawLaunch.checkout, "checkout", "")
@@ -1038,6 +1029,10 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				text(flags, &pushBranch.branch, "branch", "")
 				flag(flags, &pushBranch.sessionGitEnvironment, "session-git-environment",
 					"Require a worker that runs Git with the session's Git setup on every system", false)
+				addClapArg(flags, clapChoiceValue{&pushBranch.githubCredential, core.BranchPushGithubCredentials}, clapArgSpec{
+					id: "github_credential", long: "github-credential", action: clapSet, possibleValues: core.BranchPushGithubCredentials,
+					help: "The GitHub credential Git uses instead of the session's stored token; with token, the token is on standard input",
+				})
 			}, func() workerCommand { return pushBranch }),
 	)
 	return root

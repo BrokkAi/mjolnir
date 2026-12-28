@@ -20,10 +20,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -1636,14 +1641,24 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	requireNoError(t, store.SaveState(&state))
 	identity, err := store.OwnershipIdentity()
 	requireNoError(t, err)
-	const sessionID = "0123456789abcdef0123456789abcdef"
+	const sessionID, otherSession = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	mine := identity.String()
 	for name, test := range map[string]struct {
 		prefix       string
 		instance     string
 		markedTarget string
 		recorded     string
-		tracked      bool
+		// records replaces the worker's records that bareMarker gives.
+		records string
+		// other gives the worker to otherSession, so that a command for
+		// sessionID finds nothing and must not name it.
+		other bool
+		// all scans every instance's workers.
+		all     bool
+		tracked bool
+		// leftover is a session Mjolnir still tracks whose record no longer
+		// names the worker, so the worker can only be destroyed.
+		leftover bool
 		// want is the workspace of the listed worker, "" when none is listed.
 		want     string
 		warnings []string
@@ -1663,6 +1678,17 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		"a refused prefix and an older marker":  {prefix: "./", instance: mine, warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"a refused prefix and a tracked worker": {prefix: "./", instance: mine, tracked: true},
 		"a refused prefix elsewhere":            {prefix: "./", instance: "another", hidden: 1},
+		// The worker is left out for its workspace, and the scan also says
+		// that its records could not be read, which adoption needs (#3113).
+		"a refused prefix and an unreadable marker": {prefix: "./", records: "{not json\n", all: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the ownership marker of the worker (session " + sessionID + ") could not be read"}},
+		"a refused prefix and an unread marker hidden": {prefix: "./", records: "{not json\n", hidden: 1},
+		"a refused prefix and an unreadable peer.json": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n",
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the workspace of the worker (session " + sessionID + ") could not be read"}},
+		"a refused prefix and another session's unread worker": {prefix: "./", records: ownershipMarker(otherSession, "box", mine) + "\n\"unreadable\"\n", other: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the workspace of the worker (session " + otherSession + ") could not be read"}},
+		"a refused prefix and an unread leftover": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n", leftover: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"another session's directory": {prefix: "/srv", instance: mine, recorded: "/old/ffffffffffffffffffffffffffffffff", want: "/srv/" + sessionID, guessed: true,
 			warnings: []string{`records the unsafe workspace "/old/ffffffffffffffffffffffffffffffff"`}},
 		"a parent component": {prefix: "/srv", instance: mine, recorded: "/old/../" + sessionID, want: "/srv/" + sessionID, guessed: true,
@@ -1681,13 +1707,26 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			record.TargetRuntime = &settings
 			controller.State.Sessions.Insert(sessionID, record)
 		}
+		if test.leftover {
+			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, nil)
+			record.State = core.SessionStateError
+			controller.State.Sessions.Insert(sessionID, record)
+		}
 		markedTarget := "box"
 		if test.markedTarget != "" {
 			markedTarget = test.markedTarget
 		}
-		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
+		records := bareMarker(sessionID, markedTarget, test.instance, test.recorded)
+		if test.records != "" {
+			records = test.records
+		}
+		worker := sessionID
+		if test.other {
+			worker = otherSession
+		}
+		host := bareMarkerHost(map[string]string{worker: records}, nil)
 
-		scan := controller.ScanOrphanWorkers(host, false)
+		scan := controller.ScanOrphanWorkers(host, test.all)
 
 		got := ""
 		for _, candidate := range scan.Candidates {
@@ -1708,10 +1747,23 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 				t.Errorf("%s: warning %q does not say %q", name, scan.Warnings[index], want)
 			}
 		}
-		if len(test.warnings) != 0 && test.want == "" {
-			err := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
-			if err == nil || !strings.Contains(err.Error(), test.warnings[0]) {
-				t.Errorf("%s: adoption does not say why it found nothing: %v", name, err)
+		if len(test.warnings) != 0 && test.want == "" && !test.leftover {
+			// An adoption or a destroy that finds nothing says why, but
+			// names no other session's worker.
+			adoption := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
+			named, err := controller.ScanOrphanWorkersOnTarget("box", host, true)
+			requireNoError(t, err)
+			_, destroy := controller.chooseOrphan(&named, sessionID, "box", nil, false, true, host)
+			for _, err := range []error{adoption, destroy} {
+				if err == nil || strings.Contains(err.Error(), otherSession) {
+					t.Errorf("%s: the command names another session: %v", name, err)
+					continue
+				}
+				for _, want := range test.warnings {
+					if !strings.Contains(want, otherSession) && !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: the command does not say %q: %v", name, want, err)
+					}
+				}
 			}
 		}
 	}
@@ -1887,8 +1939,8 @@ func TestABareSSHWorkerAdoptedAfterAPrefixChangeClosesItsRealWorkspace(t *testin
 }
 
 // The environment row outlives a session this build cannot load. Destroying the
-// orphan retires that environment only when the scan names the same workspace;
-// otherwise it stops the worker and leaves the files.
+// orphan retires that environment only when the worker records the same
+// workspace; otherwise it stops the worker and leaves the files.
 func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -1936,6 +1988,55 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	ran := strings.Join(commands, "\n")
 	if !strings.Contains(ran, "rm -rf") || !strings.Contains(ran, "/old/"+sessionID) || strings.Contains(ran, "/srv/") {
 		t.Fatalf("the session's workspace was not removed: %s", ran)
+	}
+}
+
+// A bare SSH worker that records no usable workspace is found at one derived
+// from the prefix as configured now. That guess does not say whose files are
+// there, so an environment of the session at the same path is left alone: the
+// worker is stopped and nothing is removed.
+func TestDestroyingABareSSHOrphanAtAGuessedWorkspaceKeepsTheEnvironmentThere(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	config := core.DefaultConfig()
+	config.Targets["box"] = template
+	for sessionID, records := range map[string]func(marker string) string{
+		"0123456789abcdef0123456789abcdef": withoutPeer,
+		"fedcba9876543210fedcba9876543210": func(marker string) string { return marker + "\n\"unreadable\"\n" },
+	} {
+		record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
+			core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID})
+		settings := core.TargetRuntimeSettingsFromTemplate(template)
+		record.TargetRuntime = &settings
+		requireNoError(t, store.SaveSession(&record))
+		requireNoError(t, store.RetireTestHarness(sessionID))
+		controller := Controller{Config: config, State: core.NewStateState()}
+		var commands []string
+		host := bareMarkerHost(map[string]string{
+			sessionID: records(ownershipMarker(sessionID, "box", identity.String())),
+		}, &commands)
+
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err == nil && (outcome.Retained == nil || outcome.Retained.Workspace != "") {
+				t.Errorf("%s: retained %+v, want the worker stopped and no workspace named", sessionID, outcome.Retained)
+			}
+			return err
+		}))
+
+		environments, err := store.WorkerEnvironments(sessionID)
+		requireNoError(t, err)
+		if len(environments) != 1 || environments[0].Phase == store.EnvironmentPhaseReclaimed {
+			t.Errorf("%s: environments = %+v, want the environment kept", sessionID, environments)
+		}
+		if ran := strings.Join(commands, "\n"); strings.Contains(ran, "rm -rf") || strings.Contains(ran, "/srv/"+sessionID) {
+			t.Errorf("%s: destroy touched the guessed workspace: %s", sessionID, ran)
+		}
 	}
 }
 
@@ -2863,5 +2964,224 @@ func TestAWorkerWhoseMarkerCouldNotBeReadIsListedButNotAdopted(t *testing.T) {
 	err = controller.adoptOrphanWorker(context.Background(), "fedcba9876543210fedcba9876543210", "local", &profile, &bundle, true, executor)
 	if err == nil || strings.Contains(err.Error(), "running containers") {
 		t.Fatalf("adoption of another session: %v", err)
+	}
+}
+
+func projectAdoption(t *testing.T, config core.Config) func() error {
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const id = core.LatchRelaySession
+	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv", Permissions: core.PermissionModeGuardian}
+	requireNoError(t, config.Save())
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "ssh", LatchRelayProxyCommand(t.TempDir())+"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c := Controller{Config: config, State: core.NewStateState()}
+	host := bareMarkerHost(map[string]string{id: bareMarker(id, "box", identity.String(), "/srv/"+id)}, nil)
+	// Config-only projects resolve their local checkout through this executor.
+	markerCommand := host.execute
+	host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "git" {
+			return projectCatalogExecutor().Execute(command)
+		}
+		return markerCommand(command)
+	}
+	return func() error { return c.adoptOrphanWorker(context.Background(), id, "box", nil, nil, false, host) }
+}
+
+func requireProjectAdoptionRefused(t *testing.T, err error) {
+	t.Helper()
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), `project "project" changed or is no longer saved`) {
+		t.Errorf("expected project refusal, got %v", err)
+	}
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	if durable.Sessions.Len() != 0 {
+		t.Fatal("adoption recorded a session")
+	}
+}
+
+func TestAdoptionRefusesAProjectHiddenByRemoval(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	config := registrationConfig()
+	adopt := projectAdoption(t, config)
+	saveProject(t, "project", config.Bundles["project"])
+	_, err := RemoveBundle("project")
+	requireNoError(t, err)
+	if _, shown := catalogShows(t, "project"); shown {
+		t.Fatal("removed project still visible")
+	}
+	requireProjectAdoptionRefused(t, adopt())
+}
+
+// adoptPausedBeforeInstall runs adopt, runs during while it waits at the
+// install decision, and returns what adopt returned.
+func adoptPausedBeforeInstall(t *testing.T, adopt func() error, during func()) error {
+	t.Helper()
+	const hook = "adoption_cut_before_install"
+	dir := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", dir)
+	done := make(chan error, 1)
+	go func() { done <- adopt() }()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, hook+".reached")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("adoption returned before reaching install: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	during()
+	requireNoError(t, os.WriteFile(filepath.Join(dir, hook+".continue"), nil, 0600))
+	return <-done
+}
+
+func TestAdoptionRefusesAConfiguredProjectRemovedBeforeInstall(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	adopt := projectAdoption(t, registrationConfig())
+	result := adoptPausedBeforeInstall(t, adopt, func() {
+		_, err := RemoveBundle("project")
+		requireNoError(t, err)
+	})
+	requireProjectAdoptionRefused(t, result)
+}
+
+// A project removed and saved again under its ID for another repository
+// while the adoption prepares is no longer the project the adoption read,
+// although its ID shows a visible catalog row again.
+func TestAdoptionRefusesACatalogProjectReplacedUnderItsIDBeforeInstall(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	config := registrationConfig()
+	original := config.Bundles["project"]
+	adopt := projectAdoption(t, config)
+	saveProject(t, "project", original)
+	result := adoptPausedBeforeInstall(t, adopt, func() {
+		_, err := RemoveBundle("project")
+		requireNoError(t, err)
+		replacement := cloneBundle(original)
+		replacement.Repositories[0].Github = ctlStr("owner/replacement")
+		saveProject(t, "project", replacement)
+		if _, shown := catalogShows(t, "project"); !shown {
+			t.Fatal("the replacement is not shown under the reused ID")
+		}
+	})
+	requireProjectAdoptionRefused(t, result)
+}
+
+func TestAdoptionAcceptsAVisibleCatalogOnlyProject(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	config := registrationConfig()
+	bundle := config.Bundles["project"]
+	delete(config.Bundles, "project")
+	adopt := projectAdoption(t, config)
+	project, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
+	requireNoError(t, err)
+	_, err = store.StoreCatalogProject("project", &project, true)
+	requireNoError(t, err)
+	requireNoError(t, adopt())
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	if session, ok := durable.Sessions.Get(core.LatchRelaySession); !ok || session.BundleID != "project" {
+		t.Fatal("adoption did not record the catalog project")
+	}
+}
+
+func TestAdoptionRefusesAProjectSavedAgainFromAMovedCheckoutBeforeInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cataloged bool
+	}{{"cataloged", true}, {"config_only", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedScan(t) {
+				return
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			dir := t.TempDir()
+			convGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "init")
+			convGit(t, dir, "remote", "add", "origin", "https://github.com/owner/a.git")
+			config := registrationConfig()
+			bundle := config.Bundles["project"]
+			bundle.Repositories[0].Github = nil
+			bundle.Repositories[0].Local = &dir
+			adopt := projectAdoption(t, config)
+			if tc.cataloged {
+				saveProject(t, "project", bundle)
+			}
+			before, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
+			requireNoError(t, err)
+			result := adoptPausedBeforeInstall(t, adopt, func() {
+				_, err := RemoveBundle("project")
+				requireNoError(t, err)
+				convGit(t, dir, "remote", "set-url", "origin", "https://github.com/owner/b.git")
+				saveProject(t, "project", bundle)
+				after, shown := catalogShows(t, "project")
+				if !shown || !before.Bundle.SameRepositoryDefinition(after.Bundle) {
+					t.Fatal("expected the same checkout under the reused ID")
+				}
+				oldKey, err := before.Key()
+				requireNoError(t, err)
+				newKey, err := after.Key()
+				requireNoError(t, err)
+				if oldKey == newKey {
+					t.Fatal("changing origin did not change the project key")
+				}
+			})
+			requireProjectAdoptionRefused(t, result)
+		})
+	}
+}
+
+// An HTTP reader may still be busy with an earlier worker wait when the
+// controller needs the session. Admission must not wait for that reader.
+func TestAdoptionAdmissionReplacesUnreadWorkerWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		progress, waiting := async.NewWatch(sessionruntime.AdoptionWait{
+			Blockers: []l10n.Message{l10n.Msg("%s", "busy worker")}, WorkerIdle: true,
+		})
+		defer waiting.Close()
+		control := AdoptionControl{LifecycleGate: core.NewRecoveryGate(), Progress: progress}
+		holder, refusal := control.LifecycleGate.TryStart("session", core.BackgroundWorkDelegationDelivery)
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		done := make(chan error, 1)
+		go func() {
+			admission, err := control.enterForeground(t.Context(), "session", "adoption install", core.ProcessExecutor{})
+			admission.Release()
+			done <- err
+		}()
+		synctest.Wait()
+		holder.Release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		wait := waiting.BorrowAndUpdate()
+		if wait.WorkerIdle || len(wait.Blockers) != 1 || wait.Blockers[0].English() != "delegation delivery to stop" {
+			t.Fatalf("expected only the admission blocker, got %+v", wait)
+		}
+	})
+}
+
+func TestRecoveryDestroyCommandLeadingDashInstance(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-qa")
+	resource := "worker one"
+	got := RecoveryDestroyCommand("abc", "bare", &resource, true)
+	want := "mj --instance=-qa recover destroy --session 'abc' --target 'bare' --confirm 'abc' --resource 'worker one' --all-instances"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

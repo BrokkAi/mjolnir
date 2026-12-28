@@ -14,7 +14,8 @@ import { elicitationSubmissionKey, parseReviewerQuestionId, useUiStore } from '.
 import { ElicitationCard } from '../elicitation/ElicitationCard';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
-import { decisionSessionStatusLabel, elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
+import { recoveryHoldText } from '../lifecycle/ContainerUpgradeHold';
+import { decisionSessionStatusLabel, elicitationTimestamp, openRouteFor, relativeTime, resumeRouteLabel } from './notificationsLogic';
 
 function findMatchingRequest(
   detail: ViewerSession | undefined,
@@ -142,8 +143,9 @@ export function InlineElicitationCard({
   };
 
   const button = CARD_BUTTON_CLASS;
-  const meta = <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span> {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>} <span>{decisionSessionStatusLabel(targetRow, resume, t('Suspended — resume to answer'))}</span></>;
-  const extra = <><button type="button" className={button} onClick={open}>{resume ? t('Resume') : t('Open Session ↗')}</button>{onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}</>;
+  const status = decisionSessionStatusLabel(targetRow, resume, t('Suspended — resume to answer'));
+  const meta = <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span> {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>} <span>{status}</span></>;
+  const extra = <><button type="button" className={button} onClick={open}>{resume ? resumeRouteLabel(targetRow) : t('Open Session ↗')}</button>{onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}</>;
   if (activeDetail && activeRequest && canAnswer) return <ElicitationCard key={elicitationSubmissionKey(activeDetail.id, activeRequest.id)} data-testid={`elicitation-card-${row.id}`} session={activeDetail} request={activeRequest} pendingIndex={0} pendingTotal={1} variant="inline" active={active} autoFocus={false} headerMeta={meta} footerExtra={extra} onSubmitted={() => {}} />;
 
   const body = needsDetail ? (
@@ -179,9 +181,9 @@ export function InlineElicitationCard({
         {answered
           ? t('Answer sent.')
           : activeRequest
-          ? resume
+          ? recoveryHoldText(targetRow) ?? (resume
             ? t('Resume the session to answer.')
-            : t('This session cannot be answered here.')
+            : t('This session cannot be answered here.'))
           : t('This question is no longer waiting.')}
       </p>
     </div>

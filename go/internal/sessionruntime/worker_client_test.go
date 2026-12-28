@@ -59,7 +59,7 @@ func directAccess() *SessionAccess {
 // reconcileProfileGuarded is the profile's pass without a coordinator
 // (Rust's `reconcile_profile_guarded`).
 func reconcileProfileGuarded(ctx context.Context, access *SessionAccess, targets []core.CredentialSyncTarget, triggeredBy *string, slopcopLogin SlopcopLoginSource) []core.CredentialSyncOutcome {
-	return reconcileProfileObserved(ctx, access, passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}, triggeredBy, slopcopLogin, syncLog{},
+	return reconcileProfileObserved(ctx, access, passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(slices.Clone(targets)), nil)}, triggeredBy, slopcopLogin, syncLog{},
 		NewProfileLogin(nil, &DeliveryRegistry{}), nil)
 }
 
@@ -1173,18 +1173,32 @@ func TestSlopcopLoginSyncConvergesCurrentWorkersAndNeverAsksOlderOnes(t *testing
 	}
 }
 
-func TestAnUnsupportedMethodAnswerStillReadsAsMissingSkillsSync(t *testing.T) {
-	// Workers that predate skills sync answer the unknown method with an
-	// `InvalidRequest` rejection, and so does a current worker's structured
-	// unsupported-method response. Both must skip the session quietly.
-	response := core.UnsupportedRelayMethodResponse("relay-1", core.RelayProtocolVersion, "skills_state")
-	encoded, err := core.SerdeJSON(response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = DecodeRelayResponse(string(encoded), "relay-1", core.RelayProtocolVersion)
-	if err == nil || !SyncMethodUnsupported(err) {
-		t.Fatalf("%v", err)
+func TestAnUnsupportedMethodAnswerReadsAsMissingSyncOnlyOnOlderWorkers(t *testing.T) {
+	// Workers that predate a sync method answer it with an `InvalidRequest`
+	// rejection, and so does a worker's failed read. Only the protocol version
+	// tells them apart (#3217).
+	for _, test := range []struct {
+		method    string
+		knownFrom uint32
+	}{
+		{"skills_state", skillsSyncKnownProtocol},
+		{"github_token_state", githubTokenSyncKnownProtocol},
+	} {
+		for _, version := range []uint32{test.knownFrom - 1, test.knownFrom, core.RelayProtocolVersion} {
+			response := core.UnsupportedRelayMethodResponse("relay-1", version, test.method)
+			encoded, err := core.SerdeJSON(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = DecodeRelayResponse(string(encoded), "relay-1", version)
+			if err == nil {
+				t.Fatalf("%s at protocol %d: no rejection", test.method, version)
+			}
+			relay := &RelayClient{protocolVersion: version}
+			if got, want := syncMethodUnsupported(relay, test.knownFrom, err), version < test.knownFrom; got != want {
+				t.Errorf("%s at protocol %d: unsupported = %v, want %v (%v)", test.method, version, got, want, err)
+			}
+		}
 	}
 }
 
@@ -1377,6 +1391,99 @@ func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
 	}
 	if clipped.Events[len(clipped.Events)-1].Ordinal != 2 {
 		t.Fatalf("last ordinal: %d", clipped.Events[len(clipped.Events)-1].Ordinal)
+	}
+}
+
+// Every journal of up to eight events a worker can write: events with up to
+// len(core.SessionModeKeys) mode restatements, and mode values stated on
+// their own. Neither daemon cut may separate an event from its restatements
+// (#3195), each moves at most len(core.SessionModeKeys) events, and a short
+// page still advances. This includes pages ending [event, restatement,
+// stated, stated] and [event, restatement, restatement, stated], which a scan
+// back bounded by the number of mode keys once cut right after the event.
+func TestDaemonCutsKeepEveryRestatementWithItsEvent(t *testing.T) {
+	keys := len(core.SessionModeKeys)
+	mode := core.RelayObservationConfigurationUpdated{Key: "mode", Value: "plan"}
+	// A unit is an event with 0..keys restatements, or a stated value (-1).
+	var journals func(prefix []int, length int) [][]int
+	journals = func(prefix []int, length int) [][]int {
+		all := [][]int{slices.Clone(prefix)}
+		for unit := -1; unit <= keys; unit++ {
+			size := max(unit+1, 1)
+			if length+size <= 8 {
+				all = append(all, journals(append(prefix, unit), length+size)...)
+			}
+		}
+		return all
+	}
+	for _, units := range journals(nil, 0) {
+		var events []core.RelayEvent
+		// restatement[i]: events[i] belongs to the event before it.
+		// open: the journal may still continue the last group.
+		var restatement []bool
+		open := false
+		for _, unit := range units {
+			add := func(observation core.RelayObservation, restates bool) {
+				ordinal := uint64(len(events) + 1)
+				events = append(events, core.RelayEvent{Format: core.RelayEventFormatV2, Ordinal: ordinal,
+					Digest: fmt.Sprintf("%064x", ordinal), Observation: observation})
+				restatement = append(restatement, restates)
+			}
+			if unit < 0 {
+				add(mode, false)
+				open = false
+				continue
+			}
+			add(core.RelayObservationWarning{Message: "event"}, false)
+			for range unit {
+				add(mode, true)
+			}
+			open = unit < keys
+		}
+		name := fmt.Sprint(units)
+		safe := func(cut int) bool {
+			if cut == len(events) {
+				return !open
+			}
+			return !restatement[cut]
+		}
+		for index := 0; index <= len(events); index++ {
+			if core.RelayRestatementBoundary(events, index) && !safe(index) {
+				t.Errorf("%s: a cut before %d separates an event from its restatement", name, index)
+			}
+		}
+		// ApplyEventPage moves a transaction's end forward to the nearest
+		// safe cut.
+		for start := 0; start < len(events); start++ {
+			end := start
+			for end < len(events) && !core.RelayRestatementBoundary(events, end) {
+				end++
+			}
+			if end-start > keys {
+				t.Errorf("%s: a transaction ending at %d grew by %d events", name, start, end-start)
+			}
+		}
+		if len(events) == 0 {
+			continue
+		}
+		previous := core.RelayCursor{Ordinal: 0, Digest: core.RelayEventGenesisDigest}
+		frontier := core.RelayCursor{Ordinal: uint64(len(events) + 1), Digest: fmt.Sprintf("%064x", len(events)+1)}
+		last := events[len(events)-1]
+		page, err := ClipCatchUpPage(RelayEventPage{Events: events, ThroughOrdinal: last.Ordinal, ThroughDigest: last.Digest}, &previous, &frontier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := len(page.Events)
+		switch {
+		case kept == 0 || page.ThroughOrdinal != page.Events[kept-1].Ordinal:
+			t.Errorf("%s: a short page applies %d events through %d", name, kept, page.ThroughOrdinal)
+		case !safe(kept) && len(units) > 1:
+			// Only a page that is one group may keep a cut that is not
+			// safe, so that catch-up advances.
+			t.Errorf("%s: a short page cut after %d separates an event from its restatement", name, kept)
+		case len(events)-kept > keys:
+			t.Errorf("%s: a short page held back %d events", name, len(events)-kept)
+		}
 	}
 }
 
@@ -2127,12 +2234,12 @@ func TestAFailingMintDoesNotStopTheSessionsOtherSyncSteps(t *testing.T) {
 func TestAFailedGithubLookupDoesNotStopTheAwsStep(t *testing.T) {
 	defer skipWhenUnported(t)
 	home := t.TempDir()
-	missingToken := filepath.Join(home, "no-such-token-file")
+	invalidToken := t.TempDir() // A directory is unreadable as a token. A missing file withdraws it.
 
 	// Scoped credentials are installed although the token cannot be read...
 	grantedRoot := t.TempDir()
 	cli := GrantingAwsCli(grantedRoot)
-	target := AwsSyncSession(home, grantedRoot, missingToken, cli)
+	target := AwsSyncSession(home, grantedRoot, invalidToken, cli)
 	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
 	if !exists(filepath.Join(grantedRoot, "aws")) {
 		t.Fatalf("%#v", outcomes)
@@ -2147,7 +2254,7 @@ func TestAFailedGithubLookupDoesNotStopTheAwsStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli = refusingAwsCli(t, refusedRoot)
-	target = AwsSyncSession(home, refusedRoot, missingToken, cli)
+	target = AwsSyncSession(home, refusedRoot, invalidToken, cli)
 	outcomes = reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
 	if exists(filepath.Join(refusedRoot, "aws")) {
 		t.Fatalf("%#v", outcomes)
@@ -5599,7 +5706,7 @@ func TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt(t *testing.T)
 		var preempted func() bool
 		switch holderCase {
 		case "review":
-			reservation, err := gate.ReserveWhenIdle(ctx, SessionID)
+			reservation, err := gate.ReserveWhenIdle(ctx, SessionID, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -5970,7 +6077,7 @@ func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.
 			client := duplexRelayClient(controller, SessionID)
 			cancelled, cancelWork := context.WithCancel(context.Background())
 			defer cancelWork()
-			progress, messages := async.NewWatch[*[]l10n.Message](nil)
+			progress, messages := async.NewWatch(AdoptionWait{})
 			client.SetAdoptionWaitProgress(progress)
 			release := make(chan struct{})
 			peer := make(chan error, 1)
@@ -6016,7 +6123,7 @@ func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.
 				t.Fatal(err)
 			}
 			blockers := messages.BorrowAndUpdate()
-			if blockers == nil || len(*blockers) != 1 || (*blockers)[0].In(l10n.For("fr")) != "la fin de l'outil de premier plan test" {
+			if !blockers.WorkerIdle || len(blockers.Blockers) != 1 || blockers.Blockers[0].In(l10n.For("fr")) != "la fin de l'outil de premier plan test" {
 				t.Fatalf("blockers: %v", blockers)
 			}
 			time.Sleep(relayRPCTimeout * 4)
@@ -6553,9 +6660,10 @@ func promptBlocksOf(image *core.AttachmentRef, file *core.FileAttachmentRef) (ac
 	return imageBlock, fileBlock
 }
 
-func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
-	// Short: the test dials the worker's control socket here by its full path.
-	root := core.ShortTempDir(t)
+// realWorkerClient starts a real worker over root and returns a relay client
+// connected to its control socket. The worker stops when the test ends.
+func realWorkerClient(t *testing.T, root string) *RelayClient {
+	t.Helper()
 	durable, err := worker.DurableRelayOpen(root, SessionID, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -6581,14 +6689,14 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	daemon := make(chan error, 1)
 	go func() { daemon <- worker.RunDaemon(daemonCtx, root, config) }()
 	exited := false
-	defer func() {
+	t.Cleanup(func() {
 		stopDaemon()
 		if !exited {
 			if err := <-daemon; err != nil {
 				t.Errorf("real worker: %v", err)
 			}
 		}
-	}()
+	})
 	var stream net.Conn
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -6615,6 +6723,13 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	client.input = stream
 	client.output = bufio.NewReader(stream)
 	client.outputCloser = stream
+	t.Cleanup(client.Close)
+	return client
+}
+
+func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
+	// Short: the test dials the worker's control socket here by its full path.
+	client := realWorkerClient(t, core.ShortTempDir(t))
 	ctx := context.Background()
 	replies, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}, core.RelayRequestHistoryRequests{}})
 	if err != nil {
@@ -6634,7 +6749,6 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	if _, err := client.Status(ctx); err != nil {
 		t.Fatal(err)
 	}
-	client.Close()
 }
 
 func TestPipelineDrainsRepliesWhileFeedingMoreThanPipeCapacity(t *testing.T) {
@@ -7055,13 +7169,13 @@ for line in sys.stdin:
 	if err := client.CacheAttachments(ctx, []core.AttachmentRef{recoveredImage}, []core.FileAttachmentRef{recoveredFile}); err != nil {
 		t.Fatal(err)
 	}
-	progress, observed := async.NewWatch[*[]l10n.Message](nil)
+	progress, observed := async.NewWatch(AdoptionWait{})
 	client.SetAdoptionWaitProgress(progress)
 	_, err = client.LiveSessionBaseline(ctx)
 	if err == nil {
 		t.Fatal("an undecodable baseline was accepted")
 	}
-	if blockers := observed.Borrow(); blockers == nil || len(*blockers) != 1 || (*blockers)[0].In(l10n.For("fr")) != "held-turn" {
+	if blockers := observed.Borrow(); !blockers.WorkerIdle || len(blockers.Blockers) != 1 || blockers.Blockers[0].In(l10n.For("fr")) != "held-turn" {
 		t.Fatalf("blockers: %v", blockers)
 	}
 	if !strings.Contains(err.Error(), "decode live recovery baseline") {
@@ -7878,7 +7992,7 @@ for line in sys.stdin:
 	profile := NewProfileLogin(nil, registry)
 	pass := make(chan []core.CredentialSyncOutcome, 1)
 	go func() {
-		pass <- reconcileProfileObserved(ctx, directAccess(), passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}, nil, unknownSlopcopLogin, syncLog{}, profile, nil)
+		pass <- reconcileProfileObserved(ctx, directAccess(), passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(slices.Clone(targets)), nil)}, nil, unknownSlopcopLogin, syncLog{}, profile, nil)
 	}()
 	// The pass has resolved old by the time it contacts the worker.
 	poll := time.NewTicker(5 * time.Millisecond)
@@ -7961,5 +8075,217 @@ waiting:
 	}
 	if got, err := os.ReadFile(installed); err != nil || string(got) != "new" {
 		t.Errorf("final session token = %q (%v), want new", got, err)
+	}
+}
+
+func TestPeriodicGithubLookupWarnsOncePerHostFailure(t *testing.T) {
+	log := globalLogInIsolatedChild(t, t.Name())
+	if log == nil {
+		return
+	}
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	dir := t.TempDir()
+	core.InstallFakeCommand(dir, "gh", `
+case "$MJ_TEST_GH" in
+	fail) exit 1 ;;
+	invalid) echo "two words" ;;
+	ok) echo refreshed ;;
+esac`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	home := t.TempDir()
+	files := map[string]string{}
+	var targets []core.CredentialSyncTarget
+	for _, id := range []string{"first", "second"} {
+		root := t.TempDir()
+		target := AwsSyncSessionNamed(home, root, "", "", id, nil)
+		target.AwsCredentials = nil
+		target.Github.SessionTokenPath = nil
+		targets = append(targets, target)
+		files[id] = filepath.Join(root, "github")
+		if err := os.WriteFile(files[id], []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checkWarnings := func(state string, wantWarnings int) {
+		t.Helper()
+		warnings := slices.DeleteFunc(slices.Clone(log.At(slog.LevelWarn)), func(line string) bool {
+			return strings.Contains(line, "slopcop login")
+		})
+		if len(warnings) != wantWarnings {
+			t.Errorf("%s: want %d cumulative warnings, got %q", state, wantWarnings, warnings)
+		}
+	}
+	optional := func(state string, wantWarnings int) {
+		t.Helper()
+		t.Setenv("MJ_TEST_GH", state)
+		credential, ok := ControllerGithubCredential(t.Context())
+		if ok != (state == "ok") || (ok && credential.Token != "refreshed") {
+			t.Fatalf("%s: optional lookup = %v, %t", state, credential, ok)
+		}
+		checkWarnings(state, wantWarnings)
+	}
+
+	registry := &DeliveryRegistry{}
+	pass := func(state, wantToken string, wantWarnings int) {
+		t.Helper()
+		t.Setenv("MJ_TEST_GH", state)
+		batch := passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(slices.Clone(targets)), nil)}
+		outcomes := reconcileProfileObserved(t.Context(), directAccess(), batch, nil, unknownSlopcopLogin, syncLog{}, NewProfileLogin(nil, registry), nil)
+		if len(outcomes) != len(targets) {
+			t.Fatalf("%s outcomes = %#v", state, outcomes)
+		}
+		for _, outcome := range outcomes {
+			failures := outcome.StepFailures
+			if state == "ok" {
+				if len(failures) != 0 || outcome.Failure != nil {
+					t.Fatalf("recovery failed: %#v", outcome)
+				}
+			} else if len(failures) != 1 || failures[0].Step != core.SyncStepGithubToken {
+				t.Fatalf("want GitHub step failure: %#v", outcome)
+			}
+			if token, err := os.ReadFile(files[outcome.SessionID]); err != nil || string(token) != wantToken {
+				t.Fatalf("%s token = %q, %v", outcome.SessionID, token, err)
+			}
+		}
+		checkWarnings(state, wantWarnings)
+	}
+	optional("fail", 1)
+	optional("fail", 1)
+	pass("fail", "original", 1)
+	optional("ok", 1)
+	pass("fail", "original", 2)
+	optional("fail", 2)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := lookupGithubCredential(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled lookup: %v", err)
+	}
+	checkWarnings("cancelled", 2)
+	pass("fail", "original", 2)
+
+	pass("invalid", "original", 3)
+	pass("fail", "original", 3)
+	pass("ok", "refreshed", 3)
+	optional("invalid", 4)
+	pass("invalid", "refreshed", 4)
+}
+
+func TestGithubFailurePublication(t *testing.T) {
+	log := globalLogInIsolatedChild(t, t.Name())
+	if log == nil {
+		return
+	}
+	c := coordinatorLoop{rejected: &DeliveryRegistry{}, renewals: &RenewalTasks{}, scoped: map[string]map[string]struct{}{}}
+	publish := func(targets ...core.CredentialSyncTarget) syncPublication {
+		c.seenTargets = targets
+		c.onTargetsChanged(t.Context())
+		return c.publication
+	}
+	path := "shared"
+	pat := core.CredentialSyncTarget{SessionID: "first", SyncGithubToken: true, Github: core.GithubConfig{SessionTokenPath: &path}}
+	other := pat
+	other.SessionID = "second"
+	appTarget := func(id, installation uint64) core.CredentialSyncTarget {
+		config := &core.GithubAppConfig{AppID: id, PrivateKeyPath: "app.pem", Installations: map[string]uint64{"owner": installation}}
+		return core.CredentialSyncTarget{SessionID: "install", SyncGithubToken: true, Github: core.GithubConfig{App: config}}
+	}
+	app := appTarget(1, 10)
+	err := errors.New("unavailable")
+	old := publish(pat, app)
+	old.logGithubLookup(t.Context(), &pat, err)
+	disabled := app
+	disabled.SyncGithubToken = false
+	host := core.CredentialSyncTarget{SessionID: "host", SyncGithubToken: true}
+	current := publish(other, disabled, host)
+	if current.githubFailures["file:shared"] != old.githubFailures["file:shared"] {
+		t.Fatal("changing sessions reset the shared PAT warning")
+	}
+	current.logGithubLookup(t.Context(), &other, err)
+	old.logGithubLookup(t.Context(), &app, err)
+	if len(current.githubFailures) != 1 {
+		t.Errorf("late App lookup left %d sources, want only shared PAT", len(current.githubFailures))
+	}
+	current = publish(other, app)
+	current.logGithubLookup(t.Context(), &app, err)
+	if warnings := log.At(slog.LevelWarn); len(warnings) != 3 {
+		t.Errorf("want one shared PAT warning and two App warnings across removal, got %q", warnings)
+	}
+
+	checkLookup := func(reason string, p syncPublication, target core.CredentialSyncTarget, failure error, want int) {
+		t.Helper()
+		before := len(log.At(slog.LevelWarn))
+		p.logGithubLookup(t.Context(), &target, failure)
+		if got := len(log.At(slog.LevelWarn)) - before; got != want {
+			t.Errorf("%s emitted %d warnings, want %d", reason, got, want)
+		}
+	}
+	next := appTarget(2, 10)
+	replacement := publish(next)
+	checkLookup("replacement App", replacement, next, err, 1)
+	denied := errors.New("permission denied")
+	checkLookup("late original App", current, app, denied, 1)
+	checkLookup("replacement after late failure", replacement, next, denied, 1)
+	equivalent := appTarget(2, 10)
+	checkLookup("equivalent App", publish(equivalent), equivalent, denied, 0)
+	changed := appTarget(2, 11)
+	checkLookup("changed installation", publish(changed), changed, denied, 1)
+	if n := len(publish().githubFailures); n != 0 {
+		t.Errorf("empty publication retained %d sources", n)
+	}
+}
+
+func TestPeriodicGithubLegacyLogout(t *testing.T) {
+	log := globalLogInIsolatedChild(t, t.Name())
+	if log == nil {
+		return
+	}
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	dir := t.TempDir()
+	core.InstallFakeCommand(dir, "gh", `
+if [ "$*" = "auth token --hostname github.com" ]; then
+    echo 'no oauth token' >&2
+    exit 1
+fi
+[ "$*" = "config get user --host github.com" ] || exit 2
+if [ "$MJ_TEST_USER" = yes ]; then echo account; exit 0; fi
+echo 'could not find key "user"' >&2
+exit 1`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_USER", "yes")
+	checkGithubWithdrawal(t, log, nil, func() { t.Setenv("MJ_TEST_USER", "no") })
+}
+
+func checkGithubWithdrawal(t *testing.T, log *core.CapturedLog, path *string, logout func()) {
+	t.Helper()
+	root := t.TempDir()
+	target := AwsSyncSessionNamed(t.TempDir(), root, "", "", SessionID, nil)
+	target.AwsCredentials = nil
+	target.Github.SessionTokenPath = path
+	file := filepath.Join(root, "github")
+	if err := os.WriteFile(file, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	targets := []core.CredentialSyncTarget{target}
+	batch := passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(targets), nil)}
+	for _, absent := range []bool{false, true} {
+		if absent {
+			logout()
+		}
+		before := len(log.At(slog.LevelWarn))
+		outcomes := reconcileProfileObserved(t.Context(), directAccess(), batch, nil, unknownSlopcopLogin, syncLog{}, NewProfileLogin(nil, &DeliveryRegistry{}), nil)
+		warnings := slices.DeleteFunc(slices.Clone(log.At(slog.LevelWarn)[before:]), func(line string) bool { return strings.Contains(line, "slopcop login") })
+		data, err := os.ReadFile(file)
+		if absent {
+			if !os.IsNotExist(err) || len(warnings) != 0 {
+				t.Errorf("logout should withdraw silently: read=%v warnings=%q outcomes=%#v", err, warnings, outcomes)
+			}
+		} else if err != nil || string(data) != "original" || len(warnings) != 1 {
+			t.Errorf("lookup failure should retain and warn: token=%q read=%v warnings=%q outcomes=%#v", data, err, warnings, outcomes)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -112,7 +113,7 @@ func (r *readReceipts) complete(sessionID string, saved uint64, err error) (uint
 		entry.failures++
 		message := fmt.Sprintf("save acknowledged only event %d, expected %d", saved, sent)
 		if err != nil {
-			message = err.Error()
+			message = client.FailureText(err)
 		}
 		if r.failures == nil {
 			r.failures = map[string]string{}

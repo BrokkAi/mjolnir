@@ -7,9 +7,7 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -561,9 +559,8 @@ func (d *DashboardState) decisionFailure(id, message string) {
 }
 
 func decisionFailureText(err error) string {
-	var api *client.HttpApiError
-	if errors.As(err, &api) && api.Status == http.StatusConflict {
-		return l10n.F("Not sent — %s", api.Message)
+	if refusal, refused := client.RefusalText(err); refused {
+		return l10n.F("Not sent — %s", refusal)
 	}
 	return l10n.F("Not sent: %s", err.Error())
 }
@@ -735,9 +732,40 @@ func decisionTableLines(table core.DecisionEvidenceTable, width int) []chat.Line
 	return lines
 }
 
-// buildDecisionBody lays out everything the card says.
-func buildDecisionBody(in *cardContent) []decisionRow {
-	card, width := in.decision, in.width
+// A decisionBody belongs to one decision and surface. Only the latest
+// label and disclosure layouts are kept as the user interacts with it.
+type decisionBody struct {
+	intro, contextHeading, questions []decisionRow
+	options                          []decisionOptionLayout
+	context                          []decisionQALayout
+}
+
+type decisionOptionLayout struct {
+	label, consequence []decisionRow
+	selected, blocked  bool
+}
+
+type decisionQALayout struct {
+	rows []decisionRow
+	open bool
+}
+
+// take finishes copy parts for blank and table rows and starts a new section.
+func (r *decisionRows) take() []decisionRow {
+	for index := range r.rows {
+		row := &r.rows[index]
+		if !row.continuation && row.selectable == nil {
+			part := chat.NewSelectableLine(row.line, r.width)
+			row.selectable = &part
+			row.text = row.line.String()
+		}
+	}
+	section := r.rows
+	r.rows = nil
+	return section
+}
+
+func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
 	rows := decisionRows{width: width}
 	bold := chat.Style{}.Add(chat.ModifierBold)
 	rows.text(card.Headline, bold, 0)
@@ -770,56 +798,21 @@ func buildDecisionBody(in *cardContent) []decisionRow {
 			rows.text(block.Text, chat.Style{}, 0)
 		}
 	}
-	glyphs := chat.ThemeGlyphs()
 	rows.blank()
+	b.intro = rows.take()
+	b.options = make([]decisionOptionLayout, len(card.Options))
 	for index, option := range card.Options {
-		caret := "  "
-		numberStyle := chat.Actionable().Add(chat.ModifierBold)
-		labelStyle := bold
-		if option.ID == in.selected {
-			caret = glyphs.Selected + " "
-			numberStyle = chat.ActiveControl()
-			labelStyle = bold.Patch(chat.Selection(true))
-		}
-		if in.blocked {
-			numberStyle, labelStyle = chat.Muted(), chat.Muted()
-		}
-		spans := []chat.Span{
-			chat.RawSpan(caret),
-			chat.StyledSpan(fmt.Sprintf("%d", index+1), numberStyle),
-			chat.RawSpan("  "),
-		}
-		var suffix []chat.Span
-		if option.Recommended {
-			suffix = append(suffix, chat.StyledSpan("  "+l10n.Tc("decision option", "recommended"), chat.Muted()))
-		}
-		rows.prose(option.Label, labelStyle, 5, spans, suffix, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlOption, Index: index})
 		if option.Consequence != "" {
 			rows.prose(option.Consequence, chat.Muted(), 5, []chat.Span{chat.RawSpan("     ")}, nil, nil)
 		}
+		b.options[index].consequence = rows.take()
 	}
+	b.context = make([]decisionQALayout, len(card.ContextQA))
 	if len(card.ContextQA) > 0 {
 		rows.blank()
 		rows.text(l10n.T("Context"), chat.Muted().Add(chat.ModifierBold), 0)
 	}
-	for index, qa := range card.ContextQA {
-		open := in.expanded != "" && in.expanded[index] == '1'
-		mark := glyphs.Dropdown
-		if open {
-			mark = glyphs.Dropup
-		}
-		rows.prose(qa.Question, chat.Style{}, 5, []chat.Span{
-			chat.RawSpan(mark + " "),
-			chat.StyledSpan(fmt.Sprintf("?%d", index+1), chat.Actionable().Add(chat.ModifierBold)),
-			chat.RawSpan(" "),
-		}, nil, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlQA, Index: index})
-		if open {
-			rows.prose(qa.Answer, chat.Style{}, 4, []chat.Span{chat.RawSpan("    ")}, nil, nil)
-			if qa.Citation != "" {
-				rows.prose(qa.Citation, chat.Muted(), 6, []chat.Span{chat.StyledSpan("    — ", chat.Muted())}, nil, nil)
-			}
-		}
-	}
+	b.contextHeading = rows.take()
 	if len(card.UserQuestions) > 0 {
 		rows.blank()
 		rows.text(l10n.T("You asked"), bold, 0)
@@ -827,15 +820,73 @@ func buildDecisionBody(in *cardContent) []decisionRow {
 			rows.text(q.Question, chat.Style{}, 2)
 		}
 	}
-	for index := range rows.rows {
-		row := &rows.rows[index]
-		if !row.continuation && row.selectable == nil {
-			part := chat.NewSelectableLine(row.line, width)
-			row.selectable = &part
-			row.text = row.line.String()
-		}
+	b.questions = rows.take()
+}
+
+func (b *decisionBody) sections(in *cardInputs) [][]decisionRow {
+	card := in.decision
+	if b.intro == nil {
+		b.layoutStatic(card, in.width)
 	}
-	return rows.rows
+	glyphs := chat.ThemeGlyphs()
+	bold := chat.Style{}.Add(chat.ModifierBold)
+	rows := decisionRows{width: in.width}
+	sections := [][]decisionRow{b.intro}
+	for index, option := range card.Options {
+		layout := &b.options[index]
+		selected := option.ID == in.selected
+		if layout.label == nil || layout.selected != selected || layout.blocked != in.blocked {
+			caret := "  "
+			numberStyle := chat.Actionable().Add(chat.ModifierBold)
+			labelStyle := bold
+			if selected {
+				caret = glyphs.Selected + " "
+				numberStyle = chat.ActiveControl()
+				labelStyle = bold.Patch(chat.Selection(true))
+			}
+			if in.blocked {
+				numberStyle, labelStyle = chat.Muted(), chat.Muted()
+			}
+			spans := []chat.Span{
+				chat.RawSpan(caret),
+				chat.StyledSpan(fmt.Sprintf("%d", index+1), numberStyle),
+				chat.RawSpan("  "),
+			}
+			var suffix []chat.Span
+			if option.Recommended {
+				suffix = append(suffix, chat.StyledSpan("  "+l10n.Tc("decision option", "recommended"), chat.Muted()))
+			}
+			rows.prose(option.Label, labelStyle, 5, spans, suffix, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlOption, Index: index})
+			layout.label = rows.take()
+			layout.selected, layout.blocked = selected, in.blocked
+		}
+		sections = append(sections, layout.label, layout.consequence)
+	}
+	sections = append(sections, b.contextHeading)
+	for index, qa := range card.ContextQA {
+		open := in.expanded != "" && in.expanded[index] == '1'
+		layout := &b.context[index]
+		if layout.rows == nil || layout.open != open {
+			mark := glyphs.Dropdown
+			if open {
+				mark = glyphs.Dropup
+			}
+			rows.prose(qa.Question, chat.Style{}, 5, []chat.Span{
+				chat.RawSpan(mark + " "),
+				chat.StyledSpan(fmt.Sprintf("?%d", index+1), chat.Actionable().Add(chat.ModifierBold)),
+				chat.RawSpan(" "),
+			}, nil, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlQA, Index: index})
+			if open {
+				rows.prose(qa.Answer, chat.Style{}, 4, []chat.Span{chat.RawSpan("    ")}, nil, nil)
+				if qa.Citation != "" {
+					rows.prose(qa.Citation, chat.Muted(), 6, []chat.Span{chat.StyledSpan("    — ", chat.Muted())}, nil, nil)
+				}
+			}
+			*layout = decisionQALayout{rows: rows.take(), open: open}
+		}
+		sections = append(sections, layout.rows)
+	}
+	return append(sections, b.questions)
 }
 
 func decisionAge(nowMs, createdMs int64) string {

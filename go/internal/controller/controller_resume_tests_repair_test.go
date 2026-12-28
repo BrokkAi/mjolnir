@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,7 +49,8 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 
 	ordinal := projection.AppliedEventOrdinal + 1
 	previousDigest := projection.AppliedEventDigest
-	firstDigest := strings.Repeat("1", 64)
+	queuedDigest := strings.Repeat("1", 64)
+	firstDigest := strings.Repeat("3", 64)
 	projected := core.SteeringOperation{
 		CommandID:      "steer-projected",
 		ActivePromptID: "first",
@@ -59,19 +61,21 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	generation, err := store.ReadProjectionGeneration(sessionID)
 	requireNoError(t, err)
 	_, err = store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
-		if _, err := page.Apply(ordinal, previousDigest, firstDigest, &core.MaterializedSessionMutation{}); err != nil {
+		if _, err := page.Apply(ordinal, previousDigest, queuedDigest, &core.MaterializedSessionMutation{
+			Steering: core.SteeringEventQueued{Operation: projected},
+		}); err != nil {
 			return struct{}{}, err
 		}
-		page.ApplySteering(core.SteeringEventQueued{Operation: projected})
-		page.ApplySteering(core.SteeringEventDeliveryUnconfirmed{
-			CommandID: "steer-projected",
-			Message:   "worker reported uncertain",
-		})
+		if _, err := page.Apply(ordinal+1, queuedDigest, firstDigest, &core.MaterializedSessionMutation{
+			Steering: core.SteeringEventDeliveryUnconfirmed{CommandID: "steer-projected", Message: "worker reported uncertain"},
+		}); err != nil {
+			return struct{}{}, err
+		}
 		return struct{}{}, nil
 	})
 	requireNoError(t, err)
 
-	recovered, lost, err := currentParentProjection(sessionID, &archived, checkpoint.QueueRestorePolicyRestore)
+	recovered, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if len(lost) != 0 {
 		t.Fatalf("lost = %q", lost)
@@ -88,23 +92,165 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	}
 
 	// A projected resolution suppresses the archive's stale hold.
-	ordinal++
+	ordinal += 2
 	previousDigest = firstDigest
 	secondDigest := strings.Repeat("2", 64)
 	generation, err = store.ReadProjectionGeneration(sessionID)
 	requireNoError(t, err)
 	_, err = store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
-		if _, err := page.Apply(ordinal, previousDigest, secondDigest, &core.MaterializedSessionMutation{}); err != nil {
+		if _, err := page.Apply(ordinal, previousDigest, secondDigest, &core.MaterializedSessionMutation{
+			Steering: core.SteeringEventResolveCompleted{},
+		}); err != nil {
 			return struct{}{}, err
 		}
-		page.ApplySteering(core.SteeringEventResolveCompleted{})
 		return struct{}{}, nil
 	})
 	requireNoError(t, err)
-	resolved, _, err := currentParentProjection(sessionID, &archived, checkpoint.QueueRestorePolicyRestore)
+	resolved, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if resolved.UncertainSteering != nil {
 		t.Fatalf("the projected resolution left a hold: %#v", resolved.UncertainSteering)
+	}
+}
+
+func parentRestartTask(t *testing.T, q core.CanonicalQueuedPrompt) string {
+	t.Helper()
+	cmd, err := q.RelayCommand()
+	requireNoError(t, err)
+	blocks, _ := core.RelayCommandPromptBlocksForCommand(cmd, q.CommandID)
+	if !q.PreparedRestart || len(blocks) < 2 || blocks[0].Resource == nil {
+		t.Fatalf("unprepared restart %s: %+v", q.CommandID, blocks)
+	}
+	last := blocks[len(blocks)-1].Text
+	task := blocks[0].Resource.Resource.TextResourceContents
+	if task == nil || task.URI != core.HiddenPromptContextURI || last == nil || last.Text != core.RestartRecoveryNote {
+		t.Fatalf("expected historical context and recovery note for %s: %+v", q.CommandID, blocks)
+	}
+	return task.Text
+}
+
+func TestSeedParentRestartsRecoversMatchingInputAndKeepsLaterInstructions(t *testing.T) {
+	prior := resumeOriginClaudePriorSnapshot()
+	prior.Transcript[0].StableID = "user:original"
+	later := prior.Transcript[0]
+	later.Position, later.StableID = 3, "user:later"
+	later.Body = core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"use blue"}`)}}
+	prior.Transcript = append(prior.Transcript, later)
+	id := core.RestartContinuationID(core.RestartContinuationID("original"))
+	pending := "pending context"
+	seed := core.RestoredRelaySeed{PendingPromptContext: &pending, QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
+	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	requireNoError(t, err)
+	if task := parentRestartTask(t, seed.QueuedPrompts[0]); len(missing) != 0 || !strings.Contains(task, "work") || strings.Contains(task, "use blue") {
+		t.Fatalf("wrong interrupted task %q, missing %v", task, missing)
+	}
+	if history := seed.PendingPromptContext; history == nil || !strings.Contains(*history, "pending context") || !strings.Contains(*history, "use blue") {
+		t.Fatalf("handoff lost context: %v", history)
+	}
+
+	// A second repair can see the prepared blocks via the durable
+	// projection, which stores no worker dispatch flag.
+	projection := transcript.MaterializedQueuedPromptsFromCanonical(seed.QueuedPrompts)
+	again := core.RestoredRelaySeed{}
+	again.QueuedPrompts, err = transcript.CanonicalQueuedPromptsFromMaterialized(projection)
+	requireNoError(t, err)
+	missing, err = seedParentRestarts(&again, &prior, 8192)
+	requireNoError(t, err)
+	if len(missing) != 0 || !reflect.DeepEqual(again.QueuedPrompts, seed.QueuedPrompts) {
+		t.Fatalf("second repair changed task: %+v, missing %v", again.QueuedPrompts, missing)
+	}
+}
+
+func TestSeedParentRestartsDoesNotRecoverAcrossClear(t *testing.T) {
+	prior := resumeOriginClaudePriorSnapshot()
+	prior.Transcript[0].StableID = "user:original"
+	prior.Transcript[1].StableID = core.ContextBoundaryPrefix + "clear"
+	id := core.RestartContinuationID("original")
+	seed := core.RestoredRelaySeed{QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
+	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	requireNoError(t, err)
+	if got := parentRestartTask(t, seed.QueuedPrompts[0]); !reflect.DeepEqual(missing, []string{id}) || !strings.Contains(got, "interrupted task is unavailable") {
+		t.Fatalf("replacement %q, missing %v", got, missing)
+	}
+}
+
+func TestSeedParentRestartsPreservesWakeWrapperAndSkipsOtherPrompts(t *testing.T) {
+	prior := resumeOriginClaudePriorSnapshot()
+	id := core.RestartContinuationID(core.GeneratedPromptMailboxWake.CommandID("01234567"))
+	queued := []core.CanonicalQueuedPrompt{
+		{CommandID: core.RestartContinuationID("slash"), Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"/help"}`)}},
+		{CommandID: "ordinary", Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"next"}`)}},
+		{CommandID: id, Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>"}`)}},
+	}
+	seed := core.RestoredRelaySeed{QueuedPrompts: append([]core.CanonicalQueuedPrompt(nil), queued...)}
+	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	requireNoError(t, err)
+	task := parentRestartTask(t, seed.QueuedPrompts[2])
+	if len(missing) != 0 || !reflect.DeepEqual(seed.QueuedPrompts[:2], queued[:2]) || !strings.Contains(task, "<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>") {
+		t.Fatalf("queue %+v, missing %v, task %q", seed.QueuedPrompts, missing, task)
+	}
+}
+
+// Native recovery requires a previously restarted wake. A history handoff
+// can supply the original wake too. Without either, restarted wakes are lost.
+func TestMissingParentRepairRestoresWakesByRestartContext(t *testing.T) {
+	const child = "MJ_TEST_RESTARTED_WAKE_CHILD"
+	if !resumeOriginTestsInChild(t, child) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	requireNoError(t, store.SaveSession(&session))
+	wake := core.GeneratedPromptMailboxWake.CommandID("01234567")
+	first := core.RestartContinuationID(wake)
+	second := core.RestartContinuationID(first)
+	content := []json.RawMessage{json.RawMessage(`{"text":"wake","type":"text"}`)}
+	copies := []struct {
+		kind  string
+		holds func(savedID string) parentRecoveryCopy
+	}{
+		{"archive", func(savedID string) parentRecoveryCopy {
+			archived := resumeOriginClaudePriorSnapshot()
+			archived.QueuedPrompts = []core.CanonicalQueuedPrompt{{CommandID: savedID, Content: content, QueuedAtMs: 1}}
+			return parentRecoveryCopy{archived: &archived}
+		}},
+		{"mirror", func(savedID string) parentRecoveryCopy {
+			return parentRecoveryCopy{fields: &core.SyncWorkerFields{Mailbox: core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{savedID: content}}}}
+		}},
+	}
+	for _, recoveryCopy := range copies {
+		for _, step := range []struct {
+			saved, queued string
+			restart       parentRestartContext
+			restored      bool
+		}{
+			{saved: wake, queued: wake, restart: parentRestartNative, restored: true},
+			{saved: wake, queued: wake, restart: parentRestartUnavailable, restored: true},
+			{saved: wake, queued: first, restart: parentRestartNative, restored: false},
+			{saved: first, queued: second, restart: parentRestartNative, restored: true},
+			{saved: first, queued: second, restart: parentRestartUnavailable, restored: false},
+			{saved: first, queued: first, restart: parentRestartUnavailable, restored: false},
+			{saved: wake, queued: first, restart: parentRestartHandoff, restored: true},
+			{saved: first, queued: second, restart: parentRestartHandoff, restored: true},
+		} {
+			projection := core.MaterializedSessionEmpty(sessionID)
+			projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: step.queued, QueuedAtMs: 1}}
+			requireNoError(t, store.SaveMaterializedSession(&projection))
+			recovered, lost, err := currentParentProjection(sessionID, recoveryCopy.holds(step.saved), step.restart, checkpoint.QueueRestorePolicyRestore)
+			requireNoError(t, err)
+			wantQueue := []core.CanonicalQueuedPrompt{}
+			wantLost := []string{step.queued}
+			if step.restored {
+				wantQueue = []core.CanonicalQueuedPrompt{{CommandID: step.queued, Content: content, QueuedAtMs: 1}}
+				wantLost = nil
+			}
+			if !reflect.DeepEqual(recovered.QueuedPrompts, wantQueue) || !reflect.DeepEqual(lost, wantLost) {
+				t.Fatalf("%s copy holding %s, projection queuing %s, restart context %v: queue = %+v, lost = %q; want %+v, %q",
+					recoveryCopy.kind, step.saved, step.queued, step.restart, recovered.QueuedPrompts, lost, wantQueue, wantLost)
+			}
+		}
 	}
 }
 
@@ -116,7 +262,7 @@ func TestResumeRunningRemoteMissingContainerEntersRetainedCheckoutRepair(t *test
 	missingContainer := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
 		case "check for Mjolnir session container":
-			return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+			return core.CommandOutput{Stdout: []byte("[]")}, nil
 		case "probe retained environment directory":
 			return core.CommandOutput{Status: 0, Stdout: []byte("present\n"), Stderr: []byte{}}, nil
 		default:
@@ -191,7 +337,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 		if command.Purpose != "resolve checkout top level for session keep directory" {
 			t.Errorf("purpose = %q, want the keep-directory checkout lookup", command.Purpose)
 		}
-		return core.CommandOutput{Status: 0, Stdout: []byte("\n/source\n"), Stderr: []byte{}}, nil
+		return moveKeepDirReply(t, command), nil
 	}}
 	id := "0123456789abcdef0123456789abcdef"
 	dir := t.TempDir()
@@ -232,6 +378,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 		_, err := controller.resumeSessionWithOrigin(
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil, sourceCheckout, func() {}, nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})
@@ -248,6 +395,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil,
 			&RefusingExecutor{Value: "legacy local archive"}, func() {}, nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})

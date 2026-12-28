@@ -2185,3 +2185,59 @@ func TestFrontierCommitSyncsCommittedCacheWhenCheckpointHoldFlushesDirtyNativeUs
 	}
 	usedEvidence()
 }
+
+func TestPreparedRestartJournalAndCheckpoint(t *testing.T) {
+	root := t.TempDir()
+
+	id := core.RestartContinuationID("task-root")
+	history := core.HiddenPromptContextBlock("historical task")
+	cmd := core.RelayCommandPrompt{PreparedRestart: true, Prompt: []acpschema.ContentBlock{
+		history,
+		{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{Data: "aW1hZ2U=", MimeType: "image/png"}},
+		journalTestTextBlock(core.RestartRecoveryNote),
+	}}
+	content := make([]json.RawMessage, len(cmd.Prompt))
+	for i, block := range cmd.Prompt {
+		content[i] = rtMust(core.SerdeJSON(block))
+	}
+	seed := core.RestoredRelaySeed{
+		EventFrontier:       7,
+		EventFrontierDigest: strings.Repeat("a", 64),
+		QueuedPrompts:       []core.CanonicalQueuedPrompt{{CommandID: id, Content: content, PreparedRestart: true}},
+	}
+	seed.Mailbox = &core.CanonicalMailbox{QuotaInput: core.CanonicalQuotaInput{
+		Claimed:              map[string][]json.RawMessage{id: {json.RawMessage(`{"type":"text","text":"older task"}`)}},
+		FrozenPromptContexts: map[string]string{id: "frozen handoff"},
+	}}
+	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(root), rtMust(json.Marshal(seed)), 0o644))
+	relay := journalTestOpen(t, root, session, "1.0.0")
+	relay.Shutdown()
+	relay = journalTestOpen(t, root, session, "1.0.0")
+	queued, err := relay.liveSyncQueuedPrompts(relay.snapshot.QueuedPrompts)
+	if err != nil || len(queued) != 1 || queued[0].CommandID != id {
+		t.Fatalf("queue %+v: %v", queued, err)
+	}
+	restored, err := queued[0].RelayCommand()
+	if err != nil || !reflect.DeepEqual(restored, cmd) {
+		t.Fatalf("restored %+v: %v", restored, err)
+	}
+	journalTestSessionConfigured(t, relay)
+	journalTestClaim(t, relay)
+	relay.Shutdown()
+	relay = journalTestOpen(t, root, session, "1.0.0")
+	journalTestSessionConfigured(t, relay)
+	claimed := journalTestClaim(t, relay)
+	if len(claimed) != 1 || claimed[0].CommandID != core.RestartContinuationID(id) || !reflect.DeepEqual(claimed[0].Command, cmd) {
+		t.Fatalf("retry %+v", claimed)
+	}
+	rtMust(relay.RecordCommandCompleted(claimed[0].CommandID, core.RelayCommandOutcomePrompt{StopReason: core.QuotaStopReason}))
+	want := append([]acpschema.ContentBlock{journalTestTextBlock("older task"), core.HiddenPromptContextBlock("frozen handoff")}, cmd.Prompt...)
+	submitRelay(relay, "quota-retry-prompt", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+	retry := journalTestClaim(t, relay)
+	if len(retry) != 1 || retry[0].HiddenPromptContext != nil {
+		t.Fatalf("quota retry %+v", retry)
+	}
+	if got := retry[0].QuotaInterruptedInput; !reflect.DeepEqual(got, want) {
+		t.Fatalf("quota replay %s, want %s", rtMust(core.SerdeJSON(got)), rtMust(core.SerdeJSON(want)))
+	}
+}

@@ -472,10 +472,10 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 		t.Fatalf("skips = %v", skips)
 	}
 	lost := preflight.UntrackedDisplayPaths()
-	if !slices.Equal(lost, []string{"untracked.txt"}) || len(preflight.KeepDirs) != 3 {
+	if !slices.Equal(lost, []string{"project:untracked.txt"}) || len(preflight.KeepDirs) != 3 {
 		t.Fatalf("lost: %v, dirs: %v", lost, preflight.KeepDirs)
 	}
-	lost = append(lost, ".mj/keep/")
+	lost = append(lost, "project:.mj/keep/")
 	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, core.ProcessExecutor{})
 	refusalText := lifecycleCLossyChain(lifecycleCError(t, err, "the Move preflight accepted unconsented scratch"))
 	for _, path := range lost {
@@ -508,8 +508,8 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 		keep *core.MoveKeepSpec
 		want string
 	}{
-		{&keep, "in-progress merge requires `--abort-operation` consent before moving"},
-		{nil, "in-progress merge requires `--abort-operation` consent before suspending"},
+		{&keep, "in-progress project: merge requires `--abort-operation` consent before moving"},
+		{nil, "in-progress project: merge requires `--abort-operation` consent before suspending"},
 	} {
 		_, err = controller.checkOriginDeltaPreflight(name, &shown, check.keep, nil, core.ProcessExecutor{})
 		if stated, ok := core.RefusalOf(err); !ok || stated.Message() != check.want {
@@ -635,5 +635,89 @@ func TestSuspendPreflightReportsTheUnsealedCancelledMoveTheCloseRefuses(t *testi
 	requireNoError(t, err)
 	if len(preflight.Blockers) != 0 {
 		t.Fatalf("blockers for an in-place Move = %+v, want none", preflight.Blockers)
+	}
+}
+
+// Closing a cancelled Move retires its provisional destination and removes
+// that checkout, but never one that may be the source checkout: an SSH
+// spelling read with doubt (a quoted port) keeps it, while a destination on a
+// port that certainly differs is still removed.
+func TestSupersededMoveKeepsADestinationThatMayBeTheSourceCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		remove bool
+	}{
+		{"quoted-port", []string{"-o", `Port="2222"`}, false},
+		{"different-port", []string{"-p", "2200"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.name
+			checkout := func(args []string) *core.ManagedWorktree {
+				return &core.ManagedWorktree{
+					Kind:                   core.ManagedCheckoutKindClone,
+					WorktreeRoot:           "/repo/.mj/clones/" + id,
+					SourceProjectDirectory: "/repo",
+					SourceRepository:       "/repo",
+					Branch:                 "mj/" + id,
+					Target:                 core.ManagedWorktreeTargetSsh{Destination: "host", SSHArgs: args},
+				}
+			}
+			source := store.CheckpointTestSession(id)
+			source.ManagedWorktree = checkout([]string{"-p", "2222"})
+			source.Target = core.TargetLocatorSshBare{Host: "host", Workspace: source.ManagedWorktree.WorktreeRoot}
+			source.ProjectDirectory = &source.ManagedWorktree.WorktreeRoot
+			controller := lifecycleCController(core.DefaultConfig(), id, source)
+			PersistControllerFixture(&controller)
+			operation := core.MoveOperation{
+				InPlaceState:             core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced},
+				OperationID:              "move-" + id,
+				Selection:                core.MoveSelection{SessionID: id},
+				SourceProfileID:          source.LastProfile,
+				SourceTargetTemplateID:   source.TargetTemplateID,
+				SourceTarget:             source.Target,
+				ConfigurationFingerprint: "test",
+				RecoverySession:          &source,
+				Queue:                    core.ResumeQueueDispositionDiscard,
+				Phase:                    core.MovePhaseRestoring,
+				CreatedAt:                source.CreatedAt,
+				UpdatedAt:                source.UpdatedAt,
+			}
+			requireNoError(t, store.SaveMoveOperation(&operation))
+			destination := source
+			destination.State = core.SessionStateProvisioning
+			destination.Target = nil
+			destination.ManagedWorktree = checkout(tc.args)
+			requireNoError(t, store.SaveResumedSession(&destination, nil))
+			controller.State.Sessions.Insert(id, destination)
+			operation.Phase = core.MovePhaseCancelled
+			operation.CancellationRequested = true
+			requireNoError(t, store.SaveMoveOperation(&operation))
+
+			var purposes []string
+			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				purposes = append(purposes, cmd.Purpose)
+				if cmd.Purpose == "check managed worktree path" {
+					return core.CommandOutput{}, nil
+				}
+				return core.CommandOutput{}, errors.New("stop at cleanup")
+			}}
+			admission := store.SessionAdmission(id)
+			defer admission.Release()
+			owner, err := store.WorkerPermitAcquire(t.Context(), id, &admission)
+			requireNoError(t, err)
+			defer owner.Release()
+			settled, err := controller.SettleSupersededMoveForClose(owner.Scope(t.Context()), &admission, id, executor, nil, nil, SuspendSettlementSuspend)
+			if settled || slices.Contains(purposes, "remove managed clone after its worker stopped") != tc.remove {
+				t.Fatalf("settled = %v, commands = %v, error = %v", settled, purposes, err)
+			}
+			if !tc.remove && (err == nil || !strings.Contains(err.Error(), "still names the source checkout")) {
+				t.Fatalf("expected source checkout refusal, got %v", err)
+			}
+		})
 	}
 }

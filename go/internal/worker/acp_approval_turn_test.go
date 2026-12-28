@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -130,9 +131,9 @@ func startApprovalPeer(t *testing.T, kind approvalKind, output io.WriteCloser, h
 	}
 	boundary := newResponseTap(ByteStreams{Incoming: reader, Outgoing: output})
 	connection := acp.Connect(boundary.incoming(), boundary.outgoing(), handler, p.d.notify, acp.WithRequestObserver(p.d.observeRequest))
-	p.s = &servedSession{ctx: context.Background(), spec: &spec, events: events, connection: connection, boundary: boundary,
+	p.s = &servedSession{ctx: t.Context(), spec: &spec, events: events, connection: connection, boundary: boundary,
 		sessionID: "session", pending: &pending, terminals: rtMust(NewTerminalRegistry(events)), planSlot: slot,
-		agentOutputCount: p.d.agentOutputCount, lastAgentMessage: p.d.lastAgentMessage, goalControls: &PendingControls{}}
+		agentOutputCount: p.d.agentOutputCount, lastAgentMessage: p.d.lastAgentMessage, goalControls: newPendingControls(t.Context())}
 	t.Cleanup(func() {
 		pending.close()
 		_ = writer.Close()
@@ -678,4 +679,76 @@ func TestAPromptGivenUpUnansweredIsForgotten(t *testing.T) {
 		p.send(map[string]any{"id": open, "result": map[string]any{"stopReason": "cancelled"}})
 		rtNoErr(awaitApproval(t, "the stopped turn did not finish", finished))
 	})
+}
+
+// A goal control still running when the command loop returns sends nothing
+// on the bridge's events afterwards: not a rejection the harness answers
+// late, not a resume queued behind another, not a resume waiting for room.
+// Otherwise its event can land after HarnessRestarting.
+func TestGoalControlsSendNothingAfterTheCommandLoopReturns(t *testing.T) {
+	for _, stage := range []string{"peer rejection", "queued resume", "full queue"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stdin, output := io.Pipe()
+				p := startApprovalPeer(t, approvalKinds()[0], output, nil)
+				frames := readApprovalFrames(t, stdin)
+				relay := &RelayCell{}
+				defer runtime.KeepAlive(relay)
+				owner := weak.Make(relay)
+				p.s.spec.TerminalOwner = &owner
+				p.s.spec.GoalRecovery = NewShared(core.GoalRecoveryContext{
+					State: core.GoalState{Capability: &core.GoalCapability{
+						Version: 1, ControlMethod: "_session/goal", Actions: []string{"resume", "pause"},
+					}},
+				})
+				requests, received := async.NewMpsc[CommandRequest](2)
+				p.s.requests = received
+				if stage == "full queue" {
+					p.queue = newRuntimeEventQueue(1)
+					p.s.events = RuntimeEventSenderFrom(p.queue)
+					rtNoErr(p.s.events.TrySend(core.RuntimeEventWarning{}))
+				}
+				done := make(chan error, 1)
+				go func() { _, err := p.s.serve(); done <- err }()
+				resume := func(id string) {
+					rtNoErr(requests.Send(t.Context(), CommandRequestGoalControl{RequestID: id, Action: core.GoalControlActionResume}))
+				}
+				var release func()
+				if stage == "full queue" {
+					resume("first")
+					release = func() { p.queue.rx.TryRecv() }
+				} else {
+					resume("first")
+					event, _ := p.queue.rx.Recv(t.Context())
+					applied := event.(core.RuntimeEventNativeGoalResumeSent).Applied
+					if stage == "queued resume" {
+						resume("second")
+						// A send racing cancellation may already be queued before serve returns.
+						release = func() { p.queue.rx.TryRecv(); applied.Acknowledge() }
+					} else {
+						applied.Acknowledge()
+						var frame struct {
+							ID     json.RawMessage
+							Method string
+						}
+						rtNoErr(json.Unmarshal([]byte(frames.next()), &frame))
+						if frame.Method != "_session/goal" {
+							t.Fatalf("unexpected request %s", frame.Method)
+						}
+						release = func() {
+							p.send(map[string]any{"id": frame.ID, "error": map[string]any{"code": -32602, "message": "invalid params"}})
+						}
+					}
+				}
+				synctest.Wait()
+				received.Close()
+				rtNoErr(<-done)
+				release()
+				synctest.Wait()
+				if event, ok, _ := p.queue.rx.TryRecv(); ok {
+					t.Errorf("late event %T", event)
+				}
+			})
+		})
+	}
 }

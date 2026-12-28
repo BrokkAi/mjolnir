@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 // Resume must start before it probes the worker inside.
 type appleEngine struct {
 	ctlTestExecutor
+	owner     string
 	container string
 	remote    bool
 	mu        sync.Mutex
@@ -32,8 +34,8 @@ type appleEngine struct {
 	commands  []string
 }
 
-func newAppleEngine(container string, remote bool, running bool, failStart bool) *appleEngine {
-	engine := &appleEngine{container: container, remote: remote, running: running, failStart: failStart}
+func newAppleEngine(owner, container string, remote bool, running bool, failStart bool) *appleEngine {
+	engine := &appleEngine{owner: owner, container: container, remote: remote, running: running, failStart: failStart}
 	engine.execute = engine.run
 	return engine
 }
@@ -49,12 +51,11 @@ func (e *appleEngine) run(command *core.CommandSpec) (core.CommandOutput, error)
 	var stdout string
 	switch command.Purpose {
 	case "check retained Apple container":
-		status, stdout = 0, e.container+"\n"
-	case "list running Apple containers":
-		status = 0
+		state := "stopped"
 		if e.running {
-			stdout = e.container + "\n"
+			state = "running"
 		}
+		stdout = fmt.Sprintf(`[{"id":%q,"configuration":{"id":%q,"labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"status":{"state":%q}}]`, e.container, e.container, e.owner, state)
 	case "start retained Apple container":
 		if e.failStart {
 			status = 1
@@ -139,16 +140,31 @@ func TestResumeStartsRetainedAppleContainersBeforeProbingTheirWorker(t *testing.
 			controller := &Controller{Config: config}
 			controller.State.EnvironmentOwners.Insert(id, id)
 			controller.State.Sessions.Insert(id, session)
-			engine := newAppleEngine(containerID, remote, running, failStart)
+			engine := newAppleEngine(id, containerID, remote, running, failStart)
 			ctx := context.Background()
 
+			if running {
+				missing := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+					if cmd.Purpose == "probe retained environment directory" {
+						return core.CommandOutput{Stdout: []byte("absent")}, nil
+					}
+					return engine.Execute(cmd)
+				}}
+				got := controller.observeResume(ctx, &session, "apple", missing, false)
+				if got != observationMissingCheckout {
+					t.Fatalf("running container with missing checkout: %v", got)
+				}
+				if engine.ran("liveness") {
+					t.Fatalf("an observation asked the worker's liveness")
+				}
+			}
 			checkout, err := resumeCheckoutAvailable(ctx, controller, id, engine)
 			if running {
 				requireNoError(t, err)
 				if !checkout {
 					t.Fatalf("remote=%v running=%v failStart=%v: the checkout was not found", remote, running, failStart)
 				}
-			} else if err == nil || err.Error() != "cannot inspect pending checkout recovery" {
+			} else if err == nil || !strings.Contains(err.Error(), "stopped") {
 				t.Fatalf("remote=%v running=%v failStart=%v: %v", remote, running, failStart, err)
 			}
 			commands := engine.takeCommands()
@@ -249,6 +265,46 @@ func (h *hostShell) run(command *core.CommandSpec) (core.CommandOutput, error) {
 	home := h.home
 	local.Cwd = &home
 	return core.ProcessExecutor{}.Execute(&local)
+}
+
+func TestResumePendingCheckoutRecoveryPrecedesDirectoryProbe(t *testing.T) {
+	if !isolatedResumeChild(t, "MJ_RESUME_PENDING_CHECKOUT_TEST", "controller::resume::tests") {
+		return
+	}
+	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	session.State = core.SessionStateError
+	session.TargetTemplateID = "ssh-bare"
+	session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workspace/" + session.ID}
+	c := preflightController(ResumeCompatibilityConfig(), session)
+	for _, tc := range []struct {
+		recovery string
+		want     resumeObservation
+	}{
+		{"checkout-partial", observationMissingCheckout},
+		{"nothing", observationUnknown},
+	} {
+		t.Run(tc.recovery, func(t *testing.T) {
+			probed := false
+			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Purpose {
+				case "probe Mjolnir worker root":
+					return core.CommandOutput{Stdout: []byte(tc.recovery)}, nil
+				case "probe retained environment directory":
+					probed = true
+					return core.CommandOutput{}, os.ErrPermission
+				case "probe Mjolnir worker daemon liveness":
+					return core.CommandOutput{Stdout: []byte("dead")}, nil
+				default:
+					t.Fatalf("unexpected probe %q", cmd.Purpose)
+					return core.CommandOutput{}, nil
+				}
+			}}
+			got := c.observeResume(t.Context(), &session, session.TargetTemplateID, executor, false)
+			if got != tc.want || probed != (tc.recovery == "nothing") {
+				t.Fatalf("observation = %v, want %v, directory probed = %v", got, tc.want, probed)
+			}
+		})
+	}
 }
 
 // Hard-won: 4c7ea3e31 review: a reachable bare host hid a deleted worker root from archive recovery.
@@ -398,4 +454,43 @@ func TestSuspendMissingCheckoutProbe(t *testing.T) {
 			t.Fatalf("present=%v, error=%v", present, err)
 		}
 	})
+}
+
+func TestStoppingAppleContainerIsRetainedButCannotBeEntered(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	s := c.State.Sessions.IndexMut(id)
+	containerID, err := core.ResourceName(id)
+	requireNoError(t, err)
+	s.TargetTemplateID = "apple"
+	s.Target = core.TargetLocatorAppleContainer{ContainerID: containerID}
+	c.Config.Targets["apple"] = core.TargetTemplateAppleContainer{ContainerTemplate: c.Config.Targets["podman"].(core.TargetTemplateLocalPodman).ContainerTemplate}
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose != "check retained Apple container" {
+			t.Fatalf("unexpected command %s", cmd.Purpose)
+		}
+		return core.CommandOutput{Stdout: fmt.Appendf(nil,
+			`[{"id":%q,"configuration":{"id":%q,"labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"status":{"state":"stopping"}}]`,
+			containerID, containerID, id)}, nil
+	}}
+	backend, _, err := c.workerPlacement(t.Context(), id)
+	requireNoError(t, err)
+	parked, err := targets.ParkedContainerOf(&backend, id)
+	requireNoError(t, err)
+	if state, err := parked.StateWithoutExec(executor); err != nil || state != targets.ContainerStateStopping {
+		t.Fatalf("state = %v, error = %v, want stopping", state, err)
+	}
+	if err := parked.Start(executor); !errors.Is(err, targets.ErrContainerStopping) {
+		t.Errorf("parked start error = %v, want stopping", err)
+	}
+	got, err := ClassifyTargetLoss(&c, id, executor)
+	if _, ok := got.(TargetLossClassificationReachable); !ok || err != nil {
+		t.Errorf("stopping container classified as %T, error %v", got, err)
+	}
+	if _, err := TargetAvailability(&c, id, executor); !errors.Is(err, targets.ErrContainerStopping) {
+		t.Errorf("start error = %v, want stopping", err)
+	}
+	if _, err := resumeCheckoutAvailable(context.Background(), &c, id, executor); !errors.Is(err, targets.ErrContainerStopping) {
+		t.Errorf("checkout probe error = %v, want stopping", err)
+	}
 }

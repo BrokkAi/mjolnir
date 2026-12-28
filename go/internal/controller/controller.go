@@ -231,74 +231,14 @@ type configRenameJournal struct {
 
 // The durable result of creating a quick bundle. The returned config is the
 // same fresh config that was written, allowing a serving projection to publish
-// the new bundle before acknowledging the request that created it.
+// the new bundle before acknowledging the request that created it. Project is
+// the snapshot the project catalog holds for BundleID after the same
+// transaction, so an answer needs no second read of the repositories.
 type QuickBundleCreation struct {
+	Notices  []l10n.Message
 	Config   core.Config
 	BundleID string
-}
-
-// Failure stages exposed to a viewer request without exposing the underlying
-// filesystem/configuration error. The detailed error remains available to
-// the caller for logs and terminal notices.
-//
-//sumtype:decl
-type QuickBundleFailure interface{ isQuickBundleFailure() }
-
-type QuickBundleFailureInvalidSource struct {
-	Value error
-}
-
-type QuickBundleFailurePersistence struct {
-	Value error
-}
-
-func (QuickBundleFailureInvalidSource) isQuickBundleFailure() {}
-func (QuickBundleFailurePersistence) isQuickBundleFailure()   {}
-
-// Error is `Display::fmt` for `QuickBundleFailure`.
-func (e QuickBundleFailureInvalidSource) Error() string { return QuickBundleFailureError(e) }
-
-// Unwrap is `Error::source` for `QuickBundleFailure`.
-func (e QuickBundleFailureInvalidSource) Unwrap() error { return QuickBundleFailureUnwrap(e) }
-
-// Error is `Display::fmt` for `QuickBundleFailure`.
-func (e QuickBundleFailurePersistence) Error() string { return QuickBundleFailureError(e) }
-
-// Unwrap is `Error::source` for `QuickBundleFailure`.
-func (e QuickBundleFailurePersistence) Unwrap() error { return QuickBundleFailureUnwrap(e) }
-
-// Rust: `Display::fmt` for `QuickBundleFailure`.
-func QuickBundleFailureError(self QuickBundleFailure) string {
-	switch self := self.(type) {
-	case QuickBundleFailureInvalidSource:
-		return fmt.Sprintf("invalid repository source: %v", self.Value)
-	case QuickBundleFailurePersistence:
-		return fmt.Sprintf("persist quick bundle: %v", self.Value)
-	}
-	panic(fmt.Sprintf("unknown quick bundle failure %T", self))
-}
-
-// Rust: `Error::source` for `QuickBundleFailure`: the root cause of the
-// wrapped error.
-func QuickBundleFailureUnwrap(self QuickBundleFailure) error {
-	switch self := self.(type) {
-	case QuickBundleFailureInvalidSource:
-		return rootCause(self.Value)
-	case QuickBundleFailurePersistence:
-		return rootCause(self.Value)
-	}
-	panic(fmt.Sprintf("unknown quick bundle failure %T", self))
-}
-
-// rootCause is `anyhow::Error::root_cause`: the innermost error of the chain.
-func rootCause(err error) error {
-	for {
-		inner := errors.Unwrap(err)
-		if inner == nil {
-			return err
-		}
-		err = inner
-	}
+	Project  core.ProjectBundleSnapshot
 }
 
 // Create a quick bundle from a local repository or GitHub source and persist
@@ -329,11 +269,14 @@ func CreateBundleFromSources(sources []string) (QuickBundleCreation, error) {
 }
 
 func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreation, error) {
+	var notices []l10n.Message
+	var committed core.ProjectBundleSnapshot
 	config, bundleID, err := core.ConfigUpdate(func(config *core.Config) (string, error) {
 		previous := cloneBundles(config.Bundles)
-		id, err := addProjectSources(config, sources, discovered)
+		id, messages, err := addProjectSources(config, sources, discovered)
+		notices = messages
 		if err != nil {
-			return "", QuickBundleFailureInvalidSource{Value: err}
+			return "", err
 		}
 		if old, ok := previous[id]; ok {
 			if current, found := config.Bundles[id]; !found || !current.SameRepositoryDefinition(old) {
@@ -358,6 +301,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 		if err != nil {
 			return "", err
 		}
+		committed = project
 		if canonical != id {
 			catalog, err := store.ReadProjectCatalog()
 			if err != nil {
@@ -374,16 +318,15 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 				return "", errors.New("canonical project is missing")
 			}
 			configured, isConfigured := config.Bundles[canonical]
-			preserveSaved := discovered && isConfigured
 			if isConfigured {
 				if err := checkBundleSSHLogins(canonical, &configured, &project.Bundle); err != nil {
 					return "", err
 				}
-				if discovered {
-					saved.Bundle = cloneBundle(configured)
-				}
 			}
-			if !preserveSaved {
+			// A discovered source leaves a configured project and its catalog
+			// row as they are; otherwise the row takes the new sources.
+			replacement := configured
+			if !discovered || !isConfigured {
 				saved.Bundle = cloneBundle(saved.Bundle)
 				for i := range saved.Bundle.Repositories {
 					repository := &saved.Bundle.Repositories[i]
@@ -402,26 +345,22 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 						}
 					}
 				}
-			}
-			config.ReplaceBundle(canonical, cloneBundle(saved.Bundle), id)
-			delete(config.Bundles, id)
-			config.Images.ConsolidateBundle(id, canonical)
-			if !preserveSaved {
 				if _, err := store.StoreCatalogProject(canonical, saved, true); err != nil {
 					return "", err
 				}
+				replacement = saved.Bundle
 			}
+			committed = *saved
+			config.ReplaceBundle(canonical, cloneBundle(replacement), id)
+			delete(config.Bundles, id)
+			config.Images.ConsolidateBundle(id, canonical)
 		}
 		return canonical, nil
 	})
 	if err != nil {
-		var failure QuickBundleFailure
-		if errors.As(err, &failure) {
-			return QuickBundleCreation{}, failure.(error)
-		}
-		return QuickBundleCreation{}, QuickBundleFailurePersistence{Value: err}
+		return QuickBundleCreation{}, err
 	}
-	return QuickBundleCreation{Config: config, BundleID: bundleID}, nil
+	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID, Project: committed}, nil
 }
 
 // projectCatalogExecutor is `CancellableProcessExecutor::with_timeout(15s)`.
@@ -452,31 +391,77 @@ func repositoryIdentityKey(identity core.RepositoryIdentity) string {
 	return fmt.Sprintf("%T:%s", identity, identity.Key())
 }
 
-// Remove a saved project from the config. Only the config entry goes: no
+// Remove a saved project from the config. Only the config entries go: no
 // checkout, clone or file is touched. Refused while any session still uses
-// the project, checked against fresh state so a dashboard's stale view
-// cannot remove a project a new session just started with.
+// the project. The sessions are read under the config lock, which a launch
+// holds while it records its session (recordLaunch), so the check and the
+// removal are one decision: a launch either records its session first and
+// is seen here, or sees the removal and refuses.
+//
+// A configured bundle the catalog records as an alias of bundleID, still
+// defined as the catalog saw it, is the same project waiting for
+// consolidation (consolidateAlias), so it goes too, even when it is the
+// project's only configured entry so far. Left behind, the next refresh or
+// launch would store it again, which shows the hidden project and puts it
+// back in the config. Aliases are written only under the config lock
+// (storeIfStillConfigured, recordLaunch, PersistProjectSources), so this
+// read is part of the same decision.
+//
+// A bundleID edited to another repository since the catalog stored it no
+// longer names that project. Only bundleID goes then; its old project's
+// aliases stay saved, so its catalog row stays shown and their pending
+// consolidation stays due.
 func RemoveBundle(bundleID string) (core.Config, error) {
-	state, err := store.LoadState()
-	if err != nil {
-		return core.Config{}, err
-	}
-	if refusal, ok := state.BundleRemovalRefusal(bundleID); ok {
-		return core.Config{}, refusal
-	}
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-		if _, ok := config.Bundles[bundleID]; !ok {
+		canonical, saved, cataloged, err := store.SavedProject(bundleID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		current, configured := config.Bundles[bundleID]
+		sameProject := !configured || cataloged && canonical == bundleID && current.SameRepositoryDefinition(saved.Bundle)
+		aliases, err := store.ProjectAliasesOf(bundleID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		var savedAliases []string
+		for _, alias := range aliases {
+			if entry, ok := config.Bundles[alias.BundleID]; ok && entry.SameRepositoryDefinition(alias.Project.Bundle) {
+				savedAliases = append(savedAliases, alias.BundleID)
+			}
+		}
+		var removed []string
+		if configured {
+			removed = append(removed, bundleID)
+		}
+		if sameProject {
+			removed = append(removed, savedAliases...)
+		}
+		state, err := store.LoadState()
+		if err != nil {
+			return struct{}{}, err
+		}
+		// Storing an alias moves its sessions to bundleID, so bundleID's
+		// sessions count even when only an alias is configured.
+		for _, id := range append([]string{bundleID}, removed...) {
+			if refusal, ok := state.BundleRemovalRefusal(id); ok {
+				return struct{}{}, refusal
+			}
+		}
+		if len(removed) == 0 {
 			return struct{}{}, fmt.Errorf("project %s is no longer saved", core.RustDebugString(bundleID))
 		}
-		delete(config.Bundles, bundleID)
-		delete(config.Images.Bundles, bundleID)
+		for _, id := range removed {
+			delete(config.Bundles, id)
+			delete(config.Images.Bundles, id)
+		}
 		if err := config.Validate(); err != nil {
 			return struct{}{}, err
 		}
-		if err := store.HideCatalogProject(bundleID); err != nil {
-			return struct{}{}, err
+		if !sameProject && len(savedAliases) != 0 {
+			// The aliases still save the old project.
+			return struct{}{}, nil
 		}
-		return struct{}{}, nil
+		return struct{}{}, store.HideCatalogProject(bundleID)
 	})
 	if err != nil {
 		return core.Config{}, err
@@ -488,10 +473,12 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 // interpretation is shared with the persisted [`create_bundle_from_sources`]
 // entry point and the legacy quick-bundle helper.
 func CreateBundleFromSourcesInConfig(config *core.Config, sources []string) (string, error) {
-	return addProjectSources(config, sources, false)
+	id, _, err := addProjectSources(config, sources, false)
+	return id, err
 }
 
-func addProjectSources(config *core.Config, sources []string, discovered bool) (string, error) {
+func addProjectSources(config *core.Config, sources []string, discovered bool) (string, []l10n.Message, error) {
+	var notices []l10n.Message
 	interpreted := make([]interpretedRepositorySource, 0, len(sources))
 	for _, source := range sources {
 		var result interpretedRepositorySource
@@ -502,30 +489,33 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 			result, err = interpretRepositorySource(source)
 		}
 		if err != nil {
-			return "", err
+			return "", nil, err
+		}
+		if result.credentialsRemoved && len(notices) == 0 {
+			notices = []l10n.Message{core.GitURLCredentialsRemoved()}
 		}
 		interpreted = append(interpreted, result)
 	}
 	if len(interpreted) == 0 {
-		return "", errors.New("at least one repository source is required")
+		return "", nil, core.RefusalUnusablef("at least one repository source is required")
 	}
 
 	identities := map[string]struct{}{}
 	for i := range interpreted {
 		key := repositoryIdentityKey(interpreted[i].identity())
 		if _, duplicate := identities[key]; duplicate {
-			return "", fmt.Errorf("duplicate repository source %s", core.RustDebugString(interpreted[i].displayName))
+			return "", nil, core.RefusalUnusablef("duplicate repository source %s", core.RustDebugString(interpreted[i].displayName))
 		}
 		identities[key] = struct{}{}
 	}
 
 	existing, found, err := exactConfiguredBundle(config, interpreted)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if found {
 		if discovered {
-			return existing, nil
+			return existing, notices, nil
 		}
 		bundle := config.Bundles[existing]
 		// Local selection carries its own fetch/push settings. Keep the saved
@@ -550,7 +540,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		}
 		bundle.Repositories = repositories
 		config.ReplaceBundle(existing, bundle)
-		return existing, nil
+		return existing, notices, nil
 	}
 
 	// Build and validate a candidate before replacing the caller's config, so
@@ -569,9 +559,6 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		usedRepositoryIDs[repositoryID] = struct{}{}
 		repositories = append(repositories, source.intoProjectRepository(repositoryID))
 	}
-	if len(repositories) == 0 {
-		return "", errors.New("at least one repository source is required")
-	}
 	primaryRepo := repositories[0].ID
 	bundleID := uniqueID(primaryRepo, func(candidate string) bool {
 		_, used := updated.Bundles[candidate]
@@ -582,10 +569,10 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		Repositories: repositories,
 	})
 	if err := updated.Validate(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	*config = updated
-	return bundleID, nil
+	return bundleID, notices, nil
 }
 
 //sumtype:decl
@@ -603,10 +590,11 @@ func (repositorySourceKindNetwork) isRepositorySourceKind() {}
 func (repositorySourceKindLocal) isRepositorySourceKind()   {}
 
 type interpretedRepositorySource struct {
-	displayName   string
-	name          string
-	kind          repositorySourceKind
-	identityField mjimport.RepositoryIdentity
+	credentialsRemoved bool
+	displayName        string
+	name               string
+	kind               repositorySourceKind
+	identityField      mjimport.RepositoryIdentity
 }
 
 func (i *interpretedRepositorySource) identity() mjimport.RepositoryIdentity {
@@ -636,18 +624,31 @@ func (i *interpretedRepositorySource) intoProjectRepository(id string) core.Proj
 // Interpret a source once, including local Git canonicalization and GitHub
 // parsing, so all creation paths use exactly the same source semantics.
 func interpretRepositorySource(source string) (interpretedRepositorySource, error) {
-	source = strings.TrimSpace(source)
-	if source == "" {
-		return interpretedRepositorySource{}, errors.New("repository source cannot be empty")
+	// The source is a local path exactly as given, since a name may end in
+	// spaces or line breaks (#3297). The dashboard and the web viewer trim
+	// what a person typed, and core.ProjectSource trims a URL or shorthand.
+	if strings.TrimSpace(source) == "" {
+		return interpretedRepositorySource{}, core.RefusalUnusablef("repository source cannot be empty")
 	}
 	expanded, err := core.ExpandLocal(source)
 	if err != nil {
 		return interpretedRepositorySource{}, err
 	}
-	if _, err := os.Stat(expanded); err == nil {
+	// Only what shows the source itself is wrong is refused; a failure to
+	// inspect it (Git cannot start, a directory cannot be read) stays an error.
+	_, statErr := os.Stat(expanded)
+	switch {
+	case statErr == nil:
 		// Local Git reads only; like `root_identity`, they get no deadline.
 		resolved, err := core.ResolveDirectory(expanded, nil, &core.ProcessExecutor{})
-		if err != nil {
+		var unavailable core.RepositoryUnavailable
+		switch {
+		case errors.As(err, &unavailable):
+			if _, missing := unavailable.(core.RepositoryUnavailableDirectory); missing {
+				return interpretedRepositorySource{}, core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(source)).Wrap(err)
+			}
+			return interpretedRepositorySource{}, core.RefusalUnusablef("%s is not a Git repository; choose another directory", core.RustDebugString(source)).Wrap(err)
+		case err != nil:
 			return interpretedRepositorySource{}, err
 		}
 		identity := resolved.Identity
@@ -657,9 +658,18 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 			identityField: identity,
 			kind:          repositorySourceKindLocal{value: resolved.CheckoutRoot},
 		}, nil
-	}
-	if filepath.IsAbs(expanded) || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~") {
-		return interpretedRepositorySource{}, fmt.Errorf("local repository path %s does not exist", core.RustDebugString(source))
+	case !core.PathAbsent(statErr):
+		// Text that could be a GitHub owner/repository is read as one only when
+		// nothing is at that relative path, not when the path cannot be read.
+		// The source may be a URL with credentials, so neither it nor the
+		// path error that repeats it is logged whole.
+		var pathErr *fs.PathError
+		if errors.As(statErr, &pathErr) {
+			statErr = pathErr.Err
+		}
+		return interpretedRepositorySource{}, fmt.Errorf("inspect local repository path %s: %w", core.RustDebugString(core.DisplayURL(source)), statErr)
+	case filepath.IsAbs(expanded) || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~"):
+		return interpretedRepositorySource{}, core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(source)).Wrap(statErr)
 	}
 	return interpretNetworkSource(source, core.ShorthandAllowed)
 }
@@ -667,24 +677,28 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 func interpretNetworkSource(source string, shorthand core.Shorthand) (interpretedRepositorySource, error) {
 	accepted, stripped, err := core.ProjectSource(source, shorthand)
 	if err != nil {
-		return interpretedRepositorySource{}, fmt.Errorf("use a Git URL, GitHub owner/repository, or an existing local repository: %w", err)
+		if _, ok := core.RefusalOf(err); ok {
+			return interpretedRepositorySource{}, err
+		}
+		return interpretedRepositorySource{}, core.RefusalUnusablef("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host").Wrap(err)
 	}
 	if stripped {
-		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
+		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved().English())
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {
-		return interpretedRepositorySource{}, errors.New("Git source has no repository identity")
+		return interpretedRepositorySource{}, core.RefusalUnusablef("Git source has no repository identity")
 	}
 	name, ok := core.ProjectSourceName(accepted)
 	if !ok {
 		name = identity.Name()
 	}
 	return interpretedRepositorySource{
-		displayName:   core.DisplayURL(accepted),
-		name:          name,
-		identityField: identity,
-		kind:          repositorySourceKindNetwork{value: accepted},
+		credentialsRemoved: stripped,
+		displayName:        core.DisplayURL(accepted),
+		name:               name,
+		identityField:      identity,
+		kind:               repositorySourceKindNetwork{value: accepted},
 	}, nil
 }
 
@@ -825,8 +839,9 @@ func uniqueID(base string, isUsed func(string) bool) string {
 // A newly registered session and any notice about its review settings,
 // which the request that asked for the session words.
 type SessionRegistration struct {
-	ID           string
-	ReviewNotice *l10n.Message
+	GitURLCredentialsRemoved bool
+	ID                       string
+	ReviewNotice             *l10n.Message
 }
 
 type SessionLaunchOptions struct {
@@ -940,7 +955,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 		return windowsTargetUnsupported{core.RefusalPreconditionf("Move is not yet supported on Windows targets")}
 	}
 	if operation == "resume" && (sourceKnown && sourceWindows != destinationWindows || !sourceKnown && destinationWindows) {
-		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.")}
+		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.").Final()}
 	}
 	if sourceWindows && c.State.Subagents.ContainsKey(sessionID) {
 		if owns, known := c.State.OwnsEnvironment(sessionID); known && owns {
@@ -1162,9 +1177,9 @@ func (c *Controller) restorePriorSessionAfterPersistenceFailure(sessionID string
 
 // Resolve an entered path on its owning host. Call only from background work.
 func (c *Controller) ResolveInputPath(targetID string, path string, executor core.CommandExecutor) (string, error) {
-	target, ok := c.Config.Targets[targetID]
-	if !ok {
-		return "", errors.New("Unknown path target")
+	target, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return "", err
 	}
 	return buildcache.ResolveTargetInputPath(target, path, executor)
 }
@@ -1174,9 +1189,9 @@ func (c *Controller) ResolveInputPath(targetID string, path string, executor cor
 //
 // A failed capability probe leaves the editor without a downgrade reason.
 func (c *Controller) ValidateMountSource(targetID string, source string, executor core.CommandExecutor) (string, bool, error) {
-	target, ok := c.Config.Targets[targetID]
-	if !ok {
-		return "", false, core.RefusalUnusablef("unknown target template %q", targetID)
+	target, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return "", false, err
 	}
 	var exists bool
 	switch target := target.(type) {
@@ -1229,7 +1244,7 @@ func (c *Controller) forcedReadOnlyReason(target core.TargetTemplate, source str
 	if len(reasons) == 0 || reasons[len(reasons)-1] == nil {
 		return "", false
 	}
-	return *reasons[len(reasons)-1], true
+	return reasons[len(reasons)-1].English(), true
 }
 
 func (c *Controller) RegisterSessionWithResources(profileID string, bundleID string, targetID string, title string, options SessionLaunchOptions) (string, error) {
@@ -1389,22 +1404,20 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			launchBase = &lowered
 		}
 	}
-	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(options.AdditionalMounts) != 0); refused {
+	attached := core.AttachesDirectories(template, len(options.AdditionalMounts) != 0)
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
 		return SessionRegistration{}, core.RefusalUnusableMsg(words)
 	}
 	var plainDirectory core.PlainDirectoryReason
 	primaryCheckout := false
 	var project *core.ProjectBundleSnapshot
+	var credentialsRemoved bool
 	if bundle != nil {
-		snapshot, err := mjimport.Snapshot(bundle, executor, true)
+		snapshot, removed, err := mjimport.LaunchSnapshot(bundle, executor)
+		credentialsRemoved = removed
 		if err != nil {
 			return SessionRegistration{}, err
 		}
-		canonical, err := store.StoreCatalogProject(bundleID, &snapshot, true)
-		if err != nil {
-			return SessionRegistration{}, err
-		}
-		bundleID = canonical
 		project = &snapshot
 	} else if options.ProjectDirectory != nil {
 		// A bare local session may run in any directory, including one
@@ -1522,7 +1535,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		Review:               storedReview,
 		NoProjectMemory:      options.NoProjectMemory,
 		NoGithubEvents:       options.NoGithubEvents,
-		NoGithubCredentials:  options.NoGithubCredentials || !c.Config.Github.SessionCredentials,
+		NoGithubCredentials:  c.Config.Github.WithholdsCredentials(options.NoGithubCredentials),
 		TargetTemplateID:     targetID,
 		ResourceAllocation:   options.ResourceAllocation,
 		AdditionalMounts:     slices.Clone(options.AdditionalMounts),
@@ -1546,11 +1559,13 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.RememberLaunchChoices {
 		preferenceKey = providerKey
 	}
-	saved, err := store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
-		RememberLaunchChoices: options.RememberLaunchChoices,
-		RememberContainerSize: options.RememberContainerSize,
-		SubagentPolicy:        options.SubagentPreference,
-		PreferenceKey:         preferenceKey,
+	saved, err := recordLaunch(bundle, project, &record, func() (store.SavedLaunchPreferences, error) {
+		return store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
+			RememberLaunchChoices: options.RememberLaunchChoices,
+			RememberContainerSize: options.RememberContainerSize,
+			SubagentPolicy:        options.SubagentPreference,
+			PreferenceKey:         preferenceKey,
+		})
 	})
 	if err != nil {
 		return SessionRegistration{}, err
@@ -1582,9 +1597,61 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		}
 	}
 	return SessionRegistration{
-		ID:           id,
-		ReviewNotice: reviewNotice,
+		GitURLCredentialsRemoved: credentialsRemoved,
+		ID:                       id,
+		ReviewNotice:             reviewNotice,
 	}, nil
+}
+
+// recordLaunch records a new session through save. A session on a
+// configured bundle also stores the bundle's catalog row, and both writes
+// happen under the config lock, after checking that the config still defines
+// record.BundleID as LaunchSnapshot read it. RemoveBundle reads the sessions
+// and hides the row under the same lock, so a removal or replacement that
+// committed while the launch did its Git work refuses the launch, and one
+// that comes later sees the session. The lock covers only the check and the
+// two writes. Lock order is config lock, then the SQLite writer, as in
+// RemoveBundle.
+func recordLaunch(bundle *core.ProjectBundle, project *core.ProjectBundleSnapshot, record *core.SessionRecord, save func() (store.SavedLaunchPreferences, error)) (store.SavedLaunchPreferences, error) {
+	if bundle == nil {
+		return save()
+	}
+	guard, err := lockSavedBundle(record.BundleID, *bundle)
+	if err != nil {
+		return store.SavedLaunchPreferences{}, err
+	}
+	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	canonical, err := store.StoreCatalogProject(record.BundleID, project, true)
+	if err != nil {
+		return store.SavedLaunchPreferences{}, err
+	}
+	record.BundleID = canonical
+	return save()
+}
+
+// lockSavedBundle takes the config lock for recording a new session on
+// bundleID and checks that the saved config still defines it as bundle, the
+// definition the session was prepared from. The caller records the session
+// before it closes the guard. RemoveBundle reads the sessions under the same
+// lock, so a removal or replacement that committed first refuses the new
+// session, and one that comes later sees it.
+func lockSavedBundle(bundleID string, bundle core.ProjectBundle) (*core.ConfigReadGuard, error) {
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return nil, err
+	}
+	current, ok := fresh.Bundles[bundleID]
+	if !ok {
+		guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+		return nil, core.RefusalPreconditionf(
+			"Project %s was removed while the session was starting, so no session was created.", core.RustDebugString(bundleID))
+	}
+	if !current.SameRepositoryDefinition(bundle) {
+		guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+		return nil, core.RefusalPreconditionf(
+			"Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(bundleID))
+	}
+	return guard, nil
 }
 
 // asciiLower is `make_ascii_lowercase`: only A to Z change.
@@ -1902,9 +1969,9 @@ func decodeConfigRenameJournal(body []byte) (configRenameJournal, error) {
 // ValidateSessionContainerSettings checks settings against the session's
 // record and returns the baseline it read, which the save must still find.
 func (c *Controller) ValidateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, executor core.CommandExecutor) (store.ContainerSettingsBaseline, error) {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return store.ContainerSettingsBaseline{}, fmt.Errorf("unknown session %s", sessionID)
+	session, err := c.containerSettingsSession(sessionID)
+	if err != nil {
+		return store.ContainerSettingsBaseline{}, err
 	}
 	baseline := store.ContainerSettingsBaselineOf(session)
 	// A directory the runtime cannot find is created by Docker, owned by
@@ -1923,9 +1990,9 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 			return store.ContainerSettingsBaseline{}, err
 		}
 	}
-	template, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return store.ContainerSettingsBaseline{}, errors.New("session target template is missing")
+	template, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+	if err != nil {
+		return store.ContainerSettingsBaseline{}, err
 	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), resourceAllocation); err != nil {
 		return store.ContainerSettingsBaseline{}, err
@@ -1944,7 +2011,7 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 // Record the per-session container size overrides and attached
 // directories. Nothing is applied to a running container: the values are
 // read the next time the session's container is created.
-func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string, executor core.CommandExecutor) error {
+func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string, executor core.CommandExecutor) error {
 	baseline, err := c.ValidateSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, executor)
 	if err != nil {
 		return err
@@ -1954,18 +2021,18 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 		return err
 	}
 	defer admission.Release()
-	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, mountHistory)
+	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, forgottenSources)
 }
 
 // Persist settings after validation. The caller holds upgrade admission.
 // baseline is what validation read; the save is refused if the stored record
 // has changed since.
-func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string) error {
-	if c.State.Sessions.GetShared(sessionID) == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string) error {
+	if _, err := c.containerSettingsSession(sessionID); err != nil {
+		return err
 	}
 	settings := store.ValidatedContainerSettings{
-		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, MountHistory: mountHistory},
+		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},
 		Baseline: baseline,
 	}
 	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
@@ -1974,14 +2041,17 @@ func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, bas
 		}
 	}
 	updatedAt := now()
-	if err := store.SetSessionContainerSettings(sessionID, settings, updatedAt); err != nil {
+	history, err := store.SetSessionContainerSettings(sessionID, settings, updatedAt)
+	if err != nil {
 		return err
 	}
-	if host := settings.MountHistoryHost; host != nil {
-		if mountHistory != nil {
-			c.State.MountHistory.Insert(*host, slices.Clone(*mountHistory))
+	if history != nil {
+		host := *settings.MountHistoryHost
+		if len(history) == 0 {
+			c.State.MountHistory.Remove(host)
+		} else {
+			c.State.MountHistory.Insert(host, history)
 		}
-		c.State.RememberMountSources(*host, additionalMounts)
 	}
 	updated := c.State.Sessions.GetMut(sessionID)
 	updated.ResourceAllocation = resourceAllocation

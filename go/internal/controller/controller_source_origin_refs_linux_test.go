@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -40,7 +41,7 @@ func TestAnotherRemotesNonUTF8RefspecLeavesOriginsBranchesUsable(t *testing.T) {
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &base,
 	}
-	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
 	if got := store.TestGit(checkout.WorktreeRoot, []string{"rev-parse", "refs/remotes/origin/feature"}); got != store.TestGit(upstream, []string{"rev-parse", "feature"}) {
 		t.Fatalf("clone's origin/feature = %s", got)
 	}
@@ -48,7 +49,7 @@ func TestAnotherRemotesNonUTF8RefspecLeavesOriginsBranchesUsable(t *testing.T) {
 	for _, message := range []string{"one", "two"} {
 		store.TestGit(source, append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", message))
 	}
-	count, err := unpushedCommitCount(core.ProcessExecutor{}, source)
+	_, count, err := previewCheckoutHistory(core.ProcessExecutor{}, source, checkpoint.CheckoutOwnershipRaw(nil))
 	requireNoError(t, err)
 	if count != 2 {
 		t.Fatalf("unpushed commits = %d, want 2", count)

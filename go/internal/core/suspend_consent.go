@@ -145,13 +145,25 @@ func (k CheckoutKey) DisplayPath(path string) string {
 	return JoinForSSH(SshHostOsPosix, k.CheckoutPath, path)
 }
 
+// ScopedPath quotes the full repository:checkout:path once. An empty path
+// names the checkout itself.
+func (k CheckoutKey) ScopedPath(path string) string {
+	parts := []string{}
+	for _, part := range []string{k.RepositoryID, k.CheckoutPath, path} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return VisiblePath(strings.Join(parts, ":"))
+}
+
 // DisplayLabel identifies a worktree without making a stash or operation
 // look like a file.
 func (k CheckoutKey) DisplayLabel(label string) string {
-	if k.CheckoutPath == "" {
+	if k == (CheckoutKey{}) {
 		return label
 	}
-	return VisiblePath(k.CheckoutPath) + ": " + label
+	return k.ScopedPath("") + ": " + label
 }
 
 // DiscardConsent applies to the whole session, even if its contents change.
@@ -364,21 +376,29 @@ func (d *KeepDir) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-// LocalizeKeepDirs words generated titles for the requesting client.
+// Localize renders generated titles and remedies for the requesting client.
 // Session titles and unknown directory names are left as entered.
-func (p *SuspendPreflight) LocalizeKeepDirs(loc l10n.Localizer) {
+func (p *SuspendPreflight) Localize(loc l10n.Localizer) {
 	for i, dir := range p.KeepDirs {
 		if dir.TitleMessage != nil {
 			p.KeepDirs[i].Title = dir.TitleMessage.In(loc)
+		}
+	}
+	for i, blocker := range p.Blockers {
+		if blocker.RemedyMessage != nil {
+			p.Blockers[i].Remedy = blocker.RemedyMessage.In(loc)
 		}
 	}
 }
 
 // SuspendBlocker is serialized with deny_unknown_fields.
 type SuspendBlocker struct {
-	Kind   string   `json:"kind"`
-	Paths  []string `json:"paths"`
-	Remedy string   `json:"remedy"`
+	Kind          string        `json:"kind"`
+	Paths         []string      `json:"paths"`
+	Remedy        string        `json:"remedy"`
+	RemedyMessage *l10n.Message `json:"-"`
+	// SkipPaths lists descendants the source permits Move to skip under this session's keep directory.
+	SkipPaths []string `json:"skip_paths,omitempty"`
 }
 
 // SuspendBlockerUnsealedMoveSource is the kind of the blocker for a Move
@@ -390,6 +410,10 @@ const SuspendBlockerUnsealedMoveSource = "unsealed_move_source"
 // SuspendBlockerUncopyableKeepFiles is the kind of the blocker for `.mj/keep/`
 // paths that a Move carries but cannot copy.
 const SuspendBlockerUncopyableKeepFiles = "uncopyable_keep_files"
+
+// SuspendBlockerMissingManagedCheckout is also the refusal code returned
+// after preflight; it names no paths.
+const SuspendBlockerMissingManagedCheckout = "missing_managed_checkout"
 
 // Title is the blocker's human title; an unknown (or legacy Debug) kind is
 // shown as it is. It is English: it goes into the prompt that asks the agent
@@ -409,6 +433,8 @@ func (b *SuspendBlocker) title(l l10n.Localizer) string {
 		return l.T("Dirty submodule")
 	case "missing_managed_origin":
 		return l.T("Missing Git origin")
+	case SuspendBlockerMissingManagedCheckout:
+		return l.T("Missing working directory")
 	case "origin_removed_by_teardown":
 		return l.T("Origin depends on clone")
 	case "unrepresented_git_state":
@@ -778,17 +804,27 @@ func (p *SuspendPreflight) OperationsToAbort() []GitOperation {
 	return p.Operations
 }
 
+// GitOperationNames lists the operations with their checkout labels.
+func GitOperationNames(operations []GitOperation) string {
+	names := make([]string, 0, len(operations))
+	for _, operation := range operations {
+		names = append(names, operation.DisplayName())
+	}
+	return strings.Join(names, ", ")
+}
+
+// DisplayOperationsToAbort describes the operations a managed checkout will lose.
+func DisplayOperationsToAbort(operations []GitOperation) string {
+	return l10n.F("In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.", GitOperationNames(operations))
+}
+
 // DisplayOperationsLeftBehind names the Git operations that stay in a raw
 // checkout. The snapshot saves tracked changes without the operations.
 func (p *SuspendPreflight) DisplayOperationsLeftBehind() (string, bool) {
 	if !p.Raw || len(p.Operations) == 0 {
 		return "", false
 	}
-	names := make([]string, 0, len(p.Operations))
-	for _, operation := range p.Operations {
-		names = append(names, operation.DisplayName())
-	}
-	return l10n.F("In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.", strings.Join(names, ", ")), true
+	return l10n.F("In-progress Git operation (%s) stays in the raw checkout and does not travel with the session.", GitOperationNames(p.Operations)), true
 }
 
 func (p *SuspendPreflight) HasWarnings() bool {
@@ -842,10 +878,10 @@ func suspendShortCommit(commit string) string {
 func (p *SuspendPreflight) UntrackedDisplayPaths() []string {
 	paths := make([]string, 0, p.UntrackedCount())
 	for _, entry := range p.Untracked {
-		paths = append(paths, VisiblePath(entry.Checkout.DisplayPath(entry.Path)))
+		paths = append(paths, entry.Checkout.ScopedPath(entry.Path))
 	}
 	for _, entry := range p.NestedRepositories {
-		paths = append(paths, VisiblePath(entry.Checkout.DisplayPath(entry.Path))+" (nested repository)")
+		paths = append(paths, entry.Checkout.ScopedPath(entry.Path)+" (nested repository)")
 	}
 	for _, entry := range p.UntrackedStashes {
 		paths = append(paths, entry.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", suspendShortCommit(entry.Commit), VisibleText(entry.Message))))
@@ -861,9 +897,9 @@ func FormatDroppedUntracked(items []UntrackedItem) string {
 	for _, item := range items[:min(len(items), 5)] {
 		switch item.Kind {
 		case UntrackedItemPath, UntrackedItemNestedRepository:
-			sample = append(sample, debugString(item.Checkout.DisplayPath(item.Path)))
+			sample = append(sample, item.Checkout.ScopedPath(item.Path))
 		case UntrackedItemKeepDir:
-			sample = append(sample, debugString(".mj/keep/"))
+			sample = append(sample, item.Checkout.ScopedPath(".mj/keep/"))
 		case UntrackedItemStash:
 			sample = append(sample, item.Checkout.DisplayLabel("stash "+suspendShortCommit(item.Commit)))
 		}

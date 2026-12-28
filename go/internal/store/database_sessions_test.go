@@ -56,12 +56,12 @@ func TestClosingConsentReadsLegacyRowsAndRoundTripsAcceptedOrigins(t *testing.T)
 		if err := json.Unmarshal([]byte(legacy), &consent); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(decoded.Consent, consent) {
-			t.Fatalf("%s: consent %+v, want %+v", legacy, decoded.Consent, consent)
+		if !reflect.DeepEqual(decoded.Consent, &consent) {
+			t.Fatalf("%s: consent %+v, want %+v", legacy, decoded.Consent, &consent)
 		}
 	}
 	record := closingConsentRecord{
-		Consent: core.SuspendConsent{},
+		Consent: &core.SuspendConsent{},
 		AcceptedOrigins: map[string]core.AcceptedOrigin{
 			"repo": {Kind: core.AcceptedOriginKindURL, URL: "https://example.test/repo"},
 		},
@@ -587,7 +587,7 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 		Destination: "/new/destination",
 		Access:      core.MountAccessRo,
 	}}
-	if err := setSessionContainerSettingsTo(path, original.ID, &ValidatedContainerSettings{
+	if _, err := setSessionContainerSettingsTo(path, original.ID, &ValidatedContainerSettings{
 		Change:   core.ContainerSettingsChange{ResourceAllocation: allocation, Mounts: mounts},
 		Baseline: ContainerSettingsBaselineOf(&current),
 	}, "2026-11-13T00:00:00Z"); err != nil {
@@ -745,6 +745,8 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 	dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent("launch", "removed", now, launch.UpdatedAt)), dtPtr(core.SessionStateLost))
 	dtEqual(t, dtMust(HasSessionCreateIntent("launch")), false)
 	dtEqual(t, dtMust(SessionCreateEnd("launch")), CreateEnd(CreateEndFailed{Message: "launch failed\nremoved"}))
+	// A create whose record is gone left no session behind.
+	dtEqual(t, dtMust(SessionCreateEnd("never-kept")), CreateEnd(CreateEndFailed{Message: "session never-kept no longer exists"}))
 
 	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
 	dtOK(t, err)
@@ -856,27 +858,81 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 		id       string
 		accepted map[string]core.AcceptedOrigin
 		repeated map[string]core.AcceptedOrigin
+		state    core.SessionState
+		moving   bool
+		entered  bool
 	}{
-		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}},
-		{"origins recorded, repeat passes others", "repeat-others", first, other},
-		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other},
+		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}, core.SessionStateRunning, false, true},
+		{"origins recorded, repeat passes others", "repeat-others", first, other, core.SessionStateRunning, false, true},
+		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other, core.SessionStateRunning, false, true},
+		{"parked owner", "parked", first, other, core.SessionStateParked, false, true},
+		{"failed owner", "failed", first, nil, core.SessionStateError, false, false},
+		{"lost owner", "lost", first, nil, core.SessionStateLost, false, false},
+		{"failed owner with unresolved move", "moving", first, other, core.SessionStateError, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := session(tc.id, "project")
-			record.State = core.SessionStateRunning
+			record.State = tc.state
 			dtOK(t, SaveSession(&record))
+			if tc.moving {
+				move := moveTestOperation(&record)
+				dtOK(t, SaveMoveOperation(&move))
+			}
 			consent := &core.SuspendConsent{}
-			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.accepted, false, nil, core.CloseKindSuspend))
+			save := func(origins map[string]core.AcceptedOrigin) SuspensionIntent {
+				return dtMust(SaveSuspensionIntentWithOriginsWithCommit(&record, nil, consent, origins, false, nil, core.CloseKindSuspend, nil))
+			}
+			intent := save(tc.accepted)
+			dtEqual(t, intent.Previous.State, tc.state)
+			dtEqual(t, intent.EnteredClosing, tc.entered)
+			if !tc.entered {
+				dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, tc.state)
+				dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), tc.accepted)
+				return
+			}
 			dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, core.SessionStateClosing)
-			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.repeated, false, nil, core.CloseKindSuspend))
+			dtEqual(t, save(tc.repeated).EnteredClosing, false)
 			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, tc.accepted) {
 				t.Fatalf("accepted origins after a repeated Suspend %+v, want the first acceptance's %+v", got, tc.accepted)
 			}
-			dtOK(t, RollbackSuspensionAcceptance(&record, false))
+			dtOK(t, RollbackSuspensionAcceptance(&intent.Previous, false))
+			dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, tc.state)
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, other, false, nil, core.CloseKindSuspend))
 			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, other) {
 				t.Fatalf("accepted origins after a fresh acceptance %+v, want %+v", got, other)
 			}
 		})
 	}
+}
+
+func TestClosingCancelRequested(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	r := session("cancel", "project")
+	r.State = core.SessionStateClosing
+	dtOK(t, SaveSession(&r))
+	stale := r
+	stale.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/other")}
+	dtOK(t, RecordClosingCancelRequested(&stale))
+	stale = r
+	stale.Checkpoint = &core.CheckpointMetadata{}
+	dtOK(t, RecordClosingCancelRequested(&stale))
+	dtTrue(t, !dtMust(LoadClosingCancelRequested(r.ID)))
+	dtOK(t, RecordClosingCancelRequested(&r))
+	dtTrue(t, dtMust(LoadClosingCancelRequested(r.ID)))
+	dtTrue(t, dtMust(LoadClosingConsent(r.ID)) == nil)
+	origins := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(r.ID, origins)), map[string]core.AcceptedOrigin{})
+	full := &core.SuspendConsent{Interrupt: true}
+	dtOK(t, SaveSuspensionIntentWithOrigins(&r, nil, full, nil, false, nil, core.CloseKindSuspend))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(r.ID, origins)), origins)
+	dtOK(t, SaveSuspensionIntentWithOrigins(&r, nil, nil, nil, false, nil, core.CloseKindSuspend))
+	dtTrue(t, dtMust(LoadClosingCancelRequested(r.ID)))
+	dtEqual(t, dtMust(LoadClosingAcceptedOrigins(r.ID)), origins)
+	dtEqual(t, dtMust(LoadClosingConsent(r.ID)), full)
+	r.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&r))
+	dtOK(t, RecordClosingCancelRequested(&r))
+	dtTrue(t, !dtMust(LoadClosingCancelRequested(r.ID)))
 }

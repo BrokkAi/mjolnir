@@ -81,8 +81,17 @@ type GitIdentityResumeLaunch struct {
 	Launch DashboardAction
 }
 
-func (GitIdentityResumeBeginNew) isGitIdentityResume() {}
-func (GitIdentityResumeLaunch) isGitIdentityResume()   {}
+// GitIdentityResumeNewSessionWizard is the wizard "New session with these
+// settings" opens when the copy cannot be built, held for the check: it
+// keeps the copied settings and the reason the copy could not be built.
+type GitIdentityResumeNewSessionWizard struct {
+	Carried CarriedLaunchSettings
+	Reason  string
+}
+
+func (GitIdentityResumeBeginNew) isGitIdentityResume()         {}
+func (GitIdentityResumeLaunch) isGitIdentityResume()           {}
+func (GitIdentityResumeNewSessionWizard) isGitIdentityResume() {}
 
 // GitIdentityControl is a control of the Git identity dialog.
 type GitIdentityControl int
@@ -234,7 +243,7 @@ func (d *DashboardState) ApplyGitIdentityCheck(identity client.GitIdentity, err 
 			d.resumeAfterGitIdentity(resume)
 		}
 	default:
-		d.SetFailureNotice(l10n.F("Could not read the Git identity on this host: %s", err))
+		d.SetFailureNotice(l10n.F("Could not read the Git identity on this host: %s", client.FailureText(err)))
 		d.settleGitIdentity(resume)
 	}
 }
@@ -265,12 +274,12 @@ func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err e
 	}
 	if saving {
 		open.saving = false
-		message := err.Error()
+		message := client.FailureText(err)
 		open.error = &message
 		open.form.RevealTop()
 		return
 	}
-	d.SetFailureNotice(l10n.F("Could not save the Git identity: %s", err))
+	d.SetFailureNotice(l10n.F("Could not save the Git identity: %s", client.FailureText(err)))
 }
 
 // TakeGitIdentityFollowup is the new-session action a settled identity check
@@ -291,21 +300,34 @@ func (d *DashboardState) resumeAfterGitIdentity(resume GitIdentityResume) {
 	var action DashboardAction
 	switch resume := resume.(type) {
 	case GitIdentityResumeBeginNew:
-		// The new-session flow opens over the dashboard only; a user who
-		// opened something else meanwhile is told how to continue.
-		if _, dashboard := d.mode.(ModeDashboard); !dashboard {
-			if d.gitIdentityGate.Kind == GitIdentityGateSettled {
-				d.SetNotice(l10n.T("Git identity checked; start the new session again."))
-			}
+		if !d.newSessionFlowCanResume() {
 			return
 		}
 		action = d.beginNew()
+	case GitIdentityResumeNewSessionWizard:
+		if !d.newSessionFlowCanResume() {
+			return
+		}
+		action = d.beginNewSessionWizard(resume)
 	case GitIdentityResumeLaunch:
 		action = resume.Launch
 	}
 	if _, none := action.(DashboardActionNone); action != nil && !none {
 		d.gitIdentityFollowup = action
 	}
+}
+
+// newSessionFlowCanResume says whether a held new-session request can open
+// now: the new-session flow opens over the dashboard only, and a user who
+// opened something else meanwhile is told how to continue.
+func (d *DashboardState) newSessionFlowCanResume() bool {
+	if _, dashboard := d.mode.(ModeDashboard); dashboard {
+		return true
+	}
+	if d.gitIdentityGate.Kind == GitIdentityGateSettled {
+		d.SetNotice(l10n.T("Git identity checked; start the new session again."))
+	}
+	return false
 }
 
 func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentityDialog) DashboardAction {

@@ -225,8 +225,8 @@ func TestQuickReplyUnacceptedStartupPromptsKeepTheirCards(t *testing.T) {
 	publishStartupView(t, manager, readyStartupView())
 	_, reply := nextSubmit(t, manager)
 	answerStartupSubmit(t, reply, replyFailed(refused("not accepted")))
-	_, reply = nextSubmit(t, manager)
-	answerStartupSubmit(t, reply, replyFailed(unconfirmed("connection lost")))
+	failed, _ := nextPromptSubmit(t, manager)
+	answerStartupSubmit(t, failed.Reply, replyFailed(unconfirmed("connection lost")))
 	waitForStartupPause(t, state)
 	for ordinal := uint64(1); ordinal <= 3; ordinal++ {
 		requireQuickReplyAnswerPending(t, state, "session-1", ordinal, true)

@@ -28,6 +28,11 @@ const childGuardReportFD = 3
 // other report is a failure, as reportSpawnFailure writes it.
 const childGuardStarted = "started"
 
+// spawnReportMissingProgram is the kind of a failure report that says the
+// command's program does not exist (ProgramNotFoundError); any other failure
+// is an "error" report.
+const spawnReportMissingProgram = "missing-program"
+
 func init() {
 	if os.Getenv(childGuardVariable) == "1" {
 		runChildGuard()
@@ -58,7 +63,8 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 		return ProcessOutput{}, err
 	}
 	if command.Err != nil {
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", command.Err)
+		// As Start would return it, and as SpawnChild marks it.
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", ClassifyStartFailure(command, command.Err))
 	}
 	environment := command.Env
 	if environment == nil {
@@ -90,7 +96,7 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	// as it runs.
 	guard.WaitDelay = ioDrainTimeout
 	// A signal to this process's group must not end the guard early.
-	prepareOwnedGroup(guard)
+	targetsSetProcessGroup(guard, command.SysProcAttr != nil && command.SysProcAttr.Setsid)
 	err = SpawnChild(guard)
 	_ = input.Close()
 	_ = reportWrite.Close()
@@ -165,7 +171,7 @@ func runChildGuard() {
 	}
 	prepareOwnedGroup(command)
 	if err := command.Start(); err != nil {
-		fail(err)
+		fail(ClassifyStartFailure(command, err))
 	}
 	_, _ = io.WriteString(report, childGuardStarted)
 	_ = report.Close()
@@ -193,14 +199,18 @@ func runChildGuard() {
 	os.Exit(status.ExitStatus())
 }
 
-// reportSpawnFailure tells the process that asked for a spawn why it failed.
-// spawnReportError reads it.
+// reportSpawnFailure tells the process that asked for a spawn why it failed,
+// keeping the mark of a missing program. spawnReportError reads it.
 func reportSpawnFailure(report io.Writer, err error) {
 	var errno syscall.Errno
 	if !errors.As(err, &errno) {
 		errno = syscall.EINVAL
 	}
-	_, _ = fmt.Fprintf(report, "error %d %s", int(errno), err)
+	kind := "error"
+	if IsProgramNotFound(err) {
+		kind = spawnReportMissingProgram
+	}
+	_, _ = fmt.Fprintf(report, "%s %d %s", kind, int(errno), err)
 }
 
 // spawnReportError is the failure in a report that names no started process.
@@ -208,8 +218,12 @@ func spawnReportError(report string) error {
 	kind, rest, _ := strings.Cut(report, " ")
 	number, message, _ := strings.Cut(rest, " ")
 	errno, err := strconv.Atoi(number)
-	if kind != "error" || err != nil {
+	if (kind != "error" && kind != spawnReportMissingProgram) || err != nil {
 		return fmt.Errorf("unexpected report %q from the process that starts it", report)
 	}
-	return &spawnDetachedError{message: message, errno: syscall.Errno(errno)}
+	failure := &spawnDetachedError{message: message, errno: syscall.Errno(errno)}
+	if kind == spawnReportMissingProgram {
+		return ProgramNotFoundError{Err: failure}
+	}
+	return failure
 }

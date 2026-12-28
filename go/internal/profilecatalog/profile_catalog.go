@@ -421,7 +421,7 @@ type inner struct {
 	wanted map[string]map[string]bool
 	// refreshing is the probes replacing out-of-date ready entries, which
 	// stay served until a probe succeeds.
-	refreshing map[cacheKey]*probeAttempt
+	refreshing map[cacheKey]*refreshOwner
 	// reportedFailures is the retryability of each ongoing failure episode.
 	reportedFailures map[cacheKey]bool
 	// homeStats is the catalog-input state of each watched home, a pure
@@ -1106,18 +1106,8 @@ func (in *inner) settledDigest(key cacheKey) *[32]byte {
 func (c *ProfileCatalog) RereadFailed(profileID string) {
 	var started []startedAttempt
 	in, unlock := c.edit()
-	if in.live == nil {
-		unlock()
-		return
-	}
-	profile, err := in.live.NamedProfile(profileID)
-	if err != nil {
-		unlock()
-		return
-	}
-	identity := profile.CapabilitiesKey(profileID)
-	def, ok := in.definitions[identity]
-	if !ok || def.cancellation.Err() != nil {
+	def, identity, ok := in.liveDefinition(profileID)
+	if !ok {
 		unlock()
 		return
 	}
@@ -1136,6 +1126,51 @@ func (c *ProfileCatalog) RereadFailed(profileID string) {
 	for _, claimed := range started {
 		c.spawn(claimed.key, claimed.attempt)
 	}
+}
+
+// Recheck probes a live profile's default entry again, bypassing the
+// process cache, after a session launched from it was refused a startup
+// setting it offered: a provider can retire a model or a plan change can
+// remove one without any change the expiry or the home watch sees. The
+// default entry is the one placement reads offered models from. Like the
+// expiry refresh, readers keep the entry until its probe succeeds.
+//
+// A refusal is answered only by a probe claimed after it. A refresh already
+// running may have read the provider before the refusal, so it owes one
+// more (refreshOwner.again), which any number of rechecks during it share.
+func (c *ProfileCatalog) Recheck(profileID string) {
+	in, unlock := c.lock()
+	_, identity, ok := in.liveDefinition(profileID)
+	if !ok {
+		unlock()
+		return
+	}
+	key := newCacheKey(identity, nil)
+	launches := c.claimRefreshes(in, func(other cacheKey, _ *core.ProfileConfig) bool { return other == key }, false)
+	if owner, refreshing := in.refreshing[key]; refreshing && len(launches) == 0 {
+		owner.again = true
+	}
+	unlock()
+	c.launchRefreshes(launches)
+}
+
+// liveDefinition is the live definition of profileID and its capabilities
+// identity; false when the live configuration has no such profile or its
+// definition is retired. Call with the catalog's lock held.
+func (in *inner) liveDefinition(profileID string) (definition, string, bool) {
+	if in.live == nil {
+		return definition{}, "", false
+	}
+	profile, err := in.live.NamedProfile(profileID)
+	if err != nil {
+		return definition{}, "", false
+	}
+	identity := profile.CapabilitiesKey(profileID)
+	def, ok := in.definitions[identity]
+	if !ok || def.cancellation.Err() != nil {
+		return definition{}, "", false
+	}
+	return def, identity, true
 }
 
 // claimModels claims an entry for the current model and each selected model
@@ -1469,17 +1504,39 @@ func (c *ProfileCatalog) refresh(expired func(key cacheKey, choices *core.Profil
 // refreshWhere is refresh, which skips disabled profiles unless
 // includeDisabled: only a request naming one refreshes it.
 func (c *ProfileCatalog) refreshWhere(expired func(key cacheKey, choices *core.ProfileConfig) bool, includeDisabled bool) []cacheKey {
-	type launch struct {
-		key          cacheKey
-		attempt      *probeAttempt
-		cancellation context.Context
-	}
-	var started []launch
 	in, unlock := c.lock()
+	started := c.claimRefreshes(in, expired, includeDisabled)
+	unlock()
+	launched := make([]cacheKey, len(started))
+	for index, owner := range started {
+		launched[index] = owner.key
+	}
+	c.launchRefreshes(started)
+	return launched
+}
+
+// refreshOwner owns the refresh of a ready entry from its claim until it
+// retires, under the catalog's lock.
+type refreshOwner struct {
+	key          cacheKey
+	attempt      *probeAttempt
+	cancellation context.Context
+	// again: a recheck arrived while this refresh ran, so one more refresh
+	// of the entry follows it, whatever its outcome (Recheck).
+	again bool
+}
+
+// claimRefreshes claims a refresh for every ready entry that expired selects
+// and no live refresh owns. A retired definition's owner never publishes,
+// so it is replaced rather than left to absorb a recheck. Call with the
+// catalog's lock held, then launchRefreshes once it is released.
+func (c *ProfileCatalog) claimRefreshes(in *inner, expired func(key cacheKey, choices *core.ProfileConfig) bool, includeDisabled bool) []*refreshOwner {
+	var started []*refreshOwner
 	keys := []cacheKey{}
 	for _, key := range sortedCacheKeys(in.entries) {
 		e := in.entries[key]
-		if _, refreshing := in.refreshing[key]; e.kind == entryReady && expired(key, &e.choices) && !refreshing {
+		owner, refreshing := in.refreshing[key]
+		if e.kind == entryReady && expired(key, &e.choices) && (!refreshing || owner.cancellation.Err() != nil) {
 			keys = append(keys, key)
 		}
 	}
@@ -1491,34 +1548,44 @@ func (c *ProfileCatalog) refreshWhere(expired func(key cacheKey, choices *core.P
 		if !includeDisabled && !in.probesAutomatically(&def) {
 			continue
 		}
-		attempt := c.attemptRefresh(&def, key.modelOption())
-		in.refreshing[key] = attempt
-		started = append(started, launch{key: key, attempt: attempt, cancellation: def.cancellation})
+		owner := &refreshOwner{key: key, attempt: c.attemptRefresh(&def, key.modelOption()), cancellation: def.cancellation}
+		in.refreshing[key] = owner
+		started = append(started, owner)
 	}
-	unlock()
-	launched := make([]cacheKey, len(started))
-	for index, refresh := range started {
-		launched[index] = refresh.key
-	}
-	for _, refresh := range started {
-		go c.driveRefresh(refresh.key, refresh.attempt, refresh.cancellation)
-	}
-	return launched
+	return started
 }
 
-func (c *ProfileCatalog) driveRefresh(key cacheKey, attempt *probeAttempt, cancellation context.Context) {
+func (c *ProfileCatalog) launchRefreshes(started []*refreshOwner) {
+	for _, owner := range started {
+		go c.driveRefresh(owner)
+	}
+}
+
+// claimAgain claims the refresh a retired owner owes the rechecks that
+// arrived while it ran. Call with the catalog's lock held, after the owner
+// left in.refreshing.
+func (c *ProfileCatalog) claimAgain(in *inner, owner *refreshOwner) []*refreshOwner {
+	if !owner.again {
+		return nil
+	}
+	return c.claimRefreshes(in, func(key cacheKey, _ *core.ProfileConfig) bool { return key == owner.key }, false)
+}
+
+func (c *ProfileCatalog) driveRefresh(owner *refreshOwner) {
+	key, attempt := owner.key, owner.attempt
 	completed := false
 	select {
-	case <-cancellation.Done():
+	case <-owner.cancellation.Done():
 	case <-attempt.start():
 		completed = true
 	}
 	in, unlock := c.edit()
-	if current, ok := in.refreshing[key]; !ok || current != attempt {
+	if current, ok := in.refreshing[key]; !ok || current != owner {
 		unlock()
 		return
 	}
 	delete(in.refreshing, key)
+	// A retired definition's refresh owes nothing: its successor reads anew.
 	if !completed {
 		unlock()
 		return
@@ -1556,7 +1623,9 @@ func (c *ProfileCatalog) driveRefresh(key cacheKey, attempt *probeAttempt, cance
 			// suppress it.
 			in.homeEditRetryAfter[key.identity] = homeEditRetry{after: time.Now().Add(c.editRetryWait()), armed: armed}
 		}
+		again := c.claimAgain(in, owner)
 		unlock()
+		c.launchRefreshes(again)
 		return
 	}
 	outcome := attempt.outcome
@@ -1585,6 +1654,7 @@ func (c *ProfileCatalog) driveRefresh(key cacheKey, attempt *probeAttempt, cance
 		def := in.definitions[key.identity]
 		started = c.claimModels(in, &def, key.identity, &choices, digest)
 	}
+	again := c.claimAgain(in, owner)
 	previous.ObservedAt = choices.ObservedAt
 	changed := len(started) > 0 || !profileConfigsEqual(&previous, &choices)
 	unlock()
@@ -1594,6 +1664,7 @@ func (c *ProfileCatalog) driveRefresh(key cacheKey, attempt *probeAttempt, cance
 	for _, claimed := range started {
 		c.spawn(claimed.key, claimed.attempt)
 	}
+	c.launchRefreshes(again)
 }
 
 func (c *ProfileCatalog) attempt(def *definition, model *string) *probeAttempt {
@@ -2332,7 +2403,7 @@ func (c *ProfileCatalog) lock() (in *inner, unlock func()) {
 		c.inner.definitions = map[string]definition{}
 		c.inner.entries = map[cacheKey]entry{}
 		c.inner.wanted = map[string]map[string]bool{}
-		c.inner.refreshing = map[cacheKey]*probeAttempt{}
+		c.inner.refreshing = map[cacheKey]*refreshOwner{}
 		c.inner.reportedFailures = map[cacheKey]bool{}
 		c.inner.homeStats = map[homeKey]homeFiles{}
 		c.inner.homeSettled = map[cacheKey][32]byte{}

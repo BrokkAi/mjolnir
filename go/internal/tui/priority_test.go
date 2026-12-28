@@ -340,7 +340,7 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	}
 	rowsOf()
 	for _, area := range dashboard.sessionRowAreas {
-		if dashboard.orderedSessions()[area.First].ID == "session-2" {
+		if area.First == "session-2" {
 			paneControlsClick(dashboard, uv.Pos(area.Second.Min.X+2, area.Second.Min.Y))
 		}
 	}
@@ -2676,23 +2676,22 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{decisionAt("dec_1", "d1", now-2*60*1000)})
 	layout := newSessionsLayout(dashboard, 38)
 	for _, tc := range []struct {
-		height         int
-		wantPriority   int
-		wantGap        int
-		wantSessionRow bool
+		height       int
+		wantPriority int
+		wantGap      int
 	}{
 		// 5-row pane (3 interior rows) only has 1 list row after action + 1-row Priority.
-		{5, 1, 0, false},
+		{5, 1, 0},
 		// 6-row pane (4 interior rows) collapses Priority to 1 row so both the
 		// project heading and a clickable session title row fit.
-		{6, 1, 0, true},
+		{6, 1, 0},
 		// 7 rows: the padding yields but the decision preview stays, beside
 		// the project heading and a clickable session title, as before the
 		// padding existed.
-		{7, 2, 0, true},
-		{8, 2, 0, true},
-		{9, 3, 0, true},
-		{10, 3, 1, true},
+		{7, 2, 0},
+		{8, 2, 0},
+		{9, 3, 0},
+		{10, 3, 1},
 	} {
 		area := uv.Rect(0, 0, 40, tc.height)
 		terminal := newRatatuiTestTerminal(40, tc.height)
@@ -2703,24 +2702,29 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != tc.wantPriority {
 			t.Fatalf("height %d: Priority area %v, want %d rows", tc.height, rendered.priorityRowArea, tc.wantPriority)
 		}
-		if len(rendered.projectHeadingAreas) == 0 {
-			t.Fatalf("height %d: Sessions pane left zero project headings", tc.height)
+		if len(rendered.sessionRowAreas) == 0 {
+			t.Fatalf("height %d: no clickable session row", tc.height)
 		}
-		if gap := rendered.projectHeadingAreas[0].Second.Min.Y - rendered.priorityRowArea.Max.Y; gap != tc.wantGap {
-			t.Fatalf("height %d: gap between Priority (%v) and heading (%v) = %d, want %d",
-				tc.height, rendered.priorityRowArea, rendered.projectHeadingAreas[0].Second, gap, tc.wantGap)
+		first := rendered.sessionRowAreas[0].Second
+		if tc.height == 5 {
+			if len(rendered.projectHeadingAreas) != 0 {
+				t.Fatalf("one list row should have no heading hitbox, got %v", rendered.projectHeadingAreas)
+			}
+		} else {
+			if len(rendered.projectHeadingAreas) == 0 {
+				t.Fatalf("height %d: missing project heading", tc.height)
+			}
+			first = rendered.projectHeadingAreas[0].Second
+		}
+		if gap := first.Min.Y - rendered.priorityRowArea.Max.Y; gap != tc.wantGap {
+			t.Fatalf("height %d: gap between Priority (%v) and first list row (%v) = %d, want %d",
+				tc.height, rendered.priorityRowArea, first, gap, tc.wantGap)
 		}
 		if tc.wantGap == 1 {
 			blankRow := bufferLines(terminal.buffer)[rendered.priorityRowArea.Max.Y]
 			if strings.TrimSpace(strings.Trim(blankRow, "│")) != "" {
 				t.Fatalf("height %d: expected blank separator row between Priority and project list, got %q", tc.height, blankRow)
 			}
-		}
-		if tc.wantSessionRow && len(rendered.sessionRowAreas) == 0 {
-			t.Fatalf("height %d: Sessions pane left zero clickable session row hitboxes", tc.height)
-		}
-		if !tc.wantSessionRow && len(rendered.sessionRowAreas) == 0 && len(rendered.projectHeadingAreas) == 0 {
-			t.Fatalf("height %d: Sessions pane left zero list rows below Priority", tc.height)
 		}
 	}
 	// Combined layout: when Workspaces can spare a row above paneMinimum,
@@ -3949,22 +3953,34 @@ func TestPriorityNotificationsNamesAnUnpublishedPermission(t *testing.T) {
 
 // A suspended question card on a narrow pane keeps Go to Session, the way to
 // answer it, ahead of Resume and Skip in a row that draws what fits.
-func TestDecisionsNarrowSuspendedCardKeepsGoToSession(t *testing.T) {
-	dashboard := priorityDashboard()
-	request := question("q1")
-	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
-	serveFormCard(dashboard, "q1", nil, &request)
-	dashboard.state.Mut().Sessions.GetMut("q1").State = core.SessionStateStopped
-	dashboard.SetPriorityTab(PriorityTabNotifications)
-	dashboard.ShowPriority()
-	dashboard.focus = FocusNotifications
-	newRatatuiTestTerminal(28, 30).drawPriority(dashboard, map[string]*chat.ActiveChat{})
-	if !dashboard.PaneSessionIsSuspended("q1") {
-		t.Fatal("the session is not suspended")
-	}
-	area, ok := dashboard.surfaceForm.ControlArea(notificationControlOf(dashboard, CommandIdNotificationOpen, "q1"))
-	if !ok || area.Dx() == 0 {
-		t.Fatal("Go to Session is not visible on the narrow suspended card")
+func TestDecisionsSuspendedCardKeepsGoToSessionAndHonorsResumeOffer(t *testing.T) {
+	for _, offer := range []wiretypes.SessionOffer{wiretypes.SessionOfferReady, wiretypes.SessionOfferOperationInProgress} {
+		dashboard := priorityDashboard()
+		request := question("q1")
+		mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+		serveFormCard(dashboard, "q1", nil, &request)
+		dashboard.state.Mut().Sessions.GetMut("q1").State = core.SessionStateStopped
+		verdict := dashboard.verdict("q1")
+		verdict.Resume = offer
+		dashboard.setSessionVerdict("q1", verdict)
+		dashboard.SetPriorityTab(PriorityTabNotifications)
+		dashboard.ShowPriority()
+		dashboard.focus = FocusNotifications
+		newRatatuiTestTerminal(28, 30).drawPriority(dashboard, map[string]*chat.ActiveChat{})
+		if !dashboard.PaneSessionIsSuspended("q1") {
+			t.Fatal("the session is not suspended")
+		}
+		area, ok := dashboard.surfaceForm.ControlArea(notificationControlOf(dashboard, CommandIdNotificationOpen, "q1"))
+		if !ok || area.Dx() == 0 {
+			t.Fatal("Go to Session is not visible on the narrow suspended card")
+		}
+
+		terminal := newRatatuiTestTerminal(120, 44)
+		terminal.drawPriority(dashboard, map[string]*chat.ActiveChat{})
+		_, visible := dashboard.surfaceForm.ControlArea(notificationControlOf(dashboard, CommandIdNotificationResume, "q1"))
+		if visible != offer.Offered() {
+			t.Fatalf("Resume visible = %t for offer %v", visible, offer)
+		}
 	}
 }
 

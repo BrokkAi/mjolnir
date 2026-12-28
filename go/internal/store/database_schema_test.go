@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = moveRefusalRevision
+const minimumCompatibleVersion int64 = closingCancelRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -631,8 +631,10 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	schemaTestWriter(t, path).Close()
 	stampSchemaVersion(t, path, 151)
 	connection := schemaTestOpen(t, path)
-	// This fixture saves sessions with current code, which writes the
-	// placement column revision 161 adds. Revision 152 never reaches 161.
+	// This fixture reads and writes sessions with current code but stops
+	// before the placement, AWS provider and Destroy migrations.
+	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN launched_aws_provider TEXT;")
+	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN destroy_started INTEGER NOT NULL DEFAULT 0")
 	for _, table := range []string{"session_targets", "environment_workers"} {
 		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT; ALTER TABLE "+table+" ADD COLUMN data_root BLOB;")
 	}
@@ -2840,7 +2842,11 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= mirrorManifestRevision && version < moveRefusalRevision {
+	if version >= launchedAwsProviderRevision && version < closingCancelRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", launchedAwsProviderRevision)
+	} else if version >= moveRefusalRevision && version < launchedAwsProviderRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", moveRefusalRevision)
+	} else if version >= mirrorManifestRevision && version < moveRefusalRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	} else if version >= compatibilityMetadataVersion {
 		schemaTestExec(t, connection, `UPDATE schema_compatibility SET minimum_compatible_version=min(minimum_compatible_version, ?1)`, version)
@@ -2857,6 +2863,28 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < destroyStartedRevision {
+		schemaTestExecWhenColumn(t, connection, "sessions", "destroy_started", "ALTER TABLE sessions DROP COLUMN destroy_started")
+	}
+	if version < launchedAwsProviderRevision {
+		for _, table := range []string{"sessions", "worker_restart_intents"} {
+			schemaTestExecWhenColumn(t, connection, table, "launched_aws_provider", "ALTER TABLE "+table+" DROP COLUMN launched_aws_provider")
+		}
+	}
+	if version < writerGenerationRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS writer_generation")
+	}
+	if version < mirrorCaptureRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_mirror_captures")
+	}
+	if version < harnessTouchRevision {
+		for _, column := range []string{"harness_touch_ordinal", "harness_touch_digest", "harness_touch_base_ordinal", "harness_touch_base_digest"} {
+			schemaTestExecWhenColumn(t, connection, "materialized_sessions", column, "ALTER TABLE materialized_sessions DROP COLUMN "+column)
+		}
+	}
+	if version < acceptedCommandKindRevision {
+		schemaTestExecWhenColumn(t, connection, "materialized_accepted_commands", "command_kind", "ALTER TABLE materialized_accepted_commands DROP COLUMN command_kind")
+	}
 	if version < unplacedWorkersIndexRevision {
 		schemaTestExec(t, connection, "DROP INDEX IF EXISTS environment_workers_unplaced")
 	}
@@ -6150,6 +6178,8 @@ func TestAdoptedWorkspaceGuessForwardMigration(t *testing.T) {
 	schemaTestSaveSession(t, path, session("kept", "project"))
 	db := schemaTestOpen(t, path)
 	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "DROP TRIGGER clear_placement_loss")
+	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN placement_loss")
 	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN adopted_workspace_guess")
 	schemaTestMust(t, db.Close())
 	stampSchemaVersion(t, path, adoptedWorkspaceGuessRevision-1)
@@ -6161,8 +6191,191 @@ func TestAdoptedWorkspaceGuessForwardMigration(t *testing.T) {
 	}
 	kept, err := loadSessionWith(db, "kept", sessionsRootFor(path))
 	schemaTestMust(t, err)
-	if kept == nil || kept.AdoptedWorkspaceGuess != "" {
+	if kept == nil || kept.AdoptedWorkspaceGuess != "" || kept.PlacementLoss != "" {
 		t.Fatalf("the session saved before the upgrade reads %+v", kept)
+	}
+}
+
+// Revision 236 adds sessions.placement_loss and the trigger that clears it
+// when a worker returns. A session saved before it reads no loss, including
+// one that had already failed (#3213); a later failure that rewrites
+// last_error keeps a recorded loss, and only a worker state clears it
+// (#3152).
+func TestPlacementLossForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	kept := session("kept", "project")
+	kept.State = core.SessionStateRunning
+	schemaTestSaveSession(t, path, kept)
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "DROP TRIGGER clear_placement_loss")
+	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN placement_loss")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, placementLossRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	read := func() *core.SessionRecord {
+		t.Helper()
+		record, err := loadSessionWith(db, "kept", sessionsRootFor(path))
+		schemaTestMust(t, err)
+		if record == nil {
+			t.Fatal("the session saved before the upgrade is missing")
+		}
+		return record
+	}
+	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout(&core.Config{}) {
+		t.Fatalf("the session saved before the upgrade reads %+v", loaded)
+	}
+	state, changed, err := markSessionTargetMissingWith(db, "kept", "managed target is missing", "2026-12-26T00:00:01Z", nil, "", core.SessionFailureTargetMissing)
+	schemaTestMust(t, err)
+	if !changed || state != core.SessionStateError {
+		t.Fatalf("marking the target missing = %v (changed %v), want Error", state, changed)
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET state='closing' WHERE session_id='kept'")
+	schemaTestExec(t, db, "UPDATE sessions SET state='error', last_error='the suspension did not finish' WHERE session_id='kept'")
+	if loaded := read(); loaded.PlacementLoss != core.SessionFailureTargetMissing || loaded.HasLiveCheckout(&core.Config{}) {
+		t.Fatalf("a failed close cleared the placement loss: %+v", loaded)
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET state='running', last_error=NULL WHERE session_id='kept'")
+	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout(&core.Config{}) {
+		t.Fatalf("a returned worker kept the placement loss: %+v", loaded)
+	}
+}
+
+// Revision 237 records the placement loss of a Lost session that a build
+// before revision 236 marked for a missing target, while its failure fact
+// still names last_error (#3227). A later failure that replaced the text,
+// and a host removed from configuration, leave no evidence of a missing
+// target.
+func TestLostPlacementLossForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	ids := []string{"marked", "replaced", "removed"}
+	for _, id := range ids {
+		running := session(id, "project")
+		running.State = core.SessionStateRunning
+		running.Checkpoint = nil
+		schemaTestSaveSession(t, path, running)
+	}
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	for _, id := range []string{"marked", "replaced"} {
+		if state, changed, err := markSessionTargetMissingWith(db, id, "managed target is missing", "2026-12-27T00:00:01Z", nil, "", core.SessionFailureTargetMissing); err != nil || !changed || state != core.SessionStateLost {
+			t.Fatalf("marking %s missing = %v (changed %v): %v", id, state, changed, err)
+		}
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET last_error='the destruction did not finish' WHERE session_id='replaced'")
+	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, core.RemovedHostOutcome, false); err != nil || !changed || state != core.SessionStateLost {
+		t.Fatalf("retiring the removed host = %v (changed %v): %v", state, changed, err)
+	}
+	// What a build before revision 236 stored.
+	schemaTestExec(t, db, "UPDATE sessions SET placement_loss=NULL")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, lostPlacementLossRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	want := map[string]core.SessionFailureKind{"marked": core.SessionFailureTargetMissing, "replaced": "", "removed": ""}
+	for _, id := range ids {
+		record, err := loadSessionWith(db, id, sessionsRootFor(path))
+		schemaTestMust(t, err)
+		if record == nil || record.State != core.SessionStateLost || record.PlacementLoss != want[id] {
+			t.Fatalf("%s after the upgrade = %+v, want Lost with placement loss %q", id, record, want[id])
+		}
+	}
+}
+
+// Revision 238 records the kind of each accepted command. A row written
+// before it keeps no kind, and a mirror restore leaves such a row alone: only
+// a row whose kind is known can be settled as interrupted. The migration gives
+// the kind to the shell commands and /clears still open at the upgrade, which
+// a keyed transcript row proves, and to nothing else.
+func TestAcceptedCommandKindForwardMigration(t *testing.T) {
+	const child = "MJ_TEST_ACCEPTED_COMMAND_KIND_MIGRATION"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestAcceptedCommandKindForwardMigration")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	schemaTestSaveSession(t, path, session("other", "project"))
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES ('kept'), ('other')")
+	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=10, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(10))
+	schemaTestExec(t, db, "ALTER TABLE materialized_accepted_commands DROP COLUMN command_kind")
+	// What a build before revision 238 wrote: the columns it names, no kind.
+	schemaTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES
+ ('kept', 'open-shell', 3, 'digest', NULL, 0),
+ ('kept', 'open-clear', 4, 'digest', NULL, 0),
+ ('kept', 'settled-shell', 5, 'digest', 8, 0),
+ ('kept', 'discarded-clear', 6, 'digest', NULL, 1),
+ ('kept', 'open-steer', 7, 'digest', NULL, 0),
+ ('kept', 'foreign-shell', 7, 'digest', NULL, 0)`)
+	schemaTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json) VALUES
+ ('kept', 'shell:open-shell', 3, 1, 1, '{"kind":"system","text":"x"}'),
+ ('kept', 'clear-queued:open-clear', 4, 1, 1, '{"kind":"system","text":"x"}'),
+ ('kept', 'shell:settled-shell', 5, 1, 1, '{"kind":"system","text":"x"}'),
+ ('kept', 'clear-queued:discarded-clear', 6, 1, 1, '{"kind":"system","text":"x"}'),
+ ('other', 'shell:foreign-shell', 7, 1, 1, '{"kind":"system","text":"x"}')`)
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, acceptedCommandKindRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	want := map[string]*core.RelayCommandKind{
+		"open-shell":      ptrTo(core.RelayCommandKindRunUserShell),
+		"open-clear":      ptrTo(core.RelayCommandKindClearContext),
+		"settled-shell":   nil,
+		"discarded-clear": nil,
+		"open-steer":      nil,
+		"foreign-shell":   nil,
+	}
+	for commandID, wantKind := range want {
+		var kind *string
+		schemaTestRow(t, db, "SELECT command_kind FROM materialized_accepted_commands WHERE session_id='kept' AND command_id=?1", []any{commandID}, &kind)
+		if (kind == nil) != (wantKind == nil) || (kind != nil && core.RelayCommandKind(*kind) != *wantKind) {
+			t.Fatalf("%s: kind %v, want %v", commandID, kind, wantKind)
+		}
+	}
+	cut, err := LoadMaterializedCut("kept", nil)
+	schemaTestMust(t, err)
+	wantUnfinished := []CutCommand{
+		{CommandID: "open-shell", Kind: core.RelayCommandKindRunUserShell},
+		{CommandID: "open-clear", Kind: core.RelayCommandKindClearContext},
+	}
+	if !reflect.DeepEqual(cut.Unfinished, wantUnfinished) {
+		t.Fatalf("unfinished = %v, want %v", cut.Unfinished, wantUnfinished)
+	}
+	// The lookup of each open row must seek the transcript by its primary key:
+	// the table can hold many gigabytes, and a scan per row would stall startup.
+	plan, err := db.Query("EXPLAIN QUERY PLAN "+backfillOpenAcceptedCommandKindSQL, "run_user_shell", core.UserShellItemPrefix)
+	schemaTestMust(t, err)
+	defer plan.Close()
+	seek := false
+	for plan.Next() {
+		var id, parent, unused int
+		var detail string
+		schemaTestMust(t, plan.Scan(&id, &parent, &unused, &detail))
+		if strings.Contains(detail, "materialized_transcript_items") {
+			if !strings.HasPrefix(detail, "SEARCH") || !strings.Contains(detail, "stable_id=?") {
+				t.Fatalf("the transcript lookup is %q, want a SEARCH on its primary key (session_id, stable_id)", detail)
+			}
+			seek = true
+		}
+	}
+	schemaTestMust(t, plan.Err())
+	if !seek {
+		t.Fatal("the plan of the backfill never reads the transcript")
 	}
 }
 
@@ -6192,8 +6405,8 @@ func TestMoveRefusalForwardMigration(t *testing.T) {
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, schemaVersion, moveRefusalRevision)
-	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), moveRefusalRevision)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), minimumCompatibleVersion)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}
@@ -6249,4 +6462,241 @@ func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", query, got, want)
 		}
 	}
+}
+
+// The harness touch is trusted only at the frontier it was recorded at. A
+// store from before revision 239, or an older daemon that advanced the
+// frontier, recorded none there, so every event through it counts. Rolling a
+// projection back to the frontier it was installed at returns the value
+// pinned there, whatever later pages recorded. A command's start counts by
+// the kind the command was accepted with, in the same page or an earlier
+// one; a start whose kind is not known counts.
+func TestHarnessTouchFollowsTheFrontierItWasRecordedAt(t *testing.T) {
+	const child = "MJ_TEST_HARNESS_TOUCH_FRONTIER"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestHarnessTouchFollowsTheFrontierItWasRecordedAt")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES ('kept')")
+	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=10, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(10))
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, harnessTouchRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { schemaTestMust(t, writer.Shutdown()) }()
+	expect := func(step string, want uint64) {
+		t.Helper()
+		cut, err := LoadMaterializedCut("kept", nil)
+		schemaTestMust(t, err)
+		if cut.HarnessTouchOrdinal != want {
+			t.Fatalf("%s: harness touch %d, want %d", step, cut.HarnessTouchOrdinal, want)
+		}
+	}
+	outside := core.MaterializedSessionMutation{OutsideHarness: true}
+	touch := core.MaterializedSessionMutation{}
+	apply := func(mutations ...core.MaterializedSessionMutation) {
+		t.Helper()
+		projection, generation, err := LoadMaterializedSessionWithGeneration("kept")
+		schemaTestMust(t, err)
+		_, err = ApplyProjectionPage("kept", generation, func(page *ProjectionPage) (struct{}, error) {
+			for index, mutation := range mutations {
+				ordinal := projection.AppliedEventOrdinal + uint64(index) + 1
+				outcome, err := page.Apply(ordinal, "", EventDigest(ordinal), &mutation)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if outcome != core.ProjectionApplyOutcomeApplied {
+					return struct{}{}, fmt.Errorf("event %d: %v", ordinal, outcome)
+				}
+			}
+			return struct{}{}, nil
+		})
+		schemaTestMust(t, err)
+	}
+	expect("a row from before revision 239", 10)
+	apply(outside)
+	expect("an event outside the harness", 10)
+	apply(touch, outside)
+	expect("an event that may reach the harness", 12)
+	advanced, err := AdvanceProjectionGenerationIfFrontier("kept", 13, EventDigest(13), nil)
+	schemaTestMust(t, err)
+	if !advanced {
+		t.Fatal("the install at 13 did not match the frontier")
+	}
+	apply(touch, touch)
+	expect("events after the install", 15)
+	rolledBack, err := LoadMaterializedSession("kept")
+	schemaTestMust(t, err)
+	rolledBack.AppliedEventOrdinal, rolledBack.AppliedEventDigest = 13, EventDigest(13)
+	schemaTestMust(t, SaveRestoredMaterializedSession(rolledBack, false, nil, nil))
+	expect("a rollback to the install's frontier", 12)
+	// An older daemon names its columns and leaves the touch behind.
+	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=14, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(14))
+	expect("a frontier an older daemon advanced", 14)
+	schemaTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded, command_kind) VALUES
+ ('kept', 'shell', 14, 'digest', NULL, 0, 'run_user_shell'),
+ ('kept', 'legacy-shell', 14, 'digest', NULL, 0, NULL)`)
+	apply(core.MaterializedSessionMutation{StartedCommandID: "shell"})
+	expect("a shell command's start", 14)
+	apply(core.MaterializedSessionMutation{StartedCommandID: "legacy-shell"})
+	expect("the start of a command accepted with no kind", 16)
+	apply(core.MaterializedSessionMutation{StartedCommandID: "unknown"})
+	expect("the start of a command never accepted", 17)
+	apply(core.MaterializedSessionMutation{OutsideHarness: true, AcceptedCommands: []core.MaterializedAcceptedCommand{
+		{CommandID: "cancel", AcceptedOrdinal: 18, CommandDigest: "digest", Kind: core.RelayCommandKindCancelUserShell},
+	}}, core.MaterializedSessionMutation{StartedCommandID: "cancel"})
+	expect("a shell cancellation accepted and started in one page", 17)
+}
+
+// A mirror generation keeps the harness and profile its session named when it
+// was published, through later changes of the session and through a Rename.
+// The mirrors from before revision 240 take the session's at the upgrade. A
+// generation an older daemon published records none and reads as before.
+func TestMirrorCaptureFollowsTheGenerationItWasRecordedAt(t *testing.T) {
+	const child = "MJ_TEST_MIRROR_CAPTURE_GENERATION"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestMirrorCaptureFollowsTheGenerationItWasRecordedAt")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	record := session("kept", "project")
+	schemaTestSaveSession(t, path, record)
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "INSERT INTO session_mirrors(session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES ('kept', 1, 0, '2026-01-01T00:00:00Z', 'one', '{}')")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, mirrorCaptureRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { schemaTestMust(t, writer.Shutdown()) }()
+	expect := func(step string, want *MirrorCapture) {
+		t.Helper()
+		mirror, err := LoadPublishedGeneration("kept")
+		schemaTestMust(t, err)
+		if !reflect.DeepEqual(mirror.Capture, want) {
+			t.Fatalf("%s: capture %+v, want %+v", step, mirror.Capture, want)
+		}
+	}
+	original := &MirrorCapture{HarnessKind: string(record.HarnessKind), ProfileID: record.LastProfile}
+	expect("a mirror from before revision 240", original)
+	changed := record
+	changed.HarnessKind = core.HarnessKindClaude
+	changed.LastProfile = "claude"
+	schemaTestSaveSession(t, path, changed)
+	expect("after the session changed profile", original)
+	_, err := PublishGeneration("kept", 2, 0, "two", MirrorManifestSHA256([]byte("{}")), false)
+	schemaTestMust(t, err)
+	expect("a generation published under the new profile", &MirrorCapture{HarnessKind: string(core.HarnessKindClaude), ProfileID: "claude"})
+	_, err = RenameProfileReferences("claude", "renamed")
+	schemaTestMust(t, err)
+	expect("after a rename", &MirrorCapture{HarnessKind: string(core.HarnessKindClaude), ProfileID: "renamed"})
+	// An older daemon publishes without naming the new table.
+	schemaTestExec(t, db, "UPDATE session_mirrors SET generation=3, build_dir='three' WHERE session_id='kept'")
+	expect("a generation an older daemon published", nil)
+}
+
+func TestLaunchedAwsProviderForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("pinned", "project")
+	record.HarnessKind = core.HarnessKindClaude
+	record.LastProfile = "claude"
+	team := "team"
+	record.StagedAwsProfile = &team
+	schemaTestSaveSession(t, path, record)
+	stampSchemaVersion(t, path, writerGenerationRevision)
+	db := schemaTestOpen(t, path)
+	if schemaTestHasColumn(t, db, "sessions", "launched_aws_provider") || schemaTestHasColumn(t, db, "worker_restart_intents", "launched_aws_provider") {
+		t.Fatal("launch provider survived the rewind")
+	}
+	schemaTestMust(t, schemaTestState(t, db).ensureSupportedBy(writerGenerationRevision))
+	schemaTestMust(t, db.Close())
+
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(writerGenerationRevision), minimumCompatibleVersion)
+	if !schemaTestHasColumn(t, db, "worker_restart_intents", "launched_aws_provider") {
+		t.Fatal("missing restart intent launch provider")
+	}
+	load := func() *string {
+		t.Helper()
+		got, err := loadSessionWith(db, record.ID, configuredSessionsRoot())
+		schemaTestMust(t, err)
+		if got == nil {
+			t.Fatal("missing session")
+		}
+		return got.LaunchedAwsProvider
+	}
+	if got := load(); got != nil {
+		t.Fatalf("unexpected backfill %q", *got)
+	}
+	for _, provider := range []string{"CLAUDE_CODE_USE_BEDROCK", ""} {
+		record.LaunchedAwsProvider = &provider
+		schemaTestSaveSession(t, path, record)
+		if got := load(); got == nil || *got != provider {
+			t.Fatalf("launch provider did not round-trip %q", provider)
+		}
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET launched_aws_provider='unknown'")
+	_, err := loadSessionWith(db, record.ID, configuredSessionsRoot())
+	schemaTestMustFail(t, err, "unknown launch provider")
+}
+
+func TestDestroyStartedRequiresExplicitBeginAfterMigration(t *testing.T) {
+	const child = "MJ_TEST_DESTROY_STARTED_MIGRATION"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestDestroyStartedRequiresExplicitBeginAfterMigration")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	stampSchemaVersion(t, path, launchedAwsProviderRevision)
+	db := schemaTestOpen(t, path)
+	schemaTestExec(t, db, "UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id='kept'")
+	schemaTestMust(t, db.Close())
+
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	const query = "SELECT destroy_started FROM sessions WHERE session_id='kept'"
+	if got := schemaTestInt(t, db, query); got != 0 {
+		t.Fatalf("destroy_started after migration = %d, want 0", got)
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { schemaTestMust(t, writer.Shutdown()) }()
+	_, err := BeginSessionDestroy("kept")
+	schemaTestMust(t, err)
+	if got := schemaTestInt(t, db, query); got != 1 {
+		t.Fatalf("destroy_started after BeginSessionDestroy = %d, want 1", got)
+	}
+}
+
+func TestClosingCancelForwardMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, destroyStartedRevision)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), destroyStartedRevision, launchedAwsProviderRevision)
+	schemaTestMust(t, db.Close())
+
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(destroyStartedRevision), minimumCompatibleVersion)
 }

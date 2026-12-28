@@ -13,10 +13,12 @@
 package microvm
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -775,22 +777,35 @@ func (a *MicrovmAgent) spawnProcess(request MicrovmExecRequest, stdin, stdout, s
 		attributes.Credential = &syscall.Credential{Uid: user.UID, Gid: user.GID, Groups: user.Groups}
 	}
 	command.SysProcAttr = attributes
-	// Admit the process under the read side of the shutdown lock, held
-	// across the spawn: shutdown takes the write side before its kill sweep,
-	// so no child can appear after the sweep.
-	a.shutdownMu.RLock()
-	defer a.shutdownMu.RUnlock()
-	if a.shuttingDown {
-		return nil, microvmFailure(125, "the VM is shutting down")
+	// Once registered, the helper is visible to the shutdown sweep. It
+	// keeps the same PID across exec, so neither shutdown nor the reaper
+	// has to wait for the working directory. Even a failed helper's exit
+	// belongs to the spawner, just like a detached command's.
+	var spawned *MicrovmSpawned
+	var refused error
+	err = core.StartInDirectory(context.Background(), command, func(cmd *exec.Cmd) error {
+		release, err := a.admitWork()
+		if err != nil {
+			refused = err
+			return err
+		}
+		defer release()
+		spawned, err = a.spawner.Spawn(cmd)
+		return core.ClassifyStartFailure(cmd, err)
+	})
+	if refused != nil {
+		return nil, microvmFailure(125, refused.Error())
 	}
-	spawned, err := a.spawner.Spawn(command)
 	if err != nil {
 		var errno syscall.Errno
 		errors.As(err, &errno)
-		switch errno {
-		case syscall.ENOENT:
+		var directory *fs.PathError
+		switch {
+		case core.IsProgramNotFound(err):
 			return nil, microvmFailure(127, fmt.Sprintf("%s: %s", request.Argv[0], microvmIOError(err)))
-		case syscall.EACCES, syscall.EPERM:
+		case errors.As(err, &directory) && directory.Op == "chdir":
+			return nil, microvmFailure(126, fmt.Sprintf("change to the working directory %s: %s", directory.Path, microvmIOError(err)))
+		case errno == syscall.EACCES || errno == syscall.EPERM:
 			return nil, microvmFailure(126, fmt.Sprintf("%s: %s", request.Argv[0], microvmIOError(err)))
 		default:
 			return nil, microvmFailure(126, fmt.Sprintf("start %s: %s", request.Argv[0], microvmIOError(err)))
@@ -997,8 +1012,7 @@ func (a *MicrovmAgent) handleCopyIn(sender *MicrovmFrameSender, frames *MicrovmF
 	return sender.SendJSON(MicrovmFrameKindExit, MicrovmExitInfo{Code: &code})
 }
 
-// admitWork admits work that runs in this process rather than as a child.
-// Until release is called, shutdown cannot start.
+// admitWork holds off shutdown until the work finishes or its child is registered.
 func (a *MicrovmAgent) admitWork() (release func(), err error) {
 	a.shutdownMu.RLock()
 	if a.shuttingDown {

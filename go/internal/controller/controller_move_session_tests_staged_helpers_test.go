@@ -7,7 +7,6 @@ package controller
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,13 +22,6 @@ import (
 func stagedMoveExecutor() *RecordingProcessExecutor {
 	return NewRecordingProcessExecutor(WorkerCheckpoint{
 		Restore: worker.RestoreFromSpecFile,
-		Export: func(input io.Reader) ([]byte, error) {
-			exported, err := worker.ExportFromSpecReader(input)
-			if err != nil {
-				return nil, err
-			}
-			return core.SerdeJSON(exported)
-		},
 	})
 }
 
@@ -62,8 +54,20 @@ func stagedIsolated(t *testing.T) bool {
 	// install a complete fake worker and name it for the child.
 	switch t.Name() {
 	case "TestRepairFindsCommittedLegacyMoveDuringCutover",
+		"TestRecoveryOfCrossHarnessParent",
+		"TestRecoveryOfCrossHarnessMissingJournal",
+		"TestRecoveryOfFailedCrossHarnessMirror", "TestRecoveryOfFailedCrossHarnessWake",
+		"TestRecoveryOfFailedCrossHarnessWithoutCopy",
+		"TestRecoveryOfFailedCrossHarnessWithUnverifiableCopy",
+		"TestRecoveryWithoutNativeSessionAndUnverifiableCopy",
 		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
+		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
+		"TestRepairOfACommittedMoveRefusesAHeldDestinationAccount",
+		"TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount",
+		"TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount",
+		"TestRecoveryOfCheckoutMissingCommittedMoveIgnoresAHeldSourceAccount",
+		"TestRecoveryOfCheckoutMissingCommittedMoveRefusesAHeldDestinationAccount",
 		"TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart":
 		workerDirectory := t.TempDir()
 		core.InstallFakeWorker(workerDirectory, "mj-worker", "#!/bin/sh\nexit 0\n")

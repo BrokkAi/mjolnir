@@ -516,7 +516,7 @@ func (c *Controller) failStartup(ctx context.Context, sessionID string, errorArg
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err
 	}
-	return c.CleanupFailedStartupControlled(ctx, sessionID, cleanup)
+	return c.CleanupFailedStartupControlled(ctx, sessionID, cleanup, nil)
 }
 
 // Return an interrupted create's record to its registered form after
@@ -588,7 +588,7 @@ func (c *Controller) retireFailedCreateEnvironment(ctx context.Context, sessionI
 // No deadline bounds the commands: removing a large root takes as long as its
 // disk needs (#1921). Daemon shutdown stops them, and the record makes the next
 // daemon run them again.
-func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
+func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, sessionID string, executor core.CommandExecutor, failures *core.FailureLog) error {
 	_, err := store.RunBlocking(ctx, sessionID, "finish failed startup controlled", executor, func(ctx context.Context) (struct{}, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -635,13 +635,10 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 			record.SetLastFailure(kind, failed)
 		}
 		elapsed := time.Since(started).Milliseconds()
-		switch {
-		case outcome == nil:
+		if outcome == nil {
 			slog.Info("failed startup cleanup finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
-		case previous.LastError != nil && *previous.LastError == *record.LastError:
-			slog.Debug("failed startup cleanup is still failing; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
-		default:
-			slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
+		} else {
+			slog.Log(ctx, failures.Level(outcome), "failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
 		}
 		archive := outcome == nil && child
 		if archive {
@@ -730,7 +727,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		if session.State != core.SessionStateProvisioning {
 			return repositorySetup{}, fmt.Errorf("session %s is not provisioning", sessionID)
 		}
-		managedCheckout, err := c.prepareProvisioningPlan(sessionID, &session, executor, githubToken)
+		prepared, err := c.prepareProvisioningPlan(sessionID, &session, executor, githubToken)
 		if err != nil {
 			if failureDisposition == provisioningFailureDispositionDiscard {
 				return repositorySetup{}, c.failCreate(ctx, sessionID, err, core.NewShutdownOnly(executor), interrupted)
@@ -749,7 +746,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		projectDirectory, hasProjectDirectory := checkout.ProjectDirectory()
 		// Keep planning, preflight, creation, and locator discovery in one
 		// result so the caller's failure disposition applies to every error.
-		created, resultErr := c.createProvisionedTarget(ctx, sessionID, &session, executor, githubToken, repositorySeed, projectDirectory, hasProjectDirectory)
+		created, resultErr := c.createProvisionedTarget(ctx, sessionID, &session, prepared.template, executor, githubToken, repositorySeed, projectDirectory, hasProjectDirectory)
 		var plan core.CommandPlan
 		var createdContainer *targets.CreationObservation
 		switch {
@@ -834,18 +831,24 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		if resultErr != nil {
 			return repositorySetup{}, resultErr
 		}
-		return repositorySetup{plan: plan, managedCheckout: managedCheckout, createdContainer: createdContainer}, nil
+		return repositorySetup{plan: plan, managedCheckout: prepared.managedCheckout, createdContainer: createdContainer}, nil
 	})
+}
+
+// Creation must use the image whose platform passed worker preflight.
+type provisioningPlan struct {
+	template        core.TargetTemplate
+	managedCheckout *preparedManagedCheckout
 }
 
 // prepareProvisioningPlan is the `preparation` closure of
 // `provision_session_target_with_failure_disposition`: validates the target
 // and profile, records the runtime, runs the binary and harness preflights
 // and plans the managed checkout.
-func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (*preparedManagedCheckout, error) {
-	selected, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return nil, errors.New("target template disappeared before provisioning")
+func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (*provisioningPlan, error) {
+	selected, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+	if err != nil {
+		return nil, err
 	}
 	// Before the runtime is recorded, so a container never starts
 	// without an entry whose secret is missing.
@@ -862,12 +865,12 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	}
 	// The target's environment is part of what the harness reads, so it can
 	// supply what the profile needs.
-	site, err := runtime.LaunchSite()
+	site, err := runtime.LaunchSite(session.NoGithubCredentials)
 	if err != nil {
 		return nil, err
 	}
-	if err := profile.RefusalAt(session.LastProfile, site); err != nil {
-		return nil, core.ProfileRefusal(session.LastProfile, err)
+	if reason, refused := profile.RefusalAt(session.LastProfile, site); refused {
+		return nil, core.ProfileRefusal(session.LastProfile, reason)
 	}
 	// The placement saved once the target exists records the machine
 	// this template runs on.
@@ -883,7 +886,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 			return nil, err
 		}
 	}
-	resolved, err := SessionTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
+	resolved, err := sessionWorkerTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -894,7 +897,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	func() {
 		timing := workerlaunch.NewLaunchPhaseTimer(sessionID, "preflight worker binary")
 		defer timing.End()
-		err = workerstaging.PreflightWorkerBinary(resolved, executor)
+		err = resolved.Preflight(executor)
 	}()
 	if err != nil {
 		return nil, err
@@ -902,37 +905,43 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	func() {
 		timing := workerlaunch.NewLaunchPhaseTimer(sessionID, "preflight harness")
 		defer timing.End()
-		err = workerstaging.PreflightHarness(resolved, &profile, executor)
+		err = workerstaging.PreflightHarness(resolved.Template, &profile, executor)
 	}()
 	if err != nil {
 		return nil, err
 	}
 	timing := workerlaunch.NewLaunchPhaseTimer(sessionID, "plan managed checkout")
 	defer timing.End()
-	// Bare checkouts use the target's Git login unless the user explicitly
-	// configured a session token. Never forward the daemon's own gh login.
-	if c.Config.Github.SessionTokenPath == nil {
-		githubToken = core.FixedGithubToken(nil)
-	}
-	managed, planned, err := c.planManagedRawWorktree(sessionID, executor, githubToken)
+	managed, planned, err := c.planManagedRawWorktree(sessionID, executor, ManagedCheckoutGithubToken(c.Config.Github, githubToken))
 	if err != nil {
 		return nil, err
 	}
-	if !planned {
-		return nil, nil
+	plan := &provisioningPlan{template: resolved.Template}
+	if planned {
+		plan.managedCheckout = &managed
 	}
-	return &managed, nil
+	return plan, nil
 }
 
-// ValidateProvisioningTargetAccess uses the provisioning comparison before
-// Retry Launch contacts any prospective host.
-func (c *Controller) ValidateProvisioningTargetAccess(session *core.SessionRecord) error {
-	selected, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return errors.New("target template disappeared before provisioning")
+// ValidateRetryLaunchPlacement is whether a failed first launch can run its
+// stored request again under the current configuration: its profile is still
+// configured (a turned-off profile is allowed, as for any named profile), its
+// target still takes new work, and the target's access settings are the ones
+// the launch recorded. Retry Launch asks it before it contacts a host, and
+// both Resume preflights ask it (RuntimeState.ResumeWithoutRestore). Worker
+// availability is checked locally, without probing or pinning.
+func (c *Controller) ValidateRetryLaunchPlacement(session *core.SessionRecord) error {
+	if _, err := c.Config.NamedProfile(session.LastProfile); err != nil {
+		return err
 	}
-	_, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
-	return err
+	selected, err := c.Config.EnsureTargetEnabled(session.TargetTemplateID)
+	if err != nil {
+		return err
+	}
+	if _, err := validatedProvisioningTargetRuntime(&c.Config, session, selected); err != nil {
+		return err
+	}
+	return c.validateResumeWorker(session, session.TargetTemplateID, selected)
 }
 
 func validatedProvisioningTargetRuntime(config *core.Config, session *core.SessionRecord, selected core.TargetTemplate) (core.TargetRuntimeSettings, error) {
@@ -944,7 +953,7 @@ func validatedProvisioningTargetRuntime(config *core.Config, session *core.Sessi
 		runtime.ToolCache = recorded.ToolCache
 		runtime.ContainerSettings = recorded.ContainerSettings
 		if !sameTargetRuntimeSettings(recorded, &runtime) {
-			return core.TargetRuntimeSettings{}, errors.New(l10n.T("Target access settings changed before provisioning. Destroy the session and create it again."))
+			return core.TargetRuntimeSettings{}, core.RefusalPreconditionf("Target access settings changed before provisioning. Destroy the session and create it again.")
 		}
 	}
 	return runtime, nil
@@ -962,11 +971,7 @@ func sameTargetRuntimeSettings(left, right *core.TargetRuntimeSettings) bool {
 // createProvisionedTarget is the `result` closure of
 // `provision_session_target_with_failure_disposition`: plans the creation,
 // reserves the target, prepares the caches and runs the creation plan.
-func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, executor core.CommandExecutor, source core.GithubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
-	resolvedTemplate, err := SessionTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
-	if err != nil {
-		return provisionedTarget{}, err
-	}
+func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, resolvedTemplate core.TargetTemplate, executor core.CommandExecutor, source core.GithubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
 	target, err := backendTarget(resolvedTemplate, session.ResourceAllocation, containerOverridesForSession(session))
 	if err != nil {
 		return provisionedTarget{}, err
@@ -987,7 +992,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 		executor.NotifyNotice(notice)
 	}
 	if _, guestLocal := nitroCache.(nitroBuildCacheGuestLocal); guestLocal {
-		executor.NotifyNotice("This Nitro sandbox keeps its mbx build cache inside the VM, so its first build starts cold. Set `build_cache.remote` on the host to share CI's cache (see Project environments).")
+		executor.NotifyNotice(l10n.Msg("This Nitro sandbox keeps its mbx build cache inside the VM, so its first build starts cold. Set `build_cache.remote` on the host to share CI's cache (see Project environments)."))
 	}
 	var bundle *core.ProjectBundleSpec
 	if !hasProjectDirectory {
@@ -1210,7 +1215,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 					}
 				}
 				if found {
-					executor.NotifyNotice(fmt.Sprintf("This Nitro sandbox started without the shared mbx build cache: %s. Builds use the cache inside the VM.", reason))
+					executor.NotifyNotice(l10n.Msg("This Nitro sandbox started without the shared mbx build cache: %s. Builds use the cache inside the VM.", reason))
 				}
 			}
 			var first *core.CommandOutput
@@ -1319,7 +1324,7 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 		return fmt.Errorf("session %s has no provisioned target", sessionID)
 	}
 	updatedAt := now()
-	stagedAwsProfile, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID)
+	aws, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID)
 	if err != nil {
 		return err
 	}
@@ -1328,7 +1333,9 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 		panic("session disappeared after its worker connection was saved")
 	}
 	session.State = core.SessionStateRunning
-	session.StagedAwsProfile = stagedAwsProfile
+	// The store's clear_placement_loss trigger cleared it with the state.
+	session.PlacementLoss = ""
+	aws.Apply(session)
 	if nativeSessionID != nil {
 		native := *nativeSessionID
 		session.NativeSessionID = &native
@@ -1597,7 +1604,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	targetRuntime, err := session.TargetRuntimeSettings(config)
 	if err == nil {
 		site = core.ProfileOnlySite(targetRuntime.HostOS())
-		if launch, err := targetRuntime.LaunchSite(); err == nil {
+		if launch, err := targetRuntime.LaunchSite(session.NoGithubCredentials); err == nil {
 			site, siteKnown = launch, true
 		}
 	}
@@ -1653,16 +1660,22 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	case core.AuthSchemeInlineApiKey:
 		remedy = fmt.Sprintf("Update the selected provider's experimental_bearer_token in %s",
 			core.DescribeConfig(profile.Home, profile.CodexProfile))
-	case core.AuthSchemeAwsCredentialChain:
+	case core.AuthSchemeAws:
+		env := profile.EnvironmentAt(site)
 		switch {
-		case profile.SuppliesAPIKey("AWS_BEARER_TOKEN_BEDROCK", site):
-			remedy = updateKey("AWS_BEARER_TOKEN_BEDROCK")
+		case scheme.MissingWorkspace(env, site.OS):
+			remedy = fmt.Sprintf("Set %s for %s %s", scheme.Workspace, scheme.Provider, profileSettings)
+		case scheme.SkipsAuth(env, site.OS):
+			name, place := where(scheme.SkipAuth)
+			remedy = fmt.Sprintf("Claude skips authentication for %s. Check %s %s", scheme.Provider, name, place)
+		case profile.SuppliesAPIKey(scheme.APIKey, site):
+			remedy = updateKey(scheme.APIKey)
 		case targetSelects:
-			remedy = "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"
-		case targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS):
-			remedy = "The target's environment sets AWS variables, so Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"
+			remedy = fmt.Sprintf("The target's environment selects %s. Refresh the AWS credentials where the session runs", scheme.Provider)
+		case targets.TargetEnvironmentOverridesAWS(site.Environment, site.OS, scheme):
+			remedy = "The target's environment sets AWS variables, so Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session for " + scheme.Provider
 		default:
-			remedy = "Refresh the AWS credentials " + used
+			remedy = "Refresh the AWS credentials " + used + " for " + scheme.Provider
 		}
 	case core.AuthSchemeCloudProvider:
 		if targetSelects {
@@ -1774,6 +1787,8 @@ func executeConcurrentLanes[A any, B any](first func() (A, error), second func()
 		var result secondResult
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("concurrent target lane panicked", "panic", p.Error(), "stack", p.Stack)
 				result.err = fmt.Errorf("concurrent target lane panicked: %s", core.CommandThreadPanicMessage(recovered))
 			}
 			done <- result
@@ -1942,18 +1957,18 @@ func provisioningNitroBuildCache(template core.TargetTemplate, bundle *core.Proj
 }
 
 // Drop host directories from the runtime mounts for a Firecracker guest.
-func dropNitroHostDirectories(target *core.TargetsTargetTemplate, mounts *[]core.AdditionalMount) []string {
+func dropNitroHostDirectories(target *core.TargetsTargetTemplate, mounts *[]core.AdditionalMount) []l10n.Message {
 	if target.Kind != core.TargetsTargetTemplateSshNitro {
-		return []string{}
+		return []l10n.Message{}
 	}
-	notices := []string{}
+	notices := []l10n.Message{}
 	if len(*mounts) != 0 {
 		sources := make([]string, len(*mounts))
 		for index, mount := range *mounts {
 			sources[index] = mount.Source
 		}
 		*mounts = nil
-		notices = append(notices, fmt.Sprintf("Nitro sandboxes cannot attach host directories, so this session starts without %s. Copy what it needs into the workspace, or use a Podman target.", strings.Join(sources, ", ")))
+		notices = append(notices, l10n.Msg("Nitro sandboxes cannot attach host directories, so this session starts without %s. Copy what it needs into the workspace, or use a Podman target.", strings.Join(sources, ", ")))
 	}
 	return notices
 }
@@ -1965,7 +1980,7 @@ func dropNitroHostDirectories(target *core.TargetsTargetTemplate, mounts *[]core
 // is where the overlay would be built. A probe that cannot answer leaves the
 // overlay alone: a failed probe is no evidence of an unsupported filesystem,
 // and refusing to provision over one would cost the user their session.
-func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []core.AdditionalMount, executor core.CommandExecutor) []string {
+func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []core.AdditionalMount, executor core.CommandExecutor) []l10n.Message {
 	var overlaid []string
 	for _, mount := range mounts {
 		if mount.Access == core.MountAccessCow {
@@ -1975,9 +1990,9 @@ func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []co
 	reasons, err := targets.OverlayReadOnlyReasons(target, overlaid, executor)
 	if err != nil {
 		slog.Warn("could not determine attachment overlay support; preserving overlay mounts", "error", alternateErrorText(err))
-		return []string{fmt.Sprintf("Could not determine overlay support for the attached directories, so they keep the copy-on-write overlay: %s", alternateErrorText(err))}
+		return []l10n.Message{l10n.Msg("Could not determine overlay support for the attached directories, so they keep the copy-on-write overlay: %s", alternateErrorText(err))}
 	}
-	notices := []string{}
+	notices := []l10n.Message{}
 	position := 0
 	for index := range mounts {
 		mount := &mounts[index]
@@ -1993,7 +2008,7 @@ func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []co
 			continue
 		}
 		mount.Access = mount.Access.WithoutOverlay()
-		notices = append(notices, fmt.Sprintf("Mounted %s read-only: %s.", mount.Source, *reason))
+		notices = append(notices, l10n.Msg("Mounted %s read-only: %s.", mount.Source, *reason))
 	}
 	return notices
 }
@@ -2120,8 +2135,12 @@ func (s *stagedExecutor[E]) StageFinished(stage core.ProvisionStage) {
 }
 
 // Rust: `CommandExecutor::notify_notice`.
-func (s *stagedExecutor[E]) NotifyNotice(notice string) {
+func (s *stagedExecutor[E]) NotifyNotice(notice l10n.Message) {
 	s.inner.NotifyNotice(notice)
+}
+
+func (s *stagedExecutor[E]) ReportSessionNotice(notice core.SessionNotice) {
+	notice.ReportTo(s.inner)
 }
 
 // Rust: `CommandExecutor::execute_with_stdin`.

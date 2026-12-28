@@ -111,7 +111,7 @@ func (b *callBackend) PreflightNew(ctx context.Context, request client.NewSessio
 	})
 }
 
-func (b *callBackend) PreflightResume(ctx context.Context, _, _ string) (InnerResult[PreflightResume, PreflightFailure], error) {
+func (b *callBackend) PreflightResume(ctx context.Context, _ string, _ *string, _ string) (InnerResult[PreflightResume, PreflightFailure], error) {
 	if b.preflights == nil {
 		return InnerResult[PreflightResume, PreflightFailure]{}, apiErrorControllerUnavailable()
 	}

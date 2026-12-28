@@ -100,8 +100,11 @@ type ioNotFound struct{ message string }
 func (e ioNotFound) Error() string      { return e.message }
 func (ioNotFound) Is(target error) bool { return target == fs.ErrNotExist }
 
-// ioNotFoundWith is Rust's `io::Error::new(io::ErrorKind::NotFound, message)`.
-func ioNotFoundWith(message string) error { return ioNotFound{message: message} }
+// ioNotFoundWith is the failure to start a program that does not exist, as
+// SpawnChild reports it (Rust's `io::Error::new(io::ErrorKind::NotFound, message)`).
+func ioNotFoundWith(message string) error {
+	return core.ProgramNotFoundError{Err: ioNotFound{message: message}}
+}
 
 func podmanInfo(t *testing.T, rootless bool) core.CommandOutput {
 	t.Helper()
@@ -449,7 +452,7 @@ func TestGoldenSetupOriginDiscovery(t *testing.T) {
 		summary := client.FirstRunSetupReport{Agents: []core.HarnessKind{}, Repository: repository}.Summary()
 		fmt.Fprintf(&out, "=== %s ===\n", tc.label)
 		if stripped {
-			fmt.Fprintf(&out, "%s\n", core.GitURLCredentialsRemoved)
+			fmt.Fprintf(&out, "%s\n", core.GitURLCredentialsRemoved().English())
 		}
 		fmt.Fprintf(&out, "%s\n", strings.Join(summary, " "))
 		for _, command := range executor.seen() {

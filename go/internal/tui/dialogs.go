@@ -502,6 +502,8 @@ type ConfirmationSuspendInterrupt struct {
 }
 
 type ConfirmationSuspendSession struct {
+	// A late refusal can interrupt another dialog.
+	Previous  Mode
 	SessionID string
 	RequestID uint64
 	// ChildWarningTitles lists the titles (or IDs) for the unfinished
@@ -515,6 +517,8 @@ type ConfirmationSuspendSession struct {
 	CanPrompt bool
 	// ResolvingBlockers is set while Mjolnir fixes the safe blockers.
 	ResolvingBlockers bool
+	// Interrupt carries explicit consent from an earlier Suspend attempt.
+	Interrupt bool
 	// ConfirmingHistoryOnly is the second step of a history-only suspend.
 	ConfirmingHistoryOnly bool
 }
@@ -567,8 +571,10 @@ type ConfirmationRecoverFailed struct {
 	Error     *string
 	// Recoverable says whether an environment can be repaired or a verified
 	// archive restored.
-	Recoverable bool
-	RetryLaunch bool
+	Recoverable  bool
+	RetryLaunch  bool
+	DestroyOnly  bool
+	RetryUpgrade bool
 	// Refusal is why Resume refuses the recovery copy an unrecoverable
 	// session holds, empty when it holds none.
 	Refusal string
@@ -656,6 +662,11 @@ func (d *ConfirmDialog) updatePrevious(update func(Mode) Mode) {
 	case ConfirmationCloseFailed:
 		c.Previous = update(c.Previous)
 		d.confirmation = c
+	case ConfirmationSuspendSession:
+		if c.Previous != nil {
+			c.Previous = update(c.Previous)
+			d.confirmation = c
+		}
 	case ConfirmationSuspendInterrupt:
 		c.Previous = update(c.Previous)
 		d.confirmation = c
@@ -769,11 +780,12 @@ func confirmationForm(confirmation Confirmation) chat.Dialog[DialogControl] {
 	return form
 }
 
-func targetActionsForm(targetCount int, selected int, initial DialogControl) chat.Dialog[DialogControl] {
+func targetActionsForm(targetIDs []string, selected int, initial DialogControl) chat.Dialog[DialogControl] {
 	form := chat.NewDialog[DialogControl]()
 	form.Declare(DialogControlTargetList, chat.ControlKindChoiceList{
-		Len:      targetCount,
-		Selected: min(selected, max(targetCount-1, 0)),
+		Len:      len(targetIDs),
+		Selected: min(selected, max(len(targetIDs)-1, 0)),
+		Identity: chat.ListKeys(targetIDs...),
 	})
 	form.Declare(DialogControlTargetRename, chat.ControlKindButton{})
 	form.Declare(DialogControlTargetTest, chat.ControlKindButton{})
@@ -787,6 +799,7 @@ func syncTargetActionsForm(dialog *TargetActionsDialog) {
 	form.Declare(DialogControlTargetList, chat.ControlKindChoiceList{
 		Len:      len(dialog.targetIDs),
 		Selected: dialog.targetIndex,
+		Identity: chat.ListKeys(dialog.targetIDs...),
 	})
 	// Rename, Test and Settings wait for a running test: the dialog on screen
 	// is the only place its result can land, and the only place it can be
@@ -946,7 +959,7 @@ func (d *DashboardState) ApplyWebListeners(processes []client.WebListenerProcess
 		dialog.listeners = processes
 		dialog.listenerIndex = 0
 	} else {
-		message := err.Error()
+		message := client.FailureText(err)
 		dialog.inspectionMessage = &message
 	}
 	dialog.resetForm()
@@ -1094,11 +1107,10 @@ func (d *DashboardState) beginTargetActions() {
 			targetIndex = index
 		}
 	}
-	targetCount := len(targetIDs)
 	d.mode = ModeTargetActions{&TargetActionsDialog{
 		targetIDs:   targetIDs,
 		targetIndex: targetIndex,
-		form:        targetActionsForm(targetCount, targetIndex, DialogControlTargetList),
+		form:        targetActionsForm(targetIDs, targetIndex, DialogControlTargetList),
 	}}
 }
 
@@ -1265,7 +1277,7 @@ func (d *DashboardState) ApplyTargetTest(run uint64, warnings []string, err erro
 	}
 	dialog.testing = nil
 	if err != nil {
-		failure := err.Error()
+		failure := client.FailureText(err)
 		result.failure = &failure
 	}
 	dialog.result = result
@@ -1434,6 +1446,18 @@ func (d *DashboardState) openForRetry(retry DashboardAction, open func()) {
 func (d *DashboardState) ShowCloseFailure(sessionID string, message string) {
 	previous := d.mode
 	dialog := d.confirmDialog(ConfirmationCloseFailed{SessionID: sessionID, Error: message, Previous: previous})
+	d.mode = ModeConfirm{&dialog}
+}
+
+// ShowSuspendBlocker returns a blocker found during Suspend to the same
+// confirmation as the workspace check.
+func (d *DashboardState) ShowSuspendBlocker(sessionID string, blocker core.SuspendBlocker, interrupt bool) {
+	dialog := d.confirmDialog(ConfirmationSuspendSession{
+		SessionID: sessionID,
+		Previous:  d.mode,
+		Interrupt: interrupt,
+		Preflight: &core.SuspendPreflight{SessionID: sessionID, Blockers: []core.SuspendBlocker{blocker}},
+	})
 	d.mode = ModeConfirm{&dialog}
 }
 
@@ -1644,6 +1668,14 @@ func (d *DashboardState) handleNoticeLogEvent(event tea.Msg, dialog NoticeLogDia
 func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog SessionCpuReportDialog) DashboardAction {
 	groups := reportGroups(d, dialog.metric)
 	groupIndex, hasGroup := reconcileSessionCpuReport(d, &dialog, groups)
+	dialog.form.DeclareWithEnabled(DialogControlSessionCpuReportTabs, chat.ControlKindTabs{Len: len(groups), Selected: groupIndex, Identity: cpuTabIdentity(groups)}, hasGroup)
+	if dialog.form.IsEnabled(DialogControlSessionCpuReportRows) {
+		var kind chat.ControlKindChoiceList
+		if hasGroup {
+			kind = groups[groupIndex].listKind(dialog.selectedRow)
+		}
+		dialog.form.DeclareWithEnabled(DialogControlSessionCpuReportRows, kind, hasGroup)
+	}
 	if press, ok := event.(tea.KeyPressMsg); ok {
 		code := chat.KeyPressCode(press)
 		tabStep := 0
@@ -1956,6 +1988,8 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationCloseFailed:
 			d.restoreDismissedMode(confirmation.Previous)
+		case ConfirmationSuspendSession:
+			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationSuspendInterrupt:
 			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationDestroyStopped:
@@ -2103,8 +2137,8 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		if c.ConfirmingHistoryOnly {
 			switch index {
 			case 1:
-				d.CancelModal()
-				return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{HistoryOnly: true}}
+				d.restoreDismissedMode(c.Previous)
+				return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{HistoryOnly: true, Interrupt: c.Interrupt}}
 			case 0:
 				c.ConfirmingHistoryOnly = false
 				dialog := newConfirmDialog(c)
@@ -2112,7 +2146,10 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				return DashboardActionNone{}
 			}
 		}
-		if preflight := c.Preflight; preflight != nil && preflight.HasBlockers() && index != 0 {
+		if index == 0 {
+			return d.restoreDismissedMode(c.Previous)
+		}
+		if preflight := c.Preflight; preflight != nil && preflight.HasBlockers() {
 			fixable := preflight.HasAutoFixableBlockers()
 			promptIndex := 1
 			if fixable {
@@ -2133,23 +2170,16 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				d.mode = ModeConfirm{&dialog}
 				return DashboardActionResolveSuspendBlockers{SessionID: c.SessionID, RequestID: c.RequestID}
 			case c.CanPrompt && index == promptIndex:
-				d.CancelModal()
+				d.restoreDismissedMode(c.Previous)
 				return DashboardActionPromptSession{SessionID: c.SessionID, Text: core.FormatBlockerCleanupPrompt(preflight.Blockers)}
 			}
-			dialog := newConfirmDialog(ConfirmationSuspendSession{
-				SessionID:             c.SessionID,
-				RequestID:             c.RequestID,
-				Preflight:             preflight,
-				CanPrompt:             c.CanPrompt,
-				ChildWarningTitles:    c.ChildWarningTitles,
-				ConfirmingHistoryOnly: true,
-				keep:                  c.keep,
-			})
+			c.ConfirmingHistoryOnly = true
+			dialog := newConfirmDialog(c)
 			d.mode = ModeConfirm{&dialog}
 			return DashboardActionNone{}
 		}
 		if index == 1 && c.Preflight != nil && !c.Preflight.HasBlockers() {
-			d.CancelModal()
+			d.restoreDismissedMode(c.Previous)
 			consent := c.Preflight.ShownConsent()
 			return DashboardActionSuspend{SessionID: c.SessionID, Consent: consent}
 		}
@@ -2195,6 +2225,14 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			return DashboardActionOpen{SessionID: c.SessionID}
 		case 2:
 			d.CancelModal()
+			switch {
+			case c.DestroyOnly:
+				dialog := d.confirmDialog(ConfirmationForceDestroy{SessionID: c.SessionID})
+				d.mode = ModeConfirm{&dialog}
+				return DashboardActionNone{}
+			case c.RetryUpgrade:
+				return DashboardActionPreviewContainerUpgrade{SessionID: c.SessionID, UpgradeOnly: true}
+			}
 			return d.BeginResumeFor(c.SessionID)
 		}
 	case ConfirmationRecoverMove:
@@ -2386,4 +2424,8 @@ func (d *DashboardState) showRestartQuestion(sessionID string, question Confirma
 	default:
 		d.SetFailureNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
 	}
+}
+
+func (g *MachineReport) listKind(selected int) chat.ControlKindChoiceList {
+	return chat.ControlKindChoiceList{Len: len(g.sessionIDs), Selected: selected, Identity: chat.ListKeys(g.key, string(chat.ListKeys(g.sessionIDs...)))}
 }

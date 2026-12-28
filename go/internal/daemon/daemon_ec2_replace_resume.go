@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -52,8 +54,9 @@ func (r *RuntimeState) resumeEc2ReplacementSessions(ctx context.Context, row cor
 			go func() {
 				res := result{candidate: candidate}
 				defer func() {
-					if recovered := recover(); recovered != nil {
-						res.err = fmt.Errorf("session resume panicked: %v", recovered)
+					if p := async.CapturePanic(recover()); p != nil {
+						slog.Error("session resume panicked", "session_id", candidate.SessionID, "panic", p.Error(), "stack", p.Stack)
+						res.err = fmt.Errorf("session resume panicked: %v", p.Value)
 					}
 					results <- res
 				}()

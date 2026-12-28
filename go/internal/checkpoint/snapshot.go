@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -83,6 +83,14 @@ func (s *Scoped[T]) UnmarshalJSON(data []byte) error {
 
 func scoped[T any](checkout CheckoutKey, value T) Scoped[T] {
 	return Scoped[T]{Checkout: checkout, Value: value}
+}
+
+func scopePaths(key CheckoutKey, paths []string) []Scoped[string] {
+	result := make([]Scoped[string], len(paths))
+	for i, path := range paths {
+		result[i] = scoped(key, path)
+	}
+	return result
 }
 
 // nestedCheckoutKey names the checkout at path inside parent. A checkout path
@@ -583,19 +591,88 @@ func (q *remedyQuoter) snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	return " -C " + q.arg(checkout.CheckoutPath)
 }
 
+// checkoutError is an error from one checkout of a session: a repository's
+// root, or a checkout nested in it (a linked worktree or a submodule, at a
+// slash path relative to the root). Its text names the checkout in the same
+// layer as the cause, because a remedy such as `git update-ref -d refs/stash`
+// acts on whichever repository it runs in, and readers that keep one layer of
+// a chain (core.ErrorChain(err)[0], targets.CommandErrorDetail) still show
+// both. An empty RepositoryID is a checkout whose repository its caller names.
+type checkoutError struct {
+	checkout CheckoutKey
+	err      error
+}
+
+func (e *checkoutError) Error() string {
+	repository, checkout := core.VisiblePath(e.checkout.RepositoryID), core.VisiblePath(e.checkout.CheckoutPath)
+	switch {
+	case e.checkout.RepositoryID == "":
+		return fmt.Sprintf("in checkout %s, %s", checkout, e.err)
+	case e.checkout.CheckoutPath == "":
+		return fmt.Sprintf("in repository %s, %s", repository, e.err)
+	default:
+		return fmt.Sprintf("in checkout %s of repository %s, %s", checkout, repository, e.err)
+	}
+}
+
+func (e *checkoutError) Unwrap() error { return e.err }
+
+// inNestedCheckout names the nested checkout at path, relative to the
+// checkout being captured, in an error that came from inside it. The
+// repository root (path "") is named by sessionError, and a typed refusal
+// already names its checkout; both are returned as they are. An error from a
+// checkout nested inside this one is named by the joined path.
+func inNestedCheckout(path string, err error) error {
+	if err == nil || path == "" || isSnapshotRefused(err) {
+		return err
+	}
+	outer := CheckoutKey{CheckoutPath: filepath.ToSlash(path)}
+	if inner, ok := err.(*checkoutError); ok {
+		return &checkoutError{checkout: nestedCheckoutKey(outer, inner.checkout.CheckoutPath), err: inner.err}
+	}
+	return &checkoutError{checkout: outer, err: err}
+}
+
+// sessionError names the session's repository id in an error that came from
+// it, together with the checkout in it that inNestedCheckout named. A typed
+// refusal already names its checkout, and an error that names its repository
+// keeps that name; both are returned as they are.
+func sessionError(id string, err error) error {
+	if err == nil || isSnapshotRefused(err) {
+		return err
+	}
+	if inner, ok := err.(*checkoutError); ok {
+		if inner.checkout.RepositoryID != "" {
+			return err
+		}
+		return &checkoutError{checkout: CheckoutKey{RepositoryID: id, CheckoutPath: inner.checkout.CheckoutPath}, err: inner.err}
+	}
+	return &checkoutError{checkout: repositoryKey(id), err: err}
+}
+
+// eachRepository visits a session's repositories in order, stopping at the
+// first error, which names the repository it came from.
+func eachRepository(repositories []RepositoryInput, visit func(repository RepositoryInput) error) error {
+	for _, repository := range repositories {
+		if err := visit(repository); err != nil {
+			return sessionError(repository.ID, err)
+		}
+	}
+	return nil
+}
+
+func isSnapshotRefused(err error) bool {
+	var refused SnapshotRefused
+	return errors.As(err, &refused)
+}
+
 func formatCheckoutKey(key CheckoutKey) string {
 	return formatScopedPath(key, "")
 }
 
 // Quote the complete repository:checkout:path label once.
 func formatScopedPath(key CheckoutKey, path string) string {
-	parts := []string{}
-	for _, part := range []string{key.RepositoryID, key.CheckoutPath, path} {
-		if part != "" {
-			parts = append(parts, part)
-		}
-	}
-	return core.VisiblePath(strings.Join(parts, ":"))
+	return key.ScopedPath(path)
 }
 
 // worktreeGitInvocation is the git command that addresses a worktree's
@@ -703,7 +780,12 @@ func (r SnapshotRefusedIntentToAdd) Error() string {
 
 func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
 	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
-		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s`", names, directory, args, directory, args)
+		return fmt.Sprintf("Git flags (skip-worktree or assume-unchanged) can hide changes to %[1]s. "+
+			"If using sparse checkout, first run `git%[2]s sparse-checkout disable` to populate omitted files. "+
+			"For each listed file still missing that you want to keep, run `git%[2]s checkout-index --ignore-skip-worktree-bits -- FILE` to restore it from the index. "+
+			"Stop if a wanted file is still missing. Remaining missing files will count as deletions. "+
+			"Run `git%[2]s update-index --no-skip-worktree -- %[3]s` then `git%[2]s update-index --no-assume-unchanged -- %[3]s`. "+
+			"Check `git%[2]s status --short` before retrying.", names, directory, args)
 	})
 }
 
@@ -899,7 +981,8 @@ type WorkspaceInventory struct {
 	OriginMissing        bool               `json:"origin_missing"`
 	// ObservedOrigin is the origin resolved by the same inventory used for
 	// acceptance, not serialized (serde skip).
-	ObservedOrigin        *string `json:"-"`
+	ObservedOrigin        *string         `json:"-"`
+	originRemote          exclusionRemote // Selected with ObservedOrigin, never serialized.
 	unreadable            *unreadableCheckoutError
 	HiddenTrackedEdits    []Scoped[string]            `json:"hidden_tracked_edits"`
 	IntentToAdd           []Scoped[string]            `json:"intent_to_add"`
@@ -909,11 +992,6 @@ type WorkspaceInventory struct {
 	Raw                   bool                        `json:"raw"`
 	RemoteRefsStale       bool                        `json:"remote_refs_stale"`
 	Worktrees             []NestedInventory           `json:"worktrees"`
-
-	// canAbortOperation is whether Git can abort Operation, from the marker
-	// operation matched. Not serialized: only CaptureSessionSnapshot reads it,
-	// from inventories it collected itself.
-	canAbortOperation bool
 }
 
 func (w WorkspaceInventory) MarshalJSON() ([]byte, error) {
@@ -1022,33 +1100,27 @@ func (g captureGit) prepareCommand(repository string, command *GitCommand) (GitC
 	return prepared, nil
 }
 
-// honorRepositorySSH preserves a user-selected identity or proxy before the
-// runner supplies its default SSH command. The explicit process environment
-// still wins.
-func honorRepositorySSH(runner GitCommandRunner, repository string, command *GitCommand) error {
-	return honorSSHCommand(runner, repository, command, configuredSSHCommand)
+// runNetworkGit forwards the repository's SSH command to child Git
+// processes, including submodule clones that cannot read the parent config.
+func runNetworkGit(runner GitCommandRunner, repository string, command *GitCommand) (GitOutput, error) {
+	if err := honorSSHCommand(runner, repository, command, configuredSSHCommand); err != nil {
+		return GitOutput{}, err
+	}
+	return runner.Run(repository, command)
 }
 
-// honorSSHCommand is honorRepositorySSH with the repository's configured
-// command read by lookup.
+// Capture shares one lookup across all commands that can hydrate objects.
 func honorSSHCommand(
 	runner GitCommandRunner,
 	repository string,
 	command *GitCommand,
 	lookup func(GitCommandRunner, string, [][2]string) (*string, error),
 ) error {
-	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
-		return nil
-	}
-	if slices.ContainsFunc(command.Env, func(pair [2]string) bool { return pair[0] == "GIT_SSH_COMMAND" }) {
-		return nil
-	}
-	value, err := lookup(runner, repository, command.Env)
-	if err != nil || value == nil {
-		return err
-	}
-	command.Env = append(command.Env, [2]string{"GIT_SSH_COMMAND", *value})
-	return nil
+	env, err := core.ForwardGitSSHCommand(command.Env, func() (*string, error) {
+		return lookup(runner, repository, command.Env)
+	})
+	command.Env = env
+	return err
 }
 
 // configuredSSHCommand is the core.sshCommand Git reads in repository, nil
@@ -1056,7 +1128,7 @@ func honorSSHCommand(
 func configuredSSHCommand(runner GitCommandRunner, repository string, env [][2]string) (*string, error) {
 	configured, err := runner.Run(repository, &GitCommand{
 		Arguments: []string{"config", "--get", "core.sshCommand"},
-		Env:       slices.Clone(env),
+		Env:       slices.DeleteFunc(slices.Clone(env), func(pair [2]string) bool { return pair[0] == "GIT_CONFIG" }),
 	})
 	if err != nil {
 		return nil, err
@@ -1075,12 +1147,7 @@ func configuredSSHCommand(runner GitCommandRunner, repository string, env [][2]s
 }
 
 func gitPath(runner GitCommandRunner, checkout string, name string) (string, error) {
-	output, err := gitBytes(runner, checkout, []string{"rev-parse", "--git-path", name}, nil, "resolve Git path")
-	if err != nil {
-		return "", err
-	}
-	// Strip only Git's terminating newline: spaces in paths are significant.
-	return absoluteGitPath(checkout, output)
+	return gitRevParsePath(runner, checkout, "resolve Git path", "--git-path", name)
 }
 
 func launchPath(runner GitCommandRunner, checkout string, sessionID string) (string, error) {
@@ -1093,7 +1160,7 @@ func launchPath(runner GitCommandRunner, checkout string, sessionID string) (str
 	if !valid {
 		return "", errors.New("invalid session id")
 	}
-	_, common, err := gitDirectories(runner, checkout)
+	common, err := gitCommonDirectory(runner, checkout)
 	if err != nil {
 		return "", err
 	}
@@ -1136,9 +1203,20 @@ func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, 
 	if err != nil {
 		return LaunchRecord{}, err
 	}
-	stash, err := readStash(runner, topLevel)
+	// The record is JSON text, which would store another name for a ref whose
+	// name is not UTF-8. Left out, the ref counts as changed since launch, and
+	// capture refuses it by name.
+	maps.DeleteFunc(refs, func(name, _ string) bool { return !utf8.ValidString(name) })
+	named, err := namedStash(runner, topLevel)
 	if err != nil {
 		return LaunchRecord{}, err
+	}
+	// Likewise a stash entry whose message is not UTF-8 is left out.
+	stash := []SnapshotStashEntry{}
+	for _, entry := range named {
+		if utf8.ValidString(entry.entry.Message) {
+			stash = append(stash, entry.entry)
+		}
 	}
 	// No reader acts on the worktrees listed, and the baseline must not be
 	// lost to a folder that cannot be searched; one hidden there is left out.
@@ -1281,8 +1359,11 @@ func localSnapshotRef(name string) bool {
 			!core.IsReviewBaselinePin(name))
 }
 
+// readAllRefs keeps each ref name as the bytes Git prints, which need not be
+// UTF-8. Comparing names and handing them back to Git needs nothing more;
+// selectedRefs refuses a name the snapshot would have to record as text.
 func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, error) {
-	text, err := gitText(runner, checkout, []string{
+	output, err := gitBytes(runner, checkout, []string{
 		"for-each-ref",
 		"--format=%(refname)%00%(objectname)%00%(symref)",
 		"refs/heads",
@@ -1290,12 +1371,12 @@ func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, e
 		"refs/notes",
 		"refs/mj/",
 		"refs/remotes/",
-	})
+	}, nil, "list Git refs")
 	if err != nil {
 		return nil, err
 	}
 	refs := map[string]string{}
-	for _, line := range gitLines(text) {
+	for _, line := range gitLines(string(output)) {
 		fields := strings.Split(line, "\x00")
 		if len(fields) < 1 {
 			return nil, errors.New("missing Git ref name")
@@ -1367,6 +1448,18 @@ func stashHasUntracked(runner GitCommandRunner, checkout string, oid string) (bo
 	return len(strings.Fields(parents)) > 3, nil
 }
 
+func trackedStashes(runner GitCommandRunner, checkout string, originalStash []SnapshotStashEntry) ([]SnapshotStashEntry, error) {
+	stash := make([]SnapshotStashEntry, 0, len(originalStash))
+	for _, entry := range originalStash {
+		tracked, err := trackedStash(runner, checkout, entry)
+		if err != nil {
+			return nil, err
+		}
+		stash = append(stash, tracked)
+	}
+	return stash, nil
+}
+
 // trackedStash rebuilds a stash whose third parent contains untracked files
 // from only its tracked tree and index parents, using the shared internal
 // identity and original message.
@@ -1418,14 +1511,32 @@ func trackedStash(runner GitCommandRunner, checkout string, entry SnapshotStashE
 	return SnapshotStashEntry{Commit: strings.TrimSpace(commit), Message: entry.Message}, nil
 }
 
+// readStash is the stash a snapshot records, newest first. A snapshot
+// records each message as JSON text, which cannot hold one that is not
+// UTF-8, so readStash refuses such entries and names each by the selector
+// Git lists it under and its commit. The repair it gives works for any
+// layout: a branch keeps the commit, and `git reflog delete` without
+// --updateref removes the reflog slot %gd names and leaves refs/stash where
+// it is, so a tip Git does not list stays and the other selectors printed,
+// being lower, stay valid.
 func readStash(runner GitCommandRunner, checkout string) ([]SnapshotStashEntry, error) {
 	named, err := namedStash(runner, checkout)
 	if err != nil {
 		return nil, err
 	}
 	entries := make([]SnapshotStashEntry, 0, len(named))
+	var invalid []string
 	for _, entry := range named {
+		if !utf8.ValidString(entry.entry.Message) {
+			invalid = append(invalid, entry.name+" "+entry.entry.Commit+" "+core.RustOsStrDebug(entry.entry.Message))
+		}
 		entries = append(entries, entry.entry)
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("a snapshot cannot record stash messages that are not UTF-8: %s; "+
+			"to go on, keep any of these commits you need with `git branch <name> <commit>`, "+
+			"then remove each entry, highest selector first, with `git reflog delete --rewrite 'refs/stash@{N}'`",
+			strings.Join(invalid, ", "))
 	}
 	return entries, nil
 }
@@ -1435,17 +1546,16 @@ type namedStashEntry struct {
 	entry SnapshotStashEntry
 }
 
+// namedStash keeps each message as the bytes Git prints, which need not be
+// UTF-8; Git writes a reflog message on one line. --encoding=UTF-8 keeps
+// i18n.logOutputEncoding from re-encoding messages that are UTF-8.
 func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, error) {
-	raw, err := gitBytes(runner, checkout, []string{"stash", "list", "--format=%gd%x00%H%x00%gs"}, nil, "read stash list")
-	if err != nil {
-		return nil, err
-	}
-	text, err := gitDecodeUTF8(raw)
+	raw, err := gitBytes(runner, checkout, []string{"stash", "list", "--encoding=UTF-8", "--format=%gd%x00%H%x00%gs"}, nil, "read stash list")
 	if err != nil {
 		return nil, err
 	}
 	entries := []namedStashEntry{}
-	for _, line := range gitLines(text) {
+	for _, line := range gitLines(string(raw)) {
 		name, entry, ok := strings.Cut(line, "\x00")
 		if !ok {
 			return nil, errors.New("missing stash selector")
@@ -1480,10 +1590,13 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 			if !named {
 				return nil, nonCommitStashTip(runner, checkout, commit)
 			}
-			message, err := gitText(runner, checkout, []string{"show", "-s", "--format=%s", commit})
+			// With no reflog entry to name it, the entry's message is made
+			// from the commit's subject, which need not be UTF-8.
+			subject, err := gitBytes(runner, checkout, []string{"show", "-s", "--encoding=UTF-8", "--format=%s", commit}, nil, "read stash subject")
 			if err != nil {
 				return nil, err
 			}
+			message := strings.TrimSpace(gitFromUTF8Lossy(subject))
 			entries = slices.Insert(entries, 0, namedStashEntry{"refs/stash", SnapshotStashEntry{Commit: commit, Message: message}})
 		}
 	}
@@ -1516,6 +1629,11 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 	if symbolic.Status > 1 {
 		return SnapshotHead{}, gitFailure("read symbolic HEAD", &symbolic)
 	}
+	// A snapshot records HEAD's branch as JSON text.
+	name := strings.TrimSuffix(string(symbolic.Stdout), "\n")
+	if symbolic.Status == 0 && !utf8.ValidString(name) {
+		return SnapshotHead{}, fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(name))
+	}
 	commit, err := headOID(runner, checkout)
 	if err != nil {
 		return SnapshotHead{}, err
@@ -1523,11 +1641,7 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 	if symbolic.Status == 1 {
 		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: commit}, nil
 	}
-	name, err := gitDecodeUTF8(symbolic.Stdout)
-	if err != nil {
-		return SnapshotHead{}, err
-	}
-	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: strings.TrimSuffix(name, "\n"), Commit: commit}, nil
+	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name, Commit: commit}, nil
 }
 
 // headOID is the commit HEAD names, or "" when HEAD is unborn: it names a
@@ -1542,12 +1656,16 @@ func headOID(runner GitCommandRunner, checkout string) (string, error) {
 		return trimOutput(output.Stdout, "decode the HEAD commit id")
 	case 1:
 		// Git answers the same for a branch whose ref is damaged, but refuses
-		// to name that branch.
-		name, err := gitText(runner, checkout, []string{"symbolic-ref", "HEAD"})
-		if err == nil && !strings.HasPrefix(name, "refs/heads/") {
-			err = fmt.Errorf("HEAD names %s, which does not exist and is not a branch", name)
+		// to name that branch. The name stays bytes: it need not be UTF-8,
+		// and a caller that records it refuses it by name (#3418).
+		output, err := gitBytesOwned(runner, checkout, []string{"symbolic-ref", "HEAD"}, "read symbolic HEAD")
+		if err != nil {
+			return "", err
 		}
-		return "", err
+		if name := core.GitOutputLine(string(output)); !strings.HasPrefix(name, "refs/heads/") {
+			return "", fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
+		}
+		return "", nil
 	}
 	return "", gitFailure("read HEAD", &output)
 }
@@ -1579,8 +1697,8 @@ func emptyCommit(runner GitCommandRunner, checkout string) (string, error) {
 	return trimOutput(output, "decode the empty commit id")
 }
 
-// operation reports the Git operation in progress in checkout and whether Git can abort it.
-func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, bool, error) {
+// operation reports the Git operation in progress in checkout.
+func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
 	candidates := []struct {
 		name string
 		kind GitOperationKind
@@ -1604,18 +1722,18 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 	// One Git process locates every candidate.
 	located, err := gitPaths(runner, checkout, append(names, "reftable"))
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	reftable := located[len(candidates)][1]
 	for index, candidate := range candidates {
 		path := located[index][1]
 		exists, err := checkpointTryExists(path)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if !exists && (candidate.name == "CHERRY_PICK_HEAD" || candidate.name == "REVERT_HEAD" || candidate.name == "MERGE_AUTOSTASH") {
 			if exists, err = reftableHolds(runner, checkout, reftable, candidate.name); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 		}
 		if !exists {
@@ -1624,7 +1742,7 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 		if candidate.name == "rebase-apply" {
 			applying, err := checkpointTryExists(gitJoin(path, "applying"))
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if applying {
 				candidate.kind = core.GitOperationKindAm
@@ -1633,11 +1751,11 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 		if candidate.name == "sequencer" {
 			todo, err := os.ReadFile(gitJoin(path, "todo"))
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			todoText, err := gitDecodeUTF8(todo)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			for _, line := range gitLines(todoText) {
 				if strings.HasPrefix(line, "revert ") {
@@ -1646,9 +1764,9 @@ func operation(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitO
 				}
 			}
 		}
-		return &GitOperation{Checkout: key, Kind: candidate.kind}, candidate.name != "MERGE_AUTOSTASH", nil
+		return &GitOperation{Checkout: key, Kind: candidate.kind}, nil
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 // reftableHolds is whether checkout keeps name, such as REVERT_HEAD, as a ref in
@@ -1687,23 +1805,6 @@ func abortOperationArguments(kind GitOperationKind) [2]string {
 		return [2]string{"bisect", "reset"}
 	}
 	panic(fmt.Sprintf("unclassified Git operation kind %v", kind))
-}
-
-// prepareOperation aborts a managed checkout's operation. Managed callers
-// must stop every writer and hold exclusive checkout ownership from
-// inventory/consent through capture completion. External Git writers are
-// outside this contract; raw checkouts are never aborted.
-func prepareOperation(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, kind *GitOperationKind) (bool, error) {
-	if kind != nil {
-		if ownership.Raw {
-			return true, nil
-		}
-		arguments := abortOperationArguments(*kind)
-		if _, err := gitText(runner, checkout, arguments[:]); err != nil {
-			return false, err
-		}
-	}
-	return false, nil
 }
 
 func submoduleUncommittedState(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory) (bool, error) {
@@ -2052,6 +2153,15 @@ type savedOperations struct {
 	autostashes []SnapshotStashEntry
 }
 
+// detectAndAdd is for readers without an operation from the inventory.
+func (s *savedOperations) detectAndAdd(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
+	op, err := operation(runner, checkout, key)
+	if err != nil {
+		return nil, err
+	}
+	return op, s.add(runner, checkout, op)
+}
+
 // add records the operation in progress in checkout, if any, and the edits Git
 // set aside for it. Git applies those when the operation ends, or makes them a
 // stash entry with this message when they no longer apply. The snapshot keeps
@@ -2124,11 +2234,7 @@ func (s *savedOperations) addTo(stash []SnapshotStashEntry) []SnapshotStashEntry
 func (s *savedOperations) notices(skipped bool) []string {
 	var notices []string
 	if len(s.operations) > 0 {
-		names := make([]string, 0, len(s.operations))
-		for _, operation := range s.operations {
-			names = append(names, operation.DisplayName())
-		}
-		notice := fmt.Sprintf("The Git operation in progress (%s) was not saved.", strings.Join(names, ", "))
+		notice := fmt.Sprintf("The Git operation in progress (%s) was not saved.", core.GitOperationNames(s.operations))
 		if !skipped {
 			notice += " Uncommitted changes to tracked files were saved as ordinary edits."
 		}
@@ -2164,20 +2270,6 @@ func applyWorkingState(runner GitCommandRunner, checkout string, state string) e
 		return err
 	}
 	return writeRawWorktreeFiles(runner, checkout, nil, state+"^1", state+"^2", state)
-}
-
-func relativeLocalRemote(remote string) bool {
-	// A colon before the first slash denotes Git's scp or transport syntax.
-	// Native drive letters are handled first by Path::is_absolute.
-	if snapshotIsAbsolute(remote) {
-		return false
-	}
-	colon := strings.IndexByte(remote, ':')
-	if colon < 0 {
-		return true
-	}
-	slash := strings.IndexByte(remote, '/')
-	return !(slash < 0 || colon < slash)
 }
 
 // transportURL splits Git's explicit helper syntax, which wraps an
@@ -2249,7 +2341,7 @@ func redactSnapshotURL(value string) (string, error) {
 }
 
 func resolveRemotePath(checkout string, remote string) (string, error) {
-	if !snapshotIsAbsolute(remote) && !relativeLocalRemote(remote) {
+	if !snapshotIsAbsolute(remote) && !core.RelativeGitURL(core.ThisMachineOS(), remote) {
 		return remote, nil
 	}
 	absolute, err := core.AbsolutePath(gitJoin(checkout, remote))
@@ -2271,7 +2363,7 @@ func resolveRemotePath(checkout string, remote string) (string, error) {
 }
 
 func absoluteConfigURL(checkout string, value string) (string, error) {
-	if value == "" || !relativeLocalRemote(value) {
+	if !core.RelativeGitURL(core.ThisMachineOS(), value) {
 		return value, nil
 	}
 	// Preserve URL text for prefix rewrites; filesystem canonicalization can
@@ -2299,11 +2391,21 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 // configured spelling, redacted, except that a local path with `..` resolves
 // as Git resolves it.
 func recordedOrigin(checkout string, value string) (string, error) {
+	relocated, err := relocateOrigin(checkout, value)
+	if err != nil {
+		return "", err
+	}
+	return redactSnapshotURL(relocated)
+}
+
+// Compare spellings before redaction so removing credentials is never
+// mistaken for moving a local path.
+func relocateOrigin(checkout string, value string) (string, error) {
 	resolved, err := absoluteConfigURL(checkout, value)
 	if err != nil {
 		return "", err
 	}
-	if value != "" && (snapshotIsAbsolute(value) || relativeLocalRemote(value)) &&
+	if (snapshotIsAbsolute(value) || core.RelativeGitURL(core.ThisMachineOS(), value)) &&
 		slices.ContainsFunc(checkpointComponents(resolved), func(component checkpointComponent) bool {
 			return component.kind == checkpointComponentParentDir
 		}) {
@@ -2311,8 +2413,6 @@ func recordedOrigin(checkout string, value string) (string, error) {
 		// route through the checkout that teardown removes. A spelling outside
 		// the checkout stays as configured so Git's transport and any
 		// insteadOf/pushInsteadOf prefix resolve the same repository at restore.
-		// A path that doesn't exist here is not a local repository (Git may
-		// rewrite it with insteadOf), so it keeps its configured spelling.
 		anchor := checkout
 		if !snapshotIsAbsolute(checkout) {
 			var err error
@@ -2321,15 +2421,26 @@ func recordedOrigin(checkout string, value string) (string, error) {
 			}
 		}
 		if checkpointPathStartsWith(resolved, anchor) {
-			if canonical, err := core.Canonicalize(resolved); err == nil {
+			// Resolve only through the last parent. Git appends suffixes
+			// to the remaining text: mirror/. and mirror need not open
+			// the same repository.
+			prefix, tail := resolved, ""
+			if i := strings.LastIndex(filepath.ToSlash(resolved)+"/", "/../"); i >= 0 {
+				prefix, tail = resolved[:i+3], resolved[i+3:]
+			}
+			if canonical, err := core.Canonicalize(prefix); err == nil {
+				if tail != "" && checkpointIsSeparator(canonical[len(canonical)-1]) {
+					tail = tail[1:]
+				}
+				canonical += tail
 				if !snapshotValidUTF8(canonical) {
 					return "", errors.New("Git origin is not UTF-8")
 				}
-				return redactSnapshotURL(canonical)
+				return canonical, nil
 			}
 		}
 	}
-	return redactSnapshotURL(resolved)
+	return resolved, nil
 }
 
 // RecordedOrigin is a recorded snapshot origin after resolving which kind of
@@ -2357,11 +2468,99 @@ func (o RecordedOriginLocal) URL() string   { return o.Origin.URL }
 
 // LocalRecordedOrigin is a local origin with two views of the same spelling:
 // the string Git receives (which keeps `..` and file-URL spelling so
-// transport and rewrite rules see what capture recorded) and the path used
-// for direct object probes.
+// transport and rewrite rules see what capture recorded) and the filesystem
+// path Git's transport receives. Git opens a repository near that path, not
+// necessarily at it (LocalTransportRepository).
 type LocalRecordedOrigin struct {
 	URL  string
 	Path string
+}
+
+// Expand only the filesystem view of a home-relative URL. Git's path
+// lookup uses the same HOME and user database as its local transport,
+// including on an SSH target. Keep the original spelling for rewrites.
+func gitTransportPath(runner GitCommandRunner, directory, path string) (string, bool, error) {
+	if !core.HomeRelativeGitURL(path) {
+		return path, true, nil
+	}
+	output, err := runGit(runner, directory, []string{"-c", "mj.path=" + path, "config", "--type=path", "--get", "mj.path"}, nil)
+	if err != nil {
+		return "", false, err
+	}
+	if output.Status != 0 {
+		// An unknown user makes this repository unavailable, as for a missing directory.
+		return "", false, nil
+	}
+	expanded, err := gitDecodeUTF8(bytes.TrimSuffix(output.Stdout, []byte("\n")))
+	return expanded, err == nil, err
+}
+
+// LocalTransportRepository is the Git directory, or the gitfile that names
+// one, that Git's local transport opens for the repository at path, or ""
+// when it opens none. The path is absolute or home-relative. The runner
+// runs Git in directory and regularFile checks for a regular file, both
+// on the machine that holds path.
+//
+// Upload-pack's enter_repo (path.c) drops trailing slashes and takes the
+// first of path/.git, path, path.git/.git and path.git that is a regular file
+// or a Git directory; a regular file must be a gitfile, or upload-pack fails.
+// It never looks for a repository around path, as `git -C path` does. Here
+// `rev-parse --resolve-git-dir` accepts a Git directory or a gitfile and
+// dies (status 128) on anything else; then a regular file ends the search, as
+// it does in enter_repo, and also stands for a bundle, which the transport
+// reads in place of a repository. Upload-pack can still refuse the
+// repository chosen (its owner, its format), so only a caller that saw the
+// transport answer has the transport's repository.
+func LocalTransportRepository(runner GitCommandRunner, regularFile func(string) (bool, error), directory string, path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	path, ok, err := gitTransportPath(runner, directory, path)
+	if err != nil || !ok {
+		return "", err
+	}
+	// Like enter_repo, only `/` is dropped: Git for Windows keeps a
+	// trailing backslash too.
+	for len(path) > 1 && strings.HasSuffix(path, "/") {
+		path = path[:len(path)-1]
+	}
+	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
+		if strings.HasSuffix(path, "/") {
+			// The root: `/.git`, the file Git's `//.git` names.
+			suffix = strings.TrimPrefix(suffix, "/")
+		}
+		candidate := path + suffix
+		output, err := runner.Run(directory, &GitCommand{
+			Arguments: []string{"rev-parse", "--resolve-git-dir", candidate},
+			ReadOnly:  true,
+		})
+		if err != nil {
+			return "", err
+		}
+		switch output.Status {
+		case 0:
+			return candidate, nil
+		case 128:
+		default:
+			return "", gitFailure("resolve local origin repository", &output)
+		}
+		regular, err := regularFile(candidate)
+		if err != nil {
+			return "", err
+		}
+		if regular {
+			return "", nil
+		}
+	}
+	return "", nil
+}
+
+// LocalRegularFile is whether path on this machine is a regular file,
+// following symbolic links: stat(2) and S_ISREG, which Git asks of a
+// repository candidate. A path stat cannot reach is none, as for Git.
+func LocalRegularFile(path string) (bool, error) {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular(), nil
 }
 
 // ResolveRecordedOrigin resolves a recorded origin into the source Git will
@@ -2386,10 +2585,10 @@ func ResolveRecordedOrigin(origin string, checkout string) (RecordedOrigin, erro
 		}
 		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: path}}, nil
 	}
-	if core.IsAbsoluteOnHostOrTarget(origin) {
+	if core.IsAbsoluteOnHostOrTarget(origin) || core.HomeRelativeGitURL(origin) {
 		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: origin}}, nil
 	}
-	if relativeLocalRemote(origin) {
+	if core.RelativeGitURL(core.ThisMachineOS(), origin) {
 		// Generations published before absolute recording stored a path
 		// relative to the checkout. The checkout does not exist yet while a
 		// staging clone is restored, so anchor it lexically at the final
@@ -2610,7 +2809,7 @@ func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope workt
 	for _, tree := range trees {
 		treeHead, err := read(tree.directory)
 		if err != nil {
-			return PinnedWorkspaceCut{}, err
+			return PinnedWorkspaceCut{}, inNestedCheckout(tree.relative, err)
 		}
 		worktrees = append(worktrees, PinnedWorktree{
 			Head:            treeHead,
@@ -2775,38 +2974,22 @@ type originTracking struct {
 // TrackingRefFilter tells, from a checkout's fetch refspecs, whether a
 // remote-tracking ref shows what a selected set of remotes has.
 type TrackingRefFilter struct {
-	selected [][]string
-	others   [][]string
-	// unmapped are the remotes without a fetch refspec, selected or not.
+	selected         [][]string
 	selectedUnmapped []string
-	othersUnmapped   []string
 }
 
-// ReadTrackingRefFilter reads the fetch refspecs of selected and of every
-// other remote in remotes once.
-func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []string, selected []string) (TrackingRefFilter, error) {
+// ReadTrackingRefFilter reads the fetch refspecs of the selected remotes
+// (ReadFetchRefspecs).
+func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, selected []string) (TrackingRefFilter, error) {
+	specs, err := ReadFetchRefspecs(runner, checkout)
+	if err != nil {
+		return TrackingRefFilter{}, err
+	}
 	var filter TrackingRefFilter
 	for _, remote := range selected {
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.selected = append(filter.selected, specs)
-		if len(specs) == 0 {
+		filter.selected = append(filter.selected, specs[remote])
+		if len(specs[remote]) == 0 {
 			filter.selectedUnmapped = append(filter.selectedUnmapped, remote)
-		}
-	}
-	for _, remote := range remotes {
-		if slices.Contains(selected, remote) {
-			continue
-		}
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.others = append(filter.others, specs)
-		if len(specs) == 0 {
-			filter.othersUnmapped = append(filter.othersUnmapped, remote)
 		}
 	}
 	return filter, nil
@@ -2814,8 +2997,8 @@ func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []s
 
 // Classify tells whether a selected remote fetches destination, a ref under
 // `refs/remotes/`, from one of its branches or tags. It is usable when no
-// other mapping can fill it; contested when one can: a mapping of another
-// remote, or a selected remote's from elsewhere, such as pull or review refs.
+// other mapping can fill it; contested when a selected remote's refspec also
+// maps it from elsewhere, such as pull or review refs.
 func (f TrackingRefFilter) Classify(destination string) (usable bool, contested bool) {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
 		return false, false
@@ -2836,28 +3019,16 @@ func (f TrackingRefFilter) Classify(destination string) (usable bool, contested 
 	if !tracked {
 		return false, false
 	}
-	for _, specs := range f.others {
-		if len(core.FetchRefspecSources(specs, destination)) > 0 {
-			contested = true
-		}
-	}
 	return !contested, contested
 }
 
 // Owns tells whether destination, a ref under `refs/remotes/`, is a selected
 // remote's: a fetch refspec of a selected remote maps it from a branch, a tag,
 // the remote's HEAD or a shorthand name, none maps it from another ref such as
-// a pull request's, which a clone does not fetch, and no refspec of another
-// remote maps it. Git, too, takes a tracking ref as a remote's by its
-// refspecs, and refuses to track one that several remotes map. A remote
-// without a fetch refspec owns the refs under `refs/remotes/<name>/` by name,
-// unless another such remote's name also covers them.
+// a pull request's, which a clone does not fetch. A selected remote without a
+// fetch refspec owns the refs under `refs/remotes/<name>/` by name.
 func (f TrackingRefFilter) Owns(destination string) bool {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
-		return false
-	}
-	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
-	if slices.ContainsFunc(f.others, maps) {
 		return false
 	}
 	eligible := func(source string) bool {
@@ -2876,15 +3047,12 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 		return true
 	}
 	named := func(remote string) bool { return strings.HasPrefix(destination, "refs/remotes/"+remote+"/") }
-	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
+	return slices.ContainsFunc(f.selectedUnmapped, named)
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
-	remotes, err := gitText(runner, checkout, []string{"remote"})
-	if err != nil {
-		return originTracking{}, err
-	}
-	filter, err := ReadTrackingRefFilter(runner, checkout, gitLines(remotes), []string{"origin"})
+	// Classify needs no remote without a fetch refspec.
+	filter, err := ReadTrackingRefFilter(runner, checkout, []string{"origin"})
 	if err != nil {
 		return originTracking{}, err
 	}
@@ -2915,19 +3083,12 @@ type sharedSourceSkip struct {
 // origin_override). Otherwise ls-remote would advertise the session's own
 // mutable branch back to capture and drop the session's commits from the
 // pack.
-func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote string, selectedRefs map[string]string) (sharedSourceSkip, error) {
+func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote exclusionRemote, selectedRefs map[string]string) (sharedSourceSkip, error) {
 	none := sharedSourceSkip{}
-	if remote == "" {
+	if remote.url == "" {
 		return none, nil
 	}
-	effective, err := runGit(runner, checkout, []string{"ls-remote", "--get-url", remote}, nil)
-	if err != nil {
-		return none, err
-	}
-	if effective.Status != 0 {
-		return none, nil
-	}
-	text, err := gitDecodeUTF8(bytes.TrimSuffix(effective.Stdout, []byte("\n")))
+	text, err := remote.resolve(runner, checkout)
 	if err != nil {
 		return none, err
 	}
@@ -2935,14 +3096,20 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	if err != nil {
 		return none, err
 	}
-	if !ok || !checkpointExists(localRemote) {
+	if !ok {
 		return none, nil
+	}
+	// Ask about the repository Git's transport opens for the remote, not
+	// one around its path.
+	remoteRepository, err := LocalTransportRepository(runner, LocalRegularFile, checkout, localRemote)
+	if err != nil || remoteRepository == "" {
+		return none, err
 	}
 	checkoutCommonOut, err := runGit(runner, checkout, []string{"rev-parse", "--git-common-dir"}, nil)
 	if err != nil {
 		return none, err
 	}
-	remoteCommonOut, err := runGit(runner, localRemote, []string{"rev-parse", "--git-common-dir"}, nil)
+	remoteCommonOut, err := runGit(runner, checkout, []string{"--git-dir", remoteRepository, "rev-parse", "--git-common-dir"}, nil)
 	if err != nil {
 		return none, err
 	}
@@ -2953,7 +3120,7 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	if err != nil {
 		return none, err
 	}
-	remoteCommon, err := absoluteGitPath(localRemote, remoteCommonOut.Stdout)
+	remoteCommon, err := absoluteGitPath(checkout, remoteCommonOut.Stdout)
 	if err != nil {
 		return none, err
 	}
@@ -2977,7 +3144,7 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 // between capture and dry-run (Rust's origin_exclusions). A live capture
 // passes fetchMissing false: it only reads the advertisement and downloads
 // nothing, so a result built from stale tracking refs stays stale.
-func originExclusionsFor(runner GitCommandRunner, checkout string, remote string, refs map[string]string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
+func originExclusionsFor(runner GitCommandRunner, checkout string, remote exclusionRemote, refs map[string]string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
 	fallback, err := originTrackingObjects(runner, checkout, refs)
 	if err != nil {
 		return originExclusions{}, err
@@ -2999,17 +3166,14 @@ func originExclusionsFor(runner GitCommandRunner, checkout string, remote string
 	return result, nil
 }
 
-func remoteObjects(runner GitCommandRunner, checkout string, remote string, fallback []string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
-	advertised, advertisedErr := runGit(runner, checkout, []string{"ls-remote", remote}, nil)
+func remoteObjects(runner GitCommandRunner, checkout string, remote exclusionRemote, fallback []string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
+	advertised, advertisedErr := runner.Run(checkout, remote.command("ls-remote"))
 	objects := []string{}
 	stale := false
 	if advertisedErr == nil && advertised.Status == 0 {
-		text, err := gitDecodeUTF8(advertised.Stdout)
-		if err != nil {
-			return originExclusions{}, err
-		}
+		// Ref names need not be UTF-8, and are only compared here.
 		var tips []string
-		for _, line := range gitLines(text) {
+		for _, line := range gitLines(string(advertised.Stdout)) {
 			oid, name, ok := strings.Cut(line, "\t")
 			if !ok {
 				return originExclusions{}, errors.New("malformed origin advertisement")
@@ -3028,20 +3192,10 @@ func remoteObjects(runner GitCommandRunner, checkout string, remote string, fall
 			return originExclusions{}, err
 		}
 		if fetchMissing && len(missing) > 0 {
-			output, err := runner.Run(checkout, &GitCommand{
-				Arguments: []string{
-					"fetch",
-					"--no-write-fetch-head",
-					"--no-tags",
-					"--no-prune",
-					"--no-prune-tags",
-					"--refmap=",
-					"--no-recurse-submodules",
-					"--stdin",
-					remote,
-				},
-				Stdin: []byte(strings.Join(missing, "\n") + "\n"),
-			})
+			fetch := remote.command("fetch", "--no-write-fetch-head", "--no-tags", "--no-prune",
+				"--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin")
+			fetch.Stdin = []byte(strings.Join(missing, "\n") + "\n")
+			output, err := runner.Run(checkout, fetch)
 			switch {
 			case err != nil:
 				slog.Warn("could not download advertised origin tips; packing locally missing history", "error", err.Error())
@@ -3085,14 +3239,14 @@ func submoduleSelectionHasDelta(runner GitCommandRunner, checkout string, tips [
 			tips = append(tips, refs[name])
 		}
 	}
-	stash, err := readStash(runner, checkout)
+	stash, err := namedStash(runner, checkout)
 	if err != nil {
 		return false, false, err
 	}
 	for _, entry := range stash {
-		tips = append(tips, entry.Commit)
+		tips = append(tips, entry.entry.Commit)
 	}
-	exclusions, err := originExclusionsFor(runner, checkout, "origin", refs, sharedSourceSkip{}, true)
+	exclusions, err := originExclusionsFor(runner, checkout, exclusionRemote{namedOrigin: true}, refs, sharedSourceSkip{}, true)
 	if err != nil {
 		return false, false, err
 	}
@@ -3112,7 +3266,7 @@ func submoduleSelectionHasDelta(runner GitCommandRunner, checkout string, tips [
 	return len(objects) != 0, exclusions.stale, nil
 }
 
-func snapshotExclusions(runner GitCommandRunner, checkout string, remote string, refs map[string]string, selectedRefs map[string]string, source ExclusionSource) (originExclusions, error) {
+func snapshotExclusions(runner GitCommandRunner, checkout string, remote exclusionRemote, refs map[string]string, selectedRefs map[string]string, source ExclusionSource) (originExclusions, error) {
 	switch source.Kind {
 	case ExclusionSourceRemote:
 		skip, err := sharedSourceSkipRefs(runner, checkout, remote, selectedRefs)
@@ -3172,14 +3326,220 @@ func configValues(runner GitCommandRunner, checkout string, key string) ([]strin
 	return values, nil
 }
 
-// LiveCheckoutHasOrigin is whether capture can use a configured or explicitly
-// supplied origin.
-func LiveCheckoutHasOrigin(runner GitCommandRunner, checkout string) (bool, error) {
-	values, err := configValues(runner, checkout, "remote.origin.url")
+func configuredRemoteURLs(runner GitCommandRunner, checkout string, args []string) (core.RemoteURLs, error) {
+	output, err := runGit(runner, checkout, args, nil)
+	if err != nil {
+		return nil, err
+	}
+	return core.ParseRemoteURLs((*core.CommandOutput)(&output))
+}
+
+func configuredOrigin(runner GitCommandRunner, checkout string) (*string, error) {
+	urls, err := configuredRemoteURLs(runner, checkout, core.RemoteURLArgs("origin"))
+	return urls.FetchURL(), err
+}
+
+// Only submodules use the live named origin. The primary checkout's
+// URL and transport settings stay together from inventory through capture.
+type exclusionRemote struct {
+	namedOrigin     bool
+	url             string
+	transportConfig []remoteConfigEntry
+}
+
+type remoteConfigEntry struct {
+	key, value string
+	hasValue   bool
+}
+
+// Read the URL and settings in one Git invocation so a repoint cannot
+// pair one remote's credentials or upload-pack with another remote's URL.
+func readExclusionOrigin(runner GitCommandRunner, checkout string) (exclusionRemote, error) {
+	output, err := runGit(runner, checkout, []string{"config", "--null", "--get-regexp", `^remote\.origin\.`}, nil)
+	if err != nil || output.Status == 1 {
+		return exclusionRemote{}, err
+	}
+	if output.Status != 0 {
+		return exclusionRemote{}, gitFailure("read origin configuration", &output)
+	}
+	var values core.CommandOutput
+	var settings []remoteConfigEntry
+	for entry := range strings.SplitSeq(string(output.Stdout), "\x00") {
+		key, value, hasValue := strings.Cut(entry, "\n")
+		key, ok := strings.CutPrefix(key, "remote.origin.")
+		if !ok || strings.Contains(key, ".") {
+			continue
+		}
+		switch key {
+		case "url":
+			values.Stdout = append(values.Stdout, value...)
+			values.Stdout = append(values.Stdout, 0)
+		case "pushurl", "fetch", "push", "mirror":
+			// The private remote only reads objects. It never updates refs.
+		default:
+			settings = append(settings, remoteConfigEntry{key, value, hasValue})
+		}
+	}
+	urls, err := core.ParseRemoteURLs(&values)
+	if err != nil || urls.FetchURL() == nil {
+		return exclusionRemote{}, err
+	}
+	return exclusionRemote{url: *urls.FetchURL(), transportConfig: settings}, nil
+}
+
+// captureOrigin keeps the accepted spelling for restore. Only a matching
+// configured origin may supply credentials and transport settings for capture.
+func captureOrigin(runner GitCommandRunner, checkout string, override *string, preferOverride bool) (*string, exclusionRemote, error) {
+	remote, err := readExclusionOrigin(runner, checkout)
+	if err != nil {
+		return nil, exclusionRemote{}, err
+	}
+	var accepted *string
+	var standalone exclusionRemote
+	if override != nil && (preferOverride || remote.url == "") {
+		recorded, err := recordedOrigin(checkout, *override)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+		accepted = &recorded
+		standalone.url, err = absoluteConfigURL(checkout, *override)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+	}
+	if remote.url == "" {
+		return accepted, standalone, nil
+	}
+
+	configured, destination, resolved, err := resolveConfiguredOrigin(runner, checkout, remote)
+	if err != nil {
+		// A rewrite collision in a discarded origin cannot block the accepted one.
+		if _, refused := core.RefusalOf(err); refused && accepted != nil {
+			return accepted, standalone, nil
+		}
+		return nil, exclusionRemote{}, err
+	}
+	if accepted == nil {
+		return &configured, resolved, nil
+	}
+	if *accepted == configured || *accepted == destination {
+		ok, err := sameResolvedDestination(runner, checkout, *accepted, destination)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+		if ok {
+			return accepted, resolved, nil
+		}
+	}
+	return accepted, standalone, nil
+}
+
+// Restore gives Git the recorded URL as a fresh input. Removing credentials
+// or replacing an alias can change which insteadOf rule applies.
+func sameResolvedDestination(runner GitCommandRunner, checkout, rawURL, destination string) (bool, error) {
+	got, err := (exclusionRemote{url: rawURL}).resolve(runner, checkout)
 	if err != nil {
 		return false, err
 	}
-	return len(values) > 0, nil
+	redactedGot, err := recordedOrigin(checkout, got)
+	if err != nil {
+		return false, err
+	}
+	return redactedGot == destination, nil
+}
+
+// A portable alias and its destination can both identify the accepted
+// origin. Compare their redacted spellings, but keep the URL Git needs.
+func resolveConfiguredOrigin(runner GitCommandRunner, checkout string, remote exclusionRemote) (recorded, redactedDestination string, resolved exclusionRemote, err error) {
+	effective, err := remote.resolve(runner, checkout)
+	if err != nil {
+		return "", "", exclusionRemote{}, err
+	}
+	destination, err := relocateOrigin(checkout, effective)
+	if err != nil {
+		return "", "", exclusionRemote{}, err
+	}
+	redacted, err := redactSnapshotURL(destination)
+	if err != nil {
+		return "", "", exclusionRemote{}, err
+	}
+	// Keep portable aliases. Even an absolute path can change spelling
+	// when it traverses the checkout through a parent directory.
+	if destination == effective {
+		config, err := relocateOrigin(checkout, remote.url)
+		if err != nil {
+			return "", "", exclusionRemote{}, err
+		}
+		if config == remote.url {
+			recorded, err := redactSnapshotURL(remote.url)
+			if err != nil {
+				return "", "", exclusionRemote{}, err
+			}
+			if recorded == remote.url {
+				return recorded, redacted, remote, nil
+			}
+			ok, err := sameResolvedDestination(runner, checkout, recorded, redacted)
+			if err != nil {
+				return "", "", exclusionRemote{}, err
+			}
+			if ok {
+				return recorded, redacted, remote, nil
+			}
+		}
+	}
+	// Git applies rewrites again to each relocated input: the pack source
+	// during capture and its redacted spelling during restore.
+	for _, url := range slices.Compact([]string{destination, redacted}) {
+		got, err := (exclusionRemote{url: url}).resolve(runner, checkout)
+		if err != nil {
+			return "", "", exclusionRemote{}, err
+		}
+		if got != url {
+			return "", "", exclusionRemote{}, core.RefusalUnusablef("Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.")
+		}
+	}
+	remote.url = destination
+	return redacted, redacted, remote, nil
+}
+
+// Give Git the selected URL through a command-local remote. The checkout's
+// origin can change after inventory, and a URL on argv can expose credentials.
+func (remote exclusionRemote) command(args ...string) *GitCommand {
+	if remote.namedOrigin {
+		return &GitCommand{Arguments: append(args, "origin")}
+	}
+	name := "mj-checkpoint-" + rand.Text()
+	prefix := "remote." + name + "."
+	cmd := &GitCommand{}
+	bind := func(key, variable, value string) {
+		cmd.Arguments = append(cmd.Arguments, "--config-env="+prefix+key+"="+variable)
+		cmd.Env = append(cmd.Env, [2]string{variable, value})
+	}
+	bind("url", "MJ_CHECKPOINT_ORIGIN", remote.url)
+	for i, entry := range remote.transportConfig {
+		if entry.hasValue {
+			bind(entry.key, "MJ_CHECKPOINT_CFG_"+strconv.Itoa(i), entry.value)
+		} else {
+			cmd.Arguments = append(cmd.Arguments, "-c", prefix+entry.key)
+		}
+	}
+	cmd.Arguments = append(cmd.Arguments, args...)
+	cmd.Arguments = append(cmd.Arguments, name)
+	return cmd
+}
+
+func (remote exclusionRemote) resolve(runner GitCommandRunner, checkout string) (string, error) {
+	output, err := gitSuccess(runner, checkout, remote.command("ls-remote", "--get-url", "--"), "resolve checkpoint origin")
+	if err != nil {
+		return "", err
+	}
+	return gitDecodeUTF8(bytes.TrimSuffix(output, []byte("\n")))
+}
+
+// LiveCheckoutHasOrigin reports whether the checkout has a configured fetch URL.
+func LiveCheckoutHasOrigin(runner GitCommandRunner, checkout string) (bool, error) {
+	origin, err := configuredOrigin(runner, checkout)
+	return origin != nil, err
 }
 
 func branchTracking(runner GitCommandRunner, checkout string, refs map[string]string, cut PinnedWorkspaceCut) (map[string]BranchTracking, error) {
@@ -3253,7 +3613,28 @@ func selectedRefs(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 			selected[name] = oid
 		}
 	}
+	// A snapshot records the names as JSON text.
+	var invalid []string
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		if !utf8.ValidString(name) {
+			invalid = append(invalid, core.RustOsStrDebug(name))
+		}
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("a snapshot cannot record Git refs whose names are not UTF-8; rename or delete %s", strings.Join(invalid, ", "))
+	}
 	return selected, nil
+}
+
+// eachWorktree visits the cut's linked worktrees in order, stopping at the
+// first error, which names the worktree it came from.
+func (cut PinnedWorkspaceCut) eachWorktree(visit func(index int, tree PinnedWorktree) error) error {
+	for index, tree := range cut.Worktrees {
+		if err := visit(index, tree); err != nil {
+			return inNestedCheckout(tree.RelativePath, err)
+		}
+	}
+	return nil
 }
 
 func worktreeHeads(cut PinnedWorkspaceCut) []SnapshotHead {
@@ -3279,6 +3660,72 @@ func revisionInput(tips []string, exclusions []string) []byte {
 		input.WriteString("^" + exclusion + "\n")
 	}
 	return input.Bytes()
+}
+
+// snapshotTips supplies the roots for both the snapshot pack and its previews.
+func snapshotTips(head SnapshotHead, refs map[string]string, stash []SnapshotStashEntry, working *string, worktrees []SnapshotWorktree) []string {
+	tips := append(slices.Collect(maps.Values(refs)), head.Commit)
+	for _, entry := range stash {
+		tips = append(tips, entry.Commit)
+	}
+	if working != nil {
+		tips = append(tips, *working)
+	}
+	for _, tree := range worktrees {
+		tips = append(tips, tree.Head.Commit)
+		if tree.WorkingState != nil {
+			tips = append(tips, *tree.WorkingState)
+		}
+	}
+	return tips
+}
+
+// committedTips includes the saved stash stack but no synthetic working
+// state. An operation can hold an autostash outside that stack.
+func (cut PinnedWorkspaceCut) committedTips(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, refs map[string]string) ([]string, bool, error) {
+	original, err := selectedStash(runner, checkout, ownership)
+	if err != nil {
+		return nil, false, err
+	}
+	stash, err := trackedStashes(runner, checkout, original)
+	if err != nil {
+		return nil, false, err
+	}
+	var operations savedOperations
+	if _, err := operations.detectAndAdd(runner, checkout, CheckoutKey{}); err != nil {
+		return nil, false, err
+	}
+	worktrees := make([]SnapshotWorktree, len(cut.Worktrees))
+	if err := cut.eachWorktree(func(i int, tree PinnedWorktree) error {
+		worktrees[i].Head = tree.Head
+		_, err := operations.detectAndAdd(runner, tree.sourceDirectory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		return err
+	}); err != nil {
+		return nil, false, err
+	}
+	stash = operations.addTo(stash)
+	return savedTips(snapshotTips(cut.Head, refs, stash, nil, worktrees)), len(operations.operations) > 0, nil
+}
+
+// PreviewSnapshotHistory reads the displayed HEAD and the commits outside
+// origin's branches from one cut. Without known origin branches the count
+// is unreported. Like EstimateDelta, it may write unreferenced stash objects.
+func PreviewSnapshotHistory(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, origin []string) (SnapshotHead, uint64, error) {
+	cut, err := PinWorkspaceCut(runner, checkout, ownership)
+	if err != nil || len(origin) == 0 {
+		return cut.Head, 0, err
+	}
+	refs, err := selectedRefs(runner, checkout, cut, ownership)
+	if err != nil {
+		return SnapshotHead{}, 0, err
+	}
+	tips, _, err := cut.committedTips(runner, checkout, ownership, refs)
+	if err != nil || len(tips) == 0 {
+		return cut.Head, 0, err
+	}
+	revisions := gitRevisions{tips: tips, exclusions: origin}
+	count, err := revisions.count(runner, checkout, "count commits outside origin")
+	return cut.Head, count, err
 }
 
 // savedTips are tips in order, each once, without the one an unborn HEAD lacks.
@@ -3385,49 +3832,15 @@ func EstimateRepositoryDelta(runner GitCommandRunner, repository RepositoryInput
 
 func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership CheckoutOwnership, originOverride *string, source ExclusionSource) (DeltaEstimate, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
-	historyCutoff := source.Kind == ExclusionSourceCommits
-	var remote string
-	var inventoryOrigin *string
-	switch source.Kind {
-	case ExclusionSourceCommits:
-	case ExclusionSourceRemote:
-		absolute, err := absoluteConfigURL(checkout, source.Remote)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		url := source.Remote
-		remote, inventoryOrigin = absolute, &url
-	default:
-		configured, err := runGit(runner, checkout, []string{"remote", "get-url", "origin"}, nil)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		var selected *string
-		if configured.Status == 0 {
-			origin := "origin"
-			selected = &origin
-		} else {
-			selected = originOverride
-		}
-		if selected == nil {
-			if !ownership.Raw {
-				return DeltaEstimate{}, errors.New("managed snapshot requires an origin remote or source override")
-			}
-			return DeltaEstimate{}, nil
-		}
-		resolved := *selected
-		if configured.Status != 0 {
-			absolute, err := absoluteConfigURL(checkout, *selected)
-			if err != nil {
-				return DeltaEstimate{}, err
-			}
-			resolved = absolute
-		}
-		remote, inventoryOrigin = resolved, selected
-	}
-	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), inventoryOrigin, historyCutoff, false)
+	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), originOverride, source, false)
 	if err != nil {
 		return DeltaEstimate{}, err
+	}
+	if inventory.InPlaceOnly {
+		return DeltaEstimate{}, nil
+	}
+	if source.Kind != ExclusionSourceCommits && inventory.ObservedOrigin == nil {
+		return DeltaEstimate{}, errors.New("managed snapshot requires an origin remote or source override")
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
@@ -3440,27 +3853,14 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	exclusions, err := snapshotExclusions(runner, checkout, remote, cut.Refs, refs, source)
+	exclusions, err := snapshotExclusions(runner, checkout, inventory.originRemote, cut.Refs, refs, source)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	committed := slices.Collect(maps.Values(refs))
-	committed = append(committed, cut.Head.Commit)
-	for _, tree := range cut.Worktrees {
-		committed = append(committed, tree.Head.Commit)
-	}
-	stash, err := selectedStash(runner, checkout, ownership)
+	committed, operationInProgress, err := cut.committedTips(runner, checkout, ownership, refs)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	for _, entry := range stash {
-		tracked, err := trackedStash(runner, checkout, entry)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		committed = append(committed, tracked.Commit)
-	}
-	committed = savedTips(committed)
 	temp, err := os.MkdirTemp("", ".tmp")
 	if err != nil {
 		return DeltaEstimate{}, fmt.Errorf("create Git delta estimate directory: %w", err)
@@ -3483,10 +3883,8 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		return DeltaEstimate{}, err
 	}
 	stale := exclusions.stale || inventory.RemoteRefsStale
-	operationInProgress := inventory.Operation != nil
 	for _, nested := range inventory.Worktrees {
 		stale = stale || nested.Inventory.RemoteRefsStale
-		operationInProgress = operationInProgress || nested.Inventory.Operation != nil
 	}
 	if operationInProgress {
 		return DeltaEstimate{CommittedBytes: committedBytes, RemoteRefsStale: stale}, nil
@@ -3499,14 +3897,17 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if state != nil {
 		working = append(working, *state)
 	}
-	for _, tree := range cut.Worktrees {
+	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		state, _, err := workingState(runner, tree.sourceDirectory)
 		if err != nil {
-			return DeltaEstimate{}, err
+			return err
 		}
 		if state != nil {
 			working = append(working, *state)
 		}
+		return nil
+	}); err != nil {
+		return DeltaEstimate{}, err
 	}
 	workingExclusions := append(slices.Clone(exclusions.objects), committed...)
 	var workingStateBytes uint64
@@ -3630,14 +4031,6 @@ func (s *SessionSnapshot) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(s), false)
 }
 
-func sessionError(id string, err error) error {
-	var refused SnapshotRefused
-	if errors.As(err, &refused) {
-		return err
-	}
-	return fmt.Errorf("snapshot repository %s: %w", id, err)
-}
-
 func repositoryKey(id string) CheckoutKey {
 	return CheckoutKey{RepositoryID: id, CheckoutPath: ""}
 }
@@ -3646,25 +4039,18 @@ func inPlaceOnlyMode(runner GitCommandRunner, checkout string, ownership Checkou
 	if !ownership.Raw || originOverride != nil {
 		return false, nil
 	}
-	output, err := runGit(runner, checkout, []string{"remote", "get-url", "origin"}, nil)
-	if err != nil {
-		return false, err
-	}
-	return output.Status != 0, nil
+	hasOrigin, err := LiveCheckoutHasOrigin(runner, checkout)
+	return !hasOrigin, err
 }
 
 func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key CheckoutKey) (WorkspaceInventory, error) {
-	operation, canAbort, err := operation(runner, checkout, key)
+	operation, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
 	hidden, err := HiddenTrackedPaths(runner, checkout)
 	if err != nil {
 		return WorkspaceInventory{}, err
-	}
-	hiddenEdits := make([]Scoped[string], 0, len(hidden))
-	for _, path := range hidden {
-		hiddenEdits = append(hiddenEdits, scoped(key, path))
 	}
 	return WorkspaceInventory{
 		Notices:            []string{rawNotice},
@@ -3674,9 +4060,8 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 		OriginMissing:      true,
 		ObservedOrigin:     nil,
 		Operation:          operation,
-		canAbortOperation:  canAbort,
 		Raw:                true,
-		HiddenTrackedEdits: hiddenEdits,
+		HiddenTrackedEdits: scopePaths(key, hidden),
 	}, nil
 }
 
@@ -3687,11 +4072,7 @@ type captureMode struct {
 	inventory *WorkspaceInventory
 }
 
-// CaptureSessionSnapshot inventories every repository and decides consent
-// for the complete session before the first abort or other mutation.
-// The caller must have stopped all writers to managed checkouts and hold
-// their exclusive ownership until
-// capture returns. Raw checkouts are never aborted.
+// CaptureSessionSnapshot checks all repositories before capturing any.
 func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInput, consent SessionCaptureConsent) (SessionSnapshot, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
 	none := CaptureConsent{}
@@ -3701,135 +4082,79 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 		}
 		return none
 	}
+	if err := rejectDuplicateRepositoryIDs(repositories); err != nil {
+		return SessionSnapshot{}, err
+	}
 	inventories := map[string]*captureMode{}
-	for _, repository := range repositories {
-		if _, ok := inventories[repository.ID]; ok {
-			return SessionSnapshot{}, fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
-		}
-		historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inPlace := false
-		if !historyCutoff {
+		if repository.Exclusions.Kind == ExclusionSourceOrigin {
 			mode, err := inPlaceOnlyMode(runner, repository.Checkout, repository.Ownership, repository.OriginOverride)
 			if err != nil {
-				return SessionSnapshot{}, err
+				return err
 			}
 			inPlace = mode
 		}
 		keep, err := consentFor(repository.ID).MoveKeep.OnSource()
 		if err != nil {
-			return SessionSnapshot{}, sessionError(repository.ID, err)
+			return err
 		}
 		mode := &captureMode{moveKeep: keep}
 		if !inPlace {
 			inventory, err := repositoryInventory(runner, repository, false)
 			if err != nil {
-				return SessionSnapshot{}, sessionError(repository.ID, err)
+				return err
 			}
 			mode.inventory = &inventory
 		}
 		inventories[repository.ID] = mode
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	deletionRoots, err := sessionTeardownRoots(runner, repositories)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		mode, ok := inventories[repository.ID]
 		if !ok {
-			return SessionSnapshot{}, errors.New("missing capture inventory")
+			return errors.New("missing capture inventory")
 		}
 		if mode.inventory == nil {
-			continue
+			return nil
 		}
-		if repository.Exclusions.Kind != ExclusionSourceCommits {
-			if err := inventoryOriginDependencies(runner, repository.Checkout, mode.inventory, repository.OriginOverride, deletionRoots); err != nil {
-				return SessionSnapshot{}, err
-			}
-		}
-		blockers, err := inventoryBlockers(mode.inventory)
-		if err != nil {
-			return SessionSnapshot{}, err
-		}
-		mode.inventory.Blockers = blockers
-	}
-	validate := func() error {
-		type pendingCheck struct {
-			repository RepositoryInput
-			raw        bool
-			inputs     core.SuspendPreflight
-		}
-		var pending []pendingCheck
-		for _, repository := range repositories {
-			if inventory := inventories[repository.ID].inventory; inventory != nil {
-				inputs, err := checkUnconditionalBlockers(inventory)
-				if err != nil {
-					return sessionError(repository.ID, err)
-				}
-				pending = append(pending, pendingCheck{repository, inventory.Raw, inputs})
-			}
-		}
-		for _, check := range pending {
-			repoConsent := consentFor(check.repository.ID)
-			if err := checkConsentInputs(check.raw, check.inputs, repoConsent); err != nil {
-				return sessionError(check.repository.ID, err)
-			}
-			if !check.raw && check.repository.KeepDir != nil {
-				if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, inventories[check.repository.ID].moveKeep); err != nil {
-					return sessionError(check.repository.ID, err)
-				}
-			}
-		}
-		return nil
-	}
-	if err := validate(); err != nil {
+		return finishSessionInventory(runner, repository, mode.inventory, deletionRoots)
+	}); err != nil {
 		return SessionSnapshot{}, err
 	}
-	aborted := false
-	for _, repository := range repositories {
-		inventory := inventories[repository.ID].inventory
-		if inventory == nil || inventory.Raw {
-			continue
-		}
-		for _, entry := range snapshotTreesWithPaths(inventory) {
-			if entry.tree.canAbortOperation {
-				kind := entry.tree.Operation.Kind
-				if _, err := prepareOperation(runner, entry.tree.sourceDirectory, repository.Ownership, &kind); err != nil {
-					return SessionSnapshot{}, err
-				}
-				aborted = true
-			}
-		}
+	type pendingCheck struct {
+		repository RepositoryInput
+		raw        bool
+		inputs     core.SuspendPreflight
 	}
-	if aborted {
-		// One session owner aborts first, then inventories the final state
-		// against every teardown root. No abort prediction or stability
-		// retry.
-		for _, repository := range repositories {
-			mode, ok := inventories[repository.ID]
-			if !ok {
-				return SessionSnapshot{}, errors.New("missing capture inventory")
-			}
-			if mode.inventory == nil {
-				continue
-			}
-			current, err := repositoryInventory(runner, repository, false)
+	var pending []pendingCheck
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
+		if inventory := inventories[repository.ID].inventory; inventory != nil {
+			inputs, err := checkUnconditionalBlockers(inventory)
 			if err != nil {
-				return SessionSnapshot{}, sessionError(repository.ID, err)
+				return err
 			}
-			if repository.Exclusions.Kind != ExclusionSourceCommits {
-				if err := inventoryOriginDependencies(runner, repository.Checkout, &current, repository.OriginOverride, deletionRoots); err != nil {
-					return SessionSnapshot{}, err
-				}
-			}
-			blockers, err := inventoryBlockers(&current)
-			if err != nil {
-				return SessionSnapshot{}, err
-			}
-			current.Blockers = blockers
-			mode.inventory = &current
+			pending = append(pending, pendingCheck{repository, inventory.Raw, inputs})
 		}
-		if err := validate(); err != nil {
-			return SessionSnapshot{}, err
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
+	}
+	for _, check := range pending {
+		repoConsent := consentFor(check.repository.ID)
+		if err := checkConsentInputs(check.raw, check.inputs, repoConsent); err != nil {
+			return SessionSnapshot{}, sessionError(check.repository.ID, err)
+		}
+		if !check.raw && check.repository.KeepDir != nil {
+			if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, inventories[check.repository.ID].moveKeep); err != nil {
+				return SessionSnapshot{}, sessionError(check.repository.ID, err)
+			}
 		}
 	}
 	snapshots := map[string]WorkspaceSnapshot{}
@@ -3842,28 +4167,42 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			}
 		}
 	}()
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		mode, ok := inventories[repository.ID]
 		if !ok {
-			return SessionSnapshot{}, errors.New("missing prepared inventory")
+			return errors.New("missing prepared inventory")
 		}
 		delete(inventories, repository.ID)
+		var snapshot WorkspaceSnapshot
+		var err error
 		if mode.inventory == nil {
-			snapshot, err := captureInPlaceMetadata(runner, repository)
-			if err != nil {
-				return SessionSnapshot{}, err
-			}
-			snapshots[repository.ID] = snapshot
-			continue
+			snapshot, err = captureInPlaceMetadata(runner, repository)
+		} else {
+			snapshot, err = capturePreparedWorkspace(runner, repository, consentFor(repository.ID), mode.moveKeep, repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
 		}
-		snapshot, err := capturePreparedWorkspace(runner, repository, consentFor(repository.ID), mode.moveKeep, repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
 		if err != nil {
-			return SessionSnapshot{}, sessionError(repository.ID, err)
+			return err
 		}
 		snapshots[repository.ID] = snapshot
+		return nil
+	}); err != nil {
+		return SessionSnapshot{}, err
 	}
 	succeeded = true
 	return SessionSnapshot{Repositories: snapshots}, nil
+}
+
+// rejectDuplicateRepositoryIDs refuses a session that names one repository
+// ID twice, since every per-repository fact is keyed by it.
+func rejectDuplicateRepositoryIDs(repositories []RepositoryInput) error {
+	seen := make(map[string]bool, len(repositories))
+	for _, repository := range repositories {
+		if seen[repository.ID] {
+			return fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
+		}
+		seen[repository.ID] = true
+	}
+	return nil
 }
 
 // CaptureWorkspaceSnapshot captures a one-repository session, retaining
@@ -3921,51 +4260,16 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	ownership := CheckoutOwnershipRaw(launch)
-	configuredValues, err := configValues(runner, checkout, "remote.origin.url")
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	var configured *string
-	if len(configuredValues) > 0 {
-		configured = &configuredValues[0]
-	}
 	historyCutoff := cutoff != nil
-	var origin *string
+	var originURL *string
+	var remote exclusionRemote
 	if !historyCutoff {
-		var first, second *string
-		if acceptedOrigin {
-			first, second = originOverride, configured
-		} else {
-			first, second = configured, originOverride
+		originURL, remote, err = captureOrigin(runner, checkout, originOverride, acceptedOrigin)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
 		}
-		switch {
-		case first != nil:
-			origin = first
-		case second != nil:
-			origin = second
-		default:
+		if originURL == nil {
 			return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
-		}
-	}
-	configuredMatches := false
-	if configured != nil && origin != nil {
-		current, err := absoluteConfigURL(checkout, *configured)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		accepted, err := absoluteConfigURL(checkout, *origin)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		configuredMatches = current == accepted
-	}
-	var remote string
-	switch {
-	case origin != nil && configured != nil && (!acceptedOrigin || originOverride == nil || configuredMatches):
-		remote = "origin"
-	case origin != nil:
-		if remote, err = absoluteConfigURL(checkout, *origin); err != nil {
-			return WorkspaceSnapshot{}, err
 		}
 	}
 	scopeOwnership := ownership
@@ -3988,14 +4292,11 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	stash := make([]SnapshotStashEntry, 0, len(originalStash))
-	for _, entry := range originalStash {
-		tracked, err := trackedStash(runner, checkout, entry)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		stash = append(stash, tracked)
+	stash, err := trackedStashes(runner, checkout, originalStash)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
 	}
+	acceptedOverride := acceptedOrigin && originOverride != nil
 	var exclusions originExclusions
 	if historyCutoff {
 		exclusions, err = snapshotExclusions(runner, checkout, remote, cut.Refs, refs,
@@ -4008,7 +4309,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		if acceptedOrigin && remote != "origin" {
+		if acceptedOverride {
 			// Tracking refs can belong to a repointed origin. An unreachable
 			// accepted URL needs a self-contained pack, not those stale refs.
 			exclusions, err = remoteObjects(runner, checkout, remote, nil, skip, false)
@@ -4024,7 +4325,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		notices = append(notices, *exclusions.notice)
 	}
 	if exclusions.stale {
-		if acceptedOrigin && remote != "origin" {
+		if acceptedOverride {
 			notices = append(notices, "Accepted origin was unreachable; the snapshot carries full history.")
 		} else {
 			notices = append(notices, "Origin was unreachable; exclusions use stale origin tracking refs.")
@@ -4076,16 +4377,13 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	inspectSubmodules := managed && !historyCutoff
 	var modules snapshotSubmoduleInspection
 	if inspectSubmodules {
-		if modules, err = inspectSnapshotSubmodules(runner, checkout, nil, false); err != nil {
+		if modules, err = inspectSnapshotSubmodules(runner, checkout, CheckoutKey{}, nil, false); err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
 	var operations savedOperations
-	inProgress, _, err := operation(runner, checkout, CheckoutKey{})
+	inProgress, err := operations.detectAndAdd(runner, checkout, CheckoutKey{})
 	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	if err := operations.add(runner, checkout, inProgress); err != nil {
 		return WorkspaceSnapshot{}, err
 	}
 	working, conflicts, err := workingState(runner, checkout)
@@ -4094,34 +4392,31 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	conflicted := len(conflicts) > 0
 	worktrees := []SnapshotWorktree{}
-	for _, tree := range cut.Worktrees {
+	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
-		treeOperation, _, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		treeOperation, err := operations.detectAndAdd(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		if err := operations.add(runner, directory, treeOperation); err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		state, treeConflicts, err := workingState(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		for _, path := range treeConflicts {
 			conflicts = append(conflicts, gitJoin(tree.RelativePath, path))
 		}
 		treeGitlinks, err := snapshotIndexGitlinks(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		gitlinkChanges, err := stagedGitlinkChanges(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		var treeModules snapshotSubmoduleInspection
 		if inspectSubmodules {
-			if treeModules, err = inspectSnapshotSubmodules(runner, directory, nil, false); err != nil {
-				return WorkspaceSnapshot{}, err
+			if treeModules, err = inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false); err != nil {
+				return err
 			}
 		}
 		worktrees = append(worktrees, SnapshotWorktree{
@@ -4132,6 +4427,9 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			InitializedSubmodules: snapshotNonNil(treeModules.initialized),
 			IndexGitlinks:         treeGitlinks,
 		})
+		return nil
+	}); err != nil {
+		return WorkspaceSnapshot{}, err
 	}
 	moved, err := liveCutMoved(runner, checkout, cut)
 	if err != nil {
@@ -4159,22 +4457,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	stash = operations.addTo(stash)
 	notices = append(notices, operations.notices(skipped)...)
-	tips := []string{cut.Head.Commit}
-	for _, name := range slices.Sorted(maps.Keys(refs)) {
-		tips = append(tips, refs[name])
-	}
-	for _, entry := range stash {
-		tips = append(tips, entry.Commit)
-	}
-	if working != nil {
-		tips = append(tips, *working)
-	}
-	for _, tree := range worktrees {
-		tips = append(tips, tree.Head.Commit)
-		if tree.WorkingState != nil {
-			tips = append(tips, *tree.WorkingState)
-		}
-	}
+	tips := snapshotTips(cut.Head, refs, stash, working, worktrees)
 	prerequisites, err := packPrerequisites(runner, checkout, tips, exclusions.objects)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
@@ -4197,14 +4480,6 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	objectFormat, err := gitText(runner, checkout, []string{"rev-parse", "--show-object-format"})
 	if err != nil {
 		return WorkspaceSnapshot{}, err
-	}
-	var originURL *string
-	if origin != nil {
-		recorded, err := recordedOrigin(checkout, *origin)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		originURL = &recorded
 	}
 	tracking := map[string]BranchTracking{}
 	if !historyCutoff {
@@ -4264,14 +4539,12 @@ func liveCutMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 		return true, nil
 	}
 	moved := false
-	for _, tree := range cut.Worktrees {
+	err = cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		head, err := readHead(runner, tree.sourceDirectory)
-		if err != nil {
-			return false, err
-		}
 		moved = moved || head != tree.Head
-	}
-	return moved, nil
+		return err
+	})
+	return moved, err
 }
 
 // liveWorkingStateParentMoved reports whether a working-state stash has a
@@ -4285,21 +4558,20 @@ func liveWorkingStateParentMoved(runner GitCommandRunner, checkout string, cut P
 		return true, nil
 	}
 	wrong := false
-	for index, tree := range worktrees {
-		head, err := headForWorkingState(runner, cut.Worktrees[index].sourceDirectory, tree.Head, tree.WorkingState)
-		if err != nil {
-			return false, err
-		}
+	err = cut.eachWorktree(func(index int, pinned PinnedWorktree) error {
+		tree := worktrees[index]
+		head, err := headForWorkingState(runner, pinned.sourceDirectory, tree.Head, tree.WorkingState)
 		wrong = wrong || head != tree.Head
-	}
-	return wrong, nil
+		return err
+	})
+	return wrong, err
 }
 
 func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership CheckoutOwnership) (bool, error) {
 	if ownership.Raw {
 		return false, nil
 	}
-	_, common, err := gitDirectories(runner, checkout)
+	common, err := gitCommonDirectory(runner, checkout)
 	if err != nil {
 		return false, err
 	}
@@ -4388,47 +4660,9 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	checkout := repository.Checkout
 	ownership := repository.Ownership
 	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
-	var originURL *string
-	var remote string
-	switch repository.Exclusions.Kind {
-	case ExclusionSourceCommits:
-	case ExclusionSourceRemote:
-		absolute, err := absoluteConfigURL(checkout, repository.Exclusions.Remote)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		redacted, err := redactSnapshotURL(repository.Exclusions.Remote)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		originURL, remote = &redacted, absolute
-	default:
-		configuredValues, err := configValues(runner, checkout, "remote.origin.url")
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		var origin string
-		switch {
-		case len(configuredValues) > 0:
-			origin = configuredValues[0]
-		case repository.OriginOverride != nil:
-			origin = *repository.OriginOverride
-		default:
-			return captureInPlaceMetadata(runner, repository)
-		}
-		remote = "origin"
-		if len(configuredValues) == 0 {
-			absolute, err := absoluteConfigURL(checkout, origin)
-			if err != nil {
-				return WorkspaceSnapshot{}, err
-			}
-			remote = absolute
-		}
-		recorded, err := recordedOrigin(checkout, origin)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		originURL = &recorded
+	originURL := inventory.ObservedOrigin
+	if !historyCutoff && originURL == nil {
+		return captureInPlaceMetadata(runner, repository)
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
@@ -4441,7 +4675,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	exclusions, err := snapshotExclusions(runner, checkout, remote, cut.Refs, refs, repository.Exclusions)
+	exclusions, err := snapshotExclusions(runner, checkout, inventory.originRemote, cut.Refs, refs, repository.Exclusions)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4478,13 +4712,9 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			return WorkspaceSnapshot{}, err
 		}
 	}
-	stash := make([]SnapshotStashEntry, 0, len(originalStash))
-	for _, entry := range originalStash {
-		tracked, err := trackedStash(runner, checkout, entry)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		stash = append(stash, tracked)
+	stash, err := trackedStashes(runner, checkout, originalStash)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
 	}
 	var operations savedOperations
 	if err := operations.add(runner, checkout, inventory.Operation); err != nil {
@@ -4499,50 +4729,39 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	tips := []string{head.Commit}
-	for _, name := range slices.Sorted(maps.Keys(refs)) {
-		tips = append(tips, refs[name])
-	}
-	if working != nil {
-		tips = append(tips, *working)
-	}
 	worktrees := []SnapshotWorktree{}
-	for _, tree := range cut.Worktrees {
+	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
 		index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
 			return checkpointPathEqual(nested.Path, tree.RelativePath)
 		})
 		if index < 0 {
-			return WorkspaceSnapshot{}, errors.New("missing checkout inventory")
+			return errors.New("missing checkout inventory")
 		}
 		own := &inventory.Worktrees[index].Inventory
 		if err := operations.add(runner, directory, own.Operation); err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		state, treeConflicts, err := workingState(runner, directory)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
+			return err
 		}
 		for _, path := range treeConflicts {
 			conflicts = append(conflicts, gitJoin(tree.RelativePath, path))
 		}
 		treeHead, err := headForWorkingState(runner, directory, tree.Head, state)
 		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		tips = append(tips, treeHead.Commit)
-		if state != nil {
-			tips = append(tips, *state)
+			return err
 		}
 		uncommitted := state != nil || own.Operation != nil || len(treeConflicts) > 0
 		if !uncommitted {
 			if uncommitted, err = stagedGitlinkChanges(runner, directory); err != nil {
-				return WorkspaceSnapshot{}, err
+				return err
 			}
 		}
 		if !uncommitted {
 			if uncommitted, err = submoduleUncommittedState(runner, directory, own); err != nil {
-				return WorkspaceSnapshot{}, err
+				return err
 			}
 		}
 		worktrees = append(worktrees, SnapshotWorktree{
@@ -4553,15 +4772,16 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			InitializedSubmodules: scopedValues(own.InitializedSubmodules),
 			IndexGitlinks:         scopedValues(own.IndexGitlinks),
 		})
+		return nil
+	}); err != nil {
+		return WorkspaceSnapshot{}, err
 	}
 	if len(conflicts) > 0 {
 		notices = append(notices, conflictNotice(conflicts))
 	}
 	stash = operations.addTo(stash)
 	notices = append(notices, operations.notices(false)...)
-	for _, entry := range stash {
-		tips = append(tips, entry.Commit)
-	}
+	tips := snapshotTips(head, refs, stash, working, worktrees)
 	prerequisites, err := packPrerequisites(runner, checkout, tips, exclusions.objects)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
@@ -4767,12 +4987,7 @@ func sortScopedPaths(paths []Scoped[string]) []Scoped[string] {
 }
 
 func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, preferOverride bool) (WorkspaceInventory, error) {
-	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
-	originOverride := repository.OriginOverride
-	if historyCutoff {
-		originOverride = nil
-	}
-	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), originOverride, historyCutoff, preferOverride)
+	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), repository.OriginOverride, repository.Exclusions, preferOverride)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -4804,11 +5019,11 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 				stripKeepPathsFromUntracked(&nested.Inventory, keep)
 				tracked, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, false)
 				if err != nil {
-					return WorkspaceInventory{}, err
+					return WorkspaceInventory{}, inNestedCheckout(nested.Path, err)
 				}
 				committed, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, true)
 				if err != nil {
-					return WorkspaceInventory{}, err
+					return WorkspaceInventory{}, inNestedCheckout(nested.Path, err)
 				}
 				nested.Inventory.TrackedKeepFiles = sortScopedPaths(append(tracked, committed...))
 			}
@@ -4823,7 +5038,7 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 }
 
 func WorkspaceInventoryOf(inner GitCommandRunner, checkout string, ownership CheckoutOwnership) (WorkspaceInventory, error) {
-	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, false, false)
+	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, ExclusionSource{}, false)
 }
 
 func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (map[string]WorkspaceInventory, error) {
@@ -4835,19 +5050,19 @@ func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (m
 // over the configured origin.
 func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []RepositoryInput, preferOverride bool) (map[string]WorkspaceInventory, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
+	if err := rejectDuplicateRepositoryIDs(repositories); err != nil {
+		return nil, err
+	}
 	result := map[string]*WorkspaceInventory{}
-	for _, repository := range repositories {
-		if _, ok := result[repository.ID]; ok {
-			return nil, fmt.Errorf("duplicate snapshot repository ID %s", repository.ID)
-		}
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inventory, err := repositoryInventory(runner, repository, preferOverride)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if inventory.InPlaceOnly {
 			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout, &inventory.Notices)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			inventory.Untracked = make([]UntrackedPath, 0, len(paths))
 			for _, path := range paths {
@@ -4869,32 +5084,45 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 			}
 		}
 		result[repository.ID] = &inventory
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	deletionRoots, err := sessionTeardownRoots(runner, repositories)
 	if err != nil {
 		return nil, err
 	}
-	for _, repository := range repositories {
+	if err := eachRepository(repositories, func(repository RepositoryInput) error {
 		inventory, ok := result[repository.ID]
 		if !ok {
-			return nil, errors.New("missing session inventory")
+			return errors.New("missing session inventory")
 		}
-		if repository.Exclusions.Kind != ExclusionSourceCommits {
-			if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, repository.OriginOverride, deletionRoots); err != nil {
-				return nil, err
-			}
-		}
-		blockers, err := inventoryBlockers(inventory)
-		if err != nil {
-			return nil, err
-		}
-		inventory.Blockers = blockers
+		return finishSessionInventory(runner, repository, inventory, deletionRoots)
+	}); err != nil {
+		return nil, err
 	}
 	inventories := make(map[string]WorkspaceInventory, len(result))
 	for id, inventory := range result {
 		inventories[id] = *inventory
 	}
 	return inventories, nil
+}
+
+// finishSessionInventory adds to a repository's inventory what only the whole
+// session decides: the origins that the session's teardown, under
+// deletionRoots, removes, and the blockers.
+func finishSessionInventory(runner GitCommandRunner, repository RepositoryInput, inventory *WorkspaceInventory, deletionRoots []string) error {
+	if repository.Exclusions.Kind != ExclusionSourceCommits {
+		if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, deletionRoots); err != nil {
+			return err
+		}
+	}
+	blockers, err := inventoryBlockers(inventory)
+	if err != nil {
+		return err
+	}
+	inventory.Blockers = blockers
+	return nil
 }
 
 // RequireManagedSnapshotWithoutConsent is a read-only suspend preflight.
@@ -4921,7 +5149,7 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	gitDir, _, err := gitDirectories(runner, checkout)
+	gitDir, err := gitDirectory(runner, checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -4934,16 +5162,15 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 
 func sessionTeardownRoots(runner GitCommandRunner, repositories []RepositoryInput) ([]string, error) {
 	roots := []string{}
-	for _, repository := range repositories {
-		if !repository.Ownership.Raw {
-			repositoryRoots, err := teardownRoots(runner, repository.Checkout)
-			if err != nil {
-				return nil, err
-			}
-			roots = append(roots, repositoryRoots...)
+	err := eachRepository(repositories, func(repository RepositoryInput) error {
+		if repository.Ownership.Raw {
+			return nil
 		}
-	}
-	return roots, nil
+		repositoryRoots, err := teardownRoots(runner, repository.Checkout)
+		roots = append(roots, repositoryRoots...)
+		return err
+	})
+	return roots, err
 }
 
 func localFileOriginRoute(address string) (string, error) {
@@ -5055,8 +5282,21 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 		}
 		return route, true, nil
 	}
-	if snapshotIsAbsolute(address) || relativeLocalRemote(address) {
-		return gitJoin(repository, address), true, nil
+	if core.HomeRelativeGitURL(address) {
+		return address, true, nil
+	}
+	if snapshotIsAbsolute(address) || core.RelativeGitURL(core.ThisMachineOS(), address) {
+		// The route keeps the URL's spelling: Git adds suffixes to the
+		// text, so `source/.` must not become `source`.
+		anchor := repository
+		if !snapshotIsAbsolute(anchor) {
+			absolute, err := core.AbsolutePath(anchor)
+			if err != nil {
+				return "", false, err
+			}
+			anchor = absolute
+		}
+		return gitJoin(anchor, address), true, nil
 	}
 	return "", false, nil
 }
@@ -5117,27 +5357,33 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 // localOriginProviders is a local origin's object providers, or why they
 // are unavailable. Native Git expands recursive object providers. Retain
 // literal alternates routes too: canonical provider names alone hide
-// symlinks through teardown.
+// symlinks through teardown. repository is the directory to run Git in for
+// the repository Git's transport opens, and locations are the paths that
+// place that repository (the path Git opens, its Git directories and their
+// link); providers are where it stores and borrows objects.
 type localOriginProviders struct {
 	unavailable *string
+	repository  string
+	locations   []string
 	providers   []string
 	shallow     *string
 }
 
 func localOriginObjectProviders(runner GitCommandRunner, context string, origin string) (localOriginProviders, error) {
-	marker := origin
-	if checkpointIsDir(origin) {
-		exists, err := checkpointTryExists(gitJoin(origin, ".git"))
-		if err != nil {
-			return localOriginProviders{}, err
-		}
-		if exists {
-			marker = gitJoin(origin, ".git")
-		}
+	notInspected := func(err error) (localOriginProviders, error) {
+		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s: %w", origin, err)
+	}
+	marker, err := LocalTransportRepository(runner, LocalRegularFile, context, origin)
+	if err != nil {
+		return notInspected(err)
+	}
+	if marker == "" {
+		reason := "Git's transport opens no repository there"
+		return localOriginProviders{unavailable: &reason}, nil
 	}
 	output, err := runner.Run(context, &GitCommand{Arguments: []string{"rev-parse", "--resolve-git-dir", marker}})
 	if err != nil {
-		return localOriginProviders{}, err
+		return notInspected(err)
 	}
 	if output.Status != 0 {
 		reason := gitFailure("resolve local origin Git directory", &output).Error()
@@ -5145,8 +5391,25 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	}
 	private, err := absoluteGitPath(context, output.Stdout)
 	if err != nil {
-		return localOriginProviders{}, err
+		return notInspected(err)
 	}
+	// The remedy runs `git -C` in the repository, which a gitfile is not.
+	repository := strings.TrimSuffix(marker, "/.git")
+	if !checkpointIsDir(repository) {
+		repository = private
+	}
+	found, err := inspectLocalOriginProviders(runner, context, marker, private)
+	if err != nil {
+		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s; repair its objects/info/alternates, or make it independent with `git -C %s repack -a -d` and remove its alternates file, then retry: %w",
+			origin, core.PosixQuote(repository), err)
+	}
+	found.repository = repository
+	return found, nil
+}
+
+// inspectLocalOriginProviders is localOriginObjectProviders for the
+// repository Git's transport opens: marker, whose Git directory is private.
+func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker string, private string) (localOriginProviders, error) {
 	query := func(arguments ...string) ([]byte, error) {
 		output, err := runner.Run(context, &GitCommand{Arguments: append([]string{"--git-dir", private}, arguments...)})
 		if err != nil {
@@ -5157,29 +5420,32 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 		}
 		return output.Stdout, nil
 	}
-	// One Git process prints a line for each, in this order.
-	located, err := query("rev-parse", "--is-shallow-repository", "--git-common-dir",
-		"--git-path", "objects", "--git-path", "shallow")
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3297).
+	path := func(arguments ...string) (string, error) {
+		output, err := query(slices.Concat([]string{"rev-parse"}, arguments)...)
+		if err != nil {
+			return "", err
+		}
+		return absoluteGitPath(context, output)
+	}
+	shallowText, err := query("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	lines := bytes.Split(bytes.TrimSuffix(located, []byte("\n")), []byte("\n"))
-	if len(lines) != 4 {
-		return localOriginProviders{}, fmt.Errorf("git rev-parse printed %d lines for 4 local origin locations; a path holds a line break", len(lines))
-	}
 	var shallow *string
-	if string(lines[0]) == "true" {
-		path, err := absoluteGitPath(context, lines[3])
+	if string(bytes.TrimSpace(shallowText)) == "true" {
+		shallowPath, err := path("--git-path", "shallow")
 		if err != nil {
 			return localOriginProviders{}, err
 		}
-		shallow = &path
+		shallow = &shallowPath
 	}
-	common, err := absoluteGitPath(context, lines[1])
+	common, err := path("--git-common-dir")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	objects, err := absoluteGitPath(context, lines[2])
+	objects, err := path("--git-path", "objects")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
@@ -5199,9 +5465,9 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	}
 	slices.SortStableFunc(objectDirectories, checkpointPathCompare)
 	objectDirectories = slices.CompactFunc(objectDirectories, checkpointPathEqual)
-	var providers []string
-	for _, path := range []string{marker, private, common, objects} {
-		snapshotPathSetInsert(&providers, path)
+	var locations []string
+	for _, path := range []string{marker, private, common} {
+		snapshotPathSetInsert(&locations, path)
 	}
 	commondir := gitJoin(private, "commondir")
 	exists, err := checkpointTryExists(commondir)
@@ -5209,8 +5475,9 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 		return localOriginProviders{}, err
 	}
 	if exists {
-		snapshotPathSetInsert(&providers, commondir)
+		snapshotPathSetInsert(&locations, commondir)
 	}
+	var providers []string
 	for _, directory := range objectDirectories {
 		snapshotPathSetInsert(&providers, directory)
 		alternates := gitJoin(directory, "info/alternates")
@@ -5230,13 +5497,7 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 			snapshotPathSetInsert(&providers, gitJoin(directory, unquoted))
 		}
 	}
-	return localOriginProviders{providers: providers, shallow: shallow}, nil
-}
-
-type originRepository struct {
-	path           string
-	key            CheckoutKey
-	originOverride *string
+	return localOriginProviders{locations: locations, providers: providers, shallow: shallow}, nil
 }
 
 type originCandidate struct {
@@ -5260,20 +5521,14 @@ func snapshotTreesWithPaths(inventory *WorkspaceInventory) []snapshotTreeEntry {
 	return entries
 }
 
-func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory, originOverride *string, roots []string) error {
+func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory, roots []string) error {
 	inventory.OriginsRemovedByTeardown = nil
 	if inventory.Raw {
 		return nil
 	}
-	repositories := []originRepository{{checkout, inventory.Checkout, originOverride}}
-	for _, entry := range snapshotTreesWithPaths(inventory) {
-		for _, module := range entry.tree.InitializedSubmodules {
-			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
-			repositories = append(repositories, originRepository{gitJoin(entry.tree.sourceDirectory, module.Value.Path), key, nil})
-		}
-	}
+	trees := snapshotTreesWithPaths(inventory)
 	var candidates []originCandidate
-	for _, entry := range snapshotTreesWithPaths(inventory) {
+	for _, entry := range trees {
 		for _, origin := range entry.tree.uninitializedOrigins {
 			configKey := origin.configKey
 			candidates = append(candidates, originCandidate{
@@ -5283,37 +5538,63 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			})
 		}
 	}
-	for _, repository := range repositories {
-		output, err := runGit(runner, repository.path, []string{"remote", "get-url", "origin"}, nil)
-		if err != nil {
-			return err
-		}
-		if output.Status != 0 {
-			if repository.originOverride == nil {
-				continue
-			}
-			literalOverride, err := absoluteConfigURL(repository.path, *repository.originOverride)
-			if err != nil {
-				return err
-			}
-			output, err = runGit(runner, repository.path, []string{"ls-remote", "--get-url", literalOverride}, nil)
-			if err != nil {
-				return err
-			}
-		}
-		if output.Status != 0 {
-			return gitFailure("resolve effective origin", &output)
-		}
-		local, ok, err := localOriginRoute(repository.path, string(bytes.TrimSuffix(output.Stdout, []byte("\n"))))
-		if err != nil {
-			return err
-		}
+	addOrigin := func(path string, key CheckoutKey, effective string) error {
+		local, ok, err := localOriginRoute(path, effective)
 		if ok {
-			candidates = append(candidates, originCandidate{key: repository.key, route: local})
+			candidates = append(candidates, originCandidate{key: key, route: local})
+		}
+		return err
+	}
+	if inventory.ObservedOrigin != nil {
+		// Redaction can change which insteadOf rule matches. Teardown must
+		// preserve both the pack's object source and the restore destination.
+		source, err := inventory.originRemote.resolve(runner, checkout)
+		if err != nil {
+			return err
+		}
+		source, err = relocateOrigin(checkout, source)
+		if err != nil {
+			return err
+		}
+		if err := addOrigin(checkout, inventory.Checkout, source); err != nil {
+			return err
+		}
+		restore, err := (exclusionRemote{url: *inventory.ObservedOrigin}).resolve(runner, checkout)
+		if err != nil {
+			return err
+		}
+		if restore != source {
+			if err := addOrigin(checkout, inventory.Checkout, restore); err != nil {
+				return err
+			}
 		}
 	}
-	providerCache := map[string][]string{}
+	for _, entry := range trees {
+		for _, module := range entry.tree.InitializedSubmodules {
+			path := gitJoin(entry.tree.sourceDirectory, module.Value.Path)
+			output, err := runGit(runner, path, []string{"remote", "get-url", "origin"}, nil)
+			if err != nil {
+				return err
+			}
+			if output.Status != 0 {
+				continue
+			}
+			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
+			if err := addOrigin(path, key, core.GitOutputLine(string(output.Stdout))); err != nil {
+				return err
+			}
+		}
+	}
+	providerCache := map[string]localOriginProviders{}
 	for _, candidate := range candidates {
+		route, ok, err := gitTransportPath(runner, checkout, candidate.route)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		candidate.route = route
 		absolute, err := core.AbsolutePath(candidate.route)
 		if err != nil {
 			return err
@@ -5331,27 +5612,26 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			}))
 			continue
 		}
-		exists, err := checkpointTryExists(absolute)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			continue
-		}
-		cacheKey := gitComponentKey(absolute)
-		providers, cached := providerCache[cacheKey]
+		// Keyed by the route as spelled, which decides the repository.
+		found, cached := providerCache[candidate.route]
 		if !cached {
-			found, err := localOriginObjectProviders(runner, checkout, absolute)
+			found, err = localOriginObjectProviders(runner, checkout, candidate.route)
 			if err != nil {
-				return fmt.Errorf("cannot inspect local origin object storage at %s; repair its objects/info/alternates, or make it independent with `git -C %s repack -a -d` and remove its alternates file, then retry: %w",
-					absolute, core.PosixQuote(absolute), err)
+				return err
 			}
 			if found.unavailable != nil {
 				// Only an absent/unresolvable repository uses the existing
 				// offline policy. Errors after resolution must never
-				// masquerade as an empty provider set.
-				inventory.Notices = append(inventory.Notices, fmt.Sprintf("could not inspect local origin object storage at %s: %s", absolute, *found.unavailable))
-				providers = []string{}
+				// masquerade as an empty provider set. An origin whose path
+				// is gone is offline without a notice.
+				exists, err := checkpointTryExists(absolute)
+				if err != nil {
+					return err
+				}
+				if exists {
+					inventory.Notices = append(inventory.Notices, fmt.Sprintf("could not inspect local origin object storage at %s: %s", absolute, *found.unavailable))
+				}
+				found.providers = []string{}
 			} else {
 				// A local shallow server advertises tips without promising
 				// their parents. Never exclude using our fuller source
@@ -5360,11 +5640,32 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 				if found.shallow != nil {
 					inventory.Presence = append(inventory.Presence, scoped(candidate.key, *found.shallow))
 				}
-				providers = found.providers
 			}
-			providerCache[cacheKey] = providers
+			providerCache[candidate.route] = found
 		}
-		for _, provider := range providers {
+		// A repository placed in the teardown set has to move; one that
+		// only borrows objects from it can repack instead.
+		moved := false
+		for _, location := range found.locations {
+			canonical, targetIsRemoved, depends, err := teardownPathDependency(location, roots)
+			if err != nil {
+				return err
+			}
+			if depends {
+				inventory.OriginsRemovedByTeardown = append(inventory.OriginsRemovedByTeardown, scoped(candidate.key, OriginDependency{
+					ModuleURLKey:    candidate.moduleURLKey,
+					Route:           absolute,
+					CanonicalPath:   canonical,
+					TargetIsRemoved: targetIsRemoved,
+				}))
+				moved = true
+				break
+			}
+		}
+		if moved {
+			continue
+		}
+		for _, provider := range found.providers {
 			_, _, depends, err := teardownPathDependency(provider, roots)
 			if err != nil {
 				return err
@@ -5372,7 +5673,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			if !depends {
 				continue
 			}
-			canonicalOrigin, err := core.Canonicalize(absolute)
+			canonicalOrigin, err := core.Canonicalize(found.repository)
 			if err != nil {
 				return err
 			}
@@ -5467,13 +5768,13 @@ func problemLines(problems string) []string {
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
-	paths, err := untrackedPaths(runner, checkout)
+	paths, err := untrackedPaths(runner, checkout, nil)
 	unreadable, err := keepUnreadable(checkout, nil, err)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
 	// Keep inventorying independent scans even when one blocks capture.
-	submodules, err := inspectSnapshotSubmodules(runner, checkout, originOverride, !raw && !historyCutoff)
+	submodules, err := inspectSnapshotSubmodules(runner, checkout, key, originOverride, !raw && !historyCutoff)
 	if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5569,19 +5870,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		originMissing = output.Status != 0
 	}
-	hiddenEdits := []Scoped[string]{}
-	for _, path := range hidden {
-		hiddenEdits = append(hiddenEdits, scoped(key, path))
-	}
-	var observedOrigin *string
-	if originOverride != nil {
-		recorded, err := recordedOrigin(checkout, *originOverride)
-		if err != nil {
-			return WorkspaceInventory{}, err
-		}
-		observedOrigin = &recorded
-	}
-	operation, canAbort, err := operation(runner, checkout, key)
+	operation, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5599,18 +5888,33 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		uninitializedOrigins:           submodules.uninitializedOrigins,
 		submoduleUninspected:           submodules.submoduleUninspected,
 		OriginMissing:                  originMissing,
-		ObservedOrigin:                 observedOrigin,
+		ObservedOrigin:                 originOverride,
 		IntentToAdd:                    intent,
-		HiddenTrackedEdits:             hiddenEdits,
+		HiddenTrackedEdits:             scopePaths(key, hidden),
 		Operation:                      operation,
-		canAbortOperation:              canAbort,
 		Raw:                            raw,
 		RemoteRefsStale:                submodules.remoteRefsStale,
 	}, nil
 }
 
-func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, historyCutoff bool, preferOverride bool) (WorkspaceInventory, error) {
-	if !historyCutoff {
+func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, source ExclusionSource, preferOverride bool) (WorkspaceInventory, error) {
+	// Select the pack source and the origin shared by all worktrees together.
+	// An explicit source never depends on the checkout's configured origin.
+	var remote exclusionRemote
+	switch source.Kind {
+	case ExclusionSourceCommits:
+		originOverride = nil
+	case ExclusionSourceRemote:
+		absolute, err := absoluteConfigURL(checkout, source.Remote)
+		if err != nil {
+			return WorkspaceInventory{}, err
+		}
+		redacted, err := redactSnapshotURL(source.Remote)
+		if err != nil {
+			return WorkspaceInventory{}, err
+		}
+		originOverride, remote.url = &redacted, absolute
+	case ExclusionSourceOrigin:
 		inPlace, err := inPlaceOnlyMode(runner, checkout, ownership, originOverride)
 		if err != nil {
 			return WorkspaceInventory{}, err
@@ -5618,33 +5922,12 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		if inPlace {
 			return inPlaceOnlyInventory(runner, checkout, key)
 		}
-	}
-	// Restore shares the primary checkout's anchored origin with its linked
-	// worktrees, even when their source config contains a relative URL.
-	var restoreOrigin *string
-	if !historyCutoff {
-		primaryOrigin, err := configValues(runner, checkout, "remote.origin.url")
+		originOverride, remote, err = captureOrigin(runner, checkout, originOverride, preferOverride)
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
-		var origin *string
-		switch {
-		case preferOverride && originOverride != nil:
-			origin = originOverride
-		case len(primaryOrigin) > 0:
-			origin = &primaryOrigin[len(primaryOrigin)-1]
-		default:
-			origin = originOverride
-		}
-		if origin != nil {
-			absolute, err := absoluteConfigURL(checkout, *origin)
-			if err != nil {
-				return WorkspaceInventory{}, err
-			}
-			restoreOrigin = &absolute
-		}
 	}
-	originOverride = restoreOrigin
+	historyCutoff := source.Kind == ExclusionSourceCommits
 	raw := ownership.Raw
 	scope, err := worktreeScopeFor(runner, checkout, ownership)
 	if err != nil {
@@ -5672,6 +5955,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
+	result.originRemote = remote
 	if result.unreadable, err = unreadableTogether(checkout, result.unreadable, hidden); err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5703,7 +5987,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		}
 		nestedKey := nestedCheckoutKey(key, tree.relative)
 		inventory, err := inventoryCollect(runner, tree.directory, raw, children, nestedKey, originOverride, historyCutoff)
-		return NestedInventory{Path: tree.relative, Inventory: inventory}, err
+		return NestedInventory{Path: tree.relative, Inventory: inventory}, inNestedCheckout(tree.relative, err)
 	})
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -5727,7 +6011,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
-		if err := inventoryOriginDependencies(runner, checkout, &result, originOverride, teardown); err != nil {
+		if err := inventoryOriginDependencies(runner, checkout, &result, teardown); err != nil {
 			return WorkspaceInventory{}, err
 		}
 	}
@@ -5967,11 +6251,13 @@ func updateSubmodules(runner GitCommandRunner, checkout string, modules []Snapsh
 			return errCheckpointPrefixNotFound
 		}
 		parentDirectory := gitJoin(checkout, parent)
-		command := GitCommand{Arguments: []string{"--literal-pathspecs", "submodule", "update", "--init", "--", relative}}
-		if err := honorRepositorySSH(runner, parentDirectory, &command); err != nil {
-			return err
-		}
-		output, err := runner.Run(parentDirectory, &command)
+		// Git for Windows runs git submodule through MSYS sh and leaves `[`
+		// unquoted (compat/mingw.c, quote_arg_msys2), so MSYS globs a bare
+		// sub[0] into a sibling sub0. The magic prefix makes the word a
+		// pattern no checkout file can match (`:` is not a Windows file name
+		// character), and Git still reads the path literally.
+		command := GitCommand{Arguments: []string{"submodule", "update", "--init", "--", ":(literal)" + filepath.ToSlash(relative)}}
+		output, err := runNetworkGit(runner, parentDirectory, &command)
 		switch {
 		case err != nil:
 			*notices = append(*notices, fmt.Sprintf("submodule %s was not initialized: %v", module.Path, err))
@@ -6012,10 +6298,7 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 			},
 			Stdin: []byte(strings.Join(missing, "\n") + "\n"),
 		}
-		if err := honorRepositorySSH(runner, checkout, &command); err != nil {
-			return err
-		}
-		output, err := runner.Run(checkout, &command)
+		output, err := runNetworkGit(runner, checkout, &command)
 		if err != nil {
 			return err
 		}
@@ -6033,6 +6316,56 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 	return nil
 }
 
+// SettleRecordedOrigin gives the clone at destination the origin a snapshot
+// recorded, and reports whether it replaced the clone's own. Capture saves
+// the origin with credentials redacted; the seed keeps its URL as
+// configured. Keep an exact match or a seed whose redacted URL matches the
+// recording, including its push settings. A seed that fetches origin
+// settles it first, so it fetches the session's origin (#3335).
+func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded RecordedOrigin) (bool, error) {
+	origin := recorded.URL()
+	seeded, err := configuredOrigin(runner, destination)
+	if err != nil {
+		return false, err
+	}
+	if seeded != nil {
+		if *seeded == origin {
+			return false, nil
+		}
+		redacted, err := redactSnapshotURL(*seeded)
+		if err != nil {
+			return false, err
+		}
+		if redacted == origin {
+			return false, nil
+		}
+	}
+	// The seed's push URL and tracking refs describe the seed's remote. Keep
+	// neither under the session's origin: a push must not reach the old
+	// destination, and upstreams must not resolve to its commits.
+	unset, err := runGit(runner, destination, []string{"config", "--local", "--unset-all", "remote.origin.pushurl"}, nil)
+	if err != nil {
+		return false, err
+	}
+	// Exit 5: there was no push URL to remove.
+	if unset.Status != 0 && unset.Status != 5 {
+		return false, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
+	}
+	stale, err := seedOriginTrackingRefs(runner, destination)
+	if err != nil {
+		return false, err
+	}
+	if len(stale) > 0 {
+		if _, err := gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, stale, "remove the seed's origin tracking refs"); err != nil {
+			return false, err
+		}
+	}
+	if _, err := gitText(runner, destination, []string{"config", "--local", "--replace-all", "remote.origin.url", origin}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // RestoreWorkspaceSnapshot applies a snapshot once to the fresh clone
 // create_managed_clone made for this resume. The provisioner owns
 // initialization, baseline history and publication. On failure it discards
@@ -6047,6 +6380,13 @@ func RestoreWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapsho
 // location, so the seed, restore fetch and later fetches resolve the same
 // repository.
 func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string, originBase string) ([]string, error) {
+	return restoreWorkspaceSnapshotForSession(runner, snapshot, destination, originBase, nil)
+}
+
+// restoreWorkspaceSnapshotForSession is RestoreWorkspaceSnapshotAt for a
+// session's restore, which keeps the HEAD of a nested worktree's replaced
+// registration under the session's recovery refs.
+func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string, originBase string, session *string) ([]string, error) {
 	metadata := snapshot.Metadata
 	var recorded RecordedOrigin
 	if metadata.OriginURL != nil {
@@ -6054,7 +6394,7 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		recorded, err = ResolveRecordedOrigin(*metadata.OriginURL, originBase)
 		if err != nil {
 			return nil, fmt.Errorf("resolve snapshot origin %s against %s: %w",
-				core.RustDebugString(*metadata.OriginURL), originBase, err)
+				core.RustDebugString(core.DisplayURL(*metadata.OriginURL)), originBase, err)
 		}
 	}
 	if metadata.HistoryCutoff {
@@ -6065,49 +6405,8 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		if recorded == nil {
 			return nil, errors.New("snapshot is in-place-only; resume its raw checkout without restoring Git state")
 		}
-		origin := recorded.URL()
-		// Capture saved origin with credentials redacted; the seed keeps its
-		// URL as configured. Compare both redacted, so an unchanged origin
-		// keeps the seed's credentialed URL and its push settings.
-		seeded, err := runGit(runner, destination, []string{"config", "--get", "remote.origin.url"}, nil)
-		if err != nil {
+		if _, err := SettleRecordedOrigin(runner, destination, recorded); err != nil {
 			return nil, err
-		}
-		originChanged := seeded.Status != 0
-		if !originChanged {
-			redacted, err := redactSnapshotURL(strings.TrimRightFunc(checkpointLossy(seeded.Stdout), unicode.IsSpace))
-			if err != nil {
-				return nil, err
-			}
-			originChanged = redacted != origin
-		}
-		if originChanged {
-			// The seed's push URL and tracking refs describe the seed's
-			// remote. Keep neither under the session's origin: a push must
-			// not reach the old destination, and upstreams must not resolve
-			// to its commits.
-			unset, err := runGit(runner, destination, []string{"config", "--local", "--unset-all", "remote.origin.pushurl"}, nil)
-			if err != nil {
-				return nil, err
-			}
-			// Exit 5: there was no push URL to remove.
-			if unset.Status != 0 && unset.Status != 5 {
-				return nil, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
-			}
-			// Git's own listing goes back to Git byte for byte: a ref name
-			// may end in characters that text trimming would remove.
-			stale, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=delete %(refname)", "refs/remotes/origin/"}, nil, "list the seed's origin tracking refs")
-			if err != nil {
-				return nil, err
-			}
-			if len(stale) > 0 {
-				if _, err := gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, stale, "remove the seed's origin tracking refs"); err != nil {
-					return nil, err
-				}
-			}
-			if _, err := gitText(runner, destination, []string{"config", "--local", "--replace-all", "remote.origin.url", origin}); err != nil {
-				return nil, err
-			}
 		}
 	}
 	// Tracking refs for the restored origin arrive with the next fetch;
@@ -6131,7 +6430,18 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		if recorded != nil {
 			origin = recorded.URL()
 		}
-		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(origin), err)
+		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(core.DisplayURL(origin)), err)
+	}
+	// Before any ref or HEAD moves.
+	relatives := make([]string, 0, len(metadata.Worktrees))
+	for _, tree := range metadata.Worktrees {
+		if err := validateWorktreeRelativePath(tree.RelativePath); err != nil {
+			return nil, err
+		}
+		relatives = append(relatives, tree.RelativePath)
+	}
+	if err := forgetMissingNestedWorktrees(runner, destination, session, relatives); err != nil {
+		return nil, err
 	}
 	if err := removeSeedRefsInTheWay(runner, destination, metadata); err != nil {
 		return nil, err
@@ -6203,6 +6513,12 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 			if start, err = emptyCommit(runner, destination); err != nil {
 				return nil, err
 			}
+		}
+		if err := ensureNoSymlinkAncestors(destination, tree.RelativePath); err != nil {
+			return nil, err
+		}
+		if err := refuseRegisteredWorktreePath(runner, destination, tree.RelativePath); err != nil {
+			return nil, err
 		}
 		output, err := runner.Run(destination, &GitCommand{Arguments: []string{"worktree", "add", "--detach", "--", path, start}})
 		if err != nil {
@@ -6288,6 +6604,56 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 	return nil
 }
 
+// seedOriginTrackingRefs is an `update-ref --stdin` transaction that deletes
+// the seed origin's tracking refs, the refs the restored checkout, whose
+// configuration differs only in origin's URLs, would read as origin's
+// (#3326):
+//
+//   - every ref under `refs/remotes/origin/`, symbolic or not, whether or not
+//     origin's refspecs still map it;
+//   - elsewhere under `refs/remotes/`, a ref that origin's refspecs map, unless
+//     it is symbolic: a fetch writes no symbolic ref;
+//   - origin's cached HEAD, `refs/remotes/origin/HEAD`, even when it dangles,
+//     which for-each-ref does not list.
+//
+// Ref names stay the bytes Git printed, as none needs to be UTF-8.
+func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte, error) {
+	const cachedHead = "refs/remotes/origin/HEAD"
+	specs, err := ReadFetchRefspecs(runner, destination)
+	if err != nil {
+		return nil, err
+	}
+	head, err := runGit(runner, destination, []string{"symbolic-ref", "--quiet", cachedHead}, nil)
+	if err != nil {
+		return nil, err
+	}
+	var transaction []byte
+	switch head.Status {
+	case 0:
+		transaction = fmt.Appendf(transaction, "delete %s\n", cachedHead)
+	case 1:
+	default:
+		return nil, gitFailure("read the seed's cached origin HEAD", &head)
+	}
+	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(symref)%00%(refname)", "refs/remotes/"}, nil, "list the seed's origin tracking refs")
+	if err != nil {
+		return nil, err
+	}
+	for line := range bytes.Lines(listed) {
+		symref, name, ok := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
+		// The cached HEAD is in the transaction already; a transaction
+		// refuses two updates of one ref.
+		if !ok || (string(name) == cachedHead && head.Status == 0) {
+			continue
+		}
+		if strings.HasPrefix(string(name), "refs/remotes/origin/") ||
+			(len(symref) == 0 && len(core.FetchRefspecSources(specs["origin"], string(name))) > 0) {
+			transaction = fmt.Appendf(transaction, "delete %s\n", name)
+		}
+	}
+	return transaction, nil
+}
+
 // refDirectories yields the directories a ref's name lies in that could be refs
 // themselves, longest first: refs/heads/a for refs/heads/a/b.
 func refDirectories(name string) iter.Seq[string] {
@@ -6340,27 +6706,17 @@ func installSnapshotPack(runner GitCommandRunner, objectFormat string, pack stri
 	return nil
 }
 
-// RepairWorkspaceSnapshot is called by the provisioner after the staging
-// directory is renamed into place.
-func RepairWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string) error {
-	if len(snapshot.Metadata.Worktrees) == 0 {
-		return nil
-	}
-	arguments := []string{"worktree", "repair"}
+// RepairWorkspaceSnapshot relinks the recorded worktrees after publication.
+// For an in-place restore, from and destination are the same.
+func RepairWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot, from, destination string) error {
+	var paths []string
 	for _, tree := range snapshot.Metadata.Worktrees {
 		if err := validateWorktreeRelativePath(tree.RelativePath); err != nil {
 			return err
 		}
-		arguments = append(arguments, gitJoin(destination, tree.RelativePath))
+		paths = append(paths, tree.RelativePath)
 	}
-	output, err := runner.Run(destination, &GitCommand{Arguments: arguments})
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
-		return gitFailure("repair published nested worktrees", &output)
-	}
-	return nil
+	return RelinkWorktrees(runner, destination, from, destination, paths)
 }
 
 // storeStash adds commit to the top of refs/stash with message, as
@@ -6680,82 +7036,40 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 		return SafeBlockerResolution{}, err
 	}
 	var result SafeBlockerResolution
-	for _, input := range repositories {
+	if err := eachRepository(repositories, func(input RepositoryInput) error {
 		inventory := inventories[input.ID]
 		root, err := core.Canonicalize(input.Checkout)
 		if err != nil {
-			return SafeBlockerResolution{}, err
+			return err
 		}
 		type checkoutInventory struct {
 			path      string
+			relative  string
 			inventory WorkspaceInventory
 		}
-		checkouts := []checkoutInventory{{root, inventory}}
+		checkouts := []checkoutInventory{{root, "", inventory}}
 		for _, nested := range inventory.Worktrees {
-			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Inventory})
+			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Path, nested.Inventory})
 		}
 		for _, checkout := range checkouts {
-			modules, err := inspectSnapshotSubmodules(runner, checkout.path, nil, false)
+			modules, err := inspectSnapshotSubmodules(runner, checkout.path, checkout.inventory.Checkout, nil, false)
 			if err != nil {
-				return SafeBlockerResolution{}, err
+				return inNestedCheckout(checkout.relative, err)
 			}
-			indexes := []string{checkout.path}
+			indexes := []checkoutInventory{checkout}
 			for _, module := range modules.initialized {
-				indexes = append(indexes, core.Join(checkout.path, module.Path))
+				indexes = append(indexes, checkoutInventory{path: core.Join(checkout.path, module.Path), relative: nestedCheckoutKey(CheckoutKey{CheckoutPath: checkout.relative}, module.Path).CheckoutPath})
 			}
 			for _, index := range indexes {
-				sparse, err := sparseCheckoutEnabled(runner, index)
+				cleared, err := clearHiddenIndexFlags(runner, index.path)
 				if err != nil {
-					return SafeBlockerResolution{}, err
+					return inNestedCheckout(index.relative, err)
 				}
-				if sparse {
-					continue
-				}
-				hidden, err := HiddenTrackedPaths(runner, index)
-				if err != nil {
-					return SafeBlockerResolution{}, err
-				}
-				var paths []string
-				for _, path := range hidden {
-					if _, err := os.Lstat(core.Join(index, path)); err == nil {
-						paths = append(paths, path)
-					}
-				}
-				// NUL stdin avoids command-line size limits and preserves
-				// arbitrary Git paths.
-				var stdin []byte
-				for _, path := range paths {
-					if runtime.GOOS != "windows" {
-						// Unix paths go to Git as their raw bytes.
-						stdin = append(stdin, path...)
-					} else {
-						slashed, err := slashPath(path)
-						if err != nil {
-							return SafeBlockerResolution{}, err
-						}
-						stdin = append(stdin, slashed...)
-					}
-					stdin = append(stdin, 0)
-				}
-				if len(paths) == 0 {
-					continue
-				}
-				for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
-					output, err := runner.Run(index, &GitCommand{Arguments: []string{"update-index", flag, "-z", "--stdin"}, Stdin: slices.Clone(stdin)})
-					if err != nil {
-						return SafeBlockerResolution{}, err
-					}
-					if output.Status != 0 {
-						return SafeBlockerResolution{}, gitFailure("clear hidden index flags", &output)
-					}
-				}
-				for _, path := range paths {
-					result.ClearedHiddenPaths = append(result.ClearedHiddenPaths, core.Join(index, path))
-				}
+				result.ClearedHiddenPaths = append(result.ClearedHiddenPaths, cleared...)
 			}
 		}
 		if inventory.Raw {
-			continue
+			return nil
 		}
 		for _, entry := range inventory.UnrepresentedWorktrees {
 			tree := entry.Value
@@ -6765,8 +7079,67 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 			}
 			result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, reason))
 		}
+		return nil
+	}); err != nil {
+		return SafeBlockerResolution{}, err
 	}
 	return result, nil
+}
+
+// clearHiddenIndexFlags clears the skip-worktree and assume-unchanged flags
+// of the hidden tracked files present in the checkout at index, unless it is
+// sparse, and returns their paths.
+func clearHiddenIndexFlags(runner GitCommandRunner, index string) ([]string, error) {
+	sparse, err := sparseCheckoutEnabled(runner, index)
+	if err != nil {
+		return nil, err
+	}
+	if sparse {
+		return nil, nil
+	}
+	hidden, err := HiddenTrackedPaths(runner, index)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, path := range hidden {
+		if _, err := os.Lstat(core.Join(index, path)); err == nil {
+			paths = append(paths, path)
+		}
+	}
+	// NUL stdin avoids command-line size limits and preserves
+	// arbitrary Git paths.
+	var stdin []byte
+	for _, path := range paths {
+		if runtime.GOOS != "windows" {
+			// Unix paths go to Git as their raw bytes.
+			stdin = append(stdin, path...)
+		} else {
+			slashed, err := slashPath(path)
+			if err != nil {
+				return nil, err
+			}
+			stdin = append(stdin, slashed...)
+		}
+		stdin = append(stdin, 0)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
+		output, err := runner.Run(index, &GitCommand{Arguments: []string{"update-index", flag, "-z", "--stdin"}, Stdin: slices.Clone(stdin)})
+		if err != nil {
+			return nil, err
+		}
+		if output.Status != 0 {
+			return nil, gitFailure("clear hidden index flags", &output)
+		}
+	}
+	cleared := make([]string, 0, len(paths))
+	for _, path := range paths {
+		cleared = append(cleared, core.Join(index, path))
+	}
+	return cleared, nil
 }
 
 // ResolveWorkerSuspendBlockers runs ResolveSafeSuspendBlockers for the

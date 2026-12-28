@@ -16,10 +16,12 @@ import (
 
 type ec2ClaimEIPTestExecutor struct {
 	core.ProcessExecutor
-	responses   map[string]string
-	addressByID string
-	onCall      func(string)
-	calls       []string
+	responses map[string]string
+	// instanceResponses answers describe-instances for one instance ID.
+	instanceResponses map[string]string
+	addressByID       string
+	onCall            func(string)
+	calls             []string
 }
 
 func (e *ec2ClaimEIPTestExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
@@ -29,6 +31,14 @@ func (e *ec2ClaimEIPTestExecutor) Execute(cmd *core.CommandSpec) (core.CommandOu
 			e.onCall("describe-addresses")
 		}
 		return core.CommandOutput{Stdout: []byte(e.addressByID)}, nil
+	}
+	if len(cmd.Args) > 1 && cmd.Args[0] == "describe-instances" {
+		for id, response := range e.instanceResponses {
+			if strings.Contains(cmd.Args[1]+"&", "="+id+"&") {
+				e.calls = append(e.calls, "describe-instances")
+				return core.CommandOutput{Stdout: []byte(response)}, nil
+			}
+		}
 	}
 	for _, a := range cmd.Args {
 		if response, ok := e.responses[a]; ok {
@@ -96,7 +106,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		if err := saved.Save(root); err != nil {
 			t.Fatal(err)
 		}
-		got, err := claimEc2HostReplacement(t.Context(), r, "persisted", false, d)
+		got, err := claimEc2HostReplacement(t.Context(), r, op2, false, d)
 		if err != nil || got.Claimed {
 			t.Fatalf("destroyed: %+v %v", got, err)
 		}
@@ -105,7 +115,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 			t.Fatal(err)
 		}
 		exec.calls = nil
-		got, err = claimEc2HostReplacement(t.Context(), r, "persisted", false, d)
+		got, err = claimEc2HostReplacement(t.Context(), r, op2, false, d)
 		if err != nil || !got.Claimed || len(exec.calls) != 0 {
 			t.Fatalf("persisted: %+v calls=%v err=%v", got, exec.calls, err)
 		}
@@ -115,7 +125,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 			if err != nil || !changed {
 				t.Fatal(err)
 			}
-			blocked, err := claimEc2HostReplacement(t.Context(), r, "persisted", true, d)
+			blocked, err := claimEc2HostReplacement(t.Context(), r, op2, true, d)
 			if err != nil || blocked.Claimed {
 				t.Fatalf("phase %s: %+v %v", phase, blocked, err)
 			}
@@ -141,7 +151,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 				local.scheduleRecheck = func(_ string, delay time.Duration) { scheduled = delay }
 				local.suppress = func(string) { suppressed = true }
 				local.notify = func(s string) { notice = s }
-				got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, local)
+				got, err := claimEc2HostReplacement(t.Context(), r, op, true, local)
 				if err != nil || got.Claimed || (scheduled == 15*time.Second) != tc.schedule || suppressed != tc.suppress || !strings.Contains(notice, tc.notice) {
 					t.Fatalf("result=%+v err=%v delay=%v suppressed=%v notice=%s", got, err, scheduled, suppressed, notice)
 				}
@@ -165,7 +175,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		}
 		local := d
 		local.isAttached = func(context.Context, string) (bool, error) { return true, nil }
-		got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, local)
+		got, err := claimEc2HostReplacement(t.Context(), r, op, true, local)
 		if err != nil || got.Claimed {
 			t.Fatalf("%+v %v", got, err)
 		}
@@ -176,7 +186,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		}
 	})
 	t.Run("fresh confirmation", func(t *testing.T) {
-		got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+		got, err := claimEc2HostReplacement(t.Context(), r, op, true, d)
 		if err != nil || !got.Claimed {
 			t.Fatalf("claim: %+v %v", got, err)
 		}
@@ -198,7 +208,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		}
 	})
 	t.Run("same operation cannot reclaim", func(t *testing.T) {
-		got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+		got, err := claimEc2HostReplacement(t.Context(), r, op, true, d)
 		if err != nil || got.Claimed {
 			t.Fatalf("claim %+v %v", got, err)
 		}
@@ -458,7 +468,7 @@ func TestEc2ReplacementClaimsBeforePlacementFailure(t *testing.T) {
 	ec2ReplacementAWSFixture(t, exec)
 	d := ec2ClaimEIPDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return exec }, newID: func() (string, error) { return strings.Repeat("b", 32), nil }}
 	r := testRuntimeState(t)
-	result, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+	result, err := claimEc2HostReplacement(t.Context(), r, op, true, d)
 	if err != nil || !result.Claimed || result.Row.Phase != core.Ec2ReplacementPhaseFencing || len(result.Row.Placements) != 0 || result.Row.LastError == nil || !strings.Contains(*result.Row.LastError, "InvalidSubnetID.NotFound") {
 		t.Fatalf("claim: %+v %v", result, err)
 	}
@@ -483,5 +493,185 @@ func TestEc2ReplacementClaimsBeforePlacementFailure(t *testing.T) {
 	failed, _, err := runEc2ReplacementProvisionPhase(t.Context(), r, row, ec2ProvisionDeps{recordsRoot: root, configPath: config})
 	if err != nil || failed.Phase != core.Ec2ReplacementPhaseFailed || failed.LastError == nil || *failed.LastError != *result.Row.LastError {
 		t.Fatalf("provision: %+v %v", failed, err)
+	}
+}
+
+const (
+	renamedClaimSpotTerminated = `{"Reservations":[{"Instances":[{"InstanceId":"%s","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`
+	renamedClaimRunning        = `{"Reservations":[{"Instances":[{"InstanceId":"%s","State":{"Name":"running"}}]}]}`
+)
+
+// renamedClaimHost saves an active auto-replace Spot record whose Target is
+// the name the host had when it was created and returns its identity file.
+func renamedClaimHost(t *testing.T, root, op, createdAs, instance string) string {
+	t.Helper()
+	key := filepath.Join(root, op, "id_ed25519")
+	profile := "test-profile"
+	rec := controller.Ec2Record{Operation: op, Target: createdAs, Region: "region", Account: "123", AwsProfile: &profile, InstanceID: &instance, Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", InstanceTypes: []string{"m5"}, Zones: []string{"z1"}, CreatedZone: "z1"}}
+	if err := os.MkdirAll(filepath.Dir(key), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func renamedClaimMachine(host, key string) (core.MachineSsh, core.TargetTemplateSshPodman) {
+	ssh := core.SshConnection{Host: host, IdentityFile: &key}
+	return core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"},
+		core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+}
+
+func renamedClaimDeps(t *testing.T, root string, cfg core.Config, exec *ec2ClaimEIPTestExecutor) ec2ClaimEIPDeps {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "config.toml")
+	if err := cfg.SaveTo(config); err != nil {
+		t.Fatal(err)
+	}
+	ec2ReplacementAWSFixture(t, exec)
+	return ec2ClaimEIPDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return exec }, newID: func() (string, error) { return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", nil }}
+}
+
+// expectClaim claims operation's host and requires the replacement row to
+// belong to the lineage the record names.
+func expectClaim(t *testing.T, r *RuntimeState, op, lineage string, d ec2ClaimEIPDeps) {
+	t.Helper()
+	got, err := claimEc2HostReplacement(t.Context(), r, op, true, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Claimed || got.Row.TargetName != lineage || got.Row.OldOperation != op {
+		t.Fatalf("claim of %s: claimed=%v target=%q old operation=%q, want a claim of it under %q", op, got.Claimed, got.Row.TargetName, got.Row.OldOperation, lineage)
+	}
+}
+
+// The machine was renamed in the configuration after the host was created.
+// The record, the lock and the replacement row keep the lineage name, and the
+// termination recheck wakes the host by its operation.
+func TestEc2ReplacementClaimsAHostWhoseMachineWasRenamed(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	key := renamedClaimHost(t, root, op, "spot", "i-1")
+	cfg := core.DefaultConfig()
+	machine, template := renamedClaimMachine("example", key)
+	cfg.Machines["renamed"] = machine
+	cfg.Targets["spot"] = template
+	if id, ok := cfg.TemplateMachineID("spot"); !ok || id != "renamed" {
+		t.Fatalf("fixture: template resolves to machine %q (%v), want renamed", id, ok)
+	}
+	exec := &ec2ClaimEIPTestExecutor{responses: map[string]string{"describe-instances": fmt.Sprintf(renamedClaimSpotTerminated, "i-1")}}
+	d := renamedClaimDeps(t, root, cfg, exec)
+	r := testRuntimeState(t)
+
+	expectClaim(t, r, op, "spot", d)
+	if row, err := store.LoadEc2HostReplacementForOperation(op); err != nil || row == nil || row.TargetName != "spot" {
+		t.Fatalf("stored replacement: %+v %v", row, err)
+	}
+}
+
+// After a host was renamed, its old machine name can belong to a different
+// host, which also has its own lineage. Claiming one host never touches the
+// other.
+func TestEc2ReplacementDoesNotMixAReusedMachineNameWithTheRenamedHost(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op1, op2 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cccccccccccccccccccccccccccccccc"
+	key1 := renamedClaimHost(t, root, op1, "spot", "i-1")
+	key2 := renamedClaimHost(t, root, op2, "fresh", "i-2")
+	cfg := core.DefaultConfig()
+	machine1, template1 := renamedClaimMachine("example", key1)
+	cfg.Machines["renamed"] = machine1
+	cfg.Targets["spot"] = template1
+	machine2, template2 := renamedClaimMachine("example2", key2)
+	cfg.Machines["spot"] = machine2
+	cfg.Targets["fresh"] = template2
+	exec := &ec2ClaimEIPTestExecutor{instanceResponses: map[string]string{
+		"i-1": fmt.Sprintf(renamedClaimSpotTerminated, "i-1"),
+		"i-2": fmt.Sprintf(renamedClaimRunning, "i-2"),
+	}}
+	d := renamedClaimDeps(t, root, cfg, exec)
+	r := testRuntimeState(t)
+
+	t.Run("the host that took the old machine name", func(t *testing.T) {
+		got, err := claimEc2HostReplacement(t.Context(), r, op2, true, d)
+		if err != nil || got.Claimed {
+			t.Fatalf("claim: %+v %v", got, err)
+		}
+		for _, op := range []string{op1, op2} {
+			if dead, err := store.IsEc2OperationTerminated(op); err != nil || dead {
+				t.Fatalf("operation %s recorded as terminated (%v) %v", op, dead, err)
+			}
+		}
+	})
+	t.Run("the renamed host", func(t *testing.T) {
+		expectClaim(t, r, op1, "spot", d)
+	})
+	t.Run("replacement rows", func(t *testing.T) {
+		rows, err := store.ListInFlightEc2HostReplacements()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].OldOperation != op1 || rows[0].TargetName != "spot" {
+			t.Fatalf("rows: %+v", rows)
+		}
+	})
+}
+
+// The successor of a replaced host loses its Spot capacity while the
+// replacement of its predecessor still runs in the same lineage. The runner of
+// the successor retries its claim instead of dropping the wake, and never
+// drives the predecessor's row.
+func TestEc2ReplacementRetriesTheClaimOfASuccessorWhileThePredecessorIsReplaced(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	predecessor, successor := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cccccccccccccccccccccccccccccccc"
+	renamedClaimHost(t, root, predecessor, "spot", "i-1")
+	key := renamedClaimHost(t, root, successor, "spot", "i-2")
+	cfg := core.DefaultConfig()
+	machine, template := renamedClaimMachine("example", key)
+	cfg.Machines["renamed"] = machine
+	cfg.Targets["spot"] = template
+	exec := &ec2ClaimEIPTestExecutor{instanceResponses: map[string]string{"i-2": fmt.Sprintf(renamedClaimSpotTerminated, "i-2")}}
+	d := renamedClaimDeps(t, root, cfg, exec)
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "rep", OldOperation: predecessor, CompletedNewOperation: &successor, Phase: core.Ec2ReplacementPhaseResumingSessions, Account: "123", Region: "region", StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim %v %v", ok, err)
+	}
+	r := testRuntimeState(t)
+
+	got, err := claimEc2HostReplacement(t.Context(), r, successor, true, d)
+	if err != nil || got.Claimed || !got.Busy {
+		t.Fatalf("claim: %+v %v", got, err)
+	}
+	if dead, err := store.IsEc2OperationTerminated(successor); err != nil || dead {
+		t.Fatalf("successor recorded as terminated (%v) %v", dead, err)
+	}
+
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{recordsRoot: root, configPath: d.configPath, retryBaseBackoff: time.Hour, retryMaxBackoff: time.Hour, executorFactory: d.executorFactory, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
+	defer s.stop()
+	s.runOperation(t.Context(), successor, true)
+	s.wakes.mu.Lock()
+	wake := s.wakes.operations[successor]
+	retried := wake != nil && wake.retryTimer != nil
+	s.wakes.mu.Unlock()
+	if !retried {
+		t.Fatal("the successor's wake was dropped, not retried")
+	}
+	if current, err := store.LoadEc2HostReplacement("spot"); err != nil || current == nil || current.ReplacementID != "rep" || current.Phase != core.Ec2ReplacementPhaseResumingSessions {
+		t.Fatalf("the predecessor's row changed: %+v %v", current, err)
 	}
 }

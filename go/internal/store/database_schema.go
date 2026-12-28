@@ -6822,6 +6822,165 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older session writers name columns, preserving nullable
+	// placement_loss. Their worker state updates also fire the clearing trigger.
+	// An older daemon does not clear it when a save releases the target
+	// (replaceTargetsWithParent), so at worst the loss stays until the next
+	// Resume reaches a worker. Sessions that failed for a missing target
+	// before this revision stay NULL until Resume or a new observation
+	// (#3213): their fault history cannot tell a lost target from a worker's
+	// harness fault without reading their whole event history.
+	if version < placementLossRevision {
+		if err := migratePlacementLoss(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: a value revision 236 already defines, given to Lost
+	// sessions that a build before it marked for a missing target. Their
+	// failure fact says so while its text is still last_error; nothing else
+	// in their row does. A Lost session has no live checkout, so the value
+	// changes only that the daemon may discard the record, which that fact
+	// already allowed. Error sessions carry no such fact (#3213). sessions and
+	// session_failure_facts hold one row per session.
+	if version < lostPlacementLossRevision {
+		if err := migrateLostPlacementLoss(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older builds name their columns in every INSERT and SELECT
+	// of materialized_accepted_commands, so they ignore the new nullable column
+	// and leave it NULL (kind unknown) on the rows they write. The migration
+	// gives the kind to the shell commands and /clears still open at the
+	// upgrade (see migrateAcceptedCommandKind).
+	if version < acceptedCommandKindRevision {
+		if err := migrateAcceptedCommandKind(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: the four nullable columns are projection bookkeeping that
+	// older builds neither read nor name. Each ordinal is trusted only at the
+	// frontier whose digest it records, and an older daemon advances the
+	// frontier without restamping them, so after it a reader counts every
+	// event through the frontier, as before this revision. O(1) DDL; the
+	// rows from before it read the same way.
+	if version < harnessTouchRevision {
+		if err := migrateHarnessTouch(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older builds neither read nor name the new table. Its row
+	// counts only for the generation it names, and an older daemon publishes
+	// a newer generation without one, so that generation reads as before this
+	// revision: as the harness and profile the session names. The mirrors
+	// from before it take the session's harness and profile now, which is
+	// what every reader used for them until now (see migrateMirrorCapture).
+	if version < mirrorCaptureRevision {
+		if err := migrateMirrorCapture(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older writers ignore this table. The next writer that
+	// publishes a generation advances it even after an older writer ran.
+	if version < writerGenerationRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS writer_generation (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+            generation INTEGER NOT NULL CHECK(generation > 0)
+        ) STRICT;
+        INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, writerGenerationRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	// Older daemons can replace a worker without updating its launch provider.
+	// A staged profile alone does not tell us which provider was launched.
+	if version < launchedAwsProviderRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, table := range []string{"sessions", "worker_restart_intents"} {
+			if has, err := tableHasColumn(tx, table, "launched_aws_provider"); err != nil {
+				return err
+			} else if !has {
+				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN launched_aws_provider TEXT"); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;`, launchedAwsProviderRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older writers omit the column. Only BeginSessionDestroy
+	// records intent, since existing session state cannot establish it.
+	if version < destroyStartedRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		present, err := tableHasColumn(tx, "sessions", "destroy_started")
+		if err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN destroy_started INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, destroyStartedRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	// Breaking, O(1): an older daemon would ignore a durable cancellation
+	// and continue the suspend during recovery.
+	if version < closingCancelRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, closingCancelRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -6947,6 +7106,176 @@ func goneSessionRowsV188SQL(gone string) string {
 func goneSessionRowsV189SQL(gone string) string {
 	return goneSessionRowsV188SQL(gone) + ` DELETE FROM decision_card_appends WHERE session_id = ` + gone + `.session_id;
  DELETE FROM decision_cards WHERE session_id = ` + gone + `.session_id;`
+}
+
+// migratePlacementLoss is revision 236: sessions record a confirmed missing
+// target, and a worker state clears it.
+func migratePlacementLoss(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "sessions", "placement_loss")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN placement_loss TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS clear_placement_loss
+        AFTER UPDATE OF state ON sessions
+        WHEN NEW.placement_loss IS NOT NULL AND NEW.state IN ('running', 'disconnected', 'checkpointing', 'parked')
+        BEGIN
+            UPDATE sessions SET placement_loss=NULL WHERE session_id=NEW.session_id;
+        END;
+        INSERT INTO schema_migrations(version, applied_at)
+            VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, placementLossRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateLostPlacementLoss is revision 237: a Lost session whose current
+// failure fact records a missing target records it as its placement loss.
+func migrateLostPlacementLoss(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(fmt.Sprintf(`UPDATE sessions SET placement_loss='%[2]s'
+        WHERE state='lost' AND placement_loss IS NULL
+          AND EXISTS (SELECT 1 FROM session_failure_facts f WHERE f.session_id=sessions.session_id
+              AND f.kind='%[2]s' AND sessions.last_error IS NOT NULL AND f.text = sessions.last_error);
+        INSERT INTO schema_migrations(version, applied_at)
+            VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, lostPlacementLossRevision, core.SessionFailureTargetMissing)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// acceptedCommandKindKeyedRows pairs the kinds whose acceptance leaves a
+// transcript row keyed by the command ID with the prefix of that row's stable
+// ID. Only a command's CommandQueued projection writes such a row, so for
+// these two kinds the row is exact evidence of the kind.
+var acceptedCommandKindKeyedRows = []struct {
+	prefix string
+	kind   core.RelayCommandKind
+}{
+	{core.UserShellItemPrefix, core.RelayCommandKindRunUserShell},
+	{core.ClearContextQueuedItemPrefix, core.RelayCommandKindClearContext},
+}
+
+// backfillOpenAcceptedCommandKindSQL gives the kind to a row that is still
+// open. A settled row is never read for its kind, so it stays NULL; the
+// lookup is a primary-key seek of materialized_transcript_items.
+const backfillOpenAcceptedCommandKindSQL = `UPDATE materialized_accepted_commands SET command_kind = ?1
+ WHERE discarded = 0 AND terminal_ordinal IS NULL AND command_kind IS NULL
+ AND EXISTS (SELECT 1 FROM materialized_transcript_items t
+  WHERE t.session_id = materialized_accepted_commands.session_id
+  AND t.stable_id = ?2 || materialized_accepted_commands.command_id)`
+
+// migrateAcceptedCommandKind is revision 238: an accepted command row records
+// the kind of command it accepted. A mirror restore settles the open control
+// commands of the kinds it knows, so the migration gives the kind to the rows
+// still open at the upgrade where the transcript says exactly what they are:
+// a shell command and a /clear each keep a row keyed by their command ID.
+// The other control kinds leave no such row, so an open one stays NULL (kind
+// not known, never settled) by design, as does every settled or discarded
+// row. Re-running it changes only rows with no kind.
+func migrateAcceptedCommandKind(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "materialized_accepted_commands", "command_kind")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE materialized_accepted_commands ADD COLUMN command_kind TEXT"); err != nil {
+			return err
+		}
+	}
+	for _, keyed := range acceptedCommandKindKeyedRows {
+		if _, err := tx.Exec(backfillOpenAcceptedCommandKindSQL, string(keyed.kind), keyed.prefix); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, acceptedCommandKindRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateHarnessTouch is revision 239: materialized_sessions records the
+// ordinal of the last projected event that may have reached the harness
+// (harnessTouchAt). A store from before it never told those events apart, so
+// its rows record none, and every event through their frontier counts.
+func migrateHarnessTouch(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, column := range []string{
+		"harness_touch_ordinal INTEGER", "harness_touch_digest TEXT",
+		"harness_touch_base_ordinal INTEGER", "harness_touch_base_digest TEXT",
+	} {
+		name, _, _ := strings.Cut(column, " ")
+		present, err := tableHasColumn(tx, "materialized_sessions", name)
+		if err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE materialized_sessions ADD COLUMN " + column); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, harnessTouchRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateMirrorCapture is revision 240: session_mirror_captures records the
+// harness and profile under which the session published its mirror
+// generation, the ones whose worker wrote its native history. A mirror from
+// before it gets the session's harness and profile at the upgrade: readers
+// assumed them until now, and recording them keeps a later change of the
+// session's profile from changing the mirror's. O(sessions) on narrow rows.
+func migrateMirrorCapture(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_mirror_captures (
+            session_id TEXT PRIMARY KEY REFERENCES session_mirrors(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL,
+            harness_kind TEXT NOT NULL,
+            profile_id TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO session_mirror_captures(session_id, generation, harness_kind, profile_id)
+            SELECT m.session_id, m.generation, s.harness_kind, s.last_profile
+            FROM session_mirrors m JOIN sessions s ON s.session_id=m.session_id;
+        INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, mirrorCaptureRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateAdoptedWorkspaceGuess is revision 228: sessions keep the workspace

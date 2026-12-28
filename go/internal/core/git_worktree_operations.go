@@ -1,13 +1,11 @@
 package core
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"syscall"
 )
 
 // Git counts a branch as checked out in a worktree not only when the
@@ -45,9 +43,95 @@ var WorktreeStateFiles = []string{
 	"rebase-apply/head-name", "rebase-merge/head-name", "rebase-merge/update-refs", "BISECT_START",
 }
 
+// WorktreeBranches relates Git's worktree list, which reports the resolved
+// HEAD of each checkout, to the names a rebase or bisect may have recorded.
+// Compare full names exactly. core.ignorecase cannot identify ref aliases.
+type WorktreeBranches struct {
+	read      func([]string, string) ([]byte, error)
+	Checkouts map[string]int
+	targets   map[string]string
+	aliases   map[string][]string
+}
+
+// ReadWorktreeBranches reads the worktree and branch lists once per check
+// or restore pass. Ref names cannot contain newlines but need not be UTF-8.
+// Git 2.31 has no worktree list -z.
+func ReadWorktreeBranches(run func([]string, string) (CommandOutput, error)) (*WorktreeBranches, error) {
+	read := func(args []string, purpose string) ([]byte, error) {
+		out, err := run(args, purpose)
+		if err != nil {
+			return nil, err
+		}
+		if out.Status == 1 && args[0] == "symbolic-ref" {
+			return nil, nil // not a symbolic ref
+		}
+		if out.Status != 0 {
+			return nil, fmt.Errorf("%s failed with status %d: %s", purpose, out.Status, RedactGitDiagnostic(strings.TrimSpace(fromUTF8Lossy(out.Stderr))))
+		}
+		return out.Stdout, nil
+	}
+	worktrees, err := read([]string{"worktree", "list", "--porcelain"}, "list worktree branches")
+	if err != nil {
+		return nil, err
+	}
+	refs, err := read([]string{"for-each-ref", "--format=%(refname)%00%(symref)", "refs/heads/"}, "list branch aliases")
+	if err != nil {
+		return nil, err
+	}
+	b := &WorktreeBranches{
+		read: read, Checkouts: map[string]int{},
+		targets: map[string]string{}, aliases: map[string][]string{},
+	}
+	for line := range strings.SplitSeq(string(worktrees), "\n") {
+		if ref, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "branch "); ok {
+			b.Checkouts[ref]++
+		}
+	}
+	for line := range strings.SplitSeq(string(refs), "\n") {
+		name, target, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\x00")
+		if !ok {
+			continue
+		}
+		// %(symref) names the final target even through a chain.
+		if target == "" {
+			target = name
+		} else {
+			b.aliases[target] = append(b.aliases[target], name)
+		}
+		b.targets[name] = target
+	}
+	return b, nil
+}
+
+// Resolve follows a branch to its full target. Ask Git about unlisted
+// names because for-each-ref omits symbolic refs to unborn branches.
+func (b *WorktreeBranches) Resolve(ref string) (string, error) {
+	if target, ok := b.targets[ref]; ok {
+		return target, nil
+	}
+	out, err := b.read([]string{"symbolic-ref", "--quiet", ref}, "resolve worktree branch")
+	if err != nil {
+		return "", err
+	}
+	if len(out) == 0 {
+		return ref, nil
+	}
+	return strings.TrimRight(string(out), "\r\n"), nil
+}
+
+// Holding returns the worktrees whose operations name the resolved ref
+// directly or through a symbolic branch. An unborn alias is not listed.
+func (b *WorktreeBranches) Holding(dirs []WorktreeGitDir, ref, resolved string) []WorktreeGitDir {
+	aliases := b.aliases[resolved]
+	if _, listed := b.targets[ref]; !listed && ref != resolved {
+		aliases = append(aliases, ref)
+	}
+	return WorktreeGitDirsHolding(dirs, resolved, aliases...)
+}
+
 // WorktreeGitDirsHolding is the worktrees of dirs whose unfinished rebase or
-// bisect holds ref, a full ref name.
-func WorktreeGitDirsHolding(dirs []WorktreeGitDir, ref string) []WorktreeGitDir {
+// bisect holds ref, a full ref name, or one of its aliases.
+func WorktreeGitDirsHolding(dirs []WorktreeGitDir, ref string, aliases ...string) []WorktreeGitDir {
 	var holding []WorktreeGitDir
 	for _, dir := range dirs {
 		// `git worktree list` leaves out a registration whose gitdir file is
@@ -55,7 +139,7 @@ func WorktreeGitDirsHolding(dirs []WorktreeGitDir, ref string) []WorktreeGitDir 
 		if dir.Linked && len(dir.GitDirFile) == 0 {
 			continue
 		}
-		if dir.holds(ref) {
+		if dir.holds(ref) || slices.ContainsFunc(aliases, dir.holds) {
 			holding = append(holding, dir)
 		}
 	}
@@ -130,7 +214,7 @@ func ReadLocalWorktreeGitDirs(common string) ([]WorktreeGitDir, error) {
 	// its last registration, and a registration can go at any moment. A file
 	// below one that is gone, or below a file, is missing.
 	entries, err := os.ReadDir(registrations)
-	if localMissing(err) {
+	if PathAbsent(err) {
 		return dirs, nil
 	}
 	if err != nil {
@@ -152,13 +236,13 @@ func readLocalWorktreeGitDir(path string, linked bool) (WorktreeGitDir, error) {
 		_, err := os.Stat(filepath.Join(path, name))
 		if err == nil {
 			dir.Files[name] = nil
-		} else if !localMissing(err) {
+		} else if !PathAbsent(err) {
 			return WorktreeGitDir{}, fmt.Errorf("check %s: %w", filepath.Join(path, name), err)
 		}
 	}
 	read := func(name string) ([]byte, bool, error) {
 		content, err := os.ReadFile(filepath.Join(path, name))
-		if err != nil && !localMissing(err) {
+		if err != nil && !PathAbsent(err) {
 			return nil, false, fmt.Errorf("read %s: %w", filepath.Join(path, name), err)
 		}
 		return content, err == nil, nil
@@ -180,9 +264,4 @@ func readLocalWorktreeGitDir(path string, linked bool) (WorktreeGitDir, error) {
 		dir.GitDirFile = content
 	}
 	return dir, nil
-}
-
-// localMissing is whether nothing is at a path, including below a file.
-func localMissing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }

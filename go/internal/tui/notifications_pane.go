@@ -110,6 +110,7 @@ type NotificationsPane struct {
 // wrappedText is one card text's wrapped rows, grouped by source line, with
 // the source line each group wraps.
 type wrappedText struct {
+	lines   []chat.MarkdownLine
 	logical []string
 	parts   []chat.SelectableText
 	rows    int
@@ -502,8 +503,11 @@ func (d *DashboardState) priorityCanSuspend(entry *NotificationEntry) bool {
 }
 
 func (d *DashboardState) priorityCanResume(entry *NotificationEntry) bool {
-	return entry != nil && entry.item.Kind == core.PriorityKindElicitation &&
-		d.PaneSessionIsSuspended(d.notificationFormDestination(entry))
+	if entry == nil || entry.item.Kind != core.PriorityKindElicitation {
+		return false
+	}
+	id := d.notificationFormDestination(entry)
+	return d.PaneSessionIsSuspended(id) && d.verdict(id).Resume.Offered()
 }
 
 // --- Single-owner Priority action flights ---
@@ -579,13 +583,13 @@ func (d *DashboardState) ApplyPriorityActionResult(
 	if err != nil {
 		delete(d.notifications.priorityActionFlights, key)
 		if request.Action == core.PriorityActionAcknowledgeWork {
-			d.SetFailureNotice(l10n.F("Could not acknowledge work complete for %s: %s", d.sessionNoticeName(request.SessionID), err.Error()))
+			d.SetFailureNotice(l10n.F("Could not acknowledge work complete for %s: %s", d.sessionNoticeName(request.SessionID), client.FailureText(err)))
 		} else {
 			if d.notifications.priorityActionErrors == nil {
 				d.notifications.priorityActionErrors = map[string]string{}
 			}
-			d.notifications.priorityActionErrors[request.ItemID] = err.Error()
-			d.SetFailureNotice(l10n.F("Could not dismiss notification for %s: %s", d.sessionNoticeName(request.SessionID), err.Error()))
+			d.notifications.priorityActionErrors[request.ItemID] = client.FailureText(err)
+			d.SetFailureNotice(l10n.F("Could not dismiss notification for %s: %s", d.sessionNoticeName(request.SessionID), client.FailureText(err)))
 		}
 		return true
 	}
@@ -878,32 +882,44 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 
 // NotificationReplyFinished: a durable prompt outcome belongs to its
 // original session and command, even when another notification has
-// replaced the displayed card. A nil result is Rust's Ok(()); a non-nil one
+// replaced the displayed card. A nil result means acceptance. An error
 // carries the failure text. It reports whether the command belonged to a
 // pending detached reply and whether a live Priority card still owns that
 // exact draft key for in-pane recovery.
 func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) (settled, recoverableInCard bool) {
+	return d.settleNotificationReply(sessionID, commandID, result, false)
+}
+
+// NotificationReplySaved retires a refused reply the daemon saved as a draft.
+// It needs neither a local retry copy nor an entry in sent history.
+func (d *DashboardState) NotificationReplySaved(sessionID, commandID string) bool {
+	settled, _ := d.settleNotificationReply(sessionID, commandID, nil, true)
+	return settled
+}
+
+func (d *DashboardState) settleNotificationReply(sessionID, commandID string, failure error, saved bool) (bool, bool) {
 	draftKey, reply, index := d.findPendingReply(sessionID, commandID)
 	if reply == nil {
 		return false, false
 	}
 	pending := reply.pending[index]
 	reply.pending = slices.Delete(reply.pending, index, index+1)
-	if result == nil {
+	reply.error = nil
+	if failure != nil {
+		message := failure.Error()
+		reply.keepUnsent(pending.text, &message)
+		d.revealNotificationReplyError(draftKey)
+	} else {
 		if reply.editor.SingleLinePromptText() == pending.text {
 			reply.editor.ClearDraft()
 		}
-		reply.editor.RecordPromptHistory(pending.text)
-		reply.editor.RequestSessionHistory()
 		reply.recoverable = slices.DeleteFunc(reply.recoverable, func(unsent RecoverableReply) bool {
 			return unsent.text == pending.text
 		})
-		reply.error = nil
-	} else {
-		message := result.Error()
-		reply.keepUnsent(pending.text, &message)
-		reply.error = nil
-		d.revealNotificationReplyError(draftKey)
+		if !saved {
+			reply.editor.RecordPromptHistory(pending.text)
+			reply.editor.RequestSessionHistory()
+		}
 	}
 	recoverable := d.hasQuickReplyDraft(draftKey)
 	d.pruneNotificationReplies()
@@ -1087,16 +1103,56 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 
 // wrapNotificationText wraps text to width, with prefix before the first line.
 func wrapNotificationText(prefix, text string, width int) wrappedText {
-	var wrapped wrappedText
-	for i, md := range chat.MarkdownLines(core.SanitizeTerminalText(text), width, chat.Style{}) {
-		line := md.Line
-		if i == 0 && prefix != "" {
-			line.Spans = append([]chat.Span{chat.RawSpan(prefix)}, line.Spans...)
+	return rewrapNotificationText(prefix, text, width, nil)
+}
+
+// lineIndex keeps one representative per styled line. Repeated lines, even
+// in different styles, must not make each lookup scan all earlier copies.
+func (w *wrappedText) lineIndex() map[uint64][]int {
+	byHash := make(map[uint64][]int, len(w.lines))
+	for i, line := range w.lines {
+		h := line.Hash()
+		if w.matchingPart(line, byHash[h]) == nil {
+			byHash[h] = append(byHash[h], i)
 		}
-		part := chat.NewSelectableStyledText(line, width, md.ContinuationIndent)
-		wrapped.rows += len(part.Rows())
-		wrapped.parts = append(wrapped.parts, part)
-		wrapped.logical = append(wrapped.logical, line.String())
+	}
+	return byHash
+}
+
+func (w *wrappedText) matchingPart(line chat.MarkdownLine, candidates []int) *chat.SelectableText {
+	for _, i := range candidates {
+		if line.Equal(w.lines[i]) {
+			return &w.parts[i]
+		}
+	}
+	return nil
+}
+
+// Parse the whole document, since even a single newline can change a block.
+// At the same width, identical styled logical lines keep their wrapped rows
+// and copy boundaries, even when a new error shifts them down the card.
+func rewrapNotificationText(prefix, text string, width int, old *wrappedText) wrappedText {
+	var byHash map[uint64][]int
+	if old != nil {
+		byHash = old.lineIndex()
+	}
+	lines := chat.MarkdownLines(core.SanitizeTerminalText(text), width, chat.Style{})
+	if prefix != "" {
+		lines[0].Spans = append([]chat.Span{chat.RawSpan(prefix)}, lines[0].Spans...)
+	}
+	wrapped := wrappedText{lines: lines, parts: make([]chat.SelectableText, len(lines)), logical: make([]string, len(lines))}
+	for i, line := range lines {
+		wrapped.logical[i] = line.String()
+		var part *chat.SelectableText
+		if old != nil {
+			part = old.matchingPart(line, byHash[line.Hash()])
+		}
+		if part != nil {
+			wrapped.parts[i] = *part
+		} else {
+			wrapped.parts[i] = chat.NewSelectableStyledText(line.Line, width, line.ContinuationIndent)
+		}
+		wrapped.rows += len(wrapped.parts[i].Rows())
 	}
 	return wrapped
 }

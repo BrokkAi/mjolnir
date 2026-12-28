@@ -72,6 +72,15 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 }
 
 func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
+	checkRollbackAfterPublication(t, false)
+}
+
+func TestSuspendRecoversClosingCancellationAfterPublication(t *testing.T) {
+	checkRollbackAfterPublication(t, true)
+}
+
+func checkRollbackAfterPublication(t *testing.T, localCancel bool) {
+	t.Helper()
 	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
@@ -88,7 +97,11 @@ func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
 	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
 	requireNoError(t, err)
 	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, false))
-	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), core.ProcessExecutor{}))
+	if localCancel {
+		requireNoError(t, store.RecordClosingCancelRequested(controller.State.Sessions.Index(id)))
+	} else {
+		requireNoError(t, attempt.recordRestart(errors.New("cancelled"), core.ProcessExecutor{}))
+	}
 	_, err = store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
@@ -160,13 +173,8 @@ func lifecycleBFieldsFile(t *testing.T) ([]byte, checkpoint.ManifestFile) {
 	}
 }
 
-func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
-	skipLocalBareOnWindows(t)
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	ctx := context.Background()
+func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperation) {
+	t.Helper()
 	directory := t.TempDir()
 	id := "move-clean-receipt"
 	controller, root := interruptedLocalSuspendFixture(t, directory, id)
@@ -208,6 +216,17 @@ func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
 	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
+	return controller, id, operation
+}
+
+func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	controller, id, operation := cleanMoveCaptureFixture(t)
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	admission := store.SessionAdmission(id)

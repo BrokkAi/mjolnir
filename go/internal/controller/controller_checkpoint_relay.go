@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -14,7 +15,7 @@ import (
 
 // `source_relay` is the connection a Move holds on its source. When it
 // holds none yet, this leases one and keeps it for the caller.
-func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay, capture *core.SuspendCapture) error {
+func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay, capture *core.SuspendCapture, heldSync *core.ProjectMemorySyncGuard) error {
 	retained := sourceRelay.owner()
 	_, err := store.RunWithOwner(ctx, admission, sessionID, "prepare move source checkpoint", executor, retained,
 		func(ctx context.Context) (struct{}, error) {
@@ -69,11 +70,30 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			if executor.CancellationRequested() || operation.CancellationRequested {
 				return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
 			}
+			// A running sync reads the worker over its own connection, which
+			// the relay lease does not end. Join it before the replacement
+			// stops the worker; the replacement happens once, because the
+			// checkpoint-only source is recorded before it.
+			if manager != nil && heldSync == nil {
+				var guard *core.ProjectMemorySyncGuard
+				err := suspendResumableWork(executor, syncHeldAdmissionLabel, func() error {
+					var err error
+					guard, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+					return err
+				})
+				defer guard.Release()
+				if err != nil {
+					return struct{}{}, err
+				}
+				if executor.CancellationRequested() || operation.CancellationRequested {
+					return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
+				}
+			}
 			operation.SourceCheckpointOnly = true
 			if err := store.SaveMoveOperation(operation); err != nil {
 				return struct{}{}, err
 			}
-			executor.NotifyNotice("Recovering source data without starting its old harness")
+			executor.NotifyNotice(l10n.Msg("Recovering source data without starting its old harness"))
 			launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
 			if err != nil {
 				return struct{}{}, err

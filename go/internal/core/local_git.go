@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -18,12 +18,35 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
+
+// GitStatusProblem is empty when Git read the checkout.
+type GitStatusProblem string
+
+const (
+	GitStatusPlainFolder      GitStatusProblem = "plain_folder"
+	GitStatusBareRepository   GitStatusProblem = "bare_repository"
+	GitStatusDubiousOwnership GitStatusProblem = "dubious_ownership"
+	GitStatusUnreadable       GitStatusProblem = "unreadable"
+)
+
+func (p GitStatusProblem) MessageIn(l l10n.Localizer) string {
+	switch p {
+	case "":
+		return ""
+	case GitStatusPlainFolder:
+		return l.T("Not a Git checkout")
+	default:
+		if refusal, ok := p.checkoutRefusal(); ok {
+			return refusal.MessageIn(l)
+		}
+		return l.T("Git could not read this checkout.")
+	}
+}
 
 // SessionGitStatus is what a session's checkout looks like right now: the
 // branch, how far it is from its upstream, and the files that differ from
@@ -32,7 +55,8 @@ import (
 type SessionGitStatus struct {
 	Checkout string `json:"checkout"`
 	// The branch name, `detached HEAD`, or a short reason there is none.
-	Branch string `json:"branch"`
+	Branch  string           `json:"branch"`
+	Problem GitStatusProblem `json:"problem,omitempty"`
 	// Commits ahead of and behind the upstream, when there is one.
 	Ahead   *uint32       `json:"ahead"`
 	Behind  *uint32       `json:"behind"`
@@ -64,7 +88,7 @@ func (s *SessionGitStatus) RowText() string { return s.RowTextWith(false) }
 // RowTextWith is RowText with plain ASCII markers when `ascii` is set:
 // `br main +1 -2 ~4`.
 func (s *SessionGitStatus) RowTextWith(ascii bool) string {
-	if s.Branch == "" || strings.HasPrefix(s.Branch, "not a git") || strings.HasPrefix(s.Branch, "unavailable") {
+	if s.Branch == "" || s.Problem != "" {
 		return ""
 	}
 	branch, ahead, behind, changed := "⎇", "↑", "↓", "±"
@@ -345,6 +369,41 @@ func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
 	return GitRepositoryNotAbsent
 }
 
+// ReadGitStatusProblem classifies a failed checkout probe run with LC_ALL=C.
+// Remote shells may print a banner before Git's diagnostic.
+func ReadGitStatusProblem(status int, stderr []byte) GitStatusProblem {
+	if ReadGitRepositoryAbsence(status, stderr) == GitRepositoryNone {
+		return GitStatusPlainFolder
+	}
+	if status != 128 {
+		return GitStatusUnreadable
+	}
+	for line := range bytes.Lines(stderr) {
+		switch {
+		// The second wording is Git's with safe.bareRepository=explicit.
+		case bytes.HasPrefix(line, []byte("fatal: this operation must be run in a work tree")),
+			bytes.HasPrefix(line, []byte("fatal: cannot use bare repository ")):
+			return GitStatusBareRepository
+		case bytes.HasPrefix(line, []byte("fatal: detected dubious ownership in repository")):
+			return GitStatusDubiousOwnership
+		}
+	}
+	return GitStatusUnreadable
+}
+
+// checkoutRefusal gives discovery and status the same path-free guidance.
+// Discovery keeps Git's original diagnostic on the cause.
+func (p GitStatusProblem) checkoutRefusal() (Refusal, bool) {
+	switch p {
+	case GitStatusBareRepository:
+		return RefusalUnusablef("the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout"), true
+	case GitStatusDubiousOwnership:
+		return RefusalUnusablef("Git will not use this repository because of who owns it (dubious ownership); choose a checkout you own, or add its repository to Git's safe.directory setting"), true
+	default:
+		return Refusal{}, false
+	}
+}
+
 // UnusableGitDirectoryError names a .git entry Git skipped during discovery.
 type UnusableGitDirectoryError struct{ Path string }
 
@@ -425,7 +484,7 @@ var nearestGitEntry = func(directory, mountPoint string) (string, error) {
 		if err == nil {
 			return entry, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		if !PathAbsent(err) {
 			return "", err
 		}
 		parent := filepath.Dir(dir)
@@ -499,7 +558,7 @@ func CanonicalRepository(path string) (string, error) {
 	if !output.Status.Success() {
 		info, err := os.Stat(path)
 		switch {
-		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		case PathAbsent(err):
 			return "", RepositoryUnavailableDirectory{Path: path}
 		case err != nil:
 			return "", fmt.Errorf("inspect %s after Git failed: %w", path, err)
@@ -519,7 +578,7 @@ func CanonicalRepository(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	canonical, err := CanonicalGitOutputPath(strings.TrimSpace(root))
+	canonical, err := CanonicalGitOutputPath(GitOutputLine(root))
 	if err != nil {
 		return "", err
 	}
@@ -591,6 +650,57 @@ func MainWorktreeRoot(root string) (string, error) {
 	return main, nil
 }
 
+// IsCheckoutTop is whether directory on this computer is the top of a
+// checkout, judged by its `.git` entry as a search for project files does.
+// A `.git` file (a linked worktree or a submodule) marks a checkout even when
+// its repository is bare, since Git ignores the common `core.bare` there. A
+// `.git` directory marks one unless it holds a bare repository: `git clone
+// --bare <url> .git` keeps worktrees side by side, and the directory around
+// it is then an ordinary folder, like the one around a bare `app.git`. When
+// Git cannot answer, the entry still marks a checkout, as an empty `.git`
+// made to end such a search does. Ending ctx stops Git and returns ctx's
+// error.
+func IsCheckoutTop(ctx context.Context, directory string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	info, err := os.Stat(filepath.Join(directory, ".git"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return info.Mode().IsRegular(), nil
+	}
+	bare, err := gitDirectoryIsBare(directory, ".git", func(directory string, args []string) (string, error) {
+		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
+		// The question is about this `.git` alone: an inherited work tree
+		// or common directory would answer for another repository.
+		command.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
+		})
+		output, err := Capture(ctx, command)
+		if err != nil {
+			return "", err
+		}
+		if !output.Status.Success() {
+			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		}
+		return decodeUTF8(output.Stdout, "decode Git output")
+	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	if err != nil {
+		slog.Debug("Keeping a .git directory as a checkout marker", "directory", directory, "error", err)
+		return true, nil
+	}
+	return !bare, nil
+}
+
 // MainWorkingTree is the top level of the main working tree of the repository
 // checked out at checkoutRoot, whose common Git directory is common. Both are
 // spelled as Git printed them on the machine that holds the repository.
@@ -614,22 +724,122 @@ func MainWorkingTree(checkoutRoot string, common string, git func(directory stri
 	if !ok || parent == checkoutRoot {
 		return checkoutRoot, nil
 	}
+	bare, err := gitDirectoryIsBare(checkoutRoot, common, git)
+	if err != nil {
+		return "", err
+	}
+	if bare {
+		return checkoutRoot, nil
+	}
+	return parent, nil
+}
+
+// gitDirectoryIsBare asks Git whether the repository at gitDir (relative to directory) is bare.
+func gitDirectoryIsBare(directory, gitDir string, git func(directory string, args []string) (string, error)) (bool, error) {
 	// The repository is named explicitly: inside a linked worktree Git
 	// reports that worktree, `core.bare` may sit in the main
 	// `config.worktree`, which a linked worktree does not read, and
 	// `safe.bareRepository=explicit` refuses to discover a repository from
 	// inside its Git directory.
-	output, err := git(checkoutRoot, []string{"--git-dir=" + common, "rev-parse", "--is-bare-repository"})
+	output, err := git(directory, []string{"--git-dir=" + gitDir, "rev-parse", "--is-bare-repository"})
 	if err != nil {
-		return "", fmt.Errorf("check whether the repository at %s is bare: %w", common, err)
+		return false, fmt.Errorf("check whether the repository at %s is bare: %w", gitDir, err)
 	}
 	switch strings.TrimSpace(output) {
 	case "true":
-		return checkoutRoot, nil
+		return true, nil
 	case "false":
-		return parent, nil
+		return false, nil
 	}
-	return "", fmt.Errorf("Git did not say whether the repository at %s is bare: %s", common, debugString(output))
+	return false, fmt.Errorf("Git did not say whether the repository at %s is bare: %s", gitDir, debugString(output))
+}
+
+// RelativeGitURL reports whether Git resolves url from the checkout.
+// A leading tilde uses a home directory. A colon before the first slash
+// names a transport or an scp-style remote.
+func RelativeGitURL(os SshHostOs, url string) bool {
+	if url == "" || strings.HasPrefix(url, "~") || IsAbsoluteIncludingUNCForSSH(os, url) {
+		return false
+	}
+	return gitPathSpelling(url)
+}
+
+// HomeRelativeGitURL distinguishes a local tilde path from an scp-style
+// remote such as ~host:repo.
+func HomeRelativeGitURL(url string) bool {
+	return strings.HasPrefix(url, "~") && gitPathSpelling(url)
+}
+
+func gitPathSpelling(url string) bool {
+	first, _, _ := strings.Cut(url, "/")
+	return !strings.Contains(first, ":")
+}
+
+// AnchorGitURL moves a Git configuration value out of its owning repository.
+// Keep symlink/.. traversal and trailing separators exactly as written:
+// Git concatenates rewrite bases and suffixes without inserting a slash.
+func AnchorGitURL(os SshHostOs, repository, url string) string {
+	if !RelativeGitURL(os, url) {
+		return url
+	}
+	return PathPushForSSH(os, repository, url)
+}
+
+// RemoteURLs holds the active URLs in configuration order, before Git's rewrites.
+type RemoteURLs []string
+
+// FetchURL is the first active URL. In the absence of explicit push URLs,
+// Git can push to every URL in the list.
+func (urls RemoteURLs) FetchURL() *string {
+	if len(urls) == 0 {
+		return nil
+	}
+	return &urls[0]
+}
+
+func RemoteURLArgs(remote string) []string {
+	return []string{"config", "--null", "--get-all", "remote." + remote + ".url"}
+}
+
+func LocalOriginPushURLArgs() []string {
+	return []string{"config", "--local", "--null", "--get-all", "remote.origin.pushurl"}
+}
+
+// ParseRemoteURLs reads either URL list from git config --null --get-all.
+// Since Git 2.46 an empty value clears all preceding entries.
+func ParseRemoteURLs(output *CommandOutput) (RemoteURLs, error) {
+	if output.Status == 1 { // No values configured.
+		return nil, nil
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("read remote URLs failed with status %d", output.Status)
+	}
+	var urls RemoteURLs
+	for url := range strings.SplitSeq(strings.TrimSuffix(string(output.Stdout), "\x00"), "\x00") {
+		if url == "" {
+			urls = nil
+		} else {
+			urls = append(urls, url)
+		}
+	}
+	for _, url := range urls {
+		if !utf8.ValidString(url) {
+			return nil, errors.New("remote URL was not UTF-8")
+		}
+	}
+	return urls, nil
+}
+
+// GitOutputLine is the one value, such as a path, that Git printed in
+// output: output without the line feed Git puts after it. Everything before
+// that line feed belongs to the value, since a file name can hold line
+// breaks and end in spaces, a carriage return or another line break
+// (#3277, #3297). Git for Windows writes its standard output in binary mode,
+// so it ends the value with a line feed alone too. `rev-parse` has no option
+// that separates several paths without ambiguity, so ask for one path per
+// call.
+func GitOutputLine(output string) string {
+	return strings.TrimSuffix(output, "\n")
 }
 
 // ResolveGitPath validates and normalizes a Git path or a relative Git
@@ -638,12 +848,8 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	if !IsProjectAbsolute(directory) {
 		return "", errors.New("Git working directory must be absolute")
 	}
-	lines := rustLines(output)
-	if len(lines) == 0 {
-		return "", errors.New("Git omitted the path")
-	}
-	value := lines[0]
-	if value == "" || strings.HasPrefix(value, "--") || len(lines) > 1 {
+	value := GitOutputLine(output)
+	if value == "" || strings.HasPrefix(value, "--") {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
 	}
 	// A Windows target's Git prints a drive path (`C:/repo/.git`); this
@@ -730,29 +936,13 @@ func localStatus(path string) (*string, error) {
 	return &summary, nil
 }
 
-// ResolveLocalRepository resolves the fetch and push endpoints Git would use
-// for a host checkout.
-//
-// Git rewrites URLs while answering `remote get-url`. The resolver strips
-// embedded credentials from those endpoints before returning them
-// for the target checkout. The local checkout may be dirty or have commits
-// that are not published; neither affects endpoint selection. The result
-// names the checkout and the remote it read the fetch URL from.
-func ResolveLocalRepository(path string, executor CommandExecutor) (ResolvedGitSource, error) {
-	return resolveLocalRepositoryWithRemote(path, executor, nil)
-}
-
 // initialIdentityRemote is the remote that identifies the project at path
 // unless its default branch fetches from another one: the only remote, or
 // origin among several. Its URL is nil when the repository has no remote or
 // that remote is not on the network. Several remotes without an origin are
 // refused as ambiguous. remotes is every remote's name.
 func initialIdentityRemote(path string, executor CommandExecutor) (remotes []string, initial string, url *string, err error) {
-	listed, err := gitOutput(path, []string{"remote"}, executor, "list project remotes")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	remotes, err = parseLines(listed.Stdout, "project remotes")
+	remotes, err = localRemoteNames(path, executor, "list project remotes")
 	if err != nil || len(remotes) == 0 {
 		return nil, "", nil, err
 	}
@@ -780,7 +970,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, err
 	}
 	initialURL := *found
-	trackingCommand := gitCommand(path, []string{"config", "--get-regexp", `^branch\..*\.remote$`}).
+	trackingCommand := gitCommand(path, []string{"config", "--null", "--get-regexp", `^branch\..*\.remote$`}).
 		WithPurpose("read project branch remotes")
 	tracking, err := executor.Execute(&trackingCommand)
 	if err != nil {
@@ -795,9 +985,11 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	}
 	// Avoid a network probe when every possible branch selects the same
 	// remote. This also makes ordinary directory discovery work offline.
+	// Each entry is `key\nvalue\0`, and the value is the remote name as
+	// set, so a name holding Unicode whitespace is compared whole.
 	divergent := false
-	for _, line := range rustLines(trackingText) {
-		if fields := strings.Fields(line); len(fields) > 1 && fields[1] != initial {
+	for _, entry := range strings.Split(strings.TrimSuffix(trackingText, "\x00"), "\x00") {
+		if _, value, ok := strings.Cut(entry, "\n"); ok && value != initial {
 			divergent = true
 			break
 		}
@@ -823,7 +1015,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if cached, ok := CachedRemoteHead(specs, initial, strings.TrimSpace(text)); ok {
+		if cached, ok := CachedRemoteHead(specs[initial], initial, GitOutputLine(text)); ok {
 			defaultBranch = cached
 		}
 	case 1:
@@ -839,7 +1031,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		defaultBranch = branch
 	}
 	setting := fmt.Sprintf("branch.%s.remote", defaultBranch)
-	configured, err := gitConfig(path, setting, executor)
+	configured, err := configuredRemoteName(path, setting, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -847,18 +1039,15 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	if configured != nil {
 		remote = *configured
 	}
-	if err := ensureRemoteName(remote, setting); err != nil {
-		return nil, err
-	}
 	if !containsString(remotes, remote) {
-		return nil, fmt.Errorf("default branch %s tracks missing Git remote %s", debugString(defaultBranch), debugString(remote))
+		return nil, missingRemote(setting, remote)
 	}
 	url, err := remoteURL(path, remote, false, executor)
 	if err != nil {
 		return nil, err
 	}
 	if err := ValidateNetworkURL(url); err != nil {
-		return nil, fmt.Errorf("default branch needs a network repository remote: %w", err)
+		return nil, nonNetworkFetchURL(remote, url, err)
 	}
 	return &url, nil
 }
@@ -965,7 +1154,7 @@ func localCheckoutSource(repository *ProjectRepository, executor CommandExecutor
 	}
 	path := *repository.Local
 	info, err := os.Stat(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+	if err != nil && !PathAbsent(err) {
 		return ResolvedGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 	}
 	if err != nil || !info.IsDir() {
@@ -1032,32 +1221,55 @@ const noNetworkRemote = "the project's Git repository has no remote; SSH and con
 // DiscoverProjectSource reads the fetch URL for a project discovered from a
 // checkout. Ordinary local-backed projects keep their independent branch and
 // push routing. stripped reports that credentials were removed from the URL.
+// A checkout whose remotes name no network repository is refused; a failure
+// to read them is not.
 func DiscoverProjectSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
-	url, originErr := remoteURL(path, "origin", false, executor)
+	remote := "origin"
+	url, originErr := remoteURL(path, remote, false, executor)
 	if originErr != nil {
-		listed, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
-		if err != nil {
-			return "", false, err
-		}
-		remotes, err := parseLines(listed.Stdout, "Git remote names")
+		remotes, err := localRemoteNames(path, executor, "list Git remotes")
 		if err != nil {
 			return "", false, err
 		}
 		switch {
 		case len(remotes) == 0:
-			return "", false, errors.New(noNetworkRemote)
+			return "", false, RefusalUnusablef(noNetworkRemote)
 		case containsString(remotes, "origin"):
 			return "", false, originErr
 		case len(remotes) == 1:
-			url, err = remoteURL(path, remotes[0], false, executor)
+			remote = remotes[0]
+			url, err = remoteURL(path, remote, false, executor)
 			if err != nil {
 				return "", false, err
 			}
 		default:
-			return "", false, errors.New("multiple Git remotes and no origin; select a project by URL")
+			return "", false, RefusalUnusablef("the repository has multiple Git remotes and none is named origin; name one origin or select the project by its URL")
 		}
 	}
-	return ProjectSource(url, ShorthandRejected)
+	accepted, stripped, err := ProjectSource(url, ShorthandRejected)
+	if err != nil {
+		return "", false, nonNetworkFetchURL(remote, url, err)
+	}
+	return accepted, stripped, nil
+}
+
+// DiscoverCheckoutSource is DiscoverProjectSource for a directory on this
+// computer that must be a checkout. The directory is read the way a bundle's
+// local source is, so a missing directory, a folder that is not a repository,
+// and one Git refuses for a reason the caller can fix keep their types.
+func DiscoverCheckoutSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
+	roots, err := resolveDirectoryRoots(path, nil, executor)
+	if err != nil {
+		return "", false, err
+	}
+	return DiscoverProjectSource(roots.checkoutRoot, executor)
+}
+
+// nonNetworkFetchURL refuses a remote whose fetch URL is not a network URL.
+// It names the settings Git takes the URL from, never the URL.
+func nonNetworkFetchURL(remote, url string, err error) error {
+	detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(url), debugString(remote), err)
+	return RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", remote, remote).Wrap(detail)
 }
 
 func defaultFetchRemote(remotes []string) (string, error) {
@@ -1072,84 +1284,58 @@ func defaultFetchRemote(remotes []string) (string, error) {
 	return "", RefusalUnusablef("The repository has multiple Git remotes. Name one origin or set branch.<name>.remote to an existing remote.")
 }
 
-func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, replacement *string) (ResolvedGitSource, error) {
+// ResolveLocalRepository resolves the fetch and push endpoints Git would use
+// for a host checkout.
+//
+// Git rewrites URLs while answering `remote get-url`. The resolver strips
+// embedded credentials from those endpoints before returning them
+// for the target checkout. The local checkout may be dirty or have commits
+// that are not published; neither affects endpoint selection. The result
+// names the checkout and the remote it read the fetch URL from.
+func ResolveLocalRepository(path string, executor CommandExecutor) (ResolvedGitSource, error) {
 	branchText, err := gitText(path, []string{"branch", "--show-current"}, executor, "read current branch")
 	if err != nil {
 		return ResolvedGitSource{}, err
 	}
-	var branch *string
-	if trimmed := strings.TrimSpace(branchText); trimmed != "" {
-		branch = &trimmed
-	}
-
-	remoteOutput, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
+	branch := GitOutputLine(branchText)
+	remotes, err := localRemoteNames(path, executor, "list Git remotes")
 	if err != nil {
 		return ResolvedGitSource{}, err
 	}
-	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
-	if err != nil {
-		return ResolvedGitSource{}, err
-	}
-	var branchRemote *string
-	var fetchSetting string
-	if branch != nil {
-		fetchSetting = fmt.Sprintf("branch.%s.remote", *branch)
-		branchRemote, err = gitConfig(path, fetchSetting, executor)
+	var tracked *string
+	fetchSetting := "branch." + branch + ".remote"
+	if branch != "" {
+		tracked, err = configuredRemoteName(path, fetchSetting, executor)
 		if err != nil {
 			return ResolvedGitSource{}, err
 		}
 	}
 
-	selected := replacement
-	if selected == nil {
-		selected = branchRemote
-	}
 	var fetchRemote string
-	if selected != nil {
-		remote := *selected
-		if err := ensureRemoteName(remote, fetchSetting); err != nil {
-			return ResolvedGitSource{}, err
-		}
-		if !containsString(remotes, remote) {
-			if replacementRemote, err := defaultFetchRemote(remotes); err == nil {
-				source, err := resolveLocalRepositoryWithRemote(path, executor, &replacementRemote)
-				if err != nil {
-					return ResolvedGitSource{}, err
-				}
-				if branch == nil {
-					return ResolvedGitSource{}, errors.New("missing branch for remote tracking repair")
-				}
-				return ResolvedGitSource{}, LocalRemoteRepair{
-					Path:              path,
-					Branch:            *branch,
-					MissingRemote:     remote,
-					ReplacementRemote: replacementRemote,
-					FetchURL:          DisplayNetworkURL(source.Network.FetchURL),
-					PushURLs:          DisplayNetworkURLs(source.Network.PushURLs),
-				}
-			}
-			return ResolvedGitSource{}, missingRemote(fetchSetting, remote)
-		}
-		fetchRemote = remote
+	if tracked != nil && containsString(remotes, *tracked) {
+		fetchRemote = *tracked
 	} else {
 		fetchRemote, err = defaultFetchRemote(remotes)
 		if err != nil {
+			if tracked != nil {
+				return ResolvedGitSource{}, missingRemote(fetchSetting, *tracked)
+			}
 			return ResolvedGitSource{}, err
 		}
 	}
 
 	var pushSetting string
 	var configured *string
-	if branch != nil {
-		pushSetting = fmt.Sprintf("branch.%s.pushRemote", *branch)
-		configured, err = gitConfig(path, pushSetting, executor)
+	if branch != "" {
+		pushSetting = "branch." + branch + ".pushRemote"
+		configured, err = configuredRemoteName(path, pushSetting, executor)
 		if err != nil {
 			return ResolvedGitSource{}, err
 		}
 	}
 	if configured == nil {
 		pushSetting = "remote.pushDefault"
-		configured, err = gitConfig(path, pushSetting, executor)
+		configured, err = configuredRemoteName(path, pushSetting, executor)
 		if err != nil {
 			return ResolvedGitSource{}, err
 		}
@@ -1157,26 +1343,31 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	pushRemote := fetchRemote
 	if configured != nil {
 		pushRemote = *configured
-		if err := ensureRemoteName(pushRemote, pushSetting); err != nil {
-			return ResolvedGitSource{}, err
-		}
 		if !containsString(remotes, pushRemote) {
 			return ResolvedGitSource{}, missingRemote(pushSetting, pushRemote)
 		}
 	}
 
-	return remoteNetworkSource(path, fetchRemote, pushRemote, executor)
+	// A repair uses the same branch, remote list and push policy we just read.
+	source, err := remoteNetworkSource(path, fetchRemote, pushRemote, executor)
+	if err != nil || tracked == nil || *tracked == fetchRemote {
+		return source, err
+	}
+	return ResolvedGitSource{}, LocalRemoteRepair{
+		Path:              path,
+		Branch:            branch,
+		MissingRemote:     *tracked,
+		ReplacementRemote: fetchRemote,
+		FetchURL:          DisplayNetworkURL(source.Network.FetchURL),
+		PushURLs:          DisplayNetworkURLs(source.Network.PushURLs),
+	}
 }
 
 // ResolveRepositoryOrigin reads the fetch and push URLs of the origin remote
 // of the repository at path, as Git resolves them now. The current branch's
 // remote and push settings do not apply.
 func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitSource, error) {
-	remoteOutput, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
-	if err != nil {
-		return NetworkGitSource{}, err
-	}
-	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
+	remotes, err := localRemoteNames(path, executor, "list Git remotes")
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
@@ -1208,8 +1399,7 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 	// they identify a push URL by its place in Git's own list. Their commands
 	// hold no remote name, so they need no shell quoting.
 	if err := ValidateNetworkURL(fetchURL); err != nil {
-		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return ResolvedGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", fetchRemote, fetchRemote).Wrap(detail)
+		return ResolvedGitSource{}, nonNetworkFetchURL(fetchRemote, fetchURL, err)
 	}
 	for index, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
@@ -1220,7 +1410,9 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 			return ResolvedGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
-	return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, pushURLs), Checkout: path, Remote: fetchRemote}, nil
+	source := resolvedNetworkSource(fetchURL, pushURLs)
+	source.Checkout, source.Remote = path, fetchRemote
+	return source, nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {
@@ -1263,12 +1455,30 @@ const GitRefLockWaitConfig = "reftable.lockTimeout=10000"
 // An operator or a caller that set SSH_ASKPASS_REQUIRE chose how SSH asks,
 // and keeps it.
 func UnattendedGitEnvironment(command *CommandSpec) {
+	unattendedGitEnvironment(command, true)
+}
+
+// UnattendedRemoteGitEnvironment applies the prompt guard on another host
+// without inheriting the controller's askpass settings.
+func UnattendedRemoteGitEnvironment(command *CommandSpec) {
+	unattendedGitEnvironment(command, false)
+}
+
+// unattendedGitEnvironment is UnattendedGitEnvironment. With
+// inheritOperatorAskpass false, Git runs on another machine, which does not
+// inherit this process's SSH_ASKPASS_REQUIRE, so only the command's own
+// setting keeps the refusal out.
+func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool) {
 	if command.Env == nil {
 		command.Env = map[string]string{}
 	}
 	command.Env["GIT_TERMINAL_PROMPT"] = "0"
+	command.Env["GCM_INTERACTIVE"] = "never"
 	command.Env["GIT_NO_LAZY_FETCH"] = "1"
-	_, operator := os.LookupEnv("SSH_ASKPASS_REQUIRE")
+	operator := false
+	if inheritOperatorAskpass {
+		_, operator = os.LookupEnv("SSH_ASKPASS_REQUIRE")
+	}
 	if _, caller := command.Env["SSH_ASKPASS_REQUIRE"]; !operator && !caller {
 		command.Env["SSH_ASKPASS_REQUIRE"] = "force"
 		// Found on PATH like any askpass program. Where it is missing, SSH
@@ -1278,43 +1488,129 @@ func UnattendedGitEnvironment(command *CommandSpec) {
 	*command = command.WithoutControllingTerminal()
 }
 
-// UnattendedNetworkGit prepares command, a Git command that may reach a
-// remote, to run through executor with no one present: UnattendedGitEnvironment,
-// and the SSH command LocalGitSSHCommand decides. It asks Git, through the
-// same executor and in the command's own repository and configuration,
-// whether core.sshCommand is set, unless the operator or the command itself
-// already names an SSH command. command names its repository and settings
-// only with -C, --git-dir= and -c before its subcommand (CheckoutSource). Git
-// is not asked through an executor that runs it on a remote host
-// (RemoteHostGitExecutor); the command gets the default.
-func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
+// UnattendedGitClone gives a mirror clone the lowest-priority SSH default.
+// Only clone knows the state of its HEAD when Git evaluates conditional
+// includes. Put the default before the real system config and let Git read
+// everything else as usual. The caller removes staging after the clone.
+func UnattendedGitClone(command *CommandSpec, executor CommandExecutor, staging string) error {
 	UnattendedGitEnvironment(command)
-	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
+	if gitSSHProvided(command, true) {
 		return nil
 	}
-	if _, set := command.Env["GIT_SSH_COMMAND"]; set {
-		return nil
+	staging, err := AbsolutePath(staging)
+	if err != nil {
+		return err
 	}
-	configured := false
-	if remote, ok := executor.(RemoteHostGitExecutor); !ok || !remote.RunsGitOnRemoteHost() {
-		var err error
-		if configured, err = gitSSHCommandConfigured(command, executor); err != nil {
+	system, err := cloneSystemConfig(command, executor, staging)
+	if err != nil {
+		return err
+	}
+	var config strings.Builder
+	config.WriteString("[core]\n\tsshCommand = " + quoteGitConfig(NonInteractiveGitSSHCommand) + "\n")
+	if system != "" {
+		config.WriteString("[include]\n")
+		if err := writeGitInclude(&config, system); err != nil {
 			return err
 		}
 	}
-	if value, ok := LocalGitSSHCommand(configured); ok {
-		command.Env["GIT_SSH_COMMAND"] = value
+	path := filepath.Join(staging, "system-gitconfig")
+	if err := os.WriteFile(path, []byte(config.String()), 0o600); err != nil {
+		return err
+	}
+	setGitConfigEnv(command, "GIT_CONFIG_SYSTEM", path)
+	command.EnvRemove = append(command.EnvRemove, "GIT_CONFIG_NOSYSTEM")
+	return nil
+}
+
+// CommandSpec removals take precedence even over an explicit setting.
+func setGitConfigEnv(command *CommandSpec, name, value string) {
+	command.EnvRemove = slices.DeleteFunc(command.EnvRemove, gitEnvKey(name))
+	SetEnvironmentForTarget(command.Env, name, value, ThisMachineOS())
+}
+
+func gitEnvKey(name string) func(string) bool {
+	return func(key string) bool {
+		return key == name || (ThisMachineOS().IsWindows() && strings.EqualFold(key, name))
+	}
+}
+
+// cloneSystemConfig asks Git to list only keys in the root system file.
+// The ceiling prevents discovery of a checkout above staging.
+func cloneSystemConfig(command *CommandSpec, executor CommandExecutor, staging string) (string, error) {
+	read := NewCommandSpec(command.Program, []string{"config", "--show-scope", "--show-origin", "-z", "--no-includes", "--name-only", "--list"})
+	read.Cwd = &staging
+	read.ClearEnv = command.ClearEnv
+	read.Env = maps.Clone(command.Env)
+	read.EnvRemove = append(slices.Clone(command.EnvRemove), "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+	setGitConfigEnv(&read, "GIT_CONFIG_GLOBAL", os.DevNull)
+	setGitConfigEnv(&read, "GIT_CEILING_DIRECTORIES", filepath.Dir(staging))
+	// A relative system path belongs to the clone's working directory.
+	if path, _ := gitCommandEnv(command, "GIT_CONFIG_SYSTEM"); path != "" && !filepath.IsAbs(path) {
+		if command.Cwd != nil {
+			path = *command.Cwd + "/" + path
+		}
+		absolute, err := AbsolutePath(path)
+		if err != nil {
+			return "", err
+		}
+		setGitConfigEnv(&read, "GIT_CONFIG_SYSTEM", absolute)
+	}
+	output, err := runCheckoutGit(executor, "read Git's system configuration", read)
+	if err != nil {
+		return "", err
+	}
+	entries, err := parseGitConfigList(staging, output)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if entry.scope == "system" && entry.file != "" {
+			return entry.file, nil
+		}
+	}
+	return "", nil
+}
+
+// UnattendedNetworkGit prepares command, a Git command that may reach a
+// remote, to run through executor with no one present: UnattendedGitEnvironment,
+// then the SSH command, decided where Git runs. A GIT_SSH_COMMAND that the
+// command itself sets wins; then one set in the environment Git inherits on
+// its machine; then a core.sshCommand Git finds there; then GIT_SSH; otherwise
+// NonInteractiveGitSSHCommand. On this machine that environment is this
+// process's. Through a RemoteHostGitExecutor both are the host's, and the
+// controller's own GIT_SSH_COMMAND never travels there (#3140), and neither
+// does its SSH_ASKPASS_REQUIRE: Git there gets the refusal unless the command
+// itself sets SSH_ASKPASS_REQUIRE. command names its repository and settings
+// only with -C, --git-dir= and -c before its subcommand (CheckoutSource).
+func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
+	remote, isRemote := executor.(RemoteHostGitExecutor)
+	unattendedGitEnvironment(command, !isRemote)
+	if gitSSHProvided(command, !isRemote) {
+		return nil
+	}
+	execute := executor.Execute
+	if isRemote {
+		execute = remote.ExecuteSSHCommandRead
+	}
+	configured, err := gitSSHCommandConfigured(command, execute)
+	if err != nil {
+		return err
+	}
+	if !configured {
+		command.Env["GIT_SSH_COMMAND"] = NonInteractiveGitSSHCommand
 	}
 	return nil
 }
 
-// RemoteHostGitExecutor is an executor that runs Git on a remote host. It
-// passes that Git command.Env but not command.EnvRemove, and the host has its
-// own environment and configuration, so a core.sshCommand read through it
-// would not answer for this machine. Following a remote host's
-// core.sshCommand is a separate decision for RemoteGitSSHCommand.
+// RemoteHostGitExecutor is an executor that runs Git on another machine,
+// whose environment and configuration, not this process's, decide Git's SSH
+// command there. ExecuteSSHCommandRead runs read, gitSSHCommandConfigured's
+// `git config --get core.sshCommand`, on that machine with read's EnvRemove
+// applied, and answers status 0 without running it when GIT_SSH_COMMAND or GIT_SSH is
+// set in the environment Git inherits there: either way Git has its own
+// command. It is one round trip.
 type RemoteHostGitExecutor interface {
-	RunsGitOnRemoteHost() bool
+	ExecuteSSHCommandRead(*CommandSpec) (CommandOutput, error)
 }
 
 // gitSSHCommandConfigured reports whether Git, run as command is, finds a
@@ -1322,7 +1618,7 @@ type RemoteHostGitExecutor interface {
 // system's configuration. An empty value counts: Git runs it and fails.
 // GIT_CONFIG is left out: `git config` reads only the file it names, which
 // the Git that reaches the remote never reads.
-func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bool, error) {
+func gitSSHCommandConfigured(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error)) (bool, error) {
 	var global []string
 	for index := 0; index < len(command.Args); {
 		option := command.Args[index]
@@ -1351,7 +1647,7 @@ func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bo
 	read.Cwd = command.Cwd
 	read.SensitiveOutput = true
 	read = read.WithPurpose("read the SSH command Git uses")
-	output, err := executor.Execute(&read)
+	output, err := execute(&read)
 	if err != nil {
 		return false, err
 	}
@@ -1369,39 +1665,57 @@ func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bo
 // trusts a host key on first use and gives up on a host that does not answer.
 const NonInteractiveGitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
 
-// LocalGitSSHCommand is how Git that Mjolnir starts on this machine reaches
-// an SSH remote: the operator's `GIT_SSH_COMMAND` when it is set, then the
-// core.sshCommand Git finds when configured is true (#3103), otherwise
-// NonInteractiveGitSSHCommand. false means Git's own choice applies and the
-// child inherits it byte for byte; true returns the default to set.
-// RemoteGitSSHCommand is the same decision for Git Mjolnir runs on another
-// machine, and these two are the only places it is made (#1466).
-func LocalGitSSHCommand(configured bool) (string, bool) {
-	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set || configured {
-		return "", false
+// ForwardGitSSHCommand carries a repository's SSH command to child Git
+// processes that cannot read its configuration, such as submodule clones.
+// Unlike UnattendedNetworkGit we need the value even if GIT_SSH is set,
+// because core.sshCommand takes precedence over that executable.
+func ForwardGitSSHCommand(env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
+	has := func(key string) bool {
+		_, inherited := os.LookupEnv(key)
+		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return pair[0] == key })
 	}
-	return NonInteractiveGitSSHCommand, true
+	if has("GIT_SSH_COMMAND") {
+		return env, nil
+	}
+	configured, err := lookup()
+	if err != nil {
+		return env, err
+	}
+	if configured != nil {
+		return append(env, [2]string{"GIT_SSH_COMMAND", *configured}), nil
+	}
+	if has("GIT_SSH") {
+		return env, nil
+	}
+	return append(env, [2]string{"GIT_SSH_COMMAND", NonInteractiveGitSSHCommand}), nil
 }
 
-// RemoteGitSSHCommand is LocalGitSSHCommand's decision as text, for Git that
-// runs on another machine, such as a clone-cache host or a session's target,
-// where the command must travel in an argument. An operator command that is
-// not UTF-8 cannot travel as text and is refused rather than altered; Git on
-// this computer uses LocalGitSSHCommand and inherits it instead.
-func RemoteGitSSHCommand() (string, error) {
-	command, set := os.LookupEnv("GIT_SSH_COMMAND")
-	switch {
-	case !set:
-		return NonInteractiveGitSSHCommand, nil
-	// Git on this computer fails trying to run an empty command. Sent
-	// elsewhere, an empty value would read as "use that machine's own", so
-	// it is refused here to fail the same way.
-	case command == "":
-		return "", errors.New("GIT_SSH_COMMAND is set but empty, and Git cannot run an empty command; unset it or set it to an SSH command")
-	case !utf8.ValidString(command):
-		return "", errors.New("GIT_SSH_COMMAND is not valid UTF-8, so Mjolnir cannot send it to the machine that runs this Git command; set it to a UTF-8 command")
+// Only the host running Git can check inherited variables.
+func gitSSHProvided(command *CommandSpec, local bool) bool {
+	if !local {
+		_, cmd := command.Env["GIT_SSH_COMMAND"]
+		_, executable := command.Env["GIT_SSH"]
+		return cmd || executable
 	}
-	return command, nil
+	_, cmd := gitCommandEnv(command, "GIT_SSH_COMMAND")
+	_, executable := gitCommandEnv(command, "GIT_SSH")
+	return cmd || executable
+}
+
+func gitCommandEnv(command *CommandSpec, name string) (string, bool) {
+	if slices.ContainsFunc(command.EnvRemove, gitEnvKey(name)) {
+		return "", false
+	}
+	if value, set := LookupEnvironment(command.Env, name); set || command.ClearEnv {
+		return value, set
+	}
+	return os.LookupEnv(name)
+}
+
+// GitSSHEnvironmentSet reports whether Git inherits an SSH command or
+// executable on this machine. Git ranks core.sshCommand above GIT_SSH.
+func GitSSHEnvironmentSet() bool {
+	return gitSSHProvided(&CommandSpec{}, true)
 }
 
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {
@@ -1437,7 +1751,7 @@ func gitText(path string, args []string, executor CommandExecutor, purpose strin
 	return decodeUTF8(output.Stdout, fmt.Sprintf("decode %s output", purpose))
 }
 
-func gitConfig(path string, key string, executor CommandExecutor) (*string, error) {
+func configuredRemoteName(path string, key string, executor CommandExecutor) (*string, error) {
 	command := gitCommand(path, []string{"config", "--get", key}).WithPurpose("read Git configuration key")
 	if executor.CancellationRequested() {
 		return nil, fmt.Errorf("%w while read Git configuration", ErrOperationCancelled)
@@ -1449,13 +1763,18 @@ func gitConfig(path string, key string, executor CommandExecutor) (*string, erro
 	if executor.CancellationRequested() {
 		return nil, fmt.Errorf("%w while read Git configuration", ErrOperationCancelled)
 	}
+	return ParseRemoteSetting(key, &output)
+}
+
+// ParseRemoteSetting reads git config --get for a network remote.
+// Only an absent setting permits selection of a default.
+func ParseRemoteSetting(key string, output *CommandOutput) (*string, error) {
 	switch output.Status {
 	case 0:
-		text, err := decodeUTF8(output.Stdout, fmt.Sprintf("decode Git configuration key %s", debugString(key)))
-		if err != nil {
+		value := GitOutputLine(string(output.Stdout))
+		if err := ensureRemoteName(value, key); err != nil {
 			return nil, err
 		}
-		value := strings.TrimSpace(text)
 		return &value, nil
 	case 1:
 		return nil, nil
@@ -1484,23 +1803,34 @@ func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]
 	return ParseFetchRefspecs(&output)
 }
 
-func parseLines(output []byte, kind string) ([]string, error) {
-	text, err := decodeUTF8(output, fmt.Sprintf("decode %s", kind))
+func localRemoteNames(path string, executor CommandExecutor, purpose string) ([]string, error) {
+	output, err := gitOutput(path, []string{"remote"}, executor, purpose)
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
-	for _, line := range rustLines(text) {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if strings.IndexFunc(line, unicode.IsSpace) >= 0 {
-			return nil, fmt.Errorf("%s contains an invalid whitespace-bearing entry", kind)
-		}
-		lines = append(lines, line)
+	return ParseRemoteNames(string(output.Stdout))
+}
+
+// ParseRemoteNames reads git remote's LF-separated names. Git permits
+// non-ASCII whitespace in names. Never trim one into a different remote.
+func ParseRemoteNames(output string) ([]string, error) {
+	if output == "" {
+		return nil, nil
 	}
-	return lines, nil
+	return checkedRemoteNames(strings.Split(GitOutputLine(output), "\n"))
+}
+
+func checkedRemoteNames(names []string) ([]string, error) {
+	for _, name := range names {
+		if !utf8.ValidString(name) {
+			return nil, errors.New("decode Git remote names: invalid utf-8 sequence")
+		}
+		if strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+			return nil, RefusalUnusablef("A remote of the project's Git repository has a name that contains whitespace. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.").
+				Wrap(fmt.Errorf("Git remote name %s contains whitespace", debugString(name)))
+		}
+	}
+	return names, nil
 }
 
 func missingRemote(setting, name string) error {
@@ -1508,8 +1838,26 @@ func missingRemote(setting, name string) error {
 		Wrap(fmt.Errorf("%s names unconfigured Git remote %s", setting, debugString(name)))
 }
 
+// ReadTrackingRemote returns a branch's preferred network remote. A local
+// upstream (.) or an absent setting gives no preference.
+func ReadTrackingRemote(branch string, read func(...string) ([]byte, error)) (string, error) {
+	if branch == "" {
+		return "", nil
+	}
+	key := "branch." + branch + ".remote"
+	output, err := read("config", "--default=", "--get", key)
+	if err != nil {
+		return "", err
+	}
+	name := GitOutputLine(string(output))
+	if name == "" || name == "." {
+		return "", nil
+	}
+	return name, ensureRemoteName(name, key)
+}
+
 func ensureRemoteName(name, setting string) error {
-	if name == "" || name == "." || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+	if name == "" || name == "." || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
 		return RefusalUnusablef("Git setting %s must name a network remote. Choose an existing remote or unset this setting.", setting).
 			Wrap(fmt.Errorf("%s has invalid Git remote name %s", setting, debugString(name)))
 	}
@@ -1520,9 +1868,6 @@ func remoteURL(path string, remote string, push bool, executor CommandExecutor) 
 	urls, err := remoteURLs(path, remote, push, executor)
 	if err != nil {
 		return "", err
-	}
-	if len(urls) == 0 {
-		return "", fmt.Errorf("Git remote %s has no configured URL", debugString(remote))
 	}
 	return urls[0], nil
 }
@@ -1538,10 +1883,14 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 	if err != nil {
 		return nil, err
 	}
-	urls, err := parseLines(output.Stdout, kind)
+	text, err := decodeUTF8(output.Stdout, "decode "+kind)
 	if err != nil {
 		return nil, err
 	}
+	// Git prints each URL as it is set, even an empty one or one holding a
+	// space, and fetches and pushes with it unchanged. The network URL
+	// checks refuse such a URL in words the caller can act on.
+	urls := rustLines(text)
 	if len(urls) == 0 {
 		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
 	}

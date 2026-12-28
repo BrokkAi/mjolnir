@@ -5,14 +5,17 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // committedTestWriter starts a writer on path for one test, without
@@ -1279,5 +1282,112 @@ func TestNativeArrivalRecordedWhenReusedInOneBatch(t *testing.T) {
 	seqLegacyReused := saveView()
 	if got := loadArrivals(seqLegacy, seqLegacyReused); len(got) != 1 || got[0].Message != "reused" {
 		t.Fatalf("legacy reused arrival: %+v", got)
+	}
+}
+
+func TestCommittedContainerUpgrades(t *testing.T) {
+	const marker = "MJ_TEST_COMMITTED_UPGRADES"
+	if _, ok := os.LookupEnv(marker); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::committed::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	w := InstallIsolatedTestWriter()
+	defer w.Shutdown()
+	const id, op = "owner-id", "upgrade"
+	record := session(id, "project")
+	record.State = core.SessionStateError
+	dtOK(t, SaveSession(&record))
+	check := func() {
+		t.Helper()
+		intent, want, err := RestartWithRecoveryHold(id)
+		dtOK(t, err)
+		got, ok := committedSnapshot(t, w.writer).RecoveryHolds.Get(id)
+		if ok != (intent != nil && intent.ContainerUpgrade != nil) || got != want {
+			t.Fatalf("published %q (present %t), want %q (intent %t)", got, ok, want, intent != nil)
+		}
+	}
+	begin := func() {
+		dtMust(BeginContainerUpgrade(id, op, new(atomic.Bool), targets.ContainerUpgradeTestPlan(id), nil))
+		check()
+	}
+	commit := func() {
+		begin()
+		if !dtMust(TryCommitContainerUpgrade(id, op, nil)).IsCommitted() {
+			t.Fatal("upgrade did not commit")
+		}
+		check()
+	}
+	begin()
+	dtOK(t, RequestSessionRestartCancel(id, op))
+	check()
+	dtOK(t, CancelSessionRestart(id))
+	check()
+	commit()
+	dtOK(t, AdvanceSessionRestart(id, op, SessionRestartPhaseRestoringInPlace))
+	check()
+	dtOK(t, FinishSessionRestart(id, op))
+	check()
+	commit()
+	env := dtMust(SessionEnvironment(id))
+	for _, query := range []string{"DELETE FROM environment_bindings WHERE session_id='owner-id'", "INSERT INTO environment_bindings(session_id,environment_id) SELECT 'owner-id',environment_id FROM environments WHERE owner_session_id='owner-id'"} {
+		dtOK(t, committedExecute(w.writer, "change binding", func(c *Connection) error { _, err := c.Exec(query); return err }))
+		check()
+	}
+	_, _, err := BeginEnvironmentRetirement(env.ID)
+	dtOK(t, err)
+	check()
+	dtOK(t, FinishEnvironmentRetirement(env.ID))
+	check()
+	dtMust(BeginSessionDestroy(id))
+	check()
+	c := dtMust(openReadOnlyConnection(DatabasePath()))
+	defer c.Close()
+	boot := dtMust(committedStateBootstrap(c, configuredSessionsRoot()))
+	if d, _ := boot.RecoveryHolds.Get(id); d != core.RecoveryHoldHeldUpgrade {
+		t.Fatalf("bootstrap = %q", d)
+	}
+	dtOK(t, DeleteSession(id))
+	check()
+
+	// A Destroy with no upgrade intent needs no failure message. The
+	// publication must change even if the session was already in Error.
+	dtOK(t, SaveSession(&record))
+	dtMust(BeginSessionDestroy(id))
+	dtOK(t, SaveLifecycleSession(&record))
+	for _, snapshot := range []*CommittedState{committedSnapshot(t, w.writer), dtMust(committedStateBootstrap(c, configuredSessionsRoot()))} {
+		if got, _ := snapshot.RecoveryHolds.Get(id); got != core.RecoveryHoldFailedDestroy {
+			t.Fatalf("failed Destroy hold = %q", got)
+		}
+	}
+	dtOK(t, DeleteSession(id))
+	check()
+}
+
+func TestWriterGenerationAcrossMigrationAndRestart(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, writerGenerationRevision-1)
+
+	owner := committedTestWriter(t, path)
+	initial := dtMust(owner.writer.CommittedState())
+	if initial.Generation != 1 || initial.Sequence != 0 {
+		t.Fatalf("first publication after migration = (%d, %d)", initial.Generation, initial.Sequence)
+	}
+	sources := []string{"/work"}
+	dtOK(t, dtWrite(owner.writer, "remember_mount_sources", func(*Connection) error {
+		return rememberSources(path, "local", sources)
+	}))
+	updated := dtMust(owner.writer.CommittedState())
+	if updated.Generation != initial.Generation || updated.Sequence <= initial.Sequence {
+		t.Fatalf("publication after mutation = (%d, %d)", updated.Generation, updated.Sequence)
+	}
+	dtOK(t, owner.Shutdown())
+
+	restarted := dtMust(committedTestWriter(t, path).writer.CommittedState())
+	if restarted.Generation != updated.Generation+1 || restarted.Sequence != 0 {
+		t.Fatalf("publication after restart = (%d, %d)", restarted.Generation, restarted.Sequence)
+	}
+	if got, ok := restarted.State.MountHistory.Get("local"); !ok || !reflect.DeepEqual(got, sources) {
+		t.Fatalf("mount history after restart = %v, want %v", got, sources)
 	}
 }

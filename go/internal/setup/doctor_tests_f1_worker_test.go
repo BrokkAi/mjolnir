@@ -207,7 +207,7 @@ func TestAppleContainerDoctorSmokeStartsStoppedServicesBeforeCreatingAContainer(
 		executor := newFakeExecutor(responses...)
 		var check DoctorCheck
 		if remote {
-			check = sshAppleContainerCheck("mac", &ssh, image, executor, true)
+			check = sshAppleContainerCheck("mac", &ssh, image, newSSHReachability(executor), executor, true)
 		} else {
 			check = AppleContainerCheck(&platform, executor, true, image)
 		}

@@ -12,7 +12,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -46,7 +48,7 @@ func TestResumableLifecyclesReleaseAdmissionAndReacquireNamedControl(t *testing.
 	} {
 		id, kind, label := scenario.id, scenario.kind, scenario.label
 		state := testRuntimeState(t)
-		review, err := state.sessionGate().ReserveWhenIdle(ctx, id)
+		review, err := state.sessionGate().ReserveWhenIdle(ctx, id, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,11 +93,11 @@ func TestResumableLifecyclesReleaseAdmissionAndReacquireNamedControl(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		startedCtx, cancelStarted := context.WithTimeout(ctx, 5*time.Second)
-		if err := started.Notified(startedCtx); err != nil {
+		// The first admission can migrate the store. Keep the review held
+		// until work starts, using the same watchdog as the rest of the test.
+		if err := started.Notified(ctx); err != nil {
 			t.Fatalf("a worker-owned review must not hold up foreground lifecycle admission: %v", err)
 		}
-		cancelStarted()
 		if !withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[id].isRunning() }) {
 			t.Fatal("resumable work must keep lifecycle ownership while yielding upgrade admission")
 		}
@@ -296,5 +298,66 @@ func TestShutdownJoinsIndependentStartupTeardownBeforeClosingTheStore(t *testing
 	}
 	if _, done := outcome.(daemonLifecycleResultDone); !done {
 		t.Fatalf("the teardown ended with %#v, want Done", outcome)
+	}
+}
+
+func TestSessionAdmissionWaitPublishesPublicBlocker(t *testing.T) {
+	const id = "waiting-session"
+	for _, tc := range []struct {
+		name string
+		wait func(context.Context, *RuntimeState) error
+	}{
+		{"workspace upload", func(ctx context.Context, state *RuntimeState) error {
+			admission, err := state.WorkspaceAdmission(ctx, id, new(atomic.Bool))
+			if err == nil {
+				admission.Release()
+			}
+			return err
+		}},
+		{"retained source cleanup", func(ctx context.Context, state *RuntimeState) error {
+			op := "cleanup"
+			_, err := state.TerminalMoveSources(ctx, id, client.MoveSourcesRequest{CleanupOperationID: &op})
+			return err
+		}},
+		{"recovery destroy", func(ctx context.Context, state *RuntimeState) error {
+			_, err := state.DestroyRecovery(ctx, client.DestroyRecoveryRequest{SessionID: id, Confirmation: id})
+			return err
+		}},
+		{"review", func(ctx context.Context, state *RuntimeState) error {
+			env := &ControllerEnvironment{Background: state.sessionGate(), runtimeField: new(async.OnceLock[*RuntimeState])}
+			env.runtimeField.Set(state)
+			if hold := env.HoldBackgroundWork(ctx, id, time.Time{}); hold != nil {
+				hold.Release()
+				return errors.New("review acquired a busy session")
+			}
+			return ctx.Err()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				state := &RuntimeState{
+					sessionGateField: core.NewRecoveryGate(),
+					ownerField:       new(async.Mutex[runtimeStateOwner]),
+					revisions:        newRuntimeRevisions(0),
+				}
+				holder, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkDelegationDelivery)
+				if refusal != nil {
+					t.Fatal(refusal)
+				}
+				defer holder.Release()
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- tc.wait(ctx, state) }()
+				synctest.Wait()
+				notices := resumePublicNotices(state)
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancel wait: %v", err)
+				}
+				if len(notices) != 1 || notices[0].SessionID != id || !strings.Contains(notices[0].Text, "delegation delivery") {
+					t.Fatalf("want public notice naming delegation delivery for %s, got %+v", id, notices)
+				}
+			})
+		})
 	}
 }

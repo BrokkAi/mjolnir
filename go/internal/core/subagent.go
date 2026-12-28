@@ -2419,14 +2419,17 @@ const FailedChildCloseGuidance = "Use close to close this child, then spawn a re
 
 const PendingEc2AutoResumeGuidance = "This child's EC2 Spot host was interrupted and automatic resume onto the replacement host is queued. Wait for it to resume instead of closing it, or check list_agents for status."
 
-// LoginInvalidReason is what a parent is told about a profile whose login
-// the provider refused.
+// LoginInvalidReason is what a parent agent is told about a child that
+// failed because the provider refused its profile's login. It is text for an
+// agent, so it stays English.
 func LoginInvalidReason(profileID string) string {
-	return LoginInvalidWords(profileID).English()
+	return fmt.Sprintf("the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again", MjCommand("login --profile "+profileID))
 }
 
+// LoginInvalidWords is what a person is told about a profile whose login the
+// provider refused: why a draw left it out, or why a Move was refused.
 func LoginInvalidWords(profileID string) l10n.Message {
-	return l10n.Msg("the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again", MjCommand("login --profile "+profileID))
+	return l10n.Msg("the provider refused this login; run `%s` to sign in again", MjCommand("login --profile "+profileID))
 }
 
 // Liveness is what a caller knows of the processes a child's last turn left

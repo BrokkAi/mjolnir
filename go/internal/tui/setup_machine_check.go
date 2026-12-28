@@ -101,7 +101,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 	check, asked := d.machineChecks[machineID]
 	delete(d.machineChecks, machineID)
 	if err != nil {
-		notice := l10n.F("Could not check %s: %s", machineID, err.Error())
+		notice := l10n.F("Could not check %s: %s", machineID, client.FailureText(err))
 		d.notice = &notice
 		return
 	}

@@ -559,43 +559,7 @@ func TestSubagentReportsPastTheLimitKeepTheNewestFiles(t *testing.T) {
 	}
 }
 
-func TestAReportWrittenAfterThePrestageChangesTheSourceFingerprint(t *testing.T) {
-	t.Parallel()
-	temp := t.TempDir()
-	harness := filepath.Join(temp, "harness")
-	workspace := filepath.Join(temp, "workspace")
-	checkpointMkdirAll(t, harness)
-	checkpointMkdirAll(t, workspace)
-	before := checkpointMust(checkpointSourceFingerprint(harness, workspace, nil))(t)
-	if own := checkpointMust(nativeSourceFingerprint(harness))(t); before != own {
-		t.Fatal("without reports the fingerprint is the harness home's own")
-	}
-	reports := filepath.Join(workspace, core.ReportRootDir, "c")
-	checkpointMkdirAll(t, reports)
-	checkpointWriteFile(t, filepath.Join(reports, "r.md"), []byte("report"))
-	if after := checkpointMust(checkpointSourceFingerprint(harness, workspace, nil))(t); after == before {
-		t.Fatal("a new report did not change the fingerprint")
-	}
-	directories := []string{filepath.Join(workspace, "project/.mj/agents/owned")}
-	checkpointMkdirAll(t, directories[0])
-	selected := checkpointMust(checkpointSourceFingerprint(harness, workspace, &directories))(t)
-	checkpointWriteFile(t, filepath.Join(reports, "unrelated.md"), []byte("another parent's report"))
-	if after := checkpointMust(checkpointSourceFingerprint(harness, workspace, &directories))(t); after != selected {
-		t.Fatal("another parent's report changed the fingerprint")
-	}
-	checkpointWriteFile(t, filepath.Join(directories[0], "report.md"), []byte("our report"))
-	if after := checkpointMust(checkpointSourceFingerprint(harness, workspace, &directories))(t); after == selected {
-		t.Fatal("our own report did not change the fingerprint")
-	}
-}
-
-func TestCapturedCheckpointAcceptsAnOlderWorkersJSON(t *testing.T) {
-	t.Parallel()
-	var captured CapturedCheckpoint
-	checkpointNoError(t, json.Unmarshal([]byte(`{"stage_path":"stage","native_bytes":12,"repository_bytes":34,"reused_native":true}`), &captured))
-	if !reflect.DeepEqual(captured.OmittedReports, CheckpointReportOmissions{}) {
-		t.Fatalf("omitted reports = %+v", captured.OmittedReports)
-	}
+func TestCheckpointExportSpecOmitsAbsentReportDirectories(t *testing.T) {
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	encoded := checkpointMust(json.Marshal(spec))(t)
@@ -629,16 +593,6 @@ func TestQuotaMoveStreamsANativeTranscriptLargerThanOneGiB(t *testing.T) {
 	checkpointNoError(t, file.Close())
 	checkpointMust(ExportCheckpoint(&spec))(t)
 	checkpointMust(VerifyArchiveStreaming(spec.OutputPath))(t)
-	stagePath := filepath.Join(spec.RelayRoot, "large-native-stage")
-	captureSpec := captureSpecFromExport(&spec, stagePath)
-	checkpointMust(CaptureCheckpoint(&captureSpec, SystemGit{}))(t)
-	checkpointMust(PackCheckpoint(&CheckpointPackSpec{
-		ProtocolVersion:  CheckpointStagingProtocolVersion,
-		RelayRoot:        spec.RelayRoot,
-		StagePath:        stagePath,
-		CanonicalSession: spec.CanonicalSession,
-		OutputPath:       spec.OutputPath,
-	}))(t)
 	repositoryArchive := checkpointMust(readArchiveRepositories(spec.OutputPath))(t)
 	for _, payload := range repositoryArchive.Manifest.Payloads {
 		if payload.Role.Kind == core.PayloadRoleNativeArtifact {
@@ -931,4 +885,34 @@ func TestMissingSqliteRecoveryPublishesACompleteWalSnapshotBeforeOtherArtifactFa
 	if got := readBody("SELECT body FROM conversation"); got != "newer conversation" {
 		t.Fatalf("body = %q", got)
 	}
+}
+
+func TestMissingParentRelayOnlyRestoresAttachmentsOnRequest(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	export, _, _, relay := imageCheckpointFixture(t, temp)
+	seed := restoredSeed(t, relay)
+	spec := CheckpointRestoreSpec{
+		ArchivePath:   export.OutputPath,
+		WorkspaceRoot: export.WorkspaceRoot,
+		RelayRoot:     filepath.Join(temp, "parent"),
+		QueuePolicy:   QueueRestorePolicyRestore,
+	}
+	checkpointMust(RestoreMissingParentCheckpoint(&spec, noNativeCheckpointState{}, &seed))(t)
+	incidental := core.AttachmentStoreWorker(spec.RelayRoot)
+	if err := incidental.Resolve(decodeContentBlocks(t, seed.QueuedPrompts[0].Content)); err == nil {
+		t.Fatal("seed-only recovery used an incidental archive")
+	}
+
+	spec.RelayRoot = filepath.Join(temp, "parent-with-attachments")
+	spec.RestoreAttachments = true
+	var request CheckpointRestoreSpec
+	checkpointNoError(t, json.Unmarshal(checkpointMust(core.SerdeJSON(spec))(t), &request))
+	outcome := checkpointMust(RestoreMissingParentCheckpoint(&request, noNativeCheckpointState{}, &seed))(t)
+	if !outcome.RelayRestored || outcome.NativeRestored {
+		t.Fatalf("unexpected recovery outcome: %+v", outcome)
+	}
+	store := core.AttachmentStoreWorker(spec.RelayRoot)
+	queued := restoredSeed(t, spec.RelayRoot).QueuedPrompts
+	checkpointNoError(t, store.Resolve(decodeContentBlocks(t, queued[0].Content)))
 }

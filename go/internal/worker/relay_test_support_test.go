@@ -136,6 +136,18 @@ func setConfig(key, value string) core.RelayCommand {
 	return core.RelayCommandSetConfig{Key: key, Value: value}
 }
 
+// completeAppliedConfig journals what the worker does once the harness
+// applies a SetConfig: the applied value, then the completion.
+func completeAppliedConfig(t *testing.T, relay *DurableRelay, commandID, key, value string) {
+	t.Helper()
+	if _, err := relay.RecordObservation(core.RelayObservationConfigurationUpdated{Key: key, Value: value}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relay.RecordCommandCompleted(commandID, core.RelayCommandOutcomeConfigured{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func queuedCommandIDs(relay *DurableRelay) []string {
 	var ids []string
 	for _, queued := range relay.OperationalState().QueuedPrompts {

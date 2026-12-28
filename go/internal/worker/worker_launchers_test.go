@@ -3,9 +3,13 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,6 +163,43 @@ func (f *launcherFixture) run(environment []string, directory, program string, i
 	return out.String(), errors.String(), status
 }
 
+func TestAuthenticatedGitLauncherResetsOnlyGithubHeaders(t *testing.T) {
+	f := newLauncherFixture(t)
+	if err := installLaunchers(f.bin, launcherGit); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(f.setup, "github-token")
+	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(f.setup, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(project, "init", "-q")
+	const header = "http.https://github.com/org/repo.extraheader"
+	const helper = "credential.https://github.com/org/repo.helper"
+	const other = "http.https://example.org.extraheader"
+	testSupportGit(project, "config", header, "Authorization: stale")
+	testSupportGit(project, "config", helper, "repo-helper")
+	testSupportGit(project, "config", other, "X-Test: retained")
+	env := append(f.environment(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Session Author")
+	check := func(want string, args ...string) {
+		t.Helper()
+		out, stderr, status := f.run(env, f.setup, launcherGit, "", append([]string{"-C", project}, args...)...)
+		if status != 0 || strings.TrimSpace(out) != want {
+			t.Fatalf("git %v = %q, want %q (status %d, %s)", args, out, want, status, stderr)
+		}
+	}
+	check("Authorization: stale", "config", "--get", header)
+	runtimeRelayWriteFile(t, token, []byte("token\n"))
+	check("", "config", "--get", header)
+	check("Authorization: explicit", "-c", header+"=Authorization: explicit", "config", "--get", header)
+	check("repo-helper", "config", "--get", helper)
+	check("X-Test: retained", "config", "--get", other)
+	check("Session Author", "config", "--get", "user.name")
+}
+
 // Hard-won: a4c6fe269: URL-specific repository auth outranked a host-level
 // reset; the Windows launcher is the same rules in Go (#1994: a Windows worker
 // had scripts that neither PowerShell nor cmd.exe ran).
@@ -244,6 +285,50 @@ func TestGitLauncherStopsWhenTheGitOnPathRunsItAgain(t *testing.T) {
 	}
 }
 
+func TestGhInvokesGitThroughSessionLauncher(t *testing.T) {
+	check := func(t *testing.T, program bool) {
+		f := newLauncherFixture(t)
+		project := t.TempDir()
+		fakes := t.TempDir()
+		testSupportGit(project, "init", "-q")
+		const header = "http.https://github.com/org/repo.extraheader"
+		testSupportGit(project, "config", header, "Authorization: stale")
+
+		args := []string{"git", "config", "--get", header}
+		if runtime.GOOS == "windows" {
+			// InstallFakeCommand starts Git for Windows' bin/sh.exe, which
+			// prepends its own Git to PATH. cmd uses gh's inherited PATH.
+			cmd, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"))
+			runtimeRelayMust(t, err)
+			runtimeRelayMust(t, os.WriteFile(launcherPath(fakes, launcherGh), cmd, 0o755))
+			args = append([]string{"/d", "/c"}, args...)
+		} else {
+			core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
+exec "$@"
+`)
+		}
+
+		path := fakes + string(os.PathListSeparator) + os.Getenv("PATH")
+		token := filepath.Join(f.setup, "github-token")
+		runtimeRelayWriteFile(t, token, []byte("token\n"))
+		if program {
+			runtimeRelayMust(t, installLaunchers(f.bin, launcherGh, launcherGit))
+			runtimeRelayMust(t, writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}))
+		} else {
+			env := map[string]string{"PATH": path, "HOME": f.setup}
+			runtimeRelayMust(t, ConfigureGithubCLI(f.setup, env, &f.setup, nil, false))
+		}
+		out, stderr, status := f.run(f.environment(f.bin, path), project, launcherGh, "", args...)
+		if status != 0 || (out != "\n" && out != "\r\n") {
+			t.Fatalf("git invoked by gh returned header %q (status %d, %s)", out, status, stderr)
+		}
+	}
+	t.Run("program", func(t *testing.T) { check(t, true) })
+	if !sessionLaunchersArePrograms {
+		t.Run("shell", func(t *testing.T) { check(t, false) })
+	}
+}
+
 func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 	f := newLauncherFixture(t)
 	if err := installLaunchers(f.bin, launcherGh); err != nil {
@@ -254,10 +339,11 @@ func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}); err != nil {
 		t.Fatal(err)
 	}
-	invoke := func() string {
-		stdout, stderr, status := f.run(f.environment(), f.setup, launcherGh, "", "auth", "status")
+	invoke := func(mode string) string {
+		t.Helper()
+		stdout, stderr, status := f.run(append(f.environment(), core.BranchPushGithubCredentialEnv+"="+mode), f.setup, launcherGh, "", "auth", "status")
 		if status != 0 {
-			t.Fatalf("gh failed (%d): %s", status, stderr)
+			return fmt.Sprintf("exit %d: %s", status, strings.TrimSpace(stderr+stdout))
 		}
 		return strings.TrimSpace(stdout)
 	}
@@ -273,16 +359,26 @@ func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 		} else if err := os.WriteFile(token, []byte(step.token+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := invoke(); got != step.want {
+		if got := invoke(""); got != step.want {
 			t.Fatalf("with token %q: got %q, want %q", step.token, got, step.want)
 		}
 	}
-	// A credential-free session has no token and its own empty configuration.
+	if err := os.WriteFile(token, []byte("old-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A push with no credential runs no gh, as a credential-free session's
+	// launcher does (TestCredentialFreeGhRunsNoGh).
+	refused := "exit 1: " + ghWithoutCredentialsRefusal
+	for mode, want := range map[string]string{"token": "stale-token|unset|unset", "target-login": "unset|unset|unset", "none": refused, "unknown": "old-token|unset|unset"} {
+		if got := invoke(mode); got != want {
+			t.Errorf("%s: got %q, want %q", mode, got, want)
+		}
+	}
 	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{CredentialFree: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := invoke(), "unset|unset|"+filepath.Join(f.setup, "gh-without-credentials"); got != want {
-		t.Fatalf("credential-free: got %q, want %q", got, want)
+	if got := invoke("token"); got != refused {
+		t.Fatalf("credential-free given a push token: got %q, want %q", got, refused)
 	}
 }
 
@@ -366,8 +462,9 @@ func TestGitSSHLauncherDisablesKeysOnlyForGitHub(t *testing.T) {
 
 // Hard-won: #1994: the real gh prints the host's login from the operating
 // system's keyring even with an empty configuration directory, so a
-// credential-free session's gh must not run those commands at all.
-func TestCredentialFreeGhRefusesTheCommandsThatReadTheKeyring(t *testing.T) {
+// credential-free session's gh must not run gh at all: no test of the
+// arguments finds every command that reaches the keyring (#3235).
+func TestCredentialFreeGhRunsNoGh(t *testing.T) {
 	directory := t.TempDir()
 	worker := filepath.Join(directory, "worker")
 	fakes := filepath.Join(directory, "fakes")
@@ -382,32 +479,31 @@ func TestCredentialFreeGhRefusesTheCommandsThatReadTheKeyring(t *testing.T) {
 	if err := ConfigureGithubCLI(worker, environment, &directory, nil, true); err != nil {
 		t.Fatal(err)
 	}
-	invoke := func(args ...string) (string, int) {
-		command := exec.Command(launcherPath(filepath.Join(worker, "bin"), launcherGh), args...)
-		command.Env = runtimeRelayEnvironList(environment)
-		output := runtimeRelayRun(t, command, nil)
-		return string(output.Stderr), output.Status.ExitCode()
-	}
 	for _, args := range [][]string{
 		{"auth", "token"},
-		{"auth", "token", "--hostname", "github.com"},
 		{"auth", "git-credential", "get"},
+		// gh stores a login in the keyring before it writes its configuration.
+		{"auth", "login", "--with-token"},
+		{"auth", "login", "--web"},
+		{"auth", "refresh", "-h", "github.com"},
+		// gh finds its command after skipping flags and their values.
+		{"auth", "-h", "github.com", "token"},
+		{"-h", "github.com", "auth", "token"},
+		{"auth", "status"},
+		{"release", "download", "-R", "cli/cli"},
+		{"--version"},
 	} {
-		if stderr, status := invoke(args...); status == 0 || !strings.Contains(stderr, "no GitHub credentials") {
-			t.Fatalf("gh %v: status %d, stderr %q", args, status, stderr)
+		for _, extra := range [][]string{nil, {"GH_HOST=github.com"}} {
+			command := exec.Command(launcherPath(filepath.Join(worker, "bin"), launcherGh), args...)
+			command.Env = append(runtimeRelayEnvironList(environment), extra...)
+			output := runtimeRelayRun(t, command, nil)
+			if status, stderr := output.Status.ExitCode(), string(output.Stderr); status != 1 || stderr != ghWithoutCredentialsRefusal+"\n" {
+				t.Errorf("%v gh %q: status %d, stderr %q", extra, args, status, stderr)
+			}
 		}
 	}
-	if _, err := os.Stat(ran); err == nil {
-		t.Fatal("the real gh ran for a command that reads the keyring")
-	}
-	// Everything else still reaches gh, which answers from its empty configuration.
-	for _, args := range [][]string{{"auth", "status"}, {"pr", "list"}} {
-		if stderr, status := invoke(args...); status != 0 {
-			t.Fatalf("gh %v: status %d, stderr %q", args, status, stderr)
-		}
-	}
-	if got := string(runtimeRelayReadFile(t, ran)); got != "auth status\npr list\n" {
-		t.Fatalf("the real gh ran %q", got)
+	if got, err := os.ReadFile(ran); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the real gh ran %q (%v)", got, err)
 	}
 }
 

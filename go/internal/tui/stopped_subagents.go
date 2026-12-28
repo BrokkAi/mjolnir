@@ -16,6 +16,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -64,7 +65,7 @@ func (d *DashboardState) SetStoppedSubagentTranscript(id string, session *core.M
 	}
 	switch {
 	case err != nil:
-		message := err.Error()
+		message := client.FailureText(err)
 		pane.errorText = &message
 	case session != nil:
 		pane.empty = len(session.Transcript) == 0

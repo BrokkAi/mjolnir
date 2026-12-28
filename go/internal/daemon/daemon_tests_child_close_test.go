@@ -162,10 +162,9 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 		parkedMust(t, err)
 		commit, err := store.TryCommitContainerUpgrade(parentID, "upgrade-after-failed-review", nil)
 		parkedMust(t, err)
-		want := store.ContainerUpgradeCommitWaiting{Value: []string{
-			fmt.Sprintf("reviewer session %s (Error)", core.LatchRelaySession),
-		}}
-		if !reflect.DeepEqual(commit, store.ContainerUpgradeCommit(want)) {
+		want := fmt.Sprintf("reviewer session %s (Error)", core.LatchRelaySession)
+		waiting, ok := commit.(store.ContainerUpgradeCommitWaiting)
+		if !ok || len(waiting.Value) != 1 || waiting.Value[0].English() != want {
 			t.Fatalf("an Error reviewer with a retained target still blocks replacement: commit = %+v, want %+v", commit, want)
 		}
 	}
@@ -221,6 +220,9 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 			t.Fatalf("push findings = %+v, want none", reviews.PushFindings)
 		}
 		parkedMust(t, state.ReviewHost().Shutdown(ctx))
+		// The reviewer row disappears before its destroy lifecycle returns.
+		// Join that owner before shutting down the manager and store.
+		parkedMust(t, state.cancelAndWaitLifecycles(ctx))
 	} else {
 		foreground := state.sessionGate().Reserve(core.LatchRelaySession)
 		closeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)

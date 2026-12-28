@@ -52,7 +52,12 @@ export type SessionOffer =
   | 'no_recovery_copy'
   | 'no_other_workspace'
   | 'active'
-  | 'move_environment_retained';
+  | 'move_environment_retained'
+  | 'plain_directory'
+  | 'no_reviewers'
+  | 'worker_unavailable'
+  | 'worker_too_old'
+  | 'no_live_checkout';
 export type ResumeQueueDisposition = 'start' | 'discard';
 export type MountAccess = 'ro' | 'cow' | 'rw';
 export type ResourceAllocationKind = 'fixed' | 'container' | 'aws-ec2';
@@ -150,6 +155,8 @@ export type SessionResourceAllocation =
 /* -------------------------------------------------------------------------- */
 
 export interface ViewerSessionCapabilities {
+  start_review?: boolean;
+  push_branch?: boolean;
   open: boolean;
   prompt: boolean;
   run_shell: boolean;
@@ -168,6 +175,8 @@ export interface ViewerSessionCapabilities {
   move_session?: boolean;
   change_workspace?: boolean;
   container_settings?: boolean;
+  /** A committed container upgrade can be retried although no worker runs. */
+  retry_container_upgrade?: boolean;
   restart?: boolean;
   interrupt_all?: boolean;
 }
@@ -180,6 +189,8 @@ export interface WorkCompleteNotice {
   completed_at_ms: number;
   idle_since_ms: number;
 }
+
+export type ContainerUpgradeDisposition = 'committed' | 'held';
 
 export interface SessionVerdict {
   waiting_for?: string;
@@ -202,6 +213,8 @@ export interface SessionVerdict {
   interrupt_member: boolean;
   interrupt_all: boolean;
   interrupt_count: number;
+  start_review?: SessionOffer;
+  push_branch?: SessionOffer;
   stop: SessionOffer;
   restart: SessionOffer;
   move_session: SessionOffer;
@@ -209,6 +222,17 @@ export interface SessionVerdict {
   move_retry?: boolean;
   change_workspace: SessionOffer;
   container_settings: SessionOffer;
+  /**
+   * What a recorded container upgrade leaves a person able to do; omitted when
+   * none. `held`: cleanup began with the upgrade kept, so only Destroy can go
+   * on. `committed`: the upgrade stopped after it committed, so retry it or
+   * destroy the session.
+   */
+  container_upgrade?: ContainerUpgradeDisposition;
+  /** Destroy has begun without a retained upgrade. The transition shows whether it is still running. */
+  failed_destroy?: boolean;
+  /** Whether the committed upgrade can be retried now; omitted when hidden. */
+  container_upgrade_retry?: SessionOffer;
   resume: SessionOffer;
   working_children: number;
   working_descendants?: number;
@@ -640,6 +664,7 @@ export interface ViewerSession {
   review_trigger: ReviewTrigger;
   review_count: number;
   review_unavailable?: string;
+  push_unavailable?: string;
   container_upgrade_supported?: boolean;
   subagents: SubagentPolicy;
   at?: string;
@@ -759,6 +784,8 @@ export type SummaryField =
   | 'configuration_issue'
   | 'launch_error'
   | 'storage_problem'
+  | 'review_unavailable'
+  | 'push_unavailable'
   | 'project_label'
   | 'display_location'
   | 'lifecycle'
@@ -789,6 +816,27 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 };
 
 export type SessionRow = ViewerSession | SessionSummary;
+
+/** Whether recovery keeps this session from resuming. */
+export function hasRecoveryHold(row: Pick<SessionRow, 'verdict'>): boolean {
+  return row.verdict?.failed_destroy === true || row.verdict?.container_upgrade !== undefined;
+}
+
+// Mirrors viewerSuspendedRow / viewerStoppedRoot in go/internal/server/server_viewer_wire.go.
+export function isSuspendedCatalogRow(row: SessionRow): boolean {
+  return !row.subagent_parent_id && (
+    row.lifecycle === 'suspended' ||
+    row.capabilities.resume === true ||
+    (row.state === 'lost' && row.verdict?.failed_destroy === true) ||
+    (row.state === 'error' && hasRecoveryHold(row))
+  );
+}
+
+export function isStoppedCatalogRow(row: SessionRow): boolean {
+  return isSuspendedCatalogRow(row) || (!row.subagent_parent_id && (
+    row.state === 'suspended' || row.state === 'lost' || row.state === 'destroyed-with-data-loss'
+  ));
+}
 
 export function isParkedRoot(session: SessionRow): boolean {
   return session.state === 'parked' && !session.subagent_parent_id;
@@ -852,6 +900,7 @@ export type MoveContainerSettings = Pick<MoveSelection,
   'additional_mounts' | 'resource_allocation' | 'clear_resource_allocation'>;
 
 export interface ProviderProfileSelectionRequest extends MoveContainerSettings {
+  no_github_credentials?: boolean;
   bundle_id?: string;
   has_additional_mounts?: boolean;
   move_session_id?: string;
@@ -1479,14 +1528,15 @@ export interface CheckoutKey {
   checkout_path: string;
 }
 
-/** Git paths use slashes regardless of the viewer's platform. */
-export function checkoutPath({ checkout, path }: UntrackedPath): string {
-  return checkout.checkout_path ? `${checkout.checkout_path}/${path}` : path;
+/** Match Go's CheckoutKey.ScopedPath before quoting the complete path. */
+export function checkoutPath({ repository_id, checkout_path }: CheckoutKey, path = ''): string {
+  return [repository_id, checkout_path, path].filter(Boolean).join(':');
 }
 
-/** Go's `CheckoutKey.DisplayLabel`: `label` is already visible. */
+/** Go's CheckoutKey.DisplayLabel: the label is already visible. */
 export function checkoutLabel(checkout: CheckoutKey, label: string): string {
-  return checkout.checkout_path ? `${visiblePath(checkout.checkout_path)}: ${label}` : label;
+  const name = checkoutPath(checkout);
+  return name ? `${visiblePath(name)}: ${label}` : label;
 }
 
 export type GitOperationKind = 'Merge' | 'Rebase' | 'CherryPick' | 'Revert' | 'Am' | 'Bisect';
@@ -1599,7 +1649,7 @@ export interface SuspendPreflightQuery {
 export interface ContainerSettingsChange {
   resource_allocation: SessionResourceAllocation | null;
   mounts: AdditionalMountWire[];
-  mount_history?: string[] | null;
+  forgotten_mount_sources?: string[];
 }
 
 export interface ContainerUpgradePreview {
@@ -1696,6 +1746,7 @@ export interface MoveSessionRequest {
 
 /** `POST /api/v1/preflight/resume` request. */
 export interface PreflightResumeRequest {
+  profile_id?: string;
   session_id: string;
   target_id: string;
 }
@@ -1882,14 +1933,16 @@ export interface PathCompletion {
   truncated: boolean;
 }
 
-export type CreateBundleRequest = (
+export type CreateBundleRequest =
   | { source: string; sources?: undefined }
-  | { sources: string[]; source?: undefined }
-) & { include_project?: boolean };
+  | { sources: string[]; source?: undefined };
 
+/** The answer to a request with `include_project: true`, which
+ * `createBundle` always sends. */
 export interface CreateBundleResponse {
+  notice?: string;
   bundle_id: string;
-  project?: SavedProject;
+  project: SavedProject;
 }
 
 /** `go/internal/core/state.go` `ManagedWorktreeOptions`. */

@@ -1,6 +1,6 @@
 == launch ==
 -- start Podman container with isolated workspace storage: status 0
-out: id-mj-018f9dd2a3b4-d0f791
+out: abababababababababababababababababababababababababababababababab
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
@@ -27,7 +27,7 @@ podman [volume] [create] [--label] [dev.mj.managed=true] [--label] [dev.mj.sessi
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-workspace]
 podman [run] [--init] [--stop-signal] [KILL] [--pids-limit=8192] [--detach] [--name] [mj-018f9dd2a3b4-d0f791] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [--label] [dev.mj.managed=true] [--label] [dev.mj.instance=test-instance] [--annotation=note=a "quoted" \value\] [--annotation=empty=] [--cap-add=PERFMON] [--user] [0:0] [--env] [HOME=/home/hel] [--security-opt] [label=disable] [--volume] [mj-018f9dd2a3b4-d0f791-tmp:/tmp:rw] [--volume] [mj-018f9dd2a3b4-d0f791-workspace:/workspace:rw,U] [example.test/session:1] [sh] [-c] [trap '' 1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 20 21 22 24 25 26 27 29 30 31; exec sleep infinity]
 podman [container] [inspect] [--format] [{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791]
-podman [info]
+podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [rm] [--force] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-workspace]
@@ -40,14 +40,14 @@ podman [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--l
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-workspace]
 podman [container] [inspect] [--format] [{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791]
-podman [info]
+podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [rm] [--force] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-workspace]
 left volume-mj-018f9dd2a3b4-d0f791-workspace
 == launch with a secret ==
 -- start Podman container with isolated workspace storage: status 0
-out: id-mj-018f9dd2a3b4-d0f791
+out: abababababababababababababababababababababababababababababababab
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
@@ -62,7 +62,7 @@ left volume-mj-018f9dd2a3b4-d0f791-tmp
 left volume-mj-018f9dd2a3b4-d0f791-workspace
 == launch with a helper workspace ==
 -- start Podman container with isolated workspace storage: status 0
-out: id-mj-018f9dd2a3b4-d0f791
+out: abababababababababababababababababababababababababababababababab
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [create] [--driver] [local] [--label] [dev.mj.managed=true] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
@@ -85,7 +85,7 @@ helper [--pool=a b] [create] [mj-018f9dd2a3b4-d0f791-workspace]
 helper [--pool=a b] [status] [mj-018f9dd2a3b4-d0f791-workspace]
 podman [run] [--init] [--stop-signal] [KILL] [--pids-limit=8192] [--detach] [--name] [mj-018f9dd2a3b4-d0f791] [--label] [dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc] [--label] [dev.mj.managed=true] [--label] [dev.mj.instance=test-instance] [--annotation=note=a "quoted" \value\] [--annotation=empty=] [--cap-add=PERFMON] [--user] [0:0] [--env] [HOME=/home/hel] [--security-opt] [label=disable] [--volume] [mj-018f9dd2a3b4-d0f791-tmp:/tmp:rw] [--volume] [/srv/workspaces/mj-018f9dd2a3b4-d0f791-workspace:/workspace:rw] [example.test/session:1] [sh] [-c] [trap '' 1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 20 21 22 24 25 26 27 29 30 31; exec sleep infinity]
 podman [container] [inspect] [--format] [{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791]
-podman [info]
+podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]
 podman [volume] [rm] [--force] [mj-018f9dd2a3b4-d0f791-tmp]
 helper [--pool=a b] [destroy] [mj-018f9dd2a3b4-d0f791-workspace]
@@ -272,37 +272,9 @@ podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.S
 podman [volume] [ls] [--format] [{{.Name}}]
 helper [--pool=a b] [status] [mj-018f9dd2a3b4-d0f791-workspace]
 left workspace-mj-018f9dd2a3b4-d0f791-workspace
-== exists ==
--- check for Mjolnir session container: status 0
-podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
-left container-mj-018f9dd2a3b4-d0f791
-left volume-mj-018f9dd2a3b4-d0f791-tmp
-left volume-mj-018f9dd2a3b4-d0f791-workspace
-== exists after an interrupted stop ==
--- check for Mjolnir session container: status 0
-podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
-left container-mj-018f9dd2a3b4-d0f791
-left process-mj-018f9dd2a3b4-d0f791
-left state-mj-018f9dd2a3b4-d0f791
-left volume-mj-018f9dd2a3b4-d0f791-tmp
-left volume-mj-018f9dd2a3b4-d0f791-workspace
-== exists after an interrupted removal ==
--- check for Mjolnir session container: status 3
-podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
-left container-mj-018f9dd2a3b4-d0f791
-left state-mj-018f9dd2a3b4-d0f791
-left volume-mj-018f9dd2a3b4-d0f791-tmp
-left volume-mj-018f9dd2a3b4-d0f791-workspace
-== does not exist ==
--- check for Mjolnir session container: status 1
-podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
-== existence unknown ==
--- check for Mjolnir session container: status 125
-err: fake container ls failure
-podman [container] [ls] [--all] [--no-trunc] [--format] [{{.ID}} {{.Names}}|{{.State}}]
 == setup smoke test ==
 -- create disposable setup container: status 0
-out: id-mj-018f9dd2a3b4-d0f791
+out: abababababababababababababababababababababababababababababababab
 -- execute setup smoke command: status 0
 -- remove disposable setup container: status 0
 podman [volume] [inspect] [--format] [{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}] [mj-018f9dd2a3b4-d0f791-tmp]

@@ -248,7 +248,7 @@ action: None
 │OPENA  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
 │ + 2                                                                                              │
 ╰─────                                                                                        ─────╯
-Selected project hel.
+Removed credentials from the Git URL. Configure Git credentials on the target.
 action: None
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮

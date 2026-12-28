@@ -31,6 +31,9 @@ func prepareOwnedGroup(command *exec.Cmd) {
 	if command.SysProcAttr == nil {
 		command.SysProcAttr = &syscall.SysProcAttr{}
 	}
+	if command.SysProcAttr.Setsid {
+		return
+	}
 	command.SysProcAttr.Setpgid = true
 	command.SysProcAttr.Pgid = 0
 }
@@ -50,6 +53,18 @@ func terminateProcessGroup(pid int, grace time.Duration) {
 
 // ProcessBirthIdentity is the birth identity of process pid.
 func ProcessBirthIdentity(pid uint32) (string, error) { return processBirthIdentityShell(pid) }
+
+// ProcessIsAlive reports whether pid names a live process: kill(pid, 0) is
+// the standard existence probe, EPERM still means the process exists, and a
+// zombie counts as gone.
+func ProcessIsAlive(pid uint32) bool {
+	if pid == 0 || pid > 1<<31-1 {
+		return false
+	}
+	err := unix.Kill(int(pid), 0)
+	exists := err == nil || errors.Is(err, unix.EPERM)
+	return exists && !ProcessIsZombie(pid)
+}
 
 // childJob is a Windows job object; Unix owns children by process group.
 type childJob struct{}
@@ -206,7 +221,9 @@ func spawnDetachedPlatform(command *exec.Cmd) (uint32, error) {
 	_ = specRead.Close()
 	if spawned != nil {
 		_ = specWrite.Close()
-		return 0, fmt.Errorf("spawn detached child process: %w", spawned)
+		// Not wrapped: a caller must not take a missing helper for a missing
+		// command.
+		return 0, fmt.Errorf("spawn detached child process: %v", spawned)
 	}
 	_, writeErr := specWrite.Write(encoded)
 	_ = specWrite.Close()

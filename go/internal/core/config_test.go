@@ -358,7 +358,7 @@ func TestAnAPIKeyCodexProfileNeedsItsKeyInTheProfileEnvironment(t *testing.T) {
 	if err == nil {
 		t.Fatal("a missing key leaves the profile unusable")
 	}
-	configTestContains(t, err.Error(), "ZAI_API_KEY = { from_secret")
+	configTestContains(t, err.Error(), "env_key")
 	configTestContains(t, err.Error(), "[profiles.glm.environment]")
 
 	withKey := configTestZaiProfile(t, home, map[string]string{"ZAI_API_KEY": "secret"})
@@ -398,7 +398,9 @@ func TestABedrockCodexProfileUsesTheAWSChainWithoutAnAPIKeyOrLoginFile(t *testin
 	if err := profile.EnsureReadyAt("bedrock", ProfileOnlySite(ThisMachineOS())); err != nil {
 		t.Fatalf("the AWS chain does not need a profile API key: %v", err)
 	}
-	if scheme := profile.AuthScheme(); scheme != (AuthSchemeAwsCredentialChain{}) {
+	profile.Environment.Insert("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "1")
+	scheme, ok := profile.AuthScheme().(AuthSchemeAws)
+	if !ok || scheme.DefaultPolicy != DefaultBedrockSessionPolicy || scheme.SkipAuth != "" {
 		t.Fatalf("auth scheme %#v", scheme)
 	}
 	if profile.AuthScheme().UsesNativeLoginFile() {
@@ -499,8 +501,8 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 	if err == nil {
 		t.Fatal("no key anywhere")
 	}
-	configTestContains(t, err.Error(), "export ZAI_API_KEY")
-	configTestContains(t, err.Error(), "from_secret")
+	configTestContains(t, err.Error(), "env_key")
+	configTestContains(t, err.Error(), "[profiles.glm.environment]")
 }
 
 // A DSH profile authenticates with the key saved in DSH itself first, then
@@ -584,9 +586,13 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	if err == nil {
 		t.Fatal("no API key")
 	}
-	configTestContains(t, err.Error(), "signed in to a DeepSeek account")
-	configTestLacks(t, err.Error(), "account-token")
-	configTestContains(t, err.Error(), "run `mj --instance=work daemon restart`")
+	// The words say what to do without the DSH home's path; the cause names it.
+	configTestContains(t, err.Error(), "DSH in the profile's home is signed in to a DeepSeek account but holds no API key for DEEPSEEK_API_KEY, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export DEEPSEEK_API_KEY and run `mj --instance=work daemon restart`")
+	configTestLacks(t, err.Error(), home)
+	chain := strings.Join(ErrorChain(err), ": ")
+	configTestContains(t, chain, "signed in to a DeepSeek account")
+	configTestLacks(t, chain, "account-token")
+	configTestContains(t, chain, "run `mj --instance=work daemon restart`")
 
 	// DSH refuses a store others can read, so its key is never used. A key
 	// from another source still works, because the session sends only the
@@ -603,8 +609,11 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 		if err == nil {
 			t.Fatal("readable by others")
 		}
-		configTestContains(t, err.Error(), "chmod 600")
-		configTestLacks(t, err.Error(), "sk-saved-in-dsh")
+		chain := strings.Join(ErrorChain(err), ": ")
+		configTestContains(t, chain, "run `chmod 600 "+credentials+"`")
+		configTestLacks(t, chain, "sk-saved-in-dsh")
+		configTestLacks(t, err.Error(), credentials)
+		configTestContains(t, err.Error(), "run `chmod 600 .credentials.yaml` in that home")
 	}
 }
 
@@ -637,7 +646,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("invalid YAML was accepted in the earlier place")
 	}
-	configTestContains(t, err.Error(), earlier)
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), earlier)
+	configTestLacks(t, err.Error(), earlier)
 
 	configTestWrite(t, patch, invalid)
 	err = profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
@@ -647,8 +657,9 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if refusal, ok := RefusalOf(err); !ok || refusal.Kind() != RefusalKindPrecondition {
 		t.Fatalf("%v", err)
 	}
-	configTestContains(t, err.Error(), patch)
-	configTestContains(t, err.Error(), "not valid YAML at line 2, column")
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), patch)
+	configTestLacks(t, err.Error(), patch)
+	configTestContains(t, err.Error(), "cordis.patch.yml is not valid YAML at line 2, column")
 	configTestContains(t, err.Error(), "fix the profile configuration")
 
 	// A directory, or a FIFO a read would wait on, is refused without a read.
@@ -662,7 +673,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("a directory was accepted")
 	}
-	configTestContains(t, err.Error(), patch+" is not a regular file")
+	configTestContains(t, err.Error(), "cordis.patch.yml is not a regular file")
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), patch+" is not a regular file")
 	if err := os.Remove(patch); err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +684,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err == nil {
 			t.Fatal("a FIFO was accepted")
 		}
-		configTestContains(t, err.Error(), patch+" is not a regular file")
+		configTestContains(t, err.Error(), "cordis.patch.yml is not a regular file")
+		configTestContains(t, strings.Join(ErrorChain(err), ": "), patch+" is not a regular file")
 		if err := os.Remove(patch); err != nil {
 			t.Fatal(err)
 		}
@@ -684,7 +697,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%q was accepted, which DSH refuses", text)
 		}
-		configTestContains(t, err.Error(), patch+" must hold one YAML list")
+		configTestContains(t, err.Error(), "cordis.patch.yml must hold one YAML list")
+		configTestContains(t, strings.Join(ErrorChain(err), ": "), patch)
 	}
 
 	// DSH generates an empty list, which does not hide the earlier place,
@@ -695,7 +709,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err = profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS())); err == nil {
 			t.Fatalf("an empty list in %d bytes hid the invalid file in the earlier place", len(text))
 		}
-		configTestContains(t, err.Error(), earlier)
+		configTestContains(t, strings.Join(ErrorChain(err), ": "), earlier)
 	}
 	if err := os.Rename(earlier, earlier+".old"); err != nil {
 		t.Fatal(err)
@@ -713,6 +727,16 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err := profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS())); err != nil {
 		t.Fatalf("quoted model is valid: %v", err)
 	}
+
+	homePatch := filepath.Join(home, DshHomePatchFile)
+	configTestWrite(t, homePatch, invalid)
+	err = profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
+	if err == nil {
+		t.Fatal("invalid home patch was accepted alongside a valid SDK patch")
+	}
+	configTestContains(t, err.Error(), "DSH profile patch cordis.patch.yml is not valid YAML at line 2, column")
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), homePatch)
+	configTestLacks(t, err.Error(), homePatch)
 }
 
 // OpenCode signs in to a provider from a key in its environment, with no
@@ -895,13 +919,13 @@ func TestEnvironmentReferencesResolveFromTheSecretsFileAndSurviveASave(t *testin
 
 // Test-and-fix C-8 reported a missing secret as a TOML parse error with a
 // caret hundreds of columns wide. Now the configuration loads, and the
-// profile names the entry and the file in one line where it is used.
+// profile identifies the field once while the cause keeps every reference.
 // Hard-won: 871a4d9b: one unresolved profile secret prevented daemon startup
 func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	padding := strings.Repeat("X", 400)
 	configTestWrite(t, path, fmt.Sprintf("version = %d\n\n[profiles.codex]\nkind = \"codex\"\nhome = \"/home/me/.codex\"\n\n"+
-		"[profiles.codex.environment]\nFAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" }\nPAD = \"%s\"\n", ConfigVersion, padding))
+		"[profiles.codex.environment]\nFAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" }\nSECOND_KEY = { from_secret = \"SECOND_SECRET\" }\nPAD = \"%s\"\n", ConfigVersion, padding))
 	config := configTestLoad(t, path)
 	err := config.Profiles["codex"].EnsureReadyAt("codex", ProfileOnlySite(ThisMachineOS()))
 	if err == nil {
@@ -916,11 +940,21 @@ func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 		t.Fatalf("refusal kind %v", refusal.Kind())
 	}
 	message := err.Error()
-	if !strings.HasPrefix(message, "profile \"codex\": FAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" } needs ") {
-		t.Fatal(message)
+	configTestLacks(t, message, "FAKE_TOKEN")
+	configTestContains(t, message, `profile "codex"`)
+	configTestLacks(t, message, "SECOND_")
+	if strings.Count(message, "from_secret") != 1 {
+		t.Fatalf("expected one remedy for both missing secrets: %s", message)
 	}
-	configTestContains(t, message, SecretsFile)
-	configTestLacks(t, message, "\n")
+	configTestContains(t, message, MjCommand("doctor"))
+	// The entry and the file it needs are the cause, not the words.
+	cause := strings.Join(ErrorChain(err), ": ")
+	if !strings.Contains(cause, "FAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" } needs ") {
+		t.Fatal(cause)
+	}
+	configTestContains(t, cause, `SECOND_KEY = { from_secret = "SECOND_SECRET" }`)
+	configTestContains(t, cause, SecretsFile)
+	configTestLacks(t, cause, "\n")
 }
 
 // Hard-won: ee847f7: a save removed every top-level setting the user wrote
@@ -3127,7 +3161,7 @@ func TestAVersionTenConfigBecomesMachinesAndRuntimesOnTheNextSave(t *testing.T) 
 	if err == nil {
 		t.Fatal("an EC2 target is refused")
 	}
-	configTestContains(t, err.Error(), LegacyEC2TargetNotice)
+	configTestContains(t, err.Error(), LegacyEC2TargetRefusal().Message())
 	if config.Version != ConfigVersion {
 		t.Fatal(config.Version)
 	}
@@ -3810,10 +3844,84 @@ func TestAProfileModelsAllowListRoundTripsAndIsOmittedWhenEmpty(t *testing.T) {
 	}
 }
 
+func TestLaunchedAWSProviderUsesTheLaunchEnvironment(t *testing.T) {
+	env := map[string]string{"claude_code_use_anthropic_aws": "1", "CLAUDE_CODE_USE_MANTLE": "1"}
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsWindows); got != "CLAUDE_CODE_USE_ANTHROPIC_AWS" {
+		t.Fatalf("Windows launch selected %q", got)
+	}
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsPosix); got != "CLAUDE_CODE_USE_MANTLE" {
+		t.Fatalf("POSIX launch selected %q", got)
+	}
+	if got := LaunchedAwsProvider(HarnessKindCodex, env, SshHostOsWindows); got != "" {
+		t.Fatalf("Codex launch recorded Claude provider %q", got)
+	}
+	env["CLAUDE_CODE_USE_GATEWAY"] = "1"
+	env["ANTHROPIC_BASE_URL"] = "https://gateway.example"
+	env["ANTHROPIC_AUTH_TOKEN"] = "token"
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsWindows); got != "" {
+		t.Fatalf("gateway launch recorded AWS provider %q", got)
+	}
+}
+
+func TestWorkerLaunchConfigWorkerAWSRecognizesStagedAWSFiles(t *testing.T) {
+	const windows = `.local\share\hel\profiles\session1`
+	const posix = ".local/share/hel/profiles/session1"
+	for _, tc := range []struct {
+		name                                string
+		target                              SshHostOs
+		home, config, credentials, provider string
+	}{
+		{"Windows SSH mixed separators", SshHostOsWindows, windows, windows + "/aws-config", windows + "/aws-empty-credentials", LaunchCodexAWS},
+		{"Windows SSH slash-only paths", SshHostOsWindows, windows, posix + "/aws-config", posix + "/aws-empty-credentials", LaunchCodexAWS},
+		{"wrong directory", SshHostOsWindows, windows, `.local\share\hel\profiles\other\aws-config`, windows + `\aws-empty-credentials`, LaunchExternal},
+		{"mismatched filename", SshHostOsWindows, windows, windows + `\aws-config`, windows + `\aws-credentials`, LaunchExternal},
+		{"POSIX backslash path", SshHostOsPosix, posix, posix + `\aws-config`, posix + "/aws-empty-credentials", LaunchExternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launch := WorkerLaunchConfig{
+				Harness: HarnessKindCodex, HarnessHome: tc.home,
+				Environment: map[string]string{
+					"AWS_PROFILE":                 "staged-profile",
+					"AWS_CONFIG_FILE":             tc.config,
+					"AWS_SHARED_CREDENTIALS_FILE": tc.credentials,
+				},
+			}
+			got := launch.WorkerAWS(tc.target)
+			if provider, _ := derefString(got.LaunchedAwsProvider); provider != tc.provider {
+				t.Errorf("provider = %q, want %q", provider, tc.provider)
+			}
+			profile, staged := derefString(got.StagedAwsProfile)
+			if staged != (tc.provider == LaunchCodexAWS) || (staged && profile != "staged-profile") {
+				t.Errorf("profile = %q, staged = %t", profile, staged)
+			}
+		})
+	}
+}
+
+// Both providers use Messages, but their IAM actions are disjoint.
+func TestClaudeAWSInferencePolicies(t *testing.T) {
+	for _, test := range []struct{ switchName, prefix string }{
+		{"CLAUDE_CODE_USE_MANTLE", "bedrock-mantle"},
+		{"CLAUDE_CODE_USE_ANTHROPIC_AWS", "aws-external-anthropic"},
+	} {
+		profile := NewHarnessProfile(HarnessKindClaude, t.TempDir())
+		profile.Environment.Insert(test.switchName, "1")
+		scheme := profile.AuthScheme().(AuthSchemeAws)
+		var policy struct{ Statement []struct{ Action []string } }
+		if err := json.Unmarshal([]byte(scheme.DefaultPolicy), &policy); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{test.prefix + ":CreateInference", test.prefix + ":CountTokens"}
+		if len(policy.Statement) != 1 || !slices.Equal(policy.Statement[0].Action, want) {
+			t.Errorf("%s policy: %s", test.switchName, scheme.DefaultPolicy)
+		}
+	}
+}
+
 func TestAnAWSRoleTableOnAProfileThatCannotUseItDoesNotRefuseSessions(t *testing.T) {
 	profile := NewHarnessProfile(HarnessKindClaude, t.TempDir())
 	profile.AWS = &AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/mj-bedrock"}
-	if profile.AuthScheme() == (AuthSchemeAwsCredentialChain{}) {
+	if _, chain := profile.AuthScheme().(AuthSchemeAws); chain {
 		t.Fatal("a Claude login is not the AWS chain")
 	}
 	if err := profile.EnsureReadyAt("claude", ProfileOnlySite(ThisMachineOS())); err != nil {
@@ -3878,7 +3986,7 @@ func TestQuotaProviderReadsHarnessConfiguration(t *testing.T) {
 	claude.Environment.Insert("ANTHROPIC_BASE_URL", "https://openrouter.ai/api")
 	assertProvider(claude, QuotaProviderAnthropic{})
 	claude.Environment.Insert("CLAUDE_CODE_USE_BEDROCK", "1")
-	if claude.AuthScheme() != (AuthSchemeAwsCredentialChain{}) {
+	if claude.AuthScheme() != bedrock {
 		t.Fatal("Bedrock uses the AWS chain")
 	}
 	assertProvider(claude, QuotaProviderAnthropic{})
@@ -4298,6 +4406,14 @@ func TestAStandardRuntimeCopyCountsAsConfiguredOnceAnEditChangesIt(t *testing.T)
 	configTestContains(t, configTestReadFile(t, path), "example.test/own:1")
 }
 
+// refusalMessage is a refusal's English words, or "" when there is none.
+func refusalMessage(refusal Refusal, refused bool) string {
+	if !refused {
+		return ""
+	}
+	return refusal.Message()
+}
+
 func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 	home := t.TempDir()
 	site := ProfileOnlySite(ThisMachineOS())
@@ -4306,14 +4422,13 @@ func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 			t.Setenv("MJ_INSTANCE", tc.instance)
 			login := tc.command + " login --profile p"
 			restart := tc.command + " daemon restart"
-			invalid := "the provider refused this login (not a task error); it stays unavailable until repaired with `" + login + "`, then spawn again"
 			for _, check := range []struct{ got, want string }{
-				{LoginInvalidReason("p"), invalid},
-				{LoginInvalidWords("p").English(), invalid},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindCodex, home).missingNativeLogin("p", site)), "Codex login file auth.json is missing; run `" + login + "`"},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindVibe, home).ready("p", site)), "Vibe needs MISTRAL_API_KEY. Run `" + login + "` to sign in to Mistral, or supply the key under [profiles.p.environment]"},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindDsh, home).ready("p", site)), fmt.Sprintf("DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]", "DEEPSEEK_API_KEY", filepath.Join(home, ".credentials.yaml"), filepath.Join(home, ".env"), "p", restart)},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindMcode, home).ready("p", site)), fmt.Sprintf("%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]", "MiniMax Code", "MINIMAX_API_KEY", "p", restart)},
+				{LoginInvalidReason("p"), "the provider refused this login (not a task error); it stays unavailable until repaired with `" + login + "`, then spawn again"},
+				{LoginInvalidWords("p").English(), "the provider refused this login; run `" + login + "` to sign in again"},
+				{refusalMessage(NewHarnessProfile(HarnessKindCodex, home).missingNativeLogin("p", site)), "Codex login file auth.json is missing; run `" + login + "`"},
+				{refusalMessage(NewHarnessProfile(HarnessKindVibe, home).ready("p", site)), "Vibe needs MISTRAL_API_KEY. Run `" + login + "` to sign in to Mistral, or supply the key under [profiles.p.environment]"},
+				{refusalMessage(NewHarnessProfile(HarnessKindDsh, home).ready("p", site)), fmt.Sprintf("DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]", "DEEPSEEK_API_KEY", ".credentials.yaml", ".env", "p", restart)},
+				{refusalMessage(NewHarnessProfile(HarnessKindMcode, home).ready("p", site)), fmt.Sprintf("%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]", "MiniMax Code", "MINIMAX_API_KEY", "p", restart)},
 			} {
 				if check.got != check.want {
 					t.Errorf("got %q, want %q", check.got, check.want)

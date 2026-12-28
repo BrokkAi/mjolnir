@@ -422,3 +422,164 @@ func TestMjolnirSubscribeRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageNamesAfterRetention(t *testing.T) {
+	for _, tc := range []struct{ name, input, output, suffix string }{
+		{"single", `{"session_id":"0e37f2940123","message":"private"}`, `{"session_title":"Original"}`, ""},
+		{"mixed", `{"session_ids":["0e37f294","abcdef012345","123456789abc"],"message":"private"}`, `{"results":[{"accepted":true,"session_id":"0e37f2940123","session_title":"Original"},{"accepted":false,"session_title":"Refused","error":"failed"},{"accepted":true,"session_id":"123456789abc"}]}`, ", abcdef01 +1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := strings.Replace(tc.input, "private", strings.Repeat("private", 700), 1)
+			call := newTranscriptTestCall("x", "mj-agents.send_message").rawInput(input).status(acp.ToolCallStatusCompleted).build()
+			call.RawOutput = json.RawMessage(tc.output)
+			body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+			enrichSettledToolAt(&body, 0, 0)
+			if !CompactToolCallForRetention(&body) {
+				t.Fatal("not compacted")
+			}
+			stored := actionJSON(t, core.TranscriptItem{Body: body})
+			if strings.Contains(string(stored), "private") {
+				t.Fatal("compaction kept the message body")
+			}
+			item := new(core.TranscriptItem)
+			if err := json.Unmarshal(stored, item); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"First", "Second"} {
+				item = WithMessageNames(item, func(id string) string {
+					if id != "0e37f2940123" {
+						t.Fatalf("unexpected lookup %q", id)
+					}
+					return name
+				})
+				if got, want := item.Body.(core.TranscriptBodyTool).Presentation.Summary, "mj_send_message "+name+tc.suffix; got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestMessageNamesRefusalWithoutOutputID(t *testing.T) {
+	call := newTranscriptTestCall("x", "mj-agents.send_message").rawInput(`{"session_ids":["abcdef012345","0e37f2940123"]}`).status(acp.ToolCallStatusCompleted).build()
+	call.RawOutput = json.RawMessage(`{"results":[{"accepted":false,"session_title":"Refused","error":"failed"},{"accepted":true}]}`)
+	body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+	enrichSettledToolAt(&body, 0, 0)
+	if got := body.(core.TranscriptBodyTool).Presentation.Summary; strings.Contains(got, "Refused") {
+		t.Fatal(got)
+	}
+	for _, trimmed := range []bool{false, true} {
+		if trimmed && !CompactToolCallForRetention(&body) {
+			t.Fatal("not compacted")
+		}
+		item := WithMessageNames(&core.TranscriptItem{Body: body}, func(id string) string {
+			if id != "0e37f2940123" {
+				t.Fatalf("unexpected lookup %q", id)
+			}
+			return "Live"
+		})
+		if got := item.Body.(core.TranscriptBodyTool).Presentation.Summary; got != "mj_send_message abcdef01, Live" {
+			t.Fatal(got)
+		}
+	}
+}
+
+// A harness can deliver the result before identifying the MCP tool (#3197).
+func TestMjolnirResultBeforeIdentity(t *testing.T) {
+	for _, tc := range []struct{ name, server, tool, result, want string }{
+		{"single", "mj-agents", "send_message", `{"session_title":"Fix auth"}`, "mj_send_message Fix auth"},
+		{"batch", "mj-agents", "send_message", `{"results":[{"session_title":"Auth"},{"session_title":"Docs"}]}`, "mj_send_message Auth, Docs"},
+		{"subscribe", "mj-util", "gh_subscribe", `{"number":42,"title":"Fix crash"}`, "mj_gh_subscribe #42 (Fix crash)"},
+	} {
+		identities := map[string]acp.ToolCallUpdate{
+			"name":  {Name: new("mcp__" + tc.server + "__" + tc.tool)},
+			"title": {Title: new(tc.server + "." + tc.tool)},
+			"rawInput": {RawInput: actionJSON(t, map[string]any{
+				"server": strings.ReplaceAll(tc.server, "-", "_"), "tool": tc.tool, "arguments": map[string]any{},
+			})},
+		}
+		for channel, result := range map[string]acp.ToolCallUpdate{
+			"rawOutput": {RawOutput: json.RawMessage(tc.result)},
+			"content":   {Content: sendMessageContent(tc.result)},
+		} {
+			for field, identity := range identities {
+				t.Run(tc.name+"/"+channel+"/"+field, func(t *testing.T) {
+					for _, delivery := range []string{"initial", "update"} {
+						call := newTranscriptTestCall("id", "Remote").kind(acp.ToolKindFetch).status(acp.ToolCallStatusPending).build()
+						var entries []core.ChatEntry
+						updates := []acp.ToolCallUpdate{result, identity}
+						if delivery == "initial" {
+							call.RawOutput, call.Content = result.RawOutput, result.Content
+							updates = updates[1:]
+						}
+						ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
+						for i, u := range updates {
+							u.ToolCallID = call.ToolCallID
+							UpdateToolCall(call, &u)
+							ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &u})
+						}
+						p := ToolCallPresentation(call)
+						live := entries[0].ToolPresentation
+						if p.Summary != tc.want || p.SourceKind != core.ToolSummarySourceKindRawOutput || !transcriptPresentationEqual(*live, p) {
+							t.Errorf("%s: live %+v vs stored %+v, want %q", delivery, live, p, tc.want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestMjolnirResultOrderParity(t *testing.T) {
+	raw := acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"session_title":"Private raw","number":42,"title":"Private issue"}`)}
+	content := acp.ToolCallUpdate{Content: sendMessageContent(`{"session_title":"Private content","number":43,"title":"Private PR"}`)}
+	clearRaw := acp.ToolCallUpdate{RawOutput: json.RawMessage("null")}
+	clearContent := acp.ToolCallUpdate{Content: []acp.ToolCallContent{}}
+	failed := acp.ToolCallUpdate{Status: new(acp.ToolCallStatusFailed)}
+	completed := acp.ToolCallUpdate{Status: new(acp.ToolCallStatusCompleted)}
+	message := acp.ToolCallUpdate{Title: new("mcp__mj_agents__send_message")}
+	subscribe := acp.ToolCallUpdate{Title: new("mcp__mj_util__gh_subscribe")}
+	bash := acp.ToolCallUpdate{Title: new("Bash")}
+
+	for name, steps := range map[string][]acp.ToolCallUpdate{
+		"failure before identity":    {raw, failed, message, completed},
+		"output during failure":      {failed, content, subscribe, completed},
+		"correction before identity": {failed, raw, completed, subscribe},
+		"replace during failure":     {content, raw, failed, clearRaw, message, completed, clearContent},
+		"clear both before identity": {content, raw, clearContent, clearRaw, message},
+		"initial failure":            {{Title: message.Title, Status: failed.Status, RawOutput: raw.RawOutput}, completed},
+		"failure with identity":      {content, {Title: subscribe.Title, Status: failed.Status}, completed},
+		"output with identity":       {content, {Title: message.Title, Status: failed.Status, RawOutput: raw.RawOutput}, completed},
+		"switch tools":               {raw, content, message, subscribe, clearRaw, message, clearContent},
+		"foreign name":               {{Name: new("OtherTool")}, content, {Name: new("mcp__mj-agents__send_message")}},
+		"foreign envelope":           {raw, {RawInput: json.RawMessage(`{"server":"foreign","tool":"send_message"}`)}, message},
+		"foreign title":              {raw, {Title: new("mcp__github__create_issue")}, subscribe},
+		"agent prefix":               {{Title: new("mcp__mj_agents__")}, raw, message},
+		"utility prefix":             {{Title: new("mcp__mj_util__")}, content, subscribe},
+		"other tools":                {{Title: new("Read")}, raw, content, {Title: new("Run Bash [completed]")}, {Title: new("mj-agents.list_agents")}},
+		"execute":                    {{Kind: new(acp.ToolKindExecute)}, bash, raw, message, bash},
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := newTranscriptTestCall("id", "").build()
+			var entries []core.ChatEntry
+			for i, step := range steps {
+				step.ToolCallID = call.ToolCallID
+				UpdateToolCall(call, &step)
+				update := acp.SessionUpdate{ToolCallUpdate: &step}
+				if i == 0 {
+					update = acp.SessionUpdate{ToolCall: call}
+				}
+				ApplySessionUpdateToEntries(&entries, uint64(i+1), nil, update)
+				live := entries[0].ToolPresentation
+				if !callUsesMjolnirOutput(call) || toolCallStatus(call) == acp.ToolCallStatusFailed {
+					if strings.Contains(*entries[0].ToolSummary, "Private") || strings.Contains(live.Source.Text(), "Private") {
+						t.Fatalf("step %d exposed a result: %q, %q", i, *entries[0].ToolSummary, live.Source.Text())
+					}
+				}
+				if p := ToolCallPresentation(call); *entries[0].ToolSummary != p.Summary || !transcriptPresentationEqual(*live, p) {
+					t.Fatalf("step %d: live %q (%s), stored %q (%s)", i, *entries[0].ToolSummary, live.SourceKind, p.Summary, p.SourceKind)
+				}
+			}
+		})
+	}
+}

@@ -66,12 +66,17 @@ type lifecycleStart struct {
 	// through the drain, and the stop or handoff waits for it under the
 	// bound of the admission it holds.
 	holdsThroughDrain bool
+	// Only the root of a recovered destroy can be skipped as settled.
+	// It yields to a drain until registered under a bounded destroy hold.
+	recoveringDestroy bool
 	// Durable failure settlement must wait behind a person's queued action.
 	queueAutomatic bool
 	// A Restart becomes a wake when the session is parked, which has no worker
 	// to replace, and joins a wake that is running (#2340). The admission
 	// decides, under the owner lock, so that no park or wake can come between.
 	wakesParked bool
+	// A fresh wake must still match the placement Resume asked for after waiting.
+	parkedResume *client.ResumeSessionRequest
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -639,24 +644,25 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	}
 }
 
-// refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
-// session's committed container upgrade retains its source and storage. Only a
-// retry of that upgrade or a destroy may replace it. The durable intent decides,
-// not the upgrade's lifecycle entry: a failed upgrade's entry is evicted once
-// enough later lifecycles complete, and a new daemon has none until recovery.
-// The caller holds the owner, which orders this read against the commit.
-func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
-	switch kind {
-	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+// Check the durable decision under the owner lock. A preflight can predate
+// a failed Destroy, and a completed lifecycle can be evicted before a retry.
+func refuseRecoveryHold(sessionID string, kind lifecycleKind) error {
+	if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
 		return nil
-	default:
 	}
-	intent, err := store.LoadSessionRestart(sessionID)
+	hold, err := store.SessionRecoveryHold(sessionID)
 	if err != nil {
 		return err
 	}
-	if intent.IsCommittedContainerUpgrade() {
-		return errors.New("an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session")
+	if kind == lifecycleKindUpgradeContainer && !hold.DestroyOnly() {
+		return nil
+	}
+	// StopSubagent also calls BeginSessionDestroy and must be retryable.
+	if kind == lifecycleKindStopSubagent && hold == core.RecoveryHoldFailedDestroy {
+		return nil
+	}
+	if refusal, ok := hold.Refusal(sessionID, nil); ok {
+		return refusal
 	}
 	return nil
 }
@@ -690,7 +696,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before another lifecycle operation")
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
 	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {
@@ -738,7 +744,14 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		kind == lifecycleKindUnpark || kind == lifecycleKindUpgradeContainer,
 	)
 	if existing == nil || completedOtherRequest {
-		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
+		// Check before replacing a completed receipt. The owner lock keeps
+		// another lifecycle from settling the destroy before registration.
+		if start.recoveringDestroy {
+			if err := checkPendingDestroy(sessionID); err != nil {
+				return startedLifecycle{}, err
+			}
+		}
+		if err := refuseRecoveryHold(sessionID, kind); err != nil {
 			return startedLifecycle{}, err
 		}
 	}
@@ -787,7 +800,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		case deferrableAdmission != nil:
 			return core.UpgradeActivityUnlessDrainingDescribed(*deferrableAdmission, describer)
 		case kind == lifecycleKindForceDestroy:
-			if queued || (origin == core.LifecycleOriginPerson && !holdsThroughDrain) {
+			if queued || start.recoveringDestroy || (origin == core.LifecycleOriginPerson && !holdsThroughDrain) {
 				return core.UpgradeDestroyActivityUnlessDraining(sessionID)
 			}
 			return core.UpgradeDestroyActivity(sessionID)
@@ -809,14 +822,17 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 		return core.UpgradeActivityDescribed(label, describer)
 	}
-	if kind == lifecycleKindCreate && queued {
-		queuedCreate, err := core.UpgradeActivityUnlessDraining("queued create admission")
+	if kind == lifecycleKindCreate && (queued || deferrableAdmission != nil) {
+		label := "queued create admission"
+		if deferrableAdmission != nil {
+			label = *deferrableAdmission
+		}
+		createAdmission, err := core.UpgradeActivityUnlessDraining(label)
 		if err != nil {
 			return startedLifecycle{}, err
 		}
-		// Held only while this lifecycle registers, as a Rust guard held to
-		// the end of the block.
-		defer queuedCreate.Release()
+		// A resumable create holds admission only through registration.
+		defer createAdmission.Release()
 	}
 	// The registry lock and the admission decision together serialize Park
 	// against lifecycle operations and worker replacement. A park never
@@ -986,6 +1002,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	held.disarm()
 	task := &lifecycleTask{
 		state:                   r,
+		parkedResume:            start.parkedResume,
 		sessionID:               sessionID,
 		kind:                    kind,
 		origin:                  origin,
@@ -1134,6 +1151,7 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	parkedResume            *client.ResumeSessionRequest
 	state                   *RuntimeState
 	sessionID               string
 	kind                    lifecycleKind
@@ -1158,6 +1176,18 @@ type lifecycleTask struct {
 
 func failedLifecycleResult(failure lifecycleFailure) lifecycleResult {
 	return lifecycleResult{Err: &failure}
+}
+
+// Called under the lifecycle owner lock. Both callers run the write outside
+// the lock. Completion joins it before releasing the session, even if the
+// Cancel request disconnected or shutdown interrupted target cleanup.
+func (a *activeLifecycle) suspendCancellation(record *core.SessionRecord) func() error {
+	if a.recordSuspendCancel == nil && record != nil && record.State == core.SessionStateClosing {
+		a.recordSuspendCancel = sync.OnceValue(func() error {
+			return store.RecordClosingCancelRequested(record)
+		})
+	}
+	return a.recordSuspendCancel
 }
 
 func (t *lifecycleTask) run() {
@@ -1204,13 +1234,14 @@ func (t *lifecycleTask) run() {
 				}
 			}
 			if foregroundErr == nil {
-				label := kind.label()
+				label := kind.labelText()
 				if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
 					label = "automatic Move"
 				}
 				if t.settling {
 					// Only admission ignores the cancel. The work retains its real control.
-					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), core.ProcessExecutor{})
+					settlement := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, sessionID)
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), &settlement)
 				} else {
 					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
 				}
@@ -1293,10 +1324,20 @@ func (t *lifecycleTask) run() {
 	// One read of the control: which cancel won, and whether shutdown has
 	// stopped the work's commands.
 	var cancelCause any
+	var recordSuspendCancel func() error
 	var cancelled, cancelledForFailure, shutdownCancel, stopped bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
+			if kind == lifecycleKindSuspend {
+				// Finish the race with direct phone cancellation too. The
+				// control retains the winning cause even if shutdown later
+				// interrupts a person's rollback.
+				active.control.GrantCommit()
+			}
 			cancelled, cancelledForFailure, shutdownCancel = active.control.cancelState()
+			if kind == lifecycleKindSuspend && cancelled && !shutdownCancel {
+				recordSuspendCancel = active.suspendCancellation(owner.controller().State.Sessions.GetShared(sessionID))
+			}
 			stopped = active.control.StoppedForShutdown()
 			if shutdownCancel {
 				cancelled = false
@@ -1307,6 +1348,12 @@ func (t *lifecycleTask) run() {
 		}
 		return struct{}{}
 	})
+	var suspendCancelErr error
+	if recordSuspendCancel != nil {
+		if suspendCancelErr = recordSuspendCancel(); suspendCancelErr != nil {
+			result = failedLifecycleResult(lifecycleFailureOf(fmt.Errorf("record Suspend cancellation: %w", suspendCancelErr)))
+		}
+	}
 	var handedOff bool
 	stoppedForShutdown := func() bool {
 		return withOwner(state, func(owner *runtimeStateOwner) bool {
@@ -1316,7 +1363,7 @@ func (t *lifecycleTask) run() {
 	}
 	switch kind {
 	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCleanup, lifecycleKindArchiveStopped:
-		handedOff = stoppedForShutdown()
+		handedOff = suspendCancelErr == nil && stoppedForShutdown()
 	case lifecycleKindCreate:
 		// A create a person cancelled ends here, even when shutdown stopped
 		// its cleanup.
@@ -1416,8 +1463,12 @@ func (t *lifecycleTask) run() {
 			failure.refusal == nil && !cancelled && !cancelledForFailure && !stopped
 		// Every reader of the result gets this decision, not only this report.
 		failure.localStore = unsavedWake
+		// A policy refusal before BeginUnpark is returned to the caller.
+		// Only an actual wake failure also needs a conversation notice.
+		if kind == lifecycleKindUnpark && !failure.wakeRefused {
+			lifecycleWasAccepted = true
+		}
 	}
-	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
 	failureRecorded := false
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
@@ -1478,7 +1529,7 @@ func (t *lifecycleTask) run() {
 			// The archive batch reports errors, including those
 			// raised before a lifecycle operation is started.
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
-		case cancelledForFailure:
+		case cancelledForFailure || suspendCancelErr != nil:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case outcomeFailure.retryScheduled:
 			slog.Debug("lifecycle cleanup will retry", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
@@ -1562,14 +1613,13 @@ func (t *lifecycleTask) run() {
 			detail := refusalOrDetail(failure.refusal, failure.detail)
 			words = l10n.Msg("Move failed before destination delivery: %s", detail)
 		}
-		refused, err := blocking(ctx, func() (int, error) {
-			return store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
+		// The store tells the conversation in the same transaction; the
+		// completion below publishes the draft and delivers that notice.
+		_, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
 		})
 		switch {
 		case err == nil:
-			if refused > 0 {
-				state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)
-			}
 		case errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err):
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
 		default:
@@ -1963,16 +2013,12 @@ func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string
 	return outcome, outcomeErr
 }
 
+// Release the session slot so another unkeyed request can run. This does
+// not consume the outcome kept for callers holding a receipt.
 func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		for id, active := range owner.lifecycle {
 			if !active.result.SameChannel(channel) || active.isVisible() {
-				continue
-			}
-			// A Restart or Resume that joined this wake asks for its outcome
-			// in a request of its own. The next operation replaces a wake, and
-			// completeLifecycle bounds how many finished ones are kept.
-			if active.kind == lifecycleKindUnpark {
 				continue
 			}
 			if completed, ok := active.phase.(lifecyclePhaseCompleted); ok && active.restartIntent != nil && completed.value.Err != nil {

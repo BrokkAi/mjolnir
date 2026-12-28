@@ -18,6 +18,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -214,8 +216,9 @@ func requireDrawn(t *testing.T, what string, value any, answers ...string) (met 
 // The browser draws agent text as it receives it, and a browser ignores ESC
 // but shows an escape sequence's payload, and reorders text around a
 // bidirectional control. The viewer's projections therefore draw the text of
-// questions, notification forms, Priority items and Decision Cards the way the
-// terminal does, while IDs and option values stay as written because they are
+// questions, notification forms, Priority items, turn reviews and Decision
+// Cards the way the terminal does, and escape a launch error's controls in
+// place, while IDs and option values stay as written because they are
 // answers, and the daemon's own copies stay raw.
 func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 	const rawValue = "matrix\u202e"
@@ -243,10 +246,25 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := hostileText("Approve?")
+	// A launch error is a report whose exact characters matter, so the
+	// browser gets its controls escaped (core.VisibleReport), line breaks kept.
+	launchError := hostileText("Could not start") + "\nsecond line"
+	rawLaunchError := launchError
+	drawnError := core.VisibleReport(launchError)
+	if strings.ContainsAny(drawnError, "\x1b\u202e") || !strings.Contains(drawnError, "\n") {
+		t.Fatalf("VisibleReport(%q) = %q", launchError, drawnError)
+	}
 	items := []core.PriorityItem{
 		{SessionID: holder, Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: holder, RequestID: "listed", RaisedAtMs: 12, Message: form}},
 		{SessionID: holder, Kind: core.PriorityKindResponse, Headline: hostileText("Chose"), Response: &core.ActivityResponseContent{Choice: hostileText("Yes"), Note: hostileText("Fine")}},
+		{ID: "launch:launch-1", Kind: core.PriorityKindLaunch, Launch: &core.PriorityLaunchRef{LaunchID: "launch-1", WorkspaceID: "workspace-1", Error: launchError}},
 	}
+	launchFailures := []ViewerLaunchFailure{{ID: "launch-1", WorkspaceID: "workspace-1", Error: &launchError}}
+	review := ViewerTurnReviewFromRuntime(&wiretypes.RuntimeReviewView{
+		SessionID: holder, Status: hostileText("Reviewing"),
+		Roles:   []core.RoleStatus{{Role: "reviewer", Label: hostileText("Reviewer"), State: core.RoleStateFindings}},
+		Verdict: &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: hostileText("Findings")},
+	})
 	card := core.DecisionCard{
 		DecisionID: "dec_a", SessionID: holder, Headline: hostileText("Pick"), Summary: hostileText("Why"),
 		ReviewRoot: "/work/review" + hostileText("dir"),
@@ -259,8 +277,12 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 			Badge: core.NotificationKindNeedsInput, Holder: &holder,
 			Form: &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RaisedAtMs: 42, RequestID: "carded", Message: form},
 		}
+		row.TurnReview = &review
+		row.LaunchError = &launchError
+		row.MoveRecovery = &sessiontypes.ViewerMoveRecovery{FailureNotice: &launchError, OperationID: "move-1"}
 		snapshot.PriorityNotifications = &core.PriorityNotifications{Items: items}
 		snapshot.PriorityActivity = &core.PriorityActivity{Items: items}
+		snapshot.LaunchFailures = launchFailures
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 	for _, path := range []string{
@@ -274,7 +296,18 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 			continue
 		}
 		body := response.Body.String()
-		met := requireDrawn(t, path, jsonValue(t, body), "elicitation-1", rawValue, untitledValue, controls)
+		met := requireDrawn(t, path, jsonValue(t, body), "elicitation-1", rawValue, untitledValue, controls, drawnError)
+		if want := 0; strings.HasSuffix(path, "/snapshot") || strings.HasSuffix(path, "/row") {
+			// The snapshot has the error in both Priority lists and in
+			// launch_failures; the row has it as launch_error and as the
+			// Move's failure notice.
+			if want = 2; strings.HasSuffix(path, "/snapshot") {
+				want = 3
+			}
+			if got := len(slices.DeleteFunc(slices.Clone(met), func(value string) bool { return value != drawnError })); got < want {
+				t.Errorf("%s: the launch error is drawn as %q %d times, want at least %d", path, drawnError, got, want)
+			}
+		}
 		if !strings.HasSuffix(path, "/row") {
 			continue
 		}
@@ -305,7 +338,9 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 		t.Errorf("review_root_name = %q, want the escaped %q", sent["review_root_name"], name)
 	}
 	// The daemon's copies, which the guardian, the terminal and `mj api` read, stay raw.
-	if got, _ := snapshot.DecisionCards.Get("dec_a"); got.Headline != card.Headline || elicitation.Message != text || items[0].Form.Message != form || items[1].Response.Note != hostileText("Fine") {
+	if got, _ := snapshot.DecisionCards.Get("dec_a"); got.Headline != card.Headline || elicitation.Message != text || items[0].Form.Message != form || items[1].Response.Note != hostileText("Fine") ||
+		items[2].Launch.Error != rawLaunchError || launchError != rawLaunchError || *launchFailures[0].Error != rawLaunchError ||
+		review.Status != hostileText("Reviewing") || review.Roles[0].Label != hostileText("Reviewer") || review.Verdict.Text != hostileText("Findings") {
 		t.Error("drawing for the browser changed the shared copies")
 	}
 }
@@ -423,6 +458,16 @@ func TestElicitationAnswerForAnUnknownRequestIsRefusedWithoutReachingTheControll
 // capability is false is refused at the boundary, so a forged request gets the
 // same answer a well-behaved viewer would never ask for.
 func TestActionsAreRefusedWhenTheirCapabilityIsFalse(t *testing.T) {
+	// Refusing a Restart asks the store whether a container upgrade is held.
+	if !inIsolatedStore(t, "TestActionsAreRefusedWhenTheirCapabilityIsFalse") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
 	for _, test := range []struct{ body, capability string }{
 		{`{"action":"destroy","session_id":"session-1"}`, "typed destroy route"},
 		{`{"action":"interrupt-turn","session_id":"session-1"}`, "cancel_turn"},
@@ -760,6 +805,131 @@ func TestAResumePreflightForAnUnknownSessionIsRefusedWithoutTheController(t *tes
 	if !noCall(app.preflights) {
 		t.Fatal("the preflight reached the controller")
 	}
+}
+
+// The web Resume action refuses a restore's placement before the controller
+// decides anything, so the preflight a browser runs first must answer that
+// refusal in the same words, in the caller's language, rather than call the
+// session ready (#3242).
+func TestAResumePreflightAnswersTheResumeActionsRefusalForARestoreWithoutTheController(t *testing.T) {
+	app := newPlainViewerApp(t)
+	snapshot := app.server.snapshotTx.Borrow()
+	session := snapshot.Sessions.Rows.GetShared("session-1")
+	refusal := validationRefusal(t, validateAction(ControllerActionResume{
+		SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: "deleted",
+		TargetID: "podman", Queue: core.ResumeQueueDispositionStart,
+	}, &snapshot))
+	if refusal.status != http.StatusBadRequest || refusal.words.IsZero() {
+		t.Fatalf("the Resume action answered %d %q, want a worded 400", refusal.status, refusal.message)
+	}
+	for _, language := range []string{"en", "fr"} {
+		done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/resume",
+			map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": language},
+			`{"session_id":"session-1","profile_id":"deleted","target_id":"podman"}`)
+		response := awaitResponse(t, done)
+		want := map[string]any{"kind": "unavailable", "detail": refusal.words.In(l10n.For(l10n.Language(language)))}
+		if response.Code != http.StatusOK || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
+			t.Fatalf("%s preflight = %d %s, want 200 %v", language, response.Code, response.Body, want)
+		}
+	}
+	if !noCall(app.preflights) {
+		t.Fatal("the preflight reached the controller")
+	}
+}
+
+// A parked wake and a failed-launch retry restore nothing, and the daemon
+// alone decides their placement (#3400): the web Resume action passes them
+// through, and the preflight asks the daemon, whatever the snapshot says
+// about the target or the profile.
+func TestResumePreflightDefersWakesAndLaunchRetriesToTheDaemon(t *testing.T) {
+	for _, test := range []struct {
+		name, request string
+		adjust        func(*core.Config, *core.StateState)
+		session       func(*ViewerSnapshot, *ViewerSession)
+	}{
+		{
+			name:    "failed launch retried on a turned-off runtime",
+			request: `{"session_id":"session-1","target_id":"off"}`,
+			adjust: func(config *core.Config, state *core.StateState) {
+				config.Targets["off"] = config.Targets["podman"]
+				config.DisabledTargets = map[string]struct{}{"off": {}}
+				record, _ := state.Sessions.Get("session-1")
+				record.State = core.SessionStateError
+				state.Sessions.Insert("session-1", record)
+			},
+			session: func(_ *ViewerSnapshot, session *ViewerSession) {
+				session.FailedLaunchRetry, session.TargetID = true, "off"
+			},
+		},
+		{
+			name:    "parked session on a target its checkout cannot resume on",
+			request: `{"session_id":"session-1","profile_id":"codex-1","target_id":"raw"}`,
+			adjust:  parkSessionOne,
+			session: func(_ *ViewerSnapshot, session *ViewerSession) {
+				session.IncompatibleResumeTargets = []string{"raw"}
+				session.ResumeRefusals = map[string]l10n.Message{
+					"raw": l10n.Msg("this session opens %s on %s; resume it on a bare target on that host", "/srv/project", "dev@builder"),
+				}
+			},
+		},
+		{
+			name:    "parked session on a runtime that is not installed",
+			request: `{"session_id":"session-1","target_id":"podman"}`,
+			adjust:  parkSessionOne,
+			session: func(snapshot *ViewerSnapshot, _ *ViewerSession) {
+				for i := range snapshot.Targets {
+					if snapshot.Targets[i].ID == "podman" {
+						snapshot.Targets[i].RuntimeMissing = true
+					}
+				}
+			},
+		},
+		{
+			name:    "parked session whose profile was deleted",
+			request: `{"session_id":"session-1","target_id":"podman"}`,
+			adjust:  parkSessionOne,
+			session: func(_ *ViewerSnapshot, session *ViewerSession) { session.ProfileID = "deleted" },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+				config, state := sampleConfigState()
+				test.adjust(&config, &state)
+				*snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
+				test.session(snapshot, snapshot.Sessions.Rows.GetMut("session-1"))
+			}, nil)
+			snapshot := app.server.snapshotTx.Borrow()
+			session := snapshot.Sessions.Rows.GetShared("session-1")
+			var request preflightResumeRequest
+			if err := json.Unmarshal([]byte(test.request), &request); err != nil {
+				t.Fatal(err)
+			}
+			profile := session.ProfileID
+			if request.ProfileID != nil {
+				profile = *request.ProfileID
+			}
+			err := validateAction(ControllerActionResume{
+				SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: profile,
+				TargetID: request.TargetID, Queue: core.ResumeQueueDispositionStart,
+			}, &snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/resume", map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"}, test.request)
+			call := receiveCall(t, app.preflights, "the controller to be asked")
+			call.resume.reply.Send(InnerOk[PreflightResume, PreflightFailure](PreflightResumeReady{}))
+			response := awaitResponse(t, done)
+			if response.Code != http.StatusOK || !reflect.DeepEqual(jsonValue(t, response.Body.String()), map[string]any{"kind": "ready"}) {
+				t.Fatalf("preflight = %d %s", response.Code, response.Body)
+			}
+		})
+	}
+}
+
+func parkSessionOne(_ *core.Config, state *core.StateState) {
+	record, _ := state.Sessions.Get("session-1")
+	record.State = core.SessionStateParked
+	state.Sessions.Insert("session-1", record)
 }
 
 // A browser reads why a session cannot resume there in its own language, and

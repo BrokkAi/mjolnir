@@ -10,7 +10,6 @@ package controller
 
 import (
 	"database/sql"
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -150,6 +149,26 @@ func registrationController(config core.Config) *Controller {
 	return &Controller{Config: config, State: core.NewStateState()}
 }
 
+// launchController is registrationController with config's bundles saved,
+// as a daemon's controller is loaded from the saved config: a launch records
+// its session only while the saved config still defines its bundle
+// (recordLaunch).
+func launchController(t *testing.T, config core.Config) *Controller {
+	t.Helper()
+	saveBundles(t, config.Bundles)
+	return registrationController(config)
+}
+
+// saveBundles makes bundles the saved config's whole bundle list.
+func saveBundles(t *testing.T, bundles map[string]core.ProjectBundle) {
+	t.Helper()
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Bundles = cloneBundles(bundles)
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+}
+
 func launchOptions(additionalMounts []core.AdditionalMount) SessionLaunchOptions {
 	key, ok := core.QuotaProviderOpenAI{}.LaunchPreferenceKey()
 	var providerKey *string
@@ -277,7 +296,7 @@ func TestBundleCreationCombinesLocalAndGithubSourcesAndRejectsLocalAliases(t *te
 	before := cloneConfigForTest(config)
 	aliases := []string{root, nested}
 	_, err = CreateBundleFromSourcesInConfig(&config, aliases)
-	requireErrorContains(t, err, "duplicate repository source")
+	requireUnusableRefusal(t, err, "duplicate repository source")
 	if !reflect.DeepEqual(config, before) {
 		t.Fatal("a refused alias changed the config")
 	}
@@ -288,7 +307,7 @@ func TestDirectoryDiscoveryKeepsTheSavedTransportForAnExistingIdentity(t *testin
 	saved, err := CreateQuickBundleInConfig(&config, "ssh://git@github.com/BrokkAi/hel.git")
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
-	discovered, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true)
+	discovered, _, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true)
 	requireNoError(t, err)
 	if discovered != saved {
 		t.Fatalf("discovered %q, saved %q", discovered, saved)
@@ -305,7 +324,7 @@ func TestProjectSelectionRefusesADifferentSSHLoginOnTheSameIdentity(t *testing.T
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
 	for _, discovered := range []bool{false, true} {
-		_, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered)
+		_, _, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered)
 		if err == nil {
 			t.Fatal("a different login was accepted")
 		}
@@ -378,7 +397,7 @@ func TestBundleCreationRejectsDuplicateNormalizedSourcesAtomically(t *testing.T)
 	sources := []string{"example/app", "https://github.com/EXAMPLE/APP.git"}
 
 	_, err := CreateBundleFromSourcesInConfig(&config, sources)
-	requireErrorContains(t, err, "duplicate repository source")
+	requireUnusableRefusal(t, err, "duplicate repository source")
 	if !reflect.DeepEqual(config, before) {
 		t.Fatal("a refused request changed the config")
 	}
@@ -488,14 +507,7 @@ func TestBundleCreationSkipsUnreadableConfiguredRepositories(t *testing.T) {
 	requireNoError(t, config.Save())
 	invalidLocal := t.TempDir()
 	_, err = CreateBundleFromSources([]string{invalidLocal})
-	if err == nil {
-		t.Fatal("an invalid local source was accepted")
-	}
-	var invalid QuickBundleFailureInvalidSource
-	if !errors.As(err, &invalid) {
-		t.Fatalf("%v", err)
-	}
-	requireErrorContains(t, err, "not a Git repository")
+	requireUnusableRefusal(t, err, "not a Git repository")
 }
 
 func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *testing.T) {
@@ -503,7 +515,7 @@ func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *t
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(launchRegistrationConfig(t))
+	controller := launchController(t, launchRegistrationConfig(t))
 	type accepted struct {
 		id       string
 		expected bool
@@ -577,7 +589,7 @@ func TestRegistrationPreservesOracleChoice(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	options := launchOptions(nil)
 	options.OracleChoice = &core.SubagentChoice{Model: "advisor"}
 	registration, err := controller.RegisterSessionReportingReview("codex", "project", "podman", "oracle choice", options)
@@ -598,7 +610,7 @@ func TestRegistrationAllowsDisabledProfileButRejectsRetiredTarget(t *testing.T) 
 	profile := config.Profiles["codex"]
 	profile.Enabled = false
 	config.Profiles["codex"] = profile
-	controller := registrationController(config)
+	controller := launchController(t, config)
 
 	id := register(t, controller, "disabled", launchOptions(nil))
 	if !controller.State.Sessions.ContainsKey(id) {
@@ -613,7 +625,7 @@ func TestRegistrationAllowsDisabledProfileButRejectsRetiredTarget(t *testing.T) 
 	requireNoError(t, err)
 	controller.Config.Targets["retired-ec2"] = retired
 	_, err = controller.RegisterSessionWithResources("codex", "project", "retired-ec2", "retired", launchOptions(nil))
-	requireErrorContains(t, err, core.LegacyEC2TargetNotice)
+	requireErrorContains(t, err, core.LegacyEC2TargetRefusal().Message())
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")
 	}
@@ -626,7 +638,7 @@ func TestRegistrationRejectsABaseOrBranchItCannotHonour(t *testing.T) {
 	installIsolatedWriter(t)
 	config := registrationConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
-	controller := registrationController(config)
+	controller := launchController(t, config)
 
 	options := launchOptions(nil)
 	options.Base = ctlStr("   ")
@@ -672,23 +684,40 @@ func TestRegistrationRejectsABaseOrBranchItCannotHonour(t *testing.T) {
 }
 
 func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_MUSE_ROOT_REGISTRATION") {
+		return
+	}
+	installIsolatedWriter(t)
 	config := registrationConfig()
 	profile := config.Profiles["codex"]
 	profile.Kind = core.HarnessKindMuse
 	config.Profiles["codex"] = profile
-	bundle := config.Bundles["project"]
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	single := config.Bundles["project"]
+	bundle := single
 	second := bundle.Repositories[0]
 	second.ID = "second"
 	second.Destination = "second"
 	bundle.Repositories = append(slices.Clone(bundle.Repositories), second)
 	config.Bundles["project"] = bundle
-	controller := registrationController(config)
+	controller := launchController(t, config)
 
 	_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "unsupported", launchOptions(nil))
 
 	requireUnusableRefusal(t, err, "one workspace root")
+	controller.Config.Bundles["project"] = single
+	saveBundles(t, controller.Config.Bundles)
+	mounts := []core.AdditionalMount{{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}}
+	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "attached", launchOptions(mounts))
+	requireUnusableRefusal(t, err, "one workspace root")
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")
+	}
+	id, err := controller.RegisterSessionWithResources("codex", "project", "nitro", "saved", launchOptions(mounts))
+	requireNoError(t, err)
+	session, _ := controller.State.Sessions.Get(id)
+	if session.HarnessKind != core.HarnessKindMuse || !slices.Equal(session.AdditionalMounts, mounts) {
+		t.Fatalf("registered %v with mounts %v", session.HarnessKind, session.AdditionalMounts)
 	}
 }
 
@@ -846,7 +875,7 @@ func TestRegistrationWithAStartCommitStoresAnExactCheckoutOfThePrimaryRepository
 	second.Destination = "second"
 	bundle.Repositories = append([]core.ProjectRepository{second}, bundle.Repositories...)
 	config.Bundles["project"] = bundle
-	controller := registrationController(config)
+	controller := launchController(t, config)
 	at := "0123456789abcdef0123456789abcdef01234567"
 	options := launchOptions(nil)
 	options.At = ctlStr(strings.ToUpper(at))
@@ -890,7 +919,7 @@ func TestRegistrationWithoutLaterHistoryRecordsACutoffAndRefusesWhatItCannotHono
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	at := "0123456789abcdef0123456789abcdef01234567"
 	base := "89abcdef0123456789abcdef0123456789abcdef"
 	refusal := func(options SessionLaunchOptions, expected string) {
@@ -958,7 +987,7 @@ func TestRegistrationSavesTheInitialTaskBeforeProvisioning(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	prompt := "Initial task\n" + strings.Repeat("x", 70_000) + "\n\tPreserve indentation and λ"
 	options := launchOptions(nil)
 	options.InitialPrompt = &prompt
@@ -1146,7 +1175,7 @@ func TestASessionTheDatabaseRejectsIsNeverLeftInMemory(t *testing.T) {
 	// Alone in this child process, so it installs the one writer.
 	installIsolatedWriter(t)
 
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	// The store has to be healthy enough to open before it can reject a
 	// write: this test is about a write the database refuses, not about a
 	// store that cannot be opened at all, which now fails earlier and
@@ -1185,7 +1214,7 @@ func TestContainerSettingsRefuseANewMountWhoseSourceDoesNotExist(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	id := register(t, controller, "mounts", launchOptions(nil))
 	mount := func(source string) core.AdditionalMount {
 		return core.AdditionalMount{Source: source, Destination: "/mnt/extra", Access: core.MountAccessRo}
@@ -1193,8 +1222,7 @@ func TestContainerSettingsRefuseANewMountWhoseSourceDoesNotExist(t *testing.T) {
 	scratch := t.TempDir()
 	missing := filepath.Join(scratch, "nonexistent-r3")
 
-	history := []string{}
-	err := controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(missing)}, &history, core.ProcessExecutor{})
+	err := controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(missing)}, nil, core.ProcessExecutor{})
 	requireErrorContains(t, err, missing)
 	if got := controller.State.Sessions.Index(id).AdditionalMounts; len(got) != 0 {
 		t.Fatalf("mounts = %v", got)
@@ -1210,17 +1238,15 @@ func TestContainerSettingsRefuseANewMountWhoseSourceDoesNotExist(t *testing.T) {
 
 	present := filepath.Join(scratch, "present")
 	requireNoError(t, os.Mkdir(present, 0o777))
-	history = []string{}
-	requireNoError(t, controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(present)}, &history, core.ProcessExecutor{}))
+	requireNoError(t, controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(present)}, nil, core.ProcessExecutor{}))
 	// A directory already attached is not checked again, so a size change
 	// still saves after it has gone away; the check is for what is added.
 	requireNoError(t, os.Remove(present))
-	history = []string{}
 	requireNoError(t, controller.UpdateSessionContainerSettings(
 		id,
 		core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30},
 		[]core.AdditionalMount{mount(present)},
-		&history,
+		nil,
 		core.ProcessExecutor{},
 	))
 }
@@ -1232,7 +1258,7 @@ func TestRegistrationRemembersLaunchSizeButSessionOverridesDoNotReplaceIt(t *tes
 	// Alone in this child process, so it installs the one writer.
 	installIsolatedWriter(t)
 
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	options := launchOptions(nil)
 	options.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 48 * 1024 * 1024 * 1024}
 	// Provisioning uses the same allocation registration remembers for the host.
@@ -1259,12 +1285,11 @@ func TestRegistrationRemembersLaunchSizeButSessionOverridesDoNotReplaceIt(t *tes
 		t.Fatalf("stored container size = %+v, %v", got, found)
 	}
 
-	history := []string{}
 	requireNoError(t, controller.UpdateSessionContainerSettings(
 		id,
 		core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30},
 		nil,
-		&history,
+		nil,
 		core.ProcessExecutor{},
 	))
 	state, err = store.LoadState()
@@ -1282,7 +1307,7 @@ func TestAFailedMountHistoryWriteDoesNotFailTheRegisteredSession(t *testing.T) {
 	// Alone in this child process, so it installs the one writer.
 	installIsolatedWriter(t)
 
-	controller := registrationController(registrationConfig())
+	controller := launchController(t, registrationConfig())
 	// The first registration builds the schema this test then breaks.
 	if _, err := controller.RegisterSessionWithResources("codex", "project", "podman", "first", launchOptions(nil)); err != nil {
 		t.Fatalf("a healthy store registers a session: %v", err)
@@ -1470,4 +1495,34 @@ func countSessionRows(t *testing.T, sessionID string) int {
 	var count int
 	requireNoError(t, connection.QueryRow("SELECT count(*) FROM sessions WHERE session_id = ?1", sessionID).Scan(&count))
 	return count
+}
+
+func TestPersistProjectSourcesCredentialNotice(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_PROJECT_NOTICE") {
+		return
+	}
+	installIsolatedWriter(t)
+	sources := []string{"https://user:secret@github.com/org/repo.git", "https://u2:s2@github.com/org/other.git"}
+	for range 2 {
+		created, err := PersistProjectSources(sources, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(created.Notices) != 1 || created.Notices[0].English() != core.GitURLCredentialsRemoved().English() {
+			t.Fatal("expected one credential removal notice")
+		}
+		config, err := core.ConfigLoad()
+		if err != nil {
+			t.Fatal(err)
+		}
+		repos := config.Bundles[created.BundleID].Repositories
+		if len(repos) != 2 {
+			t.Fatal("expected both repositories")
+		}
+		for i, want := range []string{"https://github.com/org/repo.git", "https://github.com/org/other.git"} {
+			if repos[i].Github == nil || *repos[i].Github != want {
+				t.Errorf("repository %d did not store the sanitized URL", i)
+			}
+		}
+	}
 }

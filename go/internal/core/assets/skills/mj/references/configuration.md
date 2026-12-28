@@ -880,9 +880,11 @@ session_credentials = false
 
 Changing this default does not change existing sessions. Opted-out workers
 receive no GitHub token environment or token file, refuse token refreshes,
-and use separate unauthenticated `gh` and Git configurations. Git author
+and use a separate unauthenticated Git configuration. Their `gh` refuses
+every command, because the GitHub CLI reads and replaces the account's own
+login in the system keyring whatever its configuration says. Git author
 name and email remain available. Public repositories and API data can still be
-read anonymously. A bare target shares the Unix account's readable files; this
+read anonymously with Git or plain HTTP. A bare target shares the Unix account's readable files; this
 setting does not isolate the filesystem or prevent deliberate use of other
 credentials on that account. A child also shares its parent's filesystem.
 The daemon may still authenticate its own repository provisioning without
@@ -909,6 +911,11 @@ SSH, EC2, local container, remote container, and sub-agent sessions. Every
 start, restart, and resume reads the latest file contents. Ordinary credential
 sync can also update running sessions, normally within 60 seconds. Containers
 continue receiving the selected credential as `GH_TOKEN` at creation.
+
+Delete the file to withdraw the delivered token at the next sync. A missing
+configured file still reports an error at launch. Other lookup failures,
+including an empty file, leave the running session's copy in place and
+report a warning. A bare target may use its own login after withdrawal.
 Removing the setting restores the previous App/host credential selection.
 The host's GitHub CLI login and explicit `mj github-token` App tokens are
 unchanged.
@@ -1499,7 +1506,7 @@ them in the environment that starts the daemon, then run `mj daemon restart`.
 | `MJ_GITHUB_CLI_BIN` | Path or command name for the GitHub CLI used to read tokens. |
 | `RUST_LOG` | Tracing/log filter for Mjolnir processes. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub token source, checked in that order before `gh auth token`, for private clones and live session sync when no session token override or App is configured. |
-| `GIT_SSH_COMMAND` | Overrides Mjolnir's non-interactive SSH command for the Git the daemon runs to reach a remote: the clone cache, checkpoint base checks, managed worktree and publication checks on this computer, and a Move's read of its source. Git that runs on a target follows that target's own SSH settings. |
+| `GIT_SSH_COMMAND`, `GIT_SSH` | Git uses `GIT_SSH_COMMAND`, then `core.sshCommand`, then `GIT_SSH` (an executable without arguments). Set these on each machine that runs Git. Mjolnir does not forward them to SSH hosts. With none set, the clone cache trusts a new host key on first use. |
 
 Worker lookup checks `MJ_WORKER_BINARY`, `MJ_WORKER_DIR`, packaged or sibling
 workers, the native `mj-worker` companion for a bare runtime on this machine,

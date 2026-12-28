@@ -424,14 +424,18 @@ type FakeBackend struct {
 	promptOrdinal  uint64
 	promptRefusal  *core.Refusal
 	prompts        recorder[fakePrompt]
+	messageTitle   *string
 	messageRequest recorder[capturedSessionMessageRequest]
 	submissions    recorder[fakeSubmission]
 	summary        *core.TurnSummary
+	spawns         recorder[core.SubagentRecord]
+
 	// followups are the follow-ups the start handler asked for.
 	followups recorder[fakeFollowup]
 	// Candidate sets stay distinct to model session and sub-agent scope.
 	sessionModelCandidates  *accounts.SubagentCandidates
 	subagentModelCandidates *accounts.SubagentCandidates
+	subagentCandidateReads  atomic.Int64
 	subagentConfiguration   *core.SubagentConfig
 	startStatus             sessionruntime.StartStatus
 	// transcript is the page the transcript handler is answered with.
@@ -824,6 +828,7 @@ func (b *FakeBackend) SubmitHumanPromptWithID(ctx context.Context, sessionID, te
 // SubagentCandidates is the parent's own profile, offering what ProfileConfig
 // reports.
 func (b *FakeBackend) SubagentCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	b.subagentCandidateReads.Add(1)
 	if b.subagentModelCandidates != nil {
 		return *b.subagentModelCandidates, nil
 	}
@@ -898,7 +903,7 @@ func (b *FakeBackend) DeliverMessage(ctx context.Context, senderSessionID, targe
 		RequestID:       requestID,
 		CreatedAtMs:     createdAtMs,
 	})
-	return SessionMessageResponse{SessionID: targetSessionID, Via: "mailbox"}, nil
+	return SessionMessageResponse{SessionID: targetSessionID, Via: "mailbox", SessionTitle: b.messageTitle}, nil
 }
 
 func (b *FakeBackend) TurnState(ctx context.Context, sessionID string) (*TurnState, error) {
@@ -928,8 +933,17 @@ func (b *FakeBackend) TurnSummary(ctx context.Context, sessionID string, turn se
 	return *b.summary, nil
 }
 
+func (b *FakeBackend) ReplaySubagent(ctx context.Context, parentSessionID string, kind core.SubagentKind, requestKey string) (*core.SubagentRecord, error) {
+	for _, child := range b.spawns.All() {
+		if child.ParentSessionID == parentSessionID && child.Kind == kind && child.RequestKey == requestKey {
+			return &child, nil
+		}
+	}
+	return nil, nil
+}
+
 func (b *FakeBackend) StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
-	return core.SubagentRecord{
+	child := core.SubagentRecord{
 		TaskType:         nil,
 		SpawnWorktree:    nil,
 		ResumeWithParent: false,
@@ -949,7 +963,9 @@ func (b *FakeBackend) StartSubagent(ctx context.Context, request sessiontypes.Re
 		ReportedFinish:   nil,
 		HandbackTool:     false,
 		Orchestrator:     false,
-	}, nil
+	}
+	b.spawns.Add(child)
+	return child, nil
 }
 
 func (b *FakeBackend) StartFollowup(ctx context.Context, sessionID string, followup store.StartFollowup) error {

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -259,8 +260,8 @@ const (
 func spawnMoveBackground(task string, loop func()) {
 	core.Spawn(func() struct{} {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("background task panicked", "task", task, "panic", recovered)
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("background task panicked", "task", task, "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		loop()
@@ -398,7 +399,7 @@ func SpawnMoveKeyCleanupBackground() {
 					"remaining_keys", joined.remaining,
 					"backoff_secs", int64(backoff/time.Second))
 			default:
-				slog.Log(context.Background(), failures.Level(joined.err.Error()), "ephemeral Move SSH credential cleanup error; retrying",
+				slog.Log(context.Background(), failures.Level(joined.err), "ephemeral Move SSH credential cleanup error; retrying",
 					"error", joined.err,
 					"backoff_secs", int64(backoff/time.Second))
 			}

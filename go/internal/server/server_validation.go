@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -189,6 +190,22 @@ func resumeRefusal(session *ViewerSession, targetID string) *apiError {
 	return apiErrorBadRequestf("this session cannot resume on target \"%s\"", targetID)
 }
 
+// requireResumeTarget is requireLaunchableTarget for a resume or move of
+// session. A configured target that takes no new work is not among the
+// snapshot's targets, but the session lists it as incompatible, so it is
+// refused with the session's reason; only an id nothing configures is an
+// unknown target.
+func requireResumeTarget(snapshot *ViewerSnapshot, session *ViewerSession, targetID string) error {
+	if _, err := requireTarget(snapshot, targetID); err != nil {
+		if slices.Contains(session.IncompatibleResumeTargets, targetID) {
+			return resumeRefusal(session, targetID)
+		}
+		return err
+	}
+	_, err := requireLaunchableTarget(snapshot, targetID)
+	return err
+}
+
 const (
 	maxMoveQueueItems = 256
 	maxMoveMounts     = 32
@@ -223,11 +240,11 @@ func validateMoveSelection(selection *core.MoveSelection, snapshot *ViewerSnapsh
 		if err := validatePublicID(targetID); err != nil {
 			return err
 		}
-		if _, err := requireLaunchableTarget(snapshot, targetID); err != nil {
-			return err
-		}
 		session, err := requireSessionRecord(snapshot, selection.SessionID)
 		if err != nil {
+			return err
+		}
+		if err := requireResumeTarget(snapshot, session, targetID); err != nil {
 			return err
 		}
 		if slices.Contains(session.IncompatibleResumeTargets, targetID) {
@@ -399,11 +416,11 @@ func validateAction(action ControllerAction, snapshot *ViewerSnapshot) error {
 // The controller snapshot is republished asynchronously, so it still lists the
 // previous model's choices for a few seconds after a model change. Validating
 // a dependent selector against it refuses an effort the new model does offer.
-func liveSessionConfigOptions(ctx context.Context, state *serverState, sessionID string, harness core.HarnessKind) (options []ViewerConfigOption, policyKeys []string, ok bool) {
+func liveSessionConfigOptions(ctx context.Context, state *serverState, session *ViewerSession, harness core.HarnessKind) (options []ViewerConfigOption, policyKeys []string, ok bool) {
 	if state.subagent == nil {
 		return nil, nil, false
 	}
-	handle, err := state.subagent.SessionHandle(ctx, sessionID)
+	handle, err := state.subagent.SessionHandle(ctx, session.ID)
 	if err != nil || handle == nil {
 		return nil, nil, false
 	}
@@ -416,7 +433,7 @@ func liveSessionConfigOptions(ctx context.Context, state *serverState, sessionID
 	// An empty list is the absence of an answer, not an agent that offers
 	// nothing, so it must not become the authority the request is refused by.
 	owned := []string{}
-	if session := state.snapshotRx.Borrow().Sessions.Rows.GetShared(sessionID); session != nil && session.ExecutionEnforcement != nil {
+	if session.ExecutionEnforcement != nil {
 		owned = session.ExecutionEnforcement.OwnedConfigKeys(operational.ConfigOptions)
 	}
 	if len(options) == 0 {
@@ -433,116 +450,116 @@ const policyOwnedSetting = "The target's permission policy sets this setting. Us
 // matters.
 //
 // Only SetConfig depends on choices the session can change mid-flight, so only
-// it pays for the extra lookup; everything else validates against the
-// snapshot exactly as before.
+// it pays for the extra lookup. An action that checks a profile, target or
+// bundle validates against the daemon's newest view (decidesOnConfiguration),
+// because a settings save or a new bundle does not wait for the watch. The
+// other actions validate against the watch and read the newest view only for
+// a session the watch does not list yet (decideOnView), so a failed capture
+// refuses only those.
 func validateActionLive(ctx context.Context, state *serverState, action ControllerAction) error {
-	var live []ViewerConfigOption
-	if setConfig, ok := action.(ControllerActionSetConfig); ok {
-		var harness *core.HarnessKind
-		if session := state.snapshotRx.Borrow().Sessions.Rows.GetShared(setConfig.SessionID); session != nil {
-			if parsed, err := core.ParseHarnessKind(session.HarnessKind); err == nil {
-				harness = &parsed
+	decide := func(snapshot *ViewerSnapshot) error {
+		var live []ViewerConfigOption
+		if setConfig, ok := action.(ControllerActionSetConfig); ok {
+			if session := snapshot.Sessions.Rows.GetShared(setConfig.SessionID); session != nil {
+				if harness, err := core.ParseHarnessKind(session.HarnessKind); err == nil {
+					var owned []string
+					var answered bool
+					live, owned, answered = liveSessionConfigOptions(ctx, state, session, harness)
+					if answered && slices.Contains(owned, setConfig.Key) {
+						return apiErrorBadRequestf(policyOwnedSetting)
+					}
+				}
 			}
 		}
-		if harness != nil {
-			var owned []string
-			var answered bool
-			live, owned, answered = liveSessionConfigOptions(ctx, state, setConfig.SessionID, *harness)
-			if answered && slices.Contains(owned, setConfig.Key) {
-				return apiErrorBadRequestf(policyOwnedSetting)
+		if err := validateActionAgainst(action, snapshot, live); err != nil {
+			return err
+		}
+		switch typed := action.(type) {
+		case ControllerActionResume:
+			// The daemon decides the placement first; checking the requested
+			// workspace or contacting the requested host would come before it.
+			if session := snapshot.Sessions.Rows.GetShared(typed.SessionID); session != nil && session.daemonDecidesResume() {
+				return nil
 			}
+			// Resume checks the worker after deciding whether it will restore.
+			return requireListedWorkspace(ctx, state, typed.WorkspaceID)
+		case ControllerActionChangeWorkspace:
+			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
+				return err
+			}
+		case ControllerActionNew:
+			return requireWorkerSource(ctx, state, typed)
+		default:
 		}
-	}
-	snapshot := state.snapshotRx.Borrow()
-	if err := validateActionAgainst(action, &snapshot, live); err != nil {
-		return err
-	}
-	switch typed := action.(type) {
-	case ControllerActionResume:
-		if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
-			return err
-		}
-	case ControllerActionChangeWorkspace:
-		if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
-			return err
-		}
-	default:
-	}
-	return requireWorkerSource(ctx, state, action)
-}
-
-// validationLaunchTarget (Rust `launch_target`, renamed: options.rs owns that name) is the target a launch, resume or move would put a session on.
-func validationLaunchTarget(action ControllerAction) *string {
-	switch typed := action.(type) {
-	case ControllerActionNew:
-		return &typed.TargetID
-	case ControllerActionResume:
-		return &typed.TargetID
-	case ControllerActionMove:
-		return typed.Request.Preparation.Selection.TargetTemplateID
-	default:
 		return nil
 	}
+	if decidesOnConfiguration(action) {
+		current, err := currentViewerSnapshot(state)
+		if err != nil {
+			return err
+		}
+		return decide(current)
+	}
+	snapshot := state.snapshotRx.Borrow()
+	_, err := decideOnView(state, &snapshot, decide)
+	return err
 }
 
-// requireWorkerSource refuses a New, Resume or Move whose target has no worker
+// decidesOnConfiguration reports whether validating action checks a profile,
+// target or bundle (requireProfile, requireTarget, requireBundle and the
+// helpers built on them).
+func decidesOnConfiguration(action ControllerAction) bool {
+	switch action.(type) {
+	case ControllerActionNew, ControllerActionResume, ControllerActionMove, ControllerActionRefreshQuota:
+		return true
+	default:
+		return false
+	}
+}
+
+// requireWorkerSource refuses a New whose target has no worker
 // binary the daemon can install, the way a missing runtime is refused: at
 // admission, with the reason, instead of admitting the session and failing it
-// seconds later.
+// seconds later. Move revalidates under controller admission.
 //
 // Which worker a bare SSH host needs depends on its operating system, which
 // only the host can say, so the check may contact it; it runs off the request
 // goroutine. A server built without a check (tests, the viewer alone) admits.
-func requireWorkerSource(ctx context.Context, state *serverState, action ControllerAction) error {
+func requireWorkerSource(ctx context.Context, state *serverState, action ControllerActionNew) error {
 	check := state.workerSourceCheck
-	targetID := validationLaunchTarget(action)
-	if check == nil || targetID == nil {
+	if check == nil {
 		return nil
 	}
-	var bundleID *string
-	snapshot := state.snapshotRx.Borrow()
-	bundleOf := func(sessionID string) *string {
-		if session := snapshot.Sessions.Rows.GetShared(sessionID); session != nil {
-			id := session.BundleID
-			return &id
-		}
-		return nil
-	}
-	switch typed := action.(type) {
-	case ControllerActionNew:
-		id := typed.BundleID
-		bundleID = &id
-	case ControllerActionResume:
-		bundleID = bundleOf(typed.SessionID)
-	case ControllerActionMove:
-		bundleID = bundleOf(typed.Request.Preparation.Selection.SessionID)
-	default:
-	}
-	target := *targetID
-	type answer struct{ problem *string }
-	answered := make(chan answer, 1)
-	go func() { answered <- answer{problem: check(target, bundleID)} }()
-	var problem *string
+	answered := make(chan error, 1)
+	go func() { answered <- check(action.TargetID, action.BundleID) }()
 	select {
-	case result := <-answered:
-		problem = result.problem
+	case err := <-answered:
+		if err == nil {
+			return nil
+		}
+		if refusal, ok := core.RefusalOf(err); ok {
+			return apiErrorFromCallerRefusal(refusal)
+		}
+		slog.Error("worker source check failed", "target", action.TargetID, "error", err)
+		return newApiErrorf(http.StatusInternalServerError, "the controller could not start this action")
 	case <-ctx.Done():
 		return apiErrorControllerUnavailable()
 	}
-	if problem != nil {
-		return apiErrorBadRequestf(
-			"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
-			target, *problem)
-	}
-	return nil
 }
 
-// restartRefusal is why a session without the Restart capability cannot take
-// one, or a container upgrade, which restarts the agent too. The verdict hides
-// Restart only for a state that does not admit it. A session changing state, or
-// one whose environment a Move keeps, is not told to resume; one that is
-// starting or resuming is told to wait for that.
-func restartRefusal(session *ViewerSession) *apiError {
+// A committed upgrade can be retried without a worker. Otherwise both
+// actions need an agent to restart and share the same recovery advice.
+func checkRestartUnavailable(session *ViewerSession, allowUpgradeRetry bool) error {
+	hold, err := store.SessionRecoveryHold(session.ID)
+	if err != nil {
+		return fmt.Errorf("check session recovery: %w", err)
+	}
+	if allowUpgradeRetry && hold == core.RecoveryHoldCommittedUpgrade {
+		return nil
+	}
+	if refusal, ok := hold.Refusal(session.ID, session.Verdict.Transition); ok {
+		return apiErrorWording(http.StatusBadRequest, refusal)
+	}
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition
 	starting := state == core.SessionStateProvisioning && transition != nil &&
@@ -582,18 +599,8 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
-		if session.FailedLaunchRetry &&
-			(typed.ProfileID != session.ProfileID || typed.TargetID != session.TargetID || typed.WorkspaceID != session.WorkspaceID) {
-			return newApiErrorf(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
-		}
-		if err := requireNamedProfile(snapshot, typed.ProfileID); err != nil {
+		if err := validateResumeOnto(snapshot, session, typed.ProfileID, typed.TargetID); err != nil {
 			return err
-		}
-		if _, err := requireLaunchableTarget(snapshot, typed.TargetID); err != nil {
-			return err
-		}
-		if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, typed.TargetID) {
-			return resumeRefusal(session, typed.TargetID)
 		}
 		return validateResumeSettings(typed.AdditionalMounts, typed.ResourceAllocation)
 	case ControllerActionMove:
@@ -712,11 +719,18 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
-		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
-		if session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement {
-			return restartRefusal(session)
+		if hold := session.Verdict.RecoveryHold(); hold.DestroyOnly() {
+			refusal, _ := hold.Refusal(sessionID, nil)
+			return apiErrorWording(http.StatusBadRequest, refusal)
 		}
-		if !(session.Capabilities.Restart || settingsReplacement) || !typed.Request.AcknowledgeWritableLayerLoss {
+		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
+		committedRetry := session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement
+		if committedRetry {
+			if err := checkRestartUnavailable(session, true); err != nil {
+				return err
+			}
+		}
+		if !(session.Capabilities.Restart || settingsReplacement || committedRetry) || !typed.Request.AcknowledgeWritableLayerLoss {
 			return apiErrorBadRequestf("container upgrade is unavailable or writable-layer loss has not been acknowledged")
 		}
 		return nil
@@ -729,7 +743,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.Restart {
-			return restartRefusal(session)
+			return checkRestartUnavailable(session, false)
 		}
 		return nil
 	case ControllerActionInterruptAll:
@@ -871,6 +885,39 @@ func newActionHTTPError(err error) error {
 		return apiErrorFromRefusal(http.StatusBadRequest, refusal)
 	}
 	return apiErrorBadRequest(strings.Join(core.ErrorChain(err), ": "))
+}
+
+// parkedTopLevel is a parked session that a prompt or Resume wakes where it
+// is. A parked sub-agent is resumed like a stopped one.
+func (session *ViewerSession) parkedTopLevel() bool {
+	return session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
+}
+
+// daemonDecidesResume is a session whose Resume restores nothing: a parked
+// wake or a failed-launch retry. The daemon alone decides its placement
+// (RuntimeState.ResumeWithoutRestore), for the terminal and the web alike, so
+// the web runs none of the checks that depend on the requested placement.
+func (session *ViewerSession) daemonDecidesResume() bool {
+	return session.FailedLaunchRetry || session.parkedTopLevel()
+}
+
+// validateResumeOnto is where the Resume action refuses a restore's profile
+// and target before the daemon decides anything. The resume preflight asks it
+// too (ValidateResumePreflight).
+func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, profileID, targetID string) error {
+	if session.daemonDecidesResume() {
+		return nil
+	}
+	if err := requireNamedProfile(snapshot, profileID); err != nil {
+		return err
+	}
+	if err := requireResumeTarget(snapshot, session, targetID); err != nil {
+		return err
+	}
+	if slices.Contains(session.IncompatibleResumeTargets, targetID) {
+		return resumeRefusal(session, targetID)
+	}
+	return nil
 }
 
 func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) error {
@@ -1103,11 +1150,17 @@ func validateTitle(title string) error {
 	return nil
 }
 
+// unknownSessionError is requireSessionRecord's refusal. decideOnView checks
+// the daemon's newest view before answering this 404.
+type unknownSessionError struct{ *apiError }
+
+func (e unknownSessionError) Unwrap() error { return e.apiError }
+
 func requireSessionRecord(snapshot *ViewerSnapshot, id string) (*ViewerSession, error) {
 	if session := snapshot.Sessions.Rows.GetShared(id); session != nil {
 		return session, nil
 	}
-	return nil, apiErrorNotFoundf("unknown session")
+	return nil, unknownSessionError{apiErrorNotFoundf("unknown session")}
 }
 
 // requireListedWorkspace refuses a workspace the store does not list.
@@ -1132,6 +1185,8 @@ func requireListedWorkspace(ctx context.Context, state *serverState, id string) 
 	return nil
 }
 
+// Profile, target and bundle checks read configuration. Pass the daemon's
+// newest view from currentViewerSnapshot so a settings change is visible.
 func requireProfile(snapshot *ViewerSnapshot, id string) (*ViewerProfile, error) {
 	for i := range snapshot.Profiles {
 		if snapshot.Profiles[i].ID == id {
@@ -1151,11 +1206,18 @@ func requireNamedProfile(snapshot *ViewerSnapshot, id string) error {
 	return err
 }
 
+// requireTarget is a target that takes new work. A configured runtime that is
+// turned off, or whose kind takes no new sessions, is refused with the
+// controller's reason, status and finality; only an id nothing configures is
+// an unknown target.
 func requireTarget(snapshot *ViewerSnapshot, id string) (*ViewerTarget, error) {
 	for i := range snapshot.Targets {
 		if snapshot.Targets[i].ID == id {
 			return &snapshot.Targets[i], nil
 		}
+	}
+	if refusal, configured := snapshot.TargetRefusals[id]; configured {
+		return nil, apiErrorFromCallerRefusal(refusal)
 	}
 	return nil, apiErrorBadRequestf("unknown target")
 }

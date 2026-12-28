@@ -192,6 +192,9 @@ func (c *ChatState) acceptAutocomplete() bool {
 	case autocompleteKindCommands:
 		if index >= 0 && index < len(c.commandChoices) {
 			value = "/" + c.commandChoices[index].name + " "
+			if c.commandChoices[index].name == "review" && !c.startReview.Offered() {
+				value += "status"
+			}
 			found = true
 		}
 	case autocompleteKindConfigKeys:
@@ -316,7 +319,7 @@ func (c *ChatState) configOptionKeys() [][2]string {
 }
 
 func (c *ChatState) rebuildCommandChoices() {
-	commands := builtinCommandChoices()
+	commands := builtinCommandChoices(c.startReview.Offered())
 	hint := func(text l10n.Text) *commandText {
 		hint := mjolnirCommandText(text)
 		return &hint
@@ -434,15 +437,23 @@ func optionalStringsEqual(a, b *string) bool {
 	return *a == *b
 }
 
-func (c *ChatState) showHelp() {
-	lines := make([]string, 0, len(c.commandChoices))
-	for _, command := range c.commandChoices {
+// helpCommands is local to the terminal's /help row. Keep the choices
+// that were available then, and format their descriptions on each draw.
+type helpCommands []commandChoice
+
+func (commands helpCommands) String() string {
+	lines := make([]string, 0, len(commands))
+	for _, command := range commands {
 		lines = append(lines, fmt.Sprintf("/%s%s — %s [%s]",
 			command.name, commandHint(command.inputHint), command.description, commandSourceLabel(command.source)))
 	}
-	entry := core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, l10n.F(
+	return strings.Join(lines, "\n")
+}
+
+func (c *ChatState) showHelp() {
+	entry := core.ChatEntryWorded(c.latestSeq, core.ChatRoleSystem, l10n.Msg(
 		"Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s",
-		PasteShortcut, strings.Join(lines, "\n")))
+		PasteShortcut, helpCommands(slices.Clone(c.commandChoices))))
 	id := fmt.Sprintf("%shelp:%020d", viewRowIDPrefix, c.entries.Revision())
 	entry.MessageID = &id
 	c.entries.Append(entry)
@@ -510,10 +521,14 @@ func matchingIndices[T any](values []T, query string, fields func(value *T) (pri
 	return contains
 }
 
-func builtinCommandChoices() []commandChoice {
+func builtinCommandChoices(reviewOffered bool) []commandChoice {
 	value := mjolnirCommandText("value")
 	// `/review status` is typed as it is, so its hint is not translated.
 	status := agentCommandText("status")
+	reviewDescription := l10n.Text("Status")
+	if reviewOffered {
+		reviewDescription = "review committed work now, or report how review is configured"
+	}
 	path := mjolnirCommandText("path")
 	builtins := []struct {
 		name        string
@@ -524,7 +539,7 @@ func builtinCommandChoices() []commandChoice {
 		{"detach", "leave Mjolnir without stopping the worker", nil},
 		{"model", "change the active model, queued while the agent is busy", &value},
 		{"effort", "change the active reasoning effort, queued while the agent is busy", &value},
-		{"review", "review committed work now, or report how review is configured", &status},
+		{"review", reviewDescription, &status},
 		{"attach", "add a file or image to the prompt", &path},
 	}
 	choices := make([]commandChoice, 0, len(builtins))

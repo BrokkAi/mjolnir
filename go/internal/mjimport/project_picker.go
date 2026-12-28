@@ -15,13 +15,13 @@
 package mjimport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -89,9 +89,13 @@ func Discover(request core.ProjectDiscoveryRequest, executor core.CommandExecuto
 
 func checkCancelled(executor core.CommandExecutor) error {
 	if executor.CancellationRequested() {
-		return core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
+		return discoveryCancelled()
 	}
 	return nil
+}
+
+func discoveryCancelled() error {
+	return core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
 }
 
 // directoryError picks the sentence for a filesystem error by its kind.
@@ -115,16 +119,22 @@ func pathText(path string) (string, error) {
 	return path, nil
 }
 
-// isRepository is whether path has a `.git` directory or file.
-func isRepository(path string) (bool, error) {
-	info, err := os.Stat(filepath.Join(path, ".git"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+// isRepository is whether path is the top of a checkout. The executor's
+// cancellation and deadline stop the Git that decides it.
+func isRepository(path string, executor core.CommandExecutor) (bool, error) {
+	var top bool
+	err := core.RunWithCommandExecutorContext(context.Background(), executor, "check whether a folder is a checkout", func(ctx context.Context) error {
+		var err error
+		top, err = core.IsCheckoutTop(ctx, path)
+		return err
+	})
+	if err := checkCancelled(executor); err != nil {
+		return false, err
 	}
 	if err != nil {
 		return false, directoryError(err)
 	}
-	return info.IsDir() || info.Mode().IsRegular(), nil
+	return top, nil
 }
 
 // pickerParent is Rust's Path::parent: nil for a root.
@@ -182,7 +192,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 		return core.ProjectDiscovery{}, directoryError(readErr)
 	}
 	var entries []core.ProjectEntry
-	repository, err := isRepository(directory)
+	repository, err := isRepository(directory, executor)
 	if err != nil {
 		return core.ProjectDiscovery{}, err
 	}
@@ -259,7 +269,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 		if err := checkCancelled(executor); err != nil {
 			return core.ProjectDiscovery{}, err
 		}
-		repository, err := isRepository(entry.path)
+		repository, err := isRepository(entry.path, executor)
 		if err != nil {
 			return core.ProjectDiscovery{}, err
 		}
@@ -514,8 +524,8 @@ func executeGithubQuery(query *string, swallow422 bool, executor core.CommandExe
 	if err != nil {
 		switch {
 		case executor.CancellationRequested():
-			return githubSearchResult{}, core.RefusalPreconditionf("Project discovery was cancelled or timed out; retry the request.")
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound):
+			return githubSearchResult{}, discoveryCancelled()
+		case core.IsProgramNotFound(err):
 			return githubSearchResult{}, core.RefusalPreconditionf("GitHub CLI (gh) is not installed or is not on PATH. Install it on the machine running discovery and retry.")
 		}
 		return githubSearchResult{}, core.RefusalPreconditionf("GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.")

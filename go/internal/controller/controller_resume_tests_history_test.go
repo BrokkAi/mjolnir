@@ -7,12 +7,15 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -43,20 +46,40 @@ func missingNativeHistoryController(directory string, session core.SessionRecord
 	return &Controller{Config: config, State: state}
 }
 
-// missingNativeHistoryExecutor: the harness home is absent, so
-// recoverMissingParentData cannot rebuild the runtime from durable state; the
-// target still has the checkout.
+// The checkout remains, but the harness home and worker are gone.
 func missingNativeHistoryExecutor() *ctlTestExecutor {
 	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
 		case "probe retained environment directory":
 			return core.CommandOutput{Status: 0, Stdout: []byte("absent"), Stderr: []byte{}}, nil
+		case "probe Mjolnir worker daemon liveness":
+			return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 		case "stop Mjolnir worker daemon":
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		default:
 			panic(fmt.Sprintf("unexpected command in missing native history test: %s", command.Purpose))
 		}
 	}}
+}
+
+func TestMissingHomeWithoutNativeIDOrCopyRebuildsParentRelayFromStore(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, "0123456789abcdef0123456789abcdef")
+	session.NativeSessionID = nil
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+
+	// Stop after recovery has built the relay seed from the saved session,
+	// before staging a worker on the target.
+	staging := errors.New("worker preparation requested")
+	_, err := controller.recoverMissingParentData(context.Background(), session.ID, false, missingNativeHistoryExecutor(), nil, LifecycleWorker{Request: staging})
+	if !errors.Is(err, staging) {
+		t.Fatalf("expected relay reconstruction to reach worker preparation, got %v", err)
+	}
 }
 
 func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessionPath(t *testing.T) {
@@ -200,6 +223,7 @@ func TestRepairExistingEnvironmentKeepsTheMissingNativeHistoryInstruction(t *tes
 			missingNativeHistoryExecutor(),
 			nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})
@@ -265,5 +289,104 @@ func TestAStartedResumeFailureForMissingNativeHistoryIsNotWrappedAsRetryable(t *
 	requireNoError(t, loadErr)
 	if stored == nil || stored.LastError == nil || *stored.LastError != message {
 		t.Fatalf("stored session = %+v, want last error %q", stored, message)
+	}
+}
+
+// A session that names a native conversation still needs it from a recovery
+// copy, so a copy that does not verify refuses its recovery before anything
+// on the target changes.
+func TestAnUnverifiableRecoveryCopyIsRefusedWhenTheSessionNamesANativeConversation(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	archive := WriteCheckpointGateArchive(directory, sessionID, 3)
+	archive.Sha256 = strings.Repeat("0", 64)
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+
+	_, err := controller.recoverMissingParentData(
+		context.Background(),
+		sessionID,
+		false,
+		&RefusingExecutor{Value: "an unverifiable copy must not touch the target"},
+		nil,
+		LifecycleWorker{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
+		t.Fatalf("recovery with an unverifiable copy: %v", err)
+	}
+}
+
+// Parent repair restores a mirror's native history only when the session's
+// profile continues the one that captured it, the rule Resume applies. A
+// Codex profile on another model service names no conversation after its
+// Resume, and its repair rebuilds the relay from durable state instead of
+// loading the capturing service's history.
+func TestParentRepairRestoresAMirrorsNativeHistoryOnlyUnderAContinuingProfile(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	session.NativeSessionID = nil
+	requireNoError(t, store.SaveSession(&session))
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	requireNoError(t, os.MkdirAll(root, 0o777))
+	history := []byte("{}\n")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "log"), history, 0o666))
+	fields, err := core.SerdeJSON(core.SyncWorkerFields{Mailbox: core.CheckpointMailboxRead{Mailbox: core.CanonicalMailbox{}, WakePrompts: map[string][]json.RawMessage{}}})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "fields"), fields, 0o666))
+	manifest := checkpoint.Manifest{
+		Files: []checkpoint.ManifestFile{
+			repairManifestFile("native/sessions/rollout.jsonl", core.SyncTypeAppendLog, "log", uint64(len(history)), nil, []string{repairSha256Hex(history)}),
+			repairManifestFile("fields.json", core.SyncTypeWholeFile, "fields", uint64(len(fields)), ctlStr(repairSha256Hex(fields)), []string{}),
+		},
+		RepositoriesCovered: []string{},
+		Trigger:             "test",
+		Git:                 core.GitCaptureBorrowed{},
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		HistoryOnly:         true,
+		GitNotices:          []string{},
+	}
+	publishTestGeneration(t, session.ID, 1, "one", mustMarshalManifest(t, &manifest))
+	deepseek := filepath.Join(directory, "deepseek")
+	requireNoError(t, os.MkdirAll(deepseek, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(deepseek, "config.toml"), []byte("model_provider = \"deepseek\"\n"+
+		"[model_providers.deepseek]\n"+
+		"base_url = \"https://api.deepseek.com/v1\"\n"+
+		"env_key = \"DEEPSEEK_API_KEY\"\n"+
+		"wire_api = \"responses\"\n"), 0o666))
+	// The worker answers that it is alive, which ends each path at its
+	// first probe with the path's own refusal.
+	alive := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 0, Stdout: []byte("alive\n"), Stderr: []byte{}}, nil
+	}}
+	for _, step := range []struct {
+		profile string
+		home    string
+		refusal string
+	}{
+		{"codex-same-service", filepath.Join(directory, "profile-config"), "Cannot recover parent files while its worker may be live"},
+		{"deepseek", deepseek, "Parent runtime cannot be reconstructed while its worker may be live"},
+	} {
+		switched := session
+		switched.LastProfile = step.profile
+		requireNoError(t, store.SaveSession(&switched))
+		controller := missingNativeHistoryController(directory, switched)
+		controller.Config.Profiles[step.profile] = core.NewHarnessProfile(core.HarnessKindCodex, step.home)
+		controller.Config.Bundles[switched.BundleID] = store.LocalBundle(*switched.ProjectDirectory)
+		_, err := controller.recoverMissingParentData(context.Background(), sessionID, false, alive, nil, LifecycleWorker{})
+		if err == nil || !strings.Contains(err.Error(), step.refusal) {
+			t.Fatalf("repair under %s: %v, want %q", step.profile, err, step.refusal)
+		}
 	}
 }

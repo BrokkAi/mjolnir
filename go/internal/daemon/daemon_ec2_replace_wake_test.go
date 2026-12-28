@@ -130,7 +130,7 @@ func TestEc2ReplacementWakeRetryPreservesHintAndMergesPending(t *testing.T) {
 	w.wake("second", false)
 	w.scheduleRetry("second", time.Hour, true)
 	w.mu.Lock()
-	target := w.targets["second"]
+	target := w.operations["second"]
 	scheduled := target.retryTimer != nil
 	w.mu.Unlock()
 	if scheduled {

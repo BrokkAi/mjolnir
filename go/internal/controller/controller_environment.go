@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -327,6 +328,8 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 			defer group.Done()
 			defer func() {
 				if payload := recover(); payload != nil {
+					p := async.CapturePanic(payload)
+					slog.Error("worker stop thread panicked", "session_id", worker.SessionID, "panic", p.Error(), "stack", p.Stack)
 					results[n] = fmt.Errorf("worker stop thread panicked: %s", core.CommandThreadPanicMessage(payload))
 				}
 			}()
@@ -674,6 +677,7 @@ func retireOwnedEnvironmentWithLoss(ctx context.Context, environment store.Envir
 	if err != nil {
 		return "", false, fmt.Errorf("retire_owned_environment requires its caller's worker permit: %w", err)
 	}
+	loss.saveEc2Termination()
 	admission := owner.Admission()
 	authority, err := reclamationAcquireWithLoss(ctx, &admission, environment, config, executor, loss)
 	if err != nil {
@@ -920,51 +924,6 @@ func retireInactiveEnvironments(ctx context.Context, session *core.SessionRecord
 	return retained, kept, nil
 }
 
-// Configuration evidence that a recorded remote placement was removed.
-// A legacy placement without a machine identity cannot prove removal.
-func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID string, machineID *core.MachineID, config *core.Config) bool {
-	if machineID == nil || machineID.IsLocal() {
-		return false
-	}
-	machine := *machineID
-	if !core.LocatorNeedsConnection(locator) {
-		return false
-	}
-	if _, configured := config.Machines[machine]; configured {
-		return false
-	}
-	// SSH locators retain the host, but not the connection's user or port.
-	// A matching host may be a renamed machine, so do not infer its loss.
-	var host string
-	hasHost := true
-	switch locator := locator.(type) {
-	case core.TargetLocatorSshHostBare:
-		host = locator.Host
-	case core.TargetLocatorSshBare:
-		host = locator.Host
-	case core.TargetLocatorSshPodman:
-		host = locator.Host
-	case core.TargetLocatorSshDocker:
-		host = locator.Host
-	case core.TargetLocatorSshAppleContainer:
-		host = locator.Host
-	case core.TargetLocatorSshNitro:
-		host = locator.Host
-	default:
-		hasHost = false
-	}
-	if !hasHost {
-		_, configured := config.Machines[machine]
-		return !configured
-	}
-	for _, candidate := range config.Machines {
-		if ssh, ok := candidate.(core.MachineSsh); ok && ssh.SSH.Host == host {
-			return false
-		}
-	}
-	return true
-}
-
 // sshTargetEc2Terminated reports whether ssh reached an EC2 instance that is
 // confirmed terminated. Housekeeping rows keep only this SSH destination, whose
 // own key names the instance's operation. Nothing else proves that a host is
@@ -976,18 +935,18 @@ func sshTargetEc2Terminated(ssh *core.SshTarget) (bool, error) {
 }
 
 func TargetAvailability(controller *Controller, sessionID string, executor core.CommandExecutor) (targets.TargetAvailability, error) {
-	return targetAvailabilityWithStart(controller, sessionID, executor, true)
+	return targetAvailabilityForCheck(controller, sessionID, executor, targets.StartIfStopped)
 }
 
-func targetAvailabilityWithStart(controller *Controller, sessionID string, executor core.CommandExecutor, start bool) (targets.TargetAvailability, error) {
+func targetAvailabilityForCheck(controller *Controller, sessionID string, executor core.CommandExecutor, check targets.ContainerCheck) (targets.TargetAvailability, error) {
 	record := controller.State.Sessions.GetShared(sessionID)
 	if record == nil {
 		return 0, fmt.Errorf("unknown session %s", sessionID)
 	}
-	return targetAvailabilityForRecord(controller, record, executor, start)
+	return targetAvailabilityForRecord(controller, record, executor, check)
 }
 
-func targetAvailabilityForRecord(controller *Controller, record *core.SessionRecord, executor core.CommandExecutor, start bool) (targets.TargetAvailability, error) {
+func targetAvailabilityForRecord(controller *Controller, record *core.SessionRecord, executor core.CommandExecutor, check targets.ContainerCheck) (targets.TargetAvailability, error) {
 	sessionID := record.ID
 	if record.Target == nil {
 		return targets.TargetAvailabilityMissing, nil
@@ -996,45 +955,16 @@ func targetAvailabilityForRecord(controller *Controller, record *core.SessionRec
 	if err != nil {
 		return 0, err
 	}
-	plan, err := targets.TargetRecoveryPlan(&locator, sessionID)
+	container, err := targets.ParkedContainerOf(&locator, sessionID)
 	if err != nil {
 		return 0, err
 	}
-	if plan != nil {
-		output, err := executor.Execute(&plan.Exists)
-		if err != nil {
-			return 0, fmt.Errorf("check retained target before Restart: %w", err)
+	if container != nil {
+		// The owner recovers a borrowed worker's container.
+		if check == targets.StartIfStopped && core.IsBorrowed(&locator) {
+			check = targets.CheckBeforeExec
 		}
-		switch {
-		case output.Status == 0 && !start:
-			return targets.TargetAvailabilityReachable, nil
-		case output.Status == 0:
-			outcome, err := targets.EnsureRecoveryTargetRunning(executor, plan)
-			if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
-				return targets.TargetAvailabilityMissing, nil
-			}
-			if err != nil {
-				return 0, err
-			}
-			if outcome == core.TargetRecoveryOutcomeMissing {
-				return targets.TargetAvailabilityMissing, nil
-			}
-			return targets.TargetAvailabilityReachable, nil
-		case output.Status == 1, output.Status == core.ContainerExistsRemovalInterrupted:
-			// Podman cannot start or inspect a container whose removal was
-			// interrupted, so only what is stored outside it can be reused.
-			return targets.TargetAvailabilityMissing, nil
-		case output.Status == 125:
-			return targets.TargetAvailabilityUnreachable, nil
-		case output.Status == 255 && locatorIsRemote(&locator):
-			return targets.TargetAvailabilityUnreachable, nil
-		default:
-			return 0, fmt.Errorf("could not confirm retained target availability before Restart (status %d): %s",
-				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-		}
-	}
-	if endpoint, ok := locator.ContainerEndpoint(); ok && endpoint.Engine == "container" {
-		return targets.AppleContainerAvailability(endpoint, executor, start)
+		return container.Availability(executor, check)
 	}
 	probe, err := core.CommandOnLocator(
 		core.SshTrafficClassControl,
@@ -1119,7 +1049,10 @@ func retainedContainerCheckoutAvailable(controller *Controller, sessionID string
 			paths[backend.WorkspaceStorage.Path] = struct{}{}
 		}
 	}
-	for _, mount := range core.AppliedContainerSettingsOf(record).AdditionalMounts {
+	// Only a directory the environment attached can hold its checkout. A Nitro
+	// sandbox attaches none, though its record keeps saved ones for a later
+	// Move (#3226).
+	for _, mount := range record.AttachedDirectories(&controller.Config) {
 		for _, directory := range append(slices.Clone(checkouts), workspace) {
 			if relative, ok := core.PathStripPrefix(directory, mount.Destination); ok {
 				paths[core.Join(mount.Source, relative)] = struct{}{}
@@ -1162,11 +1095,11 @@ func retainedContainerCheckoutAvailable(controller *Controller, sessionID string
 }
 
 func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) (bool, error) {
-	backend, _, err := controller.workerPlacement(ctx, sessionID)
+	backend, root, err := controller.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return false, err
 	}
-	availability, err := targetAvailabilityWithStart(controller, sessionID, executor, false)
+	availability, err := targetAvailabilityForCheck(controller, sessionID, executor, targets.CheckBeforeExec)
 	if err != nil {
 		return false, err
 	}
@@ -1177,22 +1110,39 @@ func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessio
 		return retainedContainerCheckoutAvailable(controller, sessionID, &backend, executor)
 	case targets.TargetAvailabilityReachable:
 	}
-	_, root, err := controller.workerPlacement(ctx, sessionID)
+	return checkoutAvailableOnReachableTarget(controller, sessionID, &backend, root, executor)
+}
+
+func checkoutAvailableOnReachableTarget(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (bool, error) {
+	checkout, err := probeResumeCheckout(controller, sessionID, backend, root, executor)
+	return checkout.present, err
+}
+
+type resumeCheckoutEvidence struct {
+	present  bool
+	recovery string
+}
+
+func probeResumeCheckout(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (resumeCheckoutEvidence, error) {
+	var checkout resumeCheckoutEvidence
+	command := workerstaging.WorkerRecoveryCommand(backend, root)
+	output, err := executor.Execute(&command)
 	if err != nil {
-		return false, err
+		return checkout, err
 	}
-	recovery := workerstaging.WorkerRecoveryCommand(&backend, root)
-	pending, err := executor.Execute(&recovery)
-	if err != nil {
-		return false, err
+	if output.Status != 0 {
+		if len(output.Stderr) != 0 {
+			return checkout, fmt.Errorf("cannot inspect retained parent runtime: %s", core.LossyUTF8(output.Stderr))
+		}
+		return checkout, errors.New("cannot inspect pending checkout recovery")
 	}
-	if pending.Status != 0 {
-		return false, errors.New("cannot inspect pending checkout recovery")
+	checkout.recovery = strings.TrimSpace(core.LossyUTF8(output.Stdout))
+	// An interrupted repair needs Git recovery even if its path is unreadable.
+	if checkout.recovery == "checkout-partial" {
+		return checkout, nil
 	}
-	if strings.TrimSpace(core.LossyUTF8(pending.Stdout)) == "checkout-partial" {
-		return false, nil
-	}
-	return resumeCheckoutsPresent(controller, sessionID, &backend, executor)
+	checkout.present, err = resumeCheckoutsPresent(controller, sessionID, backend, executor)
+	return checkout, err
 }
 
 func resumeCheckoutDirectories(controller *Controller, sessionID string, backend *core.TargetsTargetLocator) ([]string, error) {
@@ -1375,6 +1325,34 @@ func SessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
 	return terminated, err
 }
 
+// ConfirmedTargetMissing reports whether the managed target of a session is
+// confirmed gone, read without starting, entering, changing or locking it:
+// its EC2 host is recorded terminated, or the container engine answered that
+// no container exists for it (or one whose removal was interrupted). An
+// unreachable host or engine is an error, never a missing target. A bare
+// placement has nothing that can prove its loss, and a borrowed container
+// belongs to the session that owns it, whose own lifecycle can remove and
+// recreate it.
+func (c *Controller) ConfirmedTargetMissing(ctx context.Context, sessionID string, executor core.CommandExecutor) (bool, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.Target == nil {
+		return false, nil
+	}
+	terminated, err := SessionConfirmedTerminatedEc2(session)
+	if err != nil || terminated {
+		return terminated, err
+	}
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil || core.IsBorrowed(&backend) {
+		return false, err
+	}
+	container, err := targets.ParkedContainerOf(&backend, sessionID)
+	if err != nil || container == nil {
+		return false, err
+	}
+	return container.ConfirmedMissing(executor)
+}
+
 func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
 	if runtime == nil {
 		return "", false
@@ -1445,7 +1423,7 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		}
 	}
 	if c.ec2 == nil {
-		return PlacementNoLongerConfigured(c.target, session.TargetTemplateID, c.machineID, config)
+		return core.PlacementNoLongerConfigured(c.target, c.machineID, effective.TargetRuntime, config)
 	}
 	var configuredMachine core.Machine
 	if c.machineID != nil {
@@ -1467,7 +1445,9 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 	return found && reflect.DeepEqual(current, *c.ec2)
 }
 
-// Serialize loss while holding the same configuration lock used by host edits.
+// CommitConfirmedTargetLoss serializes loss while holding the same configuration
+// lock used by host edits. Classification never writes; this is where a
+// confirmed EC2 termination is persisted, once the loss still matches.
 func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTargetLoss) (core.SessionState, error) {
 	config, guard, err := core.ConfigLoadLocked()
 	if err != nil {
@@ -1484,6 +1464,9 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 	if !loss.StillMatches(current, &config) {
 		return "", errors.New("Session target changed during classification; run the command again")
 	}
+	// The host's death was confirmed independently of the session's state, so
+	// it is kept even when the session is already Stopped or the CAS below loses.
+	loss.saveEc2Termination()
 	if current.State == core.SessionStateStopped {
 		if current.UpdatedAt != session.UpdatedAt {
 			return "", errors.New("Session changed during target classification; run the command again")
@@ -1511,7 +1494,7 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 
 // Build removal evidence while the caller holds configuration and lifecycle admission.
 func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool) {
-	if !PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, config) {
+	if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, config) {
 		return ConfirmedTargetLoss{}, false
 	}
 	if session.Target == nil {
@@ -1543,7 +1526,9 @@ func (TargetLossClassificationMissing) isTargetLossClassification()   {}
 func (TargetLossClassificationLost) isTargetLossClassification()      {}
 
 // recordedPlacementLoss never refreshes an SSH identity when deciding whether
-// the recorded placement is gone.
+// the recorded placement is gone. It only reads: a confirmed EC2 termination
+// is noted on the loss, and the lifecycle operation that acts on the loss
+// persists it.
 func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (*ConfirmedTargetLoss, error) {
 	identity, recorded := recordedSSHIdentity(session)
 	if !recorded {
@@ -1605,7 +1590,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 	if !gone {
 		return nil, core.RefusalPreconditionf("The recorded EC2 instance is not terminated. Restore access to it, or terminate it")
 	}
-	evidence.recordEc2Loss(session, &instance)
+	evidence.noteEc2Loss(session, &instance)
 	return evidence, nil
 }
 
@@ -1616,22 +1601,35 @@ func unprovableEc2Loss(sessionID string) error {
 	return core.RefusalPreconditionf("The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.", sessionID).Final()
 }
 
-func (c *ConfirmedTargetLoss) recordEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
+// noteEc2Loss records on c the EC2 instance whose termination the caller
+// confirmed with a read-only AWS query. It writes nothing: the lifecycle
+// operation that acts on the loss persists it with saveEc2Termination.
+func (c *ConfirmedTargetLoss) noteEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
 	c.ec2 = instance
 	c.ec2Operation = placementEc2Operation(session.TargetRuntime)
-	if c.ec2Operation == "" {
+}
+
+// saveEc2Termination persists the termination noted by noteEc2Loss. Only a
+// lifecycle owner that acts on the loss calls it; a preview never does. A
+// failed save is a warning because the loss is still acted on, and a later
+// classification confirms the termination again.
+func (c *ConfirmedTargetLoss) saveEc2Termination() {
+	if c == nil || c.ec2 == nil || c.ec2Operation == "" {
 		return
 	}
-	target := session.TargetTemplateID
-	if session.MachineID != nil {
-		target = session.MachineID.String()
+	target := c.targetTemplateID
+	if c.machineID != nil {
+		target = c.machineID.String()
 	}
-	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: c.ec2Operation, InstanceID: instance.InstanceID, Region: instance.Region, Account: aws.ToString(instance.Account), TargetName: target}); err != nil {
+	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: c.ec2Operation, InstanceID: c.ec2.InstanceID, Region: c.ec2.Region, Account: aws.ToString(c.ec2.Account), TargetName: target}); err != nil {
 		slog.Warn("could not save confirmed EC2 termination", "operation", c.ec2Operation, "error", err)
 	}
 }
 
 // Classify loss only for an explicit user operation; network failure alone is unknown.
+// Classification never writes, so a preview may call it. The caller that acts
+// on a lost classification persists a confirmed EC2 termination
+// (CommitConfirmedTargetLoss, retireOwnedEnvironmentWithLoss).
 func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.CommandExecutor) (TargetLossClassification, error) {
 	session := controller.State.Sessions.GetShared(sessionID)
 	if session == nil {
@@ -1673,7 +1671,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if loss != nil {
 		return TargetLossClassificationLost{Value: loss}, nil
 	}
-	if PlacementNoLongerConfigured(effective.Target, session.TargetTemplateID, effective.MachineID, &controller.Config) {
+	if core.PlacementNoLongerConfigured(effective.Target, effective.MachineID, effective.TargetRuntime, &controller.Config) {
 		return TargetLossClassificationLost{Value: &evidence}, nil
 	}
 	host := session.TargetTemplateID
@@ -1684,7 +1682,10 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if err != nil {
 		return nil, err
 	}
-	availability, availabilityErr := targetAvailabilityForRecord(controller, &effective, executor, false)
+	availability, availabilityErr := targetAvailabilityForRecord(controller, &effective, executor, targets.CheckRetention)
+	if errors.Is(availabilityErr, targets.ErrContainerOwnerMismatch) {
+		return nil, availabilityErr
+	}
 	if availabilityErr == nil {
 		switch availability {
 		case targets.TargetAvailabilityReachable:
@@ -1739,7 +1740,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the checkpoint archive taken at %s", host, source.Notice.CreatedAt)
 		}
 	}
-	evidence.recordEc2Loss(&effective, &instance)
+	evidence.noteEc2Loss(&effective, &instance)
 	return TargetLossClassificationLost{Value: &evidence}, nil
 }
 
@@ -1821,84 +1822,126 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 		return nil, errors.New("the target engine is unreachable")
 	case targets.TargetAvailabilityReachable:
 	}
-	output, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root)
+	live, err := resumeWorkerLive(workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root))
 	if err != nil {
 		return nil, err
 	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("worker liveness probe failed: %s", core.LossyUTF8(output.Stderr))
+	checkout, err := probeResumeCheckout(controller, sessionID, &backend, root, executor)
+	if err != nil {
+		return nil, err
 	}
-	var live bool
+	return checkout.classify(controller, sessionID, &backend, executor, live, nil)
+}
+
+var errResumeLivenessUnstaged = errors.New("installed worker cannot report liveness")
+
+func resumeWorkerLive(output core.CommandOutput, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	if output.Status == targets.WorkerControlUnstagedStatus {
+		return false, errResumeLivenessUnstaged
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("worker liveness probe failed: %s", core.LossyUTF8(output.Stderr))
+	}
 	switch value := strings.TrimSpace(core.LossyUTF8(output.Stdout)); value {
 	case "alive", "starting":
-		live = true
+		return true, nil
 	case "dead":
-		live = false
+		return false, nil
 	default:
-		return nil, fmt.Errorf("unexpected worker liveness response %s", core.RustDebugString(value))
+		return false, fmt.Errorf("unexpected worker liveness response %s", core.RustDebugString(value))
 	}
-	checkout, err := resumeCheckoutsPresent(controller, sessionID, &backend, executor)
-	if err != nil {
-		return nil, err
-	}
-	recoveryCommand := workerstaging.WorkerRecoveryCommand(&backend, root)
-	output, err = executor.Execute(&recoveryCommand)
-	if err != nil {
-		return nil, err
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("cannot inspect retained parent runtime: %s", core.LossyUTF8(output.Stderr))
-	}
-	recovery := strings.TrimSpace(core.LossyUTF8(output.Stdout))
-	if live && recovery != "checkout-partial" {
-		if checkout {
+}
+
+// classify decides repair versus restore for a reachable environment.
+// Preflight may lack liveness, but a retained runtime or native home still
+// proves a missing checkout needs Git-only repair. Only a known dead worker
+// can establish absence. Admission always supplies authoritative liveness.
+func (checkout resumeCheckoutEvidence) classify(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor, live bool, liveErr error) (resumeEnvironment, error) {
+	if live {
+		if checkout.present {
 			return resumeEnvironmentLiveWorker{}, nil
 		}
 		return resumeEnvironmentCheckoutMissing{}, nil
 	}
-	var runtime bool
-	switch recovery {
-	case "partial":
-		if checkout {
+	switch checkout.recovery {
+	case "partial", "checkout-partial":
+		if checkout.present {
 			return resumeEnvironmentParentDataMissing{}, nil
 		}
 		return resumeEnvironmentCheckoutMissing{}, nil
-	case "checkout-partial":
-		return resumeEnvironmentCheckoutMissing{}, nil
-	case "recoverable":
-		runtime = true
-	case "nothing", "absent":
-		runtime = false
+	case "recoverable", "nothing", "absent":
 	default:
-		return nil, fmt.Errorf("unexpected parent runtime response %s", core.RustDebugString(recovery))
+		return nil, fmt.Errorf("unexpected parent runtime response %s", core.RustDebugString(checkout.recovery))
 	}
 	session := controller.State.Sessions.Index(sessionID)
 	profile, err := controller.Config.NamedProfile(session.LastProfile)
 	if err != nil {
 		return nil, err
 	}
-	native, err := directoryAvailable(&backend, targets.TargetProfileHome(&backend, sessionID, &profile), executor)
+	native, err := directoryAvailable(backend, targets.TargetProfileHome(backend, sessionID, &profile), executor)
 	if err != nil {
 		return nil, err
 	}
-	_, hasEngine := backend.ContainerEngine()
-	switch {
-	case !checkout && !runtime && !native && !hasEngine:
+	runtime := checkout.recovery == "recoverable"
+	if !checkout.present {
+		if _, hasEngine := backend.ContainerEngine(); runtime || native || hasEngine {
+			return resumeEnvironmentCheckoutMissing{}, nil
+		}
+		if liveErr != nil {
+			return nil, liveErr
+		}
 		return resumeEnvironmentAbsent{}, nil
-	case !checkout:
-		return resumeEnvironmentCheckoutMissing{}, nil
+	}
+	switch {
 	case (!runtime || !native) && session.NativeSessionID != nil:
 		return resumeEnvironmentParentDataMissing{}, nil
-	default:
-		return resumeEnvironmentWorkerMissing{}, nil
+	case !runtime:
+		// A cross-harness Move clears the native ID, but a lost journal
+		// still needs the durable queue. A missing home alone is expected.
+		moved, err := controller.movedWithoutNativeHistory(session)
+		if err != nil {
+			return nil, err
+		}
+		if moved {
+			return resumeEnvironmentParentDataMissing{}, nil
+		}
 	}
+	return resumeEnvironmentWorkerMissing{}, nil
 }
 
-// missingCheckout changes the normal lifecycle only on proven absence.
-func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) string {
+// missingDirectory is a session's working directory that missingCheckout
+// proved absent.
+type missingDirectory struct {
+	path string
+	// sshHost is the SSH host that holds it, without the login; empty for
+	// this computer.
+	sshHost string
+}
+
+// traceCommand is the command a refusal about the directory names so the
+// reader can find it. The refusal's words reach every client, so they name
+// no path; this writes the one daemon log line, scoped to the session, that
+// `mj trace --session` shows with the path. It is a warning so that a log
+// filter set to warnings keeps it. Call it only for a refusal that is
+// returned, once per refusal.
+func (m *missingDirectory) traceCommand(sessionID string) string {
+	attributes := []any{"session_id", sessionID, "path", m.path}
+	if m.sshHost != "" {
+		attributes = append(attributes, "ssh_host", m.sshHost)
+	}
+	slog.Warn("refused: the session's working directory is missing", attributes...)
+	return core.MjCommand("trace --session " + sessionID)
+}
+
+// missingCheckout changes the normal lifecycle only on proven absence. It is
+// nil when the directory exists or its absence is not proven.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) *missingDirectory {
 	session := c.State.Sessions.GetShared(sessionID)
 	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns || session == nil || session.Target == nil {
-		return ""
+		return nil
 	}
 	unknown := func(err error) {
 		slog.Warn("cannot check working directory, continuing normal checkout checks", "session_id", sessionID, "failure", err)
@@ -1906,23 +1949,27 @@ func (c *Controller) missingCheckout(sessionID string, executor core.CommandExec
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	if path == "" {
-		return ""
+		return nil
 	}
 	present, err := directoryAvailable(&backend, path, executor)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	if present {
-		return ""
+		return nil
 	}
-	return path
+	missing := &missingDirectory{path: path}
+	if backend.SSH != nil {
+		missing.sshHost = core.SSHHostName(backend.SSH.Destination)
+	}
+	return missing
 }

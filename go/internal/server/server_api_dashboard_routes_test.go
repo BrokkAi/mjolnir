@@ -8,6 +8,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -24,7 +26,8 @@ import (
 // operation it does not name is the profile backend fake's.
 type dashboardRecorder struct {
 	*profileBackend
-	calls recorder[string]
+	calls   recorder[string]
+	startup client.DashboardStartup
 }
 
 func (b *dashboardRecorder) note(format string, args ...any) {
@@ -33,7 +36,7 @@ func (b *dashboardRecorder) note(format string, args ...any) {
 
 func (b *dashboardRecorder) DashboardStartup(ctx context.Context, clientID, workspaceID string) (client.DashboardStartup, error) {
 	b.note("dashboard_startup(%s,%s)", clientID, workspaceID)
-	return client.DashboardStartup{}, nil
+	return b.startup, nil
 }
 
 func (b *dashboardRecorder) WorkspaceLayouts(ctx context.Context, workspaceIDs []string) (client.WorkspaceLayouts, error) {
@@ -162,7 +165,7 @@ func (b *dashboardRecorder) SetSessionWorkspace(ctx context.Context, sessionID, 
 }
 
 func (b *dashboardRecorder) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	b.note("set_session_container_settings(%s,%d,%d)", sessionID, len(settings.Mounts), len(settings.MountHistory))
+	b.note("set_session_container_settings(%s,%d,%d)", sessionID, len(settings.Mounts), len(settings.ForgottenMountSources))
 	return client.ContainerSettingsResponse{}, nil
 }
 
@@ -211,7 +214,7 @@ func TestDashboardRoutesDecodeTheirArgumentsAndAnswerWhatTheBackendAnswered(t *t
 		{"PUT", "/sessions/session-1/title", `{"title":"renamed"}`, 200, `"renamed!"`, "set_session_title(session-1,renamed)"},
 		{"PUT", "/sessions/session-1/notifications-ignored", `{"ignored":true}`, 204, "", "set_session_notifications_ignored(session-1,true)"},
 		{"PUT", "/sessions/session-1/workspace", `{"workspace_id":"other"}`, 204, "", "set_session_workspace(session-1,other)"},
-		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"mount_history":["a"]}`, 200, `{"preview":null}`, "set_session_container_settings(session-1,0,1)"},
+		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"forgotten_mount_sources":["a"]}`, 200, `{"preview":null}`, "set_session_container_settings(session-1,0,1)"},
 		// An enum the serde decoder refuses never reaches the backend.
 		{"PUT", "/ui/sidebar-size", `{"size":"huge"}`, 422, "", ""},
 		{"PUT", "/workspaces/default/pane-sizes", `{"sizes":{"sessions":"standard","targets":"standard"}}`, 422, "", ""},
@@ -290,4 +293,42 @@ func (b *emptyAnswers) MachineCheckProjectDirectories(ctx context.Context, reque
 func (b *dashboardRecorder) MarkActivityRead(ctx context.Context, through uint64, incarnation string) (client.ActivityRead, error) {
 	b.note("mark_activity_read(%d)", through)
 	return client.ActivityRead{ReadThroughSeq: through, HighWaterSeq: 15}, nil
+}
+
+func TestDashboardStartupLocalizesWaitingRecoveryPerRequest(t *testing.T) {
+	words := l10n.Msg("The relay worker is unreachable. Waiting for %s to finish before recovery.", l10n.Msg("move"))
+	cursor := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 42}
+	recorded := &dashboardRecorder{profileBackend: &profileBackend{}}
+	recorded.startup.Runtime.Cursor = cursor
+	notice := l10n.Msg("Waiting for %s", "worker-1")
+	recorded.startup.Runtime.Projection.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{{SessionID: "s", Kind: wiretypes.RuntimeLifecycleKindResume, Notice: new(notice.English()), Words: &notice}}
+	sessions := &recorded.startup.Runtime.Projection.Sessions
+	sessions.Insert("s", wiretypes.RuntimeSessionView{Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: words.English(), Words: &words}})
+	server := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: recorded}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	for _, lang := range []string{"fr", "en"} {
+		headers := map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json", "Accept-Language": lang}
+		response := request(app, "POST", "/api/v1/dashboard/startup", headers, `{"client_id":"term","workspace_id":"default"}`)
+		var startup client.DashboardStartup
+		if err := json.Unmarshal(response.Body.Bytes(), &startup); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d, decode %v: %s", lang, response.Code, err, response.Body)
+		}
+		if !startup.Runtime.Cursor.Equal(cursor) {
+			t.Fatalf("%s: cursor changed to %+v", lang, startup.Runtime.Cursor)
+		}
+		if got, want := startup.Runtime.Projection.Sessions.GetShared("s").Error.Detail(), words.In(l10n.For(l10n.Language(lang))); got != want {
+			t.Errorf("%s: got %q, want %q", lang, got, want)
+		}
+		lifecycles := startup.Runtime.Projection.Metadata.Lifecycles
+		if len(lifecycles) != 1 || lifecycles[0].Notice == nil || *lifecycles[0].Notice != notice.In(l10n.For(l10n.Language(lang))) || lifecycles[0].Words != nil {
+			t.Errorf("%s: unexpected lifecycle notice in %s", lang, response.Body)
+		}
+		if *recorded.startup.Runtime.Projection.Metadata.Lifecycles[0].Notice != notice.English() {
+			t.Fatal("localization changed the shared lifecycle notice")
+		}
+		if got := sessions.GetShared("s").Error.Detail(); got != words.English() {
+			t.Fatalf("%s changed the shared publication to %q", lang, got)
+		}
+	}
 }

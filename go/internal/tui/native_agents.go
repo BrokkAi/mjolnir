@@ -13,6 +13,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -200,7 +201,7 @@ func (d *DashboardState) setNativeRowExcerpt(id string, transcript []*core.Trans
 		(*details)[id] = detail
 	}
 	detail.lastAgentMessage = nil
-	if found := lastAgentMessage(transcript, 0, &none); found != nil {
+	if found := lastAgentMessage(transcript, nil); found != nil {
 		text := found.text
 		detail.lastAgentMessage = &text
 	}
@@ -222,7 +223,7 @@ func (d *DashboardState) NativeAgentHistoryLoaded(owner string, child string, pa
 	pane.loadingHistory = false
 	switch {
 	case err != nil:
-		d.SetNotice(l10n.F("Could not load native agent history: %v", err))
+		d.SetNotice(l10n.F("Could not load native agent history: %v", client.FailureText(err)))
 	case page.GenerationOrdinal == pane.generation:
 		pane.hasMore = page.HasMore
 		mergeNativeItems(&pane.projection, page.Items)
@@ -237,7 +238,7 @@ func (d *DashboardState) NativeAgentStopFinished(owner string, child string, err
 		pane.Stopping = false
 	}
 	if err != nil {
-		d.SetNotice(l10n.F("Could not stop native agent: %v", err))
+		d.SetNotice(l10n.F("Could not stop native agent: %v", client.FailureText(err)))
 	}
 }
 

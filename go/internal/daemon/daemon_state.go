@@ -537,16 +537,16 @@ func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.W
 // Its project is the one the request names, or else the one the archived
 // session ran in, as a bundle. Only a bare target also works in the directory
 // itself; admission refuses a directory for any other.
-func wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
+func (r *RuntimeState) wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
 	project := request.ProjectDirectory
 	if project == nil {
 		project = archived.ProjectDirectory
 	}
 	if project == nil {
-		return client.CreateSessionRequest{}, errors.New("name a project directory: the archived session's own project is no longer on this machine")
+		return client.CreateSessionRequest{}, core.RefusalUnusablef("name a project directory: the archived session's own project is no longer on this machine")
 	}
 	created, err := blocking(ctx, func() (controller.QuickBundleCreation, error) {
-		return controller.CreateBundleFromSources([]string{*project})
+		return r.CreateBundleFromSources(ctx, []string{*project}, false)
 	})
 	if err != nil {
 		return client.CreateSessionRequest{}, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
@@ -589,7 +589,7 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if archived == nil {
 		return client.RegisteredSession{}, false, nil
 	}
-	create, err := wikiRestoreCreateRequest(ctx, request, archived)
+	create, err := r.wikiRestoreCreateRequest(ctx, request, archived)
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
@@ -677,7 +677,7 @@ func (r *RuntimeState) startupCanSubmit(sessionID string, moveOrigin *string, op
 		err    error
 	}
 	refuse := func(reason string) error {
-		return &errorContext{message: fmt.Sprintf("the prompt's Move %s; input returned to your draft", reason), cause: client.Refused{}}
+		return &errorContext{message: fmt.Sprintf("the prompt's Move %s", reason), cause: client.Refused{}}
 	}
 	answer := withOwner(r, func(owner *runtimeStateOwner) verdict {
 		active := owner.lifecycle[sessionID]
@@ -1073,54 +1073,41 @@ func (r *RuntimeState) WithController(read func(*controller.Controller) any) any
 	return withOwner(r, func(owner *runtimeStateOwner) any { return read(owner.controller()) })
 }
 
-// Create a bundle under the daemon's config-mutation coordinator. The
-// controller helper also takes the cross-process config lock, so a TUI
-// transaction cannot race this one while the daemon's other config
-// writers are excluded by this mutex.
 func (r *RuntimeState) CreateQuickBundle(ctx context.Context, source string) (controller.QuickBundleCreation, error) {
-	mutation := r.configMutation.Lock()
-	defer r.configMutation.Unlock()
-	created, err := controller.CreateQuickBundle(source)
-	if err != nil {
-		return controller.QuickBundleCreation{}, err
-	}
-	r.configureInactivity(mutation, created.Config.Advanced.AutoAfkMinutes)
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		owner.installConfig(created.Config)
-		return struct{}{}
-	})
-	r.publishRevision()
-	return created, nil
+	return r.CreateBundleFromSources(ctx, []string{source}, false)
 }
 
-// Persist exactly the picker-selected repository set under the same
-// config-mutation coordinator as legacy quick-bundle creation.
 func (r *RuntimeState) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error) {
-	mutation := r.configMutation.Lock()
-	defer r.configMutation.Unlock()
-	created, err := controller.PersistProjectSources(sources, discovered)
-	if err != nil {
-		return controller.QuickBundleCreation{}, err
-	}
-	r.configureInactivity(mutation, created.Config.Advanced.AutoAfkMinutes)
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		owner.installConfig(created.Config)
-		return struct{}{}
+	var created controller.QuickBundleCreation
+	err := r.updateBundles(func() (core.Config, error) {
+		var err error
+		created, err = controller.PersistProjectSources(sources, discovered)
+		return created.Config, err
 	})
-	r.publishRevision()
-	return created, nil
+	return created, err
 }
 
-// Remove a saved project under the daemon's config-mutation coordinator,
-// then publish the exact config returned by the persisted mutation.
 func (r *RuntimeState) RemoveProject(ctx context.Context, bundleID string) error {
-	inactivity := r.configMutation.Lock()
+	return r.updateBundles(func() (core.Config, error) {
+		return controller.RemoveBundle(bundleID)
+	})
+}
+
+// Change the saved bundles under the daemon's config-mutation coordinator
+// and install the exact config the persisted mutation returned. The
+// controller helpers also take the cross-process config lock, so a TUI
+// transaction cannot race this one while the daemon's other config writers
+// are excluded by this mutex. The requests that decide from the saved
+// bundles (GET /api/v1/options, preflight, a launch that checks the bundle
+// ID) read the daemon's newest view, so the answer here is the save's alone.
+func (r *RuntimeState) updateBundles(persist func() (core.Config, error)) error {
+	mutation := r.configMutation.Lock()
 	defer r.configMutation.Unlock()
-	config, err := controller.RemoveBundle(bundleID)
+	config, err := persist()
 	if err != nil {
 		return err
 	}
-	r.configureInactivity(inactivity, config.Advanced.AutoAfkMinutes)
+	r.configureInactivity(mutation, config.Advanced.AutoAfkMinutes)
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		owner.installConfig(config)
 		return struct{}{}
@@ -1243,6 +1230,10 @@ func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context) error {
 // fires under, so no queue starts after it.
 func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDelivery) {
 	sessionID := delivery.SessionID
+	// Read before the queues' lock, which is never held while taking the
+	// owner's: the queue keeps the profile for a record that is gone by the
+	// time a refusal settles.
+	profile := r.startupProfile(sessionID, "")
 	queues := r.startupPrompts.Lock()
 	defer r.startupPrompts.Unlock()
 	if _, running := queues.running[sessionID]; running || queues.stop.Err() != nil {
@@ -1256,7 +1247,7 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
 	task := core.Spawn(func() struct{} {
-		r.runStartupQueue(work, sessionID, cancelCtx, identity)
+		r.runStartupQueue(work, sessionID, profile, cancelCtx, identity)
 		return struct{}{}
 	})
 	queues.running[sessionID] = startupQueue{identity: identity, cancelCtx: cancelCtx, cancel: cancel, task: task}
@@ -1320,8 +1311,10 @@ func (r *startupRetry) attempted(err error) {
 }
 
 // runStartupQueue is the only owner of retries for a session's durable
-// startup steps. It ends when the queue is empty or cancelled.
-func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, cancel context.Context, identity *arcIdentity) {
+// startup steps. It ends when the queue is empty or cancelled. profile is the
+// session's profile when the queue started; each round takes the record's
+// current one while the record exists.
+func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, profile string, cancel context.Context, identity *arcIdentity) {
 	backoff := r.startupRetryBackoff
 	if backoff == 0 {
 		backoff = time.Second
@@ -1345,7 +1338,8 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, ca
 			}
 			delivery.uncertain = false
 			attempts := delivery.attempts
-			err = r.drainStartupStepRecovering(ctx, sessionID, cancel, step, &delivery)
+			profile = r.startupProfile(sessionID, profile)
+			err = r.drainStartupStepRecovering(ctx, sessionID, profile, cancel, step, &delivery)
 			outage.commandID = step.CommandID
 			if !store.IsLocalFailure(err) {
 				failing, report, outage = &delivery, r.reportStartupFailure, startupRetry{}
@@ -1519,8 +1513,8 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 		}
 		var host *string
 		if record.Target != nil {
-			storage := core.SessionStoragePathsOf(record.Target, sessionID, nil)
-			host = &storage.Host
+			storageHost := core.SessionStorageHost(record.Target, sessionID)
+			host = &storageHost
 		}
 		text := l10n.Msg("target %s", record.TargetTemplateID)
 		if host != nil {
@@ -1865,7 +1859,16 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 	}
 	if step.GroupID != nil {
 		var rejected *startupRejected
-		return errors.As(err, &rejected)
+		if errors.As(err, &rejected) {
+			return true
+		}
+		_, apiPrompt := decoded.(store.StartupStepApiPrompt)
+		if apiPrompt && step.Phase == "delivering" && errors.Is(err, client.Refused{}) {
+			// A worker clearing its context can refuse a valid prompt until it is ready.
+			var refusalCode sessionruntime.SubmitRefusalCode
+			return !errors.As(err, &refusalCode) || refusalCode.Code == core.RelayErrorCodeInvalidRequest
+		}
+		return false
 	}
 	if _, isPrompt := decoded.(store.StartupStepPrompt); !isPrompt {
 		return false
@@ -1879,6 +1882,10 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 }
 
 // Keep the full diagnostic for the store and the refusal for each reader.
+// Both can hold a raw diagnostic: they reach startup_steps.error and
+// error_words, which only the terminal that queued a prompt reads, through the
+// terminal-operations API, and terminal-only notices. They never reach
+// session_notices or a browser.
 type startupRefusal struct {
 	reason string
 	words  l10n.Message
@@ -1914,12 +1921,18 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 			return err == nil, err
 		}
 		r.publishRevision()
-		if refusal.Notice != nil {
-			r.pushNoticeMsg(sessionID, *refusal.Notice.Words)
-			spawnPendingNoticeDelivery(r, sessionID)
-		} else {
-			r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", words)
+		if refusal.Notice == nil {
+			break
 		}
+		// The stored notice is a fixed sentence that the conversation records
+		// once a worker can. Attached terminals are told now; a terminal may
+		// be told why, so the prompt's return names the refusal.
+		if !words.IsZero() {
+			r.pushNoticef(sessionID, "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", words)
+		} else {
+			r.pushNoticeMsg(sessionID, *refusal.Notice.Words)
+		}
+		spawnPendingNoticeDelivery(r, sessionID)
 	case store.StartupStepSessionMessage:
 		if err := r.reportUndeliveredSessionMessage(ctx, sessionID, decoded, step.CommandID, reason); err != nil {
 			return false, err
@@ -1933,6 +1946,33 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 		r.pushNoticeMsg(sessionID, words)
 	}
 	return true, nil
+}
+
+// recheckRefusedProfile asks the catalog to discover the session's profile
+// again once a required startup setting was refused. The model and effort
+// were chosen from the catalog's answer for that profile, so the refusal is
+// evidence the answer is out of date. The catalog stays the only owner of
+// what a profile offers: it re-probes, and the next placement reads the
+// result. Called once per settled step, so a held rejection that retries
+// does not probe again.
+func (r *RuntimeState) recheckRefusedProfile(sessionID string, profile string, decoded store.StartupStep) {
+	if configure, ok := decoded.(store.StartupStepConfigure); !ok || configure.Optional {
+		return
+	}
+	catalog, installed := r.profileCatalog.Get()
+	if profile = r.startupProfile(sessionID, profile); installed && profile != "" {
+		catalog.Recheck(profile)
+	}
+}
+
+// startupProfile is the profile the session's record names, or known once
+// the record is gone or names none: a failed child's cleanup can delete its
+// record before its startup queue settles the refusal that failed it.
+func (r *RuntimeState) startupProfile(sessionID string, known string) string {
+	if record, found := r.SessionRecord(sessionID); found && record.LastProfile != "" {
+		return record.LastProfile
+	}
+	return known
 }
 
 func (r *RuntimeState) isReviewerChild(sessionID string) bool {
@@ -2088,8 +2128,9 @@ func (r *RuntimeState) nextStartupStep(ctx context.Context, sessionID string, ca
 
 // drainStartupStep makes one attempt at a step. An error leaves the step in
 // the queue, and runStartupQueue decides when to try again. The delivery gate
-// it takes is released when the call returns.
-func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) error {
+// it takes is released when the call returns. profile is the session's last
+// known profile (startupProfile).
+func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, profile string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) error {
 	// Initial worker input is already in the worker's FIFO. This
 	// daemon owns only its durable receipt monitoring, including after
 	// a fast first turn has finished and the child has parked.
@@ -2106,6 +2147,9 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	refuse := func(decoded store.StartupStep, refusal startupRefusal) error {
 		retry.refusal = &refusal
 		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, refusal)
+		if settled {
+			r.recheckRefusedProfile(sessionID, profile, decoded)
+		}
 		switch {
 		case err != nil || settled:
 			return err
@@ -2275,7 +2319,7 @@ func (r *RuntimeState) finishStartupStep(ctx context.Context, step *store.Startu
 
 // drainStartupStepRecovering turns a panic into a failed attempt, as Rust's
 // `catch_unwind` does. The step's first panic is logged with its stack.
-func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) (err error) {
+func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID string, profile string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) (err error) {
 	defer func() {
 		if panicked := async.CapturePanic(recover()); panicked != nil {
 			if !retry.panicked {
@@ -2286,7 +2330,7 @@ func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID
 			retry.attempted(err)
 		}
 	}()
-	return r.drainStartupStep(ctx, sessionID, cancel, step, retry)
+	return r.drainStartupStep(ctx, sessionID, profile, cancel, step, retry)
 }
 
 // errorChainText is anyhow's `{:#}`: the error and its causes.

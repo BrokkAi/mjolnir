@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -261,8 +262,6 @@ var _ core.CommandExecutor = (*RecordingProcessExecutor)(nil)
 type WorkerCheckpoint struct {
 	// Restore the checkpoint named by the spec file at the path.
 	Restore func(string) error
-	// Export from the spec on the reader and return the checkpoint as JSON.
-	Export func(io.Reader) ([]byte, error)
 }
 
 // Rust: `RecordingProcessExecutor::new`.
@@ -397,20 +396,13 @@ func (r *RecordingProcessExecutor) Execute(command *core.CommandSpec) (core.Comm
 // Rust: `CommandExecutor::execute_with_stdin`.
 func (r *RecordingProcessExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	r.Record(command)
-	if command.Purpose == "export target checkpoint" {
-		exported, err := r.Worker.Export(input)
-		if err != nil {
-			return core.CommandOutput{}, err
-		}
-		return core.CommandOutput{Status: 0, Stdout: exported, Stderr: []byte{}}, nil
-	}
 	return core.ProcessExecutor{}.ExecuteWithStdin(command, input)
 }
 
 // Rust: `CommandExecutor::notify_notice`.
-func (r *RecordingProcessExecutor) NotifyNotice(notice string) {
-	r.NoticesField.With(func(notices *[]string) { *notices = append(*notices, notice) })
-	if notice == "Waiting for subagent requests to finish" && r.DrainWait != nil {
+func (r *RecordingProcessExecutor) NotifyNotice(notice l10n.Message) {
+	r.NoticesField.With(func(notices *[]string) { *notices = append(*notices, notice.English()) })
+	if notice.English() == "Waiting for subagent requests to finish" && r.DrainWait != nil {
 		r.DrainWait.NotifyOne()
 	}
 }

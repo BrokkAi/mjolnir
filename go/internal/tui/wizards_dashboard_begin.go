@@ -119,6 +119,12 @@ func (d *DashboardState) beginNew() DashboardAction {
 }
 
 func (d *DashboardState) beginNewWizard() DashboardAction {
+	return d.beginNewWizardCarrying(CarriedLaunchSettings{})
+}
+
+// beginNewWizardCarrying opens the new-session wizard with settings copied
+// from another session, which it launches with and draws accounts for.
+func (d *DashboardState) beginNewWizardCarrying(carried CarriedLaunchSettings) DashboardAction {
 	// Opening a picker is when what is there matters; the answer arrives in
 	// the background and changes the list only if it differs. It is asked
 	// for even when nothing is offered now, so a stale answer is replaced.
@@ -174,13 +180,14 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	picker := defaultProjectPicker()
 	d.invalidateSessionPreflight()
 	d.mode = ModeNew{&NewWizard{
+		carried:          carried,
 		subagents:        &delegation,
 		workspaceID:      workspaceID,
 		step:             WizardStepProfile,
 		profilePicker:    profilePicker{profile: profile, expandedProviders: expandedProviders},
 		bundle:           bundle,
 		target:           target,
-		mounts:           newMountWizard(nil),
+		mounts:           newMountWizard(),
 		projectPicker:    &picker,
 		newBundleSource:  chat.NewPathInput(),
 		projectDirectory: chat.NewPathInput(),
@@ -223,22 +230,38 @@ func (d *DashboardState) borrowedRecoveryRefusal(session *core.SessionRecord) (s
 	return core.BorrowedRecoveryRefusal().MessageIn(l10n.Current()), true
 }
 
+func (d *DashboardState) resumeInProgress(verdict wiretypes.SessionVerdict) bool {
+	if verdict.Transition == nil && verdict.Resume != wiretypes.SessionOfferTransitioning && verdict.Resume != wiretypes.SessionOfferOperationInProgress {
+		return false
+	}
+	d.notices.Set(l10n.T("This session already has an operation in progress."))
+	return true
+}
+
 func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID string) DashboardAction {
 	record := d.SessionRecord(sessionID)
 	if record == nil {
 		return DashboardActionNone{}
 	}
 	session := *record
-	offer := d.verdict(sessionID).Resume
+	verdict := d.verdict(sessionID)
+	if d.resumeInProgress(verdict) {
+		return DashboardActionNone{}
+	}
+	if refusal := recoveryRefusal(sessionID, verdict); refusal != "" {
+		d.notices.Set(refusal)
+		return DashboardActionNone{}
+	}
+	offer := verdict.Resume
 	if !offer.Offered() {
 		var message string
 		switch offer {
 		case wiretypes.SessionOfferActive:
 			message = l10n.T("This session is active; press Enter to open it.")
-		case wiretypes.SessionOfferMoveQueueHeld, wiretypes.SessionOfferMoveEnvironmentRetained:
-			message = l10n.T("Retry Move to recover this session.")
-		case wiretypes.SessionOfferTransitioning, wiretypes.SessionOfferOperationInProgress:
-			message = l10n.T("This session already has an operation in progress.")
+		case wiretypes.SessionOfferMoveQueueHeld:
+			message = core.MoveQueueHeldRefusal().MessageIn(l10n.Current())
+		case wiretypes.SessionOfferMoveEnvironmentRetained:
+			message = core.MoveEnvironmentHeldRefusal().MessageIn(l10n.Current())
 		default:
 			message = l10n.T("This session has no verified recovery copy to resume.")
 			if refusal, borrowed := d.borrowedRecoveryRefusal(&session); borrowed {
@@ -289,7 +312,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		step:        WizardStepProfile,
 		picker:      profilePicker{profile: profileChoiceProfile(compatible[profile].ID)},
 		target:      target,
-		mounts:      mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
+		mounts:      mountWizardWithMounts(slices.Clone(session.AdditionalMounts)),
 		form:        chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
@@ -360,7 +383,7 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 		step:        WizardStepProfile,
 		picker:      profilePicker{profile: profileChoiceProfile(archiveProfiles[profile])},
 		target:      target,
-		mounts:      mountWizardWithMounts(nil, nil),
+		mounts:      mountWizardWithMounts(nil),
 		form:        chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
@@ -435,7 +458,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 		step:               WizardStepProfile,
 		picker:             picker,
 		target:             target,
-		mounts:             mountWizardWithMounts(nil, slices.Clone(settings.AdditionalMounts)),
+		mounts:             mountWizardWithMounts(slices.Clone(settings.AdditionalMounts)),
 		resourceAllocation: settings.ResourceAllocation,
 		// Move's safe default is to leave pending work idle. The review
 		// checkbox can explicitly opt into starting it after readiness.
@@ -531,11 +554,12 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	wizard.title = session.ListedTitle()
 	wizard.workspaceID = workspaceID
 	wizard.step = step
-	wizard.mounts = mountWizardWithMounts(nil, slices.Clone(mounts))
+	wizard.mounts = mountWizardWithMounts(slices.Clone(mounts))
 	wizard.resourceAllocation = allocation
 	wizard.form = chat.NewDialog[WizardControl]()
 	d.invalidateSessionPreflight()
 	d.mode = ModeResume{&wizard}
+	d.mountHistoryRefreshPending = true
 }
 
 // The recovery confirmation can retry directly. Use the same destination

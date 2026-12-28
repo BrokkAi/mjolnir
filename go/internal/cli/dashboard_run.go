@@ -135,12 +135,8 @@ func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, scree
 		screen.terminal.close()
 		return nil, err
 	}
-	// Rust drops the terminal guard with the context on every return. The
-	// normal exit hands the terminal back at the point Rust drops it, in
-	// finishDashboard; every other return restores it here, so an error is
-	// printed on the shell and not into raw mode.
-	closeTerminal := sync.OnceFunc(c.terminal.close)
-	defer closeTerminal()
+	closeAndReport := c.terminalHandback()
+	defer closeAndReport()
 	// Dropping the context drops its startup prompts, which stops every
 	// mailbox and outcome poll and releases every held quit guard.
 	defer c.startupPrompts.release()
@@ -569,7 +565,7 @@ loop:
 			// stays ignored: a stray one must not abandon a save that is
 			// about to finish.
 			if c.shutdownRequestedAt != nil && isInterrupt(event.msg) {
-				return nil, c.forceQuit(closeTerminal)
+				return nil, c.forceQuit(closeAndReport)
 			}
 			// Nothing behind the splash has been seen, so nothing there
 			// should act on input yet.
@@ -731,7 +727,7 @@ loop:
 			break
 		}
 	}
-	exit, err = c.finishDashboard(restartExecutable, closeTerminal)
+	exit, err = c.finishDashboard(restartExecutable, closeAndReport)
 	if err == nil && inputEnded && restartExecutable == nil {
 		// Input ends only when the terminal is gone. The hangup that says so
 		// too may not have been handled yet, so this exit fails by itself.
@@ -1044,11 +1040,20 @@ func (c *dashboardContext) runActions(ctx context.Context, chatOutcome chat.Chat
 	return nil
 }
 
+// terminalHandback restores the terminal before reporting failures. Normal
+// and forced quits call it explicitly. On an early error only the defer runs.
+func (c *dashboardContext) terminalHandback() func() {
+	return sync.OnceFunc(func() {
+		c.terminal.close()
+		c.printSaveFailures()
+	})
+}
+
 // forceQuit ends a quit that is still waiting. It hands the terminal back
 // and says what was abandoned. It waits for none of the dashboard's
 // background work, and the forcedExit it returns keeps the callers from
 // waiting for it either.
-func (c *dashboardContext) forceQuit(closeTerminal func()) error {
+func (c *dashboardContext) forceQuit(closeAndReport func()) error {
 	// Between two saves of one draft nothing is in flight, so the quit can be
 	// waiting while no operation is there to name.
 	message := l10n.T("Exited before the quit had finished. Changes may not have been saved.")
@@ -1057,8 +1062,7 @@ func (c *dashboardContext) forceQuit(closeTerminal func()) error {
 		message = l10n.F("Exited without waiting for: %s. Changes may not have been saved.", strings.Join(blockers, ", "))
 	}
 	c.cancelBackgroundWork()
-	closeTerminal()
-	c.printSaveFailures()
+	closeAndReport()
 	slog.Warn("the dashboard was told to exit without waiting for its operations", "operations", blockers)
 	return &forcedExit{message: message}
 }
@@ -1066,6 +1070,11 @@ func (c *dashboardContext) forceQuit(closeTerminal func()) error {
 // printSaveFailures reports the saves that failed on stderr, once the
 // terminal has been handed back.
 func (c *dashboardContext) printSaveFailures() {
+	for _, destination := range c.mbxInstalls {
+		if failure := destination.exitReport(); failure != "" {
+			fmt.Fprintln(os.Stderr, core.VisibleReport(failure))
+		}
+	}
 	for _, id := range sortedKeys(c.draftSaveFailures) {
 		fmt.Fprintln(os.Stderr, core.VisibleReport(c.draftSaveFailures[id]))
 	}
@@ -1077,7 +1086,7 @@ func (c *dashboardContext) printSaveFailures() {
 // finishDashboard tears the run down once the loop has ended: it hands the
 // terminal back, saves what is left within one budget, shuts the session
 // manager down, and says how the run ended.
-func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, closeTerminal func()) (dashboardExit, error) {
+func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, closeAndReport func()) (dashboardExit, error) {
 	loopEndedAt := time.Now()
 	// Capture the feed-owned projection at the exit decision, before cleanup
 	// can close feeds or change the dashboard's state.
@@ -1112,11 +1121,10 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		captured := c.captureUpgrade()
 		resume = &captured
 	}
-	closeTerminal()
+	closeAndReport()
 	for _, sessionID := range sortedKeys(c.chats) {
 		c.dropChat(sessionID)
 	}
-	c.printSaveFailures()
 	// All final persistence shares one budget; independent saves run
 	// together.
 	deadline := time.Now().Add(saveAckTimeout)
@@ -1136,20 +1144,22 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		}
 		return api.TouchWorkspace(ctx, workspaceID)
 	}
-	saves := func() [4]error {
-		var results [4]error
+	saves := func() [4]*shutdownSaveFailure {
+		var results [4]*shutdownSaveFailure
 		var group sync.WaitGroup
-		for index, save := range []func() error{
-			func() error {
+		for index, save := range []func() *shutdownSaveFailure{
+			func() *shutdownSaveFailure {
 				return finishShutdownSave(l10n.T("sidebar size"), deadline, func(context.Context) error { return c.sidebarSizePersistence.finish() })
 			},
-			func() error {
+			func() *shutdownSaveFailure {
 				return finishShutdownSave(l10n.T("workspace pane sizes"), deadline, func(context.Context) error { return c.paneSizePersistence.finish() })
 			},
-			func() error {
+			func() *shutdownSaveFailure {
 				return finishShutdownSave(l10n.T("workspace layout"), deadline, func(context.Context) error { return c.layoutPersistence.finish() })
 			},
-			func() error { return finishShutdownSave(l10n.T("last workspace"), deadline, lastWorkspace) },
+			func() *shutdownSaveFailure {
+				return finishShutdownSave(l10n.T("last workspace"), deadline, lastWorkspace)
+			},
 		} {
 			group.Add(1)
 			go func() {
@@ -1172,10 +1182,9 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		return nil
 	}
 	savesDone, managerDone := overlapFinalCleanup(saves, manager)
-	for _, err := range savesDone.output {
-		if err != nil {
-			slog.Warn("dashboard final persistence was not confirmed", "error", err)
-			fmt.Fprintln(os.Stderr, core.VisibleReport(err.Error()))
+	for _, failure := range savesDone.output {
+		if failure != nil {
+			failure.tell(os.Stderr)
 		}
 	}
 	isRestart := restartExecutable != nil && resume != nil
@@ -1328,8 +1337,10 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	autoAfkAway := ctrl.State.OperatorPresence.Away
 
 	c := &dashboardContext{
+		readClipboard:                   chat.ReadText,
 		terminal:                        terminal,
 		controller:                      ctrl,
+		storeRevision:                   loaded.storeRevision,
 		workspaceID:                     workspaceID,
 		clientID:                        loaded.clientID,
 		dashboard:                       dashboard,

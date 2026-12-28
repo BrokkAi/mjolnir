@@ -11,7 +11,6 @@
 package daemon
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,6 +101,11 @@ func (p *liveParent) transcript(t *testing.T) string {
 	return string(encoded)
 }
 
+func restartableLatchProxy(relayRoot string) string {
+	return "[ \"$2\" = proxy ] && { root=$(dirname \"$0\"); settings=$root/launch.json; [ ! -f \"$root/" + core.WorkerLaunchStateFile + "\" ] || settings=$root/" + core.FencedWorkerSettingsFile + "; grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$settings\" && unset " + core.LatchCheckpointOnly + "; " +
+		controller.LatchRelayProxyCommand(relayRoot) + "; exit 0; }\n"
+}
+
 // liveParentWithAWorkingSubAgent is `live_parent_with_a_working_sub_agent`: a
 // live parent with one Mjolnir sub-agent at work ("Review the docs"), served
 // by the stand-in relay of the checkpoint suite. A suspend takes a real
@@ -126,8 +130,7 @@ func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCop
 			"[ \"$2\" = prepare-harness ] && exit 0\n"+
 			"[ \"$2\" = run ] && exit 0\n"+
 			"[ \"$2\" = stop ] && exit 0\n"+
-			"[ \"$2\" = proxy ] && { root=$(dirname \"$0\"); settings=$root/launch.json; [ ! -f \"$root/"+core.WorkerLaunchStateFile+"\" ] || settings=$root/"+core.FencedWorkerSettingsFile+"; grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$settings\" && unset "+core.LatchCheckpointOnly+"; "+
-			controller.LatchRelayProxyCommand(relayRoot)+"; exit 0; }\n"+
+			restartableLatchProxy(relayRoot)+
 			"cat >/dev/null\necho 'No space left on device' >&2\nexit 1\n")
 
 	workspace, err := store.CreateWorkspace("Parent suspension")
@@ -197,29 +200,6 @@ func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCop
 	return &liveParent{directory: directory, relayRoot: relayRoot, channels: channels, state: state}
 }
 
-// standInExport is `STAND_IN_EXPORT`: it marks the stand-in worker's run of
-// TestStandInWorkerExportsACheckpoint.
-const standInExport = "MJ_TEST_STAND_IN_EXPORT"
-
-// The worker's `export-checkpoint`, run from this test binary for the
-// stand-in worker of the quiesced clone fixture, because unit
-// tests have no worker binary. It does nothing unless that stand-in runs it.
-func TestStandInWorkerExportsACheckpoint(t *testing.T) {
-	if _, set := os.LookupEnv(standInExport); !set {
-		return
-	}
-	// With `-test.v` the test framework writes `=== RUN   <name>` before the
-	// body runs. Rust ends that line first so the result is a line of its own;
-	// the framework already ends it here, and the empty line is harmless to
-	// the `grep '^{'` that reads the result.
-	fmt.Println()
-	exported, err := worker.ExportFromSpecReader(os.Stdin)
-	liveMust(t, err)
-	encoded, err := core.SerdeJSON(exported)
-	liveMust(t, err)
-	fmt.Printf("%s\n", encoded)
-}
-
 // liveClone is `LiveClone`.
 type liveClone struct {
 	source         string
@@ -260,9 +240,7 @@ func (c *liveClone) restoreLegacyArchive(t *testing.T, workspace string) string 
 		CanonicalSession:  input.CanonicalSession,
 		OutputPath:        outputPath,
 	}
-	encoded, err := core.SerdeJSON(spec)
-	liveMust(t, err)
-	exported, err := worker.ExportFromSpecReader(bytes.NewReader(encoded))
+	exported, err := checkpoint.ExportCheckpoint(&spec)
 	liveMust(t, err)
 	archive, err := checkpoint.ReadCheckpointManifest(exported.Path)
 	liveMust(t, err)
@@ -307,8 +285,6 @@ func quiescedCloneWithAnUnpushedCommit(t *testing.T) *liveClone {
 			[]byte("{\"type\":\"session_meta\",\"payload\":{\"id\":\"native-session\"}}\n"),
 			0o666))
 	}
-	program, err := os.Executable()
-	liveMust(t, err)
 	core.InstallScriptOnlyFake(workerRoot, "hel",
 		"#!/bin/sh\n"+
 			"[ \"$2\" = stop ] && exit 0\n"+
@@ -319,9 +295,7 @@ func quiescedCloneWithAnUnpushedCommit(t *testing.T) *liveClone {
 			"printf 'alive\\n'; exit 0;\n"+
 			"}\n"+
 			"[ \"$2\" = proxy ] && { "+controller.LatchRelayProxyCommand(relayRoot)+"; exit 0; }\n"+
-			"[ \"$1 $2\" = 'worker export-checkpoint' ] || "+
-			"{ echo \"the stand-in worker only exports: $*\" >&2; exit 2; }\n"+
-			standInExport+"=1 '"+program+"' -test.run '^TestStandInWorkerExportsACheckpoint$' -test.v | grep '^{'\n")
+			"exit 2\n")
 
 	// The project's `master` is on its origin, and the session's clone has one
 	// commit of its own that is not.

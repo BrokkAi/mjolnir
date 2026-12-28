@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, X } from 'lucide-react';
 import { DiffWarning, pickFileLabel, untrackedLabel, useSessionDiff } from '@/features/conversation/SessionDiffSheet';
+import { containerUpgradeHoldText } from '@/features/lifecycle/ContainerUpgradeHold';
 import type { SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
@@ -33,9 +34,9 @@ function Changes({ session }: { session: SessionRow }) {
   if (session.lifecycle !== 'live') {
     return (
       <Empty>
-        {session.lifecycle === 'suspended'
+        {containerUpgradeHoldText(session) ?? (session.lifecycle === 'suspended'
           ? t('This session is suspended, so its working tree is not loaded. Resume it to see its changes.')
-          : t('Changes appear once the session is live.')}
+          : t('Changes appear once the session is live.'))}
       </Empty>
     );
   }
@@ -178,7 +179,6 @@ function ReviewSettings({ session }: { session: SessionRow }) {
       .getState()
       .dispatchAction({ action: 'start-review', session_id: session.id })
       .catch(error => useUiStore.getState().pushToast('error', tf('Could not start a review: %s', describeError(error))));
-  const disabled = !session.capabilities.open || Boolean(session.review_unavailable || session.verdict.review_working);
 
   return (
     <div className="space-y-2 p-3">
@@ -187,7 +187,7 @@ function ReviewSettings({ session }: { session: SessionRow }) {
       )}
       {review && <TurnReview review={review} openReviewer={open} />}
       <div className="flex items-center gap-2">
-        <Button primary={!review} onClick={start} disabled={disabled}><Eye size={13} aria-hidden /> {review ? t('Review again') : t('Start review')}</Button>
+        <Button primary={!review} onClick={start} disabled={!session.capabilities.start_review}><Eye size={13} aria-hidden /> {review ? t('Review again') : t('Start review')}</Button>
         <span className="text-[11px] text-muted">{session.review_trigger === 'push' ? t('Automatic review: before every push') : t('Automatic review: off')}</span>
       </div>
     </div>

@@ -48,11 +48,10 @@ func ec2ProvisionCheckOld(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord)
 	if err != nil {
 		return controller.Ec2Record{}, false, err
 	}
-	key := filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519")
 	if !found {
 		return controller.Ec2Record{}, false, nil
 	}
-	return *old, ec2ClaimEIPConfig(cfg, row.TargetName, key) && old.AutoReplace && !old.DestroyRequested && old.State == controller.Ec2RecordStateActive && old.LaunchSpec != nil, nil
+	return *old, ec2BoundToOperation(cfg, d.recordsRoot, row.TargetName, row.OldOperation) && old.AutoReplace && !old.DestroyRequested && old.State == controller.Ec2RecordStateActive && old.LaunchSpec != nil, nil
 }
 
 func ec2ProvisionRemoveInert(root string, rec *controller.Ec2Record) (bool, error) {

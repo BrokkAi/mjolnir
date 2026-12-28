@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -944,9 +945,16 @@ func (v *WorkspaceLayouts) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
+// StoreRevision orders committed snapshots across daemon restarts.
+// A zero generation means an older daemon supplied no revision.
+type StoreRevision struct {
+	Generation, Sequence uint64
+}
+
 // StoredSessionMetadata is the store-wide metadata the dashboard keeps beside
 // its session rows.
 type StoredSessionMetadata struct {
+	Revision       StoreRevision                                    `json:"-"`
 	MountHistory   core.SnapshotMap[string, []string]               `json:"mount_history"`
 	ContainerSizes core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
 }
@@ -1597,6 +1605,18 @@ func IsElicitationNotPending(err error) bool {
 	return errors.As(err, &failure) && failure.Code != nil && *failure.Code == ElicitationNotPendingCode
 }
 
+// IsWorkspaceLaunchRefusal reports whether the selected harness cannot open the workspace.
+func IsWorkspaceLaunchRefusal(err error) bool {
+	if refusal, ok := core.RefusalOf(err); ok {
+		code, _ := refusal.Code()
+		return code == core.WorkspaceLaunchRefusedCode
+	}
+	var failure *HttpApiError
+	var refused DaemonRefusal
+	return (errors.As(err, &failure) && failure.Code != nil && *failure.Code == core.WorkspaceLaunchRefusedCode) ||
+		(errors.As(err, &refused) && refused.Code == core.WorkspaceLaunchRefusedCode)
+}
+
 // IsFinalRefusal is whether err, from a daemon handle of either kind, is a
 // refusal that the same request cannot get past, so nothing offers to send it
 // again: the daemon's own handle returns the refusal, a client's the HTTP
@@ -1608,6 +1628,41 @@ func IsFinalRefusal(err error) bool {
 	var failure *HttpApiError
 	var refused DaemonRefusal
 	return (errors.As(err, &failure) && failure.Final) || (errors.As(err, &refused) && refused.Final)
+}
+
+// IsConfirmedRefusal is whether err is a refusal (RefusalText): HTTP clients
+// retain the typed response status, in-process refusals retain core.Refusal.
+// Neither is an unconfirmed save.
+func IsConfirmedRefusal(err error) bool {
+	_, refused := RefusalText(err)
+	return refused
+}
+
+// RefusalText is the sentence of the refusal err carries, written for the
+// person who asked: the daemon's answer without its HTTP status, already in
+// the client's language, or an in-process refusal in this process's language.
+// refused is false for any other failure, which the caller reports as its own.
+func RefusalText(err error) (text string, refused bool) {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.MessageIn(l10n.Current()), true
+	}
+	var response *HttpApiError
+	if errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != DeliveryUnconfirmedCode) {
+		if strings.TrimSpace(response.Message) == "" {
+			return response.Error(), true
+		}
+		return response.Message, true
+	}
+	return "", false
+}
+
+// FailureText is err as text for the person: a refusal as the daemon wrote
+// it (RefusalText), any other failure as err.Error().
+func FailureText(err error) string {
+	if refusal, refused := RefusalText(err); refused {
+		return refusal
+	}
+	return err.Error()
 }
 
 // FailureCodeOf is the code a daemon answer carries for err: the fact the
@@ -2827,12 +2882,12 @@ func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID 
 	return api.DestroyRecovery(ctx, sessionID, targetID, resource, confirmation, allInstances)
 }
 
-func (c *DaemonClient) ResumeRepositoryPreflight(ctx context.Context, sessionID, targetID string) (core.ResumeRepositorySourcePreflight, error) {
+func (c *DaemonClient) ResumeRepositoryPreflight(ctx context.Context, request ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return api.ResumeRepositoryPreflight(ctx, sessionID, targetID)
+	return api.ResumeRepositoryPreflight(ctx, request)
 }
 
 func (c *DaemonClient) ReplaceResumeRepositoryOrigin(
@@ -3006,7 +3061,7 @@ func (c *DaemonClient) WaitSessionLifecycle(ctx context.Context, receipt Lifecyc
 	}
 	switch reply := reply.(type) {
 	case LifecycleCompletionLifecycleFailed:
-		return nil, DaemonRefusal{Message: reply.Detail}
+		return nil, DaemonRefusal{Message: reply.Detail, Code: reply.Code}
 	case LifecycleCompletionLifecycleObservationUnavailable:
 		return nil, LifecycleObservationUnavailable{Receipt: reply.Receipt}
 	case nil, LifecycleCompletionDone, LifecycleCompletionMoveOutcome:
@@ -3416,8 +3471,11 @@ const (
 	// attached directories and size, which an older daemon's strict reader
 	// rejects.
 	moveDrawSettingsProtocol = moveRefusalProtocol + 1
-	ProtocolVersion          = moveDrawSettingsProtocol
-	MaxFrameBytes            = 8 * 1024 * 1024
+	// A settings save names only forgotten directories instead of the whole
+	// list. Older daemons reject this field in their strict request reader.
+	forgottenMountSourcesProtocol = moveDrawSettingsProtocol + 1
+	ProtocolVersion               = forgottenMountSourcesProtocol
+	MaxFrameBytes                 = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

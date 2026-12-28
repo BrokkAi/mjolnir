@@ -243,9 +243,10 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		sessionID,
 		canonicalSession,
 		restore.ProjectionBuild,
-		restore.DiscardQueuedPrompts,
+		queuePolicy,
 		suppressMoveQueue != nil,
 		restore.MirrorMailbox,
+		restore.MirrorResults,
 	); err != nil {
 		return core.MaterializedSession{}, err
 	}

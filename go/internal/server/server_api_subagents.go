@@ -14,6 +14,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,6 +47,21 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if err != nil {
 		return nil, err
 	}
+	var requestKey string
+	if request.RequestKey != nil {
+		if err := validatePublicIDField("request_key", *request.RequestKey); err != nil {
+			return nil, err
+		}
+		// Caller keys are per parent, but startup groups and commands are
+		// global. Hash the pair to keep even the longest key relay-safe.
+		digest := sha256.Sum256([]byte(parentSessionID + "\x00" + *request.RequestKey))
+		requestKey = "http-" + core.LowerHex(digest[:])
+	} else {
+		requestKey, err = core.NewSessionID()
+		if err != nil {
+			return nil, ApiFailureFromError(ctx, err)
+		}
+	}
 	backend, err := backend(state)
 	if err != nil {
 		return nil, err
@@ -57,18 +73,11 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	)
 	{
 		snapshot := state.snapshotRx.Borrow()
-		parent, err := requireSessionRecord(&snapshot, parentSessionID)
+		_, parent, err := sessionView(state, &snapshot, parentSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
 		parentHarnessKind, parentProfileID, parentPolicy = parent.HarnessKind, parent.ProfileID, parent.Subagents
-	}
-	parentHarness, err := core.ParseHarnessKind(parentHarnessKind)
-	if err != nil {
-		return nil, ApiFailureConflict(err.Error())
-	}
-	if !parentHarness.SupportsDelegationTools() {
-		return nil, ApiFailureConflictf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName())
 	}
 	initialPrompt, err := buildSubagentPrompt(ctx, request.Instructions)
 	if err != nil {
@@ -77,29 +86,37 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if strings.TrimSpace(request.TaskName) == "" {
 		return nil, ApiFailureBadRequestf("task_name cannot be empty")
 	}
+	if request.RequestKey != nil {
+		relation, err := backend.ReplaySubagent(ctx, parentSessionID, core.SubagentKindWorker, requestKey)
+		if err != nil || relation != nil {
+			return spawnSubagentResponse(ctx, state, relation, err)
+		}
+	}
+	parentHarness, err := core.ParseHarnessKind(parentHarnessKind)
+	if err != nil {
+		return nil, ApiFailureConflict(err.Error())
+	}
+	if !parentHarness.SupportsDelegationTools() {
+		return nil, ApiFailureConflictf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName())
+	}
 	taskType := core.SubagentTaskTypeStraightforward
 	if request.TaskType != nil && *request.TaskType != "" {
 		taskType = *request.TaskType
 	}
-	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID}, backend, parentProfileID, &parentPolicy, taskType)
+	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID, NoGithubCredentials: request.NoGithubCredentials}, backend, parentProfileID, &parentPolicy, taskType)
 	if err != nil {
 		return nil, err
 	}
 	// A reservation the child did not take is released.
 	defer selection.Reservation.Release()
 
-	// Every request is its own spawn; the key only lets Mjolnir recognise one
-	// request it is asked to run twice.
-	requestKey, err := core.NewSessionID()
-	if err != nil {
-		return nil, ApiFailureFromError(ctx, err)
-	}
 	model := selection.Model
 	var workingDirectory string
 	if request.WorkingDirectory != nil {
 		workingDirectory = *request.WorkingDirectory
 	}
 	relation, err := backend.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
+		Placement:           selection.Reservation,
 		SpawnWorktree:       nil,
 		NoGithubCredentials: request.NoGithubCredentials,
 		Kind:                core.SubagentKindWorker,
@@ -118,16 +135,19 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		ReportRoot: nil,
 		Category:   taskType.ID(),
 	})
+	return spawnSubagentResponse(ctx, state, &relation, err)
+}
+
+func spawnSubagentResponse(ctx context.Context, state *serverState, relation *core.SubagentRecord, err error) (*Response, error) {
 	if err != nil {
 		return nil, ApiFailureConflictf("sub-agent creation failed: %v", err)
 	}
-	selection.Reservation.CommitSession(&relation.ChildSessionID)
 	session, err := awaitSessionRecord(ctx, state, relation.ChildSessionID)
 	if err != nil {
 		return nil, err
 	}
 	return JSONResponse(http.StatusCreated, SubagentView{
-		ParentSessionID: parentSessionID,
+		ParentSessionID: relation.ParentSessionID,
 		TaskName:        relation.TaskName,
 		Session:         session,
 	}), nil
@@ -1548,7 +1568,7 @@ func awaitSessionRecord(ctx context.Context, state *serverState, sessionID strin
 			}
 		case <-deadline.C:
 			snapshot := snapshotRx.Borrow()
-			record, err := requireSessionRecord(&snapshot, sessionID)
+			_, record, err := sessionView(state, &snapshot, sessionID)
 			if err != nil {
 				return ApiSession{}, ApiFailureFromError(ctx, err)
 			}
@@ -1567,7 +1587,7 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 	parentSessionID := r.PathValue("session_id")
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, parentSessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, parentSessionID); err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
@@ -1580,13 +1600,15 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, ApiFailureFromError(ctx, err)
 	}
 	snapshot := state.snapshotRx.Borrow()
+	view := &snapshot
 	subagents := make([]SubagentView, 0, len(records))
 	for index := range records {
 		record := &records[index]
 		if record.Kind == core.SubagentKindReviewer {
 			continue
 		}
-		session, err := requireSessionRecord(&snapshot, record.ChildSessionID)
+		var session *ViewerSession
+		view, session, err = sessionView(state, view, record.ChildSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}

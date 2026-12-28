@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -40,7 +41,6 @@ const (
 	servingPhaseWaiting
 	servingPhaseTargets
 	servingPhaseIdleCheck
-	servingPhaseOwnerCheck
 	servingPhaseRecovery
 	servingPhaseBackgroundPolicy
 	servingPhaseReadiness
@@ -59,8 +59,6 @@ func (p *progress) phase() string {
 		return "publish worker targets"
 	case servingPhaseIdleCheck:
 		return "check idle exit"
-	case servingPhaseOwnerCheck:
-		return "check daemon owner"
 	case servingPhaseRecovery:
 		return "publish recovery and upgrade results"
 	case servingPhaseBackgroundPolicy:
@@ -215,8 +213,8 @@ func daemonProgressMonitorStartReporting(tick time.Duration, stallAfter time.Dur
 		// bounded shutdown already returned.
 		defer close(finished)
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("daemon progress reporter panicked", "error", recovered)
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("daemon progress reporter panicked", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		progressObserve(observed, stopping, tick, stallAfter, reportInterval, report)
@@ -224,8 +222,8 @@ func daemonProgressMonitorStartReporting(tick time.Duration, stallAfter time.Dur
 	})
 	heartbeat := core.Spawn(func() struct{} {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("daemon progress heartbeat panicked", "error", recovered)
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("daemon progress heartbeat panicked", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		for {

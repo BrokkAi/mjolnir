@@ -30,6 +30,11 @@ func TestAManagedWorktreeOnAnSSHHostWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotCle
 	onlyCopyInASubmoduleIsNotClean(t, SSHWorktreeTarget())
 }
 
+func TestMoveBackToADeletedSSHWorktree(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkMoveBackToADeletedWorktree(t, "ssh-bare")
+}
+
 func TestADeletedWorktreeOnAnSSHHostIsRecreatedWithoutTouchingOthers(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkRecreatingADeletedWorktree(t, SSHWorktreeTarget())
@@ -59,6 +64,78 @@ func TestAnUnsavedCommitOnAnSSHHostIsFoundInASubmoduleWhoseNameHoldsNewlines(t *
 	expect(false)
 	store.TestGit(gitDir, []string{"--work-tree=.", "-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "--allow-empty", "-m", "work"})
 	expect(true)
+}
+
+func TestManagedCloneAnchorsLocalOriginPathsContainingNewlines(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin\nrepository.git")
+	seed := CommittedRepository(t)
+	store.TestGit(root, []string{"clone", "--bare", seed, origin})
+	parent := store.TestGit(origin, []string{"rev-parse", "HEAD"})
+	store.TestGit(origin, []string{"branch", "later", parent})
+
+	for _, variant := range []string{"absolute", "relative", "multiple"} {
+		t.Run(variant, func(t *testing.T) {
+			source := filepath.Join(root, "source-"+variant)
+			store.TestGit(root, []string{"clone", "--no-local", origin, source})
+			configured, want := origin, origin
+			if variant == "relative" {
+				var err error
+				configured, err = filepath.Rel(source, origin)
+				requireNoError(t, err)
+				want = source + "/" + configured
+			}
+			store.TestGit(source, []string{"remote", "set-url", "origin", configured})
+			urls := []string{want}
+			if variant == "multiple" {
+				const secondary = "https://example.com/secondary.git"
+				store.TestGit(source, []string{"remote", "set-url", "--add", "origin", secondary})
+				urls = append(urls, secondary)
+			}
+
+			clone := cloneWithConfiguredOrigin(t, source)
+			checkManagedOriginURLs(t, clone, urls...)
+			if out := worktreeTestsCapture(t, clone, "fetch", "origin", "refs/heads/later"); !out.Status.Success() {
+				t.Fatalf("fetch from newline path %q: %s", origin, out.Stderr)
+			}
+			if got := store.TestGit(clone, []string{"rev-parse", "FETCH_HEAD"}); got != parent {
+				t.Fatalf("fetched %q, want %q", got, parent)
+			}
+		})
+	}
+}
+
+func checkManagedOriginURLs(t *testing.T, clone string, urls ...string) {
+	t.Helper()
+	out := worktreeTestsCapture(t, clone, "config", "--null", "--get-all", "remote.origin.url")
+	if !out.Status.Success() {
+		t.Fatalf("read origin URLs: %s", out.Stderr)
+	}
+	if got, want := string(out.Stdout), strings.Join(urls, "\x00")+"\x00"; got != want {
+		t.Fatalf("origin URLs = %q, want %q", got, want)
+	}
+}
+
+func TestManagedClonePreservesTildeOrigin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, url := range []string{"~/mirror.git", "~user/mirror.git"} {
+		t.Run(url, func(t *testing.T) {
+			source := CommittedRepository(t)
+			store.TestGit(source, []string{"remote", "add", "origin", url})
+			clone := cloneWithConfiguredOrigin(t, source)
+			checkManagedOriginURLs(t, clone, url)
+			if url == "~/mirror.git" {
+				mirror := filepath.Join(home, "mirror.git")
+				store.TestGit(home, []string{"clone", "--bare", source, mirror})
+				store.TestGit(clone, []string{"fetch", "origin", "HEAD"})
+				store.TestGit(clone, []string{"push", "origin", "HEAD:refs/heads/pushed"})
+				if got, want := store.TestGit(mirror, []string{"rev-parse", "refs/heads/pushed"}), store.TestGit(source, []string{"rev-parse", "HEAD"}); got != want {
+					t.Fatalf("pushed %q, want %q", got, want)
+				}
+			}
+		})
+	}
 }
 
 func runSSHOnThisComputer(t *testing.T) {
@@ -182,7 +259,7 @@ func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
 					Branch:                 "mj/unreadable",
 					Target:                 core.ManagedWorktreeTargetLocal{},
 				}
-				requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+				requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 				store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init"})
 				worktree.Target = target
 				for _, path := range test.work {
@@ -260,6 +337,8 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 		name                   string
 		prepare                func(directory string)
 		existing, new, refused bool
+		// refusal is the words of a refusal that is not about HEAD.
+		refusal string
 	}{
 		{name: "branch with a commit", prepare: func(string) {}, existing: true, new: true},
 		{name: "branch with no commit", refused: true, existing: true, prepare: func(directory string) {
@@ -276,6 +355,9 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			requireNoError(t, os.RemoveAll(filepath.Join(directory, ".git")))
 		}},
 		{name: "missing directory", refused: true, prepare: func(directory string) { requireNoError(t, os.RemoveAll(directory)) }},
+		{name: "folder whose .git is bare", refused: true, prepare: func(directory string) {
+			store.TestGit(directory, []string{"config", "core.bare", "true"})
+		}, refusal: "the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := CommittedRepository(t)
@@ -290,7 +372,11 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			if refusal, ok := core.RefusalOf(err); ok != test.refused || ok && refusal.Kind() != core.RefusalKindUnusable {
 				t.Errorf("unexpected refusal classification: %v", err)
 			}
-			if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
+			if test.refusal != "" {
+				if refusal, _ := core.RefusalOf(err); refusal.Message() != test.refusal {
+					t.Errorf("refusal = %q, want %q", refusal.Message(), test.refusal)
+				}
+			} else if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
 				t.Errorf("lost HEAD diagnostic: %v", err)
 			}
 			if (err == nil) != test.new {
@@ -361,6 +447,11 @@ func TestRawConversionPermissionFailureStaysInternal(t *testing.T) {
 func TestDeletingAnSSHWorktreeRespectsBranchesHeldByGitOperations(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkDeletingAWorktreeRespectsBranchesHeldByGitOperations(t, SSHWorktreeTarget())
+}
+
+func TestManagedWorktreeBranchInUseThroughSymbolicRefsOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedWorktreeBranchInUseThroughSymbolicRefs(t, SSHWorktreeTarget())
 }
 
 func TestTheBranchInUseCheckOnAnSSHHostAgreesWithGitOnWorktreeStates(t *testing.T) {
@@ -447,4 +538,9 @@ func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCanno
 			}
 		})
 	}
+}
+
+func TestManagedCloneRelativeOriginOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedCloneRelativeOrigin(t, SSHWorktreeTarget())
 }

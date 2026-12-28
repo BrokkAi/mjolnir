@@ -809,7 +809,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 		return err
 	}
 	// last_agent_text_at_ms stores LastMessageAtMs (agent and user text); the
-	// column keeps its original name so the schema stays compatible.
+	// column keeps its original name so the schema stays compatible. The
+	// install pins the harness touch at its frontier (harnessTouchAt).
 	if _, err := tx.Exec(`INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
@@ -820,6 +821,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
              projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
                  materialized_sessions.applied_event_ordinal, excluded.applied_event_ordinal),
+             harness_touch_base_ordinal = `+harnessTouchAt("excluded.applied_event_digest", "excluded.applied_event_ordinal")+`,
+             harness_touch_base_digest = excluded.applied_event_digest,
              applied_event_ordinal = excluded.applied_event_ordinal,
              applied_event_digest = excluded.applied_event_digest,
              execution_state = excluded.execution_state,
@@ -1268,14 +1271,15 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              subagents, container_workspace, build_cache_json, launch_base,
              target_runtime_json, launch_branch, publication_json, checkout_json, project_json,
              review_json, no_project_memory, no_mailbox, oracle_choice, no_github_credentials,
-             notifications_ignored, staged_aws_profile, work_complete_ignored, decisions_discarded_through_ordinal
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)
+             notifications_ignored, staged_aws_profile, work_complete_ignored, decisions_discarded_through_ordinal, launched_aws_provider
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38)
          ON CONFLICT(session_id) DO UPDATE SET
              title = excluded.title,
              harness_kind = excluded.harness_kind,
              last_profile = excluded.last_profile,
              target_template_id = excluded.target_template_id,
              state = excluded.state,
+             closing_consent = CASE WHEN excluded.state = 'closing' THEN sessions.closing_consent ELSE NULL END,
              close_kind = CASE WHEN excluded.state IN ('destroying', 'stopped') THEN sessions.close_kind ELSE NULL END,
              native_session_id = excluded.native_session_id,
              acp_session_title = excluded.acp_session_title,
@@ -1307,7 +1311,8 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              oracle_choice = excluded.oracle_choice,
              no_github_credentials = excluded.no_github_credentials,
              notifications_ignored = excluded.notifications_ignored,
-             staged_aws_profile = excluded.staged_aws_profile`,
+             staged_aws_profile = excluded.staged_aws_profile,
+             launched_aws_provider = excluded.launched_aws_provider`,
 		session.ID,
 		session.Title,
 		session.HarnessKind.ID(),
@@ -1345,6 +1350,7 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 		session.StagedAwsProfile,
 		session.WorkCompleteIgnored,
 		session.DecisionsDiscardedThroughOrdinal,
+		session.LaunchedAwsProvider,
 	); err != nil {
 		return err
 	}
@@ -1437,6 +1443,7 @@ func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
              project_json = coalesce(?16,project_json),
              oracle_choice = ?17,
              staged_aws_profile = ?18,
+             launched_aws_provider = ?19,
              close_kind = CASE WHEN ?6 IN ('destroying', 'stopped') THEN close_kind ELSE NULL END,
              closing_consent = CASE WHEN ?6 = 'closing' THEN closing_consent ELSE NULL END
          WHERE session_id = ?1`,
@@ -1458,6 +1465,7 @@ func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
 		project,
 		oracleChoice,
 		session.StagedAwsProfile,
+		session.LaunchedAwsProvider,
 	)
 	if err != nil {
 		return err
@@ -1499,7 +1507,10 @@ func replaceTargetsWithParent(tx *Transaction, session *core.SessionRecord, pare
 	if session.Target != nil {
 		return insertTarget(tx, session.ID, session.Target, session.MachineID)
 	}
-	return nil
+	// A recorded placement loss describes the target this save released. A
+	// replacement reserved later is not known to be lost.
+	_, err := tx.Exec("UPDATE sessions SET placement_loss = NULL WHERE session_id = ?1 AND placement_loss IS NOT NULL", session.ID)
+	return err
 }
 
 // sessionsRootFor is the managed archive directory for the store at dbPath:
@@ -2448,13 +2459,13 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
                 (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored,
                 m.generation, m.build_dir, seal.generation IS NOT NULL, s.decisions_discarded_through_ordinal, s.decisions_epoch,
-                s.adopted_workspace_guess
+                s.adopted_workspace_guess, s.placement_loss, s.launched_aws_provider, s.destroy_started
          FROM sessions s JOIN session_contexts c USING(session_id)
          LEFT JOIN session_mirrors m ON m.session_id=s.session_id
          LEFT JOIN session_mirror_seals seal ON seal.session_id=m.session_id AND seal.generation=m.generation`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 51
+const sessionQueryColumns = 54
 
 // saveFailureFact stores the kind of the record's failure beside the text it
 // belongs to. A record whose failure has no kind writes nothing: a fact
@@ -2575,6 +2586,12 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 	if record.StagedAwsProfile, err = sqlRowOptText(row, 39); err != nil {
 		return nil, err
 	}
+	if record.LaunchedAwsProvider, err = sqlRowOptText(row, 52); err != nil {
+		return nil, err
+	}
+	if !core.ValidLaunchedAwsProvider(record.LaunchedAwsProvider) {
+		return nil, fmt.Errorf("session %s has invalid launched AWS provider", record.ID)
+	}
 	if record.BundleID, err = sqlRowText(row, 4); err != nil {
 		return nil, err
 	}
@@ -2690,6 +2707,19 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 	}
 	if record.LastCheckpointError, err = sqlRowOptText(row, 15); err != nil {
 		return nil, err
+	}
+	if record.DestroyStarted, err = sqlRowBool(row, 53); err != nil {
+		return nil, err
+	}
+	loss, err := sqlRowOptText(row, 51)
+	if err != nil {
+		return nil, err
+	}
+	if loss != nil {
+		record.PlacementLoss = core.SessionFailureKind(*loss)
+		if !validPlacementLoss(record.PlacementLoss) {
+			return nil, sqlConversionFailure(51, fmt.Errorf("invalid placement loss %q", *loss))
+		}
 	}
 	guess, err := sqlRowOptText(row, 50)
 	if err != nil {

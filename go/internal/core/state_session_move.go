@@ -68,16 +68,18 @@ func (r TransferRoute) IsDirect() bool {
 
 func (r TransferRoute) IsPulled() bool { return r == TransferRouteDirectPull }
 
-func (r TransferRoute) Label() string {
+func (r TransferRoute) Label() string { return r.LabelMessage().In(l10n.Current()) }
+
+func (r TransferRoute) LabelMessage() l10n.Message {
 	switch r {
 	case TransferRouteSameHost:
-		return l10n.Tc("transfer route", "same-host pipe")
+		return l10n.MsgC("transfer route", "same-host pipe")
 	case TransferRouteDirectPush:
-		return l10n.Tc("transfer route", "direct push")
+		return l10n.MsgC("transfer route", "direct push")
 	case TransferRouteDirectPull:
-		return l10n.Tc("transfer route", "direct pull")
+		return l10n.MsgC("transfer route", "direct pull")
 	case TransferRouteDaemonStream:
-		return l10n.Tc("transfer route", "daemon stream")
+		return l10n.MsgC("transfer route", "daemon stream")
 	}
 	panic(fmt.Sprintf("unclassified transfer route %v", r))
 }
@@ -220,8 +222,9 @@ type RawConversionPreview struct {
 	// DefaultBranch is the branch the remote's HEAD names, which is what a
 	// fresh clone starts on before the session's own branch is restored.
 	DefaultBranch string `json:"default_branch"`
-	// UnpushedCommits are commits reachable from HEAD that are on no origin
-	// ref, and so have to travel in the conversion archive.
+	// UnpushedCommits counts distinct commits reachable from the snapshot's
+	// heads, selected refs and stashes but from no known origin branch.
+	// Zero also covers a checkout with no usable origin branches.
 	UnpushedCommits uint64 `json:"unpushed_commits"`
 	StagedFiles     uint64 `json:"staged_files"`
 	UnstagedFiles   uint64 `json:"unstaged_files"`
@@ -235,6 +238,23 @@ type RawConversionPreview struct {
 	CaptureDescription *string `json:"capture_description,omitempty"`
 }
 
+// Keep the real destinations for move confirmation. Only the rendered and
+// serialized previews use display URLs.
+func (p RawConversionPreview) display() RawConversionPreview {
+	p.FetchURL = DisplayURL(p.FetchURL)
+	push := make([]string, len(p.PushURLs))
+	for i, url := range p.PushURLs {
+		push[i] = DisplayURL(url)
+	}
+	p.PushURLs = push
+	return p
+}
+
+func (p RawConversionPreview) MarshalJSON() ([]byte, error) {
+	type plain RawConversionPreview
+	return json.Marshal(plain(p.display()))
+}
+
 func (p *RawConversionPreview) UnmarshalJSON(data []byte) error {
 	type plain RawConversionPreview
 	return stateDecodeStrict(data, (*plain)(p))
@@ -243,7 +263,8 @@ func (p *RawConversionPreview) UnmarshalJSON(data []byte) error {
 // SummaryLine is the one line every surface shows: what is cloned, where it
 // lands, which branch the session continues on, and where git push goes. It
 // is in the interface's language; the terminal and the command line show it.
-func (p *RawConversionPreview) SummaryLine() string {
+func (p RawConversionPreview) SummaryLine() string {
+	p = p.display()
 	push := p.FetchURL
 	if len(p.PushURLs) > 0 {
 		push = strings.Join(p.PushURLs, ", ")
@@ -292,7 +313,7 @@ func (p *RawConversionPreview) WarningLines() []string {
 	}
 	if p.UnpushedCommits > 0 {
 		line := l10n.Count(p.UnpushedCommits, "%d commit not on %s travels in the checkpoint.",
-			"%d commits not on %s travel in the checkpoint.", p.UnpushedCommits, p.FetchURL)
+			"%d commits not on %s travel in the checkpoint.", p.UnpushedCommits, DisplayURL(p.FetchURL))
 		if p.UnpushedCommits > 200 {
 			line += l10n.T(" That is a large history; consider pushing first.")
 		}
@@ -634,6 +655,9 @@ func (s *SkipKeepSize) UnmarshalJSON(data []byte) error {
 // MoveProviderChangedCode identifies a Move refused before acceptance because
 // the selected account no longer belongs to its chosen provider.
 const MoveProviderChangedCode = "move_provider_changed"
+
+// MoveConsentRequiredCode asks clients to refresh the preview before accepting a Move.
+const MoveConsentRequiredCode = "move_consent_required"
 
 type MoveSessionRequest struct {
 	Preparation             MovePreparation         `json:"preparation"`
@@ -1481,10 +1505,24 @@ func (o *MoveOperation) SettingsNoticeCommandID() string {
 // known by its ID alone.
 func MoveSettingsNoticeCommandID(operationID string) string { return operationID + "-settings-notice" }
 
-// SwitchedInPlaceNotice words the conversation's line about a finished
-// in-place Move. Each combination is a whole sentence, so a translation can
-// reorder it.
-func (o *MoveOperation) SwitchedInPlaceNotice() l10n.Message {
+// InPlaceMoveNotice describes what the caller settling the Move observed.
+// The final phase alone cannot distinguish a successful Move from recovery.
+type InPlaceMoveNotice int
+
+const (
+	NoInPlaceMoveNotice InPlaceMoveNotice = iota
+	InPlaceMoveFinished
+	InPlaceMoveCancelledAfterSwitch
+	InPlaceMoveFailedAfterSwitch
+	InPlaceMoveReloadFailed
+	InPlaceMoveEnvironmentLost
+)
+
+// SwitchedInPlaceNotice uses whole sentences so a translation can reorder them.
+func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Message {
+	if !o.InPlace {
+		return nil
+	}
 	profile, target := o.SourceProfileID, o.SourceTargetTemplateID
 	if o.Selection.ProfileID != nil {
 		profile = *o.Selection.ProfileID
@@ -1492,20 +1530,42 @@ func (o *MoveOperation) SwitchedInPlaceNotice() l10n.Message {
 	if o.Selection.TargetTemplateID != nil {
 		target = *o.Selection.TargetTemplateID
 	}
-	switch {
-	case o.Queue == ResumeQueueDispositionDiscard:
-		// Discarding the queue also drops a quota switch's continuation.
-		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
-			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
-	case o.QuotaStopReason != nil:
-		// It does not say that the interrupted work continues: a child that
-		// handed back has its continuation refused or withdrawn.
-		return l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
-			o.SourceProfileID, profile, *o.QuotaStopReason)
-	default:
-		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
-			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	if notice != InPlaceMoveFinished && profile == o.SourceProfileID {
+		return nil
 	}
+	var words l10n.Message
+	switch notice {
+	case NoInPlaceMoveNotice:
+		return nil
+	case InPlaceMoveCancelledAfterSwitch:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move was cancelled, but the session kept the new profile.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveFailedAfterSwitch:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move failed, but the session kept the new profile.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveReloadFailed:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The reload failed, but the session kept the new profile.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveEnvironmentLost:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The environment was lost before the Move finished.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveFinished:
+		switch {
+		case o.Queue == ResumeQueueDispositionDiscard:
+			// Discarding the queue also drops a quota switch's continuation.
+			words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+				o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+		case o.QuotaStopReason != nil:
+			// It does not say that the interrupted work continues: a child that
+			// handed back has its continuation refused or withdrawn.
+			words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
+				o.SourceProfileID, profile, *o.QuotaStopReason)
+		default:
+			words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
+				o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+		}
+	}
+	return &words
 }
 
 // IsResolved: explicit Resume resolves a cancelled Move by finishing its
@@ -1594,6 +1654,11 @@ func (o *MoveOperation) QueueAdmissionIncomplete() bool {
 	return o.QueueAdmissionStarted && !o.QueueAdmissionFinished
 }
 
+// MoveQueueHeldRefusal directs the caller to finish the accepted Move.
+func MoveQueueHeldRefusal() Refusal {
+	return RefusalPreconditionf("Move has not finished transferring queued input. Retry Move with the same destination.").Final()
+}
+
 // HoldsRetryState reports whether a retry must repeat the sealed selection
 // of this Move, which then also supplies the retry's defaults.
 func (o *MoveOperation) HoldsRetryState() bool {
@@ -1617,6 +1682,11 @@ func (o *MoveOperation) OffersRetry() bool {
 // worker's fence (AwaitsWorkerReload) is the only state a retry resumes.
 func (o *MoveOperation) HoldsSourceEnvironment() bool {
 	return !o.InPlace && o.RetainsSourceEnvironment() && !o.IsResolved() && o.RecoverySession != nil
+}
+
+// MoveEnvironmentHeldRefusal applies while a Move holds its source for a retry.
+func MoveEnvironmentHeldRefusal() Refusal {
+	return RefusalPreconditionf("Move still holds this environment. Retry Move with the same destination.").Final()
 }
 
 func (o *MoveOperation) IsActive() bool {

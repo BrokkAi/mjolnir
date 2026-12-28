@@ -173,6 +173,7 @@ func changedRecordText(value driver.Value) (string, error) {
 // observedTables are the tables whose changes publish a record: table,
 // record kind, and the column holding the record key.
 var observedTables = [][3]string{
+	{"session_restart_intents", "restart_intent", "session_id"},
 	{"sessions", "session", "session_id"},
 	{"session_contexts", "session", "session_id"},
 	{"session_targets", "session", "session_id"},
@@ -395,6 +396,10 @@ func (o *writerOperation) finish(connection *Connection) (*CommittedState, commi
 }
 
 type CommittedState struct {
+	// Generation orders writers across daemon handoffs. Sequence orders
+	// publications within a generation.
+	Generation                  uint64
+	RecoveryHolds               core.SnapshotMap[string, core.RecoveryHold]
 	NativeArrivalSeq            int64
 	Sequence                    uint64
 	State                       core.StateState
@@ -669,7 +674,22 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 	if err != nil {
 		return nil, err
 	}
+	holdIDs, err := committedStrings(transaction, "SELECT session_id FROM session_restart_intents WHERE container_upgrade_json IS NOT NULL UNION SELECT session_id FROM sessions WHERE destroy_started=1")
+	if err != nil {
+		return nil, err
+	}
+	var holds core.SnapshotMap[string, core.RecoveryHold]
+	for _, id := range holdIDs {
+		present, d, err := recoveryHoldWith(transaction, id)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			holds.Insert(id, d)
+		}
+	}
 	return &CommittedState{
+		RecoveryHolds:               holds,
 		RetiredContainerAllocations: retired,
 		Sequence:                    0,
 		State:                       state,
@@ -774,6 +794,8 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	directReportKeys := map[string]struct{}{}
 	directTurnKeys := map[string]struct{}{}
 	retiredAllocations := previous.RetiredContainerAllocations
+	holds := previous.RecoveryHolds
+	holdKeys := map[string]struct{}{}
 	environmentOwners := map[string]struct{}{}
 	for _, change := range keys {
 		if change[0] == "session" || change[0] == "environment" {
@@ -782,7 +804,14 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	}
 	for _, change := range keys {
 		kind, key := change[0], change[1]
+		// Borrowers already have a non-owner binding, so only their own binding
+		// changes, not the owner's phase, can change their answer.
+		if (kind == "session" || kind == "environment" || kind == "environment_owner") && holds.GetShared(key) != nil {
+			holdKeys[key] = struct{}{}
+		}
 		switch kind {
+		case "restart_intent":
+			holdKeys[key] = struct{}{}
 		case "turn":
 			directTurnKeys[key] = struct{}{}
 		case "move":
@@ -851,8 +880,12 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			}
 		case "session":
 			var storedKind *string
-			if _, err := valuesOptional(transaction.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", key).Scan(&storedKind)); err != nil {
+			var destroyStarted bool
+			if _, err := valuesOptional(transaction.QueryRow("SELECT close_kind,destroy_started FROM sessions WHERE session_id=?1", key).Scan(&storedKind, &destroyStarted)); err != nil {
 				return nil, err
+			}
+			if destroyStarted {
+				holdKeys[key] = struct{}{}
 			}
 			var closeKind *core.CloseKind
 			if storedKind != nil {
@@ -1180,10 +1213,26 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			changed = true
 		}
 	}
+	for id := range holdKeys {
+		present, d, err := recoveryHoldWith(transaction, id)
+		if err != nil {
+			return nil, err
+		}
+		if old, ok := holds.Get(id); ok != present || old != d {
+			changed = true
+			if present {
+				holds.Insert(id, d)
+			} else {
+				holds.Remove(id)
+			}
+		}
+	}
 	if !changed {
 		return nil, nil
 	}
 	return &CommittedState{
+		RecoveryHolds:               holds,
+		Generation:                  previous.Generation,
 		Sequence:                    next,
 		RetiredContainerAllocations: retiredAllocations,
 		State:                       state,

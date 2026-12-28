@@ -451,6 +451,23 @@ func TestStandaloneTerminalOutputSanitizesAnsiAndOscInErrorAndOutput(t *testing.
 	}
 }
 
+func TestGhShellV19LabelUsesJoinedTerminal(t *testing.T) {
+	item := transcriptItem(1, core.TranscriptBodyTool{
+		Call:         transcriptCall(t, `{"toolCallId":"run","title":"shell","kind":"execute","status":"completed","rawInput":{"command":"gh pr view --json number,title"}}`),
+		TerminalRefs: []string{"term"},
+		Presentation: &core.ToolCallPresentation{SummaryVersion: 19, SourceKind: core.ToolSummarySourceKindRawInput},
+	})
+	parked := transcriptItem(2, core.TranscriptBodyTerminalOutput{
+		Record: core.TerminalOutputRecord{TerminalID: "term", Output: core.PackedTextPlain(`{"number":42,"title":"Repair widget"}`)},
+	})
+	outputs := core.TerminalOutputsOf([]core.TranscriptItem{*item, *parked})
+	entry := MaterializedChatEntryWithOutputs(item, outputs, 2, nil)
+	const want = "gh pr view #42 (Repair widget)"
+	if lines := BrowserEntry(&entry).Lines; len(lines) == 0 || lines[0] != want {
+		t.Fatalf("browser lines %q, want %q", lines, want)
+	}
+}
+
 func TestAFinishedToolCallEndsAtItsLastChange(t *testing.T) {
 	tool := func(status string) BrowserTranscriptEntry {
 		item := transcriptItem(2, core.TranscriptBodyTool{
@@ -908,6 +925,26 @@ func TestAnAnsweredQuestionIsWordedInTheBrowserEntry(t *testing.T) {
 	}
 	if stale := row(words, "Another text"); stale.Words != nil || !slices.Equal(stale.Lines, []string{"Another text"}) {
 		t.Errorf("a row whose words say something else reads %q with words %+v", stale.Lines, stale.Words)
+	}
+}
+
+func TestFailedCommandKeepsFullOutputForEachReader(t *testing.T) {
+	output := strings.Repeat("x", BrowserLineBytes+1) + "\nexited 1"
+	item := transcriptItem(1, core.TranscriptBodyTool{
+		Call: transcriptCall(t, `{"toolCallId":"fail","title":"Bash","kind":"execute","status":"failed","rawInput":{"command":"false"},"_meta":{"hel.dev/fallback-terminal":true}}`),
+		TerminalOutputs: []core.TerminalOutputRecord{
+			{TerminalID: "a", Output: core.PackedTextPlain(output), ExitCode: new(uint32(1))},
+			{TerminalID: "b", Signal: new("TERM")},
+		},
+	})
+	entry := MaterializedChatEntry(item, 1)
+	fr := l10n.For("fr")
+	want := "\n" + output + "\ncode de sortie 1\narrêté par TERM"
+	if got := EntryTextIn(&entry, TranscriptRenderModeRaw, fr); got != "Bash"+want {
+		t.Errorf("raw command lost its title, output or translated statuses: %q", got)
+	}
+	if got := EntryTextIn(&entry, TranscriptRenderModeRich, fr); got != "false"+want {
+		t.Errorf("Rich command lost its summary, output or translated statuses: %q", got)
 	}
 }
 

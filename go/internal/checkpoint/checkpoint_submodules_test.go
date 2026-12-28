@@ -363,7 +363,7 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 			if got != test.archiveCheck {
 				t.Errorf("archive check: %s, want %s (error %v)", got, test.archiveCheck, err)
 			}
-			live, err := inspectSnapshotSubmodules(SystemGit{}, top, nil, false)
+			live, err := inspectSnapshotSubmodules(SystemGit{}, top, CheckoutKey{}, nil, false)
 			got = registered
 			switch {
 			case err != nil:

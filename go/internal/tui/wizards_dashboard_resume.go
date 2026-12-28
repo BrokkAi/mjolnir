@@ -74,13 +74,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 		if request := d.moveDraw(wizard); request != nil && !wizard.drawRefused(d) {
 			return d.drawMoveProfile(wizard, *request)
 		}
-		wizard.mounts.historySelection = 0
-		wizard.mounts.history = nil
-		if host, ok := core.MountHistoryHost(targets[targetID]); ok {
-			if history, ok := d.state.Get().MountHistory.Get(host); ok {
-				wizard.mounts.history = slices.Clone(history)
-			}
-		}
+		wizard.mounts.historySelected = ""
 		wizard.mounts.selectedMount = 0
 		if wizard.SkipsReview() {
 			wizard.step = WizardStepLaunching
@@ -282,6 +276,7 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 	size, mounts, clearSize := w.moveContainerSettings(d, target)
 	return core.MoveSelection{
 		Consent:                 w.consent.given,
+		SkipKeepPaths:           w.consent.skippedPaths(),
 		SessionID:               w.sessionID,
 		ProfileID:               &profile,
 		TargetTemplateID:        &target,
@@ -583,28 +578,26 @@ func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core
 	}
 	wizard.preparing = false
 	wizard.preparationError = nil
-	wizard.consent.review(wizard, &preparation)
 	if failure := preparation.SuspendPreflightFailure; failure != nil && !preparation.SourceUnavailable {
 		wizard.preparation = nil
 		wizard.preparationError = PreparationIssueInventory{failure}
-		return true
-	}
-	if preflight := preparation.SuspendPreflight; preflight != nil && preflight.HasBlockers() && !preparation.SourceUnavailable {
+	} else if preflight := preparation.SuspendPreflight; preflight != nil && preflight.HasBlockers() && !preparation.SourceUnavailable {
 		wizard.preparation = nil
 		wizard.preparationError = PreparationIssueBlocked{preflight}
-		return true
+	} else {
+		wizard.preparation = &preparation
 	}
-	wizard.preparation = &preparation
+	wizard.reviewMoveConsent(d, &preparation)
 	return true
 }
 
 // SetMovePreparationFailed is ApplyMovePreparation for a failure.
-func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID uint64, message string) (applied bool) {
-	d.underConfirmations(func() { applied = d.setMovePreparationFailed(sessionID, requestID, message) })
+func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID uint64, err error) (applied bool) {
+	d.underConfirmations(func() { applied = d.setMovePreparationFailed(sessionID, requestID, err) })
 	return applied
 }
 
-func (d *DashboardState) setMovePreparationFailed(sessionID string, requestID uint64, message string) bool {
+func (d *DashboardState) setMovePreparationFailed(sessionID string, requestID uint64, err error) bool {
 	mode, ok := d.mode.(ModeResume)
 	if !ok {
 		return false
@@ -620,6 +613,10 @@ func (d *DashboardState) setMovePreparationFailed(sessionID string, requestID ui
 	wizard.preparing = false
 	wizard.preparation = nil
 	wizard.preparationRequestID = nil
+	message, refused := client.RefusalText(err)
+	if !refused {
+		message = l10n.F("Move preparation failed: %s", err.Error())
+	}
 	wizard.preparationError = PreparationIssueFailed(message)
 	wizard.form.Focus(WizardControlSubmit)
 	return true
@@ -760,30 +757,39 @@ func (d *DashboardState) BeginRemoteSessionPreflight(generation uint64) {
 	})
 }
 
-// ApplyRemoteSessionPreflight applies a completed network clone plan, or
-// err, retaining the error in the modal when the configured bundle cannot be
-// used as an isolated source.
-func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, repositories []RemoteRepositoryPreview, err error) {
+// ApplyRemoteSessionPreflight applies a completed network clone plan, or the
+// sentence failure says about a check that did not pass, retaining it in the
+// modal when the configured bundle cannot be used as an isolated source.
+func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, repositories []RemoteRepositoryPreview, failure *string) {
 	if generation != d.SessionPreflightGeneration() {
 		return
 	}
 	d.underConfirmations(func() {
 		if mode, ok := d.mode.(ModeNew); ok {
-			mode.applyRemotePreflight(repositories, err)
+			mode.applyRemotePreflight(repositories, failure)
 		}
 	})
 }
 
-func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPreview, err error) {
+func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPreview, failure *string) {
 	wizard.remotePreflightInFlight = false
-	if err != nil {
+	if failure != nil {
 		wizard.remoteRepositories = nil
-		failure := err.Error()
-		wizard.remotePreflightError = &failure
+		wizard.remotePreflightError = failure
 	} else {
 		checked := repositories
 		wizard.remoteRepositories = &checked
 		wizard.remotePreflightError = nil
 	}
 	wizard.form.Focus(WizardControlSubmit)
+}
+
+// PrerequisiteFailure is what the new-session wizard says about a check
+// before the launch that err ended: the daemon's refusal as it wrote it,
+// which tells the person what to change, or the check that failed.
+func PrerequisiteFailure(err error) string {
+	if refusal, refused := client.RefusalText(err); refused {
+		return refusal
+	}
+	return l10n.F("Prerequisite check failed: %s", err.Error())
 }

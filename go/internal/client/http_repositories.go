@@ -87,8 +87,9 @@ func (v *DestroyRecoveryRequest) UnmarshalJSON(data []byte) error {
 }
 
 type ResumeRepositoryPreflightRequest struct {
-	SessionID string `json:"session_id"`
-	TargetID  string `json:"target_id"`
+	ProfileID *string `json:"profile_id,omitempty"`
+	SessionID string  `json:"session_id"`
+	TargetID  string  `json:"target_id"`
 }
 
 func (v ResumeRepositoryPreflightRequest) MarshalJSON() ([]byte, error) {
@@ -161,9 +162,9 @@ func (c *HttpDaemonClient) DestroyRecovery(ctx context.Context, sessionID, targe
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) ResumeRepositoryPreflight(ctx context.Context, sessionID, targetID string) (core.ResumeRepositorySourcePreflight, error) {
+func (c *HttpDaemonClient) ResumeRepositoryPreflight(ctx context.Context, request ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error) {
 	body, err := HttpPostJSON[daemonBody[core.ResumeRepositorySourcePreflight]](ctx, c, "/api/v1/projects/resume/preflight",
-		ResumeRepositoryPreflightRequest{SessionID: sessionID, TargetID: targetID})
+		request)
 	return body.value, err
 }
 

@@ -81,9 +81,6 @@ func rerunWithoutDaemon(t *testing.T, childVar string) bool {
 		check(t, os.WriteFile(file, nil, 0o600))
 		command.Env = append(command.Env,
 			"MJ_DATA_DIR="+filepath.Join(file, "data"),
-			// A paste must not wait for the desktop's clipboard.
-			"DISPLAY=",
-			"WAYLAND_DISPLAY=",
 		)
 	})
 }

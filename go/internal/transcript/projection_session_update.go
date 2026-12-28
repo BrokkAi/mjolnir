@@ -82,15 +82,16 @@ func projectSessionUpdate(
 			Body:            core.TranscriptBodyPlan{Plan: plan},
 		})
 	case update.ConfigOptionUpdate != nil:
-		configuration := cloneSessionConfiguration(current.Configuration)
-		values, err := ConfigurationValues(update.ConfigOptionUpdate.ConfigOptions)
+		configuration, err := configurationFromOptions(update.ConfigOptionUpdate.ConfigOptions, nil)
 		if err != nil {
 			return err
 		}
-		configuration.Values = values
-		configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(update.ConfigOptionUpdate.ConfigOptions, nil)
+		configuration.Goal = current.Configuration.Goal
 		mutation.Configuration = &configuration
 	case update.CurrentModeUpdate != nil:
+		if current.Configuration.ModeSelectorID != "" {
+			return nil
+		}
 		configuration := cloneSessionConfiguration(current.Configuration)
 		configuration.Values["mode"] = string(update.CurrentModeUpdate.CurrentModeID)
 		mutation.Configuration = &configuration
@@ -463,7 +464,7 @@ func pushStreamChunk(
 	stableID := ""
 	if agent {
 		if observation, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
-			stableID = observation.RatingItem
+			stableID = observation.ReplyItem
 		}
 	}
 	if stableID == "" && chunk.MessageID != nil {
@@ -662,9 +663,15 @@ func upsert(mutation *core.MaterializedSessionMutation, item core.TranscriptItem
 // ConfigurationValues is each option's current value by option id, in the
 // jsonvalue form core.SessionConfiguration.Values holds.
 func ConfigurationValues(options []schema.SessionConfigOption) (map[string]any, error) {
+	configuration, err := configurationFromOptions(options, nil)
+	return configuration.Values, err
+}
+
+func configurationFromOptions(options []schema.SessionConfigOption, model *string) (core.SessionConfiguration, error) {
 	for i := range options {
-		if string(options[i].ID) == core.ProjectionKey || string(options[i].ID) == core.ModelIdentityProjectionKey {
-			return nil, errors.New("adapter configuration uses reserved goal state key")
+		switch string(options[i].ID) {
+		case core.ProjectionKey, core.ModelIdentityProjectionKey, core.ModeSelectorProjectionKey:
+			return core.SessionConfiguration{}, errors.New("adapter configuration uses reserved projection key")
 		}
 	}
 	values := make(map[string]any, len(options))
@@ -697,7 +704,12 @@ func ConfigurationValues(options []schema.SessionConfigOption) (map[string]any, 
 		values[id] = current
 	}
 	applyCanonicalConfigSelectors(values, options, nil)
-	return values, nil
+	configuration := core.SessionConfiguration{Values: values, ModelIdentity: core.ModelIdentityFromConfigOptions(options, model)}
+	if option := core.FindSessionConfigOption(options, "mode"); option != nil && option.Select != nil && option.ID != HandoffStateKey && option.ID != core.PlanRecoveryID {
+		configuration.ModeSelectorID = string(option.ID)
+		values["mode"] = string(option.Select.CurrentValue)
+	}
+	return configuration, nil
 }
 
 func applyCanonicalConfigSelectors(values map[string]any, options []schema.SessionConfigOption, overrides map[string]*string) {

@@ -133,7 +133,7 @@ func (v *viewerPublication) observeRuntime(next *wiretypes.RuntimeProjection, na
 		records := core.NewStateState()
 		records.Sessions, records.EnvironmentOwners = next.Records, next.EnvironmentOwners
 		for id, record := range next.Records.All() {
-			paths, err := records.SessionStorage(record)
+			paths, err := records.SessionStorage(record, current.Config.Get())
 			if err != nil {
 				continue
 			}
@@ -451,6 +451,7 @@ func storageProblemInputs(views []core.TargetStorageView) iter.Seq[any] {
 			}
 			if !yield(storageProblemInput{
 				host:                view.Host,
+				connection:          view.Connection,
 				home:                view.Home,
 				filesystems:         view.Filesystems,
 				unattributedNoSpace: view.UnattributedNoSpace,
@@ -464,6 +465,7 @@ func storageProblemInputs(views []core.TargetStorageView) iter.Seq[any] {
 // storageProblemInput is the tuple `storage_problem_inputs` yields.
 type storageProblemInput struct {
 	host                string
+	connection          string
 	home                *string
 	filesystems         []core.FilesystemView
 	unattributedNoSpace *string

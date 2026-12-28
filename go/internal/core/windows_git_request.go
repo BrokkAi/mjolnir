@@ -14,6 +14,8 @@ const WindowsGitMissingDirectorySentinel = "__mj_missing_dir__"
 type WindowsGitRequest struct {
 	Args            []string          `json:"args,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
+	EnvRemove       []string          `json:"env_remove,omitempty"`
+	SkipWhenEnvSet  string            `json:"skip_when_env_set,omitempty"`
 	ValidateProject string            `json:"validate_project,omitempty"`
 }
 

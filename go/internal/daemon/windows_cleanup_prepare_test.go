@@ -455,69 +455,169 @@ func TestInterruptedWindowsCreatePreparesAfterStartupAndCleansUp(t *testing.T) {
 	}
 }
 
-func TestInterruptedWindowsCreatePreparationRestartsAfterHandoff(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	workspace, err := store.CreateWorkspace("Interrupted Windows create handoff")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := runtimeTestSession("interrupted-windows-handoff", workspace.ID, core.SessionStateProvisioning)
-	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
-	session.TargetRuntime = &settings
-	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	intents, err := store.LoadSessionCreateIntents()
-	if err != nil || len(intents) != 1 {
-		t.Fatalf("intents=%v err=%v", intents, err)
-	}
-	state := testRuntimeStateLoadingTheStore(t)
-	entered, cancelled := make(chan struct{}), make(chan struct{})
-	first := func(ctx context.Context, _ string, _ LifecycleControl, _ createInputs, _ *string) error {
-		close(entered)
-		<-ctx.Done()
-		close(cancelled)
-		return ctx.Err()
-	}
-	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, first); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-entered:
-	case <-time.After(daemonTestWait):
-		t.Fatal("preparation did not start")
-	}
-	core.UpgradeGate().BeginDraining()
-	defer core.UpgradeGate().ExpireDrainForTest()
-	select {
-	case <-cancelled:
-	case <-time.After(daemonTestWait):
-		t.Fatal("handoff did not cancel preparation")
-	}
-	remaining, err := store.LoadSessionCreateIntents()
-	if err != nil || len(remaining) != 1 || remaining[0].OperationID != intents[0].OperationID {
-		t.Fatalf("intent lost during handoff: %v, %v", remaining, err)
-	}
-	core.UpgradeGate().ExpireDrainForTest()
-	done := make(chan error, 1)
-	next := func(_ context.Context, id string, _ LifecycleControl, _ createInputs, operationID *string) error {
-		err := store.DiscardSessionCreateIntent(id, *operationID)
-		done <- err
-		return err
-	}
-	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), remaining, next); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(daemonTestWait):
-		t.Fatal("next daemon did not recover intent")
+func TestInterruptedWindowsCreatePreparationHandoff(t *testing.T) {
+	for _, outcome := range []string{"lapse", "gate_close", "shutdown", "starter_refusal", "settlement_close", "settlement_retry"} {
+		t.Run(outcome, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			workspace, err := store.CreateWorkspace("Interrupted Windows create handoff")
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := runtimeTestSession("interrupted-windows-handoff", workspace.ID, core.SessionStateProvisioning)
+			session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+			settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+			session.TargetRuntime = &settings
+			if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			intents, err := store.LoadSessionCreateIntents()
+			if err != nil || len(intents) != 1 {
+				t.Fatalf("intents=%v err=%v", intents, err)
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			shutdown, stop := context.WithCancel(t.Context())
+			defer stop()
+			gate := core.UpgradeGate()
+			root := t.TempDir()
+			if strings.HasPrefix(outcome, "settlement_") {
+				core.InstallScriptOnlyFake(root, "ssh", "#!/bin/sh\nexit 1\n")
+				t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
+			admission := make(chan struct{})
+			resume := make(chan struct{})
+			switch outcome {
+			case "settlement_close":
+				core.EnableTestHooks()
+				t.Setenv("MJ_CHAOS_ISOLATED", "1")
+				t.Setenv("MJ_TEST_HOOK", "windows_create_settle_before_admission")
+				t.Setenv("MJ_TEST_HOOK_DIR", root)
+			case "settlement_retry":
+				lifecycleAdmissionPassStarted = func(id string) {
+					if id == session.ID {
+						gate.BeginDraining()
+						close(admission)
+						<-resume
+					}
+				}
+				defer func() { lifecycleAdmissionPassStarted = nil }()
+			}
+			entered, cancelled := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			start := func(ctx context.Context, id string, _ LifecycleControl, _ createInputs, operationID *string) error {
+				if calls.Add(1) == 1 {
+					if strings.HasPrefix(outcome, "settlement_") {
+						return errors.New("preparation failed")
+					}
+					if outcome == "starter_refusal" {
+						// The drain has already lapsed by the time the caller sees the refusal.
+						return fmt.Errorf("admit create: %w", core.UpgradeHandoffWaitingRefusal())
+					}
+					close(entered)
+					<-ctx.Done()
+					close(cancelled)
+					return ctx.Err()
+				}
+				if ctx.Err() != nil || core.UpgradeIsDraining() || id != session.ID || operationID == nil || *operationID != intents[0].OperationID {
+					t.Errorf("invalid retry: ctx=%v draining=%v session=%s operation=%v", ctx.Err(), core.UpgradeIsDraining(), id, operationID)
+					return errors.New("invalid retry")
+				}
+				if found, err := matchesCreateIntent(id, *operationID); err != nil || !found {
+					t.Errorf("intent missing before retry: %v", err)
+					return errors.New("missing create intent")
+				}
+				return store.DiscardSessionCreateIntent(id, *operationID)
+			}
+			if _, err := state.recoverCreatesUsing(t.Context(), shutdown, intents, start); err != nil {
+				t.Fatal(err)
+			}
+			checkIntent := func() {
+				t.Helper()
+				remaining, err := store.LoadSessionCreateIntents()
+				if err != nil || len(remaining) != 1 || remaining[0].OperationID != intents[0].OperationID {
+					t.Fatalf("intent lost during handoff: %v, %v", remaining, err)
+				}
+				if record := resumeDurableRecord(t, session.ID); record == nil || record.State != core.SessionStateProvisioning {
+					t.Fatalf("create settled during handoff: %+v", record)
+				}
+			}
+			switch outcome {
+			case "settlement_close":
+				pollDaemonTest(t, daemonTestWait, "settlement admission hook", func() bool {
+					_, err := os.Stat(filepath.Join(root, "windows_create_settle_before_admission.reached"))
+					return err == nil
+				})
+				gate.BeginDraining()
+				if !gate.TryClose() {
+					t.Errorf("settlement blocked handoff: %v", gate.ActiveLabels())
+				}
+				if err := os.WriteFile(filepath.Join(root, "windows_create_settle_before_admission.continue"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "settlement_retry":
+				select {
+				case <-admission:
+				case <-time.After(daemonTestWait):
+					t.Fatal("settlement did not reach admission")
+				}
+				// Dropping the admission ticket publishes a revision after the decision.
+				revisions := state.revisions.subscribe()
+				defer revisions.Close()
+				close(resume)
+				ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+				defer cancel()
+				if err := revisions.Changed(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[session.ID] != nil }) {
+					t.Error("settlement admitted during drain")
+				}
+				gate.ExpireDrainForTest()
+			case "starter_refusal":
+			default:
+				select {
+				case <-entered:
+				case <-time.After(daemonTestWait):
+					t.Fatal("preparation did not start")
+				}
+				gate.BeginDraining()
+				select {
+				case <-cancelled:
+				case <-time.After(daemonTestWait):
+					t.Fatal("handoff did not cancel preparation")
+				}
+				checkIntent()
+				switch outcome {
+				case "lapse":
+					gate.ExpireDrainForTest()
+				case "gate_close":
+					if !gate.TryClose() {
+						t.Fatalf("recovery blocked handoff: %v", gate.ActiveLabels())
+					}
+				case "shutdown":
+					stop()
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			if err := state.joinStartupCreateRecovery(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "gate_close" || outcome == "shutdown" || outcome == "settlement_close" {
+				checkIntent()
+				if n := calls.Load(); n != 1 {
+					t.Fatalf("preparation ran %d times, want no retry", n)
+				}
+				return
+			}
+			if n := calls.Load(); n != 2 {
+				t.Fatalf("preparation ran %d times, want one same-daemon retry", n)
+			}
+			if present, err := store.HasSessionCreateIntent(session.ID); err != nil || present {
+				t.Fatalf("intent after retry: %v, %v", present, err)
+			}
+		})
 	}
 }
 
@@ -588,7 +688,7 @@ func TestInterruptedWindowsClosePreparationFailureCanBeDestroyed(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	err = state.recoverSuspension(t.Context(), session.ID)
+	_, err = state.recoverSuspension(t.Context(), session.ID, nil)
 	if err == nil {
 		t.Fatal("recovery succeeded after preparation failed")
 	}
@@ -853,16 +953,34 @@ func TestWindowsResumePreparesBeforeAdmission(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-was-called")
+	installWindowsCleanupPreparationProbe(t, bin, marker)
+	state := testRuntimeStateLoadingTheStore(t)
+	request := client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "winbox"}
+	t.Run("missing worker", func(t *testing.T) {
+		t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+		_, err := state.ResumeRepositoryPreflight(t.Context(), client.ResumeRepositoryPreflightRequest{
+			SessionID: session.ID, ProfileID: &request.ProfileID, TargetID: request.TargetTemplateID,
+		})
+		want, ok := core.RefusalOf(err)
+		if !ok || !strings.Contains(want.Message(), "Fix or unset MJ_WORKER_BINARY") {
+			t.Fatalf("worker preflight: %v", err)
+		}
+		err = state.ResumeSession(t.Context(), request)
+		if got, ok := core.RefusalOf(err); !ok || !got.Equal(want) {
+			t.Errorf("Resume returned %v, want %v", err, want)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("unexpected SSH before worker refusal: stat = %v", err)
+		}
+	})
 	source := filepath.Join(t.TempDir(), "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
 	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "ssh-was-called")
-	installWindowsCleanupPreparationProbe(t, bin, marker)
-	state := testRuntimeStateLoadingTheStore(t)
-	err = state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "winbox"})
+	err = state.ResumeSession(t.Context(), request)
 	if err == nil {
 		t.Fatal("unreachable helper host succeeded")
 	}
@@ -959,6 +1077,45 @@ func TestWindowsSuspendPreflightStaysReadOnly(t *testing.T) {
 	}
 }
 
+// A parent's cascade suspends each owned child with the preparation it made
+// for the tree. A child whose cleanup helper could not be staged is refused
+// with that failure before its close is admitted.
+func TestParentCascadeRefusesChildWhosePreparationFailed(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows cascade preparation failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("cascade-parent", workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("cascade-child", workspace.ID, core.SessionStateRunning)
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + child.ID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	child.TargetRuntime = &settings
+	// A child on Windows borrows its parent's placement (#1791).
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	hosts, err := suspendPreparationHosts(t.Context(), child.ID)
+	if err != nil || len(hosts) == 0 {
+		t.Fatalf("child preparation hosts = %v, %v", hosts, err)
+	}
+	staging := errors.New("staging the cleanup helper failed")
+	prepared := suspendPreparation{child.ID: {hosts: hosts, err: staging}}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx := context.WithValue(t.Context(), suspendPreparationKey{}, prepared)
+	_, err = state.startSuspendSessionOrigin(ctx, child.ID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationParent)
+	if !errors.Is(err, staging) {
+		t.Fatalf("cascade suspend of the child = %v, want its preparation failure", err)
+	}
+	if withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[child.ID] != nil }) {
+		t.Fatal("the child's close was admitted despite its failed preparation")
+	}
+	if saved := resumeDurableRecord(t, child.ID); saved.State != core.SessionStateRunning {
+		t.Fatalf("child after the refused cascade = %s", saved.State)
+	}
+}
+
 func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -1005,4 +1162,57 @@ func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
 	if err := checkSuspendPreparation(ctx, parent.ID, true); !errors.Is(err, errWindowsCreateDestinationChanged) {
 		t.Fatalf("new participant was not rechecked: %v", err)
 	}
+}
+
+func TestDeferredCreateReplayAdmissionDrainLapse(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Deferred replay admission")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("deferred-replay", workspace.ID, core.SessionStateProvisioning)
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("intents=%v err=%v", intents, err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	operation := intents[0].OperationID
+	// A superseded replay exits after registration without contacting a target.
+	if err := store.DiscardSessionCreateIntent(session.ID, operation); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.UpgradeGate()
+	passes := 0
+	lifecycleAdmissionPassStarted = func(id string) {
+		if id == session.ID {
+			passes++
+			if passes == 1 {
+				gate.BeginDraining()
+			}
+		}
+	}
+	defer func() { lifecycleAdmissionPassStarted = nil }()
+	report, err := runStartupRecovery(t.Context(), t.Context(), true, nil, func(ctx context.Context, _ *core.UpgradeWork) error {
+		inputs := createInputs{releasePreparation: func() {}}
+		err := state.startCreateLifecycle(ctx, session.ID, NewLifecycleControl(), inputs, &operation)
+		if passes == 1 {
+			if !isUpgradeHandoffRefusal(err) {
+				t.Errorf("first replay admission = %v, want drain refusal", err)
+			}
+			gate.ExpireDrainForTest()
+		}
+		return err
+	})
+	if !report || err != nil || passes != 2 {
+		t.Fatalf("replay report=%v err=%v passes=%d, want successful retry", report, err, passes)
+	}
+	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
+		return owner.lifecycle[session.ID].result.Clone()
+	})
+	waitLifecycleDone(t, t.Context(), result)
 }

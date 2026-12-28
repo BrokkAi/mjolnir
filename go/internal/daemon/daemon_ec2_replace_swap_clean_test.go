@@ -510,10 +510,9 @@ func TestEc2LostSessionOnReusedHost(t *testing.T) {
 	var ids []string
 	for i, op := range []string{old, old, legacy} {
 		id := fmt.Sprintf("%032d", i+1)
-		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateLost)
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
 		session.TargetTemplateID = "box"
 		session.MachineID = &machine
-		session.SetLastFailure(core.SessionFailureTargetMissing, "missing")
 		session.Target = core.TargetLocatorSshBare{Host: ssh.Host, Workspace: "work/" + id}
 		key := filepath.Join(root, op, "id_ed25519")
 		original := ssh
@@ -525,6 +524,9 @@ func TestEc2LostSessionOnReusedHost(t *testing.T) {
 			session.ProjectDirectory = &path
 		}
 		resumeSaveSession(t, &session)
+		if state, changed, err := store.MarkSessionTargetMissing(id, "missing", session.UpdatedAt); err != nil || !changed || state != core.SessionStateLost {
+			t.Fatalf("mark %s missing: %v %v %v", id, state, changed, err)
+		}
 		ids = append(ids, id)
 	}
 	state, _ := resumeStoreRuntimeWithManager(t, ids...)

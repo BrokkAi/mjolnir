@@ -181,8 +181,8 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 	go func() {
 		defer close(monitor.done)
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Warn("git ref monitor stopped unexpectedly", "error", recovered)
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("git ref monitor stopped unexpectedly", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		var previous []gitRefProbe
@@ -213,11 +213,11 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 				// nobody waits for a late one's answer.
 				return
 			}
-			if stopped != nil {
-				// Rust runs the probe on a blocking task, so a panic in it
-				// ends that task and not the monitor.
-				slog.Warn("git ref observation task stopped", "error", stopped)
-			} else if err != nil {
+			first = false
+			if stopped {
+				continue
+			}
+			if err != nil {
 				slog.Warn("git ref observation failed", "error", err)
 			} else {
 				// The initial probe can overlap the first tool call. Report
@@ -230,7 +230,6 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 				reportedFirstCompletion = reportedFirstCompletion || completionSeen
 				previous, havePrevious = current, true
 			}
-			first = false
 		}
 	}()
 	return monitor
@@ -238,10 +237,15 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 
 // probeGitRefs is one probe as Rust's spawn_blocking runs it: a panic inside
 // it is returned as stopped and the monitor loops on.
-func probeGitRefs(ctx context.Context, probe func(ctx context.Context) ([]gitRefProbe, error)) (refs []gitRefProbe, stopped any, err error) {
-	defer func() { stopped = recover() }()
+func probeGitRefs(ctx context.Context, probe func(ctx context.Context) ([]gitRefProbe, error)) (refs []gitRefProbe, stopped bool, err error) {
+	defer func() {
+		if p := async.CapturePanic(recover()); p != nil {
+			slog.Error("git ref observation task stopped", "panic", p.Error(), "stack", p.Stack)
+			stopped = true
+		}
+	}()
 	refs, err = probe(ctx)
-	return refs, nil, err
+	return refs, false, err
 }
 
 // toolFinished reports a completed tool call.
@@ -436,9 +440,9 @@ type verdictTaskResult struct {
 	err        error
 	// cancelled is a task the coordinator aborted before it finished.
 	cancelled bool
-	// failure is a task that panicked (Rust: a JoinError that is not a
+	// panicked marks a task that panicked (Rust: a JoinError that is not a
 	// cancellation).
-	failure error
+	panicked bool
 }
 
 // locatorTaskResult is one finished question locator task.
@@ -448,7 +452,6 @@ type locatorTaskResult struct {
 	index   int
 	located bool
 	err     error
-	failure error
 }
 
 // loginReadResult is the initial Claude login read.
@@ -592,8 +595,8 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			result := loginReadResult{revision: revision}
 			func() {
 				defer func() {
-					if payload := recover(); payload != nil {
-						result.failure = fmt.Errorf("task panicked: %v", payload)
+					if recovered := recover(); recovered != nil {
+						result.failure = async.PanicAsError(recovered)
 					}
 				}()
 				result.login, result.err = readClaudeLoginFingerprint(readCtx, path)
@@ -719,13 +722,14 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 					result := verdictTaskResult{generation: generation}
 					func() {
 						defer func() {
-							if payload := recover(); payload != nil {
-								result.failure = fmt.Errorf("task panicked: %v", payload)
+							if p := async.CapturePanic(recover()); p != nil {
+								slog.Error("completed-turn classifier task failed", "target", "mj_jev", "panic", p.Error(), "stack", p.Stack)
+								result.panicked = true
 							}
 						}()
 						result.attempt, result.answer, result.err = client.askGlideLogged(verdictCtx, session, generation, &evidence, &facts, native)
 					}()
-					if result.failure == nil && result.err != nil && verdictCtx.Err() != nil {
+					if !result.panicked && result.err != nil && verdictCtx.Err() != nil {
 						// An aborted request ends its attempt as cancelled. An
 						// answer that arrived first is still delivered, as a
 						// finished task's output is, and the coordinator
@@ -1051,8 +1055,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		onVerdict := func(result verdictTaskResult) (bool, error) {
 			verdictPending--
 			switch {
-			case result.failure != nil:
-				slog.Warn("completed-turn classifier task failed", "target", "mj_jev", "error", result.failure)
+			case result.panicked:
 				if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
 					return guard.failTurnAssessment(result.generation, "classifier_task_failed")
 				}); err != nil {
@@ -1070,8 +1073,6 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			locatorPending--
 			var target *string
 			switch {
-			case result.failure != nil:
-				slog.Warn("question locator task failed", "target", "mj_jev", "error", result.failure)
 			case result.err != nil:
 				slog.Warn("question locator failed", "target", "mj_jev", "error", result.err)
 			case result.located && result.index >= 0 && result.index < len(result.ids):
@@ -1396,8 +1397,8 @@ func applyVerdictResult(ctx context.Context, relay *RelayCell, verdict *VerdictC
 				outcome := locatorTaskResult{id: id, ids: located.MessageIDs}
 				func() {
 					defer func() {
-						if payload := recover(); payload != nil {
-							outcome.failure = fmt.Errorf("task panicked: %v", payload)
+						if p := async.CapturePanic(recover()); p != nil {
+							slog.Error("question locator task failed", "target", "mj_jev", "panic", p.Error(), "stack", p.Stack)
 						}
 					}()
 					outcome.index, outcome.located, outcome.err = client.locateQuestion(taskCtx, session, &located)
@@ -1644,7 +1645,7 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 						*startup = newHarnessStartupOn(startup.clock)
 					}
 				}
-				restorePlan := RelayReadValue(relay, func(guard *DurableRelay) bool {
+				restorePlan := RelayReadValue(relay, func(guard *DurableRelay) core.PlanRequirement {
 					return guard.savedPlan(reload.harness)
 				})
 				applied <- reloadOutcome{runtime: runtime, restorePlan: restorePlan}
@@ -2173,10 +2174,24 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			return err
 		}
 		// A carried Plan must survive a stop before the catalogue arrives.
-		if !event.Resumed && !event.PlanCarried && hasSavedSessionMode(&relay.snapshot) {
-			next := relay.snapshot.Clone()
-			forgetSessionModes(&next)
-			if err := relay.commitSnapshot(next); err != nil {
+		if event.Plan.DecisionPending() {
+			if err := relay.holdForPlanDecision(event.Plan); err != nil {
+				return err
+			}
+		}
+		if event.Plan == core.RestorePlan && relay.snapshot.Config[core.PlanRecoveryID] != "" {
+			// A new harness may have no catalogue (Grok). Record the actual
+			// selection before retiring the portable requirement.
+			h := relay.snapshot.AcceptedLaunch.Harness
+			if err := observe(core.RelayObservationConfigurationUpdated{Key: h.PlanSelectorKey(), Value: h.PlanModeID()}); err != nil {
+				return err
+			}
+			if err := relay.commitWithRetirement([]string{core.PlanRecoveryID}, nil); err != nil {
+				return err
+			}
+		}
+		if !event.Resumed && event.Plan != core.RestorePlan {
+			if err := relay.commitWithRetirement(core.SessionModeKeys[:], nil); err != nil {
 				return err
 			}
 		}
@@ -2222,7 +2237,11 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 	case core.RuntimeEventClaudeTurnResult:
 		return relay.ClaudeTurnResult(&event.ClaudeTurnResult)
 	case core.RuntimeEventElicitationRequested:
-		return observe(core.RelayObservationElicitationRequested{Request: event.Request, Words: event.Words})
+		requested := core.RelayObservationElicitationRequested{Request: event.Request, Words: event.Words}
+		if event.DelegatedToParent {
+			return observe(requested, core.RelayObservationElicitationResolved{ElicitationID: event.Request.ID, Action: "cancel"})
+		}
+		return observe(requested)
 	case core.RuntimeEventGuardianReviewed:
 		return observe(core.RelayObservationGuardianReviewed{Review: event.Review})
 	case core.RuntimeEventElicitationResolved:
@@ -2297,7 +2316,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		delete(inFlight, event.RequestID)
 	case core.RuntimeEventCommandRejected:
 		delete(inFlight, event.RequestID)
-		_, err := relay.RecordCommandRejected(event.RequestID, event.Reason, event.Message)
+		_, err := relay.recordCommandRejected(event.RequestID, event.Reason, event.Message, event.Plan)
 		return err
 	case core.RuntimeEventCommandInterrupted:
 		delete(inFlight, event.RequestID)
@@ -2766,7 +2785,7 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		}
 		prompt := slices.Clone(blocks)
 		if claimed.HiddenPromptContext != nil {
-			prompt = slices.Insert(prompt, 0, hiddenContextBlock(*claimed.HiddenPromptContext))
+			prompt = slices.Insert(prompt, 0, core.HiddenPromptContextBlock(*claimed.HiddenPromptContext))
 		}
 		if len(claimed.QuotaInterruptedInput) > 0 {
 			retained := []acpschema.ContentBlock{relayTextBlock(core.QuotaReplayNote)}
@@ -2855,31 +2874,29 @@ func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
 
 type bootSessionConfig struct {
 	core.AcceptedSessionConfig
-	restorePlan bool
+	restorePlan core.PlanRequirement
 }
 
 func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) bootSessionConfig {
+	boot := bootSessionConfig{restorePlan: relay.savedPlan(config.Harness)}
 	if parkedMoveDiscardNativeSessionID(config) != nil && resumeSession == nil {
-		return bootSessionConfig{}
+		return boot
 	}
 	state := relay.OperationalState()
-	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: relay.savedPlan(config.Harness)}
+	boot.AcceptedSessionConfig = core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
+	return boot
 }
 
-func (r *DurableRelay) savedPlan(harness core.HarnessKind) bool {
+func (r *DurableRelay) savedPlan(harness core.HarnessKind) core.PlanRequirement {
 	state := &r.snapshot
-	key := harness.PlanSelectorKey()
-	selection := state.Config[key]
-	// collaboration_mode has no channel outside the catalogue, and a journal
-	// from a build whose fold mirrored only `mode` can hold a stale value. A
-	// seeded restore has no catalogue before its first open.
-	if key == "collaboration_mode" && len(state.ConfigOptions) > 0 {
-		selection = ""
-		if value := core.ConfigCurrentValue(state.ConfigOptions, key); value != nil {
-			selection = *value
-		}
+	if plan := core.PlanRequirement(state.Config[core.PlanRecoveryID]); plan.DecisionPending() || plan == core.RestorePlan {
+		return plan
 	}
-	return harness.IsPlanSelection(key, selection)
+	key := harness.PlanSelectorKey()
+	if selection, ok := state.ConfigInUse(key); ok && harness.IsPlanSelection(key, selection) {
+		return core.RestorePlan
+	}
+	return ""
 }
 
 // selectResumeSession is which native thread this worker should try to

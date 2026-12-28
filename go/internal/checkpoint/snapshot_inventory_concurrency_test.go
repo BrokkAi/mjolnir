@@ -60,7 +60,7 @@ func TestWorkspaceInventoryLinkedWorktreesOverlapAndKeepDiscoveryOrder(t *testin
 				runner.firstErr = errors.New("first inventory failure")
 				runner.secondErr = errors.New("second inventory failure")
 			}
-			inventory, err := workspaceInventoryScoped(runner, root.checkout, CheckoutOwnershipManaged(), core.DefaultCheckoutKey(), nil, false, false)
+			inventory, err := workspaceInventoryScoped(runner, root.checkout, CheckoutOwnershipManaged(), core.DefaultCheckoutKey(), nil, ExclusionSource{}, false)
 			if fail {
 				if !errors.Is(err, runner.firstErr) {
 					t.Fatalf("inventory error = %v, want first discovered worktree's error", err)

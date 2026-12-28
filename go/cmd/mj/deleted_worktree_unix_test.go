@@ -149,13 +149,37 @@ func TestResumeRebuildsAManagedWorktreeDeletedByHand(t *testing.T) {
 
 	// A refusal says how to go on, and the next Resume works.
 	l.succeed("resume", "--session", l.session, "--json")
-	guidance := "Go to " + l.project + " and run `git worktree unlock .mj/worktrees/" + l.session + "`, then resume again. Reference "
+	// The command is worded for the daemon's instance, so only its arguments
+	// are matched.
+	guidance := "In the repository the worktree was created from, run `git worktree unlock .mj/worktrees/" + l.session + "`. Run `"
+	trace := "trace --session " + l.session + "` on the computer that runs Mjolnir to see which repository that is. Follow this guidance, then retry the action. Reference "
 	waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
 		var told bool
-		err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM session_notices WHERE session_id=?1 AND instr(text,?2)>0)", l.session, guidance).Scan(&told)
+		err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM session_notices WHERE session_id=?1 AND instr(text,?2)>0 AND instr(text,?3)>instr(text,?2))", l.session, guidance, trace).Scan(&told)
 		return err == nil && told
-	}, "no notice says %s", guidance)
+	}, "no notice says %s ... %s", guidance, trace)
 	waitForState("error")
+	// What every viewer reads of the refusal names no path; the session's
+	// trace, which reads the daemon log, has it.
+	if traced := string(l.succeed("trace", "--session", l.session)); !strings.Contains(traced, l.project) {
+		t.Errorf("the session's trace does not name %s:\n%s", l.project, traced)
+	}
+	rows, err := db.Query("SELECT text FROM session_notices WHERE session_id=?1 AND instr(text,'worktree unlock')>0 UNION ALL SELECT last_error FROM sessions WHERE session_id=?1 AND instr(last_error,'worktree unlock')>0", l.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text, l.project) {
+			t.Errorf("viewers read %s: %s", l.project, text)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
 	git(l.project, "worktree", "unlock", ".mj/worktrees/"+l.session)
 
 	l.succeed("resume", "--session", l.session, "--json")

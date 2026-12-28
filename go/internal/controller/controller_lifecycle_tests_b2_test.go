@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -91,8 +92,8 @@ func (e *closingChildClosingExecutor) ExecuteWithStdin(command *core.CommandSpec
 	return e.Execute(command)
 }
 
-func (e *closingChildClosingExecutor) NotifyNotice(message string) {
-	e.notices.With(func(recorded *[]string) { *recorded = append(*recorded, message) })
+func (e *closingChildClosingExecutor) NotifyNotice(message l10n.Message) {
+	e.notices.With(func(recorded *[]string) { *recorded = append(*recorded, message.English()) })
 }
 
 // Hard-won: #1565: a sub-agent whose turn never settled after cancellation could not be suspended and was left in error with its worker running
@@ -416,7 +417,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	sshController := Controller{Config: sshConfig, State: sshState}
 	rawPreflight, err := sshController.SuspendPreflight("raw-session", false, false, false, newPreflightHereExecutor())
 	requireNoError(t, err)
-	if paths := rawPreflight.UntrackedDisplayPaths(); !slices.Equal(paths, []string{"scratch.txt"}) {
+	if paths := rawPreflight.UntrackedDisplayPaths(); !slices.Equal(paths, []string{"project:scratch.txt"}) {
 		t.Fatalf("untracked display paths = %q", paths)
 	}
 	if shown := rawPreflight.ShownConsent(); !reflect.DeepEqual(shown, core.SuspendConsent{}) {
@@ -697,7 +698,7 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 	if len(preflight.KeepDirs) != 1 {
 		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirs)
 	}
-	if want := keepDir; preflight.KeepDirs[0].Path != want || preflight.KeepDirs[0].Title != "This session" {
+	if want := keepDir; preflight.KeepDirs[0].Path != want || preflight.KeepDirs[0].Title != "workspace: This session" {
 		t.Fatalf("keep-dir path = %q, want %q", preflight.KeepDirs[0].Path, want)
 	}
 	if preflight.UntrackedCount() != 2 {

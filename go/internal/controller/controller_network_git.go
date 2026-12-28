@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -64,13 +65,13 @@ func networkGitRunners(executor core.CommandExecutor, backend *core.TargetsTarge
 			return "", err
 		}
 		if output.Status != 0 {
-			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, arguments[0], strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, arguments[0], core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(output.Stderr))))
 		}
 		stdout, err := stringFromUTF8(output.Stdout)
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(stdout), nil
+		return core.GitOutputLine(stdout), nil
 	}
 	git = func(arguments []string) (core.CommandOutput, error) { return run(arguments, false) }
 	checked = func(arguments []string) (string, error) { return runChecked(arguments, false) }
@@ -188,6 +189,8 @@ func (c *Controller) initializeNetworkWorkspaces(ctx context.Context, sessionID 
 			defer wg.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
+					p := async.CapturePanic(recovered)
+					slog.Error("concurrent repository initialization panicked", "session_id", sessionID, "repository_index", i, "panic", p.Error(), "stack", p.Stack)
 					errs[i] = fmt.Errorf("concurrent repository initialization panicked: %s", core.CommandThreadPanicMessage(recovered))
 				}
 			}()
@@ -297,7 +300,7 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 	// The script exits 0 whatever its probes did, so another status means the
 	// shell or the connection failed before the probes could speak.
 	if output.Status != 0 {
-		return fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		return fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(output.Stderr))))
 	}
 	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
 	answer := func(name string) (core.CommandOutput, error) {
@@ -313,13 +316,13 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 			return "", err
 		}
 		if probe.Status != 0 {
-			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, verb, strings.TrimSpace(core.LossyUTF8(probe.Stderr)))
+			return "", fmt.Errorf("repository %s: Git %s failed: %s", directory, verb, core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(probe.Stderr))))
 		}
 		stdout, err := stringFromUTF8(probe.Stdout)
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(stdout), nil
+		return core.GitOutputLine(stdout), nil
 	}
 	marker, err := answer("marker")
 	if err != nil {
@@ -538,7 +541,7 @@ func executeCommandWithTransportRetry(executor core.CommandExecutor, sessionID s
 			"session_id", sessionID, "purpose", purpose,
 			"attempt", attempts, "status", output.Status,
 			"delay_ms", uint64(delay/time.Millisecond),
-			"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+			"stderr", core.RedactGitDiagnostic(strings.TrimSpace(core.LossyUTF8(output.Stderr))))
 		if !core.SleepUnlessCancelled(delay, executor.CancellationRequested) {
 			return false, fmt.Errorf("%w while %s", core.ErrOperationCancelled, command.Purpose)
 		}
@@ -619,7 +622,11 @@ func configureWorkspaceWithoutOrigin(checked func([]string) (string, error), lau
 	if err != nil {
 		return err
 	}
-	for _, remote := range rustStrLines(remotes) {
+	names, err := core.ParseRemoteNames(remotes)
+	if err != nil {
+		return err
+	}
+	for _, remote := range names {
 		if _, err := checked([]string{"remote", "remove", remote}); err != nil {
 			return err
 		}

@@ -10,6 +10,8 @@ import {
   getProjects,
   getSubagentOptions,
   preflightNew,
+  refreshProjects,
+  sleep,
 } from '../../api/client';
 import {
   GITHUB_REPOSITORY_EXISTS,
@@ -69,7 +71,6 @@ interface BundleChoice {
   id: string;
   label: string;
   repositories: string[];
-  saved: boolean;
   search?: string;
 }
 
@@ -245,8 +246,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [attachable, mounts],
   );
 
-  const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
-
   // Latest session activity per bundle. The launch options cover stopped
   // sessions the live feed omits; the live feed keeps it current while the form
   // stays open, and `seenActivity` keeps what a session contributed after it
@@ -276,6 +275,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     return latest;
   }, [options, seenActivity, sessions]);
 
+  // Projects this form created, as the daemon saved them. A catalog read
+  // that started before a create answers without it, so they are kept apart.
+  const [createdProjects, setCreatedProjects] = useState<SavedProject[]>([]);
+
   const bundleChoices = useMemo<BundleChoice[]>(() => {
     const choices = new Map<string, BundleChoice>();
     for (const bundle of options?.bundles ?? []) {
@@ -284,10 +287,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         label: bundle.id,
         repositories: bundle.repositories.map(repository => repository.github || repository.id),
         search: [bundle.primary_repository, ...bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
       });
     }
-    for (const project of projects?.projects ?? []) {
+    for (const project of [...createdProjects, ...(projects?.projects ?? [])]) {
       const existing = choices.get(project.bundle_id);
       choices.set(project.bundle_id, {
         id: project.bundle_id,
@@ -296,11 +298,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           repository => repository.github || repository.id,
         ),
         search: [existing?.search ?? '', project.project.bundle.primary_repo, ...project.project.bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
       });
-    }
-    for (const bundle of createdBundles) {
-      if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
     }
     const defaultId = options?.default?.bundle_id;
     const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
@@ -308,11 +306,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       rank(a.id) - rank(b.id) ||
       (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
       a.label.localeCompare(b.label));
-  }, [options, projects, createdBundles, bundleActivity]);
+  }, [options, projects, createdProjects, bundleActivity]);
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
 
+  const [noGithubCredentials, setNoGithubCredentials] = useState(false);
   const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
-    undefined, requiresProjectDirectory ? null : {
+    undefined, requiresProjectDirectory ? { noGithubCredentials } : {
+      noGithubCredentials,
       bundleId,
       hasMounts: attachable && mounts.length > 0,
       // The project's repositories as this form knows them: a reload that
@@ -349,11 +349,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
   const [noProjectMemory, setNoProjectMemory] = useState(false);
   const [noGithubEvents, setNoGithubEvents] = useState(false);
-  const [noGithubCredentials, setNoGithubCredentials] = useState(false);
   const [notificationsIgnored, setNotificationsIgnored] = useState(false);
 
   const [newSource, setNewSource] = useState('');
-  const [includeProject, setIncludeProject] = useState(true);
   const [creatingBundle, setCreatingBundle] = useState(false);
   const [projectError, setProjectError] = useState('');
   const [newRepositoryOpen, setNewRepositoryOpen] = useState(false);
@@ -645,13 +643,47 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   /* Project actions                                                         */
   /* ---------------------------------------------------------------------- */
 
+  const [catalogError, setCatalogError] = useState('');
+  const catalogEpoch = useRef(0);
+  const activeRefresh = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRefresh.current?.abort(), []);
+
+  const [catalogRetrying, setCatalogRetrying] = useState(false);
+
   const refreshCatalogs = useCallback(async () => {
+    // One retry at a time: another POST would queue a second scan.
+    if (activeRefresh.current) return;
+    const controller = new AbortController();
+    activeRefresh.current = controller;
+    const { signal } = controller;
+    setCatalogError('');
+    setCatalogRetrying(true);
     try {
-      const [launch, catalog] = await Promise.all([getLaunchOptions(), getProjects()]);
-      setOptions(launch);
-      setProjects(catalog);
+      // The scan is requested once, here; everything after only reads. A
+      // bundle change decides whether a read's data is applied, but an error
+      // is never stale: it is this retry's result.
+      let epoch = catalogEpoch.current;
+      let catalog = await refreshProjects(true, signal);
+      while (!signal.aborted) {
+        if (epoch === catalogEpoch.current && catalog.status.state !== 'refreshing') {
+          const launch = await getLaunchOptions(signal);
+          if (epoch === catalogEpoch.current) {
+            setOptions(launch);
+            setProjects(catalog);
+            return;
+          }
+        } else if (catalog.status.state === 'refreshing') {
+          // Match the terminal dashboard in go/internal/cli/dashboard_actions.go.
+          await sleep(250, signal);
+        }
+        epoch = catalogEpoch.current;
+        catalog = await getProjects(signal);
+      }
     } catch (error) {
-      setProjectError(describe(error));
+      if (!signal.aborted) setCatalogError(describe(error));
+    } finally {
+      activeRefresh.current = null;
+      setCatalogRetrying(false);
     }
   }, []);
 
@@ -660,6 +692,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       setProjectError('');
       try {
         await deleteBundle(id);
+        catalogEpoch.current++;
         setOptions(current =>
           current ? { ...current, bundles: current.bundles.filter(bundle => bundle.id !== id) } : current,
         );
@@ -668,7 +701,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             ? { ...current, projects: current.projects.filter(project => project.bundle_id !== id) }
             : current,
         );
-        setCreatedBundles(current => current.filter(bundle => bundle.id !== id));
+        setCreatedProjects(current => current.filter(project => project.bundle_id !== id));
         if (bundleId === id) setBundleId('');
       } catch (error) {
         setProjectError(describe(error));
@@ -677,12 +710,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [bundleId],
   );
 
-  const addSavedProject = useCallback((saved: SavedProject) => {
+  // A create can save over a project the catalog already holds, under the
+  // same ID, so the answer also replaces that catalog entry.
+  const addCreatedProject = useCallback((created: SavedProject) => {
+    catalogEpoch.current++;
+    setCreatedProjects(current => [...current.filter(project => project.bundle_id !== created.bundle_id), created]);
     setProjects(current =>
       current
         ? {
             ...current,
-            projects: [saved, ...current.projects.filter(project => project.bundle_id !== saved.bundle_id)],
+            projects: [created, ...current.projects.filter(project => project.bundle_id !== created.bundle_id)],
           }
         : current,
     );
@@ -697,13 +734,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       const created = await createProject(request);
       setNewRepositoryOpen(false);
       if (created.project) {
-        const id = created.project.bundle_id;
-        setCreatedBundles(current => [
-          ...current.filter(bundle => bundle.id !== id),
-          { id, label: created.repository, repositories: [created.repository], saved: true },
-        ]);
-        addSavedProject(created.project);
-        setBundleId(id);
+        addCreatedProject(created.project);
+        setBundleId(created.project.bundle_id);
       } else if (created.directory) {
         // What was found out about the folder was about an empty one.
         worktreeKey.current = '';
@@ -723,7 +755,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     } finally {
       setCreatingProject(false);
     }
-  }, [addSavedProject, pushToast, runPreflight, setDirectory]);
+  }, [addCreatedProject, pushToast, runPreflight, setDirectory]);
 
   const handleCreateBundle = useCallback(async () => {
     const sources = newSource
@@ -737,29 +769,20 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     setCreatingBundle(true);
     setProjectError('');
     try {
-      const request: CreateBundleRequest =
-        sources.length === 1
-          ? { source: sources[0], include_project: includeProject }
-          : { sources, include_project: includeProject };
+      // The picker shows the project as the daemon saved it. The typed
+      // sources can hold credentials, which the daemon removes.
+      const request: CreateBundleRequest = sources.length === 1 ? { source: sources[0] } : { sources };
       const result = await createBundle(request);
-      setCreatedBundles(current => [
-        ...current.filter(bundle => bundle.id !== result.bundle_id),
-        {
-          id: result.bundle_id,
-          label: sources[0],
-          repositories: sources,
-          saved: includeProject,
-        },
-      ]);
+      if (result.notice) pushToast('info', result.notice);
+      addCreatedProject(result.project);
       setBundleId(result.bundle_id);
       setNewSource('');
-      if (result.project) addSavedProject(result.project);
     } catch (error) {
       setProjectError(describe(error));
     } finally {
       setCreatingBundle(false);
     }
-  }, [newSource, includeProject, addSavedProject]);
+  }, [newSource, addCreatedProject, pushToast]);
 
   const runDiscovery = useCallback(async (path: string) => {
     const directory = path.trim();
@@ -1006,12 +1029,17 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       {projectStatus?.state === 'failed' && (
         <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger" role="alert">
           <p>{projectStatus.errors.join('; ')}</p>
+          {catalogError && <p>{catalogError}</p>}
           <button
             type="button"
             onClick={() => void refreshCatalogs()}
-            className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs"
+            disabled={catalogRetrying}
+            aria-busy={catalogRetrying}
+            className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs disabled:opacity-60"
           >
-            <RefreshCw className="size-3.5" aria-hidden />
+            {catalogRetrying
+              ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+              : <RefreshCw className="size-3.5" aria-hidden />}
             {t('Retry project catalog')}
           </button>
         </div>
@@ -1263,14 +1291,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   className="min-w-0 rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg placeholder:text-muted/70"
                 />
               </Field>
-              <label className="flex items-center gap-2 text-sm text-fg">
-                <input
-                  type="checkbox"
-                  checked={includeProject}
-                  onChange={event => setIncludeProject(event.target.checked)}
-                />
-                {t('Save as a project in the catalog')}
-              </label>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"

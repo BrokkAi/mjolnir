@@ -482,3 +482,64 @@ func TestAProfileFileMjolnirCannotReadDoesNotStopTheSession(t *testing.T) {
 		}
 	}
 }
+
+func OmitProfilePathGrants(harness core.HarnessKind, home string, backend *core.TargetsTargetLocator) ([]string, error) {
+	return StagedProfile{harness: harness, home: home}.OmitProfilePathGrants(backend)
+}
+
+func TestDshOnlySelectedBundlePatchesLoseHostPathGrants(t *testing.T) {
+	home := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
+	const first = "node_modules/bundle/first.yml"
+	const second = "node_modules/bundle/layers/second.yml"
+	const retained = "- id: sandbox-policy\n  config: {additionalWritableRoots: [./out, !!js \"process.env.CACHE\"]}\n"
+	patch := func(roots string) string {
+		return strings.Replace(retained, "./out", roots+", ./out", 1)
+	}
+	files := map[string]string{
+		"profiles/sdk/package.json":        `{"dsh":{"profile":{"bundles":["bundle"]}}}`,
+		"node_modules/bundle/package.json": `{"dependencies":{"other":"*"},"dsh":{"bundle":{"patch":["first.yml","layers/second.yml"]}}}`,
+		first:                              patch("/shared"),
+		second:                             patch("/shared, /data"),
+		"node_modules/other/package.json":  `{"dsh":{"bundle":{"patch":"unused.yml"}}}`,
+		"node_modules/other/unused.yml":    patch("/unused"),
+	}
+	for path, content := range files {
+		writeFixture(t, filepath.Join(home, path), []byte(content))
+	}
+	ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix})
+	for _, backend := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalBare},
+		{Kind: core.TargetsTargetLocatorLocalPodman},
+		{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh},
+	} {
+		destination := t.TempDir()
+		staged, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, destination, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		if backend.Kind != core.TargetsTargetLocatorLocalBare {
+			want = []string{"/data", "/shared"}
+		}
+		for pass := range 2 {
+			got, err := staged.OmitProfilePathGrants(&backend)
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("%v pass %d omitted %q, want %q, error %v", backend.Kind, pass, got, want, err)
+			}
+			want = nil
+			for path, original := range files {
+				expected := original
+				if backend.Kind != core.TargetsTargetLocatorLocalBare && (path == first || path == second) {
+					expected = retained
+				}
+				if got := readFixture(t, filepath.Join(destination, core.DshHomeDirectory, path)); got != expected {
+					t.Errorf("%v staged %s = %q, want %q", backend.Kind, path, got, expected)
+				}
+				if got := readFixture(t, filepath.Join(home, path)); got != original {
+					t.Errorf("original %s changed to %q", path, got)
+				}
+			}
+		}
+	}
+}

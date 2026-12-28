@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -69,7 +70,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 	updates, _ := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	var cancelled atomic.Bool
-	foreground, err := updates.SessionGate.EnterForeground(context.Background(), core.LeasedRelaySession, "test reconnect lifecycle",
+	foreground, err := updates.SessionGate.EnterForeground(context.Background(), core.LeasedRelaySession, "move",
 		core.LifecycleOriginPerson, &cancelled, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +93,13 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 		}
 		view := viewRx.BorrowAndUpdate()
 		if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable &&
-			strings.Contains(view.Error.Detail(), "waiting for test reconnect lifecycle before worker recovery") {
+			strings.Contains(view.Error.Detail(), "before recovery") {
+			if got := view.Error.Detail(); got != "The relay worker is unreachable. Waiting for move to finish before recovery." {
+				t.Errorf("recovery wait should name only the blocker: %q", got)
+			}
+			if got := view.Error.In(l10n.For("fr")).Detail(); !strings.Contains(got, "déplacement") || strings.Contains(got, "move") {
+				t.Errorf("recovery wait should translate the blocker: %q", got)
+			}
 			break
 		}
 	}
@@ -206,7 +213,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		Spec:      smRestartableRelaySpec(t, relayRoot, restarted),
 		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  sourceTarget,
-			Storage:       core.SessionStoragePathsOf(sourceTarget, core.LeasedRelaySession, nil),
+			Storage:       core.SessionStoragePathsOf(sourceTarget, core.LeasedRelaySession, "", nil),
 			LaunchLocator: locator, LaunchRoot: launchRoot,
 			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte(`{}`)},
 			ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrSpec(core.NewCommandSpec("printf", []string{"%s", exitRecord}).WithPurpose("read test worker exit record"))},
@@ -242,10 +249,17 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 			detail = view.Error.Detail()
 		}
 	}
-	for _, want := range []string{host, "No space left on device", "will not be restarted until space is freed"} {
+	if strings.Contains(detail, "No space left on device") {
+		t.Fatalf("raw write error in %q", detail)
+	}
+	for _, want := range []string{host, "ran out of disk space: a write failed for lack of space"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("detail %q does not mention %q", detail, want)
 		}
+	}
+	// The transport failure behind the wait stays in the daemon log.
+	if !strings.HasSuffix(detail, "; the relay worker will not be restarted until space is freed") {
+		t.Fatalf("detail %q says more than why recovery waits", detail)
 	}
 	if runtime.GOOS == "linux" {
 		trace, err := os.ReadFile(sshTrace)

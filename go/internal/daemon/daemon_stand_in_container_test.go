@@ -148,26 +148,35 @@ func runStandInContainerWorker(args []string) (int, error) {
 
 // runStandInDocker carries out one `docker` invocation and returns its exit
 // status. It runs `exec`, and answers `container inspect` and the listing by
-// which a Windows host learns whether a container exists (Test-MjResource in
-// core/assets/host-steps.ps1) for the running container of the fixtures'
-// session. It refuses any other use of the engine, so a test that reaches the
-// container some other way fails naming the command.
+// which a host learns whether a container exists (resource_exists in
+// targets/targets_cleanup.go, Test-MjResource in core/assets/host-steps.ps1)
+// for the running container of the fixtures' session. It refuses any other
+// use of the engine, so a test that reaches the container some other way
+// fails naming the command.
 func runStandInDocker(args []string) (int, error) {
 	root, shell := os.Getenv(standInContainerRootKey), os.Getenv(standInContainerShellKey)
 	if root == "" || shell == "" {
 		return 125, fmt.Errorf("%s and %s must name the container's file system and shell", standInContainerRootKey, standInContainerShellKey)
 	}
+	container, err := core.ResourceName(core.LatchRelaySession)
+	if err != nil {
+		return 125, err
+	}
 	if len(args) == 3 && args[0] == "container" && args[1] == "inspect" {
-		fmt.Printf(`[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"running"}}]`+"\n",
-			core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
+		fmt.Printf(`[{"Id":"%064d","Name":%q,"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"running"}}]`+"\n",
+			1, container, core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
 		return 0, nil
 	}
-	if slices.Equal(args, []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}) {
-		container, err := core.ResourceName(core.LatchRelaySession)
-		if err != nil {
-			return 125, err
+	if len(args) == 6 && slices.Equal(args[:5], []string{"container", "ls", "--all", "--no-trunc", "--format"}) {
+		suffix := ""
+		switch args[5] {
+		case "{{.ID}} {{.Names}}":
+		case "{{.ID}} {{.Names}}|{{.State}}":
+			suffix = "|running"
+		default:
+			return 125, fmt.Errorf("unexpected container listing %q", args)
 		}
-		fmt.Printf("%064d %s\n", 1, container)
+		fmt.Printf("%064d %s%s\n", 1, container, suffix)
 		return 0, nil
 	}
 	if len(args) == 0 || args[0] != "exec" {

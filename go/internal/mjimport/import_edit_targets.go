@@ -204,6 +204,6 @@ func GitRootForPath(path string) (string, bool, error) {
 	if !utf8.Valid(output.Stdout) {
 		return "", false, fmt.Errorf("decode Git repository root: invalid utf-8 sequence")
 	}
-	root := strings.TrimSpace(string(output.Stdout))
+	root := core.GitOutputLine(string(output.Stdout))
 	return importCanonicalizeOr(root), true, nil
 }

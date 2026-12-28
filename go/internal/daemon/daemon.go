@@ -355,6 +355,9 @@ type RuntimeState struct {
 	fencedMoveRecovery async.Mutex[map[string]fencedMoveRecoveryState]
 	moveRetries        async.Mutex[map[string]moveRetryState]
 	loginTerminals     async.Mutex[map[string]loginInput]
+	// noticeDeliveries holds the one notice delivery owner of each session
+	// (daemon_notices.go).
+	noticeDeliveries async.Mutex[map[string]*noticeDeliveryRun]
 	// sessionTerminals is the input connections of the session terminals
 	// viewers are attached to (daemon_session_terminal.go).
 	sessionTerminals async.Mutex[map[string]*sessionTerminalLink]
@@ -566,7 +569,7 @@ func (l lifecycleKind) cancelledOnlyByItsOwner() bool {
 
 // What a refusal calls this operation, so a person told that a session is
 // busy learns which operation is holding it (#1010).
-func (l lifecycleKind) label() string {
+func (l lifecycleKind) labelText() l10n.Text {
 	switch l {
 	case lifecycleKindCreate:
 		return "create"
@@ -599,6 +602,8 @@ func (l lifecycleKind) label() string {
 	}
 	panic("unreachable lifecycle kind")
 }
+
+func (l lifecycleKind) label() string { return string(l.labelText()) }
 
 // logLabel names this operation in the log. A person reads a wake as a
 // restart, but the log must not: a failed wake once sent the search for a panic
@@ -780,6 +785,9 @@ type activeLifecycle struct {
 	closeHold       *core.CloseKindGuard
 	origin          core.LifecycleOrigin
 	moveOperationID *string
+	// Shared by Cancel acknowledgement and completion while this lifecycle
+	// still owns the session. A later Suspend can reuse the same target.
+	recordSuspendCancel func() error
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
 	restartIntent *string
 	// The bound intent is a legacy Restart fallback that a final refusal
@@ -801,7 +809,7 @@ type activeLifecycle struct {
 	// Workspace deletion consults this so it cannot race the claim.
 	resumeWorkspaceID *string
 	resumeDestination *[2]string
-	notice            *string
+	notice            *l10n.Message
 	requestKey        *string
 	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard
@@ -1033,12 +1041,17 @@ type lifecycleFailure struct {
 	// wakeBootPending: a failed wake left its launched boot pending, for the
 	// session actor to settle.
 	wakeBootPending bool
+	wakeRefused     bool
 	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
-	detail     string
-	refusal    *core.Refusal
-	reason     *sessiontypes.LifecycleFailureReason
+	// noPendingSuspension: a suspend recovery found its close already
+	// settled (errNoPendingSuspension under the refusal joined callers read).
+	noPendingSuspension bool
+	detail              string
+	cause               string
+	refusal             *core.Refusal
+	reason              *sessiontypes.LifecycleFailureReason
 }
 
 // One lifecycle operation's outcome, and the channel every waiter reads it
@@ -1101,13 +1114,17 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
+	_, wakeRefused := errors.AsType[controller.WakeRefusal](errorArg)
 	failure := lifecycleFailure{
+		wakeRefused:                wakeRefused,
+		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
 		wakeBootPending:            errors.Is(errorArg, controller.ErrWakeBootPending),
 		localStore:                 store.IsLocalFailure(errorArg),
+		noPendingSuspension:        errors.Is(errorArg, errNoPendingSuspension),
 	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
@@ -1134,7 +1151,7 @@ func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, refusal: l.refusal, reason: l.reason}
+	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason, noPendingSuspension: l.noPendingSuspension}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
@@ -1146,14 +1163,26 @@ func (l *lifecycleFailure) intoError() error {
 // included, so they are carried as values errors.As finds, not as causes whose
 // text would be repeated after it (#3023).
 type rebuiltLifecycleFailure struct {
-	detail  string
-	refusal *core.Refusal
-	reason  *sessiontypes.LifecycleFailureReason
+	detail              string
+	cause               string
+	refusal             *core.Refusal
+	reason              *sessiontypes.LifecycleFailureReason
+	noPendingSuspension bool
 }
 
 func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
 
+func (e *rebuiltLifecycleFailure) FailureCause() string {
+	if e.cause == "" {
+		return e.detail
+	}
+	return e.cause
+}
+
 func (e *rebuiltLifecycleFailure) Is(target error) bool {
+	if e.noPendingSuspension && target == errNoPendingSuspension {
+		return true
+	}
 	return e.refusal != nil && errors.Is(*e.refusal, target)
 }
 

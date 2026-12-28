@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, RefreshCw } from 'lucide-react';
 import { preflightResume } from '../../api/client';
 import {
+  isSuspendedCatalogRow,
   isSummaryRow,
   normalizeMountAccess,
   serializeAdditionalMount,
@@ -15,8 +16,10 @@ import {
 import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { activeMounts, DirectoriesLeftOut, type MountDraft, mountDrafts, MountDraftEditor, omittedSources } from '../new-session/MountsEditor';
+import { RecoveryHoldNotice, hasRecoveryHold } from '../lifecycle/ContainerUpgradeHold';
 import { RawConversionPreview } from './RawConversionPreview';
 import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
+import { destinationOf, UnlistedDestination } from '../destinationTarget';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { visiblePath } from '../../visibleText';
 
@@ -109,9 +112,9 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const [allWorkspaces, setAllWorkspaces] = useState(false);
   const [selectedId, setSelectedId] = useState(sessionId ?? '');
   useRetainedSessionDetail(selectedId || null);
-  const [profileId, setProfileId] = useState('');
-  const [targetId, setTargetId] = useState('');
-  const [queue, setQueue] = useState<ResumeQueueDisposition>('start');
+  const [selectedProfile, setSelectedProfile] = useState('');
+  const [selectedTarget, setSelectedTarget] = useState('');
+  const [selectedQueue, setQueue] = useState<ResumeQueueDisposition>('start');
   const [preflight, setPreflight] = useState<PreflightResume | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [preflightError, setPreflightError] = useState('');
@@ -144,7 +147,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const suspended = page.rows;
   const visibleSuspended = suspended.flatMap(row => {
     const live = sessionsById[row.id];
-    if (live && live.lifecycle !== 'suspended' && live.capabilities.resume !== true) return [];
+    if (live && !isSuspendedCatalogRow(live)) return [];
     return [live ?? row];
   });
   const visibleTotal = Math.max(0, page.total - (suspended.length - visibleSuspended.length));
@@ -160,10 +163,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     if (!detail || initialized.current === detail.id) return;
     initialized.current = detail.id;
     const compatible = detail.compatible_resume_targets ?? [];
-    setTargetId(
+    setSelectedTarget(
       compatible.includes(detail.target_id) ? detail.target_id : (compatible[0] ?? detail.target_id),
     );
-    setProfileId(
+    setSelectedProfile(
       meta?.profiles.some(profile => profile.id === detail.profile_id)
         ? detail.profile_id
         : (meta?.profiles[0]?.id ?? ''),
@@ -175,8 +178,19 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setOverrideMounts(false);
   }, [detail, meta]);
 
+  const retry = detail?.failed_launch_retry ? detail : undefined;
+  const queue = retry ? 'start' : selectedQueue;
+  const profileId = retry?.profile_id ?? selectedProfile;
+  const targetId = retry?.target_id ?? selectedTarget;
+  const profileOptions = retry ? [{ id: profileId, harness_kind: retry.harness_kind }] : meta?.profiles;
+  const targetOptions = !retry && detail?.compatible_resume_targets?.length
+    ? detail.compatible_resume_targets
+    : [detail?.target_id];
+  const formId = detail && !hasRecoveryHold(detail) ? detail.id : undefined;
   useEffect(() => {
-    if (!detail || !targetId) {
+    if (!formId || !targetId) {
+      setPreflightLoading(false);
+      setPreflightError('');
       setPreflight(null);
       return undefined;
     }
@@ -186,7 +200,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setPreflightLoading(true);
     setPreflightError('');
     setConversionAcknowledged(false);
-    preflightResume({ session_id: detail.id, target_id: targetId }, controller.signal)
+    preflightResume(
+      { session_id: formId, target_id: targetId, ...(profileId && { profile_id: profileId }) },
+      controller.signal,
+    )
       .then(result => {
         if (!controller.signal.aborted) setPreflight(result);
       })
@@ -202,17 +219,19 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         }
       });
     return () => controller.abort();
-  }, [detail?.id, targetId]);
+  }, [formId, targetId, profileId]);
 
   useEffect(() => () => preflightController.current?.abort(), []);
 
-  const target = meta?.targets.find(item => item.id === targetId);
+  const destination = destinationOf(meta?.targets, targetId);
+  const target = destination.target;
   const profile = meta?.profiles.find(item => item.id === profileId);
-  // Only a bare target requires a project directory. It cannot attach others.
-  const bareTarget = !!target?.requires_project_directory;
-  const attachable = target ? target.offers_attached_directories : !bareTarget;
-  const canOverrideMounts = !bareTarget && (attachable || !!detail?.additional_mounts?.length);
-  const mounts = useMemo(() => activeMounts(drafts, !attachable), [drafts, attachable]);
+  const bareTarget = destination.directories === 'none';
+  const attachable = destination.directories === 'editable';
+  const removeOnly = destination.directories === 'remove-only';
+  const canOverrideResources = !retry && target?.resource_allocation_kind === 'container';
+  const canOverrideMounts = canOverrideResources && (attachable || (removeOnly && !!detail?.additional_mounts?.length));
+  const mounts = useMemo(() => activeMounts(drafts, removeOnly), [drafts, removeOnly]);
   const replacementMounts = canOverrideMounts && overrideMounts ? mounts : undefined;
   const targetBadge = availabilityOfTarget(target);
   const profileBadge = availabilityOfProfile(profile);
@@ -224,10 +243,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const incompatible = detail?.incompatible_resume_targets ?? [];
 
   const typedSize = useMemo(
-    () => (target?.resource_allocation_kind === 'container' && overrideSize
+    () => (canOverrideResources && overrideSize
       ? readSizeEdit(size, target, 'any')
       : undefined),
-    [target, overrideSize, size],
+    [canOverrideResources, target, overrideSize, size],
   );
   const allocationError = typedSize?.error ?? '';
 
@@ -401,216 +420,226 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                 {detail.launch_error && <p className="mt-1 text-sm text-danger">{detail.launch_error}</p>}
               </div>
 
-              {detail.capabilities.resume !== true && (
-                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  {t('This session cannot be resumed from the web viewer. Use the terminal to finish recovery.')}
-                </p>
+              {hasRecoveryHold(detail) ? (
+                <RecoveryHoldNotice session={detail} actions />
+              ) : (
+                detail.capabilities.resume !== true && (
+                  <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
+                    {t('This session cannot be resumed from the web viewer. Use the terminal to finish recovery.')}
+                  </p>
+                )
               )}
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1">
-                  <label className="flex flex-col gap-1 text-xs text-muted">
-                    <span>{t('Profile')}</span>
-                    <select
-                      value={profileId}
-                      onChange={event => setProfileId(event.target.value)}
-                      className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                    >
-                      {!meta?.profiles.length && <option value="">{t('No profiles configured')}</option>}
-                      {meta?.profiles.map(item => (
-                        <option key={item.id} value={item.id}>
-                          {item.id} ({item.harness_kind})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <Badge status={profileBadge.status} reason={profileBadge.reason} />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="flex flex-col gap-1 text-xs text-muted">
-                    <span>{t('Resume target')}</span>
-                    <select
-                      value={targetId}
-                      onChange={event => setTargetId(event.target.value)}
-                      className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                    >
-                      {!detail.compatible_resume_targets?.length && <option value={detail.target_id}>{detail.target_id}</option>}
-                      {detail.compatible_resume_targets?.map(id => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <Badge status={targetBadge.status} reason={targetBadge.reason} />
-                </div>
-              </div>
-              {incompatible.length > 0 && (
-                <p className="text-xs text-muted">
-                  {tf('Not compatible with this session: %s.', incompatible.join(', '))}
-                </p>
-              )}
+              {!hasRecoveryHold(detail) && (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1">
+                      <label className="flex flex-col gap-1 text-xs text-muted">
+                        <span>{t('Profile')}</span>
+                        <select
+                          disabled={!!retry}
+                          value={profileId}
+                          onChange={event => setSelectedProfile(event.target.value)}
+                          className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                        >
+                          {!profileOptions?.length && <option value="">{t('No profiles configured')}</option>}
+                          {profileOptions?.map(item => (
+                            <option key={item.id} value={item.id}>
+                              {item.id} ({item.harness_kind})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <Badge status={profileBadge.status} reason={profileBadge.reason} />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="flex flex-col gap-1 text-xs text-muted">
+                        <span>{t('Resume target')}</span>
+                        <select
+                          disabled={!!retry}
+                          value={targetId}
+                          onChange={event => setSelectedTarget(event.target.value)}
+                          className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                        >
+                          {targetOptions.map(id => (
+                            <option key={id} value={id}>
+                              {id}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <Badge status={targetBadge.status} reason={targetBadge.reason} />
+                    </div>
+                  </div>
+                  {!retry && incompatible.length > 0 && (
+                    <p className="text-xs text-muted">
+                      {tf('Not compatible with this session: %s.', incompatible.join(', '))}
+                    </p>
+                  )}
 
-              {queuedCount > 0 && (
-                <fieldset className="flex flex-col gap-1.5 rounded-lg border border-line bg-raised p-3">
-                  <legend className="px-1 text-xs font-medium text-fg">
-                    {tn(queuedCount, '%d queued prompt', '%d queued prompts', queuedCount)}
-                  </legend>
-                  <label className="flex items-center gap-2 text-sm text-fg">
-                    <input
-                      type="radio"
-                      name="resume-queue"
-                      checked={queue === 'start'}
-                      onChange={() => setQueue('start')}
-                    />
-                    {t('Run them after resuming')}
-                  </label>
-                  <label className="flex items-center gap-2 text-sm text-fg">
-                    <input
-                      type="radio"
-                      name="resume-queue"
-                      checked={queue === 'discard'}
-                      onChange={() => setQueue('discard')}
-                    />
-                    {t('Discard them')}
-                  </label>
-                </fieldset>
-              )}
+                  {!retry && queuedCount > 0 && (
+                    <fieldset className="flex flex-col gap-1.5 rounded-lg border border-line bg-raised p-3">
+                      <legend className="px-1 text-xs font-medium text-fg">
+                        {tn(queuedCount, '%d queued prompt', '%d queued prompts', queuedCount)}
+                      </legend>
+                      <label className="flex items-center gap-2 text-sm text-fg">
+                        <input
+                          type="radio"
+                          name="resume-queue"
+                          checked={queue === 'start'}
+                          onChange={() => setQueue('start')}
+                        />
+                        {t('Run them after resuming')}
+                      </label>
+                      <label className="flex items-center gap-2 text-sm text-fg">
+                        <input
+                          type="radio"
+                          name="resume-queue"
+                          checked={queue === 'discard'}
+                          onChange={() => setQueue('discard')}
+                        />
+                        {t('Discard them')}
+                      </label>
+                    </fieldset>
+                  )}
 
-              {preflightLoading && (
-                <p className="flex items-center gap-2 text-sm text-muted" role="status">
-                  <LoaderCircle className="size-4 animate-spin" aria-hidden />
-                  {t('Checking the destination…')}
-                </p>
-              )}
-              {preflightError && (
-                <p className="text-sm text-danger" role="alert">
-                  {preflightError}
-                </p>
-              )}
-              {preflight?.kind === 'unavailable' && (
-                <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger" role="alert">
-                  <p className="font-medium">{t('This session cannot resume on that target.')}</p>
-                  <p>{preflight.detail}</p>
-                </div>
-              )}
-              {preflight?.kind === 'converting-raw-checkout' && (
-                <div className="flex flex-col gap-2">
-                  <RawConversionPreview preview={preflight.preview} />
-                  <label className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-fg">
-                    <input
-                      type="checkbox"
-                      checked={conversionAcknowledged}
-                      onChange={event => setConversionAcknowledged(event.target.checked)}
-                      className="mt-0.5"
-                    />
-                    {t('I understand this checkout will move into an isolated workspace.')}
-                  </label>
-                </div>
-              )}
-              {preflight?.kind === 'ready' && (
-                <p className="text-sm text-ok">{t("This resume keeps the session's checkout where it is.")}</p>
-              )}
+                  {preflightLoading && (
+                    <p className="flex items-center gap-2 text-sm text-muted" role="status">
+                      <LoaderCircle className="size-4 animate-spin" aria-hidden />
+                      {t('Checking the destination…')}
+                    </p>
+                  )}
+                  {preflightError && (
+                    <p className="text-sm text-danger" role="alert">
+                      {preflightError}
+                    </p>
+                  )}
+                  {preflight?.kind === 'unavailable' && (
+                    <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger" role="alert">
+                      <p className="font-medium">{t('This session cannot resume with these settings.')}</p>
+                      <p>{preflight.detail}</p>
+                    </div>
+                  )}
+                  {preflight?.kind === 'converting-raw-checkout' && (
+                    <div className="flex flex-col gap-2">
+                      <RawConversionPreview preview={preflight.preview} />
+                      <label className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-fg">
+                        <input
+                          type="checkbox"
+                          checked={conversionAcknowledged}
+                          onChange={event => setConversionAcknowledged(event.target.checked)}
+                          className="mt-0.5"
+                        />
+                        {t('I understand this checkout will move into an isolated workspace.')}
+                      </label>
+                    </div>
+                  )}
+                  {preflight?.kind === 'ready' && (
+                    <p className="text-sm text-ok">{t("This resume keeps the session's checkout where it is.")}</p>
+                  )}
 
-              {target?.resource_allocation_kind === 'container' && (
-                <details className="rounded-lg border border-line bg-raised p-3">
-                  <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Resource overrides')}</summary>
-                  <div className="mt-2 flex flex-col gap-2">
-                    <label className="flex items-center gap-2 text-sm text-fg">
-                      <input
-                        type="checkbox"
-                        checked={overrideSize}
-                        onChange={event => setOverrideSize(event.target.checked)}
-                      />
-                      {t('Override container size')}
-                    </label>
-                    {overrideSize && (
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <label className="flex flex-col gap-1 text-xs text-muted">
-                          <span>{t('CPU cores')}</span>
-                          <input
-                            type="number"
-                            min={1}
-                            step={1}
-                            value={size.cpu}
-                            onChange={event => setSize({ ...size, cpu: event.target.value })}
-                            className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1 text-xs text-muted">
-                          <span>{t('Memory (GiB)')}</span>
-                          <input
-                            type="number"
-                            min={0}
-                            step="any"
-                            value={size.memory}
-                            onChange={event => setSize({ ...size, memory: event.target.value })}
-                            className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                          />
-                        </label>
-                      </div>
-                    )}
-                    {allocationError && (
-                      <p className="text-sm text-danger" role="alert">
-                        {allocationError}
-                      </p>
-                    )}
-                    {canOverrideMounts && (
-                      <>
+                  {canOverrideResources && (
+                    <details className="rounded-lg border border-line bg-raised p-3">
+                      <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Resource overrides')}</summary>
+                      <div className="mt-2 flex flex-col gap-2">
                         <label className="flex items-center gap-2 text-sm text-fg">
                           <input
                             type="checkbox"
-                            checked={overrideMounts}
-                            onChange={event => setOverrideMounts(event.target.checked)}
+                            checked={overrideSize}
+                            onChange={event => setOverrideSize(event.target.checked)}
                           />
-                          {t('Replace additional mounts')}
+                          {t('Override container size')}
                         </label>
-                        {overrideMounts && <MountDraftEditor drafts={drafts} removeOnly={!attachable} mounts={mounts} onChange={setDrafts} />}
-                      </>
-                    )}
-                  </div>
-                </details>
-              )}
-
-              {!bareTarget && !attachable && (
-                <DirectoriesLeftOut sources={omittedSources(replacementMounts ?? detail.additional_mounts ?? [], overrideMounts ? drafts : [])} />
-              )}
-              {bareTarget && !!detail.additional_mounts?.length && (
-                <p className="whitespace-pre-wrap break-words text-xs text-muted">
-                  {tf(
-                    'A bare target cannot attach directories. The session starts without its saved directories: %s. They stay saved for a later resume in a container.',
-                    detail.additional_mounts.map(mount => visiblePath(mount.source)).join(', '),
+                        {overrideSize && (
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <label className="flex flex-col gap-1 text-xs text-muted">
+                              <span>{t('CPU cores')}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                step={1}
+                                value={size.cpu}
+                                onChange={event => setSize({ ...size, cpu: event.target.value })}
+                                className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-1 text-xs text-muted">
+                              <span>{t('Memory (GiB)')}</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                value={size.memory}
+                                onChange={event => setSize({ ...size, memory: event.target.value })}
+                                className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                              />
+                            </label>
+                          </div>
+                        )}
+                        {allocationError && (
+                          <p className="text-sm text-danger" role="alert">
+                            {allocationError}
+                          </p>
+                        )}
+                        {canOverrideMounts && (
+                          <>
+                            <label className="flex items-center gap-2 text-sm text-fg">
+                              <input
+                                type="checkbox"
+                                checked={overrideMounts}
+                                onChange={event => setOverrideMounts(event.target.checked)}
+                              />
+                              {t('Replace additional mounts')}
+                            </label>
+                            {overrideMounts && <MountDraftEditor drafts={drafts} removeOnly={removeOnly} mounts={mounts} onChange={setDrafts} />}
+                          </>
+                        )}
+                      </div>
+                    </details>
                   )}
-                </p>
-              )}
-              {bareTarget && detail.resource_allocation?.kind === 'container' && (
-                <p className="text-xs text-muted">
-                  {t('A bare target does not use a container size. The saved size stays for a later resume in a container.')}
-                </p>
-              )}
 
-              {actionError && (
-                <p className="text-sm text-danger" role="alert">
-                  {actionError}
-                </p>
-              )}
-              <button
-                type="button"
-                disabled={!canResume || resuming}
-                onClick={() => void resume()}
-                className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
-              >
-                {resuming && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-                {t('Resume session')}
-              </button>
-              {!canResume && !resuming && preflight?.kind !== 'unavailable' && (
-                <p className="text-center text-xs text-muted">
-                  {preflightLoading
-                    ? t('Waiting for the destination check.')
-                    : conversionBlocked
-                      ? t('Acknowledge the checkout conversion to resume.')
-                      : t('Choose a profile and a compatible target.')}
-                </p>
+                  <UnlistedDestination destination={destination} targetId={targetId} />
+                  {removeOnly && (
+                    <DirectoriesLeftOut sources={omittedSources(replacementMounts ?? detail.additional_mounts ?? [], !retry && overrideMounts ? drafts : [])} />
+                  )}
+                  {bareTarget && !!detail.additional_mounts?.length && (
+                    <p className="whitespace-pre-wrap break-words text-xs text-muted">
+                      {tf(
+                        'A bare target cannot attach directories. The session starts without its saved directories: %s. They stay saved for a later resume in a container.',
+                        detail.additional_mounts.map(mount => visiblePath(mount.source)).join(', '),
+                      )}
+                    </p>
+                  )}
+                  {bareTarget && detail.resource_allocation?.kind === 'container' && (
+                    <p className="text-xs text-muted">
+                      {t('A bare target does not use a container size. The saved size stays for a later resume in a container.')}
+                    </p>
+                  )}
+
+                  {actionError && (
+                    <p className="text-sm text-danger" role="alert">
+                      {actionError}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!canResume || resuming}
+                    onClick={() => void resume()}
+                    className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
+                  >
+                    {resuming && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
+                    {t('Resume session')}
+                  </button>
+                  {!canResume && !resuming && preflight?.kind !== 'unavailable' && (
+                    <p className="text-center text-xs text-muted">
+                      {preflightLoading
+                        ? t('Waiting for the destination check.')
+                        : conversionBlocked
+                          ? t('Acknowledge the checkout conversion to resume.')
+                          : t('Choose a profile and a compatible target.')}
+                    </p>
+                  )}
+                </>
               )}
             </>
           )}

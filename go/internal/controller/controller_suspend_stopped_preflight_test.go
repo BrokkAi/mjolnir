@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -34,15 +33,13 @@ func TestParkedSuspendPreflightStartsStoppedContainerBeforeProbe(t *testing.T) {
 			commands = append(commands, command.Purpose)
 			switch command.Purpose {
 			case "check for Mjolnir session container":
-				return core.CommandOutput{}, nil
+				return podmanListing(t, id, id, "exited"), nil
 			case "inspect Mjolnir session container":
 				state := "exited"
 				if running {
 					state = "running"
 				}
-				data, marshalErr := json.Marshal([]any{map[string]any{"Config": map[string]any{"Labels": map[string]any{core.ManagedLabel: "true", core.SessionLabel: id}}, "State": map[string]any{"Status": state}}})
-				requireNoError(t, marshalErr)
-				return core.CommandOutput{Stdout: data}, nil
+				return recoveryInspect(t, id, id, state), nil
 			case "start stopped Mjolnir session container":
 				if failStart {
 					return core.CommandOutput{Status: 1, Stderr: []byte("start refused")}, nil
@@ -63,7 +60,7 @@ func TestParkedSuspendPreflightStartsStoppedContainerBeforeProbe(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "start refused") {
 				t.Fatalf("start error = %v", err)
 			}
-			if len(commands) != 3 {
+			if len(commands) != 2 {
 				t.Fatalf("commands after failed start: %v", commands)
 			}
 		} else {
@@ -75,15 +72,14 @@ func TestParkedSuspendPreflightStartsStoppedContainerBeforeProbe(t *testing.T) {
 			}
 			want := []string{
 				"check for Mjolnir session container",
-				"inspect Mjolnir session container",
 				"start stopped Mjolnir session container",
 				"inspect Mjolnir session container",
 				"probe running Mjolnir session container",
 			}
-			if len(commands) < 6 || !slices.Equal(commands[:5], want) {
+			if len(commands) <= len(want) || !slices.Equal(commands[:len(want)], want) {
 				t.Fatalf("commands = %v", commands)
 			}
-			if commands[5] == "probe running Mjolnir session container" {
+			if commands[len(want)] == "probe running Mjolnir session container" {
 				t.Fatalf("expected subsequent suspend probe after recovery, got %v", commands)
 			}
 		}

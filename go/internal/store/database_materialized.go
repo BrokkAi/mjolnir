@@ -120,7 +120,7 @@ func LoadMaterializedSessionWithGeneration(sessionID string) (*core.Materialized
 // generation when its frontier is still the one the caller observed. A
 // non-nil replaceQueue replaces the queue in the same transaction.
 func AdvanceProjectionGenerationIfFrontier(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
-	return AdvanceProjectionGenerationIfFrontierWithMirror(sessionID, expectedOrdinal, expectedDigest, replaceQueue, nil)
+	return AdvanceProjectionGenerationIfFrontierWithMirror(sessionID, expectedOrdinal, expectedDigest, replaceQueue, nil, nil)
 }
 
 // MirrorMailboxSeed is the mirror mailbox a restore captured and the fields
@@ -132,7 +132,7 @@ type MirrorMailboxSeed struct {
 
 // AdvanceProjectionGenerationIfFrontierWithMirror advances a matching
 // restored frontier and reconciles its mirror mail atomically.
-func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorMailbox *MirrorMailboxSeed) (bool, error) {
+func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorMailbox *MirrorMailboxSeed, steering *core.SteeringOperation) (bool, error) {
 	var queue *[]core.MaterializedQueuedPrompt
 	if replaceQueue != nil {
 		cloned := slices.Clone(*replaceQueue)
@@ -161,7 +161,13 @@ func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedO
 		if err != nil {
 			return false, err
 		}
-		if matched && cut != nil {
+		if !matched {
+			return false, nil
+		}
+		if err := writeSessionSteering(tx, sessionID, expectedOrdinal, expectedDigest, steering); err != nil {
+			return false, err
+		}
+		if cut != nil {
 			if err := reofferMirrorMailboxEventsInTx(tx, sessionID, cut, false); err != nil {
 				return false, err
 			}
@@ -178,7 +184,9 @@ func advanceProjectionGenerationIfFrontierWith(tx *Transaction, sessionID string
 }
 
 func advanceProjectionGenerationIfFrontierWithMirrorCut(tx *Transaction, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorCutOrdinal *uint64) (bool, error) {
-	result, err := tx.Exec("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
+	result, err := tx.Exec(`UPDATE materialized_sessions SET projection_generation = projection_generation + 1,
+         harness_touch_base_ordinal = `+harnessTouchAtFrontier+`, harness_touch_base_digest = applied_event_digest
+         WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3`,
 		sessionID, expectedOrdinal, expectedDigest)
 	if err != nil {
 		return false, err
@@ -203,9 +211,11 @@ func advanceProjectionGenerationIfFrontierWithMirrorCut(tx *Transaction, session
 // exact frontier; an older or missing row leaves the caller to fall back to
 // its recovery copy.
 type ProjectedSteering struct {
-	ThroughOrdinal uint64
-	ThroughDigest  string
-	Steering       *core.SteeringOperation
+	// AcceptedOrdinal is zero when the restored hold has no local acceptance receipt.
+	AcceptedOrdinal uint64
+	ThroughOrdinal  uint64
+	ThroughDigest   string
+	Steering        *core.SteeringOperation
 }
 
 // LoadSessionSteering reads the projected steering state; nil when the
@@ -215,12 +225,40 @@ func LoadSessionSteering(sessionID string) (*ProjectedSteering, error) {
 }
 
 func loadSessionSteeringFrom(path string, sessionID string) (*ProjectedSteering, error) {
-	connection, done, err := openReadSnapshot(path)
+	tx, done, err := openReadSnapshot(path)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	return readSessionSteering(connection, sessionID)
+	projected, err := readSessionSteering(tx, sessionID)
+	if err != nil || projected == nil || projected.Steering == nil || !projected.Steering.HoldsQueue() {
+		return projected, err
+	}
+	// Read the steer's acceptance at the same snapshot, including after a
+	// settlement has removed it from the set of unfinished commands.
+	receipt, err := loadPromptAcceptanceStateWith(tx, sessionID, projected.Steering.CommandID)
+	if err != nil {
+		return nil, err
+	}
+	if accepted, ok := receipt.(CommandSubmissionStateAccepted); ok {
+		projected.AcceptedOrdinal = accepted.Value
+	}
+	return projected, nil
+}
+
+func writeSessionSteering(tx *Transaction, sessionID string, ordinal uint64, digest string, steering *core.SteeringOperation) error {
+	steeringJSON, err := databaseMarshalJSON(steering)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(session_id) DO UPDATE SET
+             through_ordinal = excluded.through_ordinal,
+             through_digest = excluded.through_digest,
+             steering_json = excluded.steering_json`,
+		sessionID, ordinal, digest, string(steeringJSON))
+	return err
 }
 
 func readSessionSteering(connection Queryer, sessionID string) (*ProjectedSteering, error) {
@@ -372,11 +410,13 @@ func loadMaterializedSessionSummaryFrom(path string, sessionID string) (*core.Ma
 	if conversationStart != nil {
 		after = *conversationStart
 	}
-	agentPosition, agentText, hasAgent, err := lastMaterializedAgentMessageIn(connection, sessionID, after, nil, nil)
+	agentWritten, agentText, hasAgent, err := lastMaterializedAgentMessageIn(connection, sessionID, after, nil)
 	if err != nil {
 		return nil, err
 	}
-	followsUser := hasAgent && (!hasUser || agentPosition > userPosition)
+	// A reply that began before the last prompt and was written after it
+	// follows the prompt.
+	followsUser := hasAgent && (!hasUser || agentWritten > userPosition)
 	agentOrdinals, interruptionOrdinals, err := readMaterializedUnreadOrdinals(connection, sessionID)
 	if err != nil {
 		return nil, err
@@ -578,23 +618,26 @@ func lastMaterializedTurnStart(connection Queryer, sessionID string) (*uint64, e
 	return &position, nil
 }
 
-// lastMaterializedAgentMessageWithin is the newest nonempty agent message
-// inside one turn, flattened to text.
+// lastMaterializedAgentMessageWithin is the turn's message, flattened to
+// text: the reply written last among those that began after afterPosition
+// and were complete at throughPosition.
 //
 // The turn is a span, not a starting point. A harness can put an agent
 // message in the transcript after the turn it answered has ended — a resume
 // notice is one — and reading everything after the turn's start would return
 // that notice as the turn's answer.
 func lastMaterializedAgentMessageWithin(connection Queryer, sessionID string, afterPosition uint64, throughPosition uint64) (*string, error) {
-	_, text, ok, err := lastMaterializedAgentMessageIn(connection, sessionID, afterPosition, &throughPosition, nil)
+	_, text, ok, err := lastMaterializedAgentMessageIn(connection, sessionID, afterPosition, &throughPosition)
 	if err != nil || !ok {
 		return nil, err
 	}
 	return &text, nil
 }
 
-func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterPosition uint64, throughPosition *uint64, throughOrdinal *uint64) (uint64, string, bool, error) {
-	item, err := lastMaterializedAgentItemIn(connection, sessionID, afterPosition, throughPosition, throughOrdinal)
+// lastMaterializedAgentMessageIn is lastMaterializedAgentItemIn's reply as
+// text, with the ordinal it was last written at.
+func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterPosition uint64, through *uint64) (uint64, string, bool, error) {
+	item, err := lastMaterializedAgentItemIn(connection, sessionID, afterPosition, through, core.MaterializedChunksText)
 	if err != nil || item == nil {
 		return 0, "", false, err
 	}
@@ -602,7 +645,7 @@ func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterP
 	if !ok {
 		return 0, "", false, nil
 	}
-	return item.Position, core.MaterializedChunksText(agent.Chunks), true, nil
+	return item.Seq(), core.MaterializedChunksText(agent.Chunks), true, nil
 }
 
 // scanStoredTranscriptItem reads the stable_id, position,
@@ -642,27 +685,51 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 	return items, nil
 }
 
-// lastMaterializedAgentItemIn is the newest transcript item in the span that
-// carries content chunks with text. SQL keeps items with a nonblank text chunk; an agent message whose text
-// draws nothing (only an escape sequence or bidirectional marks) is passed
-// over here, as the worker's local report passes it over, so it never hides
-// the reply before it.
-func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, throughPosition *uint64, throughOrdinal *uint64) (*core.TranscriptItem, error) {
+// lastMaterializedAgentItemIn is the reply written last: of the agent
+// messages with visible text that began after afterPosition and were complete
+// at through (every one, when through is nil), the one whose latest content
+// ordinal is greatest. Every store surface that names a turn's or a session's
+// message asks this.
+//
+// A message keeps the position where it began, though the transcript joins
+// every later fragment of its message ID into it, so a reply that resumed
+// after a later one is still the reply written last. The latest content
+// ordinal advances on every chunk, including one that draws nothing, and the
+// store keeps no ordinal of the last chunk that drew: a trailing chunk that
+// draws nothing can make an earlier reply the one written last. Only the
+// worker sees each chunk; it names the turn's reply exactly where it reports
+// one.
+//
+// A message whose text draws nothing (only white space, an escape sequence
+// or bidirectional marks) is passed over, as the worker's local report passes
+// it over, so it never hides the reply before it. A message that began before
+// afterPosition, or was written after through, holds text from outside the
+// span that cannot be cut at the bound, so it is never the span's message.
+//
+// update_ordinal is the latest content ordinal of an agent message, and the
+// order and bounds read it so the query walks the update-ordinal index from
+// through down and stops at the first reply with text.
+//
+// replyText is the text of a message's chunks that is judged:
+// core.MaterializedChunksText counts every chunk, and
+// core.MaterializedReplyText counts text chunks only, as the worker does when
+// it names a turn's reply.
+func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, through *uint64, replyText func([]json.RawMessage) string) (*core.TranscriptItem, error) {
+	// SQLite integers are signed 64-bit; an ordinal never exceeds that.
+	bound := uint64(math.MaxInt64)
+	if through != nil {
+		bound = *through
+	}
 	rows, err := connection.Query(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json
              FROM materialized_transcript_items
              WHERE session_id = ?1
+               AND update_ordinal > ?2
+               AND update_ordinal <= ?3
                AND position > ?2
-               AND (?3 IS NULL OR position <= ?3)
-               AND (?4 IS NULL OR latest_content_event_ordinal <= ?4)
-               AND latest_content_event_ordinal IS NOT NULL
+               AND item_kind = 'agent'
                AND EXISTS (
                    SELECT 1 FROM json_each(
-                       CASE
-                           WHEN latest_content_event_ordinal IS NOT NULL
-                               AND json_valid(body_json)
-                           THEN body_json
-                           ELSE '{}'
-                       END,
+                       CASE WHEN json_valid(body_json) THEN body_json ELSE '{}' END,
                        '$.chunks'
                    ) AS chunk
                    WHERE json_extract(chunk.value, '$.content.type') IS NOT NULL
@@ -671,7 +738,7 @@ func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosi
                          OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> ''
                      )
                )
-             ORDER BY position DESC, stable_id DESC`, sessionID, afterPosition, throughPosition, throughOrdinal)
+             ORDER BY update_ordinal DESC, position DESC, stable_id DESC`, sessionID, afterPosition, bound)
 	if err != nil {
 		return nil, err
 	}
@@ -681,10 +748,9 @@ func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosi
 		if err != nil {
 			return nil, err
 		}
-		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && core.VisibleTextBlank(core.MaterializedChunksText(agent.Chunks)) {
-			continue
+		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !core.VisibleTextBlank(replyText(agent.Chunks)) {
+			return item, nil
 		}
-		return item, nil
 	}
 	return nil, rows.Err()
 }
@@ -764,49 +830,102 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 	panic("unexpected prompt acceptance state")
 }
 
-// LoadMaterializedSessionWithSettledCommands loads a projection and its
-// generation together with the subset of commandIDs that reached a terminal
-// outcome at or before its frontier: completion, rejection, interruption or
-// removal from the queue. One read snapshot holds all three, so every
-// settlement returned is already part of the returned projection.
-func LoadMaterializedSessionWithSettledCommands(sessionID string, commandIDs []string) (*core.MaterializedSession, uint64, map[string]struct{}, error) {
+// CutCommand identifies a command open or just settled at a projection cut.
+type CutCommand struct {
+	CommandID string
+	Kind      core.RelayCommandKind
+}
+
+// MaterializedCut is a projection read together with what its commands have
+// done, all from one read snapshot, so every settlement returned is already
+// part of Projection.
+type MaterializedCut struct {
+	Projection *core.MaterializedSession
+	Generation uint64
+	// Settled is the subset of the requested command IDs that reached a
+	// terminal outcome at or before the projection's frontier: completion,
+	// rejection, interruption or removal from the queue.
+	Settled map[string]struct{}
+	// Unfinished lists the commands accepted at or before the frontier with
+	// no terminal outcome at or before it and a known kind, in acceptance
+	// order: the complement of Settled at the frontier. Rows written before
+	// revision 238 have no kind and are not listed.
+	Unfinished []CutCommand
+	// AtFrontier identifies commands finished by the last event. A retry
+	// can use them to recognize a synthetic settlement at the frontier.
+	AtFrontier []CutCommand
+	// HarnessTouchOrdinal is the ordinal of the last projected event that may
+	// have reached the harness, as of the projection's frontier
+	// (harnessTouchAt).
+	HarnessTouchOrdinal uint64
+}
+
+// LoadMaterializedCut reads a session's projection and generation, which of
+// commandIDs have settled, and the commands still unfinished. It returns a
+// nil Projection when the session has none.
+func LoadMaterializedCut(sessionID string, commandIDs []string) (*MaterializedCut, error) {
 	encoded, err := json.Marshal(nonNilSlice(commandIDs))
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	tx, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	defer done()
 	projection, err := loadMaterializedSessionWith(tx, sessionID)
 	if err != nil || projection == nil {
-		return nil, 0, nil, err
+		return &MaterializedCut{}, err
 	}
 	generation, err := generationWith(tx, sessionID)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
+	}
+	cut := &MaterializedCut{Projection: projection, Generation: generation, Settled: map[string]struct{}{}}
+	if err := tx.QueryRow("SELECT "+harnessTouchAtFrontier+" FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&cut.HarnessTouchOrdinal); err != nil {
+		return nil, err
 	}
 	rows, err := tx.Query(`SELECT command_id FROM materialized_accepted_commands
  WHERE session_id = ?1 AND discarded = 0 AND terminal_ordinal <= ?2
  AND command_id IN (SELECT value FROM json_each(?3))`,
 		sessionID, projection.AppliedEventOrdinal, string(encoded))
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	defer rows.Close()
-	settled := map[string]struct{}{}
 	for rows.Next() {
 		var commandID string
 		if err := rows.Scan(&commandID); err != nil {
-			return nil, 0, nil, err
+			return nil, err
 		}
-		settled[commandID] = struct{}{}
+		cut.Settled[commandID] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
-	return projection, generation, settled, nil
+	commands, err := tx.Query(`SELECT command_id, command_kind, terminal_ordinal FROM materialized_accepted_commands
+ WHERE session_id = ?1 AND discarded = 0 AND (terminal_ordinal IS NULL OR terminal_ordinal >= ?2) AND accepted_ordinal <= ?2
+ AND command_kind IS NOT NULL ORDER BY accepted_ordinal, command_id`,
+		sessionID, projection.AppliedEventOrdinal)
+	if err != nil {
+		return nil, err
+	}
+	defer commands.Close()
+	for commands.Next() {
+		var command CutCommand
+		var kind string
+		var terminal *uint64
+		if err := commands.Scan(&command.CommandID, &kind, &terminal); err != nil {
+			return nil, err
+		}
+		command.Kind = core.RelayCommandKind(kind)
+		if terminal != nil && *terminal == projection.AppliedEventOrdinal {
+			cut.AtFrontier = append(cut.AtFrontier, command)
+		} else {
+			cut.Unfinished = append(cut.Unfinished, command)
+		}
+	}
+	return cut, commands.Err()
 }
 
 func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
@@ -1067,20 +1186,6 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 	return CommandSubmissionStatePending{}, nil
 }
 
-// LoadMaterializedAgentMessageThrough is the newest agent message whose
-// content was complete at event ordinal through: what a ReadThrough
-// notification dismissal names. One query, so the bound and the read are one
-// decision and a newer reply cannot answer for an older card.
-func LoadMaterializedAgentMessageThrough(sessionID string, through uint64) (string, bool, error) {
-	connection, err := openReader(DatabasePath())
-	if err != nil {
-		return "", false, err
-	}
-	defer connection.Close()
-	_, text, ok, err := lastMaterializedAgentMessageIn(connection, sessionID, 0, nil, &through)
-	return text, ok, err
-}
-
 func LoadMaterializedAgentItemThrough(sessionID string, through uint64) (*core.TranscriptItem, error) {
 	connection, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
@@ -1090,33 +1195,40 @@ func LoadMaterializedAgentItemThrough(sessionID string, through uint64) (*core.T
 	return MaterializedAgentItemThrough(connection, sessionID, through)
 }
 
-// MaterializedAgentItemThrough is the newest agent message of the turn that
-// completed at through, bounded to that turn: a turn that left no text has
-// none, never an earlier turn's. Every reader of a notification entry without
-// a message id asks this.
+// MaterializedAgentItemThrough is the message of the turn that completed at
+// through, bounded to that turn: a turn that left no text has none, never an
+// earlier turn's. Every reader of a notification entry without a message id
+// asks this.
 func MaterializedAgentItemThrough(connection Queryer, sessionID string, through uint64) (*core.TranscriptItem, error) {
+	start, err := materializedTurnStartThrough(connection, sessionID, through)
+	if err != nil || start == nil {
+		return nil, err
+	}
+	return lastMaterializedAgentItemIn(connection, sessionID, *start, &through, core.MaterializedChunksText)
+}
+
+// materializedTurnStartThrough is where the turn that completed at through
+// began, nil when no turn completed exactly there.
+func materializedTurnStartThrough(connection Queryer, sessionID string, through uint64) (*uint64, error) {
 	var historicalStart *uint64
 	err := connection.QueryRow(`SELECT turn_start_position FROM session_turn_usage
              WHERE session_id = ?1 AND completed_ordinal = ?2`, sessionID, through).Scan(&historicalStart)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	start := historicalStart
-	if start == nil {
-		// Restoring a canonical snapshot can supply a last outcome without
-		// its historical usage row. Its completion must match exactly too.
-		state, err := readMaterializedTurnState(connection, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		if state != nil && state.LastTurnOutcome != nil && state.LastTurnOutcome.CompletedOrdinal == through {
-			start = state.LastTurnOutcome.TurnStartPosition
-		}
+	if historicalStart != nil {
+		return historicalStart, nil
 	}
-	if start == nil {
-		return nil, nil
+	// Restoring a canonical snapshot can supply a last outcome without its
+	// historical usage row. Its completion must match exactly too.
+	state, err := readMaterializedTurnState(connection, sessionID)
+	if err != nil {
+		return nil, err
 	}
-	return lastMaterializedAgentItemIn(connection, sessionID, *start, &through, &through)
+	if state != nil && state.LastTurnOutcome != nil && state.LastTurnOutcome.CompletedOrdinal == through {
+		return state.LastTurnOutcome.TurnStartPosition, nil
+	}
+	return nil, nil
 }
 
 // LoadMaterializedTranscriptItem: whether the stored projection holds a
@@ -2964,7 +3076,7 @@ func SaveMaterializedSession(materialized *core.MaterializedSession) error {
 
 // SaveRestoredMaterializedSession installs a restored projection and its
 // mirror mailbox cut in one transaction.
-func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, preserveQueue bool, mirrorMailbox *MirrorMailboxSeed) error {
+func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, preserveQueue bool, mirrorMailbox *MirrorMailboxSeed, steering *core.SteeringOperation) error {
 	if err := materialized.Validate(); err != nil {
 		return err
 	}
@@ -3000,6 +3112,9 @@ func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, pre
 			mirrorCutOrdinal = &ordinal
 		}
 		if err := writeMaterializedSessionWithMirrorCut(tx, &materializedCopy, preserveQueue, true, mirrorCutOrdinal); err != nil {
+			return unitResult{}, err
+		}
+		if err := writeSessionSteering(tx, materializedCopy.SessionID, materializedCopy.AppliedEventOrdinal, materializedCopy.AppliedEventDigest, steering); err != nil {
 			return unitResult{}, err
 		}
 		if cut != nil {
@@ -3231,17 +3346,7 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 	}
 	// The baseline carries the worker's full operational state at this cut, so
 	// its steering is known even when no steering event was projected yet.
-	steeringJSON, err := databaseMarshalJSON(baseline.State.Steering)
-	if err != nil {
-		return false, err
-	}
-	if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(session_id) DO UPDATE SET
-             through_ordinal = excluded.through_ordinal,
-             through_digest = excluded.through_digest,
-             steering_json = excluded.steering_json`,
-		materialized.SessionID, baseline.State.LatestOrdinal, baseline.State.LatestDigest, string(steeringJSON)); err != nil {
+	if err := writeSessionSteering(tx, materialized.SessionID, baseline.State.LatestOrdinal, baseline.State.LatestDigest, baseline.State.Steering); err != nil {
 		return false, err
 	}
 	var turnID *uint64
@@ -3264,6 +3369,26 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 	return true, nil
 }
 
+// harnessTouchAt is the SQL for the ordinal of the last projected event that
+// may have reached the harness, as of the frontier whose digest is the SQL
+// expression digest. A projection page records it with the frontier it
+// reached (harness_touch_ordinal, harness_touch_digest); an install pins the
+// value at the frontier it lands on (harness_touch_base_ordinal,
+// harness_touch_base_digest), so rolling a projection back to that frontier
+// returns its value. A frontier neither recorded, which a store from before
+// revision 239 or an older daemon leaves, counts every event through it:
+// fallback is that frontier's ordinal. Like a generation advance, an equal
+// ordinal and digest is taken as the same history (the digest covers the
+// ordinal).
+func harnessTouchAt(digest, fallback string) string {
+	return fmt.Sprintf(`CASE WHEN materialized_sessions.harness_touch_digest = %[1]s THEN materialized_sessions.harness_touch_ordinal
+     WHEN materialized_sessions.harness_touch_base_digest = %[1]s THEN materialized_sessions.harness_touch_base_ordinal
+     ELSE %[2]s END`, digest, fallback)
+}
+
+// harnessTouchAtFrontier is harnessTouchAt for the row's own frontier.
+var harnessTouchAtFrontier = harnessTouchAt("materialized_sessions.applied_event_digest", "materialized_sessions.applied_event_ordinal")
+
 // ProjectionPage is one relay page being applied inside a single write
 // transaction. The relay retains everything past the last acknowledgement,
 // so a page that fails part-way rolls back to the previous durable frontier
@@ -3277,10 +3402,13 @@ type ProjectionPage struct {
 	// forms never become new mail.
 	inputRequiredEventFrontier uint64
 	operatorAwayEventFrontier  uint64
-	dirty                      bool
-	mailboxChanged             bool
-	reportChanged              bool
-	pending                    core.MaterializedSessionMutation
+	// harnessTouchOrdinal is the ordinal of the last event that may have
+	// reached the harness (core.MaterializedSessionMutation.OutsideHarness).
+	harnessTouchOrdinal uint64
+	dirty               bool
+	mailboxChanged      bool
+	reportChanged       bool
+	pending             core.MaterializedSessionMutation
 	// pendingTranscript is keyed by stable id; Flush writes it in key order,
 	// as Rust's BTreeMap iterates.
 	pendingTranscript map[string]*pendingTranscriptMutation
@@ -3298,7 +3426,6 @@ type ProjectionPage struct {
 	// it.
 	steering         *core.SteeringOperation
 	steeringKnown    bool
-	steeringObserved bool // false once an event has been applied without its steering transition
 	queuedCommandIDs []string
 }
 
@@ -3315,8 +3442,9 @@ type pendingAPIEvent struct {
 }
 
 // Apply applies the projection effects of the next relay event to the open
-// page. The event must continue the chain the page has reached so far, which
-// is the persisted frontier plus every event already applied to this page.
+// page, including its steering transition (mutation.Steering). The event
+// must continue the chain the page has reached so far, which is the
+// persisted frontier plus every event already applied to this page.
 func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
 	if eventOrdinal == 0 {
 		return 0, errors.New("relay event ordinal must be positive")
@@ -3546,19 +3674,42 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		}
 		p.pendingEvents = append(p.pendingEvents, pendingAPIEvent{recordedAtMs: recordedAtMs, event: event})
 	}
+	outsideHarness := mutation.OutsideHarness
+	if mutation.StartedCommandID != "" {
+		kind, err := p.acceptedCommandKind(mutation.StartedCommandID)
+		if err != nil {
+			return 0, err
+		}
+		outsideHarness = core.RelayCommandKindRunsOutsideHarness(kind)
+	}
 	p.appliedOrdinal = eventOrdinal
 	p.appliedDigest = eventDigest
-	// The caller must follow with ApplySteering before the page flushes, or
-	// the sidecar stays at its previous frontier.
-	p.steeringObserved = false
+	if !outsideHarness {
+		p.harnessTouchOrdinal = max(p.harnessTouchOrdinal, eventOrdinal)
+	}
+	// After the queue update, so a queue removal in the same event resolves
+	// a hold.
+	p.applySteering(mutation.Steering)
 	p.dirty = true
 	return core.ProjectionApplyOutcomeApplied, nil
 }
 
-// ApplySteering folds one event's steering transition into the page. Call
-// after Apply so a queue removal in the same event resolves a hold.
-func (p *ProjectionPage) ApplySteering(transition core.SteeringEvent) {
-	p.steeringObserved = true
+// ApplyUnreadable applies the tombstone of an event the worker could not
+// read. Whatever steering transition that event carried is lost, so the page
+// forgets the steering state; it stays unknown until a later transition
+// states it again.
+func (p *ProjectionPage) ApplyUnreadable(eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
+	outcome, err := p.Apply(eventOrdinal, previousEventDigest, eventDigest, mutation)
+	if err != nil || outcome != core.ProjectionApplyOutcomeApplied {
+		return outcome, err
+	}
+	p.steering, p.steeringKnown = nil, false
+	return outcome, nil
+}
+
+// applySteering folds one event's steering transition (nil for none) into
+// the page.
+func (p *ProjectionPage) applySteering(transition core.SteeringEvent) {
 	if transition != nil {
 		// An unconfirmed delivery or interrupted steer names an operation
 		// this projection never saw queued (its state predates the
@@ -3575,6 +3726,33 @@ func (p *ProjectionPage) ApplySteering(transition core.SteeringEvent) {
 		p.steering = core.SteeringEventApply(transition, p.steering)
 	}
 	p.steering = core.SteeringEventFinalize(p.steering, p.queuedCommandIDs)
+}
+
+// acceptedCommandKind is the kind the page's session accepted a command
+// with: this page's latest acceptance of it, else its stored row. It is empty
+// when the kind is not known, as for a row written before revision 238.
+func (p *ProjectionPage) acceptedCommandKind(commandID string) (core.RelayCommandKind, error) {
+	for _, accepted := range slices.Backward(p.pending.AcceptedCommands) {
+		if accepted.CommandID == commandID {
+			return accepted.Kind, nil
+		}
+	}
+	var kind sql.NullString
+	err := p.transaction.QueryRow("SELECT command_kind FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0",
+		p.sessionID, commandID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return core.RelayCommandKind(kind.String), nil
+}
+
+// HarnessTouchOrdinal is the ordinal of the last event, committed or applied
+// to this page, that may have reached the harness.
+func (p *ProjectionPage) HarnessTouchOrdinal() uint64 {
+	return p.harnessTouchOrdinal
 }
 
 // SetResolvedTitle publishes a session title with the same SQLite commit as
@@ -3702,7 +3880,11 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	for _, accepted := range p.pending.AcceptedCommands {
-		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES (?1, ?2, ?3, ?4, NULL, 0) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest); err != nil {
+		var kind any
+		if accepted.Kind != "" {
+			kind = string(accepted.Kind)
+		}
+		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded, command_kind) VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0, command_kind=excluded.command_kind", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest, kind); err != nil {
 			return err
 		}
 	}
@@ -3751,18 +3933,8 @@ func (p *ProjectionPage) Flush() error {
 			return err
 		}
 	}
-	if p.steeringKnown && p.steeringObserved {
-		steering, err := databaseMarshalJSON(p.steering)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(session_id) DO UPDATE SET
-                     through_ordinal = excluded.through_ordinal,
-                     through_digest = excluded.through_digest,
-                     steering_json = excluded.steering_json`,
-			sessionID, p.appliedOrdinal, p.appliedDigest, string(steering)); err != nil {
+	if p.steeringKnown {
+		if err := writeSessionSteering(tx, sessionID, p.appliedOrdinal, p.appliedDigest, p.steering); err != nil {
 			return err
 		}
 	}
@@ -3776,9 +3948,11 @@ func (p *ProjectionPage) Flush() error {
                  applied_event_ordinal = ?3,
                  applied_event_digest = ?4,
                  input_required_event_frontier = max(input_required_event_frontier, ?3),
-                 operator_away_event_frontier = max(operator_away_event_frontier, ?3)
+                 operator_away_event_frontier = max(operator_away_event_frontier, ?3),
+                 harness_touch_ordinal = ?6,
+                 harness_touch_digest = ?4
              WHERE session_id = ?1`,
-		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastMessageAtMs)
+		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastMessageAtMs, p.harnessTouchOrdinal)
 	return err
 }
 
@@ -3848,9 +4022,11 @@ func loadProjectionPage(transaction *Transaction, sessionID string, expectedGene
 		return nil, err
 	}
 	page := &ProjectionPage{sessionID: sessionID, transaction: transaction, pendingTranscript: map[string]*pendingTranscriptMutation{}}
-	err := transaction.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, input_required_event_frontier, operator_away_event_frontier
+	err := transaction.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, input_required_event_frontier, operator_away_event_frontier,
+                 `+harnessTouchAtFrontier+`
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
-		Scan(&page.appliedOrdinal, &page.appliedDigest, &page.inputRequiredEventFrontier, &page.operatorAwayEventFrontier)
+		Scan(&page.appliedOrdinal, &page.appliedDigest, &page.inputRequiredEventFrontier, &page.operatorAwayEventFrontier,
+			&page.harnessTouchOrdinal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
@@ -3885,7 +4061,6 @@ func loadProjectionPage(transaction *Transaction, sessionID string, expectedGene
 	for _, prompt := range queued {
 		page.queuedCommandIDs = append(page.queuedCommandIDs, prompt.CommandID)
 	}
-	page.steeringObserved = true
 	return page, nil
 }
 
@@ -3978,7 +4153,9 @@ func decodeTranscriptBody(bodyJSON string, sessionID string) (core.TranscriptBod
 
 // LoadContinuationEvidence reads complete authorization and recent replies
 // in one consistent snapshot. Runs on the continuation service's blocking
-// pool, never a render/event loop.
+// pool, never a render/event loop. The items it reads are those of the
+// frontier (ordinal, digest): each change to them applies an event, which
+// moves the frontier. A refusal they decide is a transcript.EvidenceRefusal.
 func LoadContinuationEvidence(sessionID string, ordinal uint64, digest string) (core.ContinuationEvidence, error) {
 	return loadContinuationEvidenceFrom(DatabasePath(), sessionID, ordinal, digest)
 }
@@ -4021,7 +4198,7 @@ func loadContinuationEvidenceFrom(path string, sessionID string, ordinal uint64,
 			// Refuse exceptionally large source messages rather than clip
 			// consent.
 			if len(bodyJSON) > 1024*1024 {
-				yield(nil, errors.New("continuation source message exceeds budget"))
+				yield(nil, transcript.RefuseEvidence(errors.New("continuation source message exceeds budget")))
 				return
 			}
 			body, err := decodeTranscriptBody(bodyJSON, sessionID)
@@ -4072,6 +4249,7 @@ type ProjectedMailboxDelivery struct {
 	CreatedAtMs      *uint64
 	SenderSessionID  *string
 	FromParent       bool
+	WakesRecipient   bool `json:"-"` // The outbox still requests an unpark.
 	DeliveryPath     *core.ProjectedMailboxPath
 	Status           core.ProjectedMailboxStatus
 	CarrierCommandID *string
@@ -4445,13 +4623,13 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	}
 	type outboxRow struct {
 		eventKey                                string
-		accepted                                bool
+		accepted, wakesRecipient                bool
 		failure                                 *string
 		acceptedOrdinal                         *uint64
 		created, bodyType, senderType, senderID any
 	}
 	outboxRows, err := valuesQueryMap(connection,
-		`SELECT event_key, accepted_at IS NOT NULL, failure, accepted_ordinal,
+		`SELECT event_key, accepted_at IS NOT NULL, unpark AND accepted_at IS NULL, failure, accepted_ordinal,
 		 CASE json_type(event_json, '$.created_at_ms') WHEN 'integer' THEN json_extract(event_json, '$.created_at_ms') ELSE 'invalid' END,
 		 CASE json_type(event_json, '$.body')
 		      WHEN 'object' THEN CASE json_type(event_json, '$.body.type') WHEN 'text' THEN json_extract(event_json, '$.body.type') ELSE 1 END
@@ -4461,7 +4639,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		FROM mailbox_outbox WHERE target_session_id=?1`,
 		[]any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
 			var row outboxRow
-			err := rows.Scan(&row.eventKey, &row.accepted, &row.failure, &row.acceptedOrdinal, &row.created, &row.bodyType, &row.senderType, &row.senderID)
+			err := rows.Scan(&row.eventKey, &row.accepted, &row.wakesRecipient, &row.failure, &row.acceptedOrdinal, &row.created, &row.bodyType, &row.senderType, &row.senderID)
 			return row, err
 		})
 	if err != nil {
@@ -4511,6 +4689,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 			}
 		}
 		if existing, ok := deliveries[row.eventKey]; ok {
+			existing.WakesRecipient = row.wakesRecipient
 			existing.CreatedAtMs = &createdAtMs
 			if existing.SenderSessionID == nil {
 				existing.SenderSessionID = senderSessionID
@@ -4547,6 +4726,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 			CreatedAtMs:      &createdAtMs,
 			SenderSessionID:  senderSessionID,
 			FromParent:       fromParent,
+			WakesRecipient:   row.wakesRecipient,
 			DeliveryPath:     nil,
 			Status:           status,
 			CarrierCommandID: nil,
@@ -4772,15 +4952,6 @@ func loadChildProgressSnapshotsFrom(path string, ids []string, committed *Commit
 	return snapshots, nil
 }
 
-func LastMaterializedTextAgentReplyID(sessionID string, through uint64) (string, error) {
-	connection, done, err := openReadSnapshot(DatabasePath())
-	if err != nil {
-		return "", err
-	}
-	defer done()
-	return lastMaterializedTextAgentReplyID(connection, sessionID, through)
-}
-
 // LastMaterializedTextAgentReplyIDs resolves fallback text reply IDs in one
 // read snapshot, skipping sessions whose work-complete baseline already covers
 // the candidate completion ordinal.
@@ -4812,27 +4983,14 @@ func LastMaterializedTextAgentReplyIDs(candidates map[string]uint64) (map[string
 	return replies, nil
 }
 
+// lastMaterializedTextAgentReplyID is the Work Complete fallback reply ID,
+// for when the worker named none: lastMaterializedAgentItemIn's reply in the
+// turn that completed at through and after the last context boundary,
+// counting text chunks only, as the worker does.
 func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, through uint64) (string, error) {
-	var historicalStart *uint64
-	err := connection.QueryRow(`SELECT turn_start_position FROM session_turn_usage
-             WHERE session_id = ?1 AND completed_ordinal = ?2`, sessionID, through).Scan(&historicalStart)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	start, err := materializedTurnStartThrough(connection, sessionID, through)
+	if err != nil || start == nil {
 		return "", err
-	}
-	start := historicalStart
-	if start == nil {
-		// Restoring a canonical snapshot can supply a last outcome without
-		// its historical usage row. Its completion must match exactly too.
-		state, err := readMaterializedTurnState(connection, sessionID)
-		if err != nil {
-			return "", err
-		}
-		if state != nil && state.LastTurnOutcome != nil && state.LastTurnOutcome.CompletedOrdinal == through {
-			start = state.LastTurnOutcome.TurnStartPosition
-		}
-	}
-	if start == nil {
-		return "", nil
 	}
 	boundary, err := lastMaterializedContextBoundary(connection, sessionID)
 	if err != nil {
@@ -4842,15 +5000,9 @@ func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, thro
 	if boundary != nil {
 		after = max(after, *boundary)
 	}
-	var id string
-	err = connection.QueryRow(`SELECT stable_id FROM materialized_transcript_items
- WHERE session_id = ?1 AND item_kind = 'agent' AND position > ?2 AND position <= ?3
- AND latest_content_event_ordinal IS NOT NULL AND latest_content_event_ordinal <= ?3
- AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(body_json) THEN body_json ELSE '{}' END, '$.chunks') AS chunk
- WHERE json_extract(chunk.value, '$.content.type') = 'text' AND trim(coalesce(json_extract(chunk.value, '$.content.text'), ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) <> '')
- ORDER BY latest_content_event_ordinal DESC, position DESC, stable_id DESC LIMIT 1`, sessionID, after, through).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+	item, err := lastMaterializedAgentItemIn(connection, sessionID, after, &through, core.MaterializedReplyText)
+	if err != nil || item == nil {
+		return "", err
 	}
-	return id, err
+	return item.StableID, nil
 }

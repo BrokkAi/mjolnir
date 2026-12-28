@@ -123,7 +123,10 @@ func (v *MoveSourcesRequest) UnmarshalJSON(data []byte) error {
 
 type ImportSessionMetadata struct {
 	Session core.SessionRecord `json:"session"`
-	Bundle  *ImportedBundle    `json:"bundle"`
+	// Bundle is the project the import synthesized or remapped, saved with
+	// the session. It is nil when the session uses a project the daemon
+	// already has and must still have when the session is recorded.
+	Bundle *ImportedBundle `json:"bundle"`
 }
 
 func (v ImportSessionMetadata) MarshalJSON() ([]byte, error) {
@@ -154,7 +157,8 @@ type LifecycleCompletionMoveOutcome struct {
 }
 
 type LifecycleCompletionLifecycleFailed struct {
-	Detail string
+	Detail string `json:"value"`
+	Code   string `json:"code,omitempty"`
 }
 
 type LifecycleCompletionLifecycleObservationUnavailable struct {
@@ -175,7 +179,8 @@ func (v LifecycleCompletionMoveOutcome) MarshalJSON() ([]byte, error) {
 }
 
 func (v LifecycleCompletionLifecycleFailed) MarshalJSON() ([]byte, error) {
-	return wiretypes.DaemonAdjacentValue("outcome", "value", "lifecycle_failed", v.Detail)
+	type fields LifecycleCompletionLifecycleFailed
+	return wiretypes.DaemonInternalJSON("outcome", "lifecycle_failed", fields(v))
 }
 
 func (v LifecycleCompletionLifecycleObservationUnavailable) MarshalJSON() ([]byte, error) {
@@ -200,7 +205,7 @@ func UnmarshalLifecycleCompletionJSON(data []byte) (LifecycleCompletion, error) 
 		return v, nil
 	case "lifecycle_failed":
 		var v LifecycleCompletionLifecycleFailed
-		if err := wiretypes.DaemonDecodeRequired(body, "value", &v.Detail); err != nil {
+		if err := wiretypes.DaemonDecodeStruct(data, &v, false); err != nil {
 			return nil, err
 		}
 		return v, nil

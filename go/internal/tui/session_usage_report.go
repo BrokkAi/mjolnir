@@ -19,6 +19,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -230,7 +231,7 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		return
 	}
 	if err != nil {
-		d.SetFailureNotice(l10n.F("Usage Dashboard: %s", err))
+		d.SetFailureNotice(l10n.F("Usage Dashboard: %s", client.FailureText(err)))
 	}
 	dialog, ok := openMode[ModeSessionUsageReport](d.mode)
 	if !ok {
@@ -238,9 +239,14 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 	}
 	result := &SessionUsageResult{Report: report}
 	if err != nil {
-		text := err.Error()
+		text := client.FailureText(err)
 		result = &SessionUsageResult{Error: &text}
 	} else {
+		if usageHourIdentity(dialog.hours) != usageHourIdentity(report.Hours) {
+			dialog.hourGeometry = uv.Rectangle{}
+			dialog.hourPress = nil
+			dialog.hourDragPreview = nil
+		}
 		dialog.hours = slices.Clone(report.Hours)
 		graphHours := map[int64]struct{}{}
 		for _, hour := range report.Hours {
@@ -264,7 +270,14 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		if cursor < 0 {
 			cursor = max(len(visibleHours)-1, 0)
 		}
-		dialog.form.SetSelected(UsageControlHours, cursor)
+		// Declare the chart only while the last frame drew it, so a refresh
+		// never brings back a chart the compact layout leaves out.
+		if dialog.form.IsEnabled(UsageControlHours) {
+			kind := chat.ControlKindTabs{Len: len(visibleHours), Selected: cursor, Identity: usageHourIdentity(visibleHours)}
+			dialog.form.DeclareWithEnabled(UsageControlHours, kind, len(visibleHours) > 0)
+		} else {
+			dialog.form.SetSelected(UsageControlHours, cursor)
+		}
 		profiles := map[string]struct{}{}
 		for _, profile := range report.Profiles {
 			profiles[profile] = struct{}{}
@@ -398,6 +411,10 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 	hoursFocused := dialog.form.IsFocused(UsageControlHours)
 	rowsFocused := dialog.form.IsFocused(UsageControlRows)
 	providersFocused := dialog.form.IsFocused(UsageControlProviders)
+	if dialog.form.IsEnabled(UsageControlChanges) {
+		kind := dialog.changesKind()
+		dialog.form.DeclareWithEnabled(UsageControlChanges, kind, kind.Len > 0)
+	}
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	action := dialog.combo.Route(result.Action)
@@ -1865,6 +1882,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		value := dialog.filterValue(filter.control)
 		selected := dialog.combo.Selection(filter.control, usageFilterIndex(options, value))
 		form.Declare(filter.control, chat.ControlKindComboBox{
+			Identity: chat.ListKeys(options...),
 			Len:      len(options),
 			Selected: selected,
 			Expanded: expanded,
@@ -1985,13 +2003,13 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			row := index
 			rowMap = append(rowMap, &row)
 		}
-		selected, _ := form.Selected(UsageControlChanges)
-		selected = min(selected, max(len(lines)-1, 0))
+		kind := dialog.changesKind()
 		chat.ChoiceListRenderWithRows(
 			frame,
 			uv.Rect(inner.Min.X, changesY+1, inner.Dx(), changesHeight-1),
 			lines,
-			selected,
+			kind.Selected,
+			kind.Identity,
 			rowMap,
 			nil,
 			&form.Form,
@@ -2006,6 +2024,12 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			uv.Rect(inner.Min.X, providerY, inner.Dx(), providerHeight),
 			providerLines,
 			selected,
+			chat.ListKeysOf(providerKeys, func(k *string) string {
+				if k == nil {
+					return ""
+				}
+				return "provider:" + *k
+			}),
 			providerMap,
 			nil,
 			&form.Form,
@@ -2051,6 +2075,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			filter.value,
 			options,
 			filter.selected,
+			chat.ListKeys(filter.options...),
 			filter.expanded,
 			true,
 			filter.label,
@@ -2193,7 +2218,7 @@ func renderUsageSessions(frame *chat.Frame, rowsArea uv.Rectangle, dialog *Sessi
 		key := dialog.rowKeys[selected]
 		dialog.selectedKey = &key
 	}
-	chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
+	chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, chat.ListKeysOf(dialog.rowKeys, func(k UsageRow) string { return fmt.Sprintf("%#v", k) }), rowMap, nil, &form.Form, UsageControlRows)
 }
 
 // axisTopDollars is the graph's top value: the next 1, 2, or 5 times a
@@ -2255,6 +2280,10 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 	pitch := max(available/max(len(dialog.hours), 1), 1)
 	shown := min(len(dialog.hours), available/pitch)
 	hidden := len(dialog.hours) - shown
+	if hidden != dialog.hiddenHours {
+		dialog.hourPress = nil
+		dialog.hourDragPreview = nil
+	}
 	dialog.hiddenHours = hidden
 	hours := dialog.hours[hidden:]
 	highlighted := dialog.hourDragPreview
@@ -2383,7 +2412,27 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		UsageControlHours,
 		uv.Rect(area.Min.X+gutter, area.Min.Y, shown*pitch, area.Dy()),
 		cursor,
+		usageHourIdentity(hours),
 		columns,
 		shown > 0,
 	)
+}
+
+func (d *SessionUsageDialog) changesKind() chat.ControlKindChoiceList {
+	if d.report == nil || d.report.Error != nil {
+		return chat.ControlKindChoiceList{}
+	}
+	changes := d.report.Report.RoleChanges
+	selected, _ := d.form.Selected(UsageControlChanges)
+	return chat.ControlKindChoiceList{
+		Len:      len(changes),
+		Selected: min(selected, max(len(changes)-1, 0)),
+		Identity: chat.ListKeysOf(changes, func(c core.RoleAssignmentChange) string {
+			return fmt.Sprintf("%d:%d", c.ID, c.ChangedAtMs)
+		}),
+	}
+}
+
+func usageHourIdentity(hours []core.HourlyUsage) chat.ListIdentity {
+	return chat.ListKeysOf(hours, func(h core.HourlyUsage) string { return strconv.FormatInt(h.StartMs, 10) })
 }

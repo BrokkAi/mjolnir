@@ -84,6 +84,27 @@ func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("unknown variant `%s`, expected one of `restore`, `discard`, `defer`, `discard_deferring_mail`", text)
 }
 
+// RestoredQueue selects the queue and delivery hold the worker starts with.
+// Deferred work is admitted later, except the held prompt must never be resent.
+func (p QueueRestorePolicy) RestoredQueue(canonical *core.CanonicalSessionSnapshot) ([]core.CanonicalQueuedPrompt, *core.CanonicalUncertainSteering) {
+	prompts := []core.CanonicalQueuedPrompt{}
+	var hold *core.CanonicalUncertainSteering
+	if p.keepsQueue() && canonical.UncertainSteering != nil {
+		steering := *canonical.UncertainSteering
+		hold = &steering
+	}
+	if p == QueueRestorePolicyRestore {
+		prompts = append(prompts, canonical.QueuedPrompts...)
+	} else if hold != nil {
+		for _, queued := range canonical.QueuedPrompts {
+			if queued.CommandID == hold.QueuedPromptID {
+				prompts = append(prompts, queued)
+			}
+		}
+	}
+	return prompts, hold
+}
+
 // RelaySeedForRestore is the relay metadata needed to continue a verified
 // canonical session. An in-place native Move already has its history and
 // attachments on the target.
@@ -91,28 +112,29 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 	seed := core.RestoredRelaySeed{
 		EventFrontier:       canonical.EventFrontier,
 		EventFrontierDigest: canonical.EventFrontierDigest,
-		QueuedPrompts:       []core.CanonicalQueuedPrompt{},
 	}
+	accepted := core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
 	if nativeContinuity {
 		if !jsonvalue.IsNull(canonical.AssessmentState) {
 			seed.AssessmentState = slices.Clone(canonical.AssessmentState)
 		}
 		seed.NotificationStack = canonical.NotificationStack
-		seed.AcceptedConfig = core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
+		seed.AcceptedConfig = accepted
 	}
-	if queuePolicy.keepsQueue() && canonical.UncertainSteering != nil {
-		steering := *canonical.UncertainSteering
-		seed.UncertainSteering = &steering
-	}
-	if queuePolicy == QueueRestorePolicyRestore {
-		seed.QueuedPrompts = append(seed.QueuedPrompts, canonical.QueuedPrompts...)
-	} else if queuePolicy == QueueRestorePolicyDefer {
-		for _, queued := range canonical.QueuedPrompts {
-			if canonical.UncertainSteering != nil && canonical.UncertainSteering.QueuedPromptID == queued.CommandID {
-				seed.QueuedPrompts = append(seed.QueuedPrompts, queued)
-			}
+	saved, _ := canonical.Session.Configuration.Values[core.PlanRecoveryID].(string)
+	if pending := core.PlanRequirement(saved); pending.DecisionPending() {
+		// Await the existing decision even if the archived mode still says Plan.
+		if !nativeContinuity {
+			seed.AcceptedConfig = make(map[string]string)
+			pending = core.AskPlan // capabilities belong to the old native session
 		}
+		delete(seed.AcceptedConfig, harness.PlanSelectorKey())
+		seed.AcceptedConfig[core.PlanRecoveryID] = string(pending)
+	} else if _, plan := accepted[harness.PlanSelectorKey()]; plan && !nativeContinuity {
+		// The destination must resolve its own Plan control before reporting a mode.
+		seed.AcceptedConfig = map[string]string{core.PlanRecoveryID: string(core.RestorePlan)}
 	}
+	seed.QueuedPrompts, seed.UncertainSteering = queuePolicy.RestoredQueue(canonical)
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
 	if archived := canonical.Mailbox; archived != nil {
 		mailbox := core.CanonicalMailbox{
@@ -195,6 +217,9 @@ type CheckpointRestoreSpec struct {
 	HarnessHome         string                    `json:"harness_home"`
 	RestoreRepositories bool                      `json:"restore_repositories"`
 	RestoreNative       bool                      `json:"restore_native"`
+	// RestoreAttachments requests the archive's relay blobs for a missing
+	// parent even when the controller supplies the seed and drops native history.
+	RestoreAttachments bool `json:"restore_attachments,omitempty" serde:"default"`
 	// QueuePolicy is also read from the legacy alias
 	// "discard_queued_prompts", as a policy or a boolean.
 	QueuePolicy QueueRestorePolicy `json:"queue_policy"`
@@ -289,7 +314,7 @@ func RestoreCheckpointWithNotices(spec *CheckpointRestoreSpec, git GitCommandRun
 	// workspace files, but review refs still need their destination
 	// checkout names without changing its index.
 	notices, err := restoreRepositoriesFromArchive(spec.ArchivePath, &archive, spec.WorkspaceRoot,
-		spec.PrimaryRepositoryRoot, git, spec.RestoreRepositories)
+		spec.PrimaryRepositoryRoot, nil, git, spec.RestoreRepositories)
 	if err != nil {
 		return nil, err
 	}
@@ -540,9 +565,8 @@ func RestoreMissingParentCheckpoint(spec *CheckpointRestoreSpec, nativeState Nat
 	if !checkpointIsDir(spec.WorkspaceRoot) {
 		return ParentRecoveryOutcome{}, errors.New("current workspace is missing")
 	}
-	// Runtime reconstruction needs no archive when native history survives
-	// and the controller supplies the current durable queue/frontier.
-	if !spec.RestoreNative && currentSeed != nil {
+	// A seed-only request can name an incidental archive left by an earlier repair.
+	if !spec.RestoreNative && !spec.RestoreAttachments && currentSeed != nil {
 		restored, err := restoreMissingParentRelay(spec.RelayRoot, currentSeed)
 		if err != nil {
 			return ParentRecoveryOutcome{}, err
@@ -945,6 +969,12 @@ func ReadCheckpointSession(path string) (core.CanonicalSessionSnapshot, error) {
 }
 
 func RestoreRepositories(archivePath string, workspaceRoot string, git GitCommandRunner) error {
+	return RestoreRepositoriesForPublication(archivePath, workspaceRoot, nil, git)
+}
+
+// RestoreRepositoriesForPublication is RestoreRepositories into staging, for
+// checkouts that are then published at the destinations of publications.
+func RestoreRepositoriesForPublication(archivePath string, workspaceRoot string, publications []CheckoutRecoveryPublication, git GitCommandRunner) error {
 	if !checkpointIsDir(workspaceRoot) {
 		return errors.New("restore workspace is missing")
 	}
@@ -952,7 +982,7 @@ func RestoreRepositories(archivePath string, workspaceRoot string, git GitComman
 	if err != nil {
 		return err
 	}
-	_, err = restoreRepositoriesFromArchive(archivePath, &archive, workspaceRoot, nil, git, true)
+	_, err = restoreRepositoriesFromArchive(archivePath, &archive, workspaceRoot, nil, publications, git, true)
 	return err
 }
 
@@ -961,6 +991,7 @@ func restoreRepositoriesFromArchive(
 	archive *VerifiedArchive,
 	workspaceRoot string,
 	primaryRepositoryRoot *string,
+	publications []CheckoutRecoveryPublication,
 	git GitCommandRunner,
 	restoreContents bool,
 ) ([]string, error) {
@@ -970,6 +1001,9 @@ func restoreRepositoriesFromArchive(
 		id := repository.Metadata.ID
 		inRepository := func(err error) error {
 			return fmt.Errorf("restore repository %s: %w", checkpointDebugString(id), err)
+		}
+		if err := forgetReplacedWorktrees(git, archive.Manifest.Session.ID, workspaceRoot, repository, publications); err != nil {
+			return nil, inRepository(err)
 		}
 		if repository.Metadata.OriginDelta != nil {
 			if !restoreContents {
@@ -1058,7 +1092,8 @@ func restoreOriginDeltaRepository(
 		}
 		path = topLevel
 	}
-	restored, err := RestoreWorkspaceSnapshot(git, snapshot, path)
+	session := archive.Manifest.Session.ID
+	restored, err := restoreWorkspaceSnapshotForSession(git, snapshot, path, path, &session)
 	if err != nil {
 		return nil, inRepository(err)
 	}
@@ -1066,7 +1101,7 @@ func restoreOriginDeltaRepository(
 	for _, notice := range notices {
 		slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 	}
-	if err := RepairWorkspaceSnapshot(git, snapshot, path); err != nil {
+	if err := RepairWorkspaceSnapshot(git, snapshot, path, path); err != nil {
 		return nil, fmt.Errorf("repair repository %s: %w", checkpointDebugString(id), err)
 	}
 	if err := restoreManagedBase(git, path, &repository.Metadata); err != nil {

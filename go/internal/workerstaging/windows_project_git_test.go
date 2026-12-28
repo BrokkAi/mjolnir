@@ -62,6 +62,14 @@ func TestWindowsProjectGitUsesPinnedHelperAndDoesNotPublish(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	fetch := core.NewCommandSpec("git", []string{"fetch"})
+	if err := core.UnattendedNetworkGit(&fetch, project.Executor()); err != nil {
+		t.Fatal(err)
+	}
+	read := requests[len(requests)-1]
+	if read.SkipWhenEnvSet != "GIT_SSH_COMMAND" || len(read.EnvRemove) != 1 || read.EnvRemove[0] != "GIT_CONFIG" {
+		t.Fatalf("SSH command read: %+v", read)
+	}
 	err = project.Validate(`C:\missing`)
 	if platformProbes != 1 {
 		t.Fatalf("project inspection probed platform %d times", platformProbes)
@@ -239,7 +247,7 @@ func TestWindowsProjectGitSensitiveOutput(t *testing.T) {
 			if err != nil || out.Status != 128 || !strings.Contains(string(out.Stderr), "SECRET") {
 				t.Fatalf("Git output %v, %v", out, err)
 			}
-			view, ok := targets.View("win")
+			view, ok := targets.View("win", core.StorageConnectionOf(&ssh))
 			if !ok || view.UnattributedNoSpace == nil || *view.UnattributedNoSpace != "No space left on device" {
 				t.Errorf("storage board: %+v", view)
 			}

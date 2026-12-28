@@ -1324,7 +1324,14 @@ func (k HarnessKind) CatalogInputPaths() []string {
 	case HarnessKindAntigravity:
 		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
 	case HarnessKindDsh:
-		return slices.Concat(dshSdkPatchSources[:], []string{k.AgentInstructionsFile()})
+		paths := slices.Clone(dshSdkPatchSources[:])
+		for _, patch := range dshSdkPatchSources {
+			dir := strings.TrimSuffix(patch, DshHomePatchFile)
+			for _, name := range DshSdkMetadataFiles() {
+				paths = append(paths, dir+name)
+			}
+		}
+		return append(paths, DshHomePatchFile, k.AgentInstructionsFile())
 	case HarnessKindMcode:
 		return []string{}
 	case HarnessKindVibe:
@@ -2445,7 +2452,7 @@ type HarnessProfile struct {
 	// here.
 	UtilityModel *string `json:"utility_model,omitempty" toml:"utility_model,omitempty"`
 	// AWS is the IAM role Mjolnir assumes for each session of a profile that
-	// authenticates with the AWS credential chain (Bedrock), so the session
+	// authenticates with the AWS credential chain, so the session
 	// gets short-lived credentials limited to that role instead of a copy of
 	// the controller host's credentials. See AwsRoleConfig.
 	AWS *AwsRoleConfig `json:"aws,omitempty" toml:"aws,omitempty"`
@@ -2832,12 +2839,18 @@ func (h HarnessProfile) DescribeCodexConfig() string {
 	return DescribeConfig(h.Home, h.CodexProfile)
 }
 
+// DescribeCodexConfigName is DescribeCodexConfig without the home, for words a
+// client reads.
+func (h HarnessProfile) DescribeCodexConfigName() string {
+	return DescribeConfigName(h.CodexProfile)
+}
+
 // AuthScheme is how this profile proves it may talk to its service.
 //
 // ApiKey means the key is supplied through the named environment variable
 // from the environment a launch gives the harness (HarnessProfile.EnvironmentAt;
 // this method asks about the profile alone), so there is no interactive login and
-// no credential file to sync or expire. Bedrock uses the AWS credential
+// no credential file to sync or expire. AWS providers use the AWS credential
 // chain, and Claude on Vertex AI or Foundry uses that provider's own
 // credentials; local built-in providers need no login. InlineApiKey is a custom
 // provider that writes its key into its own `config.toml`; that file is
@@ -2854,23 +2867,11 @@ func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site Launc
 	if h.Kind.KeepsLoginsInDatabase() {
 		return AuthSchemeNativeLoginStore{}
 	}
-	if envKey, ok := h.Kind.APIKeyVariable(); ok {
-		return AuthSchemeApiKey{EnvKey: envKey}
-	}
-	if envKey, ok := h.optionalTokenKey(site); ok {
+	if envKey, ok := h.harnessKey(site); ok {
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
 	if h.Kind == HarnessKindClaude {
-		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.EnvironmentAt(site), site.OS); ok {
-			switch auth.Kind {
-			case ClaudeEnvironmentAuthBedrock:
-				return AuthSchemeAwsCredentialChain{}
-			case ClaudeEnvironmentAuthExternalProvider:
-				return AuthSchemeCloudProvider{Provider: auth.Provider}
-			case ClaudeEnvironmentAuthToken:
-				// A token stands in for the login (accounts.ClaudeTokenSupplied).
-			}
-		}
+		return claudeLaunchAuth(h.EnvironmentAt(site), site.OS)
 	}
 	provider, err := h.CodexProviderWithResolver(resolver)
 	// An unreadable or malformed home is reported where it is read
@@ -2880,7 +2881,7 @@ func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site Launc
 	}
 	switch {
 	case provider.UsesAWSCredentials():
-		return AuthSchemeAwsCredentialChain{}
+		return BedrockAWS()
 	case provider.NeedsNoAuthentication():
 		return AuthSchemeNoAuthentication{}
 	}
@@ -2902,14 +2903,33 @@ func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site Launc
 	return AuthSchemeNativeLogin{}
 }
 
-// optionalTokenKey is the token variable this profile supplies, when its
-// harness accepts one in place of its login
-// (HarnessKind.OptionalTokenVariable): an entry in its `environment`, or the
-// variable inherited from the environment Mjolnir started with
-// (InheritProviderKey), or one the site's own environment gives a non-blank
-// value. An entry as written counts, so a secret reference that did not
-// resolve still selects the token scheme and EnsureReadyAt reports it.
-func (h HarnessProfile) optionalTokenKey(site LaunchSite) (string, bool) {
+func claudeLaunchAuth(environment map[string]string, targetOS SshHostOs) AuthScheme {
+	if auth, ok := ClaudeEnvironmentAuthFromForTarget(environment, targetOS); ok {
+		switch auth.Kind {
+		case ClaudeEnvironmentAuthAWS:
+			return auth.AWS
+		case ClaudeEnvironmentAuthExternalProvider:
+			return AuthSchemeCloudProvider{Provider: auth.Provider}
+		case ClaudeEnvironmentAuthToken:
+			// A token stands in for the login (accounts.ClaudeTokenSupplied).
+		}
+	}
+	return AuthSchemeNativeLogin{}
+}
+
+// ClaudeLaunchSkipsLogin uses the final launch environment, including the
+// profile's overrides of any target provider switches.
+func ClaudeLaunchSkipsLogin(environment map[string]string, targetOS SshHostOs) bool {
+	return !claudeLaunchAuth(environment, targetOS).SyncsLogin()
+}
+
+// harnessKey is the harness-defined variable used at this site. An explicit
+// entry selects an optional token even if it failed to resolve. Readiness
+// then reports that failure instead of falling back to the stored login.
+func (h HarnessProfile) harnessKey(site LaunchSite) (string, bool) {
+	if key, ok := h.Kind.APIKeyVariable(); ok {
+		return key, true
+	}
 	envKey, ok := h.Kind.OptionalTokenVariable()
 	if !ok {
 		return "", false
@@ -2926,8 +2946,9 @@ func (h HarnessProfile) optionalTokenKey(site LaunchSite) (string, bool) {
 // (`experimental_bearer_token`).
 //
 // False when the profile is not a Codex custom-provider profile, or when it
-// names an `env_key` whose variable has no value. EnsureReadyAt reports the
-// missing variable before anything stages the profile.
+// names an `env_key` whose variable has no value or is one the worker
+// withholds from the harness at site (HarnessWithholds). EnsureReadyAt reports
+// either before anything stages the profile.
 func (h HarnessProfile) CodexProviderAPIKey(site LaunchSite) (string, bool) {
 	provider, err := h.CodexProvider()
 	if err != nil || provider == nil {
@@ -2977,7 +2998,7 @@ func (h HarnessProfile) AuthenticationMarkerAt(resolver *CodexProviderResolver, 
 			return HarnessAuthenticationMarker(h.Kind, h.Home)
 		}
 		return filepath.Join(h.Home, "config.toml")
-	case AuthSchemeInlineApiKey, AuthSchemeAwsCredentialChain, AuthSchemeNoAuthentication:
+	case AuthSchemeInlineApiKey, AuthSchemeAws, AuthSchemeNoAuthentication:
 		return filepath.Join(h.Home, "config.toml")
 	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore, AuthSchemeCloudProvider:
 		// No file proves a cloud provider's credentials; this names where
@@ -3191,10 +3212,10 @@ func (h *HarnessProfile) resolveDshKey() {
 	// A DSH file Mjolnir cannot use keeps a lower source usable: the session
 	// sends only the key, so DSH's own refusal of the file does not stop it.
 	// It is the reason when no source has a key.
-	var problems []error
-	usable := func(key *string, err error) *string {
-		if err != nil {
-			problems = append(problems, err)
+	var problems []unsuppliedReason
+	usable := func(key *string, problem *unsuppliedReason) *string {
+		if problem != nil {
+			problems = append(problems, *problem)
 			return nil
 		}
 		if key == nil || strings.TrimSpace(*key) == "" {
@@ -3202,9 +3223,9 @@ func (h *HarnessProfile) resolveDshKey() {
 		}
 		return key
 	}
-	stored, storedErr := dshStored(home, envKey)
-	accountSignedIn := storedErr == nil && stored.AccountSignedIn
-	key, origin := usable(stored.APIKey, storedErr), ValueOriginDshStore
+	stored, storedProblem := dshStored(home, envKey)
+	accountSignedIn := storedProblem == nil && stored.AccountSignedIn
+	key, origin := usable(stored.APIKey, storedProblem), ValueOriginDshStore
 	if key == nil {
 		if value, found := environmentFromProcess(envKey); found {
 			key, origin = usable(&value, nil), ValueOriginProcess
@@ -3214,7 +3235,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		key, origin = usable(dshDotenv(home, envKey)), ValueOriginDshDotenv
 	}
 	if len(problems) > 0 {
-		slog.Warn("DSH credentials have problems", "problems", joinedReasons(problems), "home", home)
+		slog.Warn("DSH credentials have problems", "problems", unsuppliedCause(problems), "home", home)
 	}
 	if key != nil {
 		h.Environment.supply(envKey, *key, origin)
@@ -3222,12 +3243,12 @@ func (h *HarnessProfile) resolveDshKey() {
 	}
 	// Whether the profile's own entry is a key depends on the session's host.
 	if accountSignedIn {
-		problems = append(problems, l10n.NewError(
+		problems = append(problems, unsuppliedReason{unsuppliedDshSignedInWithoutKey, l10n.NewError(
 			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `%s`",
-			home, envKey, MjCommand("daemon restart")))
+			home, envKey, MjCommand("daemon restart"))})
 	}
 	if len(problems) > 0 {
-		h.Environment.explainUnsupplied(envKey, joinedReasons(problems))
+		h.Environment.explainUnsupplied(envKey, problems)
 	}
 }
 
@@ -3272,169 +3293,247 @@ func (h HarnessProfile) SuppliesAPIKey(envKey string, site LaunchSite) bool {
 // The failure is a precondition refusal: the person fixes it, so it travels
 // to the client as the reason rather than as an internal error.
 func (h HarnessProfile) EnsureReadyAt(id string, site LaunchSite) error {
-	if err := h.ready(id, site); err != nil {
-		return ProfileRefusal(id, err)
+	if reason, refused := h.ready(id, site); refused {
+		return ProfileRefusal(id, reason)
 	}
 	return nil
 }
 
-func (h HarnessProfile) ready(id string, site LaunchSite) error {
-	if err := h.Environment.ensureResolved(site.OS, h.EnvironmentAt(site)); err != nil {
-		return err
+// Keep formats from notices that recorded file names, parser errors or
+// environment keys so each reader can still translate them.
+var (
+	_ = l10n.Msg("read DSH profile patch %s: %s; fix the file's permissions or contents", "", "")
+	_ = l10n.Msg("read %s: %s", "", "")
+	_ = l10n.Msg("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", "", 0, 0, "")
+	_ = l10n.Msg("%[1]s uses %[2]s as the model provider's key, but this session withholds GitHub credentials, so Mjolnir does not give %[2]s to its harness. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]", "", "", "")
+	_ = l10n.Msg("%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]", "", "", "")
+	_ = l10n.Msg("In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it", "", "", "")
+)
+
+func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
+	if missing := h.Environment.missingValues(site.OS, h.EnvironmentAt(site)); len(missing) > 0 {
+		return missingValuesRefusal(missing), true
 	}
 	provider, err := h.CodexProvider()
 	if err != nil {
-		return err
+		// A syntax error quotes the line it stopped at, which can hold a key.
+		// The error can be a missing or unreadable file or a setting Codex
+		// cannot use; `mj doctor` prints which.
+		return RefusalPreconditionf("Codex configuration in %s cannot be used; run `%s` to see what to change", h.DescribeCodexConfigName(), MjCommand("doctor")).withCause(err), true
 	}
-	var source, envKey string
-	needsKey := false
-	if key, ok := h.Kind.APIKeyVariable(); ok {
-		source, envKey, needsKey = h.Kind.DisplayName(), key, true
-	} else if key, ok := h.optionalTokenKey(site); ok {
-		source, envKey, needsKey = h.Kind.DisplayName(), key, true
-	} else if provider != nil {
-		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {
-			source, envKey, needsKey = h.DescribeCodexConfig(), *custom.EnvKey, true
-		}
-	}
-	if needsKey && !h.SuppliesAPIKey(envKey, site) {
-		if !site.OS.IsWindows() {
-			var found string
-			for name, value := range h.Environment.Resolved(site.OS) {
-				if name != envKey && strings.EqualFold(name, envKey) && strings.TrimSpace(value) != "" {
-					found = max(found, name)
-				}
-			}
-			if found != "" {
-				return l10n.NewError("In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it", id, found, envKey)
-			}
+	if envKey, ok := h.harnessKey(site); ok && !h.SuppliesAPIKey(envKey, site) {
+		if refusal, refused := h.keyCapitalizationRefusal(id, site, envKey, envKey); refused {
+			return refusal, true
 		}
 		if h.Kind == HarnessKindVibe {
-			return l10n.NewError("Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id, MjCommand("login --profile "+id))
+			return RefusalPreconditionf("Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id, MjCommand("login --profile "+id)), true
 		}
 		if h.Kind == HarnessKindDsh {
-			return l10n.NewError(
+			credentials, dotenv := filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile)
+			return RefusalPreconditionf(
 				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
-				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id, MjCommand("daemon restart"))
+				envKey, dshCredentialsFile, dshDotenvFile, id, MjCommand("daemon restart")).
+				withCause(fmt.Errorf("no %s in DSH's credentials %s, or in %s", envKey, credentials, dotenv)), true
 		}
-		return l10n.NewError(
+		return RefusalPreconditionf(
 			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
-			source, envKey, id, MjCommand("daemon restart"))
+			h.Kind.DisplayName(), envKey, id, MjCommand("daemon restart")), true
 	}
-	if h.GuardianReviewModel != nil && (provider == nil || provider.Custom() == nil) {
-		return l10n.NewError(
+	var custom *CustomCodexProvider
+	if provider != nil {
+		custom = provider.Custom()
+	}
+	if custom != nil && custom.EnvKey != nil {
+		if refusal, refused := h.providerKeyRefusal(id, *custom.EnvKey, site); refused {
+			return refusal, true
+		}
+	}
+	if h.GuardianReviewModel != nil && custom == nil {
+		return RefusalPreconditionf(
 			"`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those",
-			h.DescribeCodexConfig())
+			h.DescribeCodexConfigName()).
+			withCause(fmt.Errorf("%s names no custom model provider", h.DescribeCodexConfig())), true
 	}
-	if err := h.ensureInstructionsDeliverable(nil); err != nil {
-		return err
+	if refusal, refused := h.ensureInstructionsDeliverable(nil); refused {
+		return refusal, true
 	}
 	return h.ensureDshProfilePatchValid()
 }
 
-// ensureDshProfilePatchValid: dsh-acp aborts startup on an SDK profile patch
+// A Codex env_key can itself be a credential pasted into the wrong field.
+// Identify it by the config field and keep its spelling in the cause.
+func (h HarnessProfile) providerKeyRefusal(id, key string, site LaunchSite) (Refusal, bool) {
+	config := h.DescribeCodexConfigName()
+	if HarnessWithholds(key, site) {
+		if !withholdsAmong(HarnessWithheldGithubEnvironment[:], key, site.OS) {
+			return RefusalPreconditionf("The provider's `env_key` in %[1]s names a GitHub token, but this session withholds GitHub credentials. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]", config, id).
+				withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from a session that withholds GitHub credentials", h.DescribeCodexConfig(), key)), true
+		}
+		return RefusalPreconditionf("The provider's `env_key` in %[1]s names a GitHub token that Mjolnir never gives to a harness. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]", config, id).
+			withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from every harness", h.DescribeCodexConfig(), key)), true
+	}
+	if h.SuppliesAPIKey(key, site) {
+		return Refusal{}, false
+	}
+	label := l10n.Msg("the variable named by `env_key` in %s", config)
+	if refusal, refused := h.keyCapitalizationRefusal(id, site, key, label); refused {
+		return refusal, true
+	}
+	return RefusalPreconditionf("The variable named by `env_key` in %[1]s has no value. Export it and run `%[3]s`, or supply it under [profiles.%[2]s.environment] using `from_secret` and secrets.toml", config, id, MjCommand("daemon restart")).
+		withCause(fmt.Errorf("%s names a custom model provider whose key %s has no value", h.DescribeCodexConfig(), key)), true
+}
+
+func (h HarnessProfile) keyCapitalizationRefusal(id string, site LaunchSite, key string, label any) (Refusal, bool) {
+	var found string
+	if !site.OS.IsWindows() {
+		for name, value := range h.Environment.Resolved(site.OS) {
+			if name != key && strings.EqualFold(name, key) && strings.TrimSpace(value) != "" {
+				found = max(found, name)
+			}
+		}
+	}
+	if found == "" {
+		return Refusal{}, false
+	}
+	return RefusalPreconditionf("In [profiles.%[1]s.environment], match the capitalization of %[2]s so the harness can read it", id, label).
+		withCause(fmt.Errorf("rename %s to %s", found, key)), true
+}
+
+// ensureDshProfilePatchValid: dsh-acp aborts startup on a profile or home patch
 // that is malformed or not a list of entries, with an error only its stderr
-// carries. Parse it here so the person is told which file, line and column to
-// fix.
-func (h HarnessProfile) ensureDshProfilePatchValid() error {
+// carries. Parse it here so the person is told which line and column to fix.
+// The words name the file, not where it is: the path is in the cause.
+func (h HarnessProfile) ensureDshProfilePatchValid() (Refusal, bool) {
 	if h.Kind != HarnessKindDsh {
-		return nil
+		return Refusal{}, false
 	}
 	home := h.Home
 	if expanded, err := ExpandLocal(h.Home); err == nil {
 		home = expanded
 	}
-	path := DshSdkPatchSource(home)
-	unreadable := func(err error) error {
-		return l10n.NewError("read DSH profile patch %s: %s; fix the file's permissions or contents", path, ioErrorDisplay(err))
+	for _, name := range DshProfilePatchFiles(home) {
+		if refusal, refused := validateDshProfilePatch(home, name); refused {
+			return refusal, true
+		}
 	}
-	// Look before reading: opening a FIFO would wait for a writer.
-	info, err := os.Stat(path)
-	switch {
-	case err == nil && info.Mode().IsRegular():
-	case err == nil:
-		return l10n.NewError("DSH profile patch %s is not a regular file; replace it with a regular YAML file", path)
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	default:
-		return unreadable(err)
+	return Refusal{}, false
+}
+
+func validateDshProfilePatch(home, name string) (Refusal, bool) {
+	path := filepath.Join(home, name)
+	unreadable := func(err error) (Refusal, bool) {
+		return RefusalPreconditionf("DSH profile patch %s cannot be read; fix the file's permissions or contents", name).
+			withCause(fmt.Errorf("read DSH profile patch %s: %s", path, ioErrorDisplay(err))), true
 	}
-	text, err := os.ReadFile(path)
+	root, err := os.OpenRoot(home)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return Refusal{}, false
 	}
 	if err != nil {
 		return unreadable(err)
 	}
-	_, err = dshPatchEntries(text)
+	defer root.Close() //nolint:errcheck // read-only handle
+	kind, text, err := ReadDshPatch(root, name)
+	if err != nil {
+		return unreadable(err)
+	}
+	switch kind {
+	case RegularFileAbsent:
+		return Refusal{}, false
+	case RegularFileNotRegular:
+		return RefusalPreconditionf("DSH profile patch %s is not a regular file; replace it with a regular YAML file", name).
+			withCause(fmt.Errorf("DSH profile patch %s is not a regular file", path)), true
+	case RegularFileBytes:
+		_, err = DshPatchEntries(text)
+	}
 	if errors.Is(err, errDshPatchNotAList) {
-		return l10n.NewError("DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing", path)
+		return RefusalPreconditionf("DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing", name).
+			withCause(fmt.Errorf("DSH profile patch %s is not a YAML list", path)), true
 	}
 	if err != nil {
-		line, column, info := yamlErrorPosition(err)
-		return l10n.NewError("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
+		// The parser's text, in the cause, can quote the file, such as an
+		// alias's name.
+		line, column, _ := yamlErrorPosition(err)
+		return RefusalPreconditionf("DSH profile patch %s is not valid YAML at line %d, column %d; fix the profile configuration", name, line, column).
+			withCause(fmt.Errorf("DSH profile patch %s: %w", path, err)), true
 	}
-	return nil
+	return Refusal{}, false
 }
 
 // EnsureStagedInstructionsDeliverable checks the file after Mjolnir adds
 // its session notes. A size refusal names the source file the user can edit.
 func (h HarnessProfile) EnsureStagedInstructionsDeliverable(id, staged string) error {
-	if err := h.ensureInstructionsDeliverable(&staged); err != nil {
-		return ProfileRefusal(id, err)
+	if reason, refused := h.ensureInstructionsDeliverable(&staged); refused {
+		return ProfileRefusal(id, reason)
 	}
 	return nil
 }
 
 // ensureInstructionsDeliverable: dsh-acp limits each instruction file it reads
 // (UndeliverableDshInstructions); every other harness owns its
-// instruction-file validation.
-func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
+// instruction-file validation. The words name the file as the harness does
+// (AGENTS.md) and whose it is; where it is, and the staged copy checked, are
+// in the cause.
+func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) (Refusal, bool) {
 	if h.Kind != HarnessKindDsh {
-		return nil
+		return Refusal{}, false
 	}
 	name := h.Kind.AgentInstructionsFile()
 	own, _, err := h.Kind.InheritedProfileEntry(h.Home, name, CanonicalSkillSources(h.Kind).HarnessHome)
+	// The profile can inherit the file from DSH's default home, so the words
+	// say whose file it is; the cause says where it is.
+	file := l10n.Msg("the profile's %s", name)
+	if own != filepath.Join(h.Home, name) {
+		file = l10n.Msg("the %s inherited from the default DSH home", name)
+	}
 	if err != nil {
-		return err
+		return RefusalPreconditionf("%s cannot be read; fix the file's permissions or contents", file).
+			withCause(fmt.Errorf("read %s: %w", own, err)), true
 	}
 	checked := own
+	where := fmt.Sprintf("DSH instructions %s", own)
 	if staged != nil {
 		checked = filepath.Join(*staged, h.Kind.StagedUserPath(name))
+		where = fmt.Sprintf("DSH instructions %s, staged as %s", own, checked)
 	}
 	problem, err := FindUndeliverableDshInstructions(checked)
 	if err != nil {
-		return l10n.NewError("read %s: %s", checked, err)
+		return RefusalPreconditionf("%s cannot be read; fix the file's permissions or contents", file).
+			withCause(fmt.Errorf("read %s: %w", checked, err)), true
 	}
 	switch problem := problem.(type) {
 	case nil:
-		return nil
+		return Refusal{}, false
 	case UndeliverableDshInstructionsNotRegularFile:
-		return l10n.NewError("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", own)
+		return RefusalPreconditionf("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", file).
+			withCause(errors.New(where)), true
 	case UndeliverableDshInstructionsNotUtf8:
-		return l10n.NewError("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", own, problem.Line)
+		return RefusalPreconditionf("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", file, problem.Line).
+			withCause(errors.New(where)), true
 	case UndeliverableDshInstructionsTooLong:
 		limit := uint64(DshACPInstructionsLimit)
 		var ownBytes uint64
 		if info, err := os.Stat(own); err == nil {
 			ownBytes = uint64(info.Size())
 		}
-		size := l10n.Msg("%s is %d bytes", own, problem.Bytes)
+		size := l10n.Msg("%s is %d bytes", file, problem.Bytes)
 		if problem.Bytes > ownBytes {
 			size = l10n.Msg("%s is %d bytes, and with the %d bytes Mjolnir adds to describe this session's environment, DSH's instructions would be %d bytes",
-				own, ownBytes, problem.Bytes-ownBytes, problem.Bytes)
+				file, ownBytes, problem.Bytes-ownBytes, problem.Bytes)
 		}
 		over := int(problem.Bytes - limit)
 		excess := l10n.CountMsg(over, "%d byte", "%d bytes", over)
-		return l10n.NewError("%s, but dsh-acp loads at most %d bytes from each instruction file. Shorten the file by at least %s.", size, limit, excess)
+		return RefusalPreconditionf("%s, but dsh-acp loads at most %d bytes from each instruction file. Shorten the file by at least %s.", size, limit, excess).
+			withCause(errors.New(where)), true
 	}
 	panic(fmt.Sprintf("unknown undeliverable instructions %T", problem))
 }
 
 // ProfileRefusal is a profile that cannot start, as the reason its client is
-// given: err, from EnsureReadyAt's checks or RefusalAt, names no profile.
-func ProfileRefusal(id string, err error) error {
-	return RefusalPreconditionf("profile %s: %s", debugString(id), err)
+// given: reason, from EnsureReadyAt's checks or RefusalAt, names no profile.
+// Its cause stays the reason's own.
+func ProfileRefusal(id string, reason Refusal) error {
+	return RefusalPreconditionf("profile %s: %s", debugString(id), reason.Words()).Wrap(reason.Unwrap())
 }
 
 // ModelService is the service a profile's harness sends model requests to,
@@ -3539,10 +3638,6 @@ type AuthSchemeApiKey struct{ EnvKey string }
 // own harness configuration file, so the staged home carries it.
 type AuthSchemeInlineApiKey struct{}
 
-// AuthSchemeAwsCredentialChain: the harness obtains AWS credentials from its
-// configured AWS provider chain.
-type AuthSchemeAwsCredentialChain struct{}
-
 // AuthSchemeCloudProvider: Claude Code uses the credentials of Provider
 // ("Google Vertex AI"), which the launch environment selects ahead of any
 // Claude login or token. Mjolnir has no check for those credentials, so a
@@ -3553,37 +3648,37 @@ type AuthSchemeCloudProvider struct{ Provider string }
 // credentials.
 type AuthSchemeNoAuthentication struct{}
 
-func (AuthSchemeNativeLogin) isAuthScheme()        {}
-func (AuthSchemeNativeLoginStore) isAuthScheme()   {}
-func (AuthSchemeApiKey) isAuthScheme()             {}
-func (AuthSchemeInlineApiKey) isAuthScheme()       {}
-func (AuthSchemeAwsCredentialChain) isAuthScheme() {}
-func (AuthSchemeCloudProvider) isAuthScheme()      {}
-func (AuthSchemeNoAuthentication) isAuthScheme()   {}
+func (AuthSchemeNativeLogin) isAuthScheme()      {}
+func (AuthSchemeNativeLoginStore) isAuthScheme() {}
+func (AuthSchemeApiKey) isAuthScheme()           {}
+func (AuthSchemeInlineApiKey) isAuthScheme()     {}
+func (AuthSchemeAws) isAuthScheme()              {}
+func (AuthSchemeCloudProvider) isAuthScheme()    {}
+func (AuthSchemeNoAuthentication) isAuthScheme() {}
 
-func (AuthSchemeNativeLogin) IsAPIKey() bool        { return false }
-func (AuthSchemeNativeLoginStore) IsAPIKey() bool   { return false }
-func (AuthSchemeApiKey) IsAPIKey() bool             { return true }
-func (AuthSchemeInlineApiKey) IsAPIKey() bool       { return true }
-func (AuthSchemeAwsCredentialChain) IsAPIKey() bool { return false }
-func (AuthSchemeCloudProvider) IsAPIKey() bool      { return false }
-func (AuthSchemeNoAuthentication) IsAPIKey() bool   { return false }
+func (AuthSchemeNativeLogin) IsAPIKey() bool      { return false }
+func (AuthSchemeNativeLoginStore) IsAPIKey() bool { return false }
+func (AuthSchemeApiKey) IsAPIKey() bool           { return true }
+func (AuthSchemeInlineApiKey) IsAPIKey() bool     { return true }
+func (AuthSchemeAws) IsAPIKey() bool              { return false }
+func (AuthSchemeCloudProvider) IsAPIKey() bool    { return false }
+func (AuthSchemeNoAuthentication) IsAPIKey() bool { return false }
 
-func (AuthSchemeNativeLogin) UsesNativeLoginFile() bool        { return true }
-func (AuthSchemeNativeLoginStore) UsesNativeLoginFile() bool   { return false }
-func (AuthSchemeApiKey) UsesNativeLoginFile() bool             { return false }
-func (AuthSchemeInlineApiKey) UsesNativeLoginFile() bool       { return false }
-func (AuthSchemeAwsCredentialChain) UsesNativeLoginFile() bool { return false }
-func (AuthSchemeCloudProvider) UsesNativeLoginFile() bool      { return false }
-func (AuthSchemeNoAuthentication) UsesNativeLoginFile() bool   { return false }
+func (AuthSchemeNativeLogin) UsesNativeLoginFile() bool      { return true }
+func (AuthSchemeNativeLoginStore) UsesNativeLoginFile() bool { return false }
+func (AuthSchemeApiKey) UsesNativeLoginFile() bool           { return false }
+func (AuthSchemeInlineApiKey) UsesNativeLoginFile() bool     { return false }
+func (AuthSchemeAws) UsesNativeLoginFile() bool              { return false }
+func (AuthSchemeCloudProvider) UsesNativeLoginFile() bool    { return false }
+func (AuthSchemeNoAuthentication) UsesNativeLoginFile() bool { return false }
 
-func (AuthSchemeNativeLogin) SyncsLogin() bool        { return true }
-func (AuthSchemeNativeLoginStore) SyncsLogin() bool   { return true }
-func (AuthSchemeApiKey) SyncsLogin() bool             { return false }
-func (AuthSchemeInlineApiKey) SyncsLogin() bool       { return false }
-func (AuthSchemeAwsCredentialChain) SyncsLogin() bool { return false }
-func (AuthSchemeCloudProvider) SyncsLogin() bool      { return false }
-func (AuthSchemeNoAuthentication) SyncsLogin() bool   { return false }
+func (AuthSchemeNativeLogin) SyncsLogin() bool      { return true }
+func (AuthSchemeNativeLoginStore) SyncsLogin() bool { return true }
+func (AuthSchemeApiKey) SyncsLogin() bool           { return false }
+func (AuthSchemeInlineApiKey) SyncsLogin() bool     { return false }
+func (AuthSchemeAws) SyncsLogin() bool              { return false }
+func (AuthSchemeCloudProvider) SyncsLogin() bool    { return false }
+func (AuthSchemeNoAuthentication) SyncsLogin() bool { return false }
 
 // opencodeProviderEnvironment is the provider key variables the pinned
 // OpenCode reads from its environment: the `env` lists of its bundled
@@ -3768,13 +3863,13 @@ func (h HarnessProfile) ExcludeHarnessEnvironmentForTarget(environment map[strin
 
 // missingNativeLogin is why a launch at site would lack this profile's native
 // login: the login file is missing on disk and no key the site reads stands in
-// for it. Nil when nothing is missing.
+// for it. False when nothing is missing.
 //
 // Codex AuthSchemeNativeLogin profiles require `auth.json` at launch unless
 // an accepted API-key/token environment variable is supplied.
-func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) error {
+func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) (Refusal, bool) {
 	if h.Kind != HarnessKindCodex {
-		return nil
+		return Refusal{}, false
 	}
 	suppliesKey := false
 	for _, name := range [3]string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"} {
@@ -3787,7 +3882,7 @@ func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) error {
 	filePresent := err == nil && info.Mode().IsRegular()
 	custody := CopiedLoginCustody(h.Kind, LoginSchemeOf(h.AuthSchemeAt(nil, site)))
 	if !NativeLoginMissing(custody, filePresent, suppliesKey) {
-		return nil
+		return Refusal{}, false
 	}
-	return l10n.NewError("Codex login file auth.json is missing; run `%s`", MjCommand("login --profile "+id))
+	return RefusalPreconditionf("Codex login file auth.json is missing; run `%s`", MjCommand("login --profile "+id)), true
 }

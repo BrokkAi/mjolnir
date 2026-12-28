@@ -81,10 +81,12 @@ var (
 	githubSSHHosts        = []string{"github.com", "gist.github.com", "ssh.github.com"}
 )
 
-// ghLauncherSettings is what the `gh` launcher cannot compute for itself.
+// ghLauncherSettings is what the `gh` launcher cannot compute for itself. A
+// launcher with a TokenFile follows core.BranchPushGithubCredentialEnv when a
+// branch push sets it; a credential-free one ignores it.
 type ghLauncherSettings struct {
-	// CredentialFree runs gh with an empty configuration directory and no
-	// token. Otherwise gh gets the session's latest token from TokenFile.
+	// CredentialFree refuses every gh command (githubCLICredentialFreeWrapper).
+	// Otherwise gh gets the session's latest token from TokenFile.
 	CredentialFree bool   `json:"credential_free"`
 	TokenFile      string `json:"token_file,omitempty"`
 }
@@ -232,20 +234,37 @@ func (l *launcher) fail(err error) int {
 	return 1
 }
 
+// A branch push selects its own credential. Otherwise an empty selection
+// means gh reads the live session token and Git clears competing headers.
+func (s ghLauncherSettings) credential(env launcherEnvironment) core.BranchPushGithubCredential {
+	if s.CredentialFree {
+		return core.BranchPushGithubNone
+	}
+	marker, _ := env.get(core.BranchPushGithubCredentialEnv)
+	if slices.Contains(core.BranchPushGithubCredentials, marker) {
+		return core.BranchPushGithubCredential(marker)
+	}
+	if _, err := os.Stat(s.TokenFile); err == nil {
+		return ""
+	}
+	return core.BranchPushGithubTargetLogin
+}
+
 // runGh is the `gh` launcher.
 func (l *launcher) runGh(args []string) int {
 	var settings ghLauncherSettings
 	if err := readLauncherSettings(l.setup(), ghLauncherSettingsFile, &settings); err != nil {
 		return l.fail(fmt.Errorf("read its settings: %w", err))
 	}
-	if settings.CredentialFree {
-		if ghCommandReadsStoredLogin(args) {
-			l.say("mj: gh %s %s is not available: this session has no GitHub credentials\n", args[0], args[1])
-			return 1
-		}
-		l.env.unset("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-		l.env.set("GH_CONFIG_DIR", filepath.Join(l.setup(), "gh-without-credentials"))
-		l.env.set("GH_PROMPT_DISABLED", "1")
+	credential := settings.credential(l.env)
+	if credential == core.BranchPushGithubNone {
+		// githubCLICredentialFreeWrapper says why this runs no gh.
+		l.say("%s\n", ghWithoutCredentialsRefusal)
+		return 1
+	} else if credential == core.BranchPushGithubToken {
+		l.env.unset("GITHUB_TOKEN")
+	} else if credential == core.BranchPushGithubTargetLogin {
+		l.env.unset("GH_TOKEN", "GITHUB_TOKEN")
 	} else if token, ok := launcherFirstLines(settings.TokenFile, 1); ok && token[0] != "" {
 		// The session's latest token, read on every call so a login that
 		// credential sync replaces reaches the running session.
@@ -258,20 +277,15 @@ func (l *launcher) runGh(args []string) int {
 	if err != nil {
 		return l.notFound("gh")
 	}
-	if err := l.setPath(l.cleanPath()); err != nil {
+	return l.execWithLaunchers(real, args, l.cleanPath())
+}
+
+// Keep Git calls by gh, hooks and aliases under this session's policy.
+func (l *launcher) execWithLaunchers(real string, args, clean []string) int {
+	if err := l.setPath(append([]string{l.bin}, clean...)); err != nil {
 		return l.fail(err)
 	}
 	return l.exec(real, args)
-}
-
-// ghCommandReadsStoredLogin is whether args run a gh command that prints the
-// login stored in the operating system's keyring even when gh's configuration
-// directory is empty: `gh auth token` and `gh auth git-credential`. Every
-// other command asks the configuration which hosts are logged in first, and
-// an empty one answers none. githubCLICredentialFreeWrapper states the same
-// rule for the Unix script.
-func ghCommandReadsStoredLogin(args []string) bool {
-	return len(args) >= 2 && args[0] == "auth" && (args[1] == "token" || args[1] == "git-credential")
 }
 
 // runSlopcop is the `slopcop` launcher.
@@ -349,47 +363,57 @@ func sshCommandFor(bin string) string {
 	return core.PosixQuote(filepath.ToSlash(launcherPath(bin, launcherGitSSH)))
 }
 
-// runGit is the credential-free `git` launcher. It runs the real Git with
-// every setting that could carry a GitHub credential cleared: the session's
-// own, and those of the repository the command runs in, which outrank the
-// generated global configuration (a4c6fe269: URL-specific repository
-// authentication outranked a host-level reset).
+const (
+	gitHeaderPattern         = `^http\..*\.extraheader$`
+	gitAuthenticationPattern = `^(http|credential)\..*\.(extraheader|helper)$`
+)
+
+// Leave the target's own login intact. Clear competing GitHub headers when
+// we supply credentials, and also isolate SSH and helpers in credential-free sessions.
 func (l *launcher) runGit(args []string) int {
 	if value, _ := l.env.get(gitProbeEnv); value != "" {
 		l.say("mj: the git found on PATH runs the session git wrapper again; stopping\n")
 		return 2
 	}
-	l.env.unset("GIT_CONFIG_COUNT", "GIT_SSH", "GIT_SSH_COMMAND")
-	l.env.set("GIT_CONFIG_GLOBAL", filepath.Join(l.setup(), "gitconfig"))
-	l.env.set("GIT_CONFIG_NOSYSTEM", "1")
-	l.env.set("GIT_TERMINAL_PROMPT", "0")
-	l.env.set("GIT_ASKPASS", "/bin/false")
+	var settings ghLauncherSettings
+	if err := readLauncherSettings(l.setup(), ghLauncherSettingsFile, &settings); err != nil {
+		return l.fail(fmt.Errorf("read its settings: %w", err))
+	}
 	real, err := l.lookPath("git")
 	if err != nil {
 		return l.notFound("git")
 	}
 	clean := l.cleanPath()
+	if settings.credential(l.env) == core.BranchPushGithubTargetLogin {
+		return l.execWithLaunchers(real, args, clean)
+	}
+	pattern := gitHeaderPattern
+	var overrides []string
+	if settings.CredentialFree {
+		pattern = gitAuthenticationPattern
+		l.env.unset("GIT_CONFIG_COUNT", "GIT_SSH", "GIT_SSH_COMMAND")
+		l.env.set("GIT_CONFIG_GLOBAL", filepath.Join(l.setup(), "gitconfig"))
+		l.env.set("GIT_CONFIG_NOSYSTEM", "1")
+		l.env.set("GIT_TERMINAL_PROMPT", "0")
+		l.env.set("GIT_ASKPASS", "/bin/false")
+		overrides = []string{"-c", "core.sshCommand=" + sshCommandFor(l.bin)}
+	}
+	for _, entry := range githubAuthenticationResets(settings.CredentialFree) {
+		overrides = append(overrides, "-c", entry.key+"=")
+	}
 	if err := l.setPath(clean); err != nil {
 		return l.fail(err)
 	}
-	keys, status, ok := l.repositoryAuthenticationKeys(real, args)
+	keys, status, ok := l.repositoryAuthenticationKeys(real, args, pattern)
 	if !ok {
 		return status
-	}
-	overrides := []string{"-c", "core.sshCommand=" + sshCommandFor(l.bin)}
-	for _, host := range githubCredentialHosts {
-		overrides = append(overrides, "-c", "credential.https://"+host+".helper=", "-c", "http.https://"+host+".extraheader=")
 	}
 	for _, key := range keys {
 		if slices.Contains(githubCredentialHosts, gitConfigKeyHost(key)) {
 			overrides = append(overrides, "-c", key+"=")
 		}
 	}
-	// Hooks and aliases must route their own Git calls through this policy too.
-	if err := l.setPath(append([]string{l.bin}, clean...)); err != nil {
-		return l.fail(err)
-	}
-	return l.exec(real, append(overrides, args...))
+	return l.execWithLaunchers(real, append(overrides, args...), clean)
 }
 
 // gitConfigKeyHost is the lowercase host of the URL a `credential.<url>.helper`
@@ -422,9 +446,11 @@ func gitConfigKeyHost(key string) string {
 //
 // The probe carries gitProbeEnv; its status 2, not 1, because 1 means "no
 // keys" and the caller would go on.
-func (l *launcher) repositoryAuthenticationKeys(realGit string, args []string) (keys []string, status int, ok bool) {
+func (l *launcher) repositoryAuthenticationKeys(realGit string, args []string, pattern string) (keys []string, status int, ok bool) {
 	environment := launcherEnvironment(maps.Clone(l.env))
 	environment.set(gitProbeEnv, "1")
+	// GIT_CONFIG redirects only git config, not the command being probed.
+	environment.unset("GIT_CONFIG")
 	directory := ""
 options:
 	for index := 0; index < len(args); {
@@ -479,7 +505,7 @@ options:
 			return nil, 0, true
 		}
 	}
-	probe := exec.Command(realGit, "config", "--name-only", "--get-regexp", `^(http|credential)\..*\.(extraheader|helper)$`)
+	probe := exec.Command(realGit, "config", "--name-only", "--get-regexp", pattern)
 	probe.Dir = directory
 	probe.Env = environment.list()
 	output, err := core.RunWithInput(probe, nil)
@@ -596,11 +622,13 @@ func (l *launcher) lookPath(program string) (string, error) {
 
 // launcherFirstLines reads the first count lines of path, without their line
 // ends; a missing line is empty. It is false when the file cannot be read.
+// It shares deletion, so on Windows a read does not make a concurrent removal
+// or replacement of the file fail.
 func launcherFirstLines(path string, count int) ([]string, bool) {
 	if path == "" {
 		return nil, false
 	}
-	data, err := os.ReadFile(path)
+	data, err := core.ReadSharedFile(path)
 	if err != nil {
 		return nil, false
 	}

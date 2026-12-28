@@ -228,7 +228,8 @@ type PendingNativeResume struct {
 // without the relay listing its mutations. A Read is not counted, so waits
 // never wake one another.
 type RelayCell struct {
-	rootOwner *WorkerRootOwner
+	rootOwner       *WorkerRootOwner
+	suspendProgress *suspendProgressPublisher
 	// writer owns the relay; nothing else holds it.
 	writer *relayWriter
 	// root and sessionID are the relay's identity, fixed when it opens, so a
@@ -267,6 +268,9 @@ type RelayCell struct {
 	// once by the daemon body before it accepts a connection. Nil where no
 	// daemon body runs, which then hosts no terminal.
 	terminals *SessionTerminals
+	// Monitor processes can outlast their service. All services stop
+	// admitting monitors before the worker waits for the final reapers.
+	monitorReapers sync.WaitGroup
 }
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {
@@ -1201,16 +1205,7 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 			CreatedAtMs: queued.QueuedAtMs,
 		})
 	}
-	snapshot.Steering = nil
-	if steering := restored.UncertainSteering; steering != nil {
-		snapshot.Steering = &core.SteeringOperation{
-			CommandID:      steering.CommandID,
-			ActivePromptID: steering.ActivePromptID,
-			QueuedPromptID: steering.QueuedPromptID,
-			Status:         core.SteeringStatusUnconfirmed,
-			Message:        steering.Message,
-		}
-	}
+	snapshot.Steering = restored.UncertainSteering.Operation()
 	// The archived worker's mail, as the restore policy selected it. A
 	// claimed context may name a prompt the controller admits later under
 	// the same command ID; dispatch finds it there before that prompt starts.

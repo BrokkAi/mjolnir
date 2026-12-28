@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -22,6 +23,42 @@ func TestSuspendRecordOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 			host.CheckRecorded(t, err, full)
 		})
 	}
+}
+
+// A failure over SSH is recorded against the login that ran the command, even
+// though the executor has leased the command's SSH session by the time the
+// command finishes, and another login of the host stays writable.
+func TestAFullDiskNamingNoPathHoldsOnlyTheLoginThatRanTheCommand(t *testing.T) {
+	host := NewFullDiskHost(t)
+	err := OperationsFor(host.Container(), nil).WriteSuspendRecord(core.ProcessExecutor{}, FullDiskSession, host.Home+"/worker", "record.json", true)
+	host.CheckRecorded(t, err, WholeHost)
+	if EnsureRoom(host.Bare(), host.Home+"/x", 0, "write") == nil {
+		t.Error("the login that ran the failed command is not held")
+	}
+	other := host.Bare()
+	other.SSH = host.Other
+	storageMustHaveRoom(t, EnsureRoom(other, host.Home+"/x", 0, "write"))
+}
+
+// A command that was sent as JSON before it ran is charged to its connection
+// as well: the SSH session it carries is read back, and the executor leases it
+// before the command finishes.
+func TestAFullDiskFailureOfACommandReadFromJSONIsChargedToItsConnection(t *testing.T) {
+	host := NewFullDiskHost(t)
+	command := core.SSHCommandOwned(core.SshTrafficClassControl, host.SSH, []string{"sh", "-c", "LC_ALL=C cat > out"})
+	data, err := json.Marshal(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored core.CommandSpec
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	output, err := core.ProcessExecutor{}.Execute(&restored)
+	if err != nil || output.Status == 0 {
+		t.Fatalf("the write on the full disk did not fail: status %d, err %v", output.Status, err)
+	}
+	host.CheckHeld(t, WholeHost)
 }
 
 // `tar` translates the full disk too (#2599).

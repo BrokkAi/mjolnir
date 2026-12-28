@@ -476,15 +476,15 @@ func (p *ProjectRepository) stripURLCredentials() {
 	}
 	if clean, owned, err := ProjectSource(*p.Github, ShorthandAllowed); err == nil && owned {
 		p.Github = &clean
-		slog.Warn(GitURLCredentialsRemoved)
+		slog.Warn("Git URL credentials removed", "detail", GitURLCredentialsRemoved().English())
 	}
 }
 
 func (p ProjectRepository) SourceLabel() string {
-	switch {
-	case p.Github != nil:
-		return *p.Github
-	case p.Local != nil:
+	if source := p.DisplayGithub(); source != nil {
+		return *source
+	}
+	if p.Local != nil {
 		return *p.Local
 	}
 	return "invalid repository source"
@@ -1366,9 +1366,16 @@ type TargetTemplateSshNitro struct {
 	ContainerTemplate ContainerTemplate
 }
 
+// LegacyEC2TargetRefusal keeps historical per-session EC2 records readable
+// while directing new work to a persistent host.
+func LegacyEC2TargetRefusal() Refusal {
+	return RefusalUnusablef("Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `%s`.",
+		MjCommand("ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>")).Final()
+}
+
 func targetTemplateLaunchRefusal(t TargetTemplate) (l10n.Message, bool) {
 	if _, ok := t.(TargetTemplateAwsEc2); ok {
-		return l10n.Msg(LegacyEC2TargetNotice), true
+		return LegacyEC2TargetRefusal().Words(), true
 	}
 	return l10n.Message{}, false
 }
@@ -1378,10 +1385,12 @@ func targetTemplateEnsureReady(t TargetTemplate, id string) error {
 	if container == nil {
 		return nil
 	}
-	if err := container.Environment.EnsureResolved(SshHostOsPosix); err != nil {
-		return RefusalPreconditionf("target %s: %s", debugString(id), err)
+	missing := container.Environment.missingValues(SshHostOsPosix, container.Environment.Resolved(SshHostOsPosix))
+	if len(missing) == 0 {
+		return nil
 	}
-	return nil
+	reason := missingValuesRefusal(missing)
+	return RefusalPreconditionf("target %s: %s", debugString(id), reason.Words()).Wrap(reason.Unwrap())
 }
 
 func targetTemplateContainer(t TargetTemplate) *ContainerTemplate {
@@ -1909,6 +1918,14 @@ func OffersAttachedDirectories(template TargetTemplate) bool {
 	_, ok := MountHistoryHost(template)
 	_, nitro := template.(TargetTemplateSshNitro)
 	return ok && !nitro
+}
+
+// AttachesDirectories reports whether a launch on target that names attached
+// directories (named) opens them in its workspace. A Nitro sandbox and a bare
+// target attach none (OffersAttachedDirectories). A target not chosen yet (nil)
+// is taken to attach them; the launch decides again once it is chosen.
+func AttachesDirectories(target TargetTemplate, named bool) bool {
+	return named && (target == nil || OffersAttachedDirectories(target))
 }
 
 // RequestedContainerSettings is the size and directories a Resume or Move of an

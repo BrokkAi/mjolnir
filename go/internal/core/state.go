@@ -1368,34 +1368,37 @@ func (s SessionState) GoString() string {
 // DisplayLabel is the state as the dashboard names it, in the interface's
 // language. Its English is GoString's, which the dashboard showed before it
 // was translated; GoString stays the debug form.
-func (s SessionState) DisplayLabel() string {
+func (s SessionState) DisplayLabel() string { return s.LabelMessage().In(l10n.Current()) }
+
+// LabelMessage keeps the dashboard label in pieces for per-client notices.
+func (s SessionState) LabelMessage() l10n.Message {
 	switch s {
 	case SessionStateProvisioning:
-		return l10n.T("Provisioning")
+		return l10n.Msg("Provisioning")
 	case SessionStateStartupCleanup:
-		return l10n.T("StartupCleanup")
+		return l10n.Msg("StartupCleanup")
 	case SessionStateRunning:
-		return l10n.T("Running")
+		return l10n.Msg("Running")
 	case SessionStateDisconnected:
-		return l10n.T("Disconnected")
+		return l10n.Msg("Disconnected")
 	case SessionStateCheckpointing:
-		return l10n.T("Checkpointing")
+		return l10n.Msg("Checkpointing")
 	case SessionStateClosing:
-		return l10n.T("Closing")
+		return l10n.Msg("Closing")
 	case SessionStateDestroying:
-		return l10n.T("Destroying")
+		return l10n.Msg("Destroying")
 	case SessionStateStopped:
-		return l10n.T("Stopped")
+		return l10n.Msg("Stopped")
 	case SessionStateParked:
-		return l10n.T("Parked")
+		return l10n.Msg("Parked")
 	case SessionStateLost:
-		return l10n.T("Lost")
+		return l10n.Msg("Lost")
 	case SessionStateError:
-		return l10n.T("Error")
+		return l10n.Msg("Error")
 	case SessionStateDestroyedWithDataLoss:
-		return l10n.T("DestroyedWithDataLoss")
+		return l10n.Msg("DestroyedWithDataLoss")
 	}
-	return string(s)
+	return l10n.Msg("%s", s.AsStr())
 }
 
 // EndWords is the state a session ended in, for a sentence each reader words.
@@ -1539,6 +1542,58 @@ func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy bool) (S
 // offer and the daemon's admission both ask here.
 func (s SessionState) AdmitsRestart() bool {
 	return s.HasRelayActor() || s == SessionStateParked
+}
+
+// HeldContainerUpgradeRefusal is the answer to every action on a session whose
+// teardown began under a kept container upgrade (store.SessionRecoveryHold):
+// only Destroy can go on.
+func HeldContainerUpgradeRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
+}
+
+// ContainerUpgradeInProgressRefusal is the answer while a committed container
+// upgrade is running: it is not stopped, so no recovery applies yet.
+func ContainerUpgradeInProgressRefusal() Refusal {
+	return RefusalPreconditionf("This session's container upgrade is in progress. Wait for it to finish.")
+}
+
+// CommittedContainerUpgradeRefusal is the answer to every action other than
+// the upgrade's retry and Destroy on a session whose container upgrade
+// committed and stopped and that no teardown holds.
+func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
+}
+
+// RecoveryHold determines which actions remain after a container upgrade
+// or Destroy. The store publishes the same decision it uses at admission.
+type RecoveryHold string
+
+const (
+	RecoveryHoldNone             RecoveryHold = ""
+	RecoveryHoldCommittedUpgrade RecoveryHold = "committed"
+	RecoveryHoldHeldUpgrade      RecoveryHold = "held"
+	RecoveryHoldFailedDestroy    RecoveryHold = "failed_destroy"
+)
+
+func (d RecoveryHold) DestroyOnly() bool {
+	return d == RecoveryHoldHeldUpgrade || d == RecoveryHoldFailedDestroy
+}
+
+// Refusal explains why the session cannot resume or restart.
+func (d RecoveryHold) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
+	switch d {
+	case RecoveryHoldFailedDestroy:
+		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", id).Final(), true
+	case RecoveryHoldNone:
+	case RecoveryHoldHeldUpgrade:
+		return HeldContainerUpgradeRefusal(id), true
+	case RecoveryHoldCommittedUpgrade:
+		if transition != nil {
+			return ContainerUpgradeInProgressRefusal(), true
+		}
+		return CommittedContainerUpgradeRefusal(id), true
+	}
+	return Refusal{}, false
 }
 
 // RestartRefusal is why a session whose state does not admit a Restart cannot
@@ -2395,14 +2450,20 @@ func (v TargetLocatorSshNitro) validate(id string, hostOS SshHostOs) error {
 //sumtype:decl
 type ManagedWorktreeTarget interface {
 	isManagedWorktreeTarget()
-	// SameLocation reports whether other reaches the same checkout: the same
-	// kind and, over SSH, the same destination, port, and login user.
+	// SameLocation reports whether other certainly reaches the same
+	// checkout: the same kind and, over SSH, the same host, login user and
+	// port (compareSSHPlaces).
 	//
 	// The other ssh options (keys, ControlPath, keepalives, host-key policy)
 	// say how to connect, not where the worktree lives, so they follow the
 	// machine's current configuration and never make a suspended session
 	// unable to resume.
 	SameLocation(other ManagedWorktreeTarget) bool
+	// MayShareLocation reports whether other may reach the same checkout:
+	// the same kind and, over SSH, not certainly another host, login user
+	// or port. It is for a caller that must not treat a checkout as
+	// another one, such as one about to remove it. SameLocation implies it.
+	MayShareLocation(other ManagedWorktreeTarget) bool
 }
 
 type ManagedWorktreeTargetLocal struct{}
@@ -2423,14 +2484,23 @@ func (ManagedWorktreeTargetLocal) SameLocation(other ManagedWorktreeTarget) bool
 
 func (v ManagedWorktreeTargetSsh) SameLocation(other ManagedWorktreeTarget) bool {
 	o, ok := other.(ManagedWorktreeTargetSsh)
-	if !ok || v.Destination != o.Destination {
-		return false
-	}
-	port, hasPort := sshLocationOption(v.SSHArgs, 'p', "port")
-	otherPort, otherHasPort := sshLocationOption(o.SSHArgs, 'p', "port")
-	user, hasUser := sshLocationOption(v.SSHArgs, 'l', "user")
-	otherUser, otherHasUser := sshLocationOption(o.SSHArgs, 'l', "user")
-	return port == otherPort && hasPort == otherHasPort && user == otherUser && hasUser == otherHasUser
+	return ok && compareSSHPlaces(v.connection(), o.connection()) == sshPlaceSame
+}
+
+func (ManagedWorktreeTargetLocal) MayShareLocation(other ManagedWorktreeTarget) bool {
+	_, ok := other.(ManagedWorktreeTargetLocal)
+	return ok
+}
+
+func (v ManagedWorktreeTargetSsh) MayShareLocation(other ManagedWorktreeTarget) bool {
+	o, ok := other.(ManagedWorktreeTargetSsh)
+	return ok && compareSSHPlaces(v.connection(), o.connection()) != sshPlaceDifferent
+}
+
+// connection is the SSH connection this target's destination and arguments
+// describe.
+func (v ManagedWorktreeTargetSsh) connection() SshConnection {
+	return sshConnectionTo(v.Destination, v.SSHArgs)
 }
 
 func (ManagedWorktreeTargetLocal) MarshalJSON() ([]byte, error) {
@@ -2454,48 +2524,6 @@ func unmarshalManagedWorktreeTarget(data []byte) (ManagedWorktreeTarget, error) 
 		return stateVariant[ManagedWorktreeTargetSsh, ManagedWorktreeTarget](data)
 	}
 	return nil, fmt.Errorf("unknown variant `%s`", tag)
-}
-
-// sshLocationOption is the value ssh would use for an option that has both
-// a short flag (-p 22, -p22) and an -o spelling (-o Port=22, -oPort 22).
-// OpenSSH keeps the first value it sees.
-func sshLocationOption(args []string, flag rune, option string) (string, bool) {
-	for index := 0; index < len(args); index++ {
-		rest, ok := strings.CutPrefix(args[index], "-")
-		if !ok || rest == "" {
-			continue
-		}
-		name, size := utf8.DecodeRuneInString(rest)
-		if name != flag && name != 'o' {
-			continue
-		}
-		inline := rest[size:]
-		var value string
-		hasValue := true
-		if inline == "" {
-			if index+1 < len(args) {
-				index++
-				value = args[index]
-			} else {
-				hasValue = false
-			}
-		} else {
-			value = inline
-		}
-		if name == flag {
-			return value, hasValue
-		}
-		if hasValue {
-			key, found := value, ""
-			if at := strings.IndexAny(value, "= \t"); at >= 0 {
-				key, found = value[:at], value[at+1:]
-			}
-			if strings.EqualFold(strings.TrimSpace(key), option) {
-				return strings.TrimSpace(found), true
-			}
-		}
-	}
-	return "", false
 }
 
 // ManagedWorktreeOptions reports whether a selected project can create a
@@ -3196,7 +3224,11 @@ type SessionRecord struct {
 	// StagedAwsProfile is the AWS profile selected when this worker's AWS
 	// configuration was staged.
 	StagedAwsProfile *string `json:"staged_aws_profile,omitempty"`
-	BundleID         string  `json:"bundle_id"`
+	// LaunchedAwsProvider holds the accepted launch's credential selection
+	// (WorkerLaunchConfig.LaunchCredentials). Legacy rows hold a Claude AWS
+	// switch, an empty string for other launches, or nil before tracking.
+	LaunchedAwsProvider *string `json:"launched_aws_provider,omitempty"`
+	BundleID            string  `json:"bundle_id"`
 	// Project is the accepted bundle for every target, including a raw
 	// directory's bundle of one.
 	Project *ProjectBundleSnapshot `json:"project,omitempty"`
@@ -3341,6 +3373,14 @@ type SessionRecord struct {
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
+	// PlacementLoss records that the session's managed target was confirmed
+	// missing (SessionFailureTargetMissing), the only loss the store keeps.
+	// Database-owned and omitted from portable formats. The store clears it
+	// when the session releases that target or a worker returns.
+	PlacementLoss SessionFailureKind `json:"-"`
+	// DestroyStarted is set by BeginSessionDestroy. Only an explicit retry
+	// may finish the teardown, even if the target is subsequently lost.
+	DestroyStarted bool `json:"-"`
 	// DecisionsEpoch fences snapshots from before a decision discard.
 	DecisionsEpoch uint64 `json:"-"`
 	// DismissedFailure is the database-owned dismissal receipt.
@@ -3433,17 +3473,24 @@ func (r *SessionRecord) HasPollableTarget() bool {
 }
 
 // HasLiveCheckout reports whether the session's checkout can be read on its
-// target. Only an active session has one. A stopped session can keep its
-// locator while cleanup of its target is deferred, and a lost one keeps the
-// locator of a host that was removed or a target that is gone; neither
-// target holds a checkout this session may still read. Every reader of a
-// session's checkout asks here: patch and bundle exports of a session without
-// one read its checkpoint, unless the target may still hold a checkout no
-// verified recovery copy covers (controller.Controller.StoppedCheckoutKept);
-// diffs, file reads, branch pushes, git status and the export layout are
+// target under config, the configuration the caller acts under. Only an
+// active session has one, and not one whose target was confirmed missing or
+// whose machine config no longer names (PlacementNoLongerConfigured): such a
+// session keeps its locator for Resume repair and Destroy, and the host name
+// it records may now belong to another machine. The configuration is read
+// here rather than stored, so adding the machine back restores the checkout.
+// A stopped session can keep its locator while cleanup of its target is
+// deferred, and a lost one keeps the locator of a host that was removed or a
+// target that is gone; neither target holds a checkout this session may
+// still read. Every reader of a session's checkout asks here: patch and
+// bundle exports of a session without one read its checkpoint, unless the
+// target may still hold a checkout no verified recovery copy covers
+// (controller.Controller.StoppedCheckoutKept); diffs, file reads, branch
+// pushes, git status, the export layout and the session terminal's shell are
 // refused; the dashboard offers and probes accordingly.
-func (r *SessionRecord) HasLiveCheckout() bool {
-	return r.Target != nil && r.State.IsActive()
+func (r *SessionRecord) HasLiveCheckout(config *Config) bool {
+	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == "" &&
+		!PlacementNoLongerConfigured(r.Target, r.MachineID, r.TargetRuntime, config)
 }
 
 // KeptCheckoutRefusal is the refusal of an export or checkout read of a
@@ -3457,7 +3504,7 @@ func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
 	resource := RecoveryResource(r.Target)
 	host := ""
 	if LocatorNeedsConnection(r.Target) {
-		host = SessionStoragePathsOf(r.Target, r.ID, nil).Host
+		host = SessionStorageHost(r.Target, r.ID)
 	}
 	switch {
 	case resource != "" && host != "":
@@ -3751,13 +3798,16 @@ type ContainerCharge struct {
 // already consumes the parent's allocation. Charges account for containers
 // that no session record in sessions stands for.
 //
-// targetIDs are the targets configured on the host now. They decide only for a
-// session that has recorded no placement: provisioning will use its target as
-// configured now.
+// targetIDs are the targets configured on the host now, and nitroTargetIDs
+// those of them that run Nitro sandboxes. They decide only for a session that
+// has recorded no placement: provisioning will use its target as configured
+// now.
 //
 // When the total is a Nitro pool, other containers on the host take CPU but
 // none of its RAM, so an unknown size of theirs does not hide what is left.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
+// When it is physical memory, every container takes from it, a Nitro sandbox
+// too: the pool is reserved out of the host's RAM.
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3804,7 +3854,7 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 		}
 		placement, recorded := SessionContainerPlacement(session)
 		if !recorded && slices.Contains(targetIDs, session.TargetTemplateID) {
-			placement = ContainerPlacement{HostID: hostID, Nitro: memoryIsPool}
+			placement = ContainerPlacement{HostID: hostID, Nitro: slices.Contains(nitroTargetIDs, session.TargetTemplateID)}
 		}
 		if placement.HostID == hostID {
 			charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
@@ -3828,6 +3878,25 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 		},
 		Complete: complete,
 	}
+}
+
+// NitroSandboxCapacity is what a Nitro sandbox may take on a host that also
+// runs other containers. pool is the host's capacity against its Nitro pool
+// and physical its capacity against physical memory less the reserve, both
+// from ComputeHostContainerCapacity. A sandbox must fit both: the pool limits
+// what the engine can allocate, and the pool is reserved out of the host's
+// RAM, which the other containers draw on as well. The result is the pool's
+// figures with no more RAM left than physical memory has, and it is complete
+// only when both are.
+func NitroSandboxCapacity(pool, physical HostContainerCapacity) HostContainerCapacity {
+	capacity := pool
+	capacity.Complete = pool.Complete && physical.Complete
+	if !physical.Complete {
+		capacity.Remaining.MemoryBytes = 0
+	} else {
+		capacity.Remaining.MemoryBytes = min(pool.Remaining.MemoryBytes, physical.Remaining.MemoryBytes)
+	}
+	return capacity
 }
 
 // Refuses reports whether admission must refuse this allocation. CPU is
@@ -4054,6 +4123,13 @@ const (
 	// error chain.
 	SessionFailureFinalLaunch SessionFailureKind = "final_launch"
 )
+
+// CreateRecordKeptCode is the code of a create wait's answer whose session
+// record, read in the same snapshot, is a create that failed before it
+// launched: the failed session is left, to retry or remove. An answer without
+// it says nothing about how the create ended: the session may be gone, or may
+// have launched and failed later.
+const CreateRecordKeptCode = "create_record_kept"
 
 // Public is whether the failure's text is a sentence the controller
 // composed for the person, safe to publish whatever state the session is in.
@@ -4523,7 +4599,7 @@ func (r *SessionRecord) MessageName() string {
 // repository, else the bundle id.
 func (r *SessionRecord) ProjectName(config *Config) string {
 	if r.Project != nil {
-		return r.Project.Name()
+		return r.Project.DisplayName()
 	}
 	switch checkout := r.RecordCheckout().Effective().(type) {
 	case CheckoutManagedWorktree:
@@ -4569,9 +4645,9 @@ func (r *SessionRecord) ProjectSource(config *Config) ProjectSourceIdentity {
 		}
 		full := make([]string, 0, len(r.Project.Identities))
 		for _, name := range slices.Sorted(maps.Keys(r.Project.Identities)) {
-			full = append(full, r.Project.Identities[name].Key())
+			full = append(full, DisplayRepositoryIdentity(r.Project.Identities[name]).Key())
 		}
-		return ProjectSourceIdentity{Key: key, Short: r.Project.Name(), Full: strings.Join(full, " + ")}
+		return ProjectSourceIdentity{Key: key, Short: r.Project.DisplayName(), Full: strings.Join(full, " + ")}
 	}
 	switch checkout := r.RecordCheckout().Effective().(type) {
 	case CheckoutManagedWorktree:
@@ -4642,6 +4718,40 @@ func (r *SessionRecord) ProjectBundle(config *Config) *ProjectBundle {
 	return nil
 }
 
+// AttachedDirectories returns the directories the session's agent opens.
+// A Nitro session keeps its saved directories on the record and in its applied
+// settings for a later Move, but its sandbox opens none. The environment the
+// session has decides, as for SessionContainerPlacement: its target, then its
+// recorded target access, and only then its configured target, which can have
+// been edited or removed since.
+func (r *SessionRecord) AttachedDirectories(config *Config) []AdditionalMount {
+	mounts := AppliedContainerSettingsOf(r).AdditionalMounts
+	if len(mounts) == 0 {
+		return nil
+	}
+	if r.Target != nil {
+		if _, nitro := r.Target.(TargetLocatorSshNitro); nitro {
+			return nil
+		}
+		return mounts
+	}
+	if runtime := r.TargetRuntime; runtime != nil && runtime.Kind != "" {
+		switch runtime.Kind {
+		case TargetTemplateSshNitro{}.KindName(), TargetTemplateLocalBare{}.KindName(), TargetTemplateSshBare{}.KindName():
+			return nil
+		}
+		return mounts
+	}
+	var target TargetTemplate
+	if config != nil {
+		target = config.Targets[r.TargetTemplateID]
+	}
+	if !AttachesDirectories(target, true) {
+		return nil
+	}
+	return mounts
+}
+
 // WorkspaceRoots is the workspace the session's agent opens, in the terms
 // WorkspaceLaunchRefusal reads: its bundle, nil when checkout works in a
 // folder, and whether directories are attached. A session that borrows
@@ -4652,7 +4762,7 @@ func (r *SessionRecord) WorkspaceRoots(checkout Checkout, config *Config) (*Proj
 	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
 		owner = borrowed.OwnerRecord
 	}
-	return sessionWorkspaceBundle(owner, checkout, config), len(AppliedContainerSettingsOf(owner).AdditionalMounts) != 0
+	return sessionWorkspaceBundle(owner, checkout, config), len(owner.AttachedDirectories(config)) != 0
 }
 
 // CompareByCreation orders two sessions the way the session list's sequence
@@ -5243,9 +5353,17 @@ func (c CheckoutManagedWorktree) ProjectDirectory() (string, bool) {
 func (CheckoutManagedWorkspace) ProjectDirectory() (string, bool) { return "", false }
 func (c CheckoutBorrowed) ProjectDirectory() (string, bool)       { return c.Checkout.ProjectDirectory() }
 
-// deriveRecordCheckout is the only conversion from persisted checkout
-// fields to an ownership kind.
+// RecordHasAttachedCheckout distinguishes an attached path from a managed
+// checkout that also records its project directory. The store needs only
+// the presence of these fields when a working directory goes missing.
+func RecordHasAttachedCheckout(hasProjectDirectory, hasManagedWorktree bool) bool {
+	return hasProjectDirectory && !hasManagedWorktree
+}
+
 func deriveRecordCheckout(session *SessionRecord) Checkout {
+	if RecordHasAttachedCheckout(session.ProjectDirectory != nil, session.ManagedWorktree != nil) {
+		return CheckoutAttached{Path: *session.ProjectDirectory}
+	}
 	if session.ManagedWorktree != nil {
 		projectDirectory := session.ProjectDirectory
 		if projectDirectory == nil {
@@ -5254,9 +5372,6 @@ func deriveRecordCheckout(session *SessionRecord) Checkout {
 			}
 		}
 		return CheckoutManagedWorktree{Worktree: session.ManagedWorktree, ProjectDir: projectDirectory}
-	}
-	if session.ProjectDirectory != nil {
-		return CheckoutAttached{Path: *session.ProjectDirectory}
 	}
 	return CheckoutManagedWorkspace{}
 }
@@ -5520,10 +5635,19 @@ func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
 // or its short id when it has no title or its record is gone (launch
 // findings B-3, R5-5 and R8-3).
 func (s *StateState) SessionNoticeName(sessionID string) string {
-	if session := s.Sessions.GetShared(sessionID); session != nil && !session.IsNamedByID() {
-		return session.ListedTitle()
+	if session := s.Sessions.GetShared(sessionID); session != nil {
+		return session.NoticeName()
 	}
 	return ShortID(sessionID)
+}
+
+// NoticeName is how a notice names the session: its title, or its short ID
+// while it is named by its ID.
+func (session *SessionRecord) NoticeName() string {
+	if session.IsNamedByID() {
+		return ShortID(session.ID)
+	}
+	return session.ListedTitle()
 }
 
 // ProjectIdentitySession uses the physical owner's project for display,
@@ -6118,7 +6242,7 @@ type RecoveryCandidate struct {
 	// no usable one and it was derived from its target's current
 	// workspace_prefix, else empty. That setting can differ from the one the
 	// session was created with, and closing the adopted session removes only
-	// the derived path.
+	// the derived path. Destroying the worker removes no files there.
 	GuessedWorkspace string `json:"guessed_workspace,omitempty"`
 	// OtherTargets is the other configured targets that reach the worker, when
 	// a full scan could not list it under the one that created it. Its marker

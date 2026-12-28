@@ -99,8 +99,11 @@ func TestWindowsMonitorStopsItsChildProcess(t *testing.T) {
 			t.Errorf("close process handle: %v", err)
 		}
 	}()
-	job.Kill()
-	_ = command.Wait() // Termination is expected to return a non-zero exit status.
+	wait, closeGroup := monitorProcess(command, job)
+	closeGroup(true)
+	if err := wait(); err == nil || command.ProcessState == nil || command.ProcessState.ExitCode() != 1 {
+		t.Fatalf("stopped monitor exit = %v, %v, want code 1", command.ProcessState, err)
+	}
 	status, err := windows.WaitForSingleObject(handle, 5000)
 	if err != nil || status != windows.WAIT_OBJECT_0 {
 		t.Fatalf("monitor child did not stop: status=%d err=%v", status, err)

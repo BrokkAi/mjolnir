@@ -70,7 +70,7 @@ func f2Remediation(check DoctorCheck) (string, bool) {
 }
 
 func TestAMissingDockerIsReportedAsNotInstalled(t *testing.T) {
-	executor := newFakeExecutor(respondErr(fmt.Errorf("run docker for check Docker daemon: %w", fs.ErrNotExist)))
+	executor := newFakeExecutor(respondErr(fmt.Errorf("run docker for check Docker daemon: %w", core.ProgramNotFoundError{Err: fs.ErrNotExist})))
 
 	check := LocalDockerRuntimeCheck(executor)
 
@@ -476,7 +476,7 @@ func TestDoctorJudgesAProfileByTheRuntimesTheDaemonDoes(t *testing.T) {
 	}
 	notInstalled := func() core.CommandExecutor {
 		return &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
-			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", fs.ErrNotExist)
+			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", core.ProgramNotFoundError{Err: fs.ErrNotExist})
 		}}
 	}
 	for _, tc := range []struct {
@@ -593,6 +593,10 @@ kind = "bare"
 		if strings.Contains(strings.Join(cmd.Args, " "), "idle.invalid") || slices.Contains(cmd.Args, targets.AWSHelperArg) || cmd.Program == "container" || cmd.Program == "docker" {
 			t.Errorf("unexpected probe %s %s", cmd.Program, cmd.Purpose)
 		}
+		// shared.invalid answers SSH, so its free space is measured.
+		if cmd.Purpose == "verify SSH connectivity" && strings.Contains(strings.Join(cmd.Args, " "), "shared.invalid") {
+			return output(""), nil
+		}
 		return core.CommandOutput{}, errors.New("offline")
 	}}
 	checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformMacos, Architecture: "aarch64", MajorVersion: 26}, DoctorOptions{})
@@ -702,7 +706,8 @@ func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.
 			{"installed, switched off", true, fmt.Sprintf("[targets.%s]\nkind = %q\nimage = \"example.invalid/off\"\nenabled = false\n[machines.local]\nkind = \"local\"\n[machines.local.build_cache]\ndirectory = '%%s'\n", e.id, e.id), false},
 		} {
 			t.Run(e.id+", "+c.name, func(t *testing.T) {
-				cache := filepath.Join(t.TempDir(), "mbx")
+				// The shared mbx cache names a Linux host path. Only probe inputs are collected.
+				const cache = "/var/cache/example-mbx"
 				configured := strings.Contains(c.blocks, "build_cache")
 				if configured {
 					c.blocks = fmt.Sprintf(c.blocks, cache)

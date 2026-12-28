@@ -2,6 +2,7 @@ package async
 
 import (
 	"fmt"
+	"log/slog"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -32,6 +33,14 @@ func CapturePanic(recovered any) *TaskPanic {
 		return carried
 	}
 	return &TaskPanic{Value: recovered, Stack: string(debug.Stack()), Location: panicLocation()}
+}
+
+// PanicAsError reports a recovered task panic and returns only its value
+// in the error a caller can show to a person.
+func PanicAsError(recovered any) error {
+	panicked := CapturePanic(recovered)
+	slog.Error("a task panicked", "panic", panicked.Error(), "stack", panicked.Stack)
+	return fmt.Errorf("task panicked: %v", panicked)
 }
 
 // Error is the panic's value alone. The stack belongs in the log, not in text

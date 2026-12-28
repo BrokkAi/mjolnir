@@ -10,13 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -90,12 +92,13 @@ func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, r
 
 // The persisted checkout intent; materialization may run alongside worker setup.
 type preparedManagedCheckout struct {
-	worktree core.ManagedWorktree
-	upstream *string
+	worktree    core.ManagedWorktree
+	upstream    *string
+	githubToken core.GithubTokenSource
 }
 
 func (p *preparedManagedCheckout) Execute(executor core.CommandExecutor) error {
-	return createManagedWorktree(executor, &p.worktree, p.upstream, primaryCheckoutRequirementClean)
+	return createManagedWorktree(executor, &p.worktree, p.upstream, primaryCheckoutRequirementClean, p.githubToken)
 }
 
 // Keep recovery data when neither the checkout nor its retained branch
@@ -175,9 +178,9 @@ func (c *Controller) GuardStoppedArchiveRecovery(sessionID string, executor core
 
 // Inspect in a supervised worker, never on a UI event loop.
 func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, executor core.CommandExecutor) (core.ManagedWorktreeOptions, error) {
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
-		return core.ManagedWorktreeOptions{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	template, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return core.ManagedWorktreeOptions{}, err
 	}
 	if !core.IsBareProjectTarget(template) {
 		return core.ManagedWorktreeOptions{}, nil
@@ -277,7 +280,7 @@ func validateSSHProject(template *core.TargetTemplateSshBare, directory string, 
 			return err
 		}
 		// The executor carries the Git commands to the host.
-		position, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory, true)
+		position, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory)
 		var absent core.RepositoryUnavailableNotRepository
 		if !unbornAllowed && errors.As(positionErr, &absent) {
 			return core.RefusalUnusablef("This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.").Wrap(err)
@@ -308,14 +311,14 @@ func explainLocalRemoteRepair(err error) error {
 // Verify a bare project, and say whether it is a plain folder. Only a
 // local target accepts one; a remote bare project must be a repository.
 func (c *Controller) classifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (core.PlainDirectoryReason, error) {
-	target, ok := c.Config.Targets[targetID]
-	if !ok {
-		return "", fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	target, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return "", err
 	}
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
 		info, err := os.Stat(directory)
-		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		if err != nil && !core.PathAbsent(err) {
 			return "", err
 		}
 		if err != nil || !info.IsDir() {
@@ -364,9 +367,9 @@ func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core
 		target = effective.Worktree.Target
 		originDirectory = effective.Worktree.SourceRepository
 	case core.CheckoutAttached:
-		template, ok := c.Config.Targets[session.TargetTemplateID]
-		if !ok {
-			return core.ProjectSourceIdentity{}, fmt.Errorf("session %s target %s is no longer configured", sessionID, core.RustDebugString(session.TargetTemplateID))
+		template, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+		if err != nil {
+			return core.ProjectSourceIdentity{}, err
 		}
 		target, err = client.ManagedWorktreeTarget(template)
 		if err != nil {
@@ -378,7 +381,7 @@ func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core
 	case core.CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
-	origin, hasOrigin, err := configuredOriginURL(executor, target, originDirectory)
+	origin, hasOrigin, err := configuredRemoteURL(executor, target, originDirectory, "origin")
 	if err != nil {
 		return core.ProjectSourceIdentity{}, err
 	}
@@ -420,9 +423,9 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 	if err := c.ValidateProjectDirectory(targetID, source, executor); err != nil {
 		return workspaceToRawConversion{}, fmt.Errorf("this session's repository is unavailable: %w", err)
 	}
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
-		return workspaceToRawConversion{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	template, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return workspaceToRawConversion{}, err
 	}
 	target, err := client.ManagedWorktreeTarget(template)
 	if err != nil {
@@ -505,9 +508,9 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		return preparedManagedCheckout{}, false, nil
 	}
 	selected := attached.Path
-	template, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
+	template, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+	if err != nil {
+		return preparedManagedCheckout{}, false, err
 	}
 	if !core.ManagedCloneSupported(template) {
 		// A Windows host reached over SSH has only the selected checkout.
@@ -541,35 +544,12 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	// session a managed clone. Only a session registered before plain folders
 	// were recorded (nil Project) has its folder classified now.
 	plain, recordedPlain := session.Project.PrimaryPlainDirectory()
-	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare && session.Project == nil {
-		backend, err := targets.BackendLocator(locator, session, &c.Config)
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local && session.Project == nil {
+		resolved, err := core.ResolveLocalDirectory(selected, executor)
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
-		command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID,
-			[]string{"sh", "-c", "if command -v git >/dev/null 2>&1 && git -C \"$1\" rev-parse --is-inside-work-tree >/dev/null 2>&1; then exit 0; else exit 1; fi", "mj-project-check", core.Text(selected)},
-			"check whether retained project is a Git checkout")
-		if err != nil {
-			return preparedManagedCheckout{}, false, err
-		}
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return preparedManagedCheckout{}, false, err
-		}
-		if output.Status != 0 && output.Status != 1 {
-			return preparedManagedCheckout{}, false, fmt.Errorf("could not inspect retained project: %s", strings.TrimSpace(lossyText(output.Stderr)))
-		}
-		if output.Status == 1 {
-			plain = core.PlainDirectoryUnrecorded
-		}
-	} else if session.Project == nil {
-		if _, local := target.(core.ManagedWorktreeTargetLocal); local {
-			resolved, err := core.ResolveLocalDirectory(selected, executor)
-			if err != nil {
-				return preparedManagedCheckout{}, false, err
-			}
-			plain = resolved.Plain
-		}
+		plain = resolved.Plain
 	}
 	if plain != "" {
 		// A session registered before admission refused `branch` here ran
@@ -644,7 +624,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if err := c.persistSessionState(sessionID); err != nil {
 		return preparedManagedCheckout{}, false, err
 	}
-	return preparedManagedCheckout{worktree: managed, upstream: inspection.upstream}, true, nil
+	return preparedManagedCheckout{worktree: managed, upstream: inspection.upstream, githubToken: githubToken}, true, nil
 }
 
 // A directory alone is not a checkout: it may have been recreated empty, or
@@ -705,28 +685,8 @@ func archiveHasSessionCheckout(executor core.CommandExecutor, worktree *core.Man
 	if !matchesRoot {
 		return false, nil
 	}
-	branchCommand := managedGitCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.WorktreeRoot,
-		[]string{"symbolic-ref", "--quiet", "HEAD"},
-		"verify archive checkout branch",
-	)
-	branch, err := executor.Execute(&branchCommand)
-	if err != nil {
-		return false, err
-	}
-	switch branch.Status {
-	case 0:
-		text, err := stringFromUTF8(branch.Stdout)
-		if err != nil {
-			return false, err
-		}
-		return strings.TrimSpace(text) == "refs/heads/"+worktree.Branch, nil
-	case 1:
-		return false, nil
-	}
-	return false, fmt.Errorf("verify archive checkout branch failed with status %d: %s", branch.Status, strings.TrimSpace(lossyText(branch.Stderr)))
+	_, branch, err := managedCheckoutHead(executor, worktree.Target, worktree.WorktreeRoot, "verify archive checkout branch")
+	return branch != "" && branch == worktree.Branch, err
 }
 
 type rawProjectInspection struct {
@@ -751,7 +711,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 	var originURL string
 	// Without an origin remote the source holds none of its branches, even
 	// when a leftover `remote.origin.fetch` maps some of its refs.
-	var cached sourceOriginBranches
+	var cached core.OriginBranches
 	switch origin.Status {
 	case 0:
 		originURL = strings.TrimSpace(lossyText(origin.Stdout))
@@ -799,13 +759,36 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		default:
 			return "", "", fmt.Errorf("find selected branch failed with status %d", present.Status)
 		}
-		if reference, ok := cached.refs[branch]; ok {
-			return branch, reference, nil
+		if reference, ok := cached.ByBranch[branch]; ok {
+			return branch, reference.Ref, nil
+		}
+		if origin.Status == 0 && !core.FetchesBranch(cached.Specs, branch) {
+			// Advice to fetch a branch origin does not have would leave a
+			// refspec that fails every later fetch.
+			advertised, err := originNetworkGitStdout(
+				core.SshTrafficClassControl,
+				executor,
+				target,
+				repository,
+				"",
+				&originTransport{url: originURL},
+				githubToken,
+				throughOrigin("ls-remote", "origin", "refs/heads/"+branch),
+				nil, "find selected branch on origin",
+			)
+			if err != nil {
+				return "", "", err
+			}
+			for _, line := range rustLines(advertised) {
+				if _, ref, ok := strings.Cut(line, "\t"); ok && ref == "refs/heads/"+branch {
+					return "", "", unfetchableOriginBranch(branch)
+				}
+			}
 		}
 		return "", "", fmt.Errorf("selected branch %s is unavailable in the source repository", core.RustDebugString(branch))
 	}
-	if cached.head != "" {
-		return cached.head, cached.refs[cached.head], nil
+	if cached.Head != nil {
+		return cached.Head.Branch, cached.Head.Ref, nil
 	}
 	if origin.Status == 0 {
 		remote, err := originNetworkGitStdout(
@@ -813,135 +796,57 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 			executor,
 			target,
 			repository,
-			originURL,
+			"",
+			&originTransport{url: originURL},
 			githubToken,
-			[]string{"ls-remote", "--symref", "origin", "HEAD"},
-			"resolve remote default branch",
+			throughOrigin("ls-remote", "--symref", "origin", "HEAD"),
+			nil, "resolve remote default branch",
 		)
 		if err != nil {
 			return "", "", err
 		}
-		var branch string
-		found := false
-		for _, line := range rustLines(remote) {
-			if rest, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
-				if name, ok := strings.CutSuffix(rest, "\tHEAD"); ok {
-					branch, found = name, true
-					break
-				}
-			}
-		}
-		if !found {
+		branch := advertisedDefaultBranch(remote)
+		if branch == "" {
 			return "", "", errors.New("origin did not advertise a default branch")
 		}
-		reference, ok := cached.refs[branch]
+		reference, ok := cached.ByBranch[branch]
 		if !ok {
+			if !core.FetchesBranch(cached.Specs, branch) {
+				return "", "", unfetchableOriginBranch(branch)
+			}
+			// The fetch above brings it, so origin changed its default
+			// branch since.
 			return "", "", fmt.Errorf("origin default branch %s is not in the source repository; fetch it before starting a session", core.RustDebugString(branch))
 		}
-		return branch, reference, nil
+		return branch, reference.Ref, nil
 	}
-	branch, err := managedGitStdout(
-		executor,
-		target,
-		repository,
-		[]string{"symbolic-ref", "--quiet", "--short", "HEAD"},
-		"resolve source checkout branch",
-	)
+	ref, branch, err := managedCheckoutHead(executor, target, repository, "resolve source checkout branch")
 	if err != nil {
-		return "", "", fmt.Errorf("source checkout is detached; select a starting branch explicitly: %w", err)
+		return "", "", err
 	}
-	return branch, "refs/heads/" + branch, nil
+	if branch == "" {
+		return "", "", errors.New("source checkout is detached; select a starting branch explicitly")
+	}
+	return branch, ref, nil
 }
 
-// sourceOriginBranches are the refs of a user's checkout that hold origin's
-// branches. The checkout's fetch refspecs decide which of its
-// remote-tracking refs those are, not the path `refs/remotes/origin/`: they
-// can put origin's branches elsewhere under `refs/remotes/`, and a remote
-// named, for example, origin/fork writes under that path (#2894).
-type sourceOriginBranches struct {
-	// refs maps each of origin's branches to the ref that holds it
-	// (core.TrackedBranch). When two refspecs write one
-	// branch to two refs, Git's name `refs/remotes/origin/<branch>` is
-	// kept, as the clone holds and origin's cached HEAD names it, else the
-	// first by name. The two can differ: a refspec added later leaves its
-	// ref behind once origin deletes the branch.
-	refs map[string]string
-	// tracked is every ref that holds one of origin's branches, in Git's
-	// order by name, with the commit it held when listed.
-	tracked []sourceOriginRef
-	// head is the branch origin's cached HEAD shows (core.CachedRemoteHead)
-	// when tracked holds its target and its name is UTF-8 text, or empty.
-	head string
+// unfetchableOriginBranch refuses to start from origin's branch, which origin
+// has but the source repository does not hold and no fetch from origin
+// brings into it, so advice to fetch would not help (#2997). Only the user
+// knows how origin's refspecs should change and which file sets each one, so
+// the refusal states the condition they must meet and how to list them, as
+// the refusals for a remote's URL do (resolveLocalRepositoryWithRemote in
+// core). Its command holds no branch name, so it needs no shell quoting.
+func unfetchableOriginBranch(branch string) error {
+	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-all remote.origin.fetch` lists origin's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec writes and that no ^ refspec excludes, then try again; or select a local branch to start from",
+		core.RustDebugString("refs/heads/"+branch))
 }
 
-type sourceOriginRef struct {
-	ref, branch, commit string
-}
-
-// gitNamed reports whether the ref sits at Git's own name for its branch,
-// `refs/remotes/origin/<branch>`, where Git's refspec would write it.
-func (r sourceOriginRef) gitNamed() bool {
-	return r.ref == "refs/remotes/origin/"+r.branch
-}
-
-func readSourceOriginBranches(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (sourceOriginBranches, error) {
-	specsCommand := managedGitCommand(core.SshTrafficClassControl, target, repository, core.FetchRefspecsArgs(), "read origin fetch refspecs")
-	output, err := executor.Execute(&specsCommand)
-	if err != nil {
-		return sourceOriginBranches{}, err
-	}
-	specs, err := core.ParseFetchRefspecs(&output)
-	if err != nil {
-		return sourceOriginBranches{}, err
-	}
-	if len(specs["origin"]) == 0 {
-		return sourceOriginBranches{}, nil
-	}
-	// A broken symref is left out, with a warning on standard error.
-	listCommand := managedGitCommand(core.SshTrafficClassControl, target, repository,
-		[]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", "refs/remotes/"},
-		"read cached origin branches")
-	listed, err := executor.Execute(&listCommand)
-	if err != nil {
-		return sourceOriginBranches{}, err
-	}
-	if listed.Status != 0 {
-		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
-	}
-	branches := sourceOriginBranches{refs: map[string]string{}}
-	for _, line := range strings.Split(string(listed.Stdout), "\n") {
-		fields := strings.Split(line, "\x00")
-		if len(fields) != 4 {
-			continue
-		}
-		name, symref, kind, commit := fields[0], fields[1], fields[2], fields[3]
-		if symref != "" {
-			// The default branch becomes a session's branch, which is
-			// text; another one is asked of the remote instead.
-			if head, ok := core.CachedRemoteHead(specs, "origin", symref); ok && name == "refs/remotes/origin/HEAD" && utf8.ValidString(head) {
-				branches.head = head
-			}
-			continue
-		}
-		// A branch holds a commit; a ref to another object is no starting
-		// point and no branch of origin's.
-		if kind != "commit" {
-			continue
-		}
-		if branch, ok := core.TrackedBranch(specs, "origin", name); ok {
-			reference := sourceOriginRef{ref: name, branch: branch, commit: commit}
-			branches.tracked = append(branches.tracked, reference)
-			if _, held := branches.refs[branch]; !held || reference.gitNamed() {
-				branches.refs[branch] = name
-			}
-		}
-	}
-	if branches.head != "" && !slices.ContainsFunc(branches.tracked, func(r sourceOriginRef) bool {
-		return r.ref == "refs/remotes/origin/"+branches.head
-	}) {
-		branches.head = ""
-	}
-	return branches, nil
+func readSourceOriginBranches(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (core.OriginBranches, error) {
+	return core.ReadOriginBranches(func(args []string, purpose string) (core.CommandOutput, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, target, repository, args, purpose)
+		return executor.Execute(&command)
+	})
 }
 
 // Bring the source's cached `origin` branches up to date before a new clone
@@ -966,10 +871,11 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 		executor,
 		target,
 		repository,
-		originURL,
+		"",
+		&originTransport{url: originURL},
 		githubToken,
-		[]string{"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "origin"},
-		purpose,
+		throughOrigin("fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "origin"),
+		nil, purpose,
 	)
 	if err != nil {
 		return fmt.Errorf("could not update origin in %s to find the latest starting commit: %w", repository, err)
@@ -977,11 +883,39 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 	return nil
 }
 
+func advertisedDefaultBranch(remote string) string {
+	for _, line := range rustLines(remote) {
+		if rest, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+			if name, ok := strings.CutSuffix(rest, "\tHEAD"); ok {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// A seed keeps the transport that worked across its HEAD probe and fetches.
+// The URL is the effective endpoint under these command-local Git settings.
+type originTransport struct {
+	url    string
+	config []string
+}
+
+type originGitArgs func(originTransport) ([]string, error)
+
+func throughOrigin(args ...string) originGitArgs {
+	return func(t originTransport) ([]string, error) {
+		return slices.Concat(t.config, args), nil
+	}
+}
+
 // Try the configured transport first. Only GitHub HTTPS requests, including
 // the retry after a failed SSH command, can use the session token, so only
-// they look it up (#3021).
-func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, githubToken core.GithubTokenSource, args []string, purpose string) (string, error) {
-	commandFor := func(args []string, purpose string, githubHTTPS bool) (core.CommandSpec, error) {
+// they look it up (#3021). destination, when not empty, is the only path the
+// command writes (targets.WritesPathOnManagedTarget); a command that writes
+// the user's repository, whose Git directory can be anywhere, gives none.
+func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, destination string, transport *originTransport, githubToken core.GithubTokenSource, argsFor originGitArgs, stdin []byte, purpose string) (string, error) {
+	build := func(args []string, purpose string, githubHTTPS bool) (core.CommandSpec, error) {
 		if githubHTTPS {
 			token, err := githubToken()
 			if err != nil {
@@ -994,7 +928,23 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 		}
 		return managedNetworkGitCommand(executor, class, target, repository, args, purpose)
 	}
-	command, err := commandFor(args, purpose, core.IsGithubHTTPSURL(originURL))
+	commandFor := func(t originTransport, purpose string) (core.CommandSpec, error) {
+		args, err := argsFor(t)
+		if err != nil {
+			return core.CommandSpec{}, err
+		}
+		built, err := build(args, purpose, core.IsGithubHTTPSURL(t.url))
+		if err == nil && len(stdin) != 0 {
+			// SSH reads the token line before handing stdin to Git.
+			prefix, _ := built.SensitiveStdin()
+			built = built.WithSensitiveStdin(slices.Concat(prefix, stdin))
+		}
+		if err != nil || destination == "" {
+			return built, err
+		}
+		return targets.WritesPathOnManagedTarget(built, target, destination), nil
+	}
+	command, err := commandFor(*transport, purpose)
 	if err != nil {
 		return "", err
 	}
@@ -1006,18 +956,18 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 	if sshError == nil {
 		return stdout, nil
 	}
-	if !core.UsesGithubSSHRewritePrefix(originURL) {
+	if !core.UsesGithubSSHRewritePrefix(transport.url) {
 		return "", sshError
 	}
-	httpsArgs, err := originHTTPSArgs(executor, target, repository, originURL, args)
+	https, err := originHTTPSRetry(executor, target, repository, transport.url)
 	if err != nil {
 		return "", fmt.Errorf("%v; prepare HTTPS retry: %w", sshError, err)
 	}
-	if httpsArgs == nil {
+	if https == nil {
 		return "", sshError
 	}
 	httpsPurpose := purpose + " over HTTPS"
-	httpsCommand, err := commandFor(httpsArgs, httpsPurpose, true)
+	httpsCommand, err := commandFor(*https, httpsPurpose)
 	if err != nil {
 		return "", fmt.Errorf("%v; %w", sshError, err)
 	}
@@ -1029,12 +979,13 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 	if httpsError != nil {
 		return "", fmt.Errorf("%v; %v", sshError, httpsError)
 	}
+	*transport = *https
 	return stdout, nil
 }
 
 // Always fetch through origin so Git applies its tracking and pruning
 // settings. Before sending a token, verify where Git will take the retry.
-func originHTTPSArgs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, args []string) ([]string, error) {
+func originHTTPSRetry(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string) (*originTransport, error) {
 	var config []string
 	for _, prefix := range core.GithubSSHRewritePrefixes {
 		config = append(config, "-c", "url.https://github.com/.insteadOf="+prefix)
@@ -1064,7 +1015,7 @@ func originHTTPSArgs(executor core.CommandExecutor, target core.ManagedWorktreeT
 	if !core.IsGithubHTTPSURL(retryURL) {
 		return nil, nil
 	}
-	return append(config, args...), nil
+	return &originTransport{url: retryURL, config: config}, nil
 }
 
 // sourceFetchLockLocks is the `static LOCKS` nested in `source_fetch_lock`
@@ -1150,24 +1101,44 @@ func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTa
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 
-func commandStdout(output core.CommandOutput, purpose string) (string, error) {
+func checkedCommandBytes(output core.CommandOutput, purpose string) ([]byte, error) {
 	if output.Status != 0 {
-		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return nil, fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
 	}
-	stdout, err := stringFromUTF8(output.Stdout)
+	return output.Stdout, nil
+}
+
+func trimmedCommandText(data []byte, purpose string) (string, error) {
+	stdout, err := stringFromUTF8(data)
 	if err != nil {
 		return "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
 	}
 	return strings.TrimRight(stdout, "\r\n"), nil
 }
 
-func managedGitStdout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
-	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
-	output, err := executor.Execute(&command)
+func commandStdout(output core.CommandOutput, purpose string) (string, error) {
+	data, err := checkedCommandBytes(output, purpose)
 	if err != nil {
 		return "", err
 	}
-	return commandStdout(output, purpose)
+	return trimmedCommandText(data, purpose)
+}
+
+func managedGitBytes(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) ([]byte, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	return checkedCommandBytes(output, purpose)
+}
+
+func managedGitStdout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
+	data, err := managedGitBytes(executor, target, directory, args, purpose)
+	if err != nil {
+		return "", err
+	}
+	return trimmedCommandText(data, purpose)
 }
 
 // An absolute path Git printed on `target`: canonical on this machine, so it
@@ -1276,8 +1247,7 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 		project = &copied
 		record.Project = project
 	}
-	if !project.Bundle.SameRepositoryDefinition(conversion.project.Bundle) ||
-		!projectIdentitiesEqual(project.Identities, conversion.project.Identities) {
+	if !sameAcceptedProject(project, &conversion.project) {
 		return errors.New("the accepted project changed while preparing the checkout transition")
 	}
 	// Copy on write: the snapshot may be shared with the conversion.
@@ -1300,17 +1270,11 @@ func optionalStringsEqual(a *string, b *string) bool {
 	return *a == *b
 }
 
-func projectIdentitiesEqual(a map[string]core.RepositoryIdentity, b map[string]core.RepositoryIdentity) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for id, identity := range a {
-		other, ok := b[id]
-		if !ok || identity != other {
-			return false
-		}
-	}
-	return true
+// sameAcceptedProject reports whether two snapshots describe the same
+// accepted project: the same repository definition, each repository
+// resolved to the same identity. Sources and sizing may differ.
+func sameAcceptedProject(a, b *core.ProjectBundleSnapshot) bool {
+	return a.Bundle.SameRepositoryDefinition(b.Bundle) && maps.Equal(a.Identities, b.Identities)
 }
 
 // A resume that changes how a session is represented, resolved before the
@@ -1424,6 +1388,14 @@ func planRawToWorkspaceFromOriginDelta(session *core.SessionRecord, archiveManif
 	return planRawToWorkspaceFromMetadata(session, &archiveManifest.Repositories[0].Metadata, config, executor)
 }
 
+// originlessRawRefusal answers a raw checkpoint that records no Git origin, so
+// nothing outside the checkout can rebuild it. It also answers after a
+// confirmed host loss, when the original target is gone, so it names no
+// target.
+func originlessRawRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This raw session has no Git origin remote, so its checkout cannot move to another target.").Final()
+}
+
 func rawRecoveryBundleRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.").Final()
 }
@@ -1435,13 +1407,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		return rawToWorkspaceConversion{}, errors.New("raw recovery requires origin-delta or history-only metadata")
 	}
 	if metadata.Origin == "" {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.").Final()
+		return rawToWorkspaceConversion{}, originlessRawRefusal()
 	}
 	if metadata.CheckoutSubdirectory != nil {
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.").Final()
 	}
 	if err := core.ValidateNetworkURL(metadata.Origin); err != nil {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL. Resume this session on its original target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL, so this session's checkout cannot move to another target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
 	}
 	// Older attached sessions may have neither an accepted project snapshot
 	// nor a reachable configured directory. The archive's network origin is
@@ -1678,25 +1650,29 @@ func rawConversionProject(session *core.SessionRecord, checkout core.Checkout, c
 	return project, err
 }
 
+// rawWorkingDirectoryGone refuses a raw session whose own checkout is gone.
+const rawWorkingDirectoryGone = "This session's working directory is missing or is no longer a Git repository. Restore it"
+
 // rawCheckoutRepository is the canonical repository behind a raw checkout:
 // the source repository of a managed checkout, or the repository of an
 // attached or borrowed directory. A repository that is missing, or a
-// directory that is no longer a Git repository, is refused; any other failure
-// to read it is not. Other checkouts have none.
+// directory that is no longer a Git repository, is refused without its path,
+// and not as final, since restoring it makes the same request work; any other
+// failure to read it is not refused. Other checkouts have none.
 func rawCheckoutRepository(checkout core.Checkout) (string, error) {
 	var path string
 	var missing core.Refusal
 	switch resolved := checkout.(type) {
 	case core.CheckoutManagedWorktree:
 		path = resolved.Worktree.SourceRepository
-		missing = core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", path).Final()
+		missing = core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it")
 	case core.CheckoutAttached, core.CheckoutBorrowed:
 		directory, ok := checkout.ProjectDirectory()
 		if !ok {
 			return "", errors.New("a raw session has no project directory")
 		}
 		path = directory
-		missing = core.RefusalPreconditionf("This session's working directory is missing or is no longer a Git repository. Restore it")
+		missing = core.RefusalPreconditionf(rawWorkingDirectoryGone)
 	default:
 		return "", nil
 	}
@@ -1755,6 +1731,27 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		repository, err := rawCheckoutRepository(checkout)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
+		}
+		// Git run in a folder that has replaced the checkout answers for the
+		// source repository around it (#3369). A missing checkout still
+		// plans: Resume of an older session plans after its checkout was
+		// retired, and Move refuses a missing one before planning. A recovery
+		// copy without Git reads nothing from the checkout.
+		if !historyOnly {
+			exists, err := managedWorktreeCheckoutExists(executor, worktree)
+			if err != nil {
+				return rawToWorkspaceConversion{}, err
+			}
+			if exists {
+				holdsGit, _, err := holdsOwnGitCheckout(executor, worktree.Target, worktree.WorktreeRoot)
+				if err != nil {
+					return rawToWorkspaceConversion{}, err
+				}
+				if !holdsGit {
+					return rawToWorkspaceConversion{}, core.RefusalPreconditionf(rawWorkingDirectoryGone).
+						Wrap(fmt.Errorf("managed checkout %s is not the top level of its own Git working tree", worktree.WorktreeRoot))
+				}
+			}
 		}
 		checkoutPath = worktree.WorktreeRoot
 		sourceRepository = repository
@@ -1827,7 +1824,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	}
 	local, isLocal := acceptedIdentity.(core.RepositoryIdentityLocal)
 	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.", core.RustDebugString(repository.ID)).Final()
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.", core.RustDebugString(repository.ID))
 	}
 	return newRawToWorkspaceConversion(checkoutPath, repository, *project, source, retire), nil
 }
@@ -1912,11 +1909,6 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 		return legacyRawConversionSnapshot{}, errors.New("raw checkout snapshot missing captured repository")
 	}
 
-	var branch *string
-	if snapshot.Metadata.Head.Kind == core.SnapshotHeadBranch {
-		name := snapshot.Metadata.Head.Name
-		branch = &name
-	}
 	headCommit := snapshot.Metadata.Head.Commit
 	originDelta := snapshot.Metadata
 	repository := checkpoint.RepositorySnapshot{
@@ -1931,7 +1923,7 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 			PlainDirectory:         false,
 			BaseCommit:             "",
 			HeadCommit:             headCommit,
-			Branch:                 branch,
+			Branch:                 snapshot.Metadata.Head.BranchName(),
 			ReviewRefsMetadataOnly: false,
 			ReviewBaselineRef:      nil,
 			SavedRefs:              nil,
@@ -1954,6 +1946,19 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 }
 
 func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor) (core.RawConversionPreview, error) {
+	ownership := checkpoint.CheckoutOwnershipManaged()
+	if conversion.retire == nil {
+		git := executorGitLocal(executor)
+		launch, err := checkpoint.ReadLaunchRecord(&git, conversion.checkout, session.ID)
+		if err != nil {
+			return core.RawConversionPreview{}, err
+		}
+		ownership = checkpoint.CheckoutOwnershipRaw(launch)
+	}
+	return previewConversion(session, conversion, executor, ownership)
+}
+
+func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor, ownership checkpoint.CheckoutOwnership) (core.RawConversionPreview, error) {
 	checkoutPath := conversion.checkout
 	// A dirty submodule cannot be captured, so say so now rather than failing
 	// after the session has been stopped.
@@ -1961,19 +1966,16 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err := rejectDirtySubmodulesForMove(&git, checkoutPath); err != nil {
 		return core.RawConversionPreview{}, err
 	}
+	// A source read from the checkout is asked by remote name inside it. A
+	// configured GitHub source is no remote of the checkout and is asked by
+	// URL, as the new workspace clones it (#3191).
 	defaultBranch, err := conversion.source.DefaultBranch(executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	position, err := readCheckoutPosition(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath, false)
+	head, unpushedCommits, err := previewCheckoutHistory(executor, checkoutPath, ownership)
 	if err != nil {
 		return core.RawConversionPreview{}, err
-	}
-	var unpushedCommits uint64
-	if position.headCommit != "" {
-		if unpushedCommits, err = unpushedCommitCount(executor, checkoutPath); err != nil {
-			return core.RawConversionPreview{}, err
-		}
 	}
 	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
 	if err != nil {
@@ -2000,7 +2002,7 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	return core.RawConversionPreview{
 		Checkout:             checkoutPath,
 		Destination:          core.Join(containerWorkspace, conversion.destination),
-		Branch:               position.branch,
+		Branch:               head.BranchName(),
 		FetchURL:             conversion.source.Network.FetchURL,
 		PushURLs:             slices.Clone(conversion.source.Network.PushURLs),
 		DefaultBranch:        defaultBranch,
@@ -2028,7 +2030,7 @@ func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath 
 			"checkout", checkoutPath, "gitlink", gitlink)
 	}
 	if len(inspection.Dirty) > 0 {
-		return core.RefusalPreconditionf("Commit or stash uncommitted changes in the following submodules before moving this session: %s.", strings.Join(inspection.Dirty, ", ")).Final()
+		return core.RefusalPreconditionf("Commit or stash uncommitted changes in the following submodules before moving this session: %s.", strings.Join(inspection.Dirty, ", "))
 	}
 	return nil
 }
@@ -2069,35 +2071,12 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	if !local && (len(command.Stdin) != 0 || len(command.Env) != 0) {
 		return checkpoint.GitOutput{}, errors.New("a target Git command takes no standard input or extra environment")
 	}
-	environment := make([][2]string, 0, len(checkpoint.RunnerGitEnv)+1)
-	for _, entry := range checkpoint.RunnerGitEnv {
-		environment = append(environment, entry)
-	}
-	// Git on this computer inherits an operator's command exactly; Git on
-	// a target receives it as text.
-	runsHere := local
-	if session, ok := e.location.(executorGitLocationSession); ok {
-		runsHere = session.backend.Kind == core.TargetsTargetLocatorLocalBare
-	}
-	if runsHere {
-		if sshCommand, ok := core.LocalGitSSHCommand(false); ok {
-			environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
-		}
-	} else {
-		sshCommand, err := core.RemoteGitSSHCommand()
-		if err != nil {
-			return checkpoint.GitOutput{}, err
-		}
-		environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
-	}
 	args := append([]string{"git", "-C", repository}, command.Arguments...)
 	var spec core.CommandSpec
 	switch location := e.location.(type) {
 	case executorGitLocationLocal:
 		spec = core.NewCommandSpec("git", args[1:]).WithPurpose("inspect local Git checkout")
-		for _, entry := range environment {
-			spec.Env[entry[0]] = entry[1]
-		}
+		checkpoint.PrepareRunnerGit(&spec)
 		for _, entry := range command.Env {
 			if !utf8.ValidString(entry[0]) {
 				return checkpoint.GitOutput{}, errors.New("Git environment name is not UTF-8")
@@ -2111,44 +2090,21 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 			spec = spec.WithSensitiveStdin(slices.Clone(command.Stdin))
 		}
 	case executorGitLocationSession:
-		if location.backend.Kind == core.TargetsTargetLocatorLocalBare {
-			built, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				location.backend,
-				location.id,
-				args,
-				"inspect source checkout base",
-			)
-			if err != nil {
-				return checkpoint.GitOutput{}, err
-			}
-			if built.Env == nil {
-				built.Env = map[string]string{}
-			}
-			for _, entry := range environment {
-				built.Env[entry[0]] = entry[1]
-			}
-			spec = built
-		} else {
-			// Environment belongs to Git on the target, not to the local
-			// SSH/container transport process.
-			remote := []string{"env"}
-			for _, entry := range environment {
-				remote = append(remote, entry[0]+"="+entry[1])
-			}
-			remote = append(remote, args...)
-			built, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				location.backend,
-				location.id,
-				remote,
-				"inspect source checkout base",
-			)
-			if err != nil {
-				return checkpoint.GitOutput{}, err
-			}
-			spec = built
+		if location.backend.Kind != core.TargetsTargetLocatorLocalBare {
+			return checkpoint.GitOutput{}, errors.New("source checkout inspection requires a local bare session")
 		}
+		built, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			location.backend,
+			location.id,
+			args,
+			"inspect source checkout base",
+		)
+		if err != nil {
+			return checkpoint.GitOutput{}, err
+		}
+		checkpoint.PrepareRunnerGit(&built)
+		spec = built
 	}
 	output, err := e.executor.Execute(&spec)
 	if err != nil {
@@ -2157,15 +2113,12 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	return checkpoint.GitOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
 }
 
-// Commits the conversion archive has to carry. A checkout whose origin refs
-// are missing even after a repair fetch reports nothing rather than counting
-// its entire history as unpushed.
-func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (uint64, error) {
+func previewCheckoutHistory(executor core.CommandExecutor, checkoutPath string, ownership checkpoint.CheckoutOwnership) (core.SnapshotHead, uint64, error) {
 	origin, err := readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath)
 	if err != nil {
-		return 0, err
+		return core.SnapshotHead{}, 0, err
 	}
-	if len(origin.refs) == 0 {
+	if len(origin.ByBranch) == 0 {
 		// A checkout that has never fetched has no origin refs yet. Try
 		// once; a remote that cannot be reached leaves the count
 		// unreported, not failed.
@@ -2178,44 +2131,22 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 			"fetch origin refs",
 		)
 		if err != nil {
-			return 0, err
+			return core.SnapshotHead{}, 0, err
 		}
 		if _, err := executor.Execute(&fetch); err != nil {
-			return 0, err
+			return core.SnapshotHead{}, 0, err
 		}
 		if origin, err = readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath); err != nil {
-			return 0, err
-		}
-		if len(origin.refs) == 0 {
-			return 0, nil
+			return core.SnapshotHead{}, 0, err
 		}
 	}
-	// Thousands of branches can exceed the command-line limit, so the
-	// revisions go on standard input.
-	var revisions strings.Builder
-	revisions.WriteString("HEAD\n")
-	// Each branch by the ref a session starts from (refs), and by the
-	// commit listed, not the ref: a fetch can prune a ref meanwhile.
-	for _, reference := range origin.tracked {
-		if origin.refs[reference.branch] == reference.ref {
-			revisions.WriteString("^" + reference.commit + "\n")
-		}
+	// Use the listed commit for each selected ref since a fetch can prune it.
+	exclusions := make([]string, 0, len(origin.ByBranch))
+	for _, reference := range origin.ByBranch {
+		exclusions = append(exclusions, reference.Commit)
 	}
-	command := managedGitCommand(core.SshTrafficClassControl, core.ManagedWorktreeTargetLocal{}, checkoutPath,
-		[]string{"rev-list", "--count", "--stdin"}, "count commits outside origin")
-	output, err := executor.ExecuteWithStdin(&command, strings.NewReader(revisions.String()))
-	if err != nil {
-		return 0, err
-	}
-	counted, err := commandStdout(output, command.Purpose)
-	if err != nil {
-		return 0, err
-	}
-	count, err := strconv.ParseUint(strings.TrimSpace(counted), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse the commit count %s: %w", core.RustDebugString(counted), err)
-	}
-	return count, nil
+	git := executorGitLocal(executor)
+	return checkpoint.PreviewSnapshotHistory(&git, checkoutPath, ownership, exclusions)
 }
 
 // Rust derives: Debug, Default, Clone, Copy, PartialEq, Eq
@@ -2316,18 +2247,47 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 			return 0, err
 		}
 		path := filepath.Join(checkoutPath, relative)
-		// Do not follow links, and tolerate a file the agent removed between
-		// the listing and this read.
-		info, err := os.Lstat(path)
-		switch {
-		case err == nil:
-			total += uint64(info.Size())
-		case errors.Is(err, os.ErrNotExist):
-		default:
-			return 0, fmt.Errorf("measure %s: %w", path, err)
+		// Git lists a nested repository as one directory. Count its readable
+		// contents without following links or requiring access to discarded files.
+		size, err := treeSize(path, true)
+		if err != nil {
+			return 0, err
 		}
+		total += size
 	}
 	return total, nil
+}
+
+// Always ask for the full ref. With a tag named topic, --short can call
+// branch topic "heads/topic", which may itself name another branch.
+func symbolicHeadArgs() []string {
+	return []string{"symbolic-ref", "--quiet", "HEAD"}
+}
+
+// checkoutHead returns the full symbolic ref and the local branch name.
+// A detached HEAD has neither value. Only refs/heads/ names a branch.
+func checkoutHead(output core.CommandOutput, purpose string) (ref, branch string, err error) {
+	if output.Status == 1 {
+		return "", "", nil
+	}
+	ref, err = commandStdout(output, purpose)
+	if err != nil {
+		return "", "", err
+	}
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok {
+		return ref, "", nil
+	}
+	return ref, branch, nil
+}
+
+func managedCheckoutHead(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory, purpose string) (string, string, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, symbolicHeadArgs(), purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", "", err
+	}
+	return checkoutHead(output, purpose)
 }
 
 // Where a checkout stands: its head commit and, unless detached, its branch. A
@@ -2337,7 +2297,7 @@ type checkoutPosition struct {
 	branch     *string
 }
 
-func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, fullBranchRef bool) (checkoutPosition, error) {
+func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string) (checkoutPosition, error) {
 	run := func(args []string, purpose string) (core.CommandOutput, error) {
 		if ssh := targets.ManagedTargetSSH(target); ssh != nil && ssh.Os.IsWindows() {
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
@@ -2360,41 +2320,26 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 			return checkoutPosition{}, err
 		}
 	}
-	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
-	if fullBranchRef || headCommit == "" {
-		branchArgs = []string{"symbolic-ref", "--quiet", "HEAD"}
-	}
-	branchOutput, err := run(branchArgs, "resolve checkout branch")
+	const purpose = "resolve checkout branch"
+	branchOutput, err := run(symbolicHeadArgs(), purpose)
 	if err != nil {
 		return checkoutPosition{}, err
 	}
-	var branch *string
-	switch branchOutput.Status {
-	case 0:
-		text, err := stringFromUTF8(branchOutput.Stdout)
-		if err != nil {
-			return checkoutPosition{}, fmt.Errorf("checkout branch was not UTF-8: %w", err)
-		}
-		trimmed := strings.TrimSpace(text)
-		if headCommit == "" {
-			name, isBranch := strings.CutPrefix(trimmed, "refs/heads/")
-			if !isBranch {
-				return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, trimmed)
-			}
-			if !fullBranchRef {
-				trimmed = name
-			}
-		}
-		branch = &trimmed
-	// A detached head reports no branch rather than failing.
-	case 1, 128:
-		if headCommit == "" {
-			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD: %s", directory, strings.TrimSpace(lossyText(branchOutput.Stderr)))
-		}
-	default:
-		return checkoutPosition{}, fmt.Errorf("resolve checkout branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
+	ref, branch, err := checkoutHead(branchOutput, purpose)
+	if err != nil {
+		return checkoutPosition{}, err
 	}
-	return checkoutPosition{headCommit: headCommit, branch: branch}, nil
+	if headCommit == "" && branch == "" {
+		if ref == "" {
+			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD", directory)
+		}
+		return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, ref)
+	}
+	position := checkoutPosition{headCommit: headCommit}
+	if branch != "" {
+		position.branch = &branch
+	}
+	return position, nil
 }
 
 // The commit the session branch was created at, as the base for diffs and
@@ -2432,7 +2377,7 @@ func managedWorktreeBaseCommit(worktree *core.ManagedWorktree, executor core.Com
 			}
 		}
 	}
-	head, err := readCheckoutPosition(executor, worktree.Target, worktree.WorktreeRoot, false)
+	head, err := readCheckoutPosition(executor, worktree.Target, worktree.WorktreeRoot)
 	if err != nil {
 		return "", err
 	}
@@ -2441,7 +2386,7 @@ func managedWorktreeBaseCommit(worktree *core.ManagedWorktree, executor core.Com
 	return head.headCommit, nil
 }
 
-func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.Checkout, config *core.Config, projectDirectory string, fullBranchRef bool, executor core.CommandExecutor) (checkoutPosition, error) {
+func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.Checkout, config *core.Config, projectDirectory string, executor core.CommandExecutor) (checkoutPosition, error) {
 	var target core.ManagedWorktreeTarget
 	switch effective := checkout.Effective().(type) {
 	case core.CheckoutManagedWorktree:
@@ -2469,7 +2414,7 @@ func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.
 	default:
 		return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
 	}
-	return readCheckoutPosition(executor, target, projectDirectory, fullBranchRef)
+	return readCheckoutPosition(executor, target, projectDirectory)
 }
 
 // One conversation line for a raw session whose checkout moved on while the
@@ -2481,21 +2426,22 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	if recorded == nil {
 		return l10n.Message{}, false
 	}
+	branch := recorded.BranchName()
 	// A branch with no commit yet is a position too; only a record that names
 	// neither a commit nor a branch has nothing to compare.
-	if (recorded.HeadCommit == "" && recorded.Branch == nil) ||
-		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
+	if (recorded.HeadCommit == "" && branch == nil) ||
+		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(branch, live.branch)) {
 		return l10n.Message{}, false
 	}
 	from, to := noticeCommit(recorded.HeadCommit), noticeCommit(live.headCommit)
 	// Each end is on a branch or detached: four whole sentences.
 	switch {
-	case recorded.Branch != nil && live.branch != nil:
+	case branch != nil && live.branch != nil:
 		return l10n.Msg("The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.",
-			directory, from, *recorded.Branch, to, *live.branch), true
-	case recorded.Branch != nil:
+			directory, from, *branch, to, *live.branch), true
+	case branch != nil:
 		return l10n.Msg("The working tree at %s moved from %s (%s) to %s (detached) while this session was stopped.",
-			directory, from, *recorded.Branch, to), true
+			directory, from, *branch, to), true
 	case live.branch != nil:
 		return l10n.Msg("The working tree at %s moved from %s (detached) to %s (%s) while this session was stopped.",
 			directory, from, to, *live.branch), true
@@ -2529,13 +2475,15 @@ const rawProjectProbes = `probe toplevel git -C "$1" rev-parse --show-toplevel |
 probe prefix git -C "$1" rev-parse --show-prefix || exit 0
 probe git_dir git -C "$1" rev-parse --absolute-git-dir || exit 0
 probe common_git_dir git -C "$1" rev-parse --path-format=absolute --git-common-dir || exit 0
-if probe branch git -C "$1" symbolic-ref --quiet --short HEAD && [ -n "$out" ]; then
-    probe upstream git -C "$1" for-each-ref --format='%(upstream:short)' "refs/heads/$out"
+if probe branch git -C "$1" symbolic-ref --quiet HEAD; then
+    probe upstream git -C "$1" for-each-ref --format='%(upstream:short)' "$out"
 fi
 exit 0
 `
 
-func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
+const inspectRawProjectOverSSHPurpose = "inspect raw project Git state"
+
+func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (map[string]core.CommandOutput, error) {
 	command := targets.ManagedTargetCommand(
 		core.SshTrafficClassControl,
 		target,
@@ -2544,22 +2492,44 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	).WithPurpose(inspectRawProjectOverSSHPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return rawProjectInspection{}, err
+		return nil, err
 	}
 	// The script exits 0 whatever its probes did, so another status means the
 	// shell or the connection failed before the probes could speak.
 	if output.Status != 0 {
-		return rawProjectInspection{}, fmt.Errorf("%s failed with status %d: %s", inspectRawProjectOverSSHPurpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return nil, fmt.Errorf("%s failed with status %d: %s", inspectRawProjectOverSSHPurpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
-	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
-	stdout := func(name string, purpose string) (string, error) {
-		answer, err := inspectRawProjectOverSSHAnswer(probes, name, purpose)
+	return targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames), nil
+}
+
+func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
+	var probes map[string]core.CommandOutput
+	if _, ssh := target.(core.ManagedWorktreeTargetSsh); ssh {
+		var err error
+		probes, err = inspectRawProjectOverSSH(executor, target, selected)
+		if err != nil {
+			return rawProjectInspection{}, err
+		}
+	}
+	run := func(name, purpose string, args ...string) (core.CommandOutput, error) {
+		if probes != nil {
+			answer, ok := probes[name]
+			if !ok {
+				return core.CommandOutput{}, fmt.Errorf("%s returned no answer", purpose)
+			}
+			return answer, nil
+		}
+		command := managedGitCommand(core.SshTrafficClassControl, target, selected, args, purpose)
+		return executor.Execute(&command)
+	}
+	stdout := func(name, purpose string, args ...string) (string, error) {
+		answer, err := run(name, purpose, args...)
 		if err != nil {
 			return "", err
 		}
 		return commandStdout(answer, purpose)
 	}
-	toplevel, err := stdout("toplevel", "resolve raw project repository root")
+	toplevel, err := stdout("toplevel", "resolve raw project repository root", "rev-parse", "--show-toplevel")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
@@ -2567,11 +2537,11 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	prefix, err := stdout("prefix", "resolve raw project relative directory")
+	prefix, err := stdout("prefix", "resolve raw project relative directory", "rev-parse", "--show-prefix")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	gitDirText, err := stdout("git_dir", "resolve raw project Git directory")
+	gitDirText, err := stdout("git_dir", "resolve raw project Git directory", "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
@@ -2579,7 +2549,7 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	commonText, err := stdout("common_git_dir", "resolve raw project common Git directory")
+	commonText, err := stdout("common_git_dir", "resolve raw project common Git directory", "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
@@ -2591,151 +2561,23 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	branch, err := inspectRawProjectOverSSHAnswer(probes, "branch", "resolve raw project branch")
+	const purpose = "resolve raw project branch"
+	output, err := run("branch", purpose, symbolicHeadArgs()...)
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	namedBranch := false
-	switch branch.Status {
-	case 0:
-		text, err := stringFromUTF8(branch.Stdout)
-		if err != nil {
-			return rawProjectInspection{}, fmt.Errorf("raw project branch was not UTF-8: %w", err)
-		}
-		namedBranch = strings.TrimSpace(text) != ""
-	case 1, 128:
-	default:
-		return rawProjectInspection{}, fmt.Errorf("resolve raw project branch failed with status %d: %s", branch.Status, strings.TrimSpace(lossyText(branch.Stderr)))
+	ref, branch, err := checkoutHead(output, purpose)
+	if err != nil {
+		return rawProjectInspection{}, err
 	}
 	var upstream *string
-	if namedBranch {
-		value, err := stdout("upstream", "resolve raw project upstream")
+	if branch != "" {
+		value, err := stdout("upstream", "resolve raw project upstream", "for-each-ref", "--format=%(upstream:short)", ref)
 		if err != nil {
 			return rawProjectInspection{}, err
 		}
 		if value != "" {
 			upstream = &value
-		}
-	}
-	return rawProjectInspection{
-		sourceProjectDirectory: core.Join(repository, prefix),
-		sourceRepository:       repository,
-		primaryCheckout:        gitDir == commonGitDir,
-		upstream:               upstream,
-	}, nil
-}
-
-// Nested in `inspect_raw_project_over_ssh` in Rust.
-const inspectRawProjectOverSSHPurpose = "inspect raw project Git state"
-
-// Nested in `inspect_raw_project_over_ssh` in Rust.
-func inspectRawProjectOverSSHAnswer(probes map[string]core.CommandOutput, name string, purpose string) (core.CommandOutput, error) {
-	answer, ok := probes[name]
-	if !ok {
-		return core.CommandOutput{}, fmt.Errorf("%s returned no answer", purpose)
-	}
-	delete(probes, name)
-	return answer, nil
-}
-
-func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
-	if _, ssh := target.(core.ManagedWorktreeTargetSsh); ssh {
-		return inspectRawProjectOverSSH(executor, target, selected)
-	}
-	toplevel, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--show-toplevel"},
-		"resolve raw project repository root",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	repository, err := gitOutputPath(target, toplevel)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	prefix, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--show-prefix"},
-		"resolve raw project relative directory",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	gitDirText, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--absolute-git-dir"},
-		"resolve raw project Git directory",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	gitDir, err := gitOutputPath(target, gitDirText)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	commonText, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--path-format=absolute", "--git-common-dir"},
-		"resolve raw project common Git directory",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	resolvedCommon, err := core.ResolveGitPath(repository, commonText)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	commonGitDir, err := gitOutputPath(target, resolvedCommon)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	branchCommand := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		selected,
-		[]string{"symbolic-ref", "--quiet", "--short", "HEAD"},
-		"resolve raw project branch",
-	)
-	branchOutput, err := executor.Execute(&branchCommand)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	var branch *string
-	switch branchOutput.Status {
-	case 0:
-		text, err := stringFromUTF8(branchOutput.Stdout)
-		if err != nil {
-			return rawProjectInspection{}, fmt.Errorf("raw project branch was not UTF-8: %w", err)
-		}
-		trimmed := strings.TrimSpace(text)
-		branch = &trimmed
-	case 1, 128:
-	default:
-		return rawProjectInspection{}, fmt.Errorf("resolve raw project branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
-	}
-	var upstream *string
-	if branch != nil {
-		upstreamText, err := managedGitStdout(
-			executor,
-			target,
-			selected,
-			[]string{"for-each-ref", "--format=%(upstream:short)", "refs/heads/" + *branch},
-			"resolve raw project upstream",
-		)
-		if err != nil {
-			return rawProjectInspection{}, err
-		}
-		if upstreamText != "" {
-			upstream = &upstreamText
 		}
 	}
 	return rawProjectInspection{
@@ -2876,6 +2718,12 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 	// The repositories of the worktree's submodules are in the worktree's own
 	// Git directory, which goes with it (#2548). Its own commits and stashes are
 	// in the source repository, which stays.
+	//
+	// Git looks for these in parent directories too, and the checkout is inside
+	// the source repository. It finds none there: the status above names the
+	// checkout's own `.git` and fails without one, or when it is bare (#3360).
+	// Looking it up again here keeps Git's safe.directory check, which a named
+	// Git directory skips.
 	var gitDirs [2]string
 	for i, which := range []string{"--git-dir", "--git-common-dir"} {
 		gitDirs[i], err = managedGitStdout(
@@ -2992,11 +2840,10 @@ func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktree
 	if err != nil {
 		return "", "", err
 	}
-	status, err := stringFromUTF8(stdout)
+	status, err := trimmedCommandText(stdout, purpose)
 	if err != nil {
-		return "", "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
+		return "", "", err
 	}
-	status = strings.TrimRight(status, "\r\n")
 	if status != "" || problems == "" {
 		return status, "", nil
 	}
@@ -3141,12 +2988,14 @@ const (
 	primaryCheckoutRequirementAny
 )
 
-func createManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree, upstream *string, requirement primaryCheckoutRequirement) error {
+// githubToken authenticates the fetch from origin a managed clone may need
+// (seedCloneFromRemote); nil gives none.
+func createManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree, upstream *string, requirement primaryCheckoutRequirement, githubToken core.GithubTokenSource) error {
 	if err := ensureManagedWorktreeExcluded(executor, worktree.Target, worktree.SourceRepository, worktree.Kind); err != nil {
 		return err
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		return createManagedClone(executor, worktree)
+		return createManagedClone(executor, worktree, githubToken)
 	}
 	if requirement == primaryCheckoutRequirementClean {
 		status, err := managedGitStdout(
@@ -3219,6 +3068,8 @@ type cloneSeedModeLocalSnapshot struct {
 type cloneSeedModeRemoteSnapshot struct {
 	objectFormat string
 	originURL    *string
+	// prerequisites are the snapshot's commits that its pack omits.
+	prerequisites []string
 }
 
 func (cloneSeedModeFreshBranch) isCloneSeedMode()    {}
@@ -3253,6 +3104,19 @@ func cloneSeedModeSnapshotOriginURL(self cloneSeedMode) (string, bool) {
 	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
 	}
 	return "", false
+}
+
+// cloneSeedModeSnapshotPrerequisites are the commits a snapshot's pack omits,
+// which the restore needs the clone to hold.
+func cloneSeedModeSnapshotPrerequisites(self cloneSeedMode) []string {
+	switch mode := self.(type) {
+	case cloneSeedModeLocalSnapshot:
+		return mode.snapshot.Metadata.Prerequisites
+	case cloneSeedModeRemoteSnapshot:
+		return mode.prerequisites
+	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
+	}
+	return nil
 }
 
 // Rust: `CloneSeedMode::local_snapshot`.
@@ -3359,12 +3223,14 @@ func resolvedOriginURL(worktreeRoot string, origin string) (string, error) {
 	return resolved.URL(), nil
 }
 
-func createManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree) error {
-	_, err := createManagedCloneWithSnapshot(executor, checkout, cloneSeedModeFreshBranch{})
+func createManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree, githubToken core.GithubTokenSource) error {
+	_, err := createManagedCloneWithSnapshot(executor, checkout, cloneSeedModeFreshBranch{}, githubToken)
 	return err
 }
 
-func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *core.ManagedWorktree, mode cloneSeedMode) ([]string, error) {
+// githubToken authenticates a remote seed, including a snapshot restored
+// without its source checkout (seedCloneFromRemote); nil gives none.
+func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *core.ManagedWorktree, mode cloneSeedMode, githubToken core.GithubTokenSource) ([]string, error) {
 	parent, ok := core.HostPathParent(checkout.WorktreeRoot)
 	if !ok {
 		return nil, errors.New("managed clone has no parent")
@@ -3389,165 +3255,132 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	}
 	published := false
 	seedFromSource := true
-	if expectedObjectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
-		seedFromSource, err = targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.SourceRepository)
+	objectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode)
+	if snapshot {
+		seedFromSource, err = snapshotCloneSeedsFromSource(executor, checkout.Target, checkout.SourceRepository, objectFormat)
 		if err != nil {
 			return nil, err
 		}
-		if seedFromSource {
-			formatCommand := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.SourceRepository,
-				[]string{"rev-parse", "--show-object-format"},
-				"check source repository object format before seeding clone",
-			)
-			output, err := executor.Execute(&formatCommand)
-			seedFromSource = err == nil && output.Status == 0 &&
-				strings.TrimSpace(lossyText(output.Stdout)) == expectedObjectFormat
+	}
+	var originURLs core.RemoteURLs
+	var historyURL string
+	fromRemote := !seedFromSource
+	var recorded checkpoint.RecordedOrigin
+	if origin, ok := cloneSeedModeSnapshotOriginURL(mode); ok {
+		if recorded, err = checkpoint.ResolveRecordedOrigin(origin, checkout.WorktreeRoot); err != nil {
+			return nil, err
+		}
+	} else if !seedFromSource {
+		return nil, errors.New("origin-seeded managed clone requires a snapshot origin URL")
+	}
+	if seedFromSource {
+		if originURLs, err = managedRemoteURLs(executor, checkout.Target, checkout.SourceRepository, core.RemoteURLArgs("origin"), "read remote URLs"); err != nil {
+			return nil, err
+		}
+		var shallow bool
+		var promisor string
+		if shallow, promisor, objectFormat, err = sourceHistory(executor, checkout.Target, checkout.SourceRepository); err != nil {
+			return nil, err
+		}
+		// A snapshot may use only its recorded origin. In particular a
+		// history cutoff records none and must not acquire later history.
+		if shallow || promisor != "" {
+			switch {
+			case snapshot:
+				fromRemote = recorded != nil
+			case len(originURLs) != 0:
+				fromRemote = true
+			default:
+				// This URL supplies history only. It does not give the
+				// session an origin, tracking branches or a push destination.
+				historyURL, fromRemote, err = checkoutHistoryRemote(executor, checkout, promisor)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if promisor != "" && len(originURLs) == 0 && !fromRemote {
+			// The words reach every reader of the session; the path stays in
+			// the cause.
+			return nil, core.RefusalPreconditionf("This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly").Wrap(fmt.Errorf("partial clone at %s has no origin remote", checkout.SourceRepository))
 		}
 	}
 	create := func() ([]string, error) {
-		if seedFromSource {
-			clone := targets.ManagedTargetCommand(
-				core.SshTrafficClassBulk,
-				checkout.Target,
-				"git",
-				[]string{
-					"clone",
-					// `--local` is intentionally omitted: Git already
-					// hardlinks local objects by default and falls back to
-					// copying on EXDEV, while an explicit `--local` makes
-					// the EXDEV link attempt fatal for cross-device linked
-					// worktrees.
-					"--dissociate",
-					"--no-checkout",
-					"--",
-					checkout.SourceRepository,
-					staging,
-				},
-			).WithPurpose("seed independent managed clone")
-			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
-			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
-				return nil, err
-			}
-			originURL, hasOrigin, err := configuredOriginURL(executor, checkout.Target, checkout.SourceRepository)
+		// The commit a fresh branch starts from. A clone seeded from
+		// the checkout holds the checkout's HEAD; one seeded from origin
+		// takes it from the checkout by its ID.
+		var start string
+		_, freshHead := mode.(cloneSeedModeFreshHead)
+		switch {
+		case freshHead && fromRemote:
+			head, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository, []string{"rev-parse", "--verify", "HEAD^{commit}"}, "resolve source checkout HEAD")
 			if err != nil {
 				return nil, err
 			}
-			removeOrigin := managedGitCommand(
+			start = head
+		case freshHead:
+			start = "HEAD"
+		case cloneSeedModeIsFreshBranch(mode):
+			if checkout.BaseCommit == nil {
+				return nil, errors.New("managed clone has no launch commit")
+			}
+			start = *checkout.BaseCommit
+		}
+		var relocated relocatedCloneOrigin
+		if fromRemote {
+			if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, seedFromSource, originURLs, historyURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken, &relocated); err != nil {
+				return nil, err
+			}
+		} else {
+			lent := start
+			if freshHead {
+				lent = ""
+			}
+			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, recorded, lent, &relocated); err != nil {
+				return nil, err
+			}
+		}
+		if cloneSeedModeIsFreshBranch(mode) {
+			switchBranch := managedGitCommand(
 				core.SshTrafficClassControl,
 				checkout.Target,
 				staging,
-				[]string{"remote", "remove", "origin"},
-				"discard local seed as clone remote",
+				[]string{"switch", "--no-track", "-C", checkout.Branch, start},
+				"select managed clone starting branch",
 			)
-			if _, err := targets.ExecuteChecked(executor, removeOrigin); err != nil {
+			switchBranch = targets.WritesPathOnManagedTarget(switchBranch, checkout.Target, staging)
+			if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
 				return nil, err
 			}
-			if hasOrigin {
-				// One URL: restore compares a seed's single origin with
-				// the saved one (#2810).
-				addOrigin := managedGitCommand(
-					core.SshTrafficClassControl,
-					checkout.Target,
-					staging,
-					[]string{"remote", "add", "origin", originURL},
-					"set clone fetch and push remote",
-				)
-				if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
-					return nil, err
-				}
-				if err := copyClonePushConfiguration(executor, checkout, staging); err != nil {
-					return nil, err
-				}
-			}
-			var start string
-			if _, freshHead := mode.(cloneSeedModeFreshHead); cloneSeedModeIsFreshBranch(mode) && !freshHead && checkout.BaseCommit != nil {
-				start = *checkout.BaseCommit
-			}
-			if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, start); err != nil {
-				return nil, err
-			}
-			if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
-				return nil, err
-			}
-			if cloneSeedModeIsFreshBranch(mode) {
-				var start string
-				if _, freshHead := mode.(cloneSeedModeFreshHead); freshHead {
-					start = "HEAD"
-				} else {
-					if checkout.BaseCommit == nil {
-						return nil, errors.New("managed clone has no launch commit")
-					}
-					start = *checkout.BaseCommit
-				}
-				switchBranch := managedGitCommand(
-					core.SshTrafficClassControl,
-					checkout.Target,
-					staging,
-					[]string{"switch", "--no-track", "-C", checkout.Branch, start},
-					"select managed clone starting branch",
-				)
-				switchBranch = targets.WritesPathOnManagedTarget(switchBranch, checkout.Target, staging)
-				if _, err := targets.ExecuteChecked(executor, switchBranch); err != nil {
-					return nil, err
-				}
-				// The session's changes are compared with this start, which
-				// no branch keeps once the session rewrites its own, so Git
-				// would prune it as it does in a workspace (#2712). The clone
-				// is this session's alone and goes with it.
-				retainBase := managedGitCommand(
-					core.SshTrafficClassControl,
-					checkout.Target,
-					staging,
-					[]string{"update-ref", core.HistoryCutoffBaseRef, "HEAD"},
-					"keep managed clone starting commit",
-				)
-				if _, err := targets.ExecuteChecked(executor, retainBase); err != nil {
-					return nil, err
-				}
-				if hasOrigin {
-					remote := managedGitCommand(
-						core.SshTrafficClassControl,
-						checkout.Target,
-						staging,
-						[]string{"config", "--local", "branch." + checkout.Branch + ".remote", "origin"},
-						"set clone branch push remote",
-					)
-					if _, err := targets.ExecuteChecked(executor, remote); err != nil {
-						return nil, err
-					}
-					merge := managedGitCommand(
-						core.SshTrafficClassControl,
-						checkout.Target,
-						staging,
-						[]string{"config", "--local", "branch." + checkout.Branch + ".merge", "refs/heads/" + checkout.Branch},
-						"set clone branch tracking name",
-					)
-					if _, err := targets.ExecuteChecked(executor, merge); err != nil {
-						return nil, err
-					}
-				}
-			}
-		} else {
-			origin, ok := cloneSeedModeSnapshotOriginURL(mode)
-			if !ok {
-				return nil, errors.New("origin-seeded managed clone requires a snapshot origin URL")
-			}
-			origin, err := resolvedOriginURL(checkout.WorktreeRoot, origin)
-			if err != nil {
-				return nil, err
-			}
-			clone := targets.ManagedTargetCommand(
-				core.SshTrafficClassBulk,
+			// The session's changes are compared with this start, which
+			// no branch keeps once the session rewrites its own, so Git
+			// would prune it as it does in a workspace (#2712). The clone
+			// is this session's alone and goes with it.
+			retainBase := managedGitCommand(
+				core.SshTrafficClassControl,
 				checkout.Target,
-				"git",
-				[]string{"clone", "--no-checkout", "--", origin, staging},
-			).WithPurpose("seed independent managed clone from origin")
-			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
-			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
-			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+				staging,
+				[]string{"update-ref", core.HistoryCutoffBaseRef, "HEAD"},
+				"keep managed clone starting commit",
+			)
+			if _, err := targets.ExecuteChecked(executor, retainBase); err != nil {
+				return nil, err
+			}
+			if len(originURLs) != 0 {
+				if err := trackCloneBranch(executor, checkout.Target, staging, checkout.Branch); err != nil {
+					return nil, err
+				}
+			}
+			// Claim the session branch before any optional checkout ref
+			// that would block its name. Snapshot restore owns its refs.
+			if fromRemote {
+				if err := carryCheckoutRefs(executor, checkout, staging); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if fromRemote && len(originURLs) == 0 && recorded == nil {
+			if err := discardSeedRemote(executor, checkout, staging); err != nil {
 				return nil, err
 			}
 		}
@@ -3568,8 +3401,12 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			return nil, err
 		}
 		published = true
+		// Moving the checkout can activate different includeIf.gitdir rules.
+		if err := relocated.verify(executor, checkout.Target, checkout.WorktreeRoot); err != nil {
+			return nil, err
+		}
 		if local {
-			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, checkout.WorktreeRoot); err != nil {
+			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, staging, checkout.WorktreeRoot); err != nil {
 				return nil, err
 			}
 		}
@@ -3589,102 +3426,918 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	return notices, nil
 }
 
-// configuredOriginURL is the URL `repository` fetches origin from, as
-// configured rather than rewritten. A clone copies the source's local `url.*`
-// rewrites, which then give it the same fetch and push destinations, and a
-// project's identity does not depend on this machine's rewrites.
-func configuredOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (string, bool, error) {
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		repository,
-		[]string{"config", "--null", "--get-all", "remote.origin.url"},
-		"read origin URLs",
-	)
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return "", false, err
+// seedCloneFromCheckout makes staging a copy of the checkout's repository,
+// with the checkout's origin, its cached origin branches and its local
+// preferences, and the commit start when given (seedCloneFromSource).
+func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, recorded checkpoint.RecordedOrigin, start string, relocated *relocatedCloneOrigin) error {
+	clone := targets.ManagedTargetCommand(
+		core.SshTrafficClassBulk,
+		checkout.Target,
+		"git",
+		[]string{
+			"clone",
+			// `--local` is intentionally omitted: Git already hardlinks
+			// local objects by default and falls back to copying on EXDEV,
+			// while an explicit `--local` makes the EXDEV link attempt fatal
+			// for cross-device linked worktrees.
+			"--dissociate",
+			"--no-checkout",
+			"--",
+			checkout.SourceRepository,
+			staging,
+		},
+	).WithPurpose("seed independent managed clone")
+	clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
+	if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+		return err
 	}
-	switch output.Status {
-	case 0:
-	// Git uses 1 when no origin URL is configured.
-	case 1:
-		return "", false, nil
-	default:
-		return "", false, fmt.Errorf("read origin URLs failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	if err := discardSeedRemote(executor, checkout, staging); err != nil {
+		return err
 	}
-	value, ok := firstActiveRemoteURL(output.Stdout)
-	if !ok {
-		return "", false, nil
-	}
-	url, err := stringFromUTF8(value)
-	if err != nil {
-		return "", false, fmt.Errorf("origin URL was not UTF-8: %w", err)
-	}
-	return url, true, nil
-}
-
-// firstActiveRemoteURL is the URL Git fetches from, given a remote's
-// `remote.<name>.url` values as `git config --null --get-all` prints them.
-// Git fetches from the first URL, while `git config --get` answers the last
-// value. Git 2.46 and newer start the list again after an empty value, and
-// an empty final value leaves no URL. Older Git takes an empty value as an
-// empty URL, which no fetch or push can use.
-func firstActiveRemoteURL(values []byte) ([]byte, bool) {
-	if len(values) == 0 {
-		return nil, false
-	}
-	configured := bytes.Split(bytes.TrimSuffix(values, []byte{0}), []byte{0})
-	first := 0
-	for i, value := range configured {
-		if len(value) == 0 {
-			first = i + 1
+	if len(originURLs) != 0 {
+		var err error
+		if *relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+			return err
 		}
 	}
-	if first == len(configured) {
-		return nil, false
+	if err := seedCloneFromSource(executor, checkout, staging, len(originURLs) != 0, start); err != nil {
+		return err
 	}
-	return configured[first], true
+	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
+		return err
+	}
+	if *relocated != (relocatedCloneOrigin{}) {
+		_, err := relocated.settle(executor, checkout.Target, staging, recorded)
+		return err
+	}
+	return nil
 }
 
-func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		checkout.Target,
-		checkout.SourceRepository,
-		[]string{"config", "--local", "--get-all", "remote.origin.pushurl"},
-		"read source push destinations",
-	)
-	output, err := executor.Execute(&command)
+// discardSeedRemote removes both the temporary URL and its tracking refs
+// before publishing a clone. The objects already belong to the clone.
+func discardSeedRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+	command := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+		[]string{"remote", "remove", "origin"}, "discard local seed as clone remote")
+	_, err := targets.ExecuteChecked(executor, command)
+	return err
+}
+
+// Show only the redacted diagnostic while keeping the original cause
+// available to error classification (notably cancellation and full disks).
+type cloneFetchError struct {
+	message string
+	cause   error
+}
+
+func (e cloneFetchError) Error() string { return e.message }
+func (e cloneFetchError) Unwrap() error { return e.cause }
+
+// seedCloneFromRemote takes complete history first, then asks the checkout
+// only for missing objects. The remote is the snapshot's recorded origin,
+// the checkout's origin or, without either, a temporary source of objects.
+func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, seedFromSource bool, originURLs core.RemoteURLs, historyURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource, relocated *relocatedCloneOrigin) error {
+	if githubToken == nil {
+		githubToken = core.FixedGithubToken(nil)
+	} else {
+		githubToken = githubToken.Once()
+	}
+	args := []string{"init", "--quiet"}
+	if objectFormat != "" {
+		args = append(args, "--object-format="+objectFormat)
+	}
+	initialize := targets.ManagedTargetCommand(core.SshTrafficClassControl, checkout.Target, "git",
+		append(args, "--", staging)).WithPurpose("initialize managed clone for remote fetch")
+	initialize = targets.WritesPathOnManagedTarget(initialize, checkout.Target, staging)
+	if _, err := targets.ExecuteChecked(executor, initialize); err != nil {
+		return err
+	}
+	hasOrigin := len(originURLs) != 0
+	if hasOrigin {
+		var err error
+		if *relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+			return err
+		}
+	} else {
+		if recorded != nil {
+			historyURL = recorded.URL()
+		}
+		if err := appendCloneGitConfig(executor, checkout.Target, staging, cloneOriginConfig(core.RemoteURLs{historyURL})); err != nil {
+			return err
+		}
+	}
+	if seedFromSource {
+		if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
+			return err
+		}
+	}
+	// A snapshot's clone fetches the origin the snapshot recorded, which the
+	// restore would give it anyway, rather than the checkout's current one.
+	replaced := !hasOrigin
+	if hasOrigin {
+		var err error
+		if replaced, err = relocated.settle(executor, checkout.Target, staging, recorded); err != nil {
+			return err
+		}
+	}
+	// The URL Git fetches from under the copied rules decides whether
+	// the session's GitHub token applies.
+	probe := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+		[]string{"remote", "get-url", "origin"}, "inspect managed clone origin")
+	probe.SensitiveOutput = true
+	output, err := executor.Execute(&probe)
 	if err != nil {
 		return err
 	}
-	switch output.Status {
-	case 0:
-		text, err := stringFromUTF8(output.Stdout)
+	if output.Status != 0 {
+		return fmt.Errorf("inspect managed clone origin failed with status %d", output.Status)
+	}
+	fetchURL := core.GitOutputLine(string(output.Stdout))
+	transport := originTransport{url: fetchURL}
+	network := func(args originGitArgs, stdin []byte, purpose string) (string, error) {
+		out, err := originNetworkGitStdout(core.SshTrafficClassBulk, executor, checkout.Target, staging, staging, &transport, githubToken, args, stdin, purpose)
+		if err != nil {
+			if clean := core.RedactGitDiagnostic(err.Error(), fetchURL, transport.url); clean != err.Error() {
+				err = cloneFetchError{message: clean, cause: err}
+			}
+		}
+		return out, err
+	}
+	// Fetch all tags, including those no branch reaches.
+	fetch := []string{"fetch", "--no-write-fetch-head", "--no-recurse-submodules", "--tags"}
+	var branch, unborn string
+	if !seedFromSource {
+		// Like clone, accept the recorded origin's shallow boundaries.
+		// Otherwise Git can skip refs with only a warning.
+		fetch = append(fetch, "--update-shallow")
+		// Newer Git may set origin/HEAD at fetch time. Use clone's
+		// selection rules below, even for an ambiguous detached tip.
+		fetch = append([]string{"-c", "remote.origin.followRemoteHEAD=never"}, fetch...)
+		advertised, err := network(throughOrigin("ls-remote", "--symref", "origin", "HEAD"), nil, "resolve snapshot origin HEAD")
 		if err != nil {
 			return err
 		}
-		for _, url := range rustLines(text) {
-			if url == "" {
+		branch = advertisedDefaultBranch(advertised)
+		if objectFormat == "" {
+			_, tip := core.AdvertisedGitTips(advertised)
+			format := "sha1"
+			if tip == "" {
+				unborn, format, err = unbornCloneHead(executor, checkout.Target, staging, network)
+				if err != nil {
+					return err
+				}
+			} else if len(tip) == 64 {
+				format = "sha256"
+			}
+			// Only an empty, newly initialized repository can change format.
+			if err := appendCloneGitConfig(executor, checkout.Target, staging, []gitConfigEntry{
+				{key: "core.repositoryformatversion", value: "1"},
+				{key: "extensions.objectformat", value: format},
+			}); err != nil {
+				return err
+			}
+		}
+	} else if !hasOrigin && recorded == nil {
+		// Resolve a temporary remote's relative URL where Git normally does,
+		// keeping the configuration and all writes in the staging clone.
+		fetch = append([]string{"-C", checkout.SourceRepository, "--git-dir=" + joinOnManagedTarget(checkout.Target, staging, ".git")}, fetch...)
+	}
+	fetch = append(fetch, "origin")
+	if !seedFromSource {
+		// HEAD may move, appear or disappear after ls-remote. Fetch it
+		// alongside the branches, allowing no match for an unborn HEAD.
+		fetch = append(fetch, "+refs/heads/*:refs/remotes/origin/*", "+HEAD*:"+snapshotOriginHeadRef+"*")
+	}
+	if _, err := network(throughOrigin(fetch...), nil, "fetch managed clone history from origin"); err != nil {
+		if !seedFromSource {
+			return err
+		}
+		return fmt.Errorf("the checkout at %s is a shallow or partial clone, so its managed clone takes the history and objects it lacks from a remote, and fetching it failed: %w", checkout.SourceRepository, err)
+	}
+	if !seedFromSource {
+		head, err := takeSnapshotOriginHead(executor, checkout.Target, staging)
+		if err != nil {
+			return err
+		}
+		if head == "" {
+			branch = unborn
+			if branch == "" {
+				branch, _, err = unbornCloneHead(executor, checkout.Target, staging, network)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if err := setSnapshotCloneHead(executor, checkout, staging, branch, head); err != nil {
+			return err
+		}
+	}
+	// The checkout's cached origin/HEAD names its own origin's default
+	// branch, not a replacement's.
+	cached := core.OriginBranches{}
+	if !replaced {
+		if cached, err = readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository); err != nil {
+			return err
+		}
+	}
+	if cached.Head != nil {
+		present := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+			[]string{"show-ref", "--verify", "--quiet", cached.Head.Ref}, "find cached origin HEAD in managed clone")
+		output, err := executor.Execute(&present)
+		if err != nil {
+			return err
+		}
+		if output.Status == 0 {
+			if err := setCloneOriginHead(executor, checkout, staging, cached.Head.Branch); err != nil {
+				return err
+			}
+		}
+	}
+	// The commits the clone needs that origin's refs did not bring. The
+	// start is the session's and must come from the checkout. A snapshot
+	// prerequisite the checkout lacks is left to the restore, which asks
+	// origin for it (checkpoint.fetchPrerequisites).
+	var wanted []string
+	for _, id := range append([]string{start}, prerequisites...) {
+		if id != "" && !slices.Contains(wanted, id) {
+			wanted = append(wanted, id)
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	inClone, err := heldObjects(executor, managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+		[]string{"cat-file", "--batch-check=%(objectname)"}, "find commits in managed clone"), wanted)
+	if err != nil {
+		return err
+	}
+	var lent, optional []string
+	for _, id := range wanted {
+		switch {
+		case inClone[id]:
+		case id == start:
+			lent = append(lent, id)
+		default:
+			optional = append(optional, id)
+		}
+	}
+	if len(optional) > 0 && !seedFromSource {
+		// A force-push may have left a prerequisite outside every branch
+		// and tag. Fetch it while the session credential is still available.
+		for _, id := range optional {
+			if !core.IsObjectID(id) {
+				return errors.New("invalid snapshot prerequisite object ID")
+			}
+		}
+		args := []string{"fetch", "--update-shallow", "--no-write-fetch-head", "--no-tags", "--no-prune", "--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin", "origin"}
+		if absoluteOnManagedTarget(checkout.Target, transport.url) || strings.HasPrefix(transport.url, "file://") {
+			// As in seedCloneFromSource, protocol v2 lets local upload-pack
+			// supply objects preflight found on disk even after a ref moved.
+			args = append([]string{"-c", "protocol.version=2"}, args...)
+		}
+		_, err := network(throughOrigin(args...),
+			[]byte(strings.Join(optional, "\n")+"\n"), "fetch snapshot prerequisites")
+		return err
+	}
+	if len(optional) > 0 {
+		// Asking the checkout for an object it does not hold fails the
+		// whole fetch, and a partial checkout asked whether it holds one
+		// would download it.
+		checkoutExecutor := executor
+		if ssh := targets.ManagedTargetSSH(checkout.Target); ssh != nil {
+			checkoutExecutor = workerstaging.ProjectGitExecutor(executor, ssh)
+		}
+		inCheckout, err := heldObjects(checkoutExecutor, storedObjectsGit(checkout.Target, checkout.SourceRepository,
+			[]string{"cat-file", "--batch-check=%(objectname)"}, "find snapshot prerequisites in checkout"), optional)
+		if err != nil {
+			return err
+		}
+		for _, id := range optional {
+			if inCheckout[id] {
+				lent = append(lent, id)
+			}
+		}
+	}
+	if len(lent) == 0 {
+		return nil
+	}
+	return lendCheckoutObjects(executor, checkout, staging, lent)
+}
+
+// ls-remote omits an unborn HEAD, even when the server reports its
+// branch. Ask clone for just that branch (no tags or other branches).
+// The expanded URL goes in a private config, never on the command line.
+func unbornCloneHead(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string, network func(originGitArgs, []byte, string) (string, error)) (string, string, error) {
+	probe := joinOnManagedTarget(target, staging, ".git/mj-head")
+	if _, err := managedGitStdout(executor, target, staging, []string{"init", "--quiet", "--", probe}, "initialize origin HEAD probe"); err != nil {
+		return "", "", err
+	}
+	config := joinOnManagedTarget(target, probe, ".git/config")
+	repo := joinOnManagedTarget(target, probe, "head")
+	clone := func(t originTransport) ([]string, error) {
+		// Git expands insteadOf only once. Point directly at the selected
+		// endpoint, with a distinct alias if this probe itself retries.
+		alias := "mj-head:"
+		if core.IsGithubHTTPSURL(t.url) {
+			alias = "mj-head-https:"
+		}
+		if err := appendCloneGitConfig(executor, target, probe, []gitConfigEntry{{key: "url." + t.url + ".insteadOf", value: alias}}); err != nil {
+			return nil, err
+		}
+		return []string{"-c", "include.path=" + config, "clone", "--no-checkout", "--no-local", "--single-branch", "--no-tags", "--", alias, repo}, nil
+	}
+	if _, err := network(clone, nil, "read unborn origin HEAD"); err != nil {
+		return "", "", err
+	}
+	_, branch, err := managedCheckoutHead(executor, target, repo, "read unborn branch")
+	if err != nil {
+		return "", "", err
+	}
+	format, err := managedGitStdout(executor, target, repo, []string{"rev-parse", "--show-object-format"}, "read origin object format")
+	if err != nil {
+		return "", "", err
+	}
+	_, err = targets.RemoveTreeOnManagedTarget(executor, target, probe, "remove origin HEAD probe")
+	return branch, format, err
+}
+
+const snapshotOriginHeadRef = "refs/mj/restore/origin-head"
+
+// Consume the exact HEAD and remove every private ref the wildcard fetched
+// before the clone can be published. Any error discards the staging clone.
+func takeSnapshotOriginHead(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string) (string, error) {
+	refs, err := managedGitStdout(executor, target, staging,
+		[]string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/mj/restore/"}, "read fetched origin HEAD")
+	if err != nil {
+		return "", err
+	}
+	var head string
+	for _, line := range rustLines(refs) {
+		ref, oid, _ := strings.Cut(line, " ")
+		if !strings.HasPrefix(ref, snapshotOriginHeadRef) {
+			continue
+		}
+		if ref == snapshotOriginHeadRef {
+			head = oid
+		}
+		if _, err := managedGitStdout(executor, target, staging, []string{"update-ref", "--no-deref", "-d", ref}, "remove temporary origin HEAD"); err != nil {
+			return "", err
+		}
+	}
+	return head, nil
+}
+
+// setSnapshotCloneHead reproduces clone --no-checkout without populating
+// the index. A detached HEAD can still name a branch by its commit.
+func setSnapshotCloneHead(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, branch, head string) error {
+	if branch == "" && head == "" {
+		return errors.New("origin HEAD changed during snapshot restore; retry the restore")
+	}
+	git := func(purpose string, args ...string) (string, error) {
+		return managedGitStdout(executor, checkout.Target, staging, args, purpose)
+	}
+	const prefix = "refs/remotes/origin/"
+	// The symbolic name from ls-remote is only a hint. Its fetched
+	// branch must still point at the HEAD from that same fetch.
+	args := []string{"for-each-ref", "--format=%(refname)"}
+	if head != "" {
+		args = append(args, "--points-at="+head)
+	}
+	refs, err := git("find branches at origin HEAD", append(args, prefix+branch)...)
+	if err != nil {
+		return err
+	}
+	matches := rustLines(refs)
+	if branch == "" {
+		_, initial, err := managedCheckoutHead(executor, checkout.Target, staging, "read initial branch")
+		if err != nil {
+			return err
+		}
+		for _, candidate := range append([]string{prefix + initial, prefix + "master"}, matches...) {
+			if candidate != prefix+"HEAD" && slices.Contains(matches, candidate) {
+				branch = strings.TrimPrefix(candidate, prefix)
+				break
+			}
+		}
+	}
+	if slices.Contains(matches, prefix+branch) {
+		if _, err := git("create clone default branch", "update-ref", "refs/heads/"+branch, prefix+branch); err != nil {
+			return err
+		}
+		if head != "" {
+			if err := setCloneOriginHead(executor, checkout, staging, branch); err != nil {
+				return err
+			}
+		}
+	} else if head != "" {
+		_, err := git("detach clone at origin HEAD", "update-ref", "--no-deref", "HEAD", head)
+		return err
+	}
+	if _, err := git("select clone default branch", "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+		return err
+	}
+	return trackCloneBranch(executor, checkout.Target, staging, branch)
+}
+
+func trackCloneBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging, branch string) error {
+	return appendCloneGitConfig(executor, target, staging, []gitConfigEntry{
+		{key: "branch." + branch + ".remote", value: "origin"},
+		{key: "branch." + branch + ".merge", value: "refs/heads/" + branch},
+	})
+}
+
+// Only a missing object or a conflicting name can be isolated by splitting
+// the batch. In particular, a failed ref lock alone can be a disk error.
+type checkoutRefRejection struct{ error }
+
+func sourceDoesNotHaveCommit(stderr string) bool {
+	stderr = asciiLower(stderr)
+	for _, needle := range []string{
+		"not our ref",
+		"couldn't find remote ref",
+		"not a valid object name",
+		"no such ref was fetched",
+	} {
+		if strings.Contains(stderr, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkCheckoutRefOutput(command *core.CommandSpec, output core.CommandOutput) error {
+	_, err := targets.CheckOutput(command, output)
+	if err == nil {
+		return nil
+	}
+	detail := string(output.Stderr)
+	if transportFailure(output) || core.ReportsNoSpace(detail) {
+		return err
+	}
+	// Git reports a missing shallow parent as "Could not read <oid>"
+	// followed by a failed revision walk. Leave other read errors fatal.
+	first, _, _ := strings.Cut(detail, "\n")
+	parent, missingParent := strings.CutPrefix(first, "error: Could not read ")
+	// upload-pack cannot serve a partial checkout's missing object when
+	// lazy fetching is disabled. A failed network fetch alone is fatal.
+	missingPromised := strings.Contains(detail, "lazy fetching disabled") && strings.Contains(detail, " from promisor remote")
+	if sourceDoesNotHaveCommit(detail) || missingPromised || (missingParent && core.IsObjectID(parent)) ||
+		strings.HasPrefix(first, "fatal: missing blob object ") ||
+		strings.HasPrefix(first, "fatal: unable to read tree ") ||
+		strings.Contains(detail, " exists; cannot create '") ||
+		strings.Contains(detail, "reference already exists") {
+		return checkoutRefRejection{err}
+	}
+	return err
+}
+
+func lendCheckoutObjects(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, lent []string) error {
+	if err := seedCloneFromSource(executor, checkout, staging, false, lent...); err != nil {
+		return fmt.Errorf("the checkout at %s is a shallow or partial clone, and fetching from it the objects the remote lacks failed: %w", checkout.SourceRepository, err)
+	}
+	// Every object the lent commits reach that origin's refs do not.
+	check := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+		[]string{"rev-list", "--objects", "--quiet", "--stdin", "--not", "--all"}, "check managed clone commits are complete")
+	check.Env["LC_ALL"] = "C"
+	output, err := executor.ExecuteWithStdin(&check, strings.NewReader(strings.Join(lent, "\n")+"\n"))
+	if err != nil {
+		return err
+	}
+	if err := checkCheckoutRefOutput(&check, output); err != nil {
+		if _, rejected := errors.AsType[checkoutRefRejection](err); !rejected {
+			return err
+		}
+		return fmt.Errorf("the checkout at %s is a shallow or partial clone, and neither it nor the remote holds all of the history of commits %s: %w", checkout.SourceRepository, strings.Join(lent, ", "), err)
+	}
+	return nil
+}
+
+// carryCheckoutRefs fills gaps around the session branch and remote tags.
+// Only create names, never replace: Git decides collisions (including file
+// vs directory and case on the target filesystem). Asking for the exact
+// object preserves annotated tags, including ones no branch reaches.
+func carryCheckoutRefs(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+	list := func(repository string) ([]string, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, checkout.Target, repository,
+			[]string{"for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/", "refs/tags/"}, "list managed clone branches and tags")
+		output, err := targets.ExecuteChecked(executor, command)
+		return rustLines(string(output.Stdout)), err
+	}
+	existing, err := list(staging)
+	if err != nil {
+		return err
+	}
+	taken := map[string]bool{}
+	for _, line := range existing {
+		_, name, _ := strings.Cut(line, " ")
+		taken[name] = true
+	}
+	local, err := list(checkout.SourceRepository)
+	if err != nil {
+		return err
+	}
+	type ref struct{ id, name string }
+	var refs []ref
+	var ids []string
+	for _, line := range local {
+		id, name, ok := strings.Cut(line, " ")
+		if ok && !taken[name] {
+			refs = append(refs, ref{id, name})
+			ids = append(ids, id)
+		}
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	held, err := heldObjects(executor, managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+		[]string{"cat-file", "--batch-check=%(objectname)"}, "find checkout refs in managed clone"), ids)
+	if err != nil {
+		return err
+	}
+	// A shallow tip can lack parents on both sides. Keep the common case
+	// batched even over SSH, splitting only a rejected batch to isolate
+	// unavailable objects or names. Never install an unverified tip.
+	var carry func([]ref) error
+	carry = func(batch []ref) error {
+		missing := map[string]bool{}
+		var updates strings.Builder
+		for _, r := range batch {
+			if !held[r.id] {
+				missing[r.id] = true
+			}
+			updates.WriteString("create " + r.name + "\x00" + r.id + "\x00")
+		}
+		var err error
+		if len(missing) != 0 {
+			err = lendCheckoutObjects(executor, checkout, staging, slices.Sorted(maps.Keys(missing)))
+			if err == nil {
+				maps.Copy(held, missing)
+			}
+		}
+		if err == nil {
+			command := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+				[]string{"update-ref", "--stdin", "-z"}, "create managed clone branches and tags")
+			command.Env["LC_ALL"] = "C"
+			command = targets.WritesPathOnManagedTarget(command, checkout.Target, staging)
+			output, runErr := executor.ExecuteWithStdin(&command, strings.NewReader(updates.String()))
+			if runErr != nil {
+				return runErr
+			}
+			err = checkCheckoutRefOutput(&command, output)
+		}
+		if _, rejected := errors.AsType[checkoutRefRejection](err); !rejected {
+			return err
+		}
+		if len(batch) == 1 {
+			slog.Warn("skipping a checkout ref the managed clone cannot retain", "ref", batch[0].name)
+			return nil
+		}
+		mid := len(batch) / 2
+		if err := carry(batch[:mid]); err != nil {
+			return err
+		}
+		return carry(batch[mid:])
+	}
+	return carry(refs)
+}
+
+// heldObjects reports which of the object IDs ids the repository that
+// command, a `cat-file --batch-check=%(objectname)`, reads holds, of any
+// type.
+func heldObjects(executor core.CommandExecutor, command core.CommandSpec, ids []string) (map[string]bool, error) {
+	output, err := executor.ExecuteWithStdin(&command, strings.NewReader(strings.Join(ids, "\n")+"\n"))
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := commandStdout(output, command.Purpose)
+	if err != nil {
+		return nil, err
+	}
+	// One answer per request, in order: the object's ID, or the request
+	// followed by ` missing`.
+	answers := strings.Split(stdout, "\n")
+	if len(answers) != len(ids) {
+		return nil, fmt.Errorf("%s answered %d lines for %d objects", command.Purpose, len(answers), len(ids))
+	}
+	held := map[string]bool{}
+	for i, answer := range answers {
+		held[ids[i]] = answer == ids[i]
+	}
+	return held, nil
+}
+
+// sourceHistory reports whether the checkout is shallow, its promisor
+// remote (empty for a non-partial clone), and its object format. A linked
+// worktree answers for its repository.
+func sourceHistory(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) (bool, string, string, error) {
+	answers, err := managedGitStdout(executor, target, source, []string{"rev-parse", "--is-shallow-repository", "--show-object-format"}, "check whether source repository is shallow")
+	if err != nil {
+		return false, "", "", err
+	}
+	shallow, objectFormat, ok := strings.Cut(answers, "\n")
+	if !ok || (shallow != "true" && shallow != "false") {
+		return false, "", "", fmt.Errorf("unexpected answer from git rev-parse: %q", answers)
+	}
+	purpose := "check whether source repository is a partial clone"
+	read := func(args ...string) (core.CommandOutput, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, target, source, args, purpose)
+		// In a UTF-8 locale the regular expression's `.` matches no byte
+		// that is not UTF-8, which a remote's name can hold (#3013). A
+		// POSIX SSH host already runs the command with LC_ALL=C
+		// (core.InEnglish).
+		command.Env["LC_ALL"] = "C"
+		return executor.Execute(&command)
+	}
+	// git config exits 1 when no setting matches.
+	extension, err := read("config", "--get", "extensions.partialclone")
+	if err != nil {
+		return false, "", "", err
+	}
+	switch extension.Status {
+	case 0:
+		// Git names no promisor remote with an empty value.
+		if remote := core.GitOutputLine(string(extension.Stdout)); remote != "" {
+			return shallow == "true", remote, objectFormat, nil
+		}
+	case 1:
+	default:
+		return false, "", "", fmt.Errorf("%s failed with status %d: %s", purpose, extension.Status, strings.TrimSpace(lossyText(extension.Stderr)))
+	}
+	promisors, err := read("config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`)
+	if err != nil {
+		return false, "", "", err
+	}
+	switch promisors.Status {
+	case 0:
+		// Keep Git's remote order, but the last value of each key wins.
+		var order []string
+		enabled := map[string]bool{}
+		for _, line := range rustLines(string(promisors.Stdout)) {
+			name, value, ok := strings.Cut(line, ".promisor ")
+			if !ok {
 				continue
 			}
-			setURL := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				staging,
-				[]string{"remote", "set-url", "--push", "--add", "origin", url},
-				"preserve clone push destination",
-			)
-			if _, err := targets.ExecuteChecked(executor, setURL); err != nil {
-				return err
+			remote := strings.TrimPrefix(name, "remote.")
+			if _, seen := enabled[remote]; !seen {
+				order = append(order, remote)
+			}
+			enabled[remote] = value == "true"
+		}
+		for _, remote := range order {
+			if enabled[remote] {
+				return shallow == "true", remote, objectFormat, nil
 			}
 		}
 	case 1:
 	default:
-		return fmt.Errorf("read source push destinations failed with status %d", output.Status)
+		return false, "", "", fmt.Errorf("%s failed with status %d: %s", purpose, promisors.Status, strings.TrimSpace(lossyText(promisors.Stderr)))
+	}
+	return shallow == "true", "", objectFormat, nil
+}
+
+// sourceIsCloneable is whether `git clone` reads source itself as a
+// repository: a working tree with its own `.git`, which a linked worktree's
+// file names, or a bare repository or Git directory. Git's discovery would
+// also answer from a repository around source, which clone does not read.
+func sourceIsCloneable(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) (bool, error) {
+	exists, err := targets.PathExistsOnManagedTarget(executor, target, source)
+	if err != nil || !exists {
+		return false, err
+	}
+	for _, gitDirectory := range []string{".git", "."} {
+		command := managedGitCommand(
+			core.SshTrafficClassControl,
+			target,
+			source,
+			[]string{"rev-parse", "--resolve-git-dir", gitDirectory},
+			"check whether source repository can seed a clone",
+		)
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return false, err
+		}
+		if output.Status == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// snapshotCloneSeedsFromSource is whether the clone that restores a snapshot
+// of objectFormat is seeded from source, the project's checkout on target, and
+// so takes the checkout's local Git preferences (cloneLocalPreferences). The
+// resume preflight asks it too, to check the origin under the rules the
+// restore will apply. A checkout that is missing, of another object format or
+// that Git cannot read does not seed: the clone then comes from origin.
+func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string) (bool, error) {
+	cloneable, err := sourceIsCloneable(executor, target, source)
+	if err != nil || !cloneable {
+		return false, err
+	}
+	formatCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		source,
+		[]string{"rev-parse", "--show-object-format"},
+		"check source repository object format before seeding clone",
+	)
+	output, err := executor.Execute(&formatCommand)
+	return err == nil && output.Status == 0 &&
+		strings.TrimSpace(lossyText(output.Stdout)) == objectFormat, nil
+}
+
+// checkoutHistoryRemote runs only for a fresh, incomplete checkout without
+// origin. Prefer its promisor, then the current branch's remote, then an
+// unambiguous single remote with a fetch URL. Git still lists a remote
+// after its URL is unset if other settings such as promisor remain.
+func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, promisor string) (string, bool, error) {
+	target, source := checkout.Target, checkout.SourceRepository
+	read := func(args ...string) ([]byte, error) {
+		return managedGitBytes(executor, target, source, args, "read checkout remotes")
+	}
+	listed, err := read("remote")
+	if err != nil {
+		return "", false, err
+	}
+	remotes, err := core.ParseRemoteNames(string(listed))
+	if err != nil || len(remotes) == 0 {
+		return "", false, err
+	}
+	preferred := func(name string) (string, bool, error) {
+		index := slices.Index(remotes, name)
+		if index < 0 {
+			return "", false, nil
+		}
+		remotes = slices.Delete(remotes, index, index+1)
+		return configuredRemoteURL(executor, target, source, name)
+	}
+	if url, ok, err := preferred(promisor); ok || err != nil {
+		return url, ok, err
+	}
+	branch, err := read("branch", "--show-current")
+	if err != nil {
+		return "", false, err
+	}
+	tracked, err := core.ReadTrackingRemote(core.GitOutputLine(string(branch)), read)
+	if err != nil {
+		return "", false, err
+	}
+	if url, ok, err := preferred(tracked); ok || err != nil {
+		return url, ok, err
+	}
+	var sole string
+	for _, remote := range remotes {
+		url, ok, err := configuredRemoteURL(executor, target, source, remote)
+		if err != nil {
+			return "", false, err
+		}
+		if ok {
+			if sole != "" {
+				return "", false, nil
+			}
+			sole = url
+		}
+	}
+	return sole, sole != "", nil
+}
+
+// configuredRemoteURL is the URL `repository` fetches remote from, as
+// configured rather than rewritten. A clone copies the source's local `url.*`
+// rewrites, which then give it the same fetch and push destinations, and a
+// project's identity does not depend on this machine's rewrites.
+func configuredRemoteURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, remote string) (string, bool, error) {
+	urls, err := managedRemoteURLs(executor, target, repository, core.RemoteURLArgs(remote), "read remote URLs")
+	if err != nil {
+		return "", false, err
+	}
+	if url := urls.FetchURL(); url != nil {
+		return *url, true, nil
+	}
+	return "", false, nil
+}
+
+func managedRemoteURLs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, args []string, purpose string) (core.RemoteURLs, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, repository, args, purpose)
+	command.SensitiveOutput = true
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	return core.ParseRemoteURLs(&output)
+}
+
+func cloneOriginConfig(urls core.RemoteURLs) []gitConfigEntry {
+	var entries []gitConfigEntry
+	for _, url := range urls {
+		entries = append(entries, gitConfigEntry{key: "remote.origin.url", value: url})
+	}
+	return append(entries, gitConfigEntry{key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"})
+}
+
+func anchoredCloneURL(target core.ManagedWorktreeTarget, source, url string) string {
+	os := core.ThisMachineOS()
+	if ssh, ok := target.(core.ManagedWorktreeTargetSsh); ok {
+		os = ssh.Os
+	}
+	return core.AnchorGitURL(os, source, url)
+}
+
+// Ask Git about one URL at a time. The final line feed is Git's, but
+// any others belong to the URL itself.
+func cloneOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, push bool) (string, error) {
+	args := []string{"remote", "get-url"}
+	if push {
+		args = append(args, "--push")
+	}
+	command := managedGitCommand(core.SshTrafficClassControl, target, source, append(args, "origin"), "resolve clone destination")
+	command.SensitiveOutput = true
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", err
+	}
+	if output.Status == 2 { // No repository-local remote for get-url.
+		return "", nil
+	}
+	if output.Status != 0 {
+		return "", errors.New("cannot resolve the source checkout's origin URL")
+	}
+	url, err := stringFromUTF8(output.Stdout)
+	return core.GitOutputLine(url), err
+}
+
+// Only destinations whose spelling changed can acquire a second rewrite.
+type relocatedCloneOrigin struct {
+	fetch, push string
+}
+
+// After copying the source's rules, ask Git where the clone will fetch
+// and push. A snapshot that replaces the seed discards both destinations.
+func (r *relocatedCloneOrigin) settle(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string, recorded checkpoint.RecordedOrigin) (bool, error) {
+	if recorded != nil {
+		replaced, err := checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: target}, staging, recorded)
+		if replaced {
+			*r = relocatedCloneOrigin{}
+		}
+		if err != nil || replaced {
+			return replaced, err
+		}
+	}
+	return false, r.verify(executor, target, staging)
+}
+
+func (r relocatedCloneOrigin) verify(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root string) error {
+	for i, want := range []string{r.fetch, r.push} {
+		if want == "" {
+			continue
+		}
+		got, err := cloneOriginURL(executor, target, root, i == 1)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return core.RefusalUnusablef("Git rewrites the managed clone's origin after relocation. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.")
+		}
 	}
 	return nil
+}
+
+func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) (relocatedCloneOrigin, error) {
+	var relocated relocatedCloneOrigin
+	target, source := checkout.Target, checkout.SourceRepository
+	pushURLs, err := managedRemoteURLs(executor, target, source, core.LocalOriginPushURLArgs(), "read source push destinations")
+	if err != nil {
+		return relocated, err
+	}
+	// Git's --all output cannot distinguish a line feed in a path from
+	// the next URL. Keep multi-destination lists exactly as configured.
+	if len(originURLs) == 1 && len(pushURLs) <= 1 {
+		fetch, err := cloneOriginURL(executor, target, source, false)
+		if err != nil {
+			return relocated, err
+		}
+		push, err := cloneOriginURL(executor, target, source, true)
+		if err != nil {
+			return relocated, err
+		}
+		anchoredFetch := anchoredCloneURL(target, source, fetch)
+		anchoredPush := anchoredCloneURL(target, source, push)
+		if anchoredFetch != fetch {
+			originURLs = core.RemoteURLs{anchoredFetch}
+			relocated.fetch = anchoredFetch
+		}
+		// Changing the fetch spelling can lose or introduce a pushInsteadOf
+		// match. Keep an implicit push implicit when it follows fetch.
+		if anchoredPush != push || (len(pushURLs) == 0 && anchoredFetch != fetch) {
+			relocated.push = anchoredPush
+			if len(pushURLs) != 0 || fetch != push {
+				pushURLs = core.RemoteURLs{anchoredPush}
+			}
+		}
+	}
+	entries := cloneOriginConfig(originURLs)
+	for _, url := range pushURLs {
+		entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
+	}
+	return relocated, appendCloneGitConfig(executor, target, staging, entries)
 }
 
 // seedCloneFromSource fetches from the source into the clone the commit the
@@ -3704,8 +4357,8 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 // renamed to Git's name: such a namespace can hold names Git's cannot hold
 // together, such as `topic` beside `topic/sub`. The clone has those
 // branches after its first fetch from origin.
-func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, start string) error {
-	var origin sourceOriginBranches
+func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, starts ...string) error {
+	var origin core.OriginBranches
 	if hasOrigin {
 		var err error
 		if origin, err = readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository); err != nil {
@@ -3715,18 +4368,20 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 	// Thousands of branches can exceed the command-line limit, so the
 	// refspecs go on standard input.
 	var refspecs strings.Builder
-	if start != "" {
-		refspecs.WriteString(start + "\n")
+	for _, start := range starts {
+		if start != "" {
+			refspecs.WriteString(start + "\n")
+		}
 	}
-	for _, reference := range origin.tracked {
-		if reference.gitNamed() {
-			refspecs.WriteString("+" + reference.commit + ":" + reference.ref + "\n")
+	for _, reference := range origin.Tracked {
+		if reference.GitNamed() {
+			refspecs.WriteString("+" + reference.Commit + ":" + reference.Ref + "\n")
 		}
 	}
 	if refspecs.Len() == 0 {
 		return nil
 	}
-	fetch := managedGitCommand(
+	fetch, err := managedNetworkGitCommand(executor,
 		core.SshTrafficClassBulk,
 		checkout.Target,
 		staging,
@@ -3742,70 +4397,161 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 		},
 		"preserve cached origin branches",
 	)
+	if err != nil {
+		return err
+	}
+	fetch.Env["LC_ALL"] = "C"
 	fetch = targets.WritesPathOnManagedTarget(fetch, checkout.Target, staging)
 	output, err := executor.ExecuteWithStdin(&fetch, strings.NewReader(refspecs.String()))
 	if err != nil {
 		return err
 	}
-	if _, err := targets.CheckOutput(&fetch, output); err != nil {
+	if err := checkCheckoutRefOutput(&fetch, output); err != nil {
 		return err
 	}
-	if origin.head != "" {
-		preserve := managedGitCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			staging,
-			[]string{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + origin.head},
-			"preserve cached origin HEAD",
-		)
-		if _, err := targets.ExecuteChecked(executor, preserve); err != nil {
-			return err
-		}
+	if origin.Head != nil {
+		return setCloneOriginHead(executor, checkout, staging, origin.Head.Branch)
 	}
 	return nil
 }
 
-func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
-	listCommand := managedGitCommand(
+// setCloneOriginHead points origin/HEAD at a branch fetched into the clone.
+func setCloneOriginHead(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, head string) error {
+	preserve := managedGitCommand(
 		core.SshTrafficClassControl,
 		checkout.Target,
-		checkout.SourceRepository,
-		[]string{"config", "--local", "--null", "--list"},
-		"read source Git preferences",
+		staging,
+		[]string{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + head},
+		"preserve cached origin HEAD",
 	)
-	config, err := executor.Execute(&listCommand)
+	_, err := targets.ExecuteChecked(executor, preserve)
+	return err
+}
+
+// gitConfigEntry is one value of a Git configuration variable. key is spelled
+// as `git config --list` prints it: section and variable in lower case.
+type gitConfigEntry struct {
+	key       string
+	value     string
+	valueless bool
+}
+
+var cloneConfigKey = regexp.MustCompile(`^([a-zA-Z0-9-]+)(?:\.([^\n\x00]*))?\.([a-zA-Z][a-zA-Z0-9-]*)$`)
+
+// appendCloneGitConfig appends entries, in order, to the configuration file of
+// repository, a staging clone no one else uses yet. Keys and values can hold
+// credentials, so they never reach a command line: this machine writes the
+// file itself, and an SSH host receives the text on standard input. Entries
+// are spelled as Git's own writer spells them (config.c, write_pair), with
+// every value quoted.
+func appendCloneGitConfig(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, entries []gitConfigEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	subsection := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	value := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`, "\b", `\b`)
+	var text bytes.Buffer
+	text.WriteByte('\n')
+	var previous string
+	for _, entry := range entries {
+		parts := cloneConfigKey.FindStringSubmatch(entry.key)
+		if parts == nil || strings.ContainsRune(entry.value, 0) {
+			return errors.New("invalid Git configuration entry")
+		}
+		section, sub, name := parts[1], parts[2], parts[3]
+		header := entry.key[:len(entry.key)-len(name)-1]
+		if header != previous {
+			text.WriteString("[" + section)
+			if header != section {
+				text.WriteString(` "` + subsection.Replace(sub) + `"`)
+			}
+			text.WriteString("]\n")
+			previous = header
+		}
+		text.WriteString("\t" + name)
+		if !entry.valueless {
+			// Quoted, Git keeps whitespace, CR, `;` and `#` as written.
+			text.WriteString(` = "` + value.Replace(entry.value) + `"`)
+		}
+		text.WriteByte('\n')
+	}
+	// The file becomes private to its owner before any entry reaches it, as
+	// the checkout's credentials may have been; Git keeps the mode when it
+	// rewrites the file later.
+	path := joinOnManagedTarget(target, repository, ".git/config")
+	if targets.ManagedTargetSSH(target) != nil {
+		command := targets.ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", []string{"-c", `chmod -- go-rwx "$1" && cat >> "$1"`, "mj-append-git-config", path}).WithSensitiveStdin(text.Bytes()).WithPurpose("append clone Git configuration")
+		_, err := targets.ExecuteChecked(executor, targets.WritesPathOnManagedTarget(command, target, path))
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		return err
 	}
-	if config.Status != 0 {
-		return fmt.Errorf("read source Git preferences failed with status %d", config.Status)
-	}
-	for _, entry := range splitNonEmptyNUL(config.Stdout) {
-		split := slices.Index(entry, '\n')
-		if split < 0 {
-			return errors.New("source Git configuration contains a malformed entry")
+	if runtime.GOOS != "windows" {
+		info, err := file.Stat()
+		if err == nil {
+			err = file.Chmod(info.Mode().Perm() &^ 0o077)
 		}
-		key, err := stringFromUTF8(entry[:split])
 		if err != nil {
-			return err
+			return errors.Join(err, file.Close())
+		}
+	}
+	_, err = file.Write(text.Bytes())
+	return errors.Join(err, file.Close())
+}
+
+// cloneLocalPreferences lists, in order, the entries of source's own
+// configuration file that a clone seeded from it copies (cloneLocalPreference).
+func cloneLocalPreferences(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) ([]gitConfigEntry, error) {
+	listCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		source,
+		[]string{"config", "--local", "--null", "--list"},
+		"read source Git preferences",
+	)
+	listCommand.SensitiveOutput = true
+	config, err := executor.Execute(&listCommand)
+	if err != nil {
+		return nil, err
+	}
+	if config.Status != 0 {
+		return nil, fmt.Errorf("read source Git preferences failed with status %d", config.Status)
+	}
+	var entries []gitConfigEntry
+	for _, entry := range splitNonEmptyNUL(config.Stdout) {
+		rawKey, rawValue, valued := bytes.Cut(entry, []byte("\n"))
+		key, err := stringFromUTF8(rawKey)
+		if err != nil {
+			return nil, err
 		}
 		if !cloneLocalPreference(key) {
 			continue
 		}
-		value, err := stringFromUTF8(entry[split+1:])
+		value, err := stringFromUTF8(rawValue)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		add := managedGitCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			staging,
-			[]string{"config", "--local", "--add", key, value},
-			"preserve Git identity and local preferences",
-		)
-		if _, err := targets.ExecuteChecked(executor, add); err != nil {
-			return err
-		}
+		entries = append(entries, gitConfigEntry{key: key, value: value, valueless: !valued})
+	}
+	return entries, nil
+}
+
+func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+	entries, err := cloneLocalPreferences(executor, checkout.Target, checkout.SourceRepository)
+	if err != nil {
+		return err
+	}
+	return writeCloneLocalGitPreferences(executor, checkout, staging, entries)
+}
+
+// writeCloneLocalGitPreferences gives the clone in staging entries, which
+// cloneLocalPreferences read from the checkout, and the checkout's Git
+// exclusions.
+func writeCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, entries []gitConfigEntry) error {
+	if err := appendCloneGitConfig(executor, checkout.Target, staging, entries); err != nil {
+		return err
 	}
 	sourceExcludeOutput, err := managedGitStdout(
 		executor,
@@ -3861,29 +4607,47 @@ func cloneLocalPreference(key string) bool {
 }
 
 // sourceRepositoryHoldsGit is whether `source_repository` exists on the
-// target and is a Git repository: the question that decides whether the
-// clone exclusion can still be written there. A failing probe command
-// answers no, as Rust's `is_ok_and` does.
+// target and is the top level of a Git working tree: the question that
+// decides whether the clone exclusion can still be written there, with
+// `git -C <source>` commands that need a working tree.
 func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
 	if err != nil || !exists {
 		return false, err
 	}
+	holdsGit, _, err := holdsOwnGitCheckout(executor, worktree.Target, worktree.SourceRepository)
+	return holdsGit, err
+}
+
+// holdsOwnGitCheckout is whether `directory` is the top level of its own Git
+// working tree on the target. `--git-dir` alone also answers for a repository
+// in a parent directory (#3331), and a managed checkout sits inside its source
+// repository (#3369); `--resolve-git-dir .git` accepts only a Git directory or
+// a gitfile in `directory` itself, and `--is-inside-work-tree` prints false
+// when that repository is configured bare, so Git that fails there answers no.
+// The output is Git's, for a caller that reports why Git did not answer yes.
+func holdsOwnGitCheckout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string) (bool, core.CommandOutput, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
-		[]string{"rev-parse", "--git-dir"},
-		"check whether source repository is a Git repository",
+		target,
+		directory,
+		[]string{"rev-parse", "--resolve-git-dir", ".git", "--is-inside-work-tree"},
+		"check whether a directory is its own Git checkout",
 	)
 	output, err := executor.Execute(&command)
-	return err == nil && output.Status == 0, nil
+	if err != nil || output.Status != 0 {
+		return false, output, err
+	}
+	// The last line answers `--is-inside-work-tree`; the Git directory
+	// printed before it may itself contain a newline.
+	stdout := bytes.TrimRight(output.Stdout, "\r\n")
+	return string(stdout[bytes.LastIndexByte(stdout, '\n')+1:]) == "true", output, nil
 }
 
 // Recreate a retired checkout from the session branch. Returns whether this
 // call created it, so a failed resume can put the session back into its
 // stopped, checkout-free state.
-func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest) (managedCloneRestoreOutcome, error) {
+func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest, githubToken core.GithubTokenSource) (managedCloneRestoreOutcome, error) {
 	if worktree.Kind != core.ManagedCheckoutKindClone {
 		return nil, errors.New("origin delta resume requires an independent managed clone")
 	}
@@ -3915,7 +4679,7 @@ func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *cor
 		notices, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeLocalSnapshot{
 			snapshot: &snapshot,
 			git:      &git,
-		})
+		}, githubToken)
 		if err != nil {
 			return nil, err
 		}
@@ -3930,9 +4694,10 @@ func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *cor
 			return nil, errors.New("origin delta metadata is missing")
 		}
 		if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeRemoteSnapshot{
-			objectFormat: metadata.ObjectFormat,
-			originURL:    metadata.OriginURL,
-		}); err != nil {
+			objectFormat:  metadata.ObjectFormat,
+			originURL:     metadata.OriginURL,
+			prerequisites: metadata.Prerequisites,
+		}, githubToken); err != nil {
 			return nil, err
 		}
 		return managedCloneRestoreOutcomeSeededForRemoteRestore{}, nil
@@ -4013,6 +4778,13 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		output, err := executor.Execute(&command)
 		return err == nil && output.Status == 0
 	}
+	// The legacy worktree shared the checkout's configuration, so the clone
+	// reaches origin under the checkout's local preferences, and keeps them
+	// (#3279). A checkout that is gone or that Git cannot read gives none.
+	configuration, err := readLegacyCheckoutConfiguration(executor, checkout)
+	if err != nil {
+		return nil, err
+	}
 	movedToDestination := false
 	create := func() ([]string, error) {
 		origin := strings.TrimSpace(repository.Metadata.Origin)
@@ -4021,15 +4793,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 			if err != nil {
 				return nil, err
 			}
-			clone := targets.ManagedTargetCommand(
-				core.SshTrafficClassBulk,
-				checkout.Target,
-				"git",
-				[]string{"clone", "--no-checkout", "--", origin, staging},
-			).WithPurpose("clone origin for legacy worktree resume")
-			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
-			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
-			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+			if err := cloneLegacyWorktreeOrigin(executor, checkout, origin, staging, configuration); err != nil {
 				return nil, err
 			}
 		} else {
@@ -4146,6 +4910,13 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 				}
 			}
 		}
+		// After the fetches from the checkout, which its url.* rules must
+		// not redirect.
+		if configuration != nil {
+			if err := writeCloneLocalGitPreferences(executor, checkout, staging, configuration.preferences); err != nil {
+				return nil, err
+			}
+		}
 
 		git := executorGitLocal(executor)
 		notices, err := checkpoint.RestoreSingleRepositoryIntoClone(archive, staging, &git, cancel)
@@ -4156,21 +4927,12 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 			return nil, err
 		}
 		movedToDestination = true
-		if len(repository.LinkedWorktrees) != 0 {
-			args := []string{"worktree", "repair"}
-			for _, nested := range repository.LinkedWorktrees {
-				args = append(args, core.Join(checkout.WorktreeRoot, nested.Metadata.Path))
-			}
-			repair := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.WorktreeRoot,
-				args,
-				"repair nested linked worktrees after publishing legacy managed clone",
-			)
-			if _, err := targets.ExecuteChecked(executor, repair); err != nil {
-				return nil, err
-			}
+		var paths []string
+		for _, nested := range repository.LinkedWorktrees {
+			paths = append(paths, nested.Metadata.Path)
+		}
+		if err := checkpoint.RelinkWorktrees(&git, checkout.WorktreeRoot, staging, checkout.WorktreeRoot, paths); err != nil {
+			return nil, err
 		}
 		return notices, nil
 	}
@@ -4188,7 +4950,151 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 	return notices, nil
 }
 
-func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, bool, error) {
+// legacyCheckoutConfiguration is what a legacy resume takes from the checkout
+// the worktree belonged to, read once before the clone so that every step
+// uses the same answer.
+type legacyCheckoutConfiguration struct {
+	// preferences are its local preferences (cloneLocalPreferences).
+	preferences []gitConfigEntry
+	// origin is its origin URL as configured, before rewriting, or "".
+	origin string
+}
+
+// readLegacyCheckoutConfiguration is nil when the checkout is gone, is not a
+// repository `git clone` reads, or Git cannot read its configuration.
+func readLegacyCheckoutConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree) (*legacyCheckoutConfiguration, error) {
+	cloneable, err := sourceIsCloneable(executor, checkout.Target, checkout.SourceRepository)
+	if err != nil || !cloneable {
+		return nil, err
+	}
+	preferences, err := cloneLocalPreferences(executor, checkout.Target, checkout.SourceRepository)
+	var origin string
+	if err == nil {
+		origin, _, err = configuredRemoteURL(executor, checkout.Target, checkout.SourceRepository, "origin")
+	}
+	if err != nil {
+		slog.Warn("reading the checkout's Git configuration failed; resuming the legacy worktree without its preferences", "path", checkout.SourceRepository, "error", err)
+		return nil, nil
+	}
+	return &legacyCheckoutConfiguration{preferences: preferences, origin: origin}, nil
+}
+
+// legacyOriginAlias names origin in a legacy resume's clone command, which a
+// url.*.insteadOf rule given in the environment turns into the URL Git
+// fetches from. `git clone` takes a URL without a `:` as a path, which it does
+// not rewrite, and the rewritten URL can hold credentials, which the command
+// line would show to other users of the host.
+const legacyOriginAlias = "mj-legacy-origin:"
+
+// legacyOriginRemote is the remote whose URL, given in the environment, a
+// legacy resume resolves under the checkout's rules.
+const legacyOriginRemote = "mj-legacy-origin"
+
+// cloneLegacyWorktreeOrigin clones origin into staging under the url.*,
+// credential.* and core.sshCommand settings of the checkout's configuration,
+// nil when there is none. They reach Git in the environment, not on its
+// command line. An origin recorded as the checkout's rules rewrote its
+// configured one is cloned from that rewriting, because applying the rules
+// again to a URL they produced could lead elsewhere, and the clone records the
+// configured spelling, including any credentials. Otherwise the clone
+// records origin as given.
+func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, origin string, staging string, configuration *legacyCheckoutConfiguration) error {
+	var reach []gitConfigEntry
+	if configuration != nil {
+		for _, entry := range configuration.preferences {
+			if strings.HasPrefix(entry.key, "url.") || strings.HasPrefix(entry.key, "credential.") || entry.key == "core.sshcommand" {
+				reach = append(reach, entry)
+			}
+		}
+	}
+	// resolve is the URL Git fetches url from under the rules. url, which
+	// can hold credentials, is a remote's URL in the environment. `/` holds
+	// no repository whose rules would join the rules.
+	resolve := func(url string) (string, error) {
+		command := withGitConfigEnvironment(targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			"git",
+			[]string{"-C", "/", "ls-remote", "--get-url", legacyOriginRemote},
+		).WithPurpose("resolve origin under the checkout's rules"), append(slices.Clone(reach), gitConfigEntry{key: "remote." + legacyOriginRemote + ".url", value: url}))
+		output, err := targets.ExecuteChecked(executor, command)
+		return strings.TrimSuffix(string(output.Stdout), "\n"), err
+	}
+	source, record := origin, origin
+	if len(reach) != 0 {
+		var rewritten string
+		matched := false
+		if configured := configuration.origin; configured != "" && configured != origin {
+			effective, err := resolve(configured)
+			if err != nil {
+				return err
+			}
+			if effective != configured && core.RedactOriginCredentials(effective) == origin {
+				rewritten, matched = effective, true
+				record = configured
+			}
+		}
+		if !matched {
+			var err error
+			if rewritten, err = resolve(origin); err != nil {
+				return err
+			}
+		}
+		// A matched origin is cloned from its rewritten URL even when that
+		// is the recorded one, which the rules would rewrite again.
+		if matched || rewritten != record {
+			reach = append(reach, gitConfigEntry{key: "url." + rewritten + ".insteadof", value: legacyOriginAlias})
+			source = legacyOriginAlias
+		}
+	}
+	clone := targets.ManagedTargetCommand(
+		core.SshTrafficClassBulk,
+		checkout.Target,
+		"git",
+		[]string{"clone", "--no-checkout", "--", source, staging},
+	).WithPurpose("clone origin for legacy worktree resume")
+	clone = withGitConfigEnvironment(clone, reach)
+	clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
+	clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
+	if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+		return err
+	}
+	if source == record {
+		return nil
+	}
+	unset := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging, []string{"config", "--local", "--unset-all", "remote.origin.url"}, "remove temporary legacy clone origin")
+	if _, err := targets.ExecuteChecked(executor, unset); err != nil {
+		return err
+	}
+	return appendCloneGitConfig(executor, checkout.Target, staging, []gitConfigEntry{{key: "remote.origin.url", value: record}})
+}
+
+// withGitConfigEnvironment gives command, Git run on this machine, entries as
+// configuration of its own, after any that this process's environment gives
+// Git. They are kept out of the command line and of logs.
+func withGitConfigEnvironment(command core.CommandSpec, entries []gitConfigEntry) core.CommandSpec {
+	if len(entries) == 0 {
+		return command
+	}
+	first, err := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
+	if err != nil || first < 0 {
+		first = 0
+	}
+	for index, entry := range entries {
+		n := strconv.Itoa(first + index)
+		value := entry.value
+		// GIT_CONFIG_VALUE cannot leave a value out. Git reads a valueless
+		// key as boolean true, and refuses one for any other kind of key.
+		if entry.valueless {
+			value = "true"
+		}
+		command = command.WithSensitiveEnv("GIT_CONFIG_KEY_"+n, []byte(entry.key))
+		command = command.WithSensitiveEnv("GIT_CONFIG_VALUE_"+n, []byte(value))
+	}
+	return command.WithSensitiveEnv("GIT_CONFIG_COUNT", []byte(strconv.Itoa(first+len(entries))))
+}
+
+func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree, githubToken core.GithubTokenSource) (string, bool, error) {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return "", false, err
@@ -4196,7 +5102,7 @@ func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.
 	if exists {
 		return "", false, nil
 	}
-	if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeFreshHead{}); err != nil {
+	if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeFreshHead{}, githubToken); err != nil {
 		return "", false, err
 	}
 	head, err := managedGitStdout(
@@ -4212,7 +5118,7 @@ func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.
 	return head, true, nil
 }
 
-func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
+func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree, githubToken core.GithubTokenSource) (bool, error) {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return false, err
@@ -4221,7 +5127,7 @@ func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.Manage
 		return false, nil
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		if err := createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementAny); err != nil {
+		if err := createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementAny, githubToken); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -4233,26 +5139,14 @@ func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.Manage
 	if !sourceExists {
 		return false, fmt.Errorf("managed worktree source repository is unavailable: %s", worktree.SourceRepository)
 	}
-	branchRef := "refs/heads/" + worktree.Branch
-	check := managedGitCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
-		[]string{"show-ref", "--verify", "--quiet", branchRef},
-		"check retired managed worktree branch",
-	)
-	output, err := executor.Execute(&check)
+	present, err := managedWorktreeBranchExists(executor, worktree)
 	if err != nil {
 		return false, err
 	}
-	switch output.Status {
-	case 0:
-	case 1:
+	if !present {
 		return false, fmt.Errorf("managed worktree branch is unavailable: %s", worktree.Branch)
-	default:
-		return false, fmt.Errorf("check retired managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
-	if err := unregisterMissingWorktree(executor, worktree); err != nil {
+	if err := unregisterMissingWorktree(executor, sessionID, worktree); err != nil {
 		return false, err
 	}
 	parent, ok := core.HostPathParent(worktree.WorktreeRoot)
@@ -4312,60 +5206,56 @@ func ensureManagedWorktreeAvailable(executor core.CommandExecutor, worktree *cor
 // session-owned, but an active checkout elsewhere is still a collision: the
 // restore must not make one branch belong to two worktrees.
 func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+	exists, err := targets.PathEntryExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
 	if err != nil {
 		return false, err
 	}
 	if exists {
 		return false, fmt.Errorf("managed worktree path already exists: %s", worktree.WorktreeRoot)
 	}
-	branchRef := "refs/heads/" + worktree.Branch
-	check := managedGitCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
-		[]string{"show-ref", "--verify", "--quiet", branchRef},
-		"check retained managed worktree branch",
-	)
-	output, err := executor.Execute(&check)
+	present, err := managedWorktreeBranchExists(executor, worktree)
+	if err != nil || !present {
+		return false, err
+	}
+	used, err := managedWorktreeBranchIsCheckedOut(executor, worktree, true)
 	if err != nil {
 		return false, err
 	}
-	switch output.Status {
-	case 1:
-		return false, nil
-	case 0:
-		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree)
+	if used {
+		return false, fmt.Errorf("managed worktree branch is still checked out: %s", worktree.Branch)
+	}
+	return true, nil
+}
+
+// Only a return to a verified missing checkout can discount its own
+// registration. Deletion must count every registration, even a stale one.
+func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree, returning bool) (bool, error) {
+	ref := "refs/heads/" + worktree.Branch
+	branches, err := core.ReadWorktreeBranches(func(args []string, purpose string) (core.CommandOutput, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, worktree.Target, worktree.SourceRepository, args, purpose)
+		return executor.Execute(&command)
+	})
+	if err != nil {
+		return false, err
+	}
+	resolved, err := branches.Resolve(ref)
+	if err != nil {
+		return false, err
+	}
+	holders := branches.Checkouts[resolved]
+	if holders > 0 {
+		if !returning || holders > 1 {
+			return true, nil
+		}
+		// Ask the same registration lookup as unregisterMissingWorktree.
+		// A path in the line-oriented porcelain can itself contain newlines.
+		own, err := missingWorktreeHoldsBranch(executor, worktree, resolved)
 		if err != nil {
 			return false, err
 		}
-		if used {
-			return false, fmt.Errorf("managed worktree branch is still checked out: %s", worktree.Branch)
+		if !own {
+			return true, nil
 		}
-		return true, nil
-	}
-	return false, fmt.Errorf("check retained managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
-}
-
-// Whether a worktree that Git has registered is on the session branch,
-// including one whose directory is gone, or is rebasing or bisecting it. Git
-// refuses to delete such a branch.
-func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	ref := "refs/heads/" + worktree.Branch
-	// Git 2.31 has no `worktree list -z`. A branch line holds a ref
-	// name, which cannot contain a newline.
-	worktrees, err := managedGitStdout(
-		executor,
-		worktree.Target,
-		worktree.SourceRepository,
-		[]string{"worktree", "list", "--porcelain"},
-		"check retained managed worktree checkout",
-	)
-	if err != nil {
-		return false, err
-	}
-	if slices.Contains(rustLines(worktrees), "branch "+ref) {
-		return true, nil
 	}
 	common, err := managedGitStdout(
 		executor,
@@ -4385,7 +5275,7 @@ func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *
 	if err != nil {
 		return false, err
 	}
-	return len(core.WorktreeGitDirsHolding(dirs, ref)) > 0, nil
+	return len(branches.Holding(dirs, ref, resolved)) > 0, nil
 }
 
 // managedWorktreeRecoveryRefs is the prefix of the refs that keep commits of the
@@ -4622,11 +5512,37 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 	if err != nil {
 		return false, err
 	}
-	if removal.submodules != "" {
-		slog.Warn("keeping the submodule repositories of a deleted managed worktree",
-			"worktree_root", worktree.WorktreeRoot, "submodules", removal.submodules)
+	if removal.adminDir != "" {
+		words := removal.keptNotice(worktree)
+		core.SessionNotice{Words: words, Public: true}.ReportTo(executor)
 	}
 	return true, nil
+}
+
+// The cleanup API and browser see these words too. As for Resume, name the
+// registration relative to Git's common directory and leave host paths in
+// the daemon log, where trace can find them even after session deletion.
+func (removal missingWorktreeRemoval) keptNotice(worktree *core.ManagedWorktree) l10n.Message {
+	name, _ := core.ProjectFileName(worktree.WorktreeRoot)
+	registration, _ := core.ProjectFileName(removal.adminDir)
+	sessionID := strings.TrimPrefix(worktree.Branch, "mj/")
+	slog.Warn("keeping a deleted managed worktree's Git registration",
+		"session_id", sessionID, "repository", worktree.SourceRepository,
+		"worktree_root", worktree.WorktreeRoot, "admin_dir", removal.adminDir, "locked", removal.locked)
+	relative := ".mj/worktrees/" + name
+	trace := core.MjCommand("trace --session " + sessionID)
+	var cleanup l10n.Message
+	if removal.locked {
+		cleanup = l10n.Msg("When you no longer need the data, run `git worktree unlock %s` and then `git worktree remove %s`.", relative, relative)
+	} else {
+		cleanup = l10n.Msg("When you no longer need the submodule repositories in `modules/`, run `git worktree remove %s`.", relative)
+	}
+	if ssh := targets.ManagedTargetSSH(worktree.Target); ssh != nil {
+		return l10n.Msg("Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. On %s, in the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.",
+			core.SSHHostName(ssh.Destination), registration, cleanup, trace)
+	}
+	return l10n.Msg("Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. In the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.",
+		registration, cleanup, trace)
 }
 
 // unregisterMissingWorktree makes the branch of a worktree whose directory is
@@ -4637,8 +5553,11 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 // can hold the only copy of a commit or stash, so the user decides about them.
 // The commit the worktree was on is kept under a recovery ref. Commits that only
 // its reflog names are not, as with `git worktree prune`.
-func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
-	exists, err := managedWorktreeCheckoutExists(executor, worktree)
+//
+// A refusal names the SSH host but no path; `mj trace` on the daemon's
+// computer shows the session's log lines, which carry the paths.
+func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree) error {
+	exists, err := targets.PathEntryExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
 	if err != nil {
 		return err
 	}
@@ -4654,7 +5573,7 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 	if err != nil {
 		return err
 	}
-	if !removal.locked && removal.submodules == "" {
+	if removal.adminDir == "" {
 		return nil
 	}
 	// Every managed worktree is at this path in its repository. Unlike the full
@@ -4665,21 +5584,36 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 		return errors.New("checkout has no name")
 	}
 	relative := ".mj/worktrees/" + name
+	// Unlocking or removing the registration lets the same request succeed, so
+	// neither refusal is final. Their words reach every client, so they name
+	// the SSH host but no login or path; the daemon log has those.
+	trace := core.MjCommand("trace --session " + sessionID)
 	ssh := targets.ManagedTargetSSH(worktree.Target)
-	switch {
-	case removal.locked && ssh != nil:
-		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, ssh.Destination, worktree.SourceRepository, relative).Final()
-	case removal.locked:
-		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, worktree.SourceRepository, relative).Final()
-	case ssh != nil:
-		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, ssh.Destination, worktree.SourceRepository, relative).Final()
-	default:
-		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, worktree.SourceRepository, relative).Final()
+	place := "on this computer"
+	if ssh != nil {
+		place = "on " + ssh.Destination
 	}
+	if removal.locked {
+		cause := fmt.Errorf("locked registration of missing worktree %s in repository %s %s", worktree.WorktreeRoot, worktree.SourceRepository, place)
+		if ssh != nil {
+			return core.RefusalPreconditionf("This session's worktree is missing, but Git still has it locked. On %s, in the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+				core.SSHHostName(ssh.Destination), relative, trace).Wrap(cause)
+		}
+		return core.RefusalPreconditionf("This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+			relative, trace).Wrap(cause)
+	}
+	// Git names the registration, which need not match the worktree's name.
+	registration, ok := core.ProjectFileName(removal.adminDir)
+	if !ok {
+		return fmt.Errorf("submodule repositories of missing worktree %s have no registration name: %s", worktree.WorktreeRoot, removal.adminDir)
+	}
+	cause := fmt.Errorf("submodule repositories of missing worktree %s in repository %s %s: %s", worktree.WorktreeRoot, worktree.SourceRepository, place, core.Join(removal.adminDir, "modules"))
+	if ssh != nil {
+		return core.RefusalPreconditionf("This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. On %s, in the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git there with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+			core.SSHHostName(ssh.Destination), registration, relative, trace).Wrap(cause)
+	}
+	return core.RefusalPreconditionf("This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+		registration, relative, trace).Wrap(cause)
 }
 
 // Canonicalize as much of `path` as exists on disk so missing checkouts under
@@ -4715,10 +5649,92 @@ func canonicalizeMissingPath(path string) string {
 // missingWorktreeRemoval says why a missing worktree's registration is still
 // there. It is empty when nothing is registered anymore.
 type missingWorktreeRemoval struct {
-	// locked: the registration is locked in Git.
+	adminDir string
+	// An unlocked registration is kept only when it holds submodules.
 	locked bool
-	// submodules is the directory with the repositories of its submodules.
-	submodules string
+}
+
+// Locate the registration by the checkout its gitdir points to. Git can
+// suffix the registration name when several worktrees have the same name.
+func localMissingWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, error) {
+	commonRaw, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"rev-parse", "--git-common-dir"},
+		"locate managed worktree git common directory",
+	)
+	if err != nil {
+		return "", err
+	}
+	commonDir := commonRaw
+	if !filepath.IsAbs(commonRaw) {
+		commonDir = core.Join(worktree.SourceRepository, commonRaw)
+	}
+	worktreesDir := core.Join(commonDir, "worktrees")
+	if info, err := os.Stat(worktreesDir); err != nil || !info.IsDir() {
+		return "", nil
+	}
+	targetRoot := canonicalizeMissingPath(worktree.WorktreeRoot)
+	entries, err := os.ReadDir(worktreesDir)
+	if err != nil {
+		return "", fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
+	}
+	for _, entry := range entries {
+		adminDir := filepath.Join(worktreesDir, entry.Name())
+		if info, err := os.Stat(adminDir); err != nil || !info.IsDir() {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
+		if err != nil || !utf8.Valid(content) {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(content))
+		if trimmed == "" {
+			continue
+		}
+		resolvedGitdir := trimmed
+		if !filepath.IsAbs(trimmed) {
+			resolvedGitdir = core.Join(adminDir, trimmed)
+		}
+		checkoutRoot, ok := core.HostPathParent(resolvedGitdir)
+		if !ok {
+			continue
+		}
+		if !core.HostPathEqual(canonicalizeMissingPath(checkoutRoot), targetRoot) {
+			continue
+		}
+		return adminDir, nil
+	}
+	return "", nil
+}
+
+func missingWorktreeHoldsBranch(executor core.CommandExecutor, worktree *core.ManagedWorktree, ref string) (bool, error) {
+	var admin string
+	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
+		dir, err := localMissingWorktreeAdmin(executor, worktree)
+		if err != nil || dir == "" {
+			return false, err
+		}
+		admin = filepath.Base(dir)
+	} else {
+		command := targets.ManagedTargetCommand(core.SshTrafficClassControl, worktree.Target, "sh",
+			[]string{"-c", findMissingLinkedWorktreeAdminScript + `printf '%s' "${admin##*/}"`, "--", worktree.SourceRepository, worktree.WorktreeRoot},
+		).WithPurpose("find missing managed worktree registration")
+		output, err := targets.ExecuteChecked(executor, command)
+		if err != nil || len(output.Stdout) == 0 {
+			return false, err
+		}
+		admin = string(output.Stdout)
+	}
+	head := managedGitCommand(core.SshTrafficClassControl, worktree.Target, worktree.SourceRepository,
+		[]string{"symbolic-ref", "--quiet", "worktrees/" + admin + "/HEAD"}, "check missing managed worktree branch")
+	output, err := executor.Execute(&head)
+	if err != nil || output.Status == 1 {
+		return false, err
+	}
+	branch, err := commandStdout(output, head.Purpose)
+	return branch == ref, err
 }
 
 // Remove only the single `<common_dir>/worktrees/<name>` admin directory whose
@@ -4728,74 +5744,27 @@ type missingWorktreeRemoval struct {
 // repositories, and keeps the worktree's HEAD commit under that ref prefix.
 func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree, recoveryRefs string) (missingWorktreeRemoval, error) {
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
-		commonRaw, err := managedGitStdout(
-			executor,
-			worktree.Target,
-			worktree.SourceRepository,
-			[]string{"rev-parse", "--git-common-dir"},
-			"locate managed worktree git common directory",
-		)
-		if err != nil {
+		adminDir, err := localMissingWorktreeAdmin(executor, worktree)
+		if err != nil || adminDir == "" {
 			return missingWorktreeRemoval{}, err
 		}
-		commonDir := commonRaw
-		if !filepath.IsAbs(commonRaw) {
-			commonDir = core.Join(worktree.SourceRepository, commonRaw)
+		if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {
+			return missingWorktreeRemoval{adminDir: adminDir, locked: true}, nil
 		}
-		worktreesDir := core.Join(commonDir, "worktrees")
-		if info, err := os.Stat(worktreesDir); err != nil || !info.IsDir() {
-			return missingWorktreeRemoval{}, nil
+		if recoveryRefs != "" {
+			// First, because the user can remove a registration that is refused.
+			if err := keepMissingWorktreeHead(executor, worktree, filepath.Base(adminDir), recoveryRefs); err != nil {
+				return missingWorktreeRemoval{}, err
+			}
+			submodules := filepath.Join(adminDir, "modules")
+			if _, err := os.Lstat(submodules); err == nil {
+				return missingWorktreeRemoval{adminDir: adminDir}, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return missingWorktreeRemoval{}, err
+			}
 		}
-		targetRoot := canonicalizeMissingPath(worktree.WorktreeRoot)
-		entries, err := os.ReadDir(worktreesDir)
-		if err != nil {
-			return missingWorktreeRemoval{}, fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
-		}
-		for _, entry := range entries {
-			adminDir := filepath.Join(worktreesDir, entry.Name())
-			if info, err := os.Stat(adminDir); err != nil || !info.IsDir() {
-				continue
-			}
-			content, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
-			if err != nil || !utf8.Valid(content) {
-				continue
-			}
-			trimmed := strings.TrimSpace(string(content))
-			if trimmed == "" {
-				continue
-			}
-			resolvedGitdir := trimmed
-			if !filepath.IsAbs(trimmed) {
-				resolvedGitdir = core.Join(adminDir, trimmed)
-			}
-			checkoutRoot, ok := core.HostPathParent(resolvedGitdir)
-			if !ok {
-				continue
-			}
-			if !core.HostPathEqual(canonicalizeMissingPath(checkoutRoot), targetRoot) {
-				continue
-			}
-			if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {
-				slog.Warn("keeping locked managed worktree registration after checkout removal",
-					"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
-				return missingWorktreeRemoval{locked: true}, nil
-			}
-			if recoveryRefs != "" {
-				// First, because the user can remove a registration that is refused.
-				if err := keepMissingWorktreeHead(executor, worktree, entry.Name(), recoveryRefs); err != nil {
-					return missingWorktreeRemoval{}, err
-				}
-				submodules := filepath.Join(adminDir, "modules")
-				if _, err := os.Lstat(submodules); err == nil {
-					return missingWorktreeRemoval{submodules: submodules}, nil
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return missingWorktreeRemoval{}, err
-				}
-			}
-			if err := core.RemoveDirAllChecked(adminDir); err != nil {
-				return missingWorktreeRemoval{}, fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
-			}
-			return missingWorktreeRemoval{}, nil
+		if err := core.RemoveDirAllChecked(adminDir); err != nil {
+			return missingWorktreeRemoval{}, fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
 		}
 		return missingWorktreeRemoval{}, nil
 	}
@@ -4809,13 +5778,8 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 	if err != nil {
 		return missingWorktreeRemoval{}, err
 	}
-	if strings.TrimSpace(lossyText(output.Stdout)) == "LOCKED" {
-		slog.Warn("keeping locked remote managed worktree registration after checkout removal",
-			"worktree_root", worktree.WorktreeRoot)
-		return missingWorktreeRemoval{locked: true}, nil
-	}
-	if submodules, ok := strings.CutPrefix(lossyText(output.Stdout), "SUBMODULES\n"); ok {
-		return missingWorktreeRemoval{submodules: strings.TrimSuffix(submodules, "\n")}, nil
+	if reason, admin, ok := strings.Cut(lossyText(output.Stdout), "\n"); ok && (reason == "LOCKED" || reason == "SUBMODULES") {
+		return missingWorktreeRemoval{adminDir: strings.TrimSuffix(admin, "\n"), locked: reason == "LOCKED"}, nil
 	}
 	return missingWorktreeRemoval{}, nil
 }
@@ -4844,11 +5808,9 @@ func keepMissingWorktreeHead(executor core.CommandExecutor, worktree *core.Manag
 	return err
 }
 
-// Nested in `remove_missing_linked_worktree_admin` in Rust.
-const removeMissingLinkedWorktreeAdminScript = `set -eu
+const findMissingLinkedWorktreeAdminScript = `set -eu
 src="$1"
 target="$2"
-recovery_refs="$3"
 common=$(git -C "$src" rev-parse --git-common-dir)
 case "$common" in
   /*) ;;
@@ -4873,33 +5835,39 @@ norm_path() {
   esac
 }
 norm_target=$(norm_path "$target")
-for admin in "$wt_dir"/*; do
-  [ -d "$admin" ] && [ -f "$admin/gitdir" ] || continue
-  IFS= read -r gd < "$admin/gitdir" || [ -n "$gd" ] || continue
+admin=
+for candidate in "$wt_dir"/*; do
+  [ -d "$candidate" ] && [ -f "$candidate/gitdir" ] || continue
+  IFS= read -r gd < "$candidate/gitdir" || [ -n "$gd" ] || continue
   [ -n "$gd" ] || continue
   case "$gd" in
     /*) ;;
-    *) gd="$admin/$gd" ;;
+    *) gd="$candidate/$gd" ;;
   esac
   parent=$(dirname "$gd")
-  if [ "$(norm_path "$parent")" = "$norm_target" ]; then
-    if [ -e "$admin/locked" ]; then
-      printf 'LOCKED\n'
-      exit 0
-    fi
-    if [ -n "$recovery_refs" ]; then
-      # Status 1: no commit yet.
-      head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
-      [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
-      if [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; then
-        printf 'SUBMODULES\n%s\n' "$admin/modules"
-        exit 0
-      fi
-    fi
-    rm -rf -- "$admin"
+  [ "$(norm_path "$parent")" = "$norm_target" ] || continue
+  admin=$candidate
+  break
+done
+[ -n "$admin" ] || exit 0
+`
+
+const removeMissingLinkedWorktreeAdminScript = findMissingLinkedWorktreeAdminScript + `recovery_refs="$3"
+if [ -e "$admin/locked" ]; then
+  printf 'LOCKED\n%s\n' "$admin"
+  exit 0
+fi
+if [ -n "$recovery_refs" ]; then
+  # Status 1: no commit yet.
+  head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
+  [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
+  if [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; then
+    printf 'SUBMODULES\n%s\n' "$admin"
     exit 0
   fi
-done
+fi
+rm -rf -- "$admin"
+exit 0
 `
 
 // Whether the session branch is contained in a branch that is not a Mjolnir
@@ -5034,7 +6002,7 @@ func cleanupManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.
 		// Git refuses while a worktree it has registered is on the branch. That
 		// includes a deleted one whose registration was kept because it is
 		// locked or holds submodule repositories (#2733).
-		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree)
+		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree, false)
 		if err != nil {
 			return err
 		}

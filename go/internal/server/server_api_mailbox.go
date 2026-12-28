@@ -6,11 +6,16 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// SessionTitleHeader carries the path-escaped recipient title outside the
+// JSON body so older clients can still decode the strict receipt.
+const SessionTitleHeader = "X-Mj-Session-Title"
 
 const (
 	maxEventKeyBytes  = 512
@@ -28,7 +33,7 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -109,5 +114,9 @@ func sendMessage(ctx context.Context, state *serverState, r *http.Request) (*Res
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	return JSONResponse(http.StatusAccepted, response), nil
+	receipt := JSONResponse(http.StatusAccepted, response)
+	if response.SessionTitle != nil {
+		receipt.Header.Set(SessionTitleHeader, url.PathEscape(*response.SessionTitle))
+	}
+	return receipt, nil
 }

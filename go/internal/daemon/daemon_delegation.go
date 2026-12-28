@@ -569,6 +569,8 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 	// its batches. Closing the sender is what ends the refresher, which
 	// then stops its `codex app-server` clients; nothing else would, and
 	// they would keep writing to their profile homes.
+	// Release senders blocked on a full queue when its sole consumer exits.
+	defer pol.QuotaRx.Drop()
 	defer pol.profilesTx.Close()
 	spawnPowerRankingRefresh(state, cancellation)
 	spawnQuotaTelemetryRefresh(state, pol.reports, pol.quotasTx.Subscribe(), cancellation)
@@ -1404,9 +1406,10 @@ func admitDelivery(ctx context.Context, gate *core.RecoveryGate, parent string, 
 		}
 		// While deferred, the attempt gives its dispatch slot to other sessions.
 		deferral.Store(true)
-		if !deferredSet || !slices.Equal(deferredBy, refusal.Holders) {
-			slog.Debug("delegation delivery deferred", "parent_session_id", parent, "holders", strings.Join(refusal.Holders, " and "))
-			deferredBy = slices.Clone(refusal.Holders)
+		holders := refusal.EnglishHolders()
+		if !deferredSet || !slices.Equal(deferredBy, holders) {
+			slog.Debug("delegation delivery deferred", "parent_session_id", parent, "holders", strings.Join(holders, " and "))
+			deferredBy = holders
 			deferredSet = true
 		}
 		var proceed bool

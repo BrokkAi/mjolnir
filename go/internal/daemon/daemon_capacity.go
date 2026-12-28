@@ -21,6 +21,7 @@ import (
 	"math/bits"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,16 +38,58 @@ import (
 type containerCapacityInput struct {
 	// hostID is the capacity host, as targets.CapacityHosts names it.
 	hostID string
-	// targetIDs are the targets configured on that host now.
-	targetIDs []string
-	total     core.HostContainerSize
+	// targetIDs are the targets configured on that host now, and
+	// nitroTargetIDs those of them that run Nitro sandboxes.
+	targetIDs      []string
+	nitroTargetIDs []string
+	// total is the host's CPUs and the memory its containers are charged
+	// against.
+	total core.HostContainerSize
 	// `total.memory_bytes` is a boot-time pool, not host RAM: no reserve.
 	memoryIsPool bool
+	// nitroPoolBytes is the Nitro pool of a host whose other containers draw
+	// on its physical memory, total: its sandboxes must fit both. Nil when
+	// the host has no such second budget.
+	nitroPoolBytes *uint64
+}
+
+// newContainerCapacityInput is the admission input for host from its reading.
+func newContainerCapacityInput(host *core.DeploymentCapacityTarget, usage *core.DeploymentCapacityUsage) containerCapacityInput {
+	input := containerCapacityInput{
+		hostID:       host.ID,
+		targetIDs:    slices.Clone(host.TargetIDs),
+		total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
+		memoryIsPool: usage.MemoryPool,
+	}
+	identity := host.StableIdentity
+	if identity != nil {
+		input.nitroTargetIDs = slices.Clone(identity.NitroTargetIDs)
+	}
+	// A reading of the pool carries the host's physical memory beside it
+	// (ParseHostCapacity); without that there is no second budget to charge.
+	if usage.MemoryPool && usage.PhysicalMemory != nil && (identity == nil || !identity.NitroPool) {
+		pool := usage.MemoryTotalBytes
+		input.total.MemoryBytes, input.memoryIsPool, input.nitroPoolBytes = usage.HostMemory().TotalBytes, false, &pool
+	}
+	return input
 }
 
 // equal is the derived `PartialEq`.
 func (c *containerCapacityInput) equal(other *containerCapacityInput) bool {
-	return c.hostID == other.hostID && slices.Equal(c.targetIDs, other.targetIDs) && c.total == other.total && c.memoryIsPool == other.memoryIsPool
+	samePool := (c.nitroPoolBytes == nil) == (other.nitroPoolBytes == nil) &&
+		(c.nitroPoolBytes == nil || *c.nitroPoolBytes == *other.nitroPoolBytes)
+	return c.hostID == other.hostID && slices.Equal(c.targetIDs, other.targetIDs) &&
+		slices.Equal(c.nitroTargetIDs, other.nitroTargetIDs) && c.total == other.total &&
+		c.memoryIsPool == other.memoryIsPool && samePool
+}
+
+// limits is the most one container of this kind can have on the host: a
+// sandbox on a host with a second budget can have no more than its pool.
+func (c *containerCapacityInput) limits(nitro bool) core.HostContainerSize {
+	if nitro && c.nitroPoolBytes != nil {
+		return core.HostContainerSize{Cpus: c.total.Cpus, MemoryBytes: min(c.total.MemoryBytes, *c.nitroPoolBytes)}
+	}
+	return c.total
 }
 
 // containerCapacityReservation is the container a resume, Move or launch retry
@@ -448,9 +491,17 @@ func (c *capacityProbeSet) groupedAs(hosts []core.DeploymentCapacityTarget) []co
 		if position < 0 {
 			continue
 		}
-		targetIDs := host.TargetIDs
+		targetIDs, configured := host.TargetIDs, host.StableIdentity
 		*host = c.targets[position]
 		host.TargetIDs = targetIDs
+		// Which targets run Nitro sandboxes, and whether the pool is the
+		// only budget, follow the configuration like the targets do; the
+		// probe they ran is the same (SameSource).
+		if configured != nil && host.StableIdentity != nil {
+			identity := *host.StableIdentity
+			identity.NitroTargetIDs, identity.NitroPool = slices.Clone(configured.NitroTargetIDs), configured.NitroPool
+			host.StableIdentity = &identity
+		}
 	}
 	return grouped
 }
@@ -523,16 +574,24 @@ func (r *RuntimeState) containerHost(config *core.Config, targetID string) (core
 	return host, reading.latest.Usage, true
 }
 
-// containerHostLimits is the latest physical totals for the host that targetID
-// deploys to in config. Nil when no reading has arrived yet; callers then
-// leave the size unclamped. It never probes: a Move preparation must not wait
-// on a host sample.
-func (r *RuntimeState) containerHostLimits(config *core.Config, targetID string) *core.HostContainerSize {
-	_, usage, found := r.containerHost(config, targetID)
-	if !found || usage == nil {
-		return nil
+// moveHostLimits uses the launch reading policy before a Move seals its
+// default. Admission later checks that exact size against the current budget.
+func (r *RuntimeState) moveHostLimits(ctx context.Context, config *core.Config) controller.MoveHostLimits {
+	return func(targetID string) (*core.HostContainerSize, error) {
+		target := config.Targets[targetID]
+		input, ready, err := r.launchCapacity(ctx, config, targetID, core.ContainerMemoryIsHardLimit(target))
+		if err != nil || !ready {
+			return nil, err
+		}
+		limits := input.limits(isNitroTarget(target))
+		return &limits, nil
 	}
-	return &core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes}
+}
+
+// isNitroTarget is whether template runs Nitro sandboxes.
+func isNitroTarget(template core.TargetTemplate) bool {
+	_, nitro := template.(core.TargetTemplateSshNitro)
+	return nitro
 }
 
 // The physical CPU and RAM totals for the host that targetID deploys to in
@@ -555,12 +614,29 @@ func (r *RuntimeState) containerCapacityInput(ctx context.Context, config *core.
 		}
 		usage = &sampled
 	}
-	return containerCapacityInput{
-		hostID:       host.ID,
-		targetIDs:    host.TargetIDs,
-		total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
-		memoryIsPool: usage.MemoryPool,
-	}, true, nil
+	return newContainerCapacityInput(&host, usage), true, nil
+}
+
+// launchCapacity requires a reading for a hard RAM limit. A soft limit
+// permits an unclamped default when the host cannot be measured.
+func (r *RuntimeState) launchCapacity(ctx context.Context, config *core.Config, targetID string, hardMemory bool) (containerCapacityInput, bool, error) {
+	input, ready, err := r.containerCapacityInput(ctx, config, targetID)
+	if ctx.Err() != nil {
+		return containerCapacityInput{}, false, ctx.Err()
+	}
+	switch {
+	case hardMemory && err != nil:
+		return containerCapacityInput{}, false, core.RefusalPreconditionf(
+			"Mjolnir could not read this host's CPU and RAM capacity; check the target and retry",
+		).Wrap(err)
+	case hardMemory && !ready:
+		return containerCapacityInput{}, false, core.RefusalPreconditionf(
+			"this target's host capacity is not ready yet; refresh the target and retry",
+		).WithCode("container-capacity-unavailable")
+	case err != nil:
+		slog.Warn("host capacity is unavailable; allowing container launch", "target_id", targetID, "error", errorChainText(err))
+	}
+	return input, ready, nil
 }
 
 // sampleContainerHost probes the host that targetID deploys to in config now.
@@ -631,7 +707,8 @@ func (r *RuntimeState) validateContainerSettingsSize(ctx context.Context, sessio
 	if err != nil {
 		return err
 	}
-	if found && (container.Cpus > input.total.Cpus || container.MemoryBytes > input.total.MemoryBytes) {
+	limits := input.limits(isNitroTarget(config.Targets[record.TargetTemplateID]))
+	if found && (container.Cpus > limits.Cpus || container.MemoryBytes > limits.MemoryBytes) {
 		return errors.New("container resource allocation exceeds this host's reported CPU or memory limit")
 	}
 	return nil
@@ -712,26 +789,19 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		}
 		return nil
 	}
-	input, ready, err := r.containerCapacityInput(ctx, &template.loaded.Config, targetID)
-	if err != nil || !ready {
-		switch {
-		case hardMemory && err != nil:
-			return containerAdmission{}, core.RefusalPreconditionf(
-				"Mjolnir could not read this host's CPU and RAM capacity; check the target and retry",
-			).Wrap(err)
-		case hardMemory:
-			return containerAdmission{}, core.RefusalPreconditionf(
-				"this target's host capacity is not ready yet; refresh the target and retry",
-			).WithCode("container-capacity-unavailable")
-		case err != nil:
-			slog.Warn("host capacity is unavailable; allowing container launch", "target_id", targetID, "error", errorChainText(err))
-		}
+	input, ready, err := r.launchCapacity(ctx, &template.loaded.Config, targetID, hardMemory)
+	if err != nil {
+		return containerAdmission{}, err
+	}
+	if !ready {
 		if err := resolveDefault(nil); err != nil {
 			return containerAdmission{}, err
 		}
 		return containerAdmission{target: template.template, allocation: allocation}, nil
 	}
-	if err := resolveDefault(&input.total); err != nil {
+	_, nitro := template.template.(core.TargetTemplateSshNitro)
+	limits := input.limits(nitro)
+	if err := resolveDefault(&limits); err != nil {
 		return containerAdmission{}, err
 	}
 	if _, sized := allocation.(core.SessionResourceAllocationContainer); !sized {
@@ -751,7 +821,6 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 			guard.release()
 		}
 	}()
-	_, nitro := template.template.(core.TargetTemplateSshNitro)
 	reservation := containerCapacityReservation{hardMemory: hardMemory, hostID: input.hostID, nitro: nitro, allocation: allocation}
 	if sessionID != nil {
 		lease, joined, err := r.joinedContainerCapacityLease(*sessionID, reservation)
@@ -777,7 +846,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 				return core.HostContainerCapacity{}, errors.New("committed state is unavailable")
 			}
 			sessions := slices.Collect(owner.activeRecords())
-			return capacityWithReservationsAfter(&input, sessions, owner.containerReservations, launch.replaced, committed.RetiredContainerAllocations), nil
+			return capacityWithReservationsAfter(&input, nitro, sessions, owner.containerReservations, launch.replaced, committed.RetiredContainerAllocations), nil
 		})
 	})
 	if err != nil {
@@ -821,12 +890,13 @@ func capacityRefusal(capacity core.HostContainerCapacity, allocation core.Sessio
 	return core.RefusalUnusableMsg(capacity.RefusalWords(allocation, reason.Explanation())).WithCode(code)
 }
 
-// capacityWithReservationsAfter is a host's capacity with the containers that
-// reservations will create and without the sessions about to be replaced.
+// capacityWithReservationsAfter is a host's capacity for a new container, a
+// Nitro sandbox or not, with the containers that reservations will create and
+// without the sessions about to be replaced.
 //
 // Records and reservations are each charged to their own host, so a launch that
 // lands on another host than it was admitted to is charged on both.
-func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, replaced map[string]struct{}, retired store.RetiredContainerAllocations) core.HostContainerCapacity {
+func capacityWithReservationsAfter(input *containerCapacityInput, nitro bool, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, replaced map[string]struct{}, retired store.RetiredContainerAllocations) core.HostContainerCapacity {
 	if len(replaced) != 0 {
 		sessions = slices.DeleteFunc(slices.Clone(sessions), func(session *core.SessionRecord) bool {
 			_, skipped := replaced[session.ID]
@@ -844,8 +914,18 @@ func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*co
 	for allocations := range retired.Values() {
 		charges = append(charges, (*allocations)...)
 	}
-	return core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.hostID, input.targetIDs, sessions, charges)
+	capacity := core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.hostID, input.targetIDs, input.nitroTargetIDs, sessions, charges)
+	if !nitro || input.nitroPoolBytes == nil {
+		return capacity
+	}
+	pool := core.HostContainerSize{Cpus: input.total.Cpus, MemoryBytes: *input.nitroPoolBytes}
+	return core.NitroSandboxCapacity(core.ComputeHostContainerCapacity(pool, true, input.hostID, input.targetIDs, input.nitroTargetIDs, sessions, charges), capacity)
 }
+
+// nitroCapacityKey is the published entry of the budget of a host's Nitro
+// sandboxes when its other containers have one of their own. Readers find a
+// target's budget by the target IDs an entry lists, never by its key.
+func nitroCapacityKey(hostID string) string { return hostID + "#nitro" }
 
 // Runtime history is the single publisher of capacity. Record differences
 // update only live owning containers; unrelated history edits and transcript
@@ -899,13 +979,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 			if !known || reading.latest.Usage == nil {
 				continue
 			}
-			usage := reading.latest.Usage
-			hosts = append(hosts, containerCapacityInput{
-				hostID:       target.ID,
-				targetIDs:    slices.Clone(target.TargetIDs),
-				total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
-				memoryIsPool: usage.MemoryPool,
-			})
+			hosts = append(hosts, newContainerCapacityInput(&target, reading.latest.Usage))
 		}
 	}
 	if changed ||
@@ -915,9 +989,24 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		owners := slices.Collect(c.owners.Values())
 		published := make(map[string]wiretypes.RuntimeContainerCapacity, len(hosts))
 		for _, host := range hosts {
+			if host.nitroPoolBytes == nil {
+				published[host.hostID] = wiretypes.RuntimeContainerCapacity{
+					TargetIDs: slices.Clone(host.targetIDs),
+					Capacity:  capacityWithReservationsAfter(&host, false, owners, reservations, nil, retired),
+				}
+				continue
+			}
+			// A host with two budgets publishes each beside the targets
+			// that use it.
 			published[host.hostID] = wiretypes.RuntimeContainerCapacity{
-				TargetIDs: slices.Clone(host.targetIDs),
-				Capacity:  capacityWithReservationsAfter(&host, owners, reservations, nil, retired),
+				TargetIDs: slices.DeleteFunc(slices.Clone(host.targetIDs), func(targetID string) bool {
+					return slices.Contains(host.nitroTargetIDs, targetID)
+				}),
+				Capacity: capacityWithReservationsAfter(&host, false, owners, reservations, nil, retired),
+			}
+			published[nitroCapacityKey(host.hostID)] = wiretypes.RuntimeContainerCapacity{
+				TargetIDs: slices.Clone(host.nitroTargetIDs),
+				Capacity:  capacityWithReservationsAfter(&host, true, owners, reservations, nil, retired),
 			}
 		}
 		c.publication = core.NewSharedSnapshot(published)
@@ -963,7 +1052,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 	targets.InstallNoSpaceObserver()
 	detachReports := targets.AttachRefresh(fullHostReports)
 	projection := state.activeControllerProjection()
-	targetsTx.SendReplace(capacityProbeSet{targets: projection.DeploymentCapacityTargets(), refreshGeneration: 0})
+	publishProbePlan(targetsTx, projection.DeploymentCapacityTargets(), nil)
 	statesTx, statesRx := async.NewWatch(capacityReadings{})
 	feed := capacityFeed{
 		targets: targetsTx.Subscribe(),
@@ -1072,7 +1161,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 // readers the reading of the whole target when there is one.
 func recordCapacityUpdate(statesTx *async.WatchSender[capacityReadings], update *capacityPollUpdate) {
 	if update.Result == nil {
-		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		recordStorage(update)
 		return
 	}
 	statesTx.SendModify(func(states *capacityReadings) {
@@ -1091,7 +1180,7 @@ func recordCapacityUpdate(statesTx *async.WatchSender[capacityReadings], update 
 		entry.apply(update.target.Kind, *update.Result, update.SampledAtEpochSeconds, update.RefreshGeneration)
 		next[update.target.ID] = entry
 		*states = next
-		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		recordStorage(update)
 	})
 }
 
@@ -1113,8 +1202,24 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 		*states = kept
 		return true
 	})
+	publish := publishProbePlan(targetsTx, probeTargets, refreshGeneration)
+	if publish {
+		state.publishRevision()
+	}
+}
+
+// publishProbePlan is the one place the capacity service publishes its probe
+// plan: it tells the storage board which entries the plan measures, then
+// publishes the plan to the poller, under the publication's own lock so plans
+// reach the board in the order they reach the poller. It reports whether the
+// poller must reschedule, as opposed to only re-reading a changed input.
+func publishProbePlan(targetsTx *async.WatchSender[capacityProbeSet], probeTargets []core.DeploymentCapacityTarget, refreshGeneration *uint64) bool {
 	publish := refreshGeneration != nil
 	targetsTx.SendIfModified(func(current *capacityProbeSet) bool {
+		// Every plan reaches the board, an unchanged one too: the first plan
+		// can equal the poller's empty starting set, and the board must still
+		// learn that there is a plan.
+		targets.PublishStoragePlan(storagePlanOf(probeTargets))
 		if refreshGeneration == nil && slices.EqualFunc(current.targets, probeTargets, func(a, b core.DeploymentCapacityTarget) bool { return reflect.DeepEqual(a, b) }) {
 			return false
 		}
@@ -1125,9 +1230,15 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 		}
 		return true
 	})
-	if publish {
-		state.publishRevision()
-	}
+	return publish
+}
+
+// storageConnectionTargetIDs are the configured targets that connect through
+// the storage connection, sorted.
+func (r *RuntimeState) storageConnectionTargetIDs(connection string) []string {
+	return withOwner(r, func(owner *runtimeStateOwner) []string {
+		return targets.StorageConnectionTargetIDs(&owner.controller().Config, connection)
+	})
 }
 
 func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []core.DeploymentCapacityTarget) bool {
@@ -1142,21 +1253,35 @@ func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []
 	return true
 }
 
-// Tell every surface once when a filesystem on a host becomes full.
+// Tell every surface once when a filesystem becomes full. A disk with no room
+// left is every connection's, announced once for the host. A full quota, or a
+// write that failed with room left, is one connection's: each is announced,
+// naming the targets that connect that way.
 func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
 	full := map[string]struct{}{}
+	// One view per host and connection, ordered by host then connection.
 	for _, view := range targets.Views() {
 		for index := range view.Filesystems {
 			filesystem := &view.Filesystems[index]
 			if filesystem.Condition != core.StorageConditionFull {
 				continue
 			}
+			own := view.Connection != "" && (filesystem.QuotaLimited || filesystem.AvailableBytes >= core.WriteReserveBytes)
 			key := view.Host + "\n" + filesystem.Mount
+			if own {
+				key = view.Host + "\n" + view.Connection + "\n" + filesystem.Mount
+			}
 			if _, known := announced[key]; !known {
 				announced[key] = struct{}{}
+				explanation := view.Explanation(filesystem)
+				if own {
+					if ids := state.storageConnectionTargetIDs(view.Connection); len(ids) != 0 {
+						explanation = strings.Join(ids, ", ") + ": " + explanation
+					}
+				}
 				state.pushNoticef("",
 					"Disk full: %s. Sessions that write there wait instead of retrying; free space to continue.",
-					view.Explanation(filesystem),
+					explanation,
 				)
 			}
 			full[key] = struct{}{}

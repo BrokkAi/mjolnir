@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,7 +206,7 @@ func TestDoctorAcceptsOlderSharedContainerHostMbx(t *testing.T) {
 		respond(output("/usr/local/bin/mbx\nmbx 1.15.0")),
 	)
 
-	checks := buildCacheChecks(configStatus{Value: &config}, executor)
+	checks := buildCacheChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 
 	if len(checks) != 1 {
 		t.Fatalf("checks = %+v", checks)
@@ -271,7 +272,7 @@ func TestDoctorDistinguishesCompatibleAbsentAndUncheckableHostMbx(t *testing.T) 
 		{respondErr(errors.New("probe timed out")), CheckStatusWarning, "probe timed out"},
 	} {
 		executor := newFakeExecutor(respond(output("Linux x86_64")), expected.response)
-		checks := buildCacheChecks(configStatus{Value: &config}, executor)
+		checks := buildCacheChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
 		if len(checks) != 1 {
 			t.Fatalf("checks = %+v", checks)
 		}
@@ -281,6 +282,53 @@ func TestDoctorDistinguishesCompatibleAbsentAndUncheckableHostMbx(t *testing.T) 
 		if !strings.Contains(checks[0].Detail, expected.expectedText) {
 			t.Fatalf("%+v", checks[0])
 		}
+	}
+}
+
+// Two targets reach one build cache host through different connections. The
+// host is asked through one whose SSH access check passed, and not at all
+// when every one failed (#3245).
+func TestDoctorAsksABuildCacheHostOnlyThroughAConnectionThatReachesIt(t *testing.T) {
+	down, up := sshConnection(), sshConnection()
+	up.ExtraArgs = []string{"-p", "2222"}
+	config := configWith(
+		targetEntry{"a", core.TargetTemplateSshPodman{SSH: down, ContainerTemplate: container("ubuntu:24.04")}},
+		targetEntry{"b", core.TargetTemplateSshPodman{SSH: up, ContainerTemplate: container("ubuntu:24.04")}},
+	)
+	for _, c := range []struct {
+		name      string
+		reachable string
+		status    CheckStatus
+	}{
+		{"one connection reaches the host", "2222", CheckStatusWarning},
+		{"no connection reaches the host", "", CheckStatusUnsupported},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			access := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if c.reachable != "" && slices.Contains(command.Args, c.reachable) {
+					return output(""), nil
+				}
+				return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: connect to host example.test port 22: Connection timed out")}, nil
+			}}
+			var asked [][]string
+			probes := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				asked = append(asked, command.Args)
+				return failed("no answer"), nil
+			}}
+			checks := buildCacheChecks(configStatus{Value: &config}, newSSHReachability(access), probes)
+			if len(checks) != 1 || checks[0].Status != c.status {
+				t.Fatalf("%+v", checks)
+			}
+			if c.reachable == "" {
+				if len(asked) != 0 || checks[0].Detail != "Not checked because the SSH access check failed for every target on this host: `runtime.ssh-podman:a`, `runtime.ssh-podman:b`." {
+					t.Fatalf("asked %q: %+v", asked, checks[0])
+				}
+				return
+			}
+			if len(asked) == 0 || slices.ContainsFunc(asked, func(args []string) bool { return !slices.Contains(args, c.reachable) }) {
+				t.Fatalf("asked %q", asked)
+			}
+		})
 	}
 }
 

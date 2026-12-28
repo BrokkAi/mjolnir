@@ -552,7 +552,7 @@ func sessionIdle(dashboard *DashboardState) Availability {
 		return AvailabilityHidden{}
 	}
 	if dashboard.verdict(session.ID).MoveQueueHeld {
-		return AvailabilityBlocked{Reason: l10n.T("Move queue admission is incomplete; retry Move first")}
+		return offer(wiretypes.SessionOfferMoveQueueHeld)
 	}
 	if dashboard.TransitionKind(session.ID) != nil {
 		return AvailabilityBlocked{Reason: l10n.T("a session transition is in progress")}
@@ -573,7 +573,7 @@ func offer(offer wiretypes.SessionOffer) Availability {
 	case wiretypes.SessionOfferReady:
 		return AvailabilityReady{}
 	case wiretypes.SessionOfferMoveQueueHeld:
-		return AvailabilityBlocked{Reason: l10n.T("Move queue admission is incomplete; retry Move first")}
+		return AvailabilityBlocked{Reason: core.MoveQueueHeldRefusal().MessageIn(l10n.Current())}
 	case wiretypes.SessionOfferTransitioning:
 		return AvailabilityBlocked{Reason: l10n.T("a session transition is in progress")}
 	case wiretypes.SessionOfferTransitionFailed:
@@ -587,7 +587,10 @@ func offer(offer wiretypes.SessionOffer) Availability {
 	case wiretypes.SessionOfferActive:
 		return AvailabilityBlocked{Reason: l10n.T("this session is active")}
 	case wiretypes.SessionOfferMoveEnvironmentRetained:
-		return AvailabilityBlocked{Reason: l10n.T("retry Move to recover the retained environment")}
+		return AvailabilityBlocked{Reason: core.MoveEnvironmentHeldRefusal().MessageIn(l10n.Current())}
+	case wiretypes.SessionOfferPlainDirectory, wiretypes.SessionOfferNoReviewers, wiretypes.SessionOfferWorkerUnavailable,
+		wiretypes.SessionOfferWorkerTooOld, wiretypes.SessionOfferNoLiveCheckout:
+		panic("review or push offer used for a lifecycle action")
 	}
 	panic("unknown SessionOffer")
 }
@@ -639,14 +642,13 @@ func moveSessionOffer(verdict wiretypes.SessionVerdict) wiretypes.SessionOffer {
 	return verdict.MoveSession
 }
 
-// liveSession is a selected session whose checkout can be read
-// (core.SessionRecord.HasLiveCheckout).
+// liveSession asks whether the daemon can read the selected checkout.
 func liveSession(dashboard *DashboardState) Availability {
 	session := dashboard.commandSession()
 	if session == nil {
 		return AvailabilityHidden{}
 	}
-	if session.HasLiveCheckout() {
+	if dashboard.verdict(session.ID).LiveCheckout {
 		return AvailabilityReady{}
 	}
 	return AvailabilityBlocked{Reason: l10n.T("the session's target is not running")}
@@ -2376,8 +2378,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		d.beginRename()
 		return DashboardActionNone{}
 	case CommandIdContainerSettings:
-		d.beginContainerEdit()
-		return DashboardActionNone{}
+		return d.beginContainerEdit()
 	case CommandIdChangeWorkspace:
 		d.beginChangeWorkspace()
 		return DashboardActionNone{}
@@ -2546,7 +2547,10 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		if d.PaneSize(SupportPaneTargets) == core.PaneSizeMinimized {
 			return DashboardActionNone{}
 		}
-		d.beginCapacityDisksMenu(d.capacityIndex)
+		details := capacityDetailsInKeyOrder(d)
+		if d.capacityIndex >= 0 && d.capacityIndex < len(details) {
+			d.beginCapacityDisksMenu(details[d.capacityIndex].Reading.ID)
+		}
 		return DashboardActionNone{}
 	case CommandIdToggleQuotaPool:
 		if d.PaneSize(SupportPaneQuota) != core.PaneSizeMinimized {

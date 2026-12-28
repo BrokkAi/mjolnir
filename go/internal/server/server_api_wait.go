@@ -154,7 +154,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return WaitResponse{}, err
 		}
 	}
@@ -180,11 +180,11 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 	// publishes now.
 	publishedFacts := func() (*ViewerSession, *ViewerLaunchFailure, ViewerSnapshot, error) {
 		snapshot := snapshotRx.Borrow()
-		session := snapshot.Sessions.getShared(sessionID)
-		if session == nil {
-			return nil, nil, snapshot, ApiFailureNotFoundf("unknown session")
+		view, session, err := sessionView(state, &snapshot, sessionID)
+		if err != nil {
+			return nil, nil, ViewerSnapshot{}, err
 		}
-		return session, launchFailureFor(&snapshot, sessionID), snapshot, nil
+		return session, launchFailureFor(view, sessionID), *view, nil
 	}
 
 	for {
@@ -258,7 +258,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 			}
 			relay = nil
 			if live != nil {
-				health := RelayHealthFrom(live)
+				health := RelayHealthFrom(live, requestLocalizer(ctx))
 				relay = &health
 			}
 			var durable *TurnState
@@ -352,7 +352,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		case <-deadline.C:
 			RecordRequestWait(ctx, time.Since(waitStarted))
 			snapshot := snapshotRx.Borrow()
-			session, err := requireSessionRecord(&snapshot, sessionID)
+			_, session, err := sessionView(state, &snapshot, sessionID)
 			if err != nil {
 				failure = err
 			} else {

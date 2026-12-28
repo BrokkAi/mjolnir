@@ -5,6 +5,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,7 +241,7 @@ func TestRemovedHostConfigControlsResumeClassification(t *testing.T) {
 	controller.State.Sessions.Insert(session.ID, session)
 	executor := newControlledExecutor(nil, false)
 	noLongerConfigured := func() bool {
-		return PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &controller.Config)
+		return core.PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, &controller.Config)
 	}
 	if noLongerConfigured() {
 		t.Fatal("a configured host was treated as removed")
@@ -270,7 +271,7 @@ func TestRemovedHostConfigControlsResumeClassification(t *testing.T) {
 	clear(controller.Config.Machines)
 	clear(controller.Config.Targets)
 	ec2 := core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: nil}
-	if !PlacementNoLongerConfigured(ec2, "box", session.MachineID, &controller.Config) {
+	if !core.PlacementNoLongerConfigured(ec2, session.MachineID, session.TargetRuntime, &controller.Config) {
 		t.Fatal("an EC2 host without a configured machine was kept")
 	}
 	session.MachineID = nil
@@ -447,26 +448,68 @@ func TestMovePreparationWireOmitsRecoveryFieldForOlderClients(t *testing.T) {
 }
 
 func TestRunningMissingContainerIsDistinctFromADisconnectedWorker(t *testing.T) {
-	skipWhenUnported(t, func() {
-		sessionID := "0123456789abcdef0123456789abcdef"
-		controller := StoppedPodmanCleanupController(sessionID)
-		controller.State.Sessions.IndexMut(sessionID).State = core.SessionStateRunning
-		deferred := func(status int32) core.CommandExecutor {
-			fixture := &DeferredCleanupExecutor{}
-			fixture.Statuses.With(func(statuses *[]int32) { *statuses = []int32{status} })
-			return fixture
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	c.State.Sessions.IndexMut(id).State = core.SessionStateRunning
+	classified, err := ClassifyTargetLoss(&c, id, podmanLossProbe(t, core.CommandOutput{Stdout: []byte("[]")}))
+	requireNoError(t, err)
+	if _, ok := classified.(TargetLossClassificationMissing); !ok {
+		t.Fatalf("%#v", classified)
+	}
+	classified, err = ClassifyTargetLoss(&c, id, podmanLossProbe(t, podmanListing(t, id, id, "running")))
+	requireNoError(t, err)
+	if _, ok := classified.(TargetLossClassificationReachable); !ok {
+		t.Fatalf("%#v", classified)
+	}
+}
+
+func TestClassifyTargetLossRejectsForeignContainerWithSameName(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	classification, err := ClassifyTargetLoss(&c, id, podmanLossProbe(t, podmanListing(t, id, "fedcba9876543210fedcba9876543210", "running")))
+	if !errors.Is(err, targets.ErrContainerOwnerMismatch) || !strings.Contains(err.Error(), "another session") || classification != nil {
+		t.Fatalf("foreign container classified as %T, err = %v, want unknown with an ownership error", classification, err)
+	}
+}
+
+const fixtureEngineID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func podmanListing(t *testing.T, id, owner, state string) core.CommandOutput {
+	t.Helper()
+	return podmanListingWithID(t, id, owner, state, fixtureEngineID)
+}
+
+func podmanListingWithID(t *testing.T, id, owner, state, engineID string) core.CommandOutput {
+	t.Helper()
+	name, err := core.ResourceName(id)
+	requireNoError(t, err)
+	return core.CommandOutput{Stdout: fmt.Appendf(nil, `[{"ID":%q,"Names":[%q],"Labels":{%q:"true",%q:%q},"State":%q}]`, engineID, name, core.ManagedLabel, core.SessionLabel, owner, state)}
+}
+
+func recoveryInspect(t *testing.T, id, owner, status string) core.CommandOutput {
+	t.Helper()
+	name, err := core.ResourceName(id)
+	requireNoError(t, err)
+	return core.CommandOutput{Stdout: fmt.Appendf(nil, `[{"Id":%q,"Name":%q,"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":%q}}]`, fixtureEngineID, "/"+name, core.ManagedLabel, core.SessionLabel, owner, status)}
+}
+
+func dockerListing(t *testing.T, id string) core.CommandOutput {
+	t.Helper()
+	name, err := core.ResourceName(id)
+	requireNoError(t, err)
+	return core.CommandOutput{Stdout: []byte(fixtureEngineID + " " + name + "\n")}
+}
+
+func podmanLossProbe(t *testing.T, listing core.CommandOutput) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		switch cmd.Purpose {
+		case "check for Mjolnir session container":
+			return listing, nil
+		default:
+			t.Fatalf("unexpected command during classification: %s", cmd.Purpose)
+			return core.CommandOutput{}, nil
 		}
-		classified, err := ClassifyTargetLoss(&controller, sessionID, deferred(1))
-		requireNoError(t, err)
-		if _, ok := classified.(TargetLossClassificationMissing); !ok {
-			t.Fatalf("%#v", classified)
-		}
-		classified, err = ClassifyTargetLoss(&controller, sessionID, deferred(0))
-		requireNoError(t, err)
-		if _, ok := classified.(TargetLossClassificationReachable); !ok {
-			t.Fatalf("%#v", classified)
-		}
-	})
+	}}
 }
 
 // isolatedEnvironmentChild runs the calling test alone in a child with its
@@ -842,6 +885,7 @@ func retirementDrainsAnAdmittedChildChild(t *testing.T) {
 	later.ID = "33333333333333333333333333333333"
 	laterRelation := relation
 	laterRelation.ChildSessionID = later.ID
+	laterRelation.RequestKey = "later-ownership-race"
 	if err := store.SaveSubagentSession(&later, &laterRelation); err == nil {
 		t.Fatal("a child registered under a destroyed parent")
 	}
@@ -1329,4 +1373,145 @@ func testDestroySSHUpgrade(t *testing.T, mode string) {
 	if intent != nil {
 		t.Error("destroy left the container upgrade intent")
 	}
+}
+
+// The check of a failed session's missing target asks only the engine
+// whether the container exists. It takes no container recovery lock, so a
+// Resume of the same container is not held up by a check stalled on a slow
+// engine.
+func TestAStalledMissingTargetCheckDoesNotHoldTheContainerRecoveryLock(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	var container core.ContainerTemplate
+	requireNoError(t, json.Unmarshal([]byte("{}"), &container)) // Its defaults come from decoding.
+	container.Image = "target"
+	session := RawSessionOn("podman", "/workspace/project")
+	session.State = core.SessionStateError
+	name, err := core.ResourceName(session.ID)
+	requireNoError(t, err)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}}
+	config := ResumeCompatibilityConfig()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	c := worktreeTestsController(config, session)
+
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	stalled := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		once.Do(func() { close(asked) })
+		<-answer
+		return core.CommandOutput{Stdout: []byte("[]")}, nil
+	}}
+	type checked struct {
+		missing bool
+		err     error
+	}
+	result := make(chan checked, 1)
+	go func() {
+		missing, err := c.ConfirmedTargetMissing(t.Context(), session.ID, stalled)
+		result <- checked{missing, err}
+	}()
+	<-asked
+
+	backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
+	requireNoError(t, err)
+	parked, err := targets.ParkedContainerOf(&backend, session.ID)
+	requireNoError(t, err)
+	inspected := make(chan error, 1)
+	go func() {
+		_, err := parked.StateWithoutExec(&ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Stdout: []byte("[]")}, nil
+		}})
+		inspected <- err
+	}()
+	select {
+	case err := <-inspected:
+		requireNoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stalled missing-target check holds the container recovery lock")
+	}
+	close(answer)
+	if got := <-result; got.err != nil || !got.missing {
+		t.Fatalf("the check of a container the engine says is gone: missing=%v err=%v", got.missing, got.err)
+	}
+}
+
+func TestClassifyTargetLossAfterPodmanRemoval(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	foreign := podmanListing(t, id, "fedcba9876543210fedcba9876543210", "removing")
+	got, err := ClassifyTargetLoss(&c, id, podmanLossProbe(t, foreign))
+	if got != nil || !errors.Is(err, targets.ErrContainerOwnerMismatch) {
+		t.Errorf("foreign removing container classified as %T, error %v, want unknown with an ownership error", got, err)
+	}
+	for _, status := range []int{1, 125} {
+		got, err := ClassifyTargetLoss(&c, id, preflightProbe(status))
+		if got != nil || err == nil || !strings.Contains(err.Error(), "unreachable") {
+			t.Errorf("listing status %d: classification %T, error %v, want unknown with unreachable engine", status, got, err)
+		}
+	}
+	for _, status := range []int{3, 4, 127} {
+		failed := core.CommandOutput{Status: status, Stderr: []byte("could not run podman")}
+		got, err := ClassifyTargetLoss(&c, id, podmanLossProbe(t, failed))
+		if got != nil || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("status %d: could not run podman", status)) {
+			t.Errorf("listing status %d: classification %T, error %v, want the command failure", status, got, err)
+		}
+	}
+}
+
+func TestCleanupPreparedMoveDestinationKeepsRevokedGrantRemoved(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_RELEASE_GRANTS") {
+		return
+	}
+	installIsolatedWriter(t)
+	owner := boxSession(t)
+	requireNoError(t, store.SaveSession(&owner))
+	// Retry after retirement so cleanup needs no connection to the host.
+	env, err := store.SessionEnvironment(owner.ID)
+	requireNoError(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(env.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(env.ID))
+
+	op := sampleCurrentOp(core.MovePhaseCapturing)
+	op.Selection.SessionID = owner.ID
+	op.PreparedDestination = &core.PreparedMoveDestination{Runtime: core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{}), State: core.PreparedDestinationStateAdopted{Target: owner.Target}}
+	op.GrantedKeys = []core.GrantedMoveKey{tdKey("revoked"), tdKey("remaining")}
+	requireNoError(t, store.SaveMoveOperation(&op))
+	stale, err := store.LoadMoveOperation(owner.ID)
+	requireNoError(t, err)
+	if stale == nil || len(stale.GrantedKeys) != 2 {
+		t.Fatal("expected both grants before revocation")
+	}
+	requireNoError(t, store.RemoveRevokedMoveGrantedKeys(owner.ID, op.GrantedKeys[:1], now()))
+	permit, err := store.WorkerTestPermit(t.Context(), owner.ID, "Move rollback")
+	requireNoError(t, err)
+	defer permit.Release()
+	c := Controller{Config: core.DefaultConfig()}
+	requireNoError(t, c.CleanupPreparedMoveDestination(permit.ScopeBlocking(t.Context()), stale, newControlledExecutor(nil, false)))
+
+	check := func(source string, got *core.MoveOperation) {
+		t.Helper()
+		if got == nil || got.PreparedDestination == nil {
+			t.Fatalf("%s missing prepared destination", source)
+		}
+		if _, released := got.PreparedDestination.State.(core.PreparedDestinationStateReleased); !released {
+			t.Errorf("%s destination = %#v, want Released", source, got.PreparedDestination.State)
+		}
+		if !reflect.DeepEqual(got.GrantedKeys, op.GrantedKeys[1:]) {
+			t.Errorf("%s grants = %+v, want only remaining", source, got.GrantedKeys)
+		}
+	}
+	published, err := store.LoadMoveOperation(owner.ID)
+	requireNoError(t, err)
+	check("writer", published)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	var raw []byte
+	requireNoError(t, db.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?", owner.ID).Scan(&raw))
+	var durable core.MoveOperation
+	requireNoError(t, json.Unmarshal(raw, &durable))
+	check("SQLite", &durable)
 }

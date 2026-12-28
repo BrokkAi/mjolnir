@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,8 +32,8 @@ type moveRetryState struct {
 	inFlight    bool
 }
 
-// If the caller disappears while admission is pending, leave a timer owning
-// the durable intent rather than leaving an in-flight marker behind.
+// A dropped or refused admission leaves a timer owning the durable intent
+// unless Destroy has taken over.
 type moveRetryAdmissionGuard struct {
 	state       *RuntimeState
 	sessionID   string
@@ -95,6 +97,9 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	}
 	if closeRequested {
 		return core.MoveOperation{}, false, nil
+	}
+	if hold, err := store.SessionRecoveryHold(id); err != nil || hold.DestroyOnly() {
+		return core.MoveOperation{}, false, err
 	}
 	suspendGeneration, err := store.LoadSuspendGeneration(id)
 	if err != nil {
@@ -263,6 +268,13 @@ func (r *RuntimeState) PrepareMoveSession(ctx context.Context, selection core.Mo
 }
 
 func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core.MoveSelection, quota *core.QuotaRecovery) (core.MovePreparation, error) {
+	// Once teardown begins, only Destroy can continue; say so before the Move
+	// looks at the source's host.
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, refuseAfterTeardown(selection.SessionID)
+	}); err != nil {
+		return core.MovePreparation{}, err
+	}
 	type sourceFacts struct {
 		harness         core.HarnessKind
 		active          bool
@@ -367,11 +379,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if !installed {
 		panic("catalog installed before serving")
 	}
-	// The destination default is clamped to the destination host's latest
-	// totals. An omitted target keeps the source target, matching
-	// prepare's own resolution. Prepare never samples the host on demand:
-	// most Moves already carry a size, and capacity admission checks the
-	// sealed size against a real sample before provisioning.
 	destinationTarget := facts.sourceTarget
 	if selection.TargetTemplateID != nil {
 		destinationTarget = *selection.TargetTemplateID
@@ -381,13 +388,13 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
-		release, err := r.acquireEc2AdmissionGuard(&loaded.Config, destinationTarget)
+		release, err := r.acquireEc2PreviewGuard(&loaded.Config, destinationTarget)
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
 		defer release()
-		limits := r.containerHostLimits(&loaded.Config, destinationTarget)
-		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits)
+		limits := r.moveHostLimits(ctx, &loaded.Config)
+		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits, r.accountHolds())
 	})
 	if err != nil {
 		return core.MovePreparation{}, err
@@ -684,6 +691,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						manager,
 						func() { accepted.SendReplace(&async.Result[struct{}]{}) },
 						worker,
+						state.accountHolds(),
 					)
 					// The pass that settles this Move gives the guard back.
 					keepGuard = errors.Is(err, worker.Request)
@@ -808,7 +816,7 @@ func (r *RuntimeState) MoveSession(ctx context.Context, request core.MoveSession
 	return moved.value, nil
 }
 
-func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, retiredSessions map[string]struct{}) (moveRecoveryOwners, error) {
+func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, skipReplay map[string]struct{}) (moveRecoveryOwners, error) {
 	owned := map[string]struct{}{}
 	closes := map[string]struct{}{}
 	// Schedule non-admitted background revocation for any ephemeral Move
@@ -831,7 +839,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 		for _, row := range legacyOperations {
 			sessionID := row.SessionID
 			legacy := row.Operation
-			if _, retired := retiredSessions[sessionID]; retired {
+			if _, skip := skipReplay[sessionID]; skip {
 				continue
 			}
 			if legacy.IsResolved() {
@@ -1098,6 +1106,17 @@ func (r *RuntimeState) armMoveRetry(sessionID string, operationID string, replac
 	})
 }
 
+// A stale timer must leave a newer Move's retry intact.
+func (r *RuntimeState) clearMoveRetry(sessionID, operationID string) bool {
+	entries := r.moveRetries.Lock()
+	defer r.moveRetries.Unlock()
+	if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
+		delete(*entries, sessionID)
+		return true
+	}
+	return false
+}
+
 func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string, operationID string, force bool) (bool, error) {
 	newer, err := blocking(ctx, func() (*core.MoveOperation, error) {
 		current, found, err := currentUnsettledMove(sessionID)
@@ -1109,29 +1128,12 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 	if err != nil {
 		return false, err
 	}
-	if newer != nil && newer.OperationID != operationID {
-		if force {
+	if newer == nil || newer.OperationID != operationID {
+		if newer != nil && force {
 			return false, fmt.Errorf("Move %s is no longer current for session %s", operationID, sessionID)
 		}
-		ownsEntry := func() bool {
-			entries := r.moveRetries.Lock()
-			defer r.moveRetries.Unlock()
-			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-				delete(*entries, sessionID)
-				return true
-			}
-			return false
-		}()
-		if ownsEntry {
+		if r.clearMoveRetry(sessionID, operationID) && newer != nil {
 			r.armMoveRetry(sessionID, newer.OperationID, true)
-		}
-		return false, nil
-	}
-	if newer == nil {
-		entries := r.moveRetries.Lock()
-		defer r.moveRetries.Unlock()
-		if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-			delete(*entries, sessionID)
 		}
 		return false, nil
 	}
@@ -1197,23 +1199,22 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 		}
 		return daemonLifecycleResultMove{value: outcome}, nil
 	})
-	admissionGuard.armed = false
 	if err != nil {
-		func() {
-			entries := r.moveRetries.Lock()
-			defer r.moveRetries.Unlock()
-			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-				entry.inFlight = false
-				entry.failures = saturatingIncrement(entry.failures)
-				(*entries)[sessionID] = entry
-			}
-		}()
-		r.armMoveRetry(sessionID, operationID, false)
+		// Destroy may have begun after currentUnsettledMove. Only a
+		// confirmed hold disarms the guard on a refused admission.
+		hold, holdErr := blocking(ctx, func() (core.RecoveryHold, error) {
+			return store.SessionRecoveryHold(sessionID)
+		})
+		if holdErr == nil && hold.DestroyOnly() {
+			admissionGuard.armed = false
+			r.clearMoveRetry(sessionID, operationID)
+		}
 		if force {
 			return false, fmt.Errorf("Move retry was not admitted: %w", err)
 		}
 		return false, nil
 	}
+	admissionGuard.armed = false
 	state := r
 	id := sessionID
 	op := operationID
@@ -1321,6 +1322,9 @@ func (r *RuntimeState) hasFencedInPlaceMove(sessionID string, connectionGenerati
 	fenced, found := withOwner2(r, func(owner *runtimeStateOwner) (fencedMove, bool) {
 		committed := owner.committed()
 		if committed == nil {
+			return fencedMove{}, false
+		}
+		if hold, ok := committed.RecoveryHolds.Get(sessionID); ok && hold.DestroyOnly() {
 			return fencedMove{}, false
 		}
 		operation := committed.Moves.GetShared(sessionID)
@@ -1697,41 +1701,49 @@ func (r *RuntimeState) armFencedMoveAdmissionWakeup(sessionID string, operationI
 // Cancel the running lifecycle, or, when none runs, recover a dormant
 // fenced in-place Move so its controller can settle the fence.
 func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
-	// One decision names the target before anything durable is written.
-	// A running non-Move lifecycle owns the session, so cancel it alone:
-	// marking a dormant Move would make a later recovery cancel a Move
-	// nobody asked to cancel.
-	activeKind, running := withOwner2(r, func(owner *runtimeStateOwner) (lifecycleKind, bool) {
-		if active, found := owner.lifecycle[sessionID]; found && active.isRunning() {
-			return active.kind, true
-		}
-		return 0, false
-	})
-	if running && activeKind != lifecycleKindMove {
-		cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
-		if err != nil {
+	outcome, cancel, err := r.requestLifecycleOrDormantMoveCancel(ctx, sessionID)
+	if cancel != nil {
+		if err := r.persistLifecycleCancellation(ctx, sessionID, cancel); err != nil {
 			return 0, err
 		}
-		if cancelled {
-			return cancelLifecycleOutcomeCancelledActive, nil
+	}
+	return outcome, err
+}
+
+// Select the operation before returning. Return any persistence work the
+// caller must finish before acknowledging the cancellation.
+func (r *RuntimeState) requestLifecycleOrDormantMoveCancel(ctx context.Context, sessionID string) (cancelLifecycleOutcome, *acceptedLifecycleCancel, error) {
+	// Never mark a dormant Move when a different lifecycle owns the session.
+	checkMove := withOwner(r, func(owner *runtimeStateOwner) bool {
+		active := owner.lifecycle[sessionID]
+		return active == nil || !active.isRunning() || active.kind == lifecycleKindMove
+	})
+	if checkMove {
+		// A concurrently admitted Move must observe the durable flag.
+		if _, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.RequestMoveCancellation(sessionID)
+		}); err != nil {
+			return 0, nil, fmt.Errorf("record Move cancellation request: %w", err)
 		}
-		return cancelLifecycleOutcomeNotRunning, nil
 	}
-	// The durable flag comes first, so a concurrently admitted lifecycle
-	// observes the cancel request and a dormant Move records it before the
-	// recovery lifecycle starts.
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.RequestMoveCancellation(sessionID)
-	}); err != nil {
-		return 0, fmt.Errorf("record Move cancellation request: %w", err)
-	}
-	cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
+	cancel, err := r.requestLifecycleCancel(sessionID, nil, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	if cancelled {
-		return cancelLifecycleOutcomeCancelledActive, nil
+	if cancel != nil {
+		if cancel.restart || cancel.recordSuspendCancel != nil {
+			return cancelLifecycleOutcomeCancelledActive, cancel, nil
+		}
+		return cancelLifecycleOutcomeCancelledActive, nil, nil
 	}
+	if !checkMove {
+		return cancelLifecycleOutcomeNotRunning, nil, nil
+	}
+	outcome, err := r.cancelDormantMove(ctx, sessionID)
+	return outcome, nil, err
+}
+
+func (r *RuntimeState) cancelDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
 	operation, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
 	if err != nil {
 		return 0, fmt.Errorf("load Move for dormant cancellation: %w", err)
@@ -1910,51 +1922,63 @@ func (r *RuntimeState) cancelMoveLifecycle(ctx context.Context, sessionID string
 	return cancelLifecycleOutcomeNotRunning, nil
 }
 
-// moveDestinationCleanupPending reports whether the durable Move record still
-// has a prepared destination awaiting cleanup. A lifecycle error after the
-// destination was released does not schedule a retry.
-func moveDestinationCleanupPending(sessionID string) (bool, error) {
-	operation, err := store.LoadMoveOperation(sessionID)
-	if err != nil {
-		return false, err
-	}
-	if operation == nil || operation.PreparedDestination == nil {
-		return false, nil
-	}
-	_, pending := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending)
-	return pending, nil
-}
+// moveCleanupNotPending marks a failed Move destination cleanup attempt that
+// left no cleanup pending, so nothing retries it.
+type moveCleanupNotPending struct{ err error }
+
+func (e *moveCleanupNotPending) Error() string { return e.err.Error() }
+func (e *moveCleanupNotPending) Unwrap() error { return e.err }
 
 func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immediately bool) {
-	ids := withOwner(r, func(owner *runtimeStateOwner) []string {
+	attempts := withOwner(r, func(owner *runtimeStateOwner) map[string]*cleanupRetry {
 		committed := owner.committed()
 		if committed == nil {
 			return nil
 		}
-		var ids []string
+		attempts := map[string]*cleanupRetry{}
+		pending := map[string]*cleanupRetry{}
 		for operation := range committed.Moves.Values() {
 			if operation.PreparedDestination == nil {
 				continue
 			}
-			if _, pending := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !pending {
+			if _, awaiting := operation.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !awaiting {
 				continue
 			}
-			if active, found := owner.lifecycle[operation.Selection.SessionID]; found && active.isRunning() {
+			id := operation.Selection.SessionID
+			if hold, _ := committed.RecoveryHolds.Get(id); hold.DestroyOnly() {
+				continue
+			}
+			retry := owner.moveCleanups[id]
+			if retry == nil {
+				retry = &cleanupRetry{}
+			}
+			pending[id] = retry
+			if active, found := owner.lifecycle[id]; found && active.isRunning() {
 				continue
 			}
 			if !immediately {
+				if time.Since(retry.tried) < cleanupRetryDelay {
+					continue
+				}
 				// An unparseable time counts as old enough.
-				if updated, parsed := core.ParseChronoRFC3339(operation.UpdatedAt); parsed && time.Since(updated)/time.Second < 30 {
+				if updated, parsed := core.ParseChronoRFC3339(operation.UpdatedAt); parsed && time.Since(updated) < cleanupRetryDelay {
 					continue
 				}
 			}
-			ids = append(ids, operation.Selection.SessionID)
+			retry.tried = time.Now()
+			attempts[id] = retry
 		}
-		return ids
+		owner.moveCleanups = pending
+		return attempts
 	})
-	for _, id := range ids {
+	for _, id := range slices.Sorted(maps.Keys(attempts)) {
+		retry := attempts[id]
+		failures := &retry.failures
+		// Set when a failed attempt leaves the durable cleanup pending.
+		var retrying atomic.Bool
 		result, err := r.startAutomaticLifecycle(ctx, id, lifecycleKindCleanup,
 			func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				defer state.cleanupAttemptEnded(retry)
 				outcome, err := state.runMoveControllerWork(ctx, id, control,
 					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 						operation, err := store.LoadMoveOperation(id)
@@ -1962,25 +1986,33 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 							return core.MoveOutcome{}, err
 						}
 						if operation == nil {
-							return core.MoveOutcome{}, errors.New("Move cleanup intent missing")
+							return core.MoveOutcome{}, &moveCleanupNotPending{errors.New("Move cleanup intent missing")}
 						}
 						if err := executor.BeginResumableWork(); err != nil {
 							return core.MoveOutcome{}, err
 						}
 						cleanupErr := loaded.CleanupPreparedMoveDestination(ctx, operation, executor)
 						operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
-						if cleanupErr == nil {
-							if err := controller.RecordFinishedMoveRecovery(&loaded.State, operation); err != nil {
+						if cleanupErr != nil && operation.PreparedDestination != nil && operation.PreparedDestination.OwnsResource() {
+							if err := store.SaveMoveOperation(operation); err != nil {
 								return core.MoveOutcome{}, err
 							}
-						} else if err := store.SaveMoveOperation(operation); err != nil {
+							if err := executor.EndResumableWork("Move control transition"); err != nil {
+								return core.MoveOutcome{}, err
+							}
+							return core.MoveOutcome{}, cleanupErr
+						}
+						// Without an error the cleanup saved the release. With one, it
+						// released the destination but failed to save that, and this
+						// is the save that records it.
+						if err := controller.RecordFinishedMoveRecovery(&loaded.State, operation); err != nil {
+							if cleanupErr == nil {
+								return core.MoveOutcome{}, &moveCleanupNotPending{err}
+							}
 							return core.MoveOutcome{}, err
 						}
 						if err := executor.EndResumableWork("Move control transition"); err != nil {
-							return core.MoveOutcome{}, err
-						}
-						if cleanupErr != nil {
-							return core.MoveOutcome{}, core.RetryScheduled(cleanupErr)
+							return core.MoveOutcome{}, &moveCleanupNotPending{err}
 						}
 						profileID := ""
 						if operation.Selection.ProfileID != nil {
@@ -2002,6 +2034,13 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 						}, nil
 					})
 				if err != nil {
+					// Any other failure, the controller load's included, leaves
+					// the durable cleanup pending for the next attempt.
+					var settled *moveCleanupNotPending
+					if !errors.As(err, &settled) {
+						retrying.Store(true)
+						err = core.RetryScheduled(err)
+					}
 					return nil, err
 				}
 				return daemonLifecycleResultMove{value: outcome}, nil
@@ -2011,7 +2050,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				// The cleanup stays pending for the replacement daemon.
 				slog.Debug("EC2 Move destination cleanup left to the replacement daemon", "session_id", id, "error", errorChainText(err))
 			} else {
-				slog.Warn("EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
+				slog.Log(ctx, failures.Level(err), "EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
 			}
 			continue
 		}
@@ -2021,17 +2060,11 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 		goLogged("Move destination cleanup", func() {
 			defer channel.Close()
 			defer result.Close()
-			if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-				pending, checkErr := moveDestinationCleanupPending(sessionID)
-				switch {
-				case checkErr != nil:
-					slog.Warn("could not check whether the EC2 Move destination cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
-				case pending:
-					// The Move failure already announced automatic cleanup. One that
-					// yielded to a daemon handoff ends done, so this is a retry this
-					// daemon makes.
-					slog.Warn("EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
-				}
+			if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil && retrying.Load() {
+				// The Move failure already announced automatic cleanup. One that
+				// yielded to a daemon handoff ends done, so this is a retry this
+				// daemon makes.
+				slog.Log(context.Background(), failures.Level(err), "EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
 			}
 			state.removeCompletedLifecycle(channel)
 		})

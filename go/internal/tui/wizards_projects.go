@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -214,7 +215,7 @@ func (w *NewWizard) declareProjectControls(form *chat.Dialog[WizardControl]) {
 	case ProjectTabRecent, ProjectTabGithub:
 		form.DeclareWithEnabled(
 			WizardControlProjectResults,
-			chat.ControlKindChoiceList{Len: len(picker.entries), Selected: picker.selected},
+			chat.ControlKindChoiceList{Len: len(picker.entries), Identity: picker.identity(), Selected: picker.selected},
 			ready && !picker.loading && len(picker.entries) > 0,
 		)
 	}
@@ -224,7 +225,7 @@ func (w *NewWizard) declareProjectControls(form *chat.Dialog[WizardControl]) {
 	if picker.multiple {
 		form.DeclareWithEnabled(
 			WizardControlNewBundleRepositories,
-			chat.ControlKindChoiceList{Len: len(w.newBundleRepositories), Selected: w.newBundleSelected},
+			chat.ControlKindChoiceList{Len: len(w.newBundleRepositories), Identity: chat.ListKeys(w.newBundleRepositories...), Selected: w.newBundleSelected},
 			ready && len(w.newBundleRepositories) > 0,
 		)
 		form.DeclareWithEnabled(WizardControlProjectMakePrimary, chat.ControlKindButton{}, ready && len(w.newBundleRepositories) > 1)
@@ -348,7 +349,7 @@ func (d *DashboardState) applyProjectDiscovery(context string, result core.Proje
 	picker := wizard.projectPicker
 	picker.loading = false
 	if err != nil {
-		text := err.Error()
+		text := client.FailureText(err)
 		picker.error = &text
 		return
 	}
@@ -626,7 +627,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 				chat.StyledSpan(entry.Description, chat.Muted()),
 			))
 		}
-		chat.ChoiceListRender(frame, listArea, rows, picker.selected, &form.Form, WizardControlProjectResults)
+		chat.ChoiceListRender(frame, listArea, rows, picker.selected, picker.identity(), &form.Form, WizardControlProjectResults)
 	}
 	if offersExisting {
 		form.RenderActions(frame, row(retryRow), useExistingRepositoryAction(ready))
@@ -654,7 +655,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 			padding := strings.Repeat(" ", max(roleWidth-chat.RawLine(role).Width(), 0))
 			rows = append(rows, chat.RawLine(fmt.Sprintf("%s%s  %s", role, padding, source)))
 		}
-		chat.ChoiceListRender(frame, viewport.Row(basketRow, basketHeight), rows, wizard.newBundleSelected, &form.Form, WizardControlNewBundleRepositories)
+		chat.ChoiceListRender(frame, viewport.Row(basketRow, basketHeight), rows, wizard.newBundleSelected, chat.ListKeys(wizard.newBundleRepositories...), &form.Form, WizardControlNewBundleRepositories)
 		form.RenderActions(frame, row(repoActionsRow), []chat.ButtonSpec[WizardControl]{
 			{
 				ID:      WizardControlAdd,
@@ -681,4 +682,8 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		{ID: WizardControlNext, Label: useLabel, Enabled: ready && wizard.projectCanUse()},
 	})
 	wizard.declareProjectControls(form)
+}
+
+func (p *ProjectPicker) identity() chat.ListIdentity {
+	return chat.ListKeysOf(p.entries, func(e core.ProjectEntry) string { return fmt.Sprintf("%d:%s", p.tab, e.Source) })
 }

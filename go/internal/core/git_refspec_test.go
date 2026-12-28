@@ -8,13 +8,14 @@ import (
 )
 
 // A ref holds one of origin's branches when a fetch from origin writes it
-// from that branch and nothing else can write it, as the refs Git's fetch
-// writes show for each set of refspecs (#2894).
+// from that branch alone, as the refs Git's fetch
+// writes show for each set of refspecs (#2894), and a fetch brings the
+// branches it writes to such refs.
 func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 	identity := []string{"-c", "user.name=Refspec Test", "-c", "user.email=refspec@example.test"}
 	upstream := initializedTestRepository(t)
 	// Each branch holds a commit of its own.
-	for _, branch := range []string{"feature", "fork/main", "skip/x", "main"} {
+	for _, branch := range []string{"feature", "topic/main", "skip/x", "main"} {
 		runTestGit(t, upstream, append(identity, "commit", "-q", "--allow-empty", "-m", branch)...)
 		runTestGit(t, upstream, "update-ref", "refs/heads/"+branch, "HEAD")
 	}
@@ -27,7 +28,7 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 	const gitRefspec = "+refs/heads/*:refs/remotes/origin/*"
 	for _, test := range []struct {
 		name  string
-		specs map[string][]string
+		specs []string
 		stale []string
 		// tags are lightweight tags of feature's commit that upstream
 		// holds for this case only.
@@ -36,74 +37,60 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 	}{
 		{
 			name:  "Git's refspec",
-			specs: map[string][]string{"origin": {gitRefspec}},
+			specs: []string{gitRefspec},
 			tracks: map[string]string{
-				"refs/remotes/origin/main":      "main",
-				"refs/remotes/origin/feature":   "feature",
-				"refs/remotes/origin/fork/main": "fork/main",
-				"refs/remotes/origin/skip/x":    "skip/x",
+				"refs/remotes/origin/main":       "main",
+				"refs/remotes/origin/feature":    "feature",
+				"refs/remotes/origin/topic/main": "topic/main",
+				"refs/remotes/origin/skip/x":     "skip/x",
 			},
 		},
 		{
 			name:  "a custom tracking namespace",
-			specs: map[string][]string{"origin": {"+refs/heads/*:refs/remotes/custom/*"}},
+			specs: []string{"+refs/heads/*:refs/remotes/custom/*"},
 			stale: []string{"refs/remotes/origin/main"},
 			tracks: map[string]string{
-				"refs/remotes/custom/main":      "main",
-				"refs/remotes/custom/feature":   "feature",
-				"refs/remotes/custom/fork/main": "fork/main",
-				"refs/remotes/custom/skip/x":    "skip/x",
+				"refs/remotes/custom/main":       "main",
+				"refs/remotes/custom/feature":    "feature",
+				"refs/remotes/custom/topic/main": "topic/main",
+				"refs/remotes/custom/skip/x":     "skip/x",
 			},
 		},
 		{
 			// The fetch leaves the excluded ref as it was.
 			name:  "a negative refspec",
-			specs: map[string][]string{"origin": {gitRefspec, "^refs/heads/skip/*"}},
+			specs: []string{gitRefspec, "^refs/heads/skip/*"},
 			stale: []string{"refs/remotes/origin/skip/x"},
 			tracks: map[string]string{
-				"refs/remotes/origin/main":      "main",
-				"refs/remotes/origin/feature":   "feature",
-				"refs/remotes/origin/fork/main": "fork/main",
-			},
-		},
-		{
-			// Fetching origin/fork overwrites refs/remotes/origin/fork/main
-			// with origin's main.
-			name: "a remote named origin/fork",
-			specs: map[string][]string{
-				"origin":      {gitRefspec},
-				"origin/fork": {"+refs/heads/*:refs/remotes/origin/fork/*"},
-			},
-			tracks: map[string]string{
-				"refs/remotes/origin/main":    "main",
-				"refs/remotes/origin/feature": "feature",
-				"refs/remotes/origin/skip/x":  "skip/x",
+				"refs/remotes/origin/main":       "main",
+				"refs/remotes/origin/feature":    "feature",
+				"refs/remotes/origin/topic/main": "topic/main",
 			},
 		},
 		{
 			// refs/remotes/origin/mirror/main can come from main or from a
 			// branch named mirror/main.
 			name:  "refspecs that map one ref from two branches",
-			specs: map[string][]string{"origin": {gitRefspec, "+refs/heads/*:refs/remotes/origin/mirror/*"}},
+			specs: []string{gitRefspec, "+refs/heads/*:refs/remotes/origin/mirror/*"},
 			tracks: map[string]string{
-				"refs/remotes/origin/main":      "main",
-				"refs/remotes/origin/feature":   "feature",
-				"refs/remotes/origin/fork/main": "fork/main",
-				"refs/remotes/origin/skip/x":    "skip/x",
+				"refs/remotes/origin/main":       "main",
+				"refs/remotes/origin/feature":    "feature",
+				"refs/remotes/origin/topic/main": "topic/main",
+				"refs/remotes/origin/skip/x":     "skip/x",
 			},
 		},
 		{
 			name:   "tags fetched into the branches' namespace",
-			specs:  map[string][]string{"origin": {gitRefspec, "+refs/tags/*:refs/remotes/origin/*"}},
+			specs:  []string{gitRefspec, "+refs/tags/*:refs/remotes/origin/*"},
 			tracks: map[string]string{},
 		},
 		{
 			name: "exact and shorthand destinations",
-			specs: map[string][]string{"origin": {
+			specs: []string{
 				"+refs/heads/main:remotes/cache/main",
 				"refs/heads/feature:refs/remotes/feat",
 				"+refs/heads/main:refs/remotes/mainline",
-			}},
+			},
 			tracks: map[string]string{
 				"refs/remotes/cache/main": "main",
 				"refs/remotes/feat":       "feature",
@@ -114,22 +101,22 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 			// Git resolves an abbreviated source against what the remote
 			// advertises, tags first, so `main` here fetches tag main.
 			name: "abbreviated sources",
-			specs: map[string][]string{"origin": {
+			specs: []string{
 				"+main:refs/remotes/origin/main",
 				"heads/feature:refs/remotes/origin/feature",
 				"tags/v1:refs/remotes/tagged",
 				"HEAD:refs/remotes/head",
-			}},
+			},
 			tags:   []string{"main"},
 			tracks: map[string]string{},
 		},
 		{
 			name: "destinations outside refs/remotes",
-			specs: map[string][]string{"origin": {
+			specs: []string{
 				"+refs/heads/*:refs/cache/origin/*",
 				"+refs/heads/main:refs/pinned/main",
 				"+refs/heads/feature:refs/heads/feature",
-			}},
+			},
 			tracks: map[string]string{},
 		},
 	} {
@@ -143,24 +130,29 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 			for _, ref := range test.stale {
 				runTestGit(t, checkout, "update-ref", ref, stale)
 			}
-			for _, remote := range slices.Sorted(maps.Keys(test.specs)) {
-				runTestGit(t, checkout, "remote", "add", remote, upstream)
-				runTestGit(t, checkout, "config", "--unset-all", "remote."+remote+".fetch")
-				for _, spec := range test.specs[remote] {
-					runTestGit(t, checkout, "config", "--add", "remote."+remote+".fetch", spec)
-				}
+			runTestGit(t, checkout, "remote", "add", "origin", upstream)
+			runTestGit(t, checkout, "config", "--unset-all", "remote.origin.fetch")
+			for _, spec := range test.specs {
+				runTestGit(t, checkout, "config", "--add", "remote.origin.fetch", spec)
 			}
 			specs, err := fetchRefspecsByRemote(checkout, ProcessExecutor{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, remote := range slices.Sorted(maps.Keys(test.specs)) {
-				runTestGit(t, checkout, "fetch", "-q", "--no-tags", remote)
-			}
+			runTestGit(t, checkout, "fetch", "-q", "--no-tags", "origin")
+			// Newer Git's fetch writes the remote's HEAD too, as clone
+			// does: a symref, which names a ref and writes no branch.
+			runTestGit(t, checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 			tracks := map[string]string{}
-			for _, line := range strings.Split(strings.TrimSpace(readTestGit(t, checkout, "for-each-ref", "--format=%(objectname) %(refname)")), "\n") {
-				commit, ref, _ := strings.Cut(line, " ")
-				branch, ok := TrackedBranch(specs, "origin", ref)
+			for _, line := range strings.Split(strings.TrimSpace(readTestGit(t, checkout, "for-each-ref", "--format=%(objectname) %(refname)%00%(symref)")), "\n") {
+				commit, rest, _ := strings.Cut(line, " ")
+				ref, symref, _ := strings.Cut(rest, "\x00")
+				// Readers skip symrefs, as Git's fetch never writes one
+				// from a branch.
+				if symref != "" {
+					continue
+				}
+				branch, ok := TrackedBranch(specs["origin"], ref)
 				if !ok {
 					continue
 				}
@@ -171,6 +163,14 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 			}
 			if !maps.Equal(tracks, test.tracks) {
 				t.Fatalf("tracked branches = %v, want %v", tracks, test.tracks)
+			}
+			// A fetch brings a branch when it wrote the branch to a ref
+			// read as that branch, and only then (#2997).
+			for _, branch := range branchAt {
+				fetched := slices.Contains(slices.Collect(maps.Values(tracks)), branch)
+				if got := FetchesBranch(specs["origin"], branch); got != fetched {
+					t.Errorf("FetchesBranch(%q) = %t, want %t", branch, got, fetched)
+				}
 			}
 		})
 	}

@@ -96,6 +96,24 @@ func TestClaudeModeUpdateRemainsAuthoritativeWithoutAConfigSelector(t *testing.T
 	surfaceCurrentMode(t, &surface, "plan")
 }
 
+// A live Claude mode update that arrives while a selector exists waits behind
+// that selector, and becomes the mode once the catalogue drops it.
+func TestClaudeModeUpdateBehindASelectorSurvivesTheSelectorBeingDropped(t *testing.T) {
+	var surface AcpSessionSurface
+	surface.SetHarnessKind(HarnessKindClaude)
+	surface.SetSessionModes(surfaceModes("bypassPermissions"))
+	surface.SetConfigOptions([]schema.SessionConfigOption{surfaceModeOption("mode", "bypassPermissions")})
+
+	surface.ApplyCurrentModeUpdate("plan")
+	surfaceCurrentMode(t, &surface, "bypassPermissions")
+
+	surface.SetConfigOptions(nil)
+	surfaceCurrentMode(t, &surface, "plan")
+	if !surface.PlanModeActive() {
+		t.Fatal("plan mode is not active")
+	}
+}
+
 // Hard-won: 60145fd: leaving Claude Plan mode discarded the prior worker policy and confirmed user mode.
 func TestClaudePlanExitRestoresWorkerPolicyAndKeepsTheConfirmedMode(t *testing.T) {
 	for _, restored := range []string{"auto", "bypassPermissions"} {

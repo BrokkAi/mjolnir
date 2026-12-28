@@ -22,14 +22,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// utilMCPMonitor is one running monitor: the cancellation that stops it,
-// and done, closed once it has stopped. Only its supervisor signals its
-// process group.
+// The supervisor closes overdue if the stop allowance elapses, exited
+// after group cleanup and reaping, and done on final retirement.
 type utilMCPMonitor struct {
-	cancel context.CancelFunc
-	view   jsonvalue.Object
-	events *atomic.Uint64
-	done   chan struct{}
+	cancel  context.CancelFunc
+	view    jsonvalue.Object
+	events  *atomic.Uint64
+	done    chan struct{}
+	overdue chan struct{}
+	exited  <-chan struct{}
 }
 
 // utilMCPTakeUTF8Chunk takes the batch's text, keeping back an incomplete
@@ -170,6 +171,8 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 	ctx, cancel := context.WithCancel(s.ctx)
 	events := &atomic.Uint64{}
 	done := make(chan struct{})
+	overdue := make(chan struct{})
+	exited := make(chan struct{})
 	view := jsonvalue.Object{
 		{Key: "task_id", Value: taskID},
 		{Key: "description", Value: description},
@@ -178,11 +181,12 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		{Key: "timeout_ms", Value: timeout},
 		{Key: "persistent", Value: timeout == 0},
 	}
-	s.monitors[taskID] = &utilMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
+	s.monitors[taskID] = &utilMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done, overdue: overdue, exited: exited}
 	s.supervisors.Add(1)
 	// Starting can wait for the checkout's file system, and the other monitors
 	// must not wait with it.
 	s.monitorsMu.Unlock()
+	releaseService := sync.OnceFunc(s.supervisors.Done)
 	// retire is the end of every registered monitor, started or not.
 	retire := func() {
 		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
@@ -191,7 +195,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		s.monitorsMu.Unlock()
 		cancel()
 		close(done)
-		s.supervisors.Done()
+		releaseService()
 	}
 	s.monitorBeforeSpawnMu.Lock()
 	gate := s.monitorBeforeSpawn
@@ -226,7 +230,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		// The supervisor below kills the command and reaps it.
 		cancel()
 	}
-	go func() {
+	s.relay.monitorReapers.Go(func() {
 		defer retire()
 		// closeReads ends both pipe readers, as dropping Rust's read
 		// futures does.
@@ -238,8 +242,6 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			})
 		}
 		defer closeReads()
-		// exited is closed once the command and its process group are gone.
-		exited := make(chan struct{})
 		output := make(chan struct{})
 		go func() {
 			defer close(output)
@@ -386,8 +388,9 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			}
 			tails <- tail
 		}()
+		wait, closeGroup := monitorProcess(child, group)
 		waited := make(chan error, 1)
-		go func() { waited <- child.Wait() }()
+		go func() { waited <- wait() }()
 		var deadline <-chan time.Time
 		if timeout != 0 {
 			timer := time.NewTimer(time.Duration(timeout) * time.Millisecond)
@@ -397,20 +400,34 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		// Shared group ownership also cleans up descendants when the shell
 		// exits.
 		var waitErr error
+		var pending <-chan error
 		stopped, timedOut := false, false
 		select {
 		case <-ctx.Done():
-			group.Kill()
-			waitErr = <-waited
 			stopped = true
 		case <-deadline:
-			group.Kill()
-			waitErr = <-waited
 			timedOut = true
 		case waitErr = <-waited:
 		}
-		group.Close()
-		close(exited)
+		closeGroup(stopped || timedOut)
+		if stopped || timedOut {
+			// Start the worker's post-stop allowance only after asking
+			// the process group to stop. A deadline is not an exit.
+			select {
+			case waitErr = <-waited:
+			case <-time.After(workerStopKillWait):
+				close(overdue)
+				slog.Warn("monitor exit still pending, worker will keep waiting", "task_id", taskID, "pid", child.Process.Pid)
+				select {
+				case waitErr = <-waited:
+				case <-s.ctx.Done():
+					pending = waited
+				}
+			}
+		}
+		if pending == nil {
+			close(exited)
+		}
 		// Escaped descendants can retain pipes after the owned group
 		// exits. Bound only the pipe reads; cancellation always remains
 		// responsive.
@@ -444,6 +461,20 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 				<-output
 			}
 		}
+		// Service shutdown joins output delivery, but the worker keeps
+		// the registration and joins the reaper before closing the relay
+		// or issuing a quiet Suspend receipt.
+		if pending != nil {
+			s.relay.Write(func(relay *DurableRelay) { relay.cancelMonitor(taskID) })
+			releaseService()
+			err := <-pending
+			close(exited)
+			var exit *exec.ExitError
+			if err != nil && !errors.As(err, &exit) {
+				slog.Warn("waiting for monitor exit failed", "task_id", taskID, "error", err)
+			}
+			return
+		}
 		if !stopped && ctx.Err() == nil {
 			var exitErr *exec.ExitError
 			if !errors.As(waitErr, &exitErr) {
@@ -457,8 +488,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			if waitErr != nil {
 				detail = "\n" + core.LossyUTF8(tail)
 			}
-			// Delivered under mailbox backpressure without holding up
-			// monitor_stop, which done has already released.
+			// A stop cancels delivery even while the mailbox is full.
 			message := fmt.Sprintf("[mj-util monitor %s] %s%s", taskID, status, detail)
 			// Reported as the output wakes are: when a failure is new and
 			// when it clears.
@@ -505,7 +535,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 				}
 			}
 		}
-	}()
+	})
 	if abandoned {
 		return nil, context.Canceled
 	}
@@ -525,6 +555,18 @@ func utilMCPMonitorStop(ctx context.Context, s *utilMCPService, id string) (any,
 	monitor.cancel()
 	select {
 	case <-monitor.done:
+	case <-monitor.overdue:
+		select {
+		case <-monitor.exited:
+		default:
+			return nil, errors.New("monitor stop requested, but process exit is still unconfirmed")
+		}
+		// The process exited late. Still join delivery and retirement.
+		select {
+		case <-monitor.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

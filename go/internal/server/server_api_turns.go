@@ -50,7 +50,7 @@ func transcriptHistory(ctx context.Context, state *serverState, r *http.Request)
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -112,7 +112,7 @@ func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request
 		}
 	} else {
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, owner); err != nil {
+		if _, _, err := sessionView(state, &snapshot, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -263,7 +263,7 @@ func toolCallDetail(ctx context.Context, state *serverState, r *http.Request) (*
 	sessionID, stableID := r.PathValue("session_id"), r.PathValue("stable_id")
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -285,7 +285,7 @@ func nativeAgentToolCallDetail(ctx context.Context, state *serverState, r *http.
 	owner, child, stableID := r.PathValue("session_id"), r.PathValue("child_id"), r.PathValue("stable_id")
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, owner); err != nil {
+		if _, _, err := sessionView(state, &snapshot, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -360,18 +360,27 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			}()
 		}
 	}()
+	// last is the session as the latest pass saw it, so the deadline can say
+	// what the prompt was still waiting for.
+	var last *ViewerSession
 	for {
 		ready, wake := false, false
 		{
 			snapshot := snapshotRx.BorrowAndUpdate()
-			if err := validateAction(action, &snapshot); err != nil {
-				return 0, err
-			}
-			session, err := requireSessionRecord(&snapshot, sessionID)
+			var session *ViewerSession
+			_, err := decideOnView(state, &snapshot, func(view *ViewerSnapshot) error {
+				if err := validateAction(action, view); err != nil {
+					return err
+				}
+				var err error
+				session, err = requireSessionRecord(view, sessionID)
+				return err
+			})
 			if err != nil {
 				return 0, err
 			}
-			parked := session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
+			last = session
+			parked := session.parkedTopLevel()
 			if session.Capabilities.Prompt && !parked {
 				ready, wake = true, true
 			} else {
@@ -424,9 +433,14 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			}
 		case <-deadline.C:
 			RecordRequestWait(ctx, time.Since(waitStarted))
+			if last != nil && awaitingWorkerReport(last) && last.RelayState != nil && *last.RelayState != RelayStateConnected {
+				return 0, ApiFailureConflictf(
+					"this session's worker did not report within %d seconds (relay state %s), so the prompt was not submitted; check `%s` before trying again",
+					int(promptReadinessWait/time.Second), string(*last.RelayState), core.MjCommand("sessions --session "+last.ID))
+			}
 			return 0, ApiFailureConflictf(
-				"this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again",
-				int(promptReadinessWait/time.Second))
+				"this session is not ready to take a prompt after %d seconds; check `%s` for its startup or lifecycle operation before trying again",
+				int(promptReadinessWait/time.Second), core.MjCommand("sessions"))
 		case <-hold.withdrawnReady():
 			RecordRequestWait(ctx, time.Since(waitStarted))
 			return 0, withdrawnPrompt()
@@ -600,6 +614,9 @@ const promptReadinessWait = 60 * time.Second
 // Each case is one whole message, worded in the language of the request it
 // answers.
 func promptRefusal(session *ViewerSession) *ApiFailure {
+	if refusal := recoveryRefusal(session); refusal != nil {
+		return refusal
+	}
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
 		return ApiFailureConflictf("this session cannot take a prompt right now")
 	}
@@ -645,7 +662,11 @@ func promptRefusal(session *ViewerSession) *ApiFailure {
 }
 
 // isComingUp reports whether a session is on its way to taking prompts:
-// provisioning, or provisioned and waiting for its worker to attach.
+// provisioning, or provisioned and waiting for its worker to attach. Resume
+// records a session running before the daemon's relay first reads its
+// worker, so a running session whose relay is not connected yet is coming up
+// too. The relay actor goes on retrying or restarting a worker it cannot
+// reach until the session's record is terminal, which stillLive notices.
 func isComingUp(session *ViewerSession) bool {
 	if !stillLive(session) {
 		return false
@@ -654,7 +675,19 @@ func isComingUp(session *ViewerSession) bool {
 		return true
 	}
 	stored, ok := core.SessionStateFromStored(session.State)
-	return ok && (stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected)
+	if !ok {
+		return false
+	}
+	if stored == core.SessionStateRunning {
+		return session.RelayState == nil || *session.RelayState != RelayStateConnected
+	}
+	return stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected
+}
+
+// awaitingWorkerReport reports whether a session waits only for its worker's
+// first report: it is running and no lifecycle work holds it.
+func awaitingWorkerReport(session *ViewerSession) bool {
+	return session.State == core.SessionStateRunning.AsStr() && session.Operation == nil && !session.Transitioning
 }
 
 // stillLive reports whether a session is starting or running without a
@@ -905,7 +938,7 @@ func resolveSuspendBlockers(ctx context.Context, state *serverState, r *http.Req
 	if err != nil {
 		return nil, err
 	}
-	resolved.Preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	resolved.Preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, resolved), nil
 }
 
@@ -919,7 +952,7 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -927,7 +960,7 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 	if err != nil {
 		return nil, err
 	}
-	preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, preflight), nil
 }
 
@@ -967,12 +1000,12 @@ func suspend(ctx context.Context, state *serverState, r *http.Request) (*Respons
 	var owningChildrenToSuspend int
 	{
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		view, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
 		for _, id := range session.SubagentSessionIDs {
-			if child, found := snapshot.Sessions.Get(id); found && child.Lifecycle.IsDashboardVisible() {
+			if child, found := view.Sessions.Get(id); found && child.Lifecycle.IsDashboardVisible() {
 				activeChildren = append(activeChildren, id)
 			}
 		}
@@ -1108,13 +1141,17 @@ func interruptTurn(ctx context.Context, state *serverState, r *http.Request) (*R
 	sessionID := r.PathValue("session_id")
 	// A prompt held until its session is ready has no turn to stop, so
 	// interrupting the session withdraws it. Only a session that also has a
-	// turn of its own goes on to the daemon.
-	if state.heldPrompts.withdraw(sessionID) > 0 {
-		snapshot := state.snapshotRx.Borrow()
-		session, found := snapshot.Sessions.Get(sessionID)
-		if !found || !session.Capabilities.InterruptTurn {
-			return StatusResponse(http.StatusAccepted), nil
-		}
+	// turn of its own goes on to the daemon. The session is looked up before
+	// anything is withdrawn: when the view cannot be read, the answer changes
+	// nothing, so the caller can ask again.
+	snapshot := state.snapshotRx.Borrow()
+	_, session, err := sessionView(state, &snapshot, sessionID)
+	var unknown unknownSessionError
+	if err != nil && !errors.As(err, &unknown) {
+		return nil, err
+	}
+	if state.heldPrompts.withdraw(sessionID) > 0 && (err != nil || !session.Capabilities.InterruptTurn) {
+		return StatusResponse(http.StatusAccepted), nil
 	}
 	return sendAction(ctx, state, ControllerActionInterruptTurn{SessionID: sessionID})
 }
@@ -1137,7 +1174,7 @@ func startReview(ctx context.Context, state *serverState, r *http.Request) (*Res
 func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	snapshot := state.snapshotRx.Borrow()
-	session, err := requireSessionRecord(&snapshot, sessionID)
+	_, session, err := sessionView(state, &snapshot, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1162,7 +1199,7 @@ func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -1226,7 +1263,7 @@ func clearQueue(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -1271,7 +1308,7 @@ func containerUpgradePreview(ctx context.Context, state *serverState, r *http.Re
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}

@@ -251,6 +251,20 @@ const (
 	ToolSummarySourceKindTitle     ToolSummarySourceKind = "title"
 )
 
+// MessageRecipients preserves only the visible recipients of a trimmed send.
+type MessageRecipients struct {
+	First      [2]MessageRecipient `json:"first"`
+	Count      int                 `json:"count"`
+	Batch      bool                `json:"batch,omitempty"`
+	FromOutput bool                `json:"from_output,omitempty"`
+}
+
+type MessageRecipient struct {
+	// Refused recipients have only a short ID as their fallback, never a lookup ID.
+	ID       string `json:"id,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+}
+
 // ToolCallPresentation is bounded presentation metadata derived from an ACP
 // tool call.
 type ToolCallPresentation struct {
@@ -265,7 +279,8 @@ type ToolCallPresentation struct {
 	// before parser versioning.
 	SummaryVersion uint8 `json:"summary_version" serde:"default"`
 	// What a trimmed tool row still says about its call.
-	OutputLineCount *uint64 `json:"output_line_count,omitempty"`
+	MessageRecipients *MessageRecipients `json:"message_recipients,omitempty"`
+	OutputLineCount   *uint64            `json:"output_line_count,omitempty"`
 	// FirstErrorLine is a failed tool's first output line, trimmed to
 	// 256 bytes with whitespace intact. Rows written before
 	// ErrorSnippet existed carry it; new rows leave it nil.
@@ -283,6 +298,9 @@ type ToolCallPresentation struct {
 	DurationMs     *int64            `json:"duration_ms,omitempty"`
 	CommandPreview *string           `json:"command_preview,omitempty"`
 	RetainedParams json.RawMessage   `json:"retained_params,omitempty"`
+	// GithubItemSuffix is the part of a gh summary supplied by its result,
+	// including the number if the command did not name one.
+	GithubItemSuffix string `json:"github_item_suffix,omitempty"`
 }
 
 // DefaultToolCallPresentation is Rust's ToolCallPresentation::default: an
@@ -1510,10 +1528,10 @@ type ChatEntry struct {
 	// (ToolSummary when set, otherwise Text). For a failed command it holds
 	// only the start the browser's clipped line shows. It is never sent.
 	Words *l10n.Message `json:"-"`
-	// LastLineWords is the words of Text's last line when Mjolnir wrote that
-	// line (how a terminal ended), so a reader of another language has that
-	// line worded without the output above it being kept twice. Never sent.
-	LastLineWords *l10n.Message `json:"-"`
+	// TerminalOutput holds newline-separated parts of a failed command's
+	// output, each either sanitized text or a status to word on draw. For
+	// standalone output only the final status in Text needs replacing.
+	TerminalOutput []ToolDetail `json:"-"`
 	// ToolPresentation is the selected bounded source retained so partial
 	// ACP updates can preserve a raw-command-derived summary without
 	// retaining arbitrary raw JSON.
@@ -1574,6 +1592,13 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	return transcriptMarshal(p)
 }
 
+// ToolOutputTargets holds the bounded labels from the two result channels
+// for one tool. Either channel can be replaced independently.
+type ToolOutputTargets struct {
+	RawOutput string
+	Content   string
+}
+
 // ToolUpdateState keeps the original identity, raw location paths, and parsed
 // output command for partial ACP updates. Rendered location details may include
 // a line number.
@@ -1581,9 +1606,9 @@ type ToolUpdateState struct {
 	Name          *string
 	LocationPaths []string
 	OutputCommand any
-	TrackedOutput bool
-	OutputTarget  string
-	ContentTarget string
+	TrackedOutput bool // Channel labels are retained across partial updates.
+	SendMessage   ToolOutputTargets
+	GHSubscribe   ToolOutputTargets
 }
 
 func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }
@@ -1620,12 +1645,18 @@ func ChatEntryReceivedMessage(seq uint64, event *MailboxEvent) ChatEntry {
 }
 
 // ChatEntryDecisionResponse builds the expanded transcript receipt for a
-// decision response: a user entry carrying the readable text in this process's
-// language, with the message identity and the incoming event preserved, so
+// decision response: a user entry carrying the receipt's words,
+// with the message identity and the incoming event preserved, so
 // reuse matching and the browser's stable id keep working exactly as they do
 // for received messages.
 func ChatEntryDecisionResponse(seq uint64, event *MailboxEvent) ChatEntry {
-	entry := ChatEntryPlain(seq, ChatRoleUser, FormatDecisionResponseTranscriptText(event, l10n.Current()))
+	var entry ChatEntry
+	if words := DecisionResponseWords(event); words != nil {
+		entry = ChatEntryWorded(seq, ChatRoleUser, *words)
+	} else {
+		text, _ := event.MessageText()
+		entry = ChatEntryPlain(seq, ChatRoleUser, text)
+	}
 	id := MessageItemID(event.Key)
 	entry.MessageID = &id
 	incoming := *event
@@ -1760,6 +1791,14 @@ func ChatEntryPlain(seq uint64, role ChatRole, text string) ChatEntry {
 		ToolLocations: []string{},
 		Plan:          []PlanLine{},
 	}
+}
+
+// ChatEntryWorded keeps Mjolnir's words for the reader alongside the
+// English text used for storage and by readers without a localizer.
+func ChatEntryWorded(seq uint64, role ChatRole, words l10n.Message) ChatEntry {
+	entry := ChatEntryPlain(seq, role, words.English())
+	entry.Words = &words
+	return entry
 }
 
 // ChatEntryTool builds a tool entry, sanitizing its title.
@@ -2018,6 +2057,25 @@ func MaterializedAgentMessageText(items []TranscriptItem, stableID string) (stri
 // the history index, which is a redacted search copy of what a reader sees,
 // apply SanitizeTerminalText to the joined text.
 func MaterializedChunksText(chunks []json.RawMessage) string {
+	return materializedChunksText(chunks, ContentBlockText)
+}
+
+// MaterializedReplyText is the text of the stored text chunks alone, joined
+// as the agent wrote them: images, audio and resources add nothing. It is
+// what the worker judges when it names a turn's reply (replyChunkDraws) and
+// keeps in its assessment history, which see text chunks only and carry an
+// open escape sequence from one to the next, so the daemon's rebuilt
+// evidence reads it too.
+func MaterializedReplyText(chunks []json.RawMessage) string {
+	return materializedChunksText(chunks, func(content *acp.ContentBlock) (string, bool) {
+		if content.Text == nil {
+			return "", false
+		}
+		return content.Text.Text, true
+	})
+}
+
+func materializedChunksText(chunks []json.RawMessage, blockText func(*acp.ContentBlock) (string, bool)) string {
 	var text strings.Builder
 	for _, value := range chunks {
 		var chunk acp.ContentChunk
@@ -2025,7 +2083,7 @@ func MaterializedChunksText(chunks []json.RawMessage) string {
 			slog.Warn("could not decode a stored content chunk", "error", err)
 			continue
 		}
-		if block, ok := ContentBlockText(&chunk.Content); ok {
+		if block, ok := blockText(&chunk.Content); ok {
 			text.WriteString(block)
 		}
 	}

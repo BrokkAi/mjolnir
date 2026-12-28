@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -47,6 +48,28 @@ func init() {
 // kernel may not let a child go that waits for a file system, so a cancelled
 // start does not wait for its end.
 func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
+	started := false
+	err := StartInDirectory(ctx, command, func(cmd *exec.Cmd) error {
+		err := SpawnChild(cmd)
+		started = err == nil
+		return err
+	})
+	if err != nil && started {
+		_ = command.Process.Kill()
+		if ctx.Err() != nil {
+			go func() { _ = command.Wait() }()
+		} else {
+			_ = command.Wait()
+		}
+	}
+	return err
+}
+
+// StartInDirectory lets a process with its own reaper register the child at
+// start, before it waits for the directory. A successful start transfers all
+// reaping to that owner, even when the helper later reports a failure.
+// Other callers use SpawnChildInDirectory.
+func StartInDirectory(ctx context.Context, command *exec.Cmd, start func(*exec.Cmd) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -55,7 +78,7 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	refused := command.Err != nil ||
 		slices.ContainsFunc(command.Env, func(variable string) bool { return strings.Contains(variable, "\x00") })
 	if command.Dir == "" || refused {
-		return SpawnChild(command)
+		return start(command)
 	}
 	reportRead, reportWrite, err := os.Pipe()
 	if err != nil {
@@ -80,7 +103,7 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	command.Args = append([]string{enterDirectoryName, strconv.Itoa(3 + len(files)), directory, path}, argv...)
 	command.Path, command.Dir = RunningProgram(), ""
 	command.ExtraFiles = append(slices.Clip(files), reportWrite, environmentRead)
-	err = SpawnChild(command)
+	err = start(command)
 	command.Path, command.Args, command.Env, command.Dir, command.ExtraFiles = path, args, asked, directory, files
 	_ = reportWrite.Close()
 	_ = environmentRead.Close()
@@ -96,14 +119,17 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	entered := make([]byte, len(directoryEntered))
 	read, _ := io.ReadFull(reportRead, entered)
 	if err := ctx.Err(); err != nil {
-		_ = command.Process.Kill()
-		go func() { _ = command.Wait() }()
 		return err
 	}
 	if string(entered[:read]) != directoryEntered {
 		rest, _ := io.ReadAll(reportRead)
-		_ = command.Wait()
-		return cmp.Or(ctx.Err(), spawnReportError(string(entered[:read])+string(rest)))
+		err := spawnReportError(string(entered[:read]) + string(rest))
+		// Before "entered", only chdir can report an errno.
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			err = &fs.PathError{Op: "chdir", Path: directory, Err: errno}
+		}
+		return cmp.Or(ctx.Err(), err)
 	}
 	// The command may run from here on. The child is reading, so sending does
 	// not wait for a file system, but the command's program can be on one.
@@ -114,14 +140,18 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	case err != nil && ctx.Err() != nil:
 		return nil // the caller has the process to stop, wherever it is by now
 	case len(report) > 0:
+		// The directory was entered, so the helper's own ENOENT is the
+		// command's exec failing. (The report of a failed environment read
+		// carries EINVAL.)
 		err = spawnReportError(string(report))
+		if errors.Is(err, syscall.ENOENT) {
+			err = ProgramNotFoundError{Err: err}
+		}
 	case err == nil && sendErr == nil:
 		return nil
 	default:
 		err = fmt.Errorf("start %s in %s: %w", path, directory, cmp.Or(sendErr, err))
 	}
-	_ = command.Process.Kill()
-	_ = command.Wait()
 	return err
 }
 

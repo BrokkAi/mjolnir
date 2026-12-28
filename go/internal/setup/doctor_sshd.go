@@ -12,7 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-func sshdChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+func sshdChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
@@ -37,6 +37,10 @@ func sshdChecks(config configStatus, executor core.CommandExecutor) []DoctorChec
 		ssh := core.SshTargetFromSshConnection(&connection)
 		// The limits come from `sshd -T`, which a Windows host lacks.
 		if ssh.Os.IsWindows() {
+			continue
+		}
+		if target := loaded.Targets[id]; reachability.targetUnreachable(target) {
+			found = append(found, sshAccessFailedCheck(doctorCheckID("sshd", id), l10n.F("SSH server limits for target %s", id), sshAccessCheckID(id, target)))
 			continue
 		}
 		found = append(found, sshdCheck(id, &ssh, executor))

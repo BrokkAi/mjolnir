@@ -29,6 +29,11 @@ type dashboardLifecycleUpdate struct {
 	success   daemonfeed.LifecycleSuccess
 	failure   *dashboardLifecycleFailure
 	operation *atomic.Bool
+	// launch is the registration of the launch this update ends, for the
+	// create wait's answer; nil for every other operation. The answer can be
+	// applied before its registration, so the Launch failed dialog reads
+	// the launch from here, not from the local operation.
+	launch *registeredDashboardSession
 }
 
 type dashboardLifecycleFailureKind int

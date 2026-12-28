@@ -433,6 +433,129 @@ func TestARemoteRecoveryPlanDefersBinaryRefreshToTheRecoveryTask(t *testing.T) {
 	}
 }
 
+func TestSSHPreflightWorkerSourceError(t *testing.T) {
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing"))
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder", Os: core.SshHostOsPosix}}
+	if err := CheckWorkerSourceReadOnly(template); err == nil {
+		t.Fatal("an invalid override cannot serve any SSH platform")
+	}
+	probes := 0
+	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		probes++
+		return core.CommandOutput{Stdout: []byte("Linux x86_64\n")}, nil
+	}}
+	var missing *WorkerSourceError
+	target := WorkerTarget{Template: template}
+	err := target.Preflight(executor)
+	if probes != 1 || !errors.As(err, &missing) || missing.Reason != WorkerSourceInvalidOverride || !strings.Contains(missing.Error(), "MJ_WORKER_BINARY") {
+		t.Fatalf("expected missing worker after one SSH probe, got %d probes and %v", probes, err)
+	}
+	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, errors.New("SSH unavailable")
+	}
+	if err := target.Preflight(executor); err == nil || errors.As(err, &missing) {
+		t.Fatalf("expected SSH probe failure, got %v", err)
+	}
+}
+
+func TestMixedWorkerSourceFailures(t *testing.T) {
+	const child = "MJ_TEST_MIXED_WORKER_FAILURES"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).
+			Env(child, "1").IsolatedStore(t.TempDir()).
+			EnvRemove("MJ_WORKER_BINARY").EnvRemove("MJ_WORKER_URL").EnvRemove("MJ_WORKER_DIR").Run(t)
+		return
+	}
+	template := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder", Os: core.SshHostOsPosix}}
+	target := WorkerTarget{Template: template}
+	arch := "x86_64"
+	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte(arch + "\n")}, nil
+	}}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{})
+	checks := []func() error{
+		func() error { return CheckWorkerSourceReadOnly(template) },
+		func() error { return target.Preflight(executor) },
+		func() error { return target.CheckSource(executor) },
+	}
+	var missing *WorkerSourceError
+	for _, check := range checks {
+		if err := check(); !errors.As(err, &missing) || missing.Reason != WorkerSourceMissing {
+			t.Fatalf("expected absent sources, got %v", err)
+		}
+	}
+	// A directory in place of the first platform's pin makes ReadFile fail even as root.
+	cache := core.CurrentDataLayout().PinnedWorkersDir()
+	req := WorkerBinaryRequirementPortableLinux
+	entry := buildPinEntry(cache, core.WorkerBuildID(), "x86_64", req)
+	if err := os.MkdirAll(entry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		var pathErr *os.PathError
+		if err := check(); errors.As(err, &missing) || !errors.As(err, &pathErr) || pathErr.Path != entry {
+			t.Fatalf("expected pin read failure, got %v", err)
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("MJ_WORKER_DIR", dir)
+	writeFixture(t, PackagedWorkerBinaryPath(dir, req.Triple("aarch64")), StampedWorker([]byte("worker")))
+	// A usable arm worker cannot mask the x86 engine's pin error.
+	for _, check := range checks[1:] {
+		var pathErr *os.PathError
+		if err := check(); !errors.As(err, &pathErr) || pathErr.Path != entry {
+			t.Fatalf("expected x86 pin read failure, got %v", err)
+		}
+	}
+	arch = "aarch64"
+	for _, check := range checks {
+		if err := check(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestReadOnlyWorkerSourceProblem(t *testing.T) {
+	const isolated = "MJ_TEST_READ_ONLY_WORKER_SOURCE"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	source := filepath.Join(t.TempDir(), "worker")
+	t.Setenv("MJ_WORKER_BINARY", source)
+	key := WorkerBinarySourceKey{Arch: rustArch(), Requirement: WorkerBinaryRequirementLocalHost}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{
+		key: {Error: "missing at startup"},
+	}})
+	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); err == nil || !strings.Contains(err.Error(), "missing at startup") || !strings.Contains(err.Error(), "MJ_WORKER_BINARY") {
+		t.Fatalf("expected startup and current lookup failures, got %v", err)
+	}
+	writeFixture(t, source, []byte("unstamped"))
+	var missing *WorkerSourceError
+	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); !errors.As(err, &missing) || missing.Reason != WorkerSourceInvalidOverride || !strings.Contains(err.Error(), "missing worker build stamp") {
+		t.Fatalf("expected incompatible override, got %v", err)
+	}
+	writeFixture(t, source, StampedWorker([]byte("replacement")))
+	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); err != nil {
+		t.Fatalf("replacement unavailable: %v", err)
+	}
+	if _, err := os.Stat(core.CurrentDataLayout().PinnedWorkersDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no worker cache after preview, stat returned %v", err)
+	}
+
+	// A file blocking the digest directory prevents publishing the verified
+	// replacement even when the test runs as root.
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest), []byte("blocked"))
+	err = WorkerTarget{Template: core.TargetTemplateLocalBare{}}.Preflight(&workerTestExecutor{})
+	if err == nil || errors.As(err, &missing) || !strings.Contains(err.Error(), "pin the re-resolved worker source") {
+		t.Fatalf("expected an operational error pinning the replacement, got %v", err)
+	}
+}
+
 // A daemon pins its worker sources once, at startup. A pin that no longer
 // names a file must send the lookup back to resolution rather than failing
 // every session until someone restarts the daemon (#1068).
@@ -574,8 +697,8 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 		// temporary file beside each record.
 		return []fixtureEntry{
 			{"profiles/sdk/cordis.patch.yml", true},
-			{"profiles/sdk/package.json", false},
-			{"cordis.patch.yml", false},
+			{"profiles/sdk/package.json", true},
+			{"cordis.patch.yml", false}, // composed into the SDK patch
 			{"dsh-home/cordis.patch.yml", false},
 			{"AGENTS.md", true},
 			{"skills/review/SKILL.md", true},
@@ -651,7 +774,11 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		home := t.TempDir()
 		staged := t.TempDir()
 		for _, entry := range fixtureHomeEntries(kind) {
-			writeFixture(t, filepath.Join(home, entry.path), []byte(`{"fixture":true}`))
+			body := `{"fixture":true}`
+			if kind == core.HarnessKindDsh && strings.HasSuffix(entry.path, core.DshHomePatchFile) {
+				body = "[]"
+			}
+			writeFixture(t, filepath.Join(home, entry.path), []byte(body))
 		}
 		if kind == core.HarnessKindOpenCode {
 			WriteOpencodeDatabase(filepath.Join(home, ".data/opencode/opencode.db"), "sk-fixture")
@@ -1298,6 +1425,11 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 	})
 	result, err := workerBinaryPrerequisiteWithCache("x86_64", WorkerBinaryRequirementPortableLinux,
 		filepath.Join(directory, "missing-controller"), isFile, core.VerifyWorkerBuild, &cache)
+	if testCase != "valid" {
+		if source, ok := errors.AsType[*WorkerSourceError](err); !ok || source.Reason != WorkerSourceInvalidDownload {
+			t.Fatalf("expected invalid download for %s checksum, got %v", testCase, err)
+		}
+	}
 	switch testCase {
 	case "valid":
 		if err != nil {
@@ -1309,9 +1441,7 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 	case "missing":
 		requireErrorContains(t, err, "MJ_WORKER_URL requires MJ_WORKER_SHA256")
 	case "malformed":
-		if err == nil {
-			t.Fatalf("result %#v", result)
-		}
+		requireErrorContains(t, err, "MJ_WORKER_SHA256 must be")
 	default:
 		t.Fatal("unknown test case")
 	}
@@ -1708,5 +1838,34 @@ func TestProjectMemorySeedRootUsesTargetPathSyntax(t *testing.T) {
 				t.Fatalf("seed = %q, want %q", got, test.seed)
 			}
 		})
+	}
+}
+
+func TestWorkerOverrideStatFailure(t *testing.T) {
+	const isolated = "MJ_TEST_WORKER_OVERRIDE_STAT"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := filepath.Join(t.TempDir(), strings.Repeat("w", 300))
+	t.Setenv("MJ_WORKER_BINARY", path)
+	_, statErr := os.Stat(path)
+	if statErr == nil || errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected a stat failure for an oversized filename, got %v", statErr)
+	}
+	if err := PinWorkerBinarySources(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PinnedWorkerBinarySources.Get().Resolve(rustArch(), WorkerBinaryRequirementLocalHost)
+	if err == nil || !strings.Contains(err.Error(), statErr.Error()) {
+		t.Errorf("startup lost the override stat failure: %v", err)
+	}
+	for _, pin := range []bool{false, true} {
+		_, err := resolveWorkerSource(t.Context(), rustArch(), WorkerBinaryRequirementLocalHost, pin)
+		var missing *WorkerSourceError
+		var pathErr *os.PathError
+		if errors.As(err, &missing) || !errors.As(err, &pathErr) || pathErr.Path != path {
+			t.Errorf("pin=%v: expected override stat failure, got %v", pin, err)
+		}
 	}
 }

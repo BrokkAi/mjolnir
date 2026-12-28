@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -24,6 +25,48 @@ func TestEc2LockTargetContextHonorsCancellation(t *testing.T) {
 	cancel()
 	if _, err := Ec2LockTargetContext(ctx, root, "host"); !errors.Is(err, core.ErrOperationCancelled) {
 		t.Fatalf("lock wait returned %v", err)
+	}
+}
+
+func TestLoadEc2RecordMissingFile(t *testing.T) {
+	root := t.TempDir()
+	op := strings.Repeat("a", 32)
+	if err := os.Mkdir(filepath.Join(root, op), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if record, found, err := LoadEc2Record(root, op); record != nil || found || err != nil {
+		t.Fatalf("missing record = %v, %v, %v", record, found, err)
+	}
+}
+
+func TestLoadEc2RecordMalformed(t *testing.T) {
+	root := t.TempDir()
+	op := strings.Repeat("b", 32)
+	if err := os.Mkdir(filepath.Join(root, op), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(op, "resources.json")
+	if err := os.WriteFile(filepath.Join(root, path), []byte("{no"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := LoadEc2Record(root, op)
+	var syntax *json.SyntaxError
+	if record != nil || found || !errors.As(err, &syntax) {
+		t.Fatalf("malformed record = %v, %v, %v", record, found, err)
+	}
+	if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), root) {
+		t.Fatalf("want record path %q without private root in %q", path, err)
+	}
+	worded, ok := err.(l10n.Worded)
+	if !ok {
+		t.Fatalf("record context was rendered before the reader was known: %v", err)
+	}
+	for _, language := range l10n.Languages() {
+		reader := l10n.For(language)
+		want := reader.F("read %s: %s", path, syntax)
+		if got := worded.Words().In(reader); got != want || language != l10n.English && got == err.Error() {
+			t.Errorf("%s: got %q, want localized record error %q", language, got, want)
+		}
 	}
 }
 
@@ -58,10 +101,6 @@ func TestEc2RecordsTolerantCorruptSibling(t *testing.T) {
 	}
 	if _, err := Ec2Records(root); err == nil {
 		t.Fatal("strict scan accepted corruption")
-	}
-	got, ok, err := LoadActiveEc2RecordForTarget(root, "healthy", filepath.Join(root, good.Operation, "id_ed25519"))
-	if err != nil || !ok || got.Operation != good.Operation {
-		t.Fatalf("selected %+v %v %v", got, ok, err)
 	}
 }
 

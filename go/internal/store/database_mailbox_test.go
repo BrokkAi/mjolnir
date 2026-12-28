@@ -2091,9 +2091,9 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 		}
 		restore := func() (bool, error) {
 			if mode == "matching" {
-				return AdvanceProjectionGenerationIfFrontierWithMirror(mode, 0, core.RelayEventGenesisDigest, nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+				return AdvanceProjectionGenerationIfFrontierWithMirror(mode, 0, core.RelayEventGenesisDigest, nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20}, nil)
 			}
-			return true, SaveRestoredMaterializedSession(&projection, false, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+			return true, SaveRestoredMaterializedSession(&projection, false, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20}, nil)
 		}
 		accepted := func() {
 			t.Helper()
@@ -2102,7 +2102,7 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 			}
 		}
 		if mode == "matching" {
-			advanced, err := AdvanceProjectionGenerationIfFrontierWithMirror(mode, 99, EventDigest(99), nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+			advanced, err := AdvanceProjectionGenerationIfFrontierWithMirror(mode, 99, EventDigest(99), nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20}, nil)
 			mailboxTestMust(t, err)
 			if advanced {
 				t.Fatal("a frontier mismatch advanced the generation")
@@ -3008,14 +3008,14 @@ func TestAutoSuspendAtomicEligibilityAndRollback(t *testing.T) {
 		}
 	}
 	mailboxTestExec(t, conn, `UPDATE sessions SET state='stopped' WHERE session_id='borrower'`)
-	previous, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
+	intent, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
 	mailboxTestMust(t, err)
 	snap, err := ActorSubmissionCheck(child.ID, nil)
 	mailboxTestMust(t, err)
 	if !snap.AutoSuspended || snap.State == nil || *snap.State != core.SessionStateClosing {
 		t.Fatalf("intent: %+v", snap)
 	}
-	mailboxTestMust(t, RollbackAutoSuspendedClosing(&previous))
+	mailboxTestMust(t, RollbackAutoSuspendedClosing(&intent.Previous))
 	snap, err = ActorSubmissionCheck(child.ID, nil)
 	mailboxTestMust(t, err)
 	if snap.AutoSuspended || snap.State == nil || *snap.State != core.SessionStateParked {

@@ -882,7 +882,7 @@ func TestAnExpandedToolHeaderShowsWhenTheCallRan(t *testing.T) {
 	header := func(endedAtMs *int64) string {
 		entry := completedTool(2, "cargo test").WithRecordedAt(&started)
 		entry.ToolEndedAtMs = endedAtMs
-		return lineText(renderTranscriptEntryExpanded(&entry, 80))[0]
+		return lineText(renderTranscriptEntryWithOptions(&entry, 80, client.TranscriptRenderModeRich, ToolViewExpanded{}))[0]
 	}
 	local := func(ms int64) time.Time { return time.UnixMilli(ms).Local() }
 	start := local(started).Format("2006-01-02 15:04")
@@ -2413,6 +2413,120 @@ func TestScrolledApprovalAnchorStaysOnToolAfterResolution(t *testing.T) {
 	if !shows(after, "approval-call") || !shows(after, "approval detail body") {
 		t.Fatalf("expected resolved approval to remain visible at scrolled anchor: %#v", after)
 	}
+}
+
+func TestResolvedApprovalKeepsTopRowWhenThoughtMovesAboveTool(t *testing.T) {
+	summary := "first " + strings.Repeat("a", 45) + " continuation " + strings.Repeat("b", 80)
+	for _, tc := range []struct {
+		name          string
+		row           int
+		expanded      bool
+		before, after string
+	}{
+		{"status", 0, false, "waiting for approval", "first"},
+		{"title", 1, false, "first", "first"},
+		{"continuation", 2, false, "continuation", "continuation"},
+		{"expanded", 2, true, "approval detail", "approval detail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := newTranscriptChat()
+			approval := core.ChatEntryTool(1, "approval-call", nil, core.ToolStatusRunning)
+			approval.AwaitingApproval = true
+			approval.ToolSummary = &summary
+			approval.ToolContent = []core.ToolDetail{{Text: "approval detail"}}
+			if tc.expanded {
+				approval.ToolSummary = transcriptPtr("approval summary")
+				chat.expandedToolCalls = map[uint64]struct{}{1: {}}
+			}
+			chat.entries.Append(approval,
+				core.ChatEntryPlain(2, core.ChatRoleThought, "later thought"),
+				completedTool(3, "next-call"),
+				core.ChatEntryPlain(4, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+			chat.anchor = TranscriptAnchorRow{Entry: 0, Row: tc.row}
+
+			before := drawnTranscript(chat, 60, 10)
+			if !strings.Contains(before[1], tc.before) {
+				t.Fatalf("expected %q at top before resolution: %#v", tc.before, before)
+			}
+			chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+				entries[0].AwaitingApproval = false
+				return entries
+			})
+			after := drawnTranscript(chat, 60, 10)
+			if !strings.Contains(after[1], tc.after) {
+				t.Fatalf("expected %q at top after resolution: %#v", tc.after, after)
+			}
+		})
+	}
+}
+
+func TestOpeningGroupedToolKeepsSummaryAtTop(t *testing.T) {
+	chat := newTranscriptChat()
+	tool := completedTool(2, "provider title")
+	tool.ToolSummary = transcriptPtr("clicked summary")
+	tool.ToolContent = []core.ToolDetail{{Text: "expanded detail"}}
+	chat.entries.Append(completedTool(1, "first-call"), tool,
+		core.ChatEntryPlain(3, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+	chat.anchor = TranscriptAnchorRow{Entry: 1, Row: 0}
+	before := drawnTranscript(chat, 60, 10)
+	if !strings.Contains(before[1], "clicked summary") {
+		t.Fatalf("expected summary at top before click: %#v", before)
+	}
+	clickRenderedText(t, chat, before, "clicked summary")
+	after := drawnTranscript(chat, 60, 10)
+	if !strings.Contains(after[1], "clicked summary") || !shows(after, "expanded detail") {
+		t.Fatalf("expected summary at top with detail below: %#v", after)
+	}
+}
+
+func TestExpandedApprovalKeepsTopDetailWhenSummaryWraps(t *testing.T) {
+	chat := newTranscriptChat()
+	approval := core.ChatEntryTool(1, "git status", nil, core.ToolStatusRunning)
+	approval.AwaitingApproval = true
+	approval.ToolSummary = transcriptPtr(strings.Repeat("long approval summary ", 8))
+	approval.ToolContent = []core.ToolDetail{{Text: "first detail\nsecond detail\nthird detail"}}
+	chat.entries.Append(approval,
+		core.ChatEntryPlain(2, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+	chat.expandedToolCalls = map[uint64]struct{}{1: {}}
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 3}
+
+	checkTop := func(stage string) {
+		t.Helper()
+		lines := drawnTranscript(chat, 60, 10)
+		if !strings.Contains(lines[1], "second detail") {
+			t.Fatalf("expected second detail at top %s: %#v", stage, lines)
+		}
+	}
+	checkTop("before resolution")
+	for _, awaiting := range []bool{false, true} {
+		chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+			entries[0].AwaitingApproval = awaiting
+			return entries
+		})
+		checkTop(fmt.Sprintf("after setting AwaitingApproval=%t", awaiting))
+	}
+}
+
+func TestStandaloneApprovalKeepsTitleWhenTogglingRaw(t *testing.T) {
+	chat := newTranscriptChat()
+	approval := core.ChatEntryTool(1, "git status", nil, core.ToolStatusRunning)
+	approval.AwaitingApproval = true
+	chat.entries.Append(approval,
+		core.ChatEntryPlain(2, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 1}
+
+	checkTitle := func(stage string) {
+		t.Helper()
+		lines := drawnTranscript(chat, 60, 10)
+		if !strings.Contains(lines[1], "git status") {
+			t.Fatalf("expected approval title at top %s: %#v", stage, lines)
+		}
+	}
+	checkTitle("before toggling raw")
+	chat.ToggleRenderMode()
+	checkTitle("in raw mode")
+	chat.ToggleRenderMode()
+	checkTitle("after toggling back")
 }
 
 func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {

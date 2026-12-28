@@ -44,9 +44,12 @@ func (s stoppedLocatorExports) StoppedCheckoutKept(_ context.Context, id string)
 
 // A stopped session keeps its locator while cleanup of its target is
 // deferred, and a lost one keeps the locator of a removed host or a missing
-// target. Patch and bundle exports of either read its verified checkpoint, so a diff,
-// a file read, a context-file read and a branch push are refused the same
-// way, and none of them runs a command on the target it left (#3104, #3120).
+// target. So does a failed one with a recovery copy whose target was
+// confirmed missing. Patch and bundle exports of each read its verified
+// checkpoint, so a diff, a file read, a context-file read, a branch push and
+// the session terminal's shell are refused the same way, and none of them
+// runs a command on the target it left (#3104, #3120, #3152, #3228). A
+// failed session whose target was not lost still reaches its worker.
 func TestASessionKeepingTheLocatorOfATargetItLeftRefusesEveryCheckoutRead(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -63,8 +66,14 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 	liveMust(t, err)
 	id := strings.Repeat("d", 32)
 	checkout := "/home/dev/checkout"
-	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces"}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeYolo, WorkspacePrefix: ".local/share/hel/workspaces"}
 	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	// A configured session: a failed one whose target was not lost has a
+	// worker to reach.
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(t.TempDir(), "profile"))
+	config.Targets["host"] = template
+	liveMust(t, config.Save())
 	session := store.CheckpointTestSession(id)
 	session.WorkspaceID = workspace.ID
 	session.TargetTemplateID = "host"
@@ -83,11 +92,39 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 		session.State = state
 		liveMust(t, store.SaveSession(&session))
 		backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: session}})
-		refusesEveryCheckoutRead(t, backend, id, log, state)
+		refusesEveryCheckoutRead(t, backend, id, log, string(state))
+	}
+	session.State = core.SessionStateRunning
+	session.LastError, session.LastFailure = nil, nil
+	session.UpdatedAt = "2026-12-26T00:00:00Z"
+	liveMust(t, store.SaveSession(&session))
+	state, changed, err := store.MarkSessionTargetMissingIfCurrent(id, "managed target is missing", "2026-12-26T00:00:01Z", session.UpdatedAt)
+	liveMust(t, err)
+	if !changed || state != core.SessionStateError {
+		t.Fatalf("marking the target missing = %v (changed %v), want Error", state, changed)
+	}
+	record, err := store.ReadDurableSessionRecord(id)
+	liveMust(t, err)
+	if record == nil || record.Target == nil {
+		t.Fatalf("the failed record = %+v, want it to keep its locator", record)
+	}
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: *record}})
+	refusesEveryCheckoutRead(t, backend, id, log, "failed (target missing)")
+
+	session.State = core.SessionStateRunning
+	liveMust(t, store.SaveSession(&session))
+	session.State = core.SessionStateError
+	liveMust(t, store.SaveSession(&session))
+	liveMust(t, os.WriteFile(log, nil, 0o600))
+	err = testRuntimeStateLoadingTheStore(t).ViewerSessionTerminalInput(t.Context(), id, "shell", client.TerminalInputBytes{Bytes: []byte("ls\n")}, server.SessionTerminalInputIdentity{})
+	commands, readErr := os.ReadFile(log)
+	liveMust(t, readErr)
+	if err == nil || strings.Contains(err.Error(), "has no live target") || len(commands) == 0 {
+		t.Errorf("terminal input to a failed session whose target was not lost: got %v after commands %q, want it to reach for the worker", err, commands)
 	}
 }
 
-func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, state core.SessionState) {
+func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log, kind string) {
 	t.Helper()
 	ctx := t.Context()
 	for _, request := range []struct {
@@ -113,16 +150,37 @@ func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, 
 			_, err := backend.pushBranch(ctx, id, "topic", &stagingCounter{controlStager: controlStager{staged: new(atomic.Int64)}})
 			return err
 		}},
+		{"new terminal", func() error {
+			_, stream, err := testRuntimeStateLoadingTheStore(t).ViewerAttachSessionTerminal(ctx, id, server.SessionTerminalAttach{Cols: 80, Rows: 24}, ctx)
+			if err == nil {
+				stream.Close()
+			}
+			return err
+		}},
+		{"terminal reattach", func() error {
+			shell := "shell"
+			_, stream, err := testRuntimeStateLoadingTheStore(t).ViewerAttachSessionTerminal(ctx, id, server.SessionTerminalAttach{Cols: 80, Rows: 24, TerminalID: &shell}, ctx)
+			if err == nil {
+				stream.Close()
+			}
+			return err
+		}},
+		{"terminal input", func() error {
+			return testRuntimeStateLoadingTheStore(t).ViewerSessionTerminalInput(ctx, id, "shell", client.TerminalInputBytes{Bytes: []byte("ls\n")}, server.SessionTerminalInputIdentity{})
+		}},
+		{"terminal end", func() error {
+			return testRuntimeStateLoadingTheStore(t).ViewerEndSessionTerminal(ctx, id, "shell")
+		}},
 	} {
 		liveMust(t, os.WriteFile(log, nil, 0o600))
 		err := request.run()
 		commands, readErr := os.ReadFile(log)
 		liveMust(t, readErr)
 		if err == nil || !strings.Contains(err.Error(), "has no live target") {
-			t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", request.name, state, err)
+			t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", request.name, kind, err)
 		}
 		if len(commands) != 0 {
-			t.Errorf("%s ran commands on the %s session's target:\n%s", request.name, state, commands)
+			t.Errorf("%s ran commands on the %s session's target:\n%s", request.name, kind, commands)
 		}
 	}
 }
@@ -334,4 +392,106 @@ func localGitCheckpointArchive(t *testing.T, sessionID string) core.CheckpointMe
 	}
 	input := controller.CheckpointArchiveInput(sessionID, 1, []checkpoint.RepositorySnapshot{repository}, []core.NativeArtifact{})
 	return controller.WriteCheckpointArchiveInput(t.TempDir(), sessionID, input)
+}
+
+// A failed session whose machine was removed from the configuration keeps
+// its locator for Resume, and the host name it records may now belong to
+// another machine. Patch and bundle exports read its checkpoint, and git
+// status, the working context, diffs, file reads, context-file reads, branch
+// pushes and the session terminal's shell are refused, none of them running
+// a command on that host. Whether the machine is configured is read when a
+// request asks, not stored, so adding the machine back makes the same
+// session's checkout readable again (#3152).
+func TestAFailedSessionReadsNoCheckoutWhileItsMachineIsRemovedFromConfiguration(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	log := filepath.Join(t.TempDir(), "commands")
+	t.Setenv("MJ_TEST_STOPPED_LOCATOR_LOG", log)
+	installWindowsOrderingSSH(t, t.TempDir(), `#!/bin/sh
+for last; do :; done
+printf '%s\n' "$last" >> "$MJ_TEST_STOPPED_LOCATOR_LOG"
+case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED ;; esac
+`)
+	workspace, err := store.CreateWorkspace("removed machine")
+	liveMust(t, err)
+	id := strings.Repeat("f", 32)
+	checkout := "/home/dev/checkout"
+	machine, err := core.NewMachineID("builder")
+	liveMust(t, err)
+	connection := core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix}
+	template := core.TargetTemplateSshBare{SSH: connection, Permissions: core.PermissionModeYolo, WorkspacePrefix: ".local/share/hel/workspaces"}
+	profile := filepath.Join(t.TempDir(), "profile")
+	configure := func(configured bool) {
+		config := core.DefaultConfig()
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profile)
+		// Removing a machine removes the runtimes on it.
+		if configured {
+			config.Machines[machine] = core.MachineSsh{SSH: connection, WorkspacePrefix: ".local/share/hel/workspaces"}
+			config.Targets["host"] = template
+		}
+		liveMust(t, config.Save())
+	}
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	session := store.CheckpointTestSession(id)
+	session.WorkspaceID = workspace.ID
+	session.State = core.SessionStateError
+	session.SetLastFailure("", "the worker stopped answering")
+	session.TargetTemplateID = "host"
+	session.MachineID = &machine
+	session.TargetRuntime = &settings
+	session.Target = core.TargetLocatorSshBare{Host: "host.test", Workspace: ".local/share/hel/workspaces/" + id}
+	session.NoGithubCredentials = true
+	session.ProjectDirectory = &checkout
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:           store.LocalBundle(checkout),
+		Identities:       map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+		PlainDirectories: []string{},
+	}
+	archive := localGitCheckpointArchive(t, id)
+	session.Checkpoint = &archive
+	liveMust(t, store.SaveSession(&session))
+	ctx := t.Context()
+	serve := func() ApiBackend {
+		return NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, delegationExports{testRuntimeStateLoadingTheStore(t)})
+	}
+
+	configure(false)
+	liveMust(t, os.WriteFile(log, nil, 0o600))
+	backend := serve()
+	patch, err := backend.exportPatch(ctx, id)
+	if err != nil {
+		t.Errorf("the patch export of a failed session whose machine was removed: %v", err)
+	} else if text := string(patch.Bytes); !strings.Contains(text, "+++ b/kept.txt") || !strings.Contains(text, "+edited after the commit") {
+		t.Errorf("the patch export lacks the checkpoint's work:\n%s", text)
+	}
+	bundle, err := backend.bundle(ctx, id)
+	if err != nil {
+		t.Errorf("the bundle export of a failed session whose machine was removed: %v", err)
+	} else if bundle.Repository != "project" || !bytes.HasPrefix(bundle.Bytes, []byte("# v2 git bundle")) {
+		t.Errorf("the bundle export is not the checkpoint's: repository %q, %d bytes", bundle.Repository, len(bundle.Bytes))
+	}
+	_, statusErr := backend.SessionGitStatus(ctx, id)
+	_, workingErr := backend.SessionWorkingContext(ctx, id)
+	for name, err := range map[string]error{"git status": statusErr, "working context": workingErr} {
+		if err == nil || !strings.Contains(err.Error(), "has no live target") {
+			t.Errorf("%s of a failed session whose machine was removed: got %v, want the no-live-target refusal", name, err)
+		}
+	}
+	commands, err := os.ReadFile(log)
+	liveMust(t, err)
+	if len(commands) != 0 {
+		t.Errorf("requests for a failed session whose machine was removed ran commands on its old host:\n%s", commands)
+	}
+	refusesEveryCheckoutRead(t, backend, id, log, "failed (machine removed)")
+
+	configure(true)
+	liveMust(t, os.WriteFile(log, nil, 0o600))
+	backend = serve()
+	_, err = backend.diff(ctx, id, server.DiffOptions{})
+	commands, readErr := os.ReadFile(log)
+	liveMust(t, readErr)
+	if (err != nil && strings.Contains(err.Error(), "has no live target")) || len(commands) == 0 {
+		t.Errorf("a diff after the machine was added back: got %v after commands %q, want it to reach the session's host", err, commands)
+	}
 }

@@ -66,6 +66,7 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // session's own roots (core.SessionRecord.WorkspaceRoots), which its
 // sub-agents, oracle and reviewers borrow. BundleID and HasAdditionalMounts
 // describe a new session's workspace; they are empty for every other host.
+// Only directories that the selected target attaches count as roots.
 // Placed, when set, is the launch site and workspace already resolved for a
 // Move, and the check reads it instead of looking anything up again.
 type CandidateHost struct {
@@ -76,6 +77,10 @@ type CandidateHost struct {
 	TargetTemplateID    string
 	BundleID            string
 	HasAdditionalMounts bool
+	// NoGithubCredentials is the GitHub credential policy the request asks
+	// for the session it launches, on top of the policy SessionID's record
+	// holds (LaunchSite.NoGithubCredentials).
+	NoGithubCredentials bool
 }
 
 // PlacedHost is a launch and workspace resolved from one snapshot.
@@ -87,13 +92,14 @@ type PlacedHost struct {
 }
 
 // NewSessionHost is the host of a new session launched on target with bundle
-// and mounts. A session that works in directory (a bare target) opens that
-// folder, not the bundle, as registration does.
-func NewSessionHost(target, bundle string, directory *string, mounts []core.AdditionalMount) CandidateHost {
+// and mounts, asking to withhold GitHub credentials when noGithubCredentials.
+// A session that works in directory (a bare target) opens that folder, not
+// the bundle, as registration does.
+func NewSessionHost(target, bundle string, directory *string, mounts []core.AdditionalMount, noGithubCredentials bool) CandidateHost {
 	if directory != nil {
 		bundle = ""
 	}
-	return CandidateHost{TargetTemplateID: target, BundleID: bundle, HasAdditionalMounts: len(mounts) > 0}
+	return CandidateHost{TargetTemplateID: target, BundleID: bundle, HasAdditionalMounts: len(mounts) > 0, NoGithubCredentials: noGithubCredentials}
 }
 
 // Bundle is the configured bundle the host's new session works in, or nil
@@ -119,7 +125,7 @@ type SubagentBackend interface {
 	// for the person who asked.
 	CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (InnerResult[core.CreatedProject, core.Refusal], error)
 	PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error)
-	PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
+	PreflightResume(ctx context.Context, sessionID string, profileID *string, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
 	CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (InnerResult[core.PathCompletion, string], error)
 	// DiscoverProjects, ProjectCatalog, ContainerUpgradePreview,
 	// ResolveSuspendBlockers and SuspendPreflight answer a refusal the
@@ -219,6 +225,8 @@ type SubagentBackend interface {
 	// This is independent of the enabled profile set available for sub-agent
 	// use.
 	SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error)
+	// ReplaySubagent returns (nil, nil) when the key has no registration.
+	ReplaySubagent(ctx context.Context, parentSessionID string, kind core.SubagentKind, requestKey string) (*core.SubagentRecord, error)
 	StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
 	ListSubagents(ctx context.Context, parentSessionID string) ([]core.SubagentRecord, error)
 	// SubagentHandedBack is whether a sub-agent child has handed back its
@@ -397,7 +405,7 @@ func (SubagentBackendDefaults) PreflightNew(ctx context.Context, request client.
 	return InnerResult[client.PreflightNew, PreflightFailure]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error) {
+func (SubagentBackendDefaults) PreflightResume(ctx context.Context, sessionID string, profileID *string, targetID string) (InnerResult[PreflightResume, PreflightFailure], error) {
 	return InnerResult[PreflightResume, PreflightFailure]{}, controllerUnavailable()
 }
 
@@ -552,6 +560,10 @@ func (SubagentBackendDefaults) CachedModelEfforts(profile, model string) *[]core
 
 func (SubagentBackendDefaults) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("session profile selection is unavailable")
+}
+
+func (SubagentBackendDefaults) ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error) {
+	return nil, errors.New("sub-agent creation is unavailable")
 }
 
 func (SubagentBackendDefaults) StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {

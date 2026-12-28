@@ -67,6 +67,10 @@ func TestLinkedWorktreesInsideACloneSurviveARecoveryCopy(t *testing.T) {
 	// A locked lane, and a registered lane whose directory is gone.
 	gitLine(repository, "worktree", "add", ".mj/lanes/l", "-b", "lane-l")
 	gitLine(repository, "worktree", "lock", "--reason", "busy", ".mj/lanes/l")
+	// Git keeps the reason as the bytes it was given, which need not be
+	// UTF-8 (#3412).
+	lockFile := filepath.Join(gitLine(filepath.Join(repository, ".mj/lanes/l"), "rev-parse", "--path-format=absolute", "--git-dir"), "locked")
+	checkpointWriteFile(t, lockFile, []byte("busy caf\xe9\n"))
 	gitLine(repository, "worktree", "add", ".mj/lanes/x", "-b", "lane-x")
 	checkpointNoError(t, os.RemoveAll(filepath.Join(repository, ".mj/lanes/x")))
 	checkpointWriteFile(t, filepath.Join(repository, "keep.txt"), []byte("untracked in the main checkout\n"))
@@ -143,7 +147,7 @@ func TestLinkedWorktreesInsideACloneSurviveARecoveryCopy(t *testing.T) {
 		reason := strings.TrimRight(string(body), " \t\r\n")
 		return &reason
 	}
-	if reason := lock(filepath.Join(restored, ".mj/lanes/l")); reason == nil || *reason != "busy" {
+	if reason := lock(filepath.Join(restored, ".mj/lanes/l")); reason == nil || *reason != "busy caf\uFFFD" {
 		t.Fatalf("lock reason = %v", reason)
 	}
 	if reason := lock(filepath.Join(restored, ".mj/lanes/d")); reason != nil {
@@ -427,7 +431,7 @@ func copyArchiveWithSchema(t testing.TB, source string, destination string, sche
 func copyArchiveWithCanonicalSession(t testing.TB, source string, destination string, canonicalSession *core.CanonicalSessionSnapshot) {
 	t.Helper()
 	entries := readZipTestEntries(t, source)
-	canonicalBody := checkpointMust(checkpointMarshalPretty(canonicalSession))(t)
+	canonicalBody := checkpointMust(core.SerdeJSONPretty(canonicalSession))(t)
 	digest := sha256.Sum256(canonicalBody)
 	canonicalSha := core.LowerHex(digest[:])
 	for i := range entries {
@@ -798,45 +802,6 @@ func TestRawProjectWithoutGitMetadataFailsCheckpointExport(t *testing.T) {
 }
 
 // Hard-won: bd5c08f6: a slow export gave no phase timing in daemon logs.
-func TestExportReportsPhaseTimingsToTheController(t *testing.T) {
-	t.Parallel()
-	temp := t.TempDir()
-	spec, _ := checkpointFixture(t, temp)
-	gitRunner := recordingGitForwarding()
-
-	exported := checkpointMust(ExportCheckpointWithGit(&spec, gitRunner))(t)
-
-	timings := exported.Timings
-	if timings == nil {
-		t.Fatal("export reports its phase timings")
-	}
-	if timings.TotalMs < max(timings.NativeMs, timings.RepositoriesMs, timings.ArchiveMs) {
-		t.Fatalf("timings = %+v", *timings)
-	}
-}
-
-func TestTargetCheckpointFromAWorkerWithoutTimingsStillDecodes(t *testing.T) {
-	t.Parallel()
-	var target TargetCheckpoint
-	checkpointNoError(t, json.Unmarshal([]byte(`{
-		"path": "/worker/checkpoint.hel.zip",
-		"sha256": "abc",
-		"event_frontier": 7,
-		"event_frontier_digest": "def"
-	}`), &target))
-
-	if target.Timings != nil {
-		t.Fatalf("timings = %+v", *target.Timings)
-	}
-	// The field is also absent from the wire form when nothing measured it.
-	encoded := checkpointMust(checkpointMarshal(target))(t)
-	var members map[string]json.RawMessage
-	checkpointNoError(t, json.Unmarshal(encoded, &members))
-	if _, ok := members["timings"]; ok {
-		t.Fatalf("encoded = %s", encoded)
-	}
-}
-
 func TestCheckpointWireRequiresTheNewCaptureModeAndRejectsLegacyFields(t *testing.T) {
 	t.Parallel()
 	var legacy CheckpointRepositorySpec
@@ -864,17 +829,6 @@ func TestCheckpointWireRequiresTheNewCaptureModeAndRejectsLegacyFields(t *testin
 		"session_delta": true
 	}`), &mixed); err == nil {
 		t.Fatal("a spec with a legacy field decoded")
-	}
-
-	// The compatibility reset does not reinterpret the old event frontier.
-	var target TargetCheckpoint
-	if err := json.Unmarshal([]byte(`{
-		"path": "/worker/checkpoint.hel.zip",
-		"sha256": "abc",
-		"event_sequence": 7,
-		"full_history_fallbacks": ["app"]
-	}`), &target); err == nil {
-		t.Fatal("a legacy target checkpoint decoded")
 	}
 
 	restore := map[string]any{
@@ -1894,8 +1848,8 @@ func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *
 	for _, test := range []struct {
 		name string
 		// atTarget puts the rebase in the registration of the worktree being
-		// restored, whose directory is then gone; Git's `worktree add -f`
-		// replaces that registration.
+		// restored, whose directory is then gone; the restore replaces that
+		// registration.
 		atTarget bool
 	}{
 		{name: "another worktree", atTarget: false},
@@ -1925,6 +1879,7 @@ func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *
 			if got, err := os.ReadFile(headName); err != nil || strings.TrimSpace(string(got)) != "refs/heads/"+branch {
 				t.Fatalf("rebase-merge/head-name = %q, %v", got, err)
 			}
+			checkpointNoError(t, forgetMissingLinkedWorktrees(SystemGit{}, repo, nil, []LinkedWorktreeSnapshot{lane}))
 			notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repo, []LinkedWorktreeSnapshot{lane}))(t)
 			if gitLine(restored, "rev-parse", "HEAD") != head {
 				t.Fatal("expected the saved commit")
@@ -1942,5 +1897,267 @@ func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *
 				t.Fatal("expected a detached HEAD")
 			}
 		})
+	}
+}
+
+// A branch can be held under another name: through a symbolic ref among the
+// branches, by the main checkout as well as by a linked worktree, and by a
+// rebase or bisect. Git 2.43's `worktree add` follows a symbolic ref and
+// adds a worktree on the branch it names without checking that branch, so
+// the restore must see the holder itself (#3433).
+func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsHeldUnderAnotherName(t *testing.T) {
+	t.Parallel()
+	commit := func(repository string) {
+		checkpointWriteFile(t, filepath.Join(repository, "README.md"), []byte("session"))
+		gitLine(repository, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "session")
+	}
+	for _, test := range []struct {
+		name string
+		// setup holds a branch in repo, whose main checkout is on base, and
+		// returns the saved worktree's branches: a second one is restored
+		// after the first in the same pass.
+		setup func(t *testing.T, repo, base string) []string
+		// attached is the branch each restored worktree is on, "" when it is
+		// detached.
+		attached []string
+	}{
+		{name: "main checkout through a symbolic ref", setup: func(t *testing.T, repo, base string) []string {
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/"+base)
+			return []string{"lane"}
+		}, attached: []string{""}},
+		{name: "another worktree through a symbolic ref", setup: func(t *testing.T, repo, base string) []string {
+			gitLine(repo, "worktree", "add", "-b", "held", filepath.Join(t.TempDir(), "holder"))
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/held")
+			return []string{"lane"}
+		}, attached: []string{""}},
+		{name: "another worktree on a symbolic ref", setup: func(t *testing.T, repo, base string) []string {
+			holder := filepath.Join(t.TempDir(), "holder")
+			gitLine(repo, "worktree", "add", "-b", "lane", holder)
+			gitLine(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/lane")
+			gitLine(holder, "symbolic-ref", "HEAD", "refs/heads/alias")
+			return []string{"lane"}
+		}, attached: []string{""}},
+		{name: "chained symbolic refs", setup: func(t *testing.T, repo, base string) []string {
+			gitLine(repo, "symbolic-ref", "refs/heads/middle", "refs/heads/"+base)
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/middle")
+			return []string{"lane"}
+		}, attached: []string{""}},
+		{name: "another worktree rebasing through a symbolic ref", setup: func(t *testing.T, repo, base string) []string {
+			holder := filepath.Join(t.TempDir(), "holder")
+			gitLine(repo, "worktree", "add", "-b", "held", holder)
+			commit(holder)
+			stopSessionRebaseOnConflict(t, holder)
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/held")
+			return []string{"lane"}
+		}, attached: []string{""}},
+		{name: "main checkout rebasing through a symbolic ref", setup: func(t *testing.T, repo, base string) []string {
+			commit(repo)
+			stopSessionRebaseOnConflict(t, repo)
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/"+base)
+			return []string{"lane"}
+		}, attached: []string{""}},
+		{name: "main checkout bisecting through a symbolic ref", setup: func(t *testing.T, repo, base string) []string {
+			gitLine(repo, "bisect", "start")
+			gitLine(repo, "checkout", "--detach")
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/"+base)
+			return []string{"lane"}
+		}, attached: []string{""}},
+		{name: "a worktree restored earlier in the pass", setup: func(t *testing.T, repo, base string) []string {
+			gitLine(repo, "branch", "one")
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/one")
+			return []string{"one", "lane"}
+		}, attached: []string{"one", ""}},
+		// Git adds the worktree on the branch the symbolic ref names.
+		{name: "a symbolic ref to a branch no worktree holds", setup: func(t *testing.T, repo, base string) []string {
+			gitLine(repo, "branch", "other")
+			gitLine(repo, "symbolic-ref", "refs/heads/lane", "refs/heads/other")
+			return []string{"lane"}
+		}, attached: []string{"other"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			spec, _ := checkpointFixture(t, t.TempDir())
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			base := gitLine(repo, "branch", "--show-current")
+			branches := test.setup(t, repo, base)
+			var lanes []LinkedWorktreeSnapshot
+			for index, branch := range branches {
+				lanes = append(lanes, LinkedWorktreeSnapshot{Metadata: core.LinkedWorktreeMetadata{
+					Path:       fmt.Sprintf(".mj/lanes/%c", 'a'+index),
+					Branch:     &branch,
+					HeadCommit: gitLine(repo, "rev-parse", "refs/heads/"+branch),
+				}})
+			}
+			notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repo, lanes))(t)
+			detached := 0
+			for index, lane := range lanes {
+				restored := filepath.Join(repo, lane.Metadata.Path)
+				if gitLine(restored, "rev-parse", "HEAD") != lane.Metadata.HeadCommit {
+					t.Fatalf("%s: expected the saved commit", lane.Metadata.Path)
+				}
+				if got := gitLine(restored, "branch", "--show-current"); got != test.attached[index] {
+					t.Fatalf("%s is on %q, want %q", lane.Metadata.Path, got, test.attached[index])
+				}
+				if test.attached[index] == "" {
+					detached++
+				}
+			}
+			if len(notices) != detached || slices.ContainsFunc(notices, func(notice string) bool {
+				return strings.Contains(notice, "the branch is checked out in another worktree")
+			}) != (detached > 0) {
+				t.Fatalf("notices = %q", notices)
+			}
+			// No branch is checked out twice.
+			seen := map[string]bool{}
+			for line := range strings.SplitSeq(gitLine(repo, "worktree", "list", "--porcelain"), "\n") {
+				if branch, ok := strings.CutPrefix(line, "branch "); ok {
+					if seen[branch] {
+						t.Fatalf("%s is checked out in two worktrees", branch)
+					}
+					seen[branch] = true
+				}
+			}
+		})
+	}
+}
+
+// registrationsAt lists the registrations in repository's common Git
+// directory whose worktree is at path, which may be gone.
+func registrationsAt(t *testing.T, repository string, path string) []string {
+	t.Helper()
+	common := gitLine(repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	want := checkpointMust(physicalPath(path))(t)
+	var found []string
+	for _, admin := range checkpointMust(filepath.Glob(filepath.Join(common, "worktrees", "*")))(t) {
+		named := strings.TrimSpace(string(checkpointReadFile(t, filepath.Join(admin, "gitdir"))))
+		if !filepath.IsAbs(named) {
+			named = filepath.Join(admin, named)
+		}
+		if got := checkpointMust(physicalPath(filepath.Dir(named)))(t); core.HostPathEqual(got, want) {
+			found = append(found, admin)
+		}
+	}
+	return found
+}
+
+// A restore in place adds linked worktrees at paths whose old registrations
+// are still there. When the folder above one is gone too, Git 2.43's
+// `worktree add -f` does not find that registration and adds a second one,
+// and `git worktree prune` then removes the live one as a duplicate (#3264).
+// All are removed before the first is added, so none holds a branch another
+// takes, and a refusal for one leaves them all.
+func TestAnInPlaceLinkedWorktreeRestoreReplacesTheStaleRegistrationsAtItsPaths(t *testing.T) {
+	t.Parallel()
+	session := "session-3264"
+	for _, name := range []string{"parent present", "missing parent", "locked", "swapped branches", "live worktree", "submodules"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			spec, _ := checkpointFixture(t, t.TempDir())
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			head := gitLine(repo, "rev-parse", "HEAD")
+			paths, branches := []string{".mj/lanes/a", ".mj/lanes/b"}, []string{"one", "two"}
+			var lanes []LinkedWorktreeSnapshot
+			var restored, admins []string
+			for index, path := range paths {
+				directory := filepath.Join(repo, path)
+				gitLine(repo, "worktree", "add", "-b", branches[index], directory)
+				restored = append(restored, directory)
+				admins = append(admins, registrationsAt(t, repo, directory)[0])
+				branch := branches[index]
+				if name == "swapped branches" {
+					branch = branches[1-index]
+				}
+				lanes = append(lanes, LinkedWorktreeSnapshot{Metadata: core.LinkedWorktreeMetadata{Path: path, Branch: &branch, HeadCommit: head}})
+			}
+			// A registration at a path the snapshot does not restore stays.
+			other := filepath.Join(repo, ".mj/lanes/other")
+			gitLine(repo, "worktree", "add", "--detach", other)
+			otherAdmin := registrationsAt(t, repo, other)[0]
+			switch name {
+			case "locked":
+				gitLine(repo, "worktree", "lock", "--reason", "kept", restored[0])
+			case "submodules":
+				checkpointMkdirAll(t, filepath.Join(admins[1], "modules"))
+			}
+			switch name {
+			case "parent present":
+				for _, directory := range restored {
+					checkpointNoError(t, os.RemoveAll(directory))
+				}
+			case "live worktree":
+			default:
+				checkpointNoError(t, os.RemoveAll(filepath.Join(repo, ".mj")))
+			}
+
+			err := forgetMissingLinkedWorktrees(SystemGit{}, repo, &session, lanes)
+			if err == nil {
+				_, err = restoreLinkedWorktrees(SystemGit{}, repo, lanes)
+			}
+			if name == "submodules" {
+				modules := filepath.Join(admins[1], "modules")
+				if err == nil || !strings.Contains(err.Error(), modules) {
+					t.Fatalf("expected an error naming %s, got %v", modules, err)
+				}
+				for index, directory := range restored {
+					if got := registrationsAt(t, repo, directory); !slices.Equal(got, []string{admins[index]}) {
+						t.Fatalf("registrations at %s = %q after the refusal", directory, got)
+					}
+				}
+				if !checkpointExists(modules) || checkpointExists(restored[0]) {
+					t.Fatal("the refusal changed a worktree")
+				}
+				return
+			}
+			checkpointNoError(t, err)
+			for index, directory := range restored {
+				if got := registrationsAt(t, repo, directory); len(got) != 1 {
+					t.Fatalf("registrations at %s = %q", directory, got)
+				} else if name == "live worktree" && got[0] != admins[index] {
+					t.Fatalf("the live registration %s was replaced by %s", admins[index], got[0])
+				}
+			}
+			if got := registrationsAt(t, repo, other); !slices.Equal(got, []string{otherAdmin}) {
+				t.Fatalf("registrations at %s = %q", other, got)
+			}
+			if name != "live worktree" {
+				ref := "refs/mj/recovery/" + session + "/" + head
+				if got := gitLine(repo, "for-each-ref", "--format=%(objectname)", ref); got != head {
+					t.Fatalf("%s = %q, want %s", ref, got, head)
+				}
+			}
+			gitLine(repo, "worktree", "prune")
+			for index, directory := range restored {
+				if got := gitLine(directory, "branch", "--show-current"); got != *lanes[index].Metadata.Branch {
+					t.Fatalf("%s branch = %q, want %s", directory, got, *lanes[index].Metadata.Branch)
+				}
+				if got := gitLine(directory, "rev-parse", "--path-format=absolute", "--git-common-dir"); !checkpointMust(sameDirectory(got, filepath.Join(repo, ".git")))(t) {
+					t.Fatalf("%s repository = %s", directory, got)
+				}
+			}
+		})
+	}
+}
+
+func TestRelaySeedPreservesPendingPlanDecision(t *testing.T) {
+	harness := core.HarnessKindCodex
+	var snapshot core.CanonicalSessionSnapshot
+	snapshot.EventFrontierDigest = core.RelayEventGenesisDigest
+	for _, pending := range []core.PlanRequirement{core.AskPlan, core.AskPlanUnavailable} {
+		snapshot.Session.Configuration.Values = map[string]any{
+			core.PlanRecoveryID:       string(pending),
+			harness.PlanSelectorKey(): harness.PlanModeID(),
+			"model":                   "saved",
+		}
+		for _, continuity := range []bool{true, false} {
+			seed := checkpointMust(RelaySeedForRestore(&snapshot, harness, continuity, QueueRestorePolicyRestore))(t)
+			want := map[string]string{core.PlanRecoveryID: string(core.AskPlan)}
+			if continuity {
+				want[core.PlanRecoveryID] = string(pending)
+				want["model"] = "saved"
+			}
+			if !reflect.DeepEqual(seed.AcceptedConfig, want) {
+				t.Fatalf("pending=%s continuity=%t: accepted config = %v, want %v", pending, continuity, seed.AcceptedConfig, want)
+			}
+		}
 	}
 }

@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -23,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // Hard-won: 8bf21ad0: A definite relay refusal must not return as an unconfirmed delivery or leak its error chain.
@@ -1208,4 +1212,197 @@ func TestRetiredCpuProducersCannotEraseOrOverwriteTheirReplacement(t *testing.T)
 	if !table.IsEmpty() {
 		t.Fatalf("cpu table = %d entries, want none", table.Len())
 	}
+}
+
+// A worker commits a mode restatement (core.ModeRestatements) with the event
+// that needs it, but the daemon applies the journal in transport pages and in
+// bounded projection transactions. A durable projection that holds the event
+// without its restatement loses Plan, and a mirror restore from it runs
+// queued prompts outside Plan (#3195). Neither cut may separate them.
+func TestProjectionNeverHoldsAnEventWithoutItsModeRestatement(t *testing.T) {
+	const child = "MJ_TEST_MODE_RESTATEMENT_CUT_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestProjectionNeverHoldsAnEventWithoutItsModeRestatement")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	relay, err := worker.DurableRelayOpen(t.TempDir(), core.LeasedRelaySession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Shutdown()
+	record := func(observation core.RelayObservation) uint64 {
+		t.Helper()
+		ordinal, err := relay.RecordObservation(observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ordinal
+	}
+	// A catalogue that does not carry the mode selector, as Grok's does not
+	// carry its set_mode Plan: the worker restates mode=plan after it.
+	dropCatalogue := func() uint64 {
+		t.Helper()
+		ordinal, err := relay.RecordSessionUpdate(acpschema.SessionUpdate{
+			Kind:               acpschema.SessionUpdateKindConfigOptionUpdate,
+			ConfigOptionUpdate: &acpschema.ConfigOptionUpdate{ConfigOptions: []acpschema.SessionConfigOption{}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ordinal
+	}
+	padTo := func(last uint64) {
+		t.Helper()
+		for ordinal := uint64(0); ordinal < last; {
+			ordinal = record(core.RelayObservationWarning{Message: "filler"})
+		}
+	}
+	record(core.RelayObservationConfigurationUpdated{Key: "mode", Value: "plan"})
+	// The first catalogue ends the first projection transaction of a page
+	// read from the start; its restatement opens the second.
+	padTo(projectionTransactionEventBudget - 1)
+	firstCatalogue := dropCatalogue()
+	padTo(firstCatalogue + 5)
+	secondCatalogue := dropCatalogue()
+	padTo(secondCatalogue + 5)
+	thirdCatalogue := dropCatalogue()
+	padTo(thirdCatalogue + 3)
+	events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events[0].Ordinal != 1 {
+		t.Fatalf("the journal starts at %d", events[0].Ordinal)
+	}
+	restated := core.RelayObservationConfigurationUpdated{Key: "mode", Value: "plan"}
+	for _, owner := range []uint64{firstCatalogue, secondCatalogue, thirdCatalogue} {
+		if events[owner].Observation != restated {
+			t.Fatalf("event %d is not the restatement of %d: %#v", owner+1, owner, events[owner].Observation)
+		}
+	}
+	if firstCatalogue != projectionTransactionEventBudget {
+		t.Fatalf("the first catalogue is at %d, not at the end of the first projection transaction", firstCatalogue)
+	}
+	cursor := func(event *core.RelayEvent) core.RelayCursor {
+		return core.RelayCursor{Ordinal: event.Ordinal, Digest: event.Digest}
+	}
+	frontier := cursor(&events[len(events)-1])
+	session := &StandaloneSession{Materialized: core.MaterializedSessionEmpty(core.LeasedRelaySession),
+		Operational: core.NewSharedSnapshot(core.RelayOperationalState{})}
+	// durablePlan is what a mirror restore reads: the stored projection.
+	durablePlan := func(cut string) {
+		t.Helper()
+		stored, err := store.LoadMaterializedSession(core.LeasedRelaySession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode, ok := stored.Configuration.Values["mode"]; !ok || mode != "plan" {
+			t.Errorf("%s: the projection stored through %d holds mode %v (%t), the worker holds plan",
+				cut, stored.AppliedEventOrdinal, mode, ok)
+		}
+	}
+
+	// A page that applies in two transactions and fails in the second, as when
+	// the worker host is lost while the daemon writes it. Skipping the event
+	// after the first restatement breaks the second transaction.
+	interrupted := RelayEventPage{
+		Events:         append(slices.Clone(events[:firstCatalogue+1]), events[firstCatalogue+2]),
+		ThroughOrdinal: events[firstCatalogue+2].Ordinal,
+		ThroughDigest:  events[firstCatalogue+2].Digest,
+	}
+	if _, err := session.ApplyEventPage(t.Context(), interrupted); err == nil {
+		t.Fatal("a page that skips an event applied")
+	}
+	durablePlan("after a failed projection transaction")
+
+	// Transport pages that end short of the frontier: at the second
+	// catalogue, before the restatement the worker committed with it; at
+	// that catalogue's restatement, which a page of nothing else keeps; and at
+	// the third catalogue's restatement.
+	for _, c := range []struct {
+		cut, through uint64
+	}{
+		{secondCatalogue, secondCatalogue - 1},
+		{secondCatalogue + 1, secondCatalogue + 1},
+		{thirdCatalogue + 1, thirdCatalogue - 1},
+	} {
+		previous := core.RelayCursor{Ordinal: session.Materialized.AppliedEventOrdinal, Digest: session.Materialized.AppliedEventDigest}
+		page, err := ClipCatchUpPage(RelayEventPage{Events: events[previous.Ordinal:c.cut],
+			ThroughOrdinal: c.cut, ThroughDigest: events[c.cut-1].Digest}, &previous, &frontier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.ThroughOrdinal != c.through {
+			t.Errorf("a page cut after %d is applied through %d, not %d", c.cut, page.ThroughOrdinal, c.through)
+		}
+		if _, err := session.ApplyEventPage(t.Context(), page); err != nil {
+			t.Fatal(err)
+		}
+		durablePlan(fmt.Sprintf("after a transport page cut after %d", c.cut))
+	}
+
+	previous := core.RelayCursor{Ordinal: session.Materialized.AppliedEventOrdinal, Digest: session.Materialized.AppliedEventDigest}
+	page, err := ClipCatchUpPage(RelayEventPage{Events: events[previous.Ordinal:],
+		ThroughOrdinal: frontier.Ordinal, ThroughDigest: frontier.Digest}, &previous, &frontier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.ApplyEventPage(t.Context(), page); err != nil {
+		t.Fatal(err)
+	}
+	durablePlan("at the frontier")
+
+	// Mode values the worker stated one by one, each its own commit, end any
+	// restatement group, so neither cut may move by more than
+	// len(core.SessionModeKeys) events across such a run.
+	record(core.RelayObservationWarning{Message: "before the run"})
+	record(core.RelayObservationWarning{Message: "before the run"})
+	run := 2 * projectionTransactionEventBudget
+	for range run {
+		record(restated)
+	}
+	record(core.RelayObservationWarning{Message: "after the run"})
+	events, err = relay.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontier = cursor(&events[len(events)-1])
+	runStart := session.Materialized.AppliedEventOrdinal
+	previous = core.RelayCursor{Ordinal: runStart, Digest: session.Materialized.AppliedEventDigest}
+	cut := runStart + 50
+	page, err = ClipCatchUpPage(RelayEventPage{Events: events[runStart:cut],
+		ThroughOrdinal: cut, ThroughDigest: events[cut-1].Digest}, &previous, &frontier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := cut - page.ThroughOrdinal; held > uint64(len(core.SessionModeKeys)) {
+		t.Errorf("a page inside a run of stated modes held back %d events", held)
+	}
+	if _, err := session.ApplyEventPage(t.Context(), page); err != nil {
+		t.Fatal(err)
+	}
+	// A page inside the run that fails after its first transaction: that
+	// transaction stays durable and ends within the bound.
+	start := session.Materialized.AppliedEventOrdinal
+	skip := start + uint64(projectionTransactionEventBudget) + 10
+	broken := RelayEventPage{
+		Events:         append(slices.Clone(events[start:skip]), events[skip+1]),
+		ThroughOrdinal: events[skip+1].Ordinal,
+		ThroughDigest:  events[skip+1].Digest,
+	}
+	if _, err := session.ApplyEventPage(t.Context(), broken); err == nil {
+		t.Fatal("a page that skips an event applied")
+	}
+	stored, err := store.LoadMaterializedSession(core.LeasedRelaySession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied := stored.AppliedEventOrdinal - start; applied < uint64(projectionTransactionEventBudget) ||
+		applied > uint64(projectionTransactionEventBudget+len(core.SessionModeKeys)) {
+		t.Errorf("the first transaction inside a run of stated modes applied %d events", applied)
+	}
+	durablePlan("inside a run of stated modes")
 }

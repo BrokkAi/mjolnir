@@ -12,6 +12,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -132,9 +133,9 @@ func (d *DashboardState) OperatorAwayRequestFinished(away bool, revision uint64,
 			d.operatorPresence = OperatorPresenceAway{Revision: revision, Dialog: newAwayDialog()}
 		}
 		if away {
-			d.SetFailureNotice(l10n.F("Could not enter AFK mode: %v", err))
+			d.SetFailureNotice(l10n.F("Could not enter AFK mode: %v", client.FailureText(err)))
 		} else {
-			d.SetFailureNotice(l10n.F("Could not leave AFK mode: %v", err))
+			d.SetFailureNotice(l10n.F("Could not leave AFK mode: %v", client.FailureText(err)))
 		}
 	}
 	// Replies cannot replace the versioned feed: a later presence revision

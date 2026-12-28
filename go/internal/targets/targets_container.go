@@ -302,7 +302,7 @@ func hasManagedTemporaryVolume(mounts []containerInspectedMount, container strin
 // all Podman workspace policies and Docker attachment launches. Storage is
 // released only after its owning container has been removed.
 
-var temporaryVolumeFunctions = `
+var temporaryVolumeFunctions = resourceExistsScript + `
 prepare_temporary_volume() {
     [ -n "$temporary_volume" ] || return 0
     if ! identity=$("$engine" volume inspect --format '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}' "$temporary_volume" 2>/dev/null); then
@@ -324,8 +324,9 @@ remove_temporary_volume() {
             return 1
         }
         "$engine" volume rm --force "$temporary_volume" >/dev/null
-    else
-        "$engine" info >/dev/null
+    elif ! resource_absent "$engine" volume "$temporary_volume"; then
+        echo "could not determine whether $engine temporary volume $temporary_volume exists" >&2
+        return 1
     fi
 }
 remove_failed_container() {
@@ -335,8 +336,9 @@ remove_failed_container() {
             return 1
         }
         "$engine" rm --force "$container" >/dev/null
-    else
-        "$engine" info >/dev/null
+    elif ! resource_absent "$engine" container "$container"; then
+        echo "could not determine whether $engine container $container exists" >&2
+        return 1
     fi
 }
 after_container_started() { :; }
@@ -688,8 +690,9 @@ remove_helper() {
             return 1
         }
         docker rm --force "$helper" >/dev/null
-    else
-        docker info >/dev/null
+    elif ! resource_absent docker container "$helper"; then
+        echo "could not determine whether Docker attachment helper $helper exists" >&2
+        return 1
     fi
 }
 cleanup() {

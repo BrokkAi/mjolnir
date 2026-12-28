@@ -5,6 +5,7 @@ import { hasStartupAttention } from '../../../stores/selectors';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, liveRow, priorityActivity, priorityNotifications, priorityItem, snapshot } from '../../../test-utils';
+import { InlineElicitationCard } from '../InlineElicitationCard';
 import NotificationsView from '../NotificationsView';
 import { ToastContainer } from '../../../components/shell/ToastContainer';
 
@@ -697,4 +698,29 @@ it.each([
   expect(action).toBeDefined();
   if (action?.action !== 'prompt') throw new Error('missing prompt');
   expect(action.dismiss_priority_item).toBe(dismiss ? id : undefined);
+});
+
+it.each([
+  [{ container_upgrade: 'held' }, 'Failed', /Only Destroy can go on/],
+  [{ failed_destroy: true, transition_failure: 'destroying' }, 'Failed', /Destroy failed/],
+  [{ failed_destroy: true, transition: 'destroying' }, 'Destroying', /Destroying/],
+  [{ failed_destroy: true, transition: 'stopping' }, 'Stopping', /Stopping/],
+  [{ container_upgrade: 'held', transition: 'destroying' }, 'Destroying', /Destroying/],
+  [{ container_upgrade: 'committed', transition: 'moving' }, 'A container upgrade is in progress.', /upgrade is in progress/],
+] as const)('explains the recovery hold %j instead of asking for Resume to answer', (verdict, status, message) => {
+  const held = liveRow('s1', {
+    lifecycle: 'failed',
+    state: 'error',
+    capabilities: { ...row.capabilities, open: false, resume: false, read_history: false },
+    verdict: { ...row.verdict, ...verdict },
+    pending_elicitations: [{ id: 'q1', message: 'Choose one', fields: [] }],
+  });
+  useSessionStore.getState().applySnapshot(snapshot([held]));
+  render(<InlineElicitationCard row={held} />);
+  expect(screen.getByText(status, { selector: 'span', exact: false })).toBeInTheDocument();
+  expect(screen.getByText(message, { selector: 'p' })).toBeInTheDocument();
+  const active = 'transition' in verdict;
+  expect(screen.getByRole('button', { name: active ? 'Details' : 'Recovery options' })).toBeInTheDocument();
+  if (active) expect(screen.queryByText(/failed|Choose Destroy|Only Destroy|Retry the upgrade/i)).toBeNull();
+  expect(screen.queryByText('Resume the session to answer.')).toBeNull();
 });

@@ -434,13 +434,17 @@ func message(ctx context.Context, args messageArgs) error {
 	if args.json {
 		return printJSON(response)
 	}
+	recipient := response.SessionID
+	if response.SessionTitle != nil {
+		recipient += " (" + core.RustDebugString(*response.SessionTitle) + ")"
+	}
 	switch {
 	case response.TurnID != nil && fromTheUser:
 		fmt.Printf("turn %d\n", *response.TurnID) //l10n:ignore the documented answer of `mj message` that callers read; `--json` is the structured form
 	case response.TurnID != nil:
-		printReportLine(l10n.F("message queued for session %s as turn %d", response.SessionID, *response.TurnID))
+		printReportLine(l10n.F("message queued for session %s as turn %d", recipient, *response.TurnID))
 	default:
-		printReportLine(l10n.F("message queued for session %s", response.SessionID))
+		printReportLine(l10n.F("message queued for session %s", recipient))
 	}
 	return nil
 }
@@ -1839,9 +1843,14 @@ func quickBundleForDirectory(ctx context.Context, directory string) (string, err
 	if err != nil {
 		return "", err
 	}
-	created, err := api.CreateProject(ctx, []string{directory})
+	created, notice, err := api.CreateProject(ctx, []string{directory})
 	if err != nil {
 		return "", err
+	}
+	if notice != nil && *notice != "" {
+		if err := writeStartNotice(os.Stderr, *notice); err != nil {
+			return "", err
+		}
 	}
 	return created.BundleID, nil
 }
@@ -3559,7 +3568,7 @@ func formatDryRunOperations(preflight *core.SuspendPreflight) string {
 	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 		out.WriteString(l10n.T("in-progress operations (would not be kept):") + "\n")
 		for _, operation := range operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
+			fmt.Fprintf(&out, "  - %s\n", operation.DisplayName())
 		}
 	}
 	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
@@ -3655,7 +3664,7 @@ func resume(ctx context.Context, args resumeArgs) error {
 // resumeWithWarnings resumes a session and prints the launch notices the
 // daemon produced meanwhile.
 func resumeWithWarnings(ctx context.Context, api *apiClient, sessionID string, request *server.ResumeSessionRequest) (server.ResumeSessionResponse, error) {
-	warnings := newLaunchWarnings(ctx)
+	warnings := newSessionWarnings(ctx)
 	defer warnings.close()
 	response, err := api.resume(ctx, sessionID, request)
 	if err != nil {
@@ -3713,7 +3722,7 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 		if targetID == nil {
 			return l10n.Errorf("the indexed session %s records no target; name one with --target", restoring)
 		}
-		warnings := newLaunchWarnings(ctx)
+		warnings := newSessionWarnings(ctx)
 		defer warnings.close()
 		response, err := api.wikiRestore(ctx, restoring, &server.WikiRestoreBody{
 			WorkspaceID: args.workspaceID,

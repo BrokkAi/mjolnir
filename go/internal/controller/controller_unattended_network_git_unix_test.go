@@ -34,7 +34,7 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 	}
 	for _, tc := range []struct{ site, verb string }{
 		{"checkpoint", "ls-remote"},
-		{"snapshot", "clone"},
+		{"snapshot", "ls-remote"},
 		{"legacy", "clone"},
 		{"exact", "fetch"},
 	} {
@@ -64,7 +64,8 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 				// Stop at the transport boundary. Run setup and config reads through real Git.
 				var network *core.CommandSpec
 				executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-					if slices.Contains(cmd.Args, tc.verb) {
+					// `ls-remote --get-url` only expands the URL.
+					if slices.Contains(cmd.Args, tc.verb) && !slices.Contains(cmd.Args, "--get-url") {
 						network = cmd
 						return core.CommandOutput{}, errors.New("intercepted network Git")
 					}
@@ -75,7 +76,7 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 				case "checkpoint":
 					err = validateSnapshotOriginOf(snapshotOriginConfigured{value: origin}, nil, &checkout, checkout.Target, executor)
 				case "snapshot":
-					_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: "sha1", originURL: &origin})
+					_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: "sha1", originURL: &origin}, nil)
 				case "legacy":
 					manifest := core.ArchiveManifest{Repositories: []core.RepositoryManifest{{Metadata: core.RepositoryMetadata{Origin: origin}}}}
 					_, err = restoreLegacyWorktreeAsManagedClone(executor, &checkout, "", &manifest, nil)

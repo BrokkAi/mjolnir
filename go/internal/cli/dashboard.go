@@ -25,6 +25,9 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -327,6 +330,32 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 	}
 }
 
+// shutdownSaveFailure is a final save that was not confirmed.
+type shutdownSaveFailure struct {
+	label string
+	// workspaceID names the workspace whose setting was not saved; empty
+	// for a save that is not per workspace.
+	workspaceID string
+	// err is for the log: what the save returned, HTTP status included.
+	err error
+	// report is for the person: a refusal in the daemon's words.
+	report string
+}
+
+// errShutdownSaveUnacknowledged is the logged cause of a save whose
+// acknowledgement did not arrive before the deadline.
+var errShutdownSaveUnacknowledged = errors.New("the daemon did not acknowledge the save before exit") //l10n:ignore logged only; the person reads the report
+
+// tell logs the failure and reports it on stderr.
+func (f *shutdownSaveFailure) tell(stderr io.Writer) {
+	if f.workspaceID != "" {
+		slog.Warn("dashboard final persistence was not confirmed", "save", f.label, "workspace_id", f.workspaceID, "error", f.err)
+	} else {
+		slog.Warn("dashboard final persistence was not confirmed", "save", f.label, "error", f.err)
+	}
+	_, _ = fmt.Fprintln(stderr, core.VisibleReport(f.report))
+}
+
 // finishShutdownSave bounds acknowledgements, not the daemon's accepted
 // mutation. A timeout must report uncertain durability and must not replay
 // the mutation.
@@ -335,7 +364,7 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 // save's context is cancelled only once the timeout has been decided, so a
 // save that returns the context's error cannot pass for an acknowledgement
 // failure; the save is told to stop, and its result is ignored.
-func finishShutdownSave(label string, deadline time.Time, save func(ctx context.Context) error) error {
+func finishShutdownSave(label string, deadline time.Time, save func(ctx context.Context) error) *shutdownSaveFailure {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -351,11 +380,27 @@ func finishShutdownSave(label string, deadline time.Time, save func(ctx context.
 		select {
 		case result = <-done:
 		default:
-			return l10n.Errorf("The daemon did not acknowledge %s before exit; the save may still complete", label)
+			return &shutdownSaveFailure{
+				label:  label,
+				err:    errShutdownSaveUnacknowledged,
+				report: l10n.F("The daemon did not acknowledge %s before exit; the save may still complete", label),
+			}
+		}
+	}
+	if scoped := (*workspaceSettingSaveError)(nil); errors.As(result, &scoped) {
+		return &shutdownSaveFailure{
+			label:       label,
+			workspaceID: scoped.workspaceID,
+			err:         scoped.err,
+			report:      l10n.F("Could not save %s for %s before exit: %s", label, scoped.workspaceID, client.FailureText(scoped.err)),
 		}
 	}
 	if result != nil {
-		return l10n.Errorf("Could not save %s before exit: %w", label, result)
+		return &shutdownSaveFailure{
+			label:  label,
+			err:    result,
+			report: l10n.F("Could not save %s before exit: %s", label, client.FailureText(result)),
+		}
 	}
 	return nil
 }
@@ -426,6 +471,7 @@ type dashboardContext struct {
 	activityReadTask       *dashboardTask
 	terminal               *terminalGuard
 	controller             controller.Controller
+	storeRevision          client.StoreRevision
 	workspaceID            string
 	clientID               string
 	dashboard              *tui.DashboardState
@@ -489,6 +535,7 @@ type dashboardContext struct {
 	// draftSaveFailures are retained so quitting cannot erase their notice
 	// before it is read.
 	draftSaveFailures      map[string]string
+	mbxInstalls            []*mbxInstallDestination
 	pendingDraftRecoveries map[string][]pendingDraftRecovery
 	// openingChatSessions: session-manager attachment is asynchronous; an
 	// actor may need to answer from a worker or relay before a chat can be
@@ -506,7 +553,10 @@ type dashboardContext struct {
 	goContextInFlight bool
 	// gitProbesInFlight are sessions whose checkout is being read right now,
 	// so a slow target is asked once rather than once per tick.
-	gitProbesInFlight    map[string]struct{}
+	gitProbesInFlight map[string]struct{}
+	// sessionReadFailures is the failure of the last periodic read of each
+	// session's checkout that failed (rememberSessionReadFailure).
+	sessionReadFailures  map[sessionRead]string
 	goSelectionRequested *string
 	goSelectionInFlight  bool
 	// drawnNoticeGeneration is the notice generation the frame on screen was
@@ -615,6 +665,7 @@ type dashboardContext struct {
 	nativeScanCache  *mjimport.NativeScanCache
 	nextImportTaskID uint64
 	activeImport     *activeDashboardImport
+	readClipboard    func() (string, error)
 	// clipboardReadInFlight: at most one desktop clipboard IPC request is
 	// allowed at a time. The request itself runs on a blocking worker; this
 	// flag keeps repeated Ctrl-V key repeats from creating an unbounded queue
@@ -1156,6 +1207,7 @@ type loadedDashboard struct {
 	workspaceID         string
 	clientID            string
 	controller          controller.Controller
+	storeRevision       client.StoreRevision
 	bootstrap           wiretypes.RuntimeReplica
 	layouts             map[string]core.PaneSizes
 	conversationLayouts map[string]core.ConversationLayout
@@ -1179,7 +1231,7 @@ func loadedDashboardFromDaemon(workspaceID, clientID string, startup client.Dash
 	state.EnvironmentOwners = bootstrap.Projection.EnvironmentOwners
 	state.OperatorPresence = metadata.OperatorPresence
 	state.MountHistory = startup.Metadata.MountHistory
-	state.ContainerSizes = startup.Metadata.ContainerSizes
+	state.ContainerSizes = metadata.ContainerSizes
 	state.ApplyLaunchPreferences(core.LaunchPreferences{
 		LastSubagentPolicies: maps.Clone(metadata.LastSubagentPolicies),
 	})
@@ -1188,6 +1240,7 @@ func loadedDashboardFromDaemon(workspaceID, clientID string, startup client.Dash
 		workspaceID:         workspaceID,
 		clientID:            clientID,
 		controller:          controller.Controller{Config: config, State: state},
+		storeRevision:       startup.Metadata.Revision,
 		bootstrap:           bootstrap,
 		layouts:             startup.PaneSizes,
 		conversationLayouts: startup.ConversationLayouts,

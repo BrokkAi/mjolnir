@@ -53,7 +53,9 @@ func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandO
 		args := strings.Join(request.Args, " ")
 		switch {
 		case strings.Contains(args, "--show-toplevel"):
-			stdout = "C:\\checkout\nC:\\checkout\\.git\n"
+			stdout = "C:\\checkout\n"
+		case strings.Contains(args, "--git-common-dir"):
+			stdout = "C:\\checkout\\.git\n"
 		case strings.Contains(args, "--show-current"):
 			stdout = "main\n"
 		case strings.Contains(args, "get-url"):

@@ -99,7 +99,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       .getState()
       .dispatchAction(action)
       .catch(error => useUiStore.getState().pushToast('error', failure(describeError(error))));
-  const modal = (kind: 'rename' | 'change-workspace' | 'container-settings' | 'suspend' | 'destroy') =>
+  const modal = (kind: 'rename' | 'change-workspace' | 'container-settings' | 'retry-container-upgrade' | 'suspend' | 'destroy') =>
     useLifecycleModal.getState().openModal({ kind, sessionId: id });
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
   const row = from === 'row';
@@ -122,7 +122,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
         ]
       : [],
     [
-      capabilities.open && { id: 'review', label: t('Start review'), icon: <Eye size={14} />, run: () => run({ action: 'start-review', session_id: id }, reason => tf('Could not start a review: %s', reason)) },
+      capabilities.start_review && { id: 'review', label: t('Start review'), icon: <Eye size={14} />, run: () => run({ action: 'start-review', session_id: id }, reason => tf('Could not start a review: %s', reason)) },
       // Refresh reloads the conversation on screen, which a row's session may not be.
       !row && {
         id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
@@ -144,8 +144,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       },
     ],
     [
-      // Open means the conversation can be read, which a suspended session allows; a push needs a live one.
-      session.lifecycle === 'live' && capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
+      capabilities.push_branch && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
       capabilities.move_session && session.workspace_id
         ? { id: 'move', label: session.verdict.move_retry ? t('Retry move') : t('Move to another target…'), icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
         : undefined,
@@ -155,6 +154,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
     ],
     [
       capabilities.restart && { id: 'restart', label: t('Restart'), icon: <RotateCcw size={14} />, run: () => run({ action: 'restart', session_id: id }, reason => tf('Could not restart: %s', reason)) },
+      capabilities.retry_container_upgrade && { id: 'retry-container-upgrade', label: t('Retry container upgrade…'), icon: <SlidersHorizontal size={14} />, run: () => modal('retry-container-upgrade') },
       capabilities.suspend && { id: 'suspend', label: t('Suspend…'), icon: <PauseCircle size={14} />, run: () => modal('suspend') },
       capabilities.destroy && { id: 'destroy', label: t('Destroy…'), icon: <Trash2 size={14} />, danger: true, run: () => modal('destroy') },
     ],
@@ -173,6 +173,8 @@ function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: 
   const [branch, setBranch] = useState(current ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const disabled = !session.capabilities.push_branch || busy || !branch.trim();
+  const message = session.push_unavailable || error;
   const push = async () => {
     setBusy(true);
     setError(null);
@@ -192,7 +194,7 @@ function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: 
     <form
       onSubmit={event => {
         event.preventDefault();
-        void push();
+        if (!disabled) void push();
       }}
     >
       <h2 className="text-[15px] font-semibold">{t('Push branch')}</h2>
@@ -208,10 +210,10 @@ function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: 
         aria-label={t('Branch name')}
         className="mt-3 h-8 w-full rounded border border-line bg-bg px-2 font-mono text-[12px] outline-none focus:border-accent"
       />
-      {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+      {message && <p role="alert" className="mt-2 text-[12px] text-danger">{message}</p>}
       <div className="mt-3 flex justify-end gap-2">
         <Button onClick={onClose}>{t('Cancel')}</Button>
-        <button type="submit" disabled={busy || !branch.trim()} className="inline-flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg disabled:opacity-50">
+        <button type="submit" disabled={disabled} className="inline-flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg disabled:opacity-50">
           {busy && <LoaderCircle size={13} className="animate-spin" aria-hidden />} {t('Push')}
         </button>
       </div>

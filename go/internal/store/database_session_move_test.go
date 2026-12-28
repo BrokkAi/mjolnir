@@ -730,7 +730,7 @@ func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
 		}
 		return state.Sessions.Index(record.ID).State
 	}
-	failed, err := saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true)
+	failed, err := saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true, core.NoInPlaceMoveNotice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -743,7 +743,7 @@ func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
 	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
 		t.Fatal(err)
 	}
-	failed, err = saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true)
+	failed, err = saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true, core.NoInPlaceMoveNotice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +804,7 @@ func TestInPlaceMoveOutcomeRequiresDurableCloseAuthority(t *testing.T) {
 			}
 		}
 		failure := "failure"
-		failed, err := saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true)
+		failed, err := saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true, core.NoInPlaceMoveNotice)
 		if err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}
@@ -834,6 +834,28 @@ func TestInPlaceMoveOutcomeRequiresDurableCloseAuthority(t *testing.T) {
 	}
 }
 
+func TestInPlaceMoveOutcomeRollsBackIfItsNoticeCannotBeQueued(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := session("moving", "project")
+	moveTestSaveSession(t, path, &record)
+	connection := moveTestOpen(t, path)
+	intent := moveTestOperation(&record)
+	intent.InPlace = true
+	moveTestSave(t, connection, &intent)
+	if _, err := connection.Exec(`CREATE TRIGGER refuse_move_notice BEFORE INSERT ON session_notices
+		BEGIN SELECT RAISE(ABORT, 'notice write failed'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	intent.Phase = core.MovePhaseCancelled
+	intent.QueueAdmissionFinished = true
+	if _, err := saveMoveOutcomeWith(connection, &intent, nil, nil, false, core.InPlaceMoveCancelledAfterSwitch); err == nil || !strings.Contains(err.Error(), "notice write failed") {
+		t.Fatalf("save cancelled Move: %v", err)
+	}
+	if loaded := moveTestLoad(t, connection, record.ID); loaded == nil || loaded.Phase != core.MovePhaseCapturing {
+		t.Fatalf("Move committed without its notice: %+v", loaded)
+	}
+}
+
 func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	record := session("moving", "project")
@@ -853,7 +875,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	intent.Phase = core.MovePhaseFailed
 	diagnostic, message := "private diagnostic", "public message"
 	intent.Error = &diagnostic
-	if _, err := saveMoveOutcomeWith(connection, &intent, &message, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: message}, true); err == nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: message}, true, core.NoInPlaceMoveNotice); err == nil {
 		t.Fatal("the refused message must fail the outcome")
 	}
 	if loaded := moveTestLoad(t, connection, record.ID); loaded == nil || loaded.Phase != core.MovePhaseCapturing {
@@ -869,7 +891,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	if _, err := connection.Exec("DROP TRIGGER refuse_move_message"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveMoveOutcomeWith(connection, &intent, &message, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: message}, true); err != nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: message}, true, core.NoInPlaceMoveNotice); err != nil {
 		t.Fatal(err)
 	}
 	var closeKind *string
@@ -1410,7 +1432,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 
 	// A no-op Move's omitted choices cannot overwrite a settings edit.
 	allocation := core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 << 30}
-	if err := setSessionContainerSettingsTo(path, stale.ID, &ValidatedContainerSettings{
+	if _, err := setSessionContainerSettingsTo(path, stale.ID, &ValidatedContainerSettings{
 		Change:   core.ContainerSettingsChange{ResourceAllocation: allocation, Mounts: current.AdditionalMounts},
 		Baseline: ContainerSettingsBaselineOf(&current),
 	}, current.UpdatedAt); err != nil {

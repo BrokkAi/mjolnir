@@ -76,8 +76,22 @@ func ManagedGithubCommand(executor core.CommandExecutor, class core.SshTrafficCl
 }
 
 func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {
+	return pathExistsOnManagedTarget(executor, target, path, false)
+}
+
+// PathEntryExistsOnManagedTarget reports whether the directory entry exists,
+// including when it is a dangling symbolic link.
+func PathEntryExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {
+	return pathExistsOnManagedTarget(executor, target, path, true)
+}
+
+func pathExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, entry bool) (bool, error) {
 	if isLocalManagedTarget(target) {
-		_, err := os.Stat(path)
+		stat := os.Stat
+		if entry {
+			stat = os.Lstat
+		}
+		_, err := stat(path)
 		switch {
 		case err == nil:
 			return true, nil
@@ -86,8 +100,12 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 		}
 		return false, fmt.Errorf("check managed project path %s: %w", path, err)
 	}
+	test := `[ -e "$1" ]`
+	if entry {
+		test = `[ -e "$1" ] || [ -L "$1" ]`
+	}
 	command := ManagedTargetCommand(core.SshTrafficClassControl, target, "sh",
-		[]string{"-c", failWhenHiddenScript + `[ -e "$1" ]`, "mj-path-exists", path}).
+		[]string{"-c", failWhenHiddenScript + test, "mj-path-exists", path}).
 		WithPurpose("check managed worktree path")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -100,6 +118,30 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 		return false, nil
 	}
 	return false, fmt.Errorf("check managed worktree path failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+}
+
+// RegularFileOnManagedTarget is whether path on target is a regular file,
+// following symbolic links: stat(2) and S_ISREG, which Git asks of a
+// repository candidate. A path stat cannot reach is none, as for Git and
+// `test -f`.
+func RegularFileOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {
+	if isLocalManagedTarget(target) {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular(), nil
+	}
+	command := ManagedTargetCommand(core.SshTrafficClassControl, target, "test", []string{"-f", path}).
+		WithPurpose("check managed worktree file")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("check managed worktree file failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
 // failWhenHiddenScript exits with status 2 when nothing can be found at $1 for

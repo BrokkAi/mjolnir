@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -38,9 +39,26 @@ const workerRestartTimeout time.Duration = 300 * time.Second
 const upgradeLeaseTimeout time.Duration = 5 * time.Second
 
 type workerSwap struct {
+	heldSync  *core.ProjectMemorySyncGuard
 	worker    LifecycleWorker
 	purpose   workerSwapPurpose
 	interrupt bool
+	// accountHolds refuses the swap while the session's account is held. A
+	// person's Restart passes them; recovery of a recorded Restart and a
+	// suspend upgrade finish accepted work and pass none.
+	accountHolds AccountHolds
+}
+
+// lastWord decides whether the swap may take a step that cannot be undone:
+// a cancel stops it, and so does a hold on profileID's account. A cancel or a
+// hold that comes after this read meets a step already taken. The hold is
+// read first, as it can read a login file; the cancel read stays last.
+func (w workerSwap) lastWord(executor core.CommandExecutor, profileID, cancelled string) error {
+	held := w.accountHolds.Refusal(profileID)
+	if executor.CancellationRequested() {
+		return core.OperationCancelled(cancelled)
+	}
+	return held
 }
 
 type workerSwapPurpose int
@@ -391,7 +409,7 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			}
 			// Keep the reservation connection through replacement; the
 			// launch owner releases swap admission after durable launch.
-			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, false, executor, rebindWorkspaceID, LifecycleWorker{})
+			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, false, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
 			if err != nil {
 				return false, core.MaterializedSession{}, err
 			}
@@ -404,11 +422,11 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 		return false, core.MaterializedSession{}, err
 	}
 	operational := snapshot.Operational.Get()
-	activePrompt := "none"
+	var activePrompt any = l10n.Msg("none")
 	if operational.ActivePrompt != nil {
 		activePrompt = operational.ActivePrompt.CommandID
 	}
-	executor.NotifyNotice(fmt.Sprintf("Checkout restored. Waiting to restart the parent: active prompt %s, %d queued prompts, %d tools, %d terminals and %d shells; accepted work and children are kept.",
+	executor.NotifyNotice(l10n.Msg("Checkout restored. Waiting to restart the parent: active prompt %s, queued prompts: %d, tools: %d, terminals: %d, shells: %d; accepted work and children are kept.",
 		activePrompt, len(operational.QueuedPrompts), len(operational.ToolsInFlight),
 		len(operational.ActiveAgentTerminals), len(operational.ActiveUserShells)))
 	return false, core.MaterializedSession{}, nil
@@ -674,12 +692,23 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 		return nil, err
 	}
-	if err := store.FinishWorkerRestart(ctx, sessionID, operationID); err != nil {
+	if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
 		return nil, err
 	}
 	handedOn = true
 	lease.finishReplacement(*connection)
 	return WorkerUpgradeOutcomeUpgraded{Build: installed}, nil
+}
+
+// Publish the ready boot before handing the replacement connection back.
+// A failed replacement only retires its intent and leaves the old pins intact.
+func (c *Controller) activateWorkerRestart(ctx context.Context, sessionID, operationID string) error {
+	aws, err := store.ActivateWorkerRestart(ctx, sessionID, operationID)
+	if err != nil {
+		return err
+	}
+	aws.Apply(c.State.Sessions.IndexMut(sessionID))
+	return nil
 }
 
 // Prepare the harness and pin the replacement while the old worker is available.
@@ -727,9 +756,10 @@ func (c *Controller) projectMemoryTargetAfterRestart(sessionID string, message s
 // Upgrade an older worker in place before an OriginDelta suspend instead
 // of falling back to version-2 capture. Unlike `upgrade_session_worker`,
 // Explicit closes may interrupt a turn; automatic closes defer if busy.
-func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func()) func(ctx context.Context) error {
+func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, heldSync *core.ProjectMemorySyncGuard, interrupt bool, onAccepted func()) func(ctx context.Context) error {
 	return c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
 		purpose:   workerSwapPurposeSuspendUpgrade,
+		heldSync:  heldSync,
 		interrupt: interrupt,
 	}, onAccepted)
 }
@@ -839,20 +869,22 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err != nil {
 			return err
 		}
-		// How long the cancelled sync takes to end is not known here, and a
-		// daemon handoff must not wait for it. This swap has changed nothing
-		// yet, so a handoff that closes meanwhile refuses it as it does during
-		// preparation.
-		if err := executor.BeginResumableWork(); err != nil {
-			return err
-		}
-		syncExclusion, holdErr := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
-		defer syncExclusion.Release()
-		if err := executor.EndResumableWork(syncHeldAdmissionLabel); err != nil {
-			return err
-		}
-		if holdErr != nil {
-			return holdErr
+		if swapOptions.heldSync == nil {
+			// How long the cancelled sync takes to end is not known here, and a
+			// daemon handoff must not wait for it. This swap has changed nothing
+			// yet, so a handoff that closes meanwhile refuses it as it does during
+			// preparation.
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			syncExclusion, holdErr := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+			defer syncExclusion.Release()
+			if err := executor.EndResumableWork(syncHeldAdmissionLabel); err != nil {
+				return err
+			}
+			if holdErr != nil {
+				return holdErr
+			}
 		}
 		// The slot can become free just as the user cancels, and the wait then
 		// succeeds. Stop here before interrupting or waiting for swap admission.
@@ -861,7 +893,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		// Interrupt any running turn before attempting the atomic idle lease.
 		if interrupt {
-			if err := interruptRunningTurn(ctx, admission, handle, executor, purpose); err != nil {
+			if err := interruptRunningTurn(ctx, admission, handle, executor, swapOptions, session.LastProfile); err != nil {
 				return err
 			}
 		}
@@ -926,11 +958,12 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			}
 			return purpose.busyRefusal(sessionID, acquired)
 		}
-		// The executor owns the cancel request, and this read decides it.
-		// Nothing has changed yet: a cancel accepted before it stops the swap
-		// here, and one accepted after it meets an accepted swap.
-		if executor.CancellationRequested() {
-			return core.OperationCancelled("cancelled before the worker was replaced")
+		// The executor owns the cancel request, and this read decides it, as
+		// it decides an account hold. The worker has not changed yet: a cancel
+		// or hold before it stops the swap here, and one after it meets an
+		// accepted swap.
+		if err := swapOptions.lastWord(executor, session.LastProfile, "cancelled before the worker was replaced"); err != nil {
+			return err
 		}
 		if err := owner.BeginRestart(ctx, session.Target, installed); err != nil {
 			return err
@@ -1003,7 +1036,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 			return err
 		}
-		if err := store.FinishWorkerRestart(ctx, sessionID, operationID); err != nil {
+		if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
 			return err
 		}
 		handedOn = true
@@ -1039,7 +1072,7 @@ func takeSuspendWorkerSwap(executor core.CommandExecutor, label string) (*core.U
 // interruptRunningTurn asks a running turn to stop and waits up to five
 // seconds for it to settle, so the atomic idle lease that follows can be
 // taken. It leases the connection for that and gives it back.
-func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, executor core.CommandExecutor, purpose workerSwapPurpose) error {
+func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, executor core.CommandExecutor, swap workerSwap, profileID string) error {
 	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "interrupt the running turn")
 	lease, err := handle.LeaseConnection(wait, admission)
 	if err != nil {
@@ -1054,14 +1087,15 @@ func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission,
 		return err
 	}
 	if snapshot.Operational.Get().Execution == core.RelayExecutionStateRunning {
-		commandID, err := core.NewCommandID(purpose.interruptCommandPrefix())
+		commandID, err := core.NewCommandID(swap.purpose.interruptCommandPrefix())
 		if err != nil {
 			return err
 		}
-		// Submission cannot be undone, so this is the last place cancellation can stop it.
-		if executor.CancellationRequested() {
+		// Submission cannot be undone, so this is the last place a cancel or
+		// an account hold can stop it.
+		if err := swap.lastWord(executor, profileID, "cancelled before the running turn was interrupted"); err != nil {
 			lease.Release()
-			return core.OperationCancelled("cancelled before the running turn was interrupted")
+			return err
 		}
 		if _, err := lease.ConnectionMut().Submit(ctx, commandID, core.RelayCommandCancelTurn{}); err != nil {
 			return err
@@ -1092,6 +1126,13 @@ func RefuseRestartOfState(session *core.SessionRecord) error {
 	if session == nil || session.State.AdmitsRestart() {
 		return nil
 	}
+	hold, err := store.SessionRecoveryHold(session.ID)
+	if err != nil {
+		return err
+	}
+	if refusal, ok := hold.Refusal(session.ID, nil); ok {
+		return refusal
+	}
 	failedLaunch, err := store.ReadFailedLaunchRecord(session.ID)
 	if err != nil {
 		return err
@@ -1103,16 +1144,19 @@ func RefuseRestartOfState(session *core.SessionRecord) error {
 	return core.RestartRefusal(session.ID, session.State, failedLaunch != nil, session.HasResumeSource(owner))
 }
 
-// Replace the worker in its existing environment and retain its journal.
-func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func(), worker LifecycleWorker) error {
+// Replace the worker in its existing environment and retain its journal. A
+// Restart whose account is held (accountHolds) is refused before it interrupts
+// the turn or replaces the worker; recovery of a recorded Restart passes none.
+func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func(), worker LifecycleWorker, accountHolds AccountHolds) error {
 	_, err := store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (struct{}, error) {
 		if err := RefuseRestartOfState(c.State.Sessions.GetShared(sessionID)); err != nil {
 			return struct{}{}, err
 		}
 		replace := c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
-			purpose:   workerSwapPurposeRestart,
-			worker:    worker,
-			interrupt: interrupt,
+			purpose:      workerSwapPurposeRestart,
+			worker:       worker,
+			interrupt:    interrupt,
+			accountHolds: accountHolds,
 		}, onAccepted)
 		return struct{}{}, replace(ctx)
 	})
@@ -1171,7 +1215,18 @@ func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, sessionID 
 	if session == nil {
 		return nil
 	}
-	return store.ObserveWorkerRestartOutcome(owner, session.Target, booted)
+	return c.settleWorkerRestart(owner, *booted)
+}
+
+// Recovery can observe a retired boot as well as a ready replacement.
+// Publish only the selection accepted by the restart state machine.
+func (c *Controller) settleWorkerRestart(owner *store.WorkerPermit, snapshot core.ManagedSessionSnapshot) error {
+	id := owner.SessionID()
+	aws, err := store.ObserveWorkerRestartOutcome(owner, c.State.Sessions.Index(id).Target, &snapshot)
+	if aws != nil {
+		aws.Apply(c.State.Sessions.IndexMut(id))
+	}
+	return err
 }
 
 // Stop the worker, install the binary this controller would provision,
@@ -1393,7 +1448,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// retires the intent once admitted again. A staged AWS profile is
 		// published, with the intent, by the caller.
 		if !swapped && restart.StagedAwsProfile == nil {
-			if err := owner.FinishRestart(ctx); err != nil {
+			if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
 				connection.Close()
 				return sessionruntime.StandaloneSession{}, err
 			}
@@ -1423,8 +1478,8 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	// Journal recovery runs before control.sock exists and can take minutes.
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, restart.Reconnect, sessionID, executor, restart.Backend, restart.WorkerRoot, workerRestartTimeout)
 	if err != nil {
-		diagnosed := workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, sessionID, err)
-		return sessionruntime.StandaloneSession{}, withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restart.Messages.Connect, diagnosed))
+		failure := withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restart.Messages.Connect, err))
+		return sessionruntime.StandaloneSession{}, workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, sessionID, failure)
 	}
 	// The connection is closed on every exit that does not return it.
 	returned := false
