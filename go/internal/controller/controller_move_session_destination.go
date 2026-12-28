@@ -39,7 +39,7 @@ func (c *Controller) CleanupPreparedMoveDestination(ctx context.Context, operati
 		}
 		// Prefer an unreclaimed owned record over any older reclaimed one at
 		// the same target, but fall back to a reclaimed owned record so a retry
-		// after retirement committed before SaveMoveOperation can still persist
+		// after retirement committed before the Move update can still persist
 		// Released idempotently.
 		index := -1
 		for i, candidate := range environments {
@@ -73,7 +73,8 @@ func (c *Controller) CleanupPreparedMoveDestination(ctx context.Context, operati
 		return err
 	}
 	operation.PreparedDestination.State = core.PreparedDestinationStateReleased{}
-	return store.SaveMoveOperation(operation)
+	operation.UpdatedAt = now()
+	return store.MarkPreparedMoveDestinationReleased(operation.Selection.SessionID, operation.OperationID, operation.PreparedDestination, operation.UpdatedAt)
 }
 
 func destroyPreparedEnvironment(ctx context.Context, authority *reclamation, sessionID string, destination *core.PreparedMoveDestination, executor core.CommandExecutor) (err error) {

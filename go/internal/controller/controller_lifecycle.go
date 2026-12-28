@@ -3786,6 +3786,23 @@ func (c *Controller) CleanupStoppedTarget(ctx context.Context, sessionID string,
 	return c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession)
 }
 
+// CleanupStoppedTargetBeforeDestroy revokes grants while the bare SSH worker
+// is still available. Ordinary stopped cleanup, including Resume, does not
+// depend on reaching previous Move peers.
+func (c *Controller) CleanupStoppedTargetBeforeDestroy(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
+	if _, err := store.Require(ctx, sessionID); err != nil {
+		return err
+	}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.State != core.SessionStateStopped {
+		return fmt.Errorf("session %s is not stopped", sessionID)
+	}
+	if _, err := c.prepareStoppedMoveForDestroy(session, executor); err != nil {
+		return err
+	}
+	return c.CleanupStoppedTargetResumable(ctx, sessionID, executor, syncExclusion)
+}
+
 // Deferred cleanup can restart from the stopped locator. Only the final
 // session-record write needs daemon admission.
 func (c *Controller) CleanupStoppedTargetResumable(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
@@ -3974,6 +3991,14 @@ func (c *Controller) DestroySessionControlledWithCheckoutAndLoss(ctx context.Con
 	return retained.path, retained.kept, err
 }
 
+func (c *Controller) prepareStoppedMoveForDestroy(session *core.SessionRecord, executor core.CommandExecutor) (*core.MoveOperation, error) {
+	operation, err := store.LoadMoveOperation(session.ID)
+	if err != nil {
+		return nil, err
+	}
+	return operation, c.revokeMoveCredentialsForDestroy(session.ID, session.TargetTemplateID, nil, operation, executor, nil)
+}
+
 func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
@@ -3986,7 +4011,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if err := retainHistoryBeforeDestroy(sessionID, session.Checkpoint, false); err != nil {
 		return "", false, err
 	}
-	operation, err := store.LoadMoveOperation(sessionID)
+	operation, err := c.prepareStoppedMoveForDestroy(&session, executor)
 	if err != nil {
 		return "", false, err
 	}
@@ -4032,9 +4057,6 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	}
 	if executor.CancellationRequested() {
 		return "", false, errors.New("destroy cancelled before removing session data")
-	}
-	if operation != nil {
-		CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 	}
 	if err := c.DeleteSessionKeepFromS3(ctx, sessionID, executor); err != nil {
 		slog.Warn("could not delete EC2 keep S3 data during Destroy; the session and its durable record were retained for retry", "session_id", sessionID, "error", err)
@@ -4170,7 +4192,7 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 		if err != nil {
 			return err
 		}
-		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+		if err := c.revokeMoveCredentialsForDestroy(id, retired.TargetTemplateID, environments, operation, executor, nil); err != nil {
 			return err
 		}
 		if err := retireRestartForDestroy(id, executor, nil); err != nil {
@@ -4191,7 +4213,6 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 			return err
 		}
 		if operation != nil {
-			operation.GrantedKeys = nil
 			if err := c.CleanupPreparedMoveDestination(scoped, operation, executor); err != nil {
 				return err
 			}
@@ -4250,7 +4271,7 @@ func (c *Controller) stopRetiredBorrower(ctx context.Context, retired *store.Ret
 		if err != nil {
 			return struct{}{}, err
 		}
-		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+		if err := c.revokeMoveCredentialsForDestroy(id, retired.TargetTemplateID, environments, operation, executor, nil); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, finishRetiredSessionDestroy(id, current)
@@ -4258,8 +4279,9 @@ func (c *Controller) stopRetiredBorrower(ctx context.Context, retired *store.Ret
 	return err
 }
 
-func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessSession, environments []store.EnvironmentRecord, operation *core.MoveOperation, executor core.CommandExecutor) error {
-	id := retired.SessionID
+// Revoke before retiring either host. Only explicit best-effort destroy can
+// discard pending grants, and must tell the caller which ones may remain.
+func (c *Controller) revokeMoveCredentialsForDestroy(id, templateID string, environments []store.EnvironmentRecord, operation *core.MoveOperation, executor core.CommandExecutor, warnings *DestroyOutcome) error {
 	granted, err := store.LoadMoveGrantedKeys(id)
 	if err != nil {
 		return err
@@ -4268,6 +4290,12 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 		return nil
 	}
 	operationID, grantedKeys := granted.OperationID, granted.Keys
+	if environments == nil {
+		environments, err = store.WorkerEnvironments(id)
+		if err != nil {
+			return err
+		}
+	}
 
 	resolve := func(target core.TargetLocator, template string, machine *core.MachineID, runtime *core.TargetRuntimeSettings) *core.TargetsTargetLocator {
 		backend, err := targets.RecordedBackendLocator(target, id, template, runtime, machine, &c.Config)
@@ -4305,7 +4333,7 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 			destination = prepared.Target()
 		}
 		if destination != nil {
-			template := retired.TargetTemplateID
+			template := templateID
 			if operation.Selection.TargetTemplateID != nil {
 				template = *operation.Selection.TargetTemplateID
 			}
@@ -4331,7 +4359,26 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 		return err
 	}
 	if len(remaining) != 0 {
-		return fmt.Errorf("could not revoke all temporary Move SSH credentials for session %s", id)
+		var keys []string
+		for _, key := range remaining {
+			host := key.Host
+			if key.SSHTarget != nil {
+				if name := core.SSHHostName(key.SSHTarget.Destination); name != "" && name != host {
+					host = fmt.Sprintf("%s (%s)", name, host)
+				}
+			}
+			entry := fmt.Sprintf("%s on %s", key.Comment, host)
+			if key.AuthorizedKeysPath != nil && *key.AuthorizedKeysPath != "" {
+				entry += " in " + *key.AuthorizedKeysPath
+			}
+			keys = append(keys, entry)
+		}
+		err := fmt.Errorf("could not revoke all temporary Move SSH credentials for session %s: %s", id, strings.Join(keys, ", "))
+		if warnings == nil || executor.CancellationRequested() {
+			return err
+		}
+		slog.Warn("Destroy is proceeding with unresolved Move SSH credentials", "session_id", id, "error", err)
+		warnings.Warnings = append(warnings.Warnings, err.Error())
 	}
 	return nil
 }
@@ -4477,6 +4524,13 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err != nil {
 			return DestroyOutcome{}, err
 		}
+		var warnings *DestroyOutcome
+		if cleanup == destroyCleanupBestEffort {
+			warnings = &outcome
+		}
+		if err := c.revokeMoveCredentialsForDestroy(sessionID, session.TargetTemplateID, nil, operation, executor, warnings); err != nil {
+			return DestroyOutcome{}, err
+		}
 		if operation != nil {
 			moveCleanup := c.CleanupPreparedMoveDestination(ctx, operation, executor)
 			if _, err := outcome.cleanup(
@@ -4551,9 +4605,6 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		}
 		if _, err := outcome.cleanup(keepErr, &session, resource, cleanup, executor); err != nil {
 			return DestroyOutcome{}, err
-		}
-		if operation != nil {
-			CleanupLocalMoveKeyFiles(operation.GrantedKeys)
 		}
 		if err := retireWorkerRestartIntent(ctx, sessionID); err != nil {
 			return DestroyOutcome{}, err

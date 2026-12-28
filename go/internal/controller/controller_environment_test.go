@@ -5,6 +5,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1457,4 +1458,60 @@ func TestClassifyTargetLossAfterPodmanRemoval(t *testing.T) {
 			t.Errorf("listing status %d: classification %T, error %v, want the command failure", status, got, err)
 		}
 	}
+}
+
+func TestCleanupPreparedMoveDestinationKeepsRevokedGrantRemoved(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_RELEASE_GRANTS") {
+		return
+	}
+	installIsolatedWriter(t)
+	owner := boxSession(t)
+	requireNoError(t, store.SaveSession(&owner))
+	// Retry after retirement so cleanup needs no connection to the host.
+	env, err := store.SessionEnvironment(owner.ID)
+	requireNoError(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(env.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(env.ID))
+
+	op := sampleCurrentOp(core.MovePhaseCapturing)
+	op.Selection.SessionID = owner.ID
+	op.PreparedDestination = &core.PreparedMoveDestination{Runtime: core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{}), State: core.PreparedDestinationStateAdopted{Target: owner.Target}}
+	op.GrantedKeys = []core.GrantedMoveKey{tdKey("revoked"), tdKey("remaining")}
+	requireNoError(t, store.SaveMoveOperation(&op))
+	stale, err := store.LoadMoveOperation(owner.ID)
+	requireNoError(t, err)
+	if stale == nil || len(stale.GrantedKeys) != 2 {
+		t.Fatal("expected both grants before revocation")
+	}
+	requireNoError(t, store.RemoveRevokedMoveGrantedKeys(owner.ID, op.GrantedKeys[:1], now()))
+	permit, err := store.WorkerTestPermit(t.Context(), owner.ID, "Move rollback")
+	requireNoError(t, err)
+	defer permit.Release()
+	c := Controller{Config: core.DefaultConfig()}
+	requireNoError(t, c.CleanupPreparedMoveDestination(permit.ScopeBlocking(t.Context()), stale, newControlledExecutor(nil, false)))
+
+	check := func(source string, got *core.MoveOperation) {
+		t.Helper()
+		if got == nil || got.PreparedDestination == nil {
+			t.Fatalf("%s missing prepared destination", source)
+		}
+		if _, released := got.PreparedDestination.State.(core.PreparedDestinationStateReleased); !released {
+			t.Errorf("%s destination = %#v, want Released", source, got.PreparedDestination.State)
+		}
+		if !reflect.DeepEqual(got.GrantedKeys, op.GrantedKeys[1:]) {
+			t.Errorf("%s grants = %+v, want only remaining", source, got.GrantedKeys)
+		}
+	}
+	published, err := store.LoadMoveOperation(owner.ID)
+	requireNoError(t, err)
+	check("writer", published)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	var raw []byte
+	requireNoError(t, db.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?", owner.ID).Scan(&raw))
+	var durable core.MoveOperation
+	requireNoError(t, json.Unmarshal(raw, &durable))
+	check("SQLite", &durable)
 }
