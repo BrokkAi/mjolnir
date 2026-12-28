@@ -245,16 +245,10 @@ func (r *RuntimeState) cancelPhoneAction(ctx context.Context, id string, reply *
 		answer(err)
 		return
 	}
-	// Only a durable write needs admission through the reply. A result wait
-	// belongs to the lifecycle and must hold no admission of its own.
-	var hold *core.UpgradeWork
-	if restart.intent != nil {
-		hold, err = core.UpgradeActivity("web restart cancellation")
-		if err != nil {
-			answer(err)
-			return
-		}
-	}
+	// Keep the durable write's admission through the reply. A result
+	// wait has no hold to transfer.
+	hold := restart.hold
+	restart.hold = nil
 	goLogged("web restart cancellation", func() {
 		defer hold.Release()
 		defer reply.Drop()
