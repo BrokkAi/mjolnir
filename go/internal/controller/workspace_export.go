@@ -109,7 +109,11 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 		}
 		dst = core.DataLayoutAt(core.ResolveParentSteps(*o.DestDataDir))
 	}
-	dst = core.DataLayoutAt(filepath.Clean(dst.Root()))
+	dstRoot, err := resolveExportRoot(dst.Root())
+	if err != nil {
+		return nil, err
+	}
+	dst = core.DataLayoutAt(dstRoot)
 	cfg, err := core.ConfigLoad()
 	if err != nil {
 		return nil, err
@@ -273,6 +277,9 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 		return nil, err
 	}
 	stage := core.DataLayoutAt(dir)
+	if err = stageDestinationIdentity(src, dst, stage); err != nil {
+		return nil, err
+	}
 	intent, err := stageWorkspace(ctx, src, stage, p, r, o.Remove)
 	if err != nil {
 		return nil, err
@@ -512,15 +519,99 @@ type exportPublishManifest struct {
 	OwnedPaths []string
 }
 
-func canonicalExportRoot(root string) (string, error) {
-	if resolved, err := core.Canonicalize(root); err == nil {
-		return resolved, nil
+func resolveExportRoot(root string) (string, error) {
+	abs, err := filepath.Abs(core.ResolveParentSteps(root))
+	if err != nil {
+		return "", err
 	}
-	return filepath.Abs(core.ResolveParentSteps(root))
+	tail := ""
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			if tail == "" {
+				return resolved, nil
+			}
+			return filepath.Join(resolved, tail), nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(cur) == cur {
+			return "", err
+		}
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			return "", fmt.Errorf("%s is a dangling symbolic link", cur)
+		} else if !os.IsNotExist(lerr) {
+			return "", lerr
+		}
+		if tail == "" {
+			tail = filepath.Base(cur)
+		} else {
+			tail = filepath.Join(filepath.Base(cur), tail)
+		}
+	}
+}
+
+func readStoreIdentity(l core.DataLayout) (string, bool, error) {
+	info, err := os.Lstat(l.InstanceIdentity())
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("%s must be a regular file", l.InstanceIdentity())
+	}
+	body, err := os.ReadFile(l.InstanceIdentity())
+	if err != nil {
+		return "", false, err
+	}
+	text := strings.TrimSpace(string(body))
+	if err := core.ValidateID("instance identity", text); err != nil {
+		return "", false, fmt.Errorf("%s: %w", l.InstanceIdentity(), err)
+	}
+	return text, true, nil
+}
+
+// stageDestinationIdentity guarantees the destination store starts with a
+// worker ownership identity distinct from the source, even when MJ_DATA_DIR
+// and --dest-instance share the same instance name.
+func stageDestinationIdentity(src, dst, stage core.DataLayout) error {
+	forbidden := map[string]bool{
+		core.LegacyInstanceIdentityFor("", src.Root()): true,
+	}
+	if resolvedSrc, err := resolveExportRoot(src.Root()); err == nil {
+		forbidden[core.LegacyInstanceIdentityFor("", resolvedSrc)] = true
+	}
+	if srcID, ok, err := readStoreIdentity(src); err != nil {
+		return err
+	} else if ok {
+		forbidden[srcID] = true
+	}
+	if srcInstance, ok := core.InstanceName(); ok && srcInstance != "" {
+		forbidden[srcInstance] = true
+		forbidden[core.LegacyInstanceIdentityFor(srcInstance, src.Root())] = true
+	}
+	if dstID, exists, err := readStoreIdentity(dst); err != nil {
+		return err
+	} else if exists {
+		if forbidden[dstID] {
+			return fmt.Errorf("destination already carries source worker ownership identity %q", dstID)
+		}
+		return nil
+	}
+	for {
+		var random [8]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return err
+		}
+		seed := core.LowerHex(random[:])
+		if !forbidden[seed] {
+			return core.AtomicWrite(stage.InstanceIdentity(), []byte(seed))
+		}
+	}
 }
 
 func writeExportStageOwner(dst core.DataLayout, stageDir string) error {
-	destRoot, err := canonicalExportRoot(dst.Root())
+	destRoot, err := resolveExportRoot(dst.Root())
 	if err != nil {
 		return err
 	}
@@ -558,7 +649,7 @@ func isOwnedExportStageDir(dst core.DataLayout, name string) (bool, error) {
 	if err := json.Unmarshal(data, &owner); err != nil || owner.DestRoot == "" {
 		return false, nil
 	}
-	wantRoot, err := canonicalExportRoot(dst.Root())
+	wantRoot, err := resolveExportRoot(dst.Root())
 	if err != nil {
 		return false, err
 	}
@@ -623,6 +714,11 @@ func RecoverDestinationExportOnStartup() error {
 }
 
 func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncomplete bool, err error) {
+	resolvedDst, err := resolveExportRoot(dst.Root())
+	if err != nil {
+		return false, err
+	}
+	dst = core.DataLayoutAt(resolvedDst)
 	markers, stages, err := exportRecoveryEntries(dst)
 	if err != nil || (len(markers) == 0 && len(stages) == 0) {
 		return false, err
@@ -637,6 +733,7 @@ func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncompl
 			return false, err
 		}
 	}
+	identityName := filepath.Base(dst.InstanceIdentity())
 	for _, marker := range markers {
 		data, e := os.ReadFile(marker)
 		if e != nil {
@@ -655,7 +752,8 @@ func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncompl
 		if !published {
 			for _, rel := range m.OwnedPaths {
 				top, _, _ := strings.Cut(rel, string(filepath.Separator))
-				if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || (top != "sessions" && top != "tool-details" && top != "session-mirrors") {
+				allowed := rel == identityName || top == "sessions" || top == "tool-details" || top == "session-mirrors"
+				if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || !allowed {
 					return false, fmt.Errorf("invalid export path %q", rel)
 				}
 				if e = core.RejectSymlinks(dst.Root(), rel, true); e != nil {
@@ -771,6 +869,11 @@ func publishWorkspace(stage, dst core.DataLayout, ancestorsToSync []string) (pub
 		if err != nil {
 			return false, err
 		}
+	}
+	if _, e := os.Lstat(stage.InstanceIdentity()); e == nil {
+		m.OwnedPaths = append(m.OwnedPaths, filepath.Base(stage.InstanceIdentity()))
+	} else if !os.IsNotExist(e) {
+		return false, e
 	}
 	marker := filepath.Join(dst.Root(), fmt.Sprintf("%s%x.json", exportPublishPrefix, exportNonce()))
 	data, err := json.Marshal(m)

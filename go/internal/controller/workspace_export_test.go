@@ -128,8 +128,13 @@ func TestExportWorkspaceRemove(t *testing.T) {
 	if !r.RemovedFromSource || r.WorkspaceRemoved || !r.SourceDaemonRestarted || len(r.CleanupWarnings) > 0 || r.ToolDetailFiles != 1 || r.CheckpointArchives != 2 || r.AttachmentSessions != 1 || r.MirrorSessions != 1 || daemon.events != "guard stop restart" {
 		t.Fatalf("%+v %s", r, daemon.events)
 	}
-	for _, path := range []string{detail, archive, live, dst.InstanceIdentity(), filepath.Join(dst.Root(), "config.toml"), dst.SessionAttachmentsDir("a") + ".deleted"} {
+	for _, path := range []string{detail, archive, live, filepath.Join(dst.Root(), "config.toml"), dst.SessionAttachmentsDir("a") + ".deleted"} {
 		exportTestCheck(t, exportAbsent(path))
+	}
+	dstID, ok, err := readStoreIdentity(dst)
+	exportTestCheck(t, err)
+	if !ok || dstID == core.LegacyInstanceIdentityFor("", l.Root()) {
+		t.Fatalf("expected distinct destination identity, got %q (ok=%t)", dstID, ok)
 	}
 	_, err = os.Stat(l.SessionAttachmentsDir("a") + ".deleted")
 	exportTestCheck(t, err)
@@ -429,7 +434,9 @@ func TestExportWorkspaceRelativeCheckpointPaths(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", filepath.Base(src.Root()))
 	dest := filepath.Join("nested", "a", "b", "dst") + string(filepath.Separator)
 	o.DestDataDir = &dest
-	dst := core.DataLayoutAt(filepath.Clean(dest))
+	resolvedDest, err := resolveExportRoot(dest)
+	exportTestCheck(t, err)
+	dst := core.DataLayoutAt(resolvedDest)
 	bare := "a-1-archive-" + strings.Repeat("a", 32) + ".hel.zip"
 	legacy := "b-2-archive-" + strings.Repeat("b", 32) + ".hel.zip"
 	loose := "b-3-archive-" + strings.Repeat("c", 32) + ".hel.zip"
@@ -670,5 +677,103 @@ func TestExportWorkspaceMigratesLegacyV1Store(t *testing.T) {
 	exportTestCheck(t, err)
 	if _, ok := srcLoaded.Sessions.Get("legacy-s1"); ok {
 		t.Fatal("legacy session not purged from source")
+	}
+}
+
+func TestExportWorkspaceDistinctIdentityUnderSameInstanceName(t *testing.T) {
+	src, o := exportTestSetup(t)
+	t.Setenv("MJ_INSTANCE", "shared")
+	srcID, err := core.EnsureInstanceIdentityAt("shared", src.Root())
+	exportTestCheck(t, err)
+	if srcID != "shared" {
+		t.Fatalf("expected source identity 'shared', got %q", srcID)
+	}
+	o.Remove = false
+
+	// Refuses a pre-existing destination carrying the source's ownership identity.
+	colliding := filepath.Join(t.TempDir(), "colliding")
+	exportTestCheck(t, core.AtomicWrite(core.DataLayoutAt(colliding).InstanceIdentity(), []byte("shared")))
+	collideOpts := o
+	collideOpts.DestDataDir = &colliding
+	if _, err := ExportWorkspace(t.Context(), collideOpts, &exportTestDaemon{}); err == nil || !strings.Contains(err.Error(), "ownership identity") {
+		t.Fatalf("expected colliding identity error, got %v", err)
+	}
+
+	// Preserves a valid distinct pre-existing destination identity.
+	preset := filepath.Join(t.TempDir(), "preset")
+	exportTestCheck(t, core.AtomicWrite(core.DataLayoutAt(preset).InstanceIdentity(), []byte("other-instance")))
+	presetOpts := o
+	presetOpts.DestDataDir = &preset
+	_, err = ExportWorkspace(t.Context(), presetOpts, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	presetID, err := core.EnsureInstanceIdentityAt("other-instance", preset)
+	exportTestCheck(t, err)
+	if presetID != "other-instance" {
+		t.Fatalf("expected preset identity to remain 'other-instance', got %q", presetID)
+	}
+
+	// Mints a fresh distinct identity when the destination has none.
+	_, err = ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	dst := core.DataLayoutAt(*o.DestDataDir)
+	dstID, err := core.EnsureInstanceIdentityAt("shared", dst.Root())
+	exportTestCheck(t, err)
+	if dstID == srcID || dstID == "shared" {
+		t.Fatalf("destination collided with source identity %q", dstID)
+	}
+}
+
+func TestExportWorkspaceSymlinkedDestinationRecovery(t *testing.T) {
+	src, o := exportTestSetup(t)
+	realDest := filepath.Join(t.TempDir(), "real-dest")
+	exportTestCheck(t, core.CreateOwnerOnlyDirectory(realDest))
+	linkDest := filepath.Join(t.TempDir(), "link-dest")
+	if err := os.Symlink(realDest, linkDest); err != nil {
+		t.Skip(err)
+	}
+	o.DestDataDir = &linkDest
+	dst := core.DataLayoutAt(realDest)
+
+	// Simulate an interrupted publication reached through the symlinked root.
+	stageName := exportStagePrefix + "symlinked"
+	stageDir := filepath.Join(realDest, stageName)
+	exportTestCheck(t, core.CreateOwnerOnlyDirectory(stageDir))
+	exportTestCheck(t, writeExportStageOwner(core.DataLayoutAt(linkDest), stageDir))
+	exportTestCheck(t, core.AtomicWrite(filepath.Join(realDest, "sessions", "orphan.hel.zip"), []byte("x")))
+	exportTestCheck(t, core.AtomicWrite(dst.InstanceIdentity(), []byte("0123456789abcdef")))
+	manifest, err := json.Marshal(exportPublishManifest{
+		StageDir:   stageName,
+		OwnedPaths: []string{"sessions", filepath.Join("sessions", "orphan.hel.zip"), filepath.Base(dst.InstanceIdentity())},
+	})
+	exportTestCheck(t, err)
+	marker := filepath.Join(realDest, exportPublishPrefix+"symlink.json")
+	exportTestCheck(t, core.AtomicWrite(marker, manifest))
+
+	// Daemon startup via the symlinked path recovers cleanly without creating a DB.
+	t.Setenv("MJ_DATA_DIR", linkDest)
+	err = RecoverDestinationExportOnStartup()
+	if err == nil || !strings.Contains(err.Error(), "interrupted workspace export") {
+		t.Fatalf("got %v, want interrupted export notice", err)
+	}
+	exportTestCheck(t, exportAbsent(marker))
+	exportTestCheck(t, exportAbsent(stageDir))
+	exportTestCheck(t, exportAbsent(filepath.Join(realDest, "sessions")))
+	exportTestCheck(t, exportAbsent(dst.InstanceIdentity()))
+	exportTestCheck(t, exportAbsent(dst.Database()))
+
+	// Now simulate a pre-manifest stage dir and retry export through the symlinked path.
+	stage2 := filepath.Join(realDest, exportStagePrefix+"premanifest")
+	exportTestCheck(t, core.CreateOwnerOnlyDirectory(stage2))
+	exportTestCheck(t, writeExportStageOwner(core.DataLayoutAt(linkDest), stage2))
+	exportTestCheck(t, core.AtomicWrite(filepath.Join(stage2, "mj.sqlite3"), []byte("staged")))
+	t.Setenv("MJ_DATA_DIR", src.Root())
+	r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	if !r.RemovedFromSource {
+		t.Fatalf("%+v", r)
+	}
+	exportTestCheck(t, exportAbsent(stage2))
+	if _, err := os.Stat(dst.Database()); err != nil {
+		t.Fatalf("published DB missing: %v", err)
 	}
 }

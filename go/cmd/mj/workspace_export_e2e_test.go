@@ -112,7 +112,7 @@ INSERT INTO history_messages(id,session_id,item_key,sort_pos,role,text) VALUES(7
 	if out.Status.Success() || !strings.Contains(string(out.Stderr), "interrupted workspace export") {
 		t.Fatalf("startup after interrupted export: %s %s", out.Stderr, out.Stdout)
 	}
-	for _, path := range []string{dst.Database(), dst.SessionsDir(), filepath.Join(dst.Root(), stage), marker} {
+	for _, path := range []string{dst.Database(), dst.InstanceIdentity(), dst.SessionsDir(), filepath.Join(dst.Root(), stage), marker} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be absent: %v", path, err)
 		}
