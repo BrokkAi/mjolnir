@@ -5,7 +5,6 @@ package daemon
 import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -93,15 +92,14 @@ type capacityPollUpdate struct {
 	RefreshGeneration uint64
 }
 
-// ProjectedQueuedPrompts is the queued prompts of every session the
-// controller holds, from the store's materialized projection.
-func ProjectedQueuedPrompts(controllerArg *controller.Controller) (map[string][]core.QueuedPrompt, error) {
+// projectedQueuedPrompts reads the sessions' materialized queues.
+func projectedQueuedPrompts(sessions core.SnapshotMap[string, core.SessionRecord]) (map[string][]core.QueuedPrompt, error) {
 	queues, err := store.LoadMaterializedQueuedPrompts()
 	if err != nil {
 		return nil, err
 	}
 	projected := map[string][]core.QueuedPrompt{}
-	for sessionID := range controllerArg.State.Sessions.Keys() {
+	for sessionID := range sessions.Keys() {
 		if queue, found := queues[sessionID]; found {
 			projected[sessionID] = queuedPromptEntries(queue)
 		}

@@ -124,6 +124,9 @@ func TestTerminalDashboardRoutesRoundTripAndReadsContinueDuringDrain(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	if before.Revision.Generation == 0 || metadata.Revision.Generation != before.Revision.Generation || metadata.Revision.Sequence <= before.Revision.Sequence {
+		t.Fatalf("store revision before save %+v, after %+v", before.Revision, metadata.Revision)
+	}
 	if got, found := metadata.MountHistory.Get("local"); !found || !reflect.DeepEqual(got, mountHistory) {
 		t.Fatalf("mount history for local = %v (found %v), want %v", got, found, mountHistory)
 	}
@@ -146,6 +149,9 @@ func TestTerminalDashboardRoutesRoundTripAndReadsContinueDuringDrain(t *testing.
 	startup, err := terminal.DashboardStartup(ctx, "terminal", workspace.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if startup.Metadata.Revision != metadata.Revision {
+		t.Fatalf("startup revision %+v, want %+v during drain", startup.Metadata.Revision, metadata.Revision)
 	}
 	tail, err := terminal.SessionTail(ctx, "missing", startup.Runtime.Cursor)
 	if err != nil {
