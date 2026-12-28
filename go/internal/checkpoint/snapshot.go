@@ -2151,6 +2151,15 @@ type savedOperations struct {
 	autostashes []SnapshotStashEntry
 }
 
+// detectAndAdd is for readers without an operation from the inventory.
+func (s *savedOperations) detectAndAdd(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
+	op, err := operation(runner, checkout, key)
+	if err != nil {
+		return nil, err
+	}
+	return op, s.add(runner, checkout, op)
+}
+
 // add records the operation in progress in checkout, if any, and the edits Git
 // set aside for it. Git applies those when the operation ends, or makes them a
 // stash entry with this message when they no longer apply. The snapshot keeps
@@ -3468,21 +3477,31 @@ func snapshotTips(head SnapshotHead, refs map[string]string, stash []SnapshotSta
 	return tips
 }
 
-// A preview includes the saved stash stack but no synthetic working state.
-func (cut PinnedWorkspaceCut) committedTips(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, refs map[string]string) ([]string, error) {
+// committedTips includes the saved stash stack but no synthetic working
+// state. An operation can hold an autostash outside that stack.
+func (cut PinnedWorkspaceCut) committedTips(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, refs map[string]string) ([]string, bool, error) {
 	original, err := selectedStash(runner, checkout, ownership)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	stash, err := trackedStashes(runner, checkout, original)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	var operations savedOperations
+	if _, err := operations.detectAndAdd(runner, checkout, CheckoutKey{}); err != nil {
+		return nil, false, err
 	}
 	worktrees := make([]SnapshotWorktree, len(cut.Worktrees))
-	for i, tree := range cut.Worktrees {
+	if err := cut.eachWorktree(func(i int, tree PinnedWorktree) error {
 		worktrees[i].Head = tree.Head
+		_, err := operations.detectAndAdd(runner, tree.sourceDirectory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		return err
+	}); err != nil {
+		return nil, false, err
 	}
-	return savedTips(snapshotTips(cut.Head, refs, stash, nil, worktrees)), nil
+	stash = operations.addTo(stash)
+	return savedTips(snapshotTips(cut.Head, refs, stash, nil, worktrees)), len(operations.operations) > 0, nil
 }
 
 // PreviewSnapshotHistory reads the displayed HEAD and the commits outside
@@ -3497,7 +3516,7 @@ func PreviewSnapshotHistory(runner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return SnapshotHead{}, 0, err
 	}
-	tips, err := cut.committedTips(runner, checkout, ownership, refs)
+	tips, _, err := cut.committedTips(runner, checkout, ownership, refs)
 	if err != nil || len(tips) == 0 {
 		return cut.Head, 0, err
 	}
@@ -3669,7 +3688,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	committed, err := cut.committedTips(runner, checkout, ownership, refs)
+	committed, operationInProgress, err := cut.committedTips(runner, checkout, ownership, refs)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
@@ -3695,10 +3714,8 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		return DeltaEstimate{}, err
 	}
 	stale := exclusions.stale || inventory.RemoteRefsStale
-	operationInProgress := inventory.Operation != nil
 	for _, nested := range inventory.Worktrees {
 		stale = stale || nested.Inventory.RemoteRefsStale
-		operationInProgress = operationInProgress || nested.Inventory.Operation != nil
 	}
 	if operationInProgress {
 		return DeltaEstimate{CommittedBytes: committedBytes, RemoteRefsStale: stale}, nil
@@ -4217,11 +4234,8 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	var operations savedOperations
-	inProgress, err := operation(runner, checkout, CheckoutKey{})
+	inProgress, err := operations.detectAndAdd(runner, checkout, CheckoutKey{})
 	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	if err := operations.add(runner, checkout, inProgress); err != nil {
 		return WorkspaceSnapshot{}, err
 	}
 	working, conflicts, err := workingState(runner, checkout)
@@ -4232,11 +4246,8 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	worktrees := []SnapshotWorktree{}
 	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
-		treeOperation, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		treeOperation, err := operations.detectAndAdd(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
-			return err
-		}
-		if err := operations.add(runner, directory, treeOperation); err != nil {
 			return err
 		}
 		state, treeConflicts, err := workingState(runner, directory)
