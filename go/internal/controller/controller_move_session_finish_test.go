@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -252,20 +253,59 @@ func TestMissingMoveArchiveKeepsCheckoutPathPrivate(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(logs))
 	forgot := forgetMissingMoveArchives(&operation)
+	_, recovery := reportFailedMove(&operation, &state, false, nil, false)
 	slog.SetDefault(previous)
 	if !forgot {
 		t.Fatal("missing archive was not forgotten")
 	}
-	if warnings := strings.Join(logs.At(slog.LevelWarn), "\n"); !strings.Contains(warnings, fmt.Sprintf("checkout=%q", checkout)) {
+	if warnings := strings.Join(logs.At(slog.LevelWarn), "\n"); strings.Count(warnings, fmt.Sprintf("checkout=%q", checkout)) != 1 {
 		t.Errorf("missing full worktree root in daemon log: %s", warnings)
 	}
-	words := failedMoveRecovery(&operation, &state, false).English()
+	words := recovery.English()
 	if strings.Contains(words, checkout) || !strings.Contains(words, "daemon log") || !strings.Contains(words, "copy out") {
 		t.Errorf("unexpected missing archive guidance: %s", words)
 	}
 	session.ManagedWorktree = nil
 	session.ProjectDirectory = nil
-	if words := missingMoveCheckpointRecovery(&operation).English(); strings.Contains(words, "daemon log") {
+	if words := reportMissingMoveCheckpoint(&operation).English(); strings.Contains(words, "daemon log") {
 		t.Errorf("bundle workspace has no recorded checkout path: %s", words)
+	}
+}
+
+func TestRetryMissingMoveArchiveLogsRetainedCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "retained")
+	session := store.CheckpointTestSession("retry-missing-archive")
+	session.State = core.SessionStateError
+	session.ProjectDirectory = &checkout
+	session.TargetTemplateID = "local-bare"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "workers", session.ID)}
+	requireNoError(t, store.SaveSession(&session))
+	// An older daemon already cleared the archive without logging the checkout.
+	operation := SourceRecoveryOperation(&session)
+	operation.Phase = core.MovePhaseFailed
+	operation.RecoverySession = &session
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	controller := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+	controller.State.Sessions.Insert(session.ID, session)
+	catalog := profilecatalog.NewProfileCatalog(t.Context())
+	logs := core.NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, operation.Selection, core.ProcessExecutor{}, nil, nil)
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "daemon log") || strings.Contains(refusal.Message(), checkout) {
+		t.Fatalf("unexpected retry refusal: %v", err)
+	}
+	warnings := strings.Join(logs.At(slog.LevelWarn), "\n")
+	for key, value := range map[string]string{"session_id": session.ID, "reference": operation.OperationID, "checkout": checkout} {
+		if !strings.Contains(warnings, fmt.Sprintf("%s=%q", key, value)) {
+			t.Errorf("missing %s in warning: %s", key, warnings)
+		}
 	}
 }

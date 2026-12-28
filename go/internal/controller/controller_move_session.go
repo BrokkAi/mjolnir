@@ -285,17 +285,17 @@ func stoppedSourceRecovery(sessionID string, destinationProfile *string, destina
 	return l10n.Msg("Source is stopped with a verified checkpoint. Bring it back with `%s`.", core.MjCommand(arguments))
 }
 
-// failedMoveSentence leads with the refusal when present. Keep the recovery
+// reportFailedMove leads with the refusal when present. Keep the recovery
 // guidance separate for MoveOutcome.Recovery because the quota notice
 // publishes only refusals coded safe for the journal. Only the initial
 // publication knows the phase where the Move stopped.
-func failedMoveSentence(operation *core.MoveOperation, state *core.StateState, hasGeneration bool, phase *l10n.Message, cancelled bool) (published, recovery l10n.Message) {
+func reportFailedMove(operation *core.MoveOperation, state *core.StateState, hasGeneration bool, phase *l10n.Message, cancelled bool) (published, recovery l10n.Message) {
 	var guidance l10n.Message
 	if refusal := operation.Refusal; refusal != nil && refusal.IsRecovery {
 		recovery = refusal.Sentence
 		guidance = recovery
 	} else {
-		recovery = failedMoveRecovery(operation, state, hasGeneration)
+		recovery = reportFailedMoveRecovery(operation, state, hasGeneration)
 		guidance = recovery
 		if refusal != nil {
 			guidance = l10n.Msg("%s %s", refusal.Sentence, recovery)
@@ -308,7 +308,7 @@ func failedMoveSentence(operation *core.MoveOperation, state *core.StateState, h
 // state.
 //
 // Report the checkpoint and source owned by this Move.
-func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, hasGeneration bool) l10n.Message {
+func reportFailedMoveRecovery(operation *core.MoveOperation, state *core.StateState, hasGeneration bool) l10n.Message {
 	record := state.Sessions.GetShared(operation.Selection.SessionID)
 	if destination := operation.PreparedDestination; destination != nil {
 		if _, pending := destination.State.(core.PreparedDestinationStateCleanupPending); pending {
@@ -329,7 +329,7 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 	sourceLive := record != nil &&
 		(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected)
 	if operation.HoldsSourceEnvironment() && !operation.CheckpointRetained() && !hasGeneration {
-		return missingMoveCheckpointRecovery(operation)
+		return reportMissingMoveCheckpoint(operation)
 	}
 	if operation.InPlace && record != nil && record.Target != nil {
 		switch {
@@ -369,8 +369,12 @@ func retainedMoveCheckoutRoot(operation *core.MoveOperation) string {
 	return path
 }
 
-func missingMoveCheckpointRecovery(operation *core.MoveOperation) l10n.Message {
-	if retainedMoveCheckoutRoot(operation) != "" {
+// Log the location when publishing recovery guidance or refusing a retry.
+// An earlier daemon may already have cleared the archive without logging it.
+func reportMissingMoveCheckpoint(operation *core.MoveOperation) l10n.Message {
+	if root := retainedMoveCheckoutRoot(operation); root != "" {
+		slog.Warn("Move cannot be restored; copy out any needed files before destroying the session",
+			"session_id", operation.Selection.SessionID, "reference", operation.OperationID, "checkout", root)
 		return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained. Check the daemon log for the checkout location and copy out anything you need before destroying the session.")
 	}
 	return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.")
@@ -415,7 +419,7 @@ func forgetMissingMoveArchives(operation *core.MoveOperation) bool {
 	slog.Warn("a Move's checkpoint archive is missing; recording that the Move cannot restore it",
 		"session_id", operation.Selection.SessionID,
 		"reference", operation.OperationID,
-		"path", lost.ArchivePath, "checkout", retainedMoveCheckoutRoot(operation))
+		"path", lost.ArchivePath)
 	return true
 }
 
@@ -532,7 +536,7 @@ func recordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOper
 	}
 	if !operation.IsActive() &&
 		record != nil && record.FailureKind() == core.SessionFailureMove {
-		message, _ := failedMoveSentence(operation, state, generation != nil, nil, operation.Phase == core.MovePhaseCancelled)
+		message, _ := reportFailedMove(operation, state, generation != nil, nil, operation.Phase == core.MovePhaseCancelled)
 		published := core.SessionRecord{}
 		published.SetLastFailureWords(core.SessionFailureMove, message)
 		_, err = store.SaveMoveOutcome(operation, published.LastError, published.LastFailureFact(), false, notice)

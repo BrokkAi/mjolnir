@@ -960,7 +960,10 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 	lost = append(lost, clone)
 
 	state, _ := resumeStoreRuntimeWithManager(t, cleanID, dirtyID, clone.ID)
-	logs := captureLifecycleLogs(t)
+	logs := core.NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	for _, session := range lost {
 		state.discardLostSession(t.Context(), session.ID)
 	}
@@ -998,9 +1001,10 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 	if !stored.Sessions.ContainsKey(clone.ID) {
 		t.Error("the owned clone must keep its record for inspection")
 	}
+	warnings := strings.Join(logs.AtOrAbove(slog.LevelWarn), "\n")
 	for id, path := range map[string]string{dirtyID: dirtyCheckout, clone.ID: clone.ManagedWorktree.WorktreeRoot} {
-		if strings.Contains(strings.Join(notices, "\n"), path) || !strings.Contains(logs.String(), path) {
-			t.Errorf("retained path belongs only in logs: notices %v, logs %s", notices, logs.String())
+		if strings.Contains(strings.Join(notices, "\n"), path) || !strings.Contains(warnings, fmt.Sprintf("path=%q", path)) {
+			t.Errorf("retained path %q belongs only in warnings: notices %v, warnings %s", path, notices, warnings)
 		}
 		if !slices.ContainsFunc(notices, func(notice string) bool {
 			return strings.Contains(notice, core.ShortID(id)) && strings.Contains(notice, "kept") && strings.Contains(notice, "daemon log")

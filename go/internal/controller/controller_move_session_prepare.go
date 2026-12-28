@@ -168,7 +168,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		previous.HoldsSourceEnvironment() &&
 		!previous.RetryRetained() &&
 		!source.LifecycleGenerationPinned {
-		return none, core.RefusalPreconditionMsg(missingMoveCheckpointRecovery(previous)).Final()
+		return none, core.RefusalPreconditionMsg(reportMissingMoveCheckpoint(previous)).Final()
 	}
 	retry := MoveRetries(previous, source)
 	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
