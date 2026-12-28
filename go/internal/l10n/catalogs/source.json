@@ -15138,6 +15138,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Queued prompt %s is missing its interrupted task. Please send the task again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Queued prompt for session %s returned to the draft: %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -17576,6 +17581,7 @@
     },
     "Session mode: %s": {
       "in": [
+        "internal/transcript/projection_observation.go",
         "internal/worker/relay_commands.go"
       ]
     },
@@ -18210,6 +18216,11 @@
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Some attachments from an interrupted turn could not be recovered. Please send them again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
       ]
     },
     "Some child sessions could not resume. %s": {

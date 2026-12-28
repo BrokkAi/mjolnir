@@ -484,8 +484,8 @@ func scratchWorktree(record *core.SessionRecord, directory string, topLevel stri
 		worktree.SourceProjectDirectory = recorded.SourceProjectDirectory
 		worktree.SourceRepository = recorded.SourceRepository
 	}
-	if metadata.Branch != nil {
-		worktree.Branch = *metadata.Branch
+	if branch := metadata.BranchName(); branch != nil {
+		worktree.Branch = *branch
 	}
 	if record.ManagedWorktree != nil && record.ManagedWorktree.BaseCommit != nil {
 		base := *record.ManagedWorktree.BaseCommit

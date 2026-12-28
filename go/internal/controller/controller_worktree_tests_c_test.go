@@ -935,9 +935,9 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
 	controller := worktreeTestsController(config, session)
 
-	checkPosition := func(full bool, want string) {
+	checkPosition := func(want string) {
 		t.Helper()
-		position, err := readCheckoutPosition(executor, target, repo, full)
+		position, err := readCheckoutPosition(executor, target, repo)
 		requireNoError(t, err)
 		if position.branch == nil {
 			if want != "" {
@@ -961,11 +961,11 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	if branch != "topic" || start != "refs/heads/topic" {
 		t.Errorf("clone branch = %q, start = %q", branch, start)
 	}
-	checkPosition(false, "topic")
+	checkPosition("topic")
 	checkContext("topic")
 
 	store.TestGit(repo, []string{"switch", "-c", "topic\u00a0"})
-	checkPosition(false, "topic\u00a0")
+	checkPosition("topic\u00a0")
 	worktree := &core.ManagedWorktree{WorktreeRoot: repo, Target: target, Branch: "topic\u00a0"}
 	found, err := archiveHasSessionCheckout(executor, worktree)
 	if err != nil || !found {
@@ -973,8 +973,7 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	}
 
 	store.TestGit(repo, []string{"symbolic-ref", "HEAD", "refs/tags/topic"})
-	checkPosition(false, "")
-	checkPosition(true, "refs/tags/topic")
+	checkPosition("")
 	checkContext("detached HEAD")
 	if branch, start, err := managedCloneStartingBranch(executor, target, repo, nil, core.FixedGithubToken(nil)); err == nil {
 		t.Errorf("accepted tag as clone branch %q, start = %q", branch, start)

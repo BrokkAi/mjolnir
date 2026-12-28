@@ -8,7 +8,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -34,7 +33,9 @@ func TestResumeIgnoresSavedDirectoriesANitroSandboxNeverAttached(t *testing.T) {
 	// machine in place of the SSH host.
 	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch {
-		case strings.HasPrefix(command.Purpose, "check for "):
+		case command.Purpose == "check for Mjolnir Docker session container":
+			return core.CommandOutput{}, nil
+		case command.Purpose == "check for remote Mjolnir session sandbox":
 			return core.CommandOutput{Status: 1}, nil
 		case command.Purpose == "probe retained environment directory":
 			local := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})

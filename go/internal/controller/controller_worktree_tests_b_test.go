@@ -110,24 +110,33 @@ func TestARawCheckoutThatStayedPutGetsNoConversationLine(t *testing.T) {
 	}
 }
 
-func TestARawCheckoutComparesFullBranchRefsForOriginDeltaCheckpoints(t *testing.T) {
+func TestARawCheckoutComparesBranchNamesForOriginDeltaCheckpoints(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 	directory := *session.ProjectDirectory
-	checkout := session.RecordCheckout()
 	headCommit := strings.Repeat("a", 40)
 	executor := checkoutPositionExecutor(headCommit, ctlStr("refs/heads/main"))
-	live, err := rawCheckoutPositionWithCheckout(&session, checkout, &config, directory, true, executor)
+	live, err := rawCheckoutPosition(&session, &config, directory, executor)
 	requireNoError(t, err)
 
-	recorded := recordedRepository(headCommit, ctlStr("refs/heads/main"))
-	if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); ok {
-		t.Fatalf("the same full branch ref was reported: %q", notice)
+	for _, branch := range []string{"refs/heads/main", "main"} {
+		recorded := recordedRepository(headCommit, &branch)
+		recorded.OriginDelta = &core.WorkspaceSnapshotMetadata{
+			Head: core.SnapshotHead{Kind: core.SnapshotHeadBranch, Name: "refs/heads/main"},
+		}
+		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); ok {
+			t.Errorf("unchanged %q reported: %s", branch, notice.English())
+		}
+		moved := checkoutPosition{headCommit: headCommit, branch: ctlStr("other")}
+		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &moved); !ok || !strings.Contains(notice.English(), "(main) to aaaaaaaaaaaa (other)") {
+			t.Errorf("branch change from %q: %s", branch, notice.English())
+		}
 	}
 
-	recorded = recordedRepository(headCommit, ctlStr("refs/heads/other"))
-	if _, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); !ok {
-		t.Fatal("a different full branch ref is reported")
+	// Without a delta, refs/heads/ can be part of the branch name itself.
+	legacy := recordedRepository(headCommit, ctlStr("refs/heads/main"))
+	if notice, ok := rawCheckoutDivergenceNotice(directory, legacy, &live); !ok || !strings.Contains(notice.English(), "(refs/heads/main)") {
+		t.Fatalf("legacy branch name lost: %s", notice.English())
 	}
 }
 
@@ -328,8 +337,10 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	if captured.repository.Metadata.HeadCommit != head {
 		t.Fatalf("head commit = %q, want %q", captured.repository.Metadata.HeadCommit, head)
 	}
-	if branch := captured.repository.Metadata.Branch; branch == nil || *branch != "refs/heads/master" {
-		t.Fatalf("branch = %v, want refs/heads/master", branch)
+	if branch := captured.repository.Metadata.Branch; branch == nil {
+		t.Fatal("missing branch")
+	} else if *branch != "master" {
+		t.Errorf("branch = %q, want master", *branch)
 	}
 	if !slices.Equal(captured.untrackedPaths, []string{"untracked.txt"}) {
 		t.Fatalf("untracked paths = %v, want [untracked.txt]", captured.untrackedPaths)
@@ -345,6 +356,9 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	originDelta := captured.repository.Metadata.OriginDelta
 	if originDelta == nil {
 		t.Fatal("the captured snapshot has no origin delta")
+	}
+	if originDelta.Head.Name != "refs/heads/master" {
+		t.Fatalf("delta head = %q, want refs/heads/master", originDelta.Head.Name)
 	}
 	wsSnapshot := checkpoint.WorkspaceSnapshot{
 		Metadata: *originDelta,

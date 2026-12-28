@@ -174,6 +174,9 @@ func newAppleAbsentAlreadyRemovedExecutor() *appleAbsentAlreadyRemovedExecutor {
 	executor := &appleAbsentAlreadyRemovedExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		executor.commands.With(func(recorded *[]core.CommandSpec) { *recorded = append(*recorded, command.Clone()) })
+		if command.Purpose == "check retained Apple container" {
+			return core.CommandOutput{Stdout: []byte("[]")}, nil
+		}
 		if command.Program == "sh" && len(command.Args) > 1 && strings.Contains(command.Args[1], "container rm --force") {
 			return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte("container not found")}, nil
 		}
