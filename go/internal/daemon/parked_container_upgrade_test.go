@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -46,7 +47,7 @@ import (
 // container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
-		"parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped",
+		"parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped", "parked-resize-move-http",
 		"parked-resize-sample-gone", "parked-resize-sample-late-gone", "parked-resize-recover-sample-gone",
 		"parked-resize-removed-on-update", "parked-resize-capacity", "parked-resize-sample-late", "parked-resize-recover-usage", "parked-resize-recover-ineligible",
 		"parked-resize-recover-missing", "parked-resize-recover-error", "parked-resize-sample", "parked-resize-sample-drain", "parked-resize-sample-disconnect", "parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-unsaved", "parked-resize-stopped", "parked-resize-error", "parked-resize-lost", "parked-resize-stalled", "parked-resize-missing", "parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent", "parked-resize-overcommitted", "parked-resize-cpu", "parked-resize-disconnect-error", "parked-resize-disconnect-unsaved",
@@ -355,7 +356,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			must(store.BeginContainerResize(id, store.ContainerSettingsBaselineOf(before), size, pending))
 		}
 		switch mode {
-		case "parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped":
+		case "parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped", "parked-resize-move-http":
 			prepared, err := state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id, ResourceAllocation: size})
 			must(err)
 			if !prepared.ContainerResize || prepared.ContainerUpgrade != nil || prepared.Active || prepared.StopsSubagents {
@@ -377,9 +378,37 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
 				t.Fatalf("wrong refusal: %v", err)
 			}
-			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 64)})
-			result, err := state.TerminalMoveSession(ctx, request)
-			must(err)
+			var result core.MoveOutcome
+			if mode == "parked-resize-move-http" {
+				api := startTestDashboardHTTPAPI(t, state)
+				defer api.Stop(t)
+				_, err = api.HTTP.StartSessionLifecycle(ctx, client.SessionLifecycleRequestMove{Request: changed})
+				var apiErr *client.HttpApiError
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || !strings.Contains(apiErr.Message, "Move confirmation expired") {
+					t.Errorf("HTTP start with a stale preparation: %v", err)
+				}
+				start := client.SessionLifecycleRequestMove{Request: request}
+				_, err = api.HTTP.StartSessionLifecycle(ctx, start)
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code == nil ||
+					*apiErr.Code != "container-capacity-exceeded" || exists("updated") {
+					t.Errorf("HTTP start under low capacity: %v", err)
+				}
+				readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 64)})
+				receipt, err := api.HTTP.StartSessionLifecycle(ctx, start)
+				must(err)
+				completion, err := api.HTTP.WaitSessionLifecycle(ctx, receipt)
+				must(err)
+				finished, ok := completion.(client.LifecycleCompletionMoveOutcome)
+				if !ok || receipt.SessionID != id || finished.Outcome.OperationID != prepared.OperationID {
+					t.Fatalf("receipt %+v, completion %#v", receipt, completion)
+				}
+				result = finished.Outcome
+				checkRestartAdmission() // The session is not left busy.
+			} else {
+				readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 64)})
+				result, err = state.TerminalMoveSession(ctx, request)
+				must(err)
+			}
 			move, err := store.LoadMoveOperation(id)
 			must(err)
 			if result.Outcome != "completed" || move != nil {

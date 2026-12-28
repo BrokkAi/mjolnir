@@ -365,6 +365,9 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, err
 	}
 	if container.Resize {
+		if _, err := c.ValidateSessionContainerSettings(source.ID, requested, requestedMounts, executor); err != nil {
+			return none, err
+		}
 		// There is no Move to seal. Keep the resolved settings in the
 		// selection even if the request inherited its attached directories.
 		mounts := append([]core.AdditionalMount{}, requestedMounts...)

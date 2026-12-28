@@ -711,6 +711,13 @@ func refuseRecoveryHold(sessionID string, kind lifecycleKind) error {
 	return nil
 }
 
+// settledLifecycleWatch has one final value and no producer left to wait for.
+func settledLifecycleWatch[T any](value T) *async.WatchReceiver[*async.Result[T]] {
+	sender, receiver := async.NewWatch(&async.Result[T]{Value: value})
+	sender.Close()
+	return receiver
+}
+
 // admitLifecycleLocked registers the lifecycle and starts it, under the
 // owner lock the caller holds, or joins the identical one already running.
 func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, sessionID string, kind lifecycleKind, start lifecycleStart, options lifecycleAdmissionOptions, work lifecycleWork) (startedLifecycle, error) {
@@ -1002,10 +1009,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	case kind == lifecycleKindUnpark:
 		wakeAccepted, acceptance = async.NewWatch[*async.Result[struct{}]](nil)
 	default:
-		acceptanceTx, acceptanceRx := async.NewWatch(&async.Result[struct{}]{})
-		// Its sender is gone: the acceptance can never change.
-		acceptanceTx.Close()
-		acceptance = acceptanceRx
+		acceptance = settledLifecycleWatch(struct{}{})
 	}
 	var stallProgressChanged *async.Notify
 	if watchCreateStall || kind == lifecycleKindUnpark {

@@ -421,6 +421,15 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 	}
 	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked} {
 		session.State = state
+		small := resize
+		small.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 4 << 30}
+		if _, err := prepare(session, small, nil); err == nil {
+			t.Errorf("%s Move offered an undersized resize", state)
+		} else if refusal, ok := core.RefusalOf(err); !ok {
+			t.Errorf("%s expected a size refusal, got %v", state, err)
+		} else if code, _ := refusal.Code(); code != "container-size-too-small" {
+			t.Errorf("%s unexpected resize refusal: %v", state, err)
+		}
 		for _, profile := range []string{"source", "keyless"} {
 			session.LastProfile = profile
 			selection := resize
