@@ -1600,7 +1600,7 @@ func keepMoveDestination(ctx context.Context, sessionID string, boot failedWakeB
 
 // A worker may die before any daemon observes it, or after doing work
 // during recovery. Check the final journal even after a live idle check.
-func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, failedBeforeOpen bool, exitErr error) (bool, *string, error) {
+func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, failedBeforeOpen bool) (bool, *string, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil {
 		return false, nil, err
@@ -1608,15 +1608,10 @@ func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executo
 	if intent == nil || intent.OperationID != boot.ID || !intent.HasParkedSource {
 		return false, nil, errors.New("parked Move boot changed before inspecting destination history")
 	}
-	if !boot.Unclaimed && intent.UnclaimedMoveID == nil {
-		// A launch-scoped working-directory failure proves the worker never
-		// opened the relay, regardless of the source journal's use evidence.
-		if exitErr != nil {
-			return false, nil, exitErr
-		}
-		if failedBeforeOpen {
-			return true, nil, nil
-		}
+	// A launch-scoped working-directory failure proves the worker never
+	// opened the relay, regardless of the source journal's use evidence.
+	if failedBeforeOpen && !boot.Unclaimed && intent.UnclaimedMoveID == nil {
+		return true, nil, nil
 	}
 	stopped, err := workerstaging.InspectStoppedWorker(executor, backend, sessionID, workerRoot)
 	if err != nil {
@@ -1769,51 +1764,21 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		return failedWakePending, observeErr
 	}
 
-	// A wake can only use the evidence written by its own launch.
-	layout, layoutErr := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
-	if layoutErr != nil {
-		return failedWakePending, fmt.Errorf("read the worker launch fence for evidence: %w", layoutErr)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
+	if err != nil {
+		return failedWakePending, fmt.Errorf("read the worker launch fence for evidence: %w", err)
 	}
-	var exit workerstaging.WorkerExitRecord
-	var found bool
-	var exitErr error
-	if windows, ok := targets.WindowsTargetOf(backend); ok && !dead {
-		// Windows probes do not inspect records while the root is held.
-	} else if ok && !windows.Local() {
-		var output core.CommandOutput
-		output, exitErr = workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
-		if exitErr == nil {
-			var record *workerstaging.WorkerExitRecord
-			record, exitErr = workerstaging.ReadWorkerExitRecord(output.Stdout)
-			if record != nil {
-				exit, found = *record, true
-			}
+	matchingExit, err := readWakeExit(executor, backend, sessionID, workerRoot, layout, dead)
+	if err != nil {
+		// A Move can lose its only proof of a safe rollback on a failed
+		// read. An ordinary wake uses the exit only for its diagnosis.
+		if moving {
+			return failedWakePending, fmt.Errorf("read the failed wake's worker exit record: %w", err)
 		}
-	} else {
-		var record *workerstaging.WorkerExitRecord
-		record, found, exitErr = readWorkerExitRecord(backend, sessionID, workerRoot, layout.ExitEvidence, executor)
-		if record != nil {
-			exit = *record
-		}
+		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", err.Error())
 	}
-	var matchingExit *workerstaging.WorkerExitRecord
-	if found && exitErr == nil {
-		if !layout.RequireLaunchID {
-			matchingExit = &exit
-		} else {
-			var launchID string
-			launchID, exitErr = workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
-			if exitErr == nil && wakeExitMatchesLaunch(&exit, launchID) {
-				matchingExit = &exit
-			}
-		}
-	}
-
 	var missingDirectory *core.WorkerHarnessStartupFailure
-	switch {
-	case exitErr != nil:
-		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", exitErr.Error())
-	case matchingExit != nil:
+	if matchingExit != nil {
 		failure := matchingExit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
 			missingDirectory = failure
@@ -1821,7 +1786,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	}
 	if moving {
 		failedBeforeOpen := missingDirectory != nil && wakeExitMatchesLaunch(matchingExit, boot.ID)
-		unused, nativeID, err := stoppedMoveDestinationUnused(sessionID, boot, executor, backend, workerRoot, failedBeforeOpen, exitErr)
+		unused, nativeID, err := stoppedMoveDestinationUnused(sessionID, boot, executor, backend, workerRoot, failedBeforeOpen)
 		if err != nil {
 			return failedWakePending, err
 		}
@@ -1875,6 +1840,44 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	case core.ChildParkWakeFailureLeaveForActor:
 	}
 	return failedWakePending, observeErr
+}
+
+// A wake can only use the evidence written by its own launch. Retry a
+// failed read, but a malformed record cannot provide any exit evidence.
+func readWakeExit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, workerRoot string, layout core.WorkerRootLayout, dead bool) (*workerstaging.WorkerExitRecord, error) {
+	var data []byte
+	if windows, ok := targets.WindowsTargetOf(backend); ok && !dead {
+		// Windows probes do not inspect records while the root is held.
+		return nil, nil
+	} else if ok && !windows.Local() {
+		output, err := workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
+		if err != nil {
+			return nil, err
+		}
+		data = output.Stdout
+	} else {
+		raw, err := readWireBytes(backend, sessionID, workerRoot, layout.ExitEvidence, executor)
+		if err != nil || raw == nil {
+			return nil, err
+		}
+		data = *raw
+	}
+	record, err := workerstaging.ReadWorkerExitRecord(data)
+	if err != nil {
+		slog.Warn("continuing failed wake recovery without a malformed worker exit record", "session_id", sessionID, "error", err.Error())
+		return nil, nil
+	}
+	if record == nil || !layout.RequireLaunchID {
+		return record, nil
+	}
+	launchID, err := workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("identify the failed wake's launch: %w", err)
+	}
+	if !wakeExitMatchesLaunch(record, launchID) {
+		return nil, nil
+	}
+	return record, nil
 }
 
 // wakeExitMatchesLaunch excludes evidence from earlier wake attempts.
