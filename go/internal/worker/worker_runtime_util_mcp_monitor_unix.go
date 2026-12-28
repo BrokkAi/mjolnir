@@ -7,7 +7,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
 	"sync"
@@ -16,15 +15,34 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// monitorProcess reserves the group ID until the last signal. Whether
-// cancellation or leader exit wins, stop the group once before reaping.
 func monitorProcess(command *exec.Cmd, group userShellTree) (wait func() error, closeGroup func(stopping bool)) {
-	stop := sync.OnceFunc(group.Close)
-	return func() error {
-		err := core.WaitForExitWithoutReaping(command.Process.Pid)
-		stop()
-		return errors.Join(err, command.Wait())
-	}, func(bool) { stop() }
+	return monitorExit(func() error {
+		return core.WaitForExitWithoutReaping(command.Process.Pid)
+	}, command.Wait, group.Close)
+}
+
+// monitorExit lets cancellation and observed exit share one group signal.
+// If observation fails, only an explicit stop may signal while we wait.
+// Once reaped, the leader no longer reserves the group ID.
+func monitorExit(observe, reap func() error, stop func()) (wait func() error, closeGroup func(stopping bool)) {
+	var mu sync.Mutex
+	closeGroup = func(stopping bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if stopping && stop != nil {
+			stop()
+		}
+		stop = nil
+	}
+	wait = func() error {
+		if observe() == nil {
+			closeGroup(true)
+		}
+		err := reap()
+		closeGroup(false)
+		return err
+	}
+	return wait, closeGroup
 }
 
 // utilMCPMonitorCommand retains the Unix monitor shell.
