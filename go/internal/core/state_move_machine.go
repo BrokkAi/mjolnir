@@ -348,13 +348,16 @@ func RecoveryHasReadyDestination(phase MovePhase, state SessionState) bool {
 		state == SessionStateRunning
 }
 
+// IsParkedMoveStart identifies the attempt even before wake or after a
+// failed boot. A live in-place Move holds a dispatch fence at this phase.
+func (o *MoveOperation) IsParkedMoveStart() bool {
+	return o.InPlace && o.Phase == MovePhaseDestinationStarting && !o.InPlaceState.IsFenced()
+}
+
 // StartsParkedSession reports whether this Move has woken the parked session
-// it moves and has not settled how the destination's worker started. state is
-// the session's stored state. An in-place Move of a live session is fenced at
-// this phase, and settles through its worker's hold.
+// and has not settled how its worker started. state is the stored session state.
 func (o *MoveOperation) StartsParkedSession(state SessionState) bool {
-	return o.InPlace && o.Phase == MovePhaseDestinationStarting &&
-		state == SessionStateRunning && !o.InPlaceState.IsFenced()
+	return o.IsParkedMoveStart() && state == SessionStateRunning
 }
 
 // JoinDecision is the result of joining a lifecycle request to the existing

@@ -42,6 +42,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// publishedLaunchPurpose is what the target records when the controller
+// publishes the launch settings a worker will read. The command has no purpose
+// of its own.
+const publishedLaunchPurpose = "publish worker launch settings"
+
 type failedBootMarker int
 
 const (
@@ -75,8 +80,16 @@ type wakeTarget struct {
 	container         *parkContainer
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
+	refuseEventExport atomic.Bool
+
+	checkMoveAdmission bool
+	moveStops          atomic.Int32
+	moveExports        atomic.Int32
+	refuseSettlement   atomic.Bool
+
 	failNoticeRemoval bool
 	noticePath        string
+	relayRoot         string // stand-in relay journal, separate from the staged worker root
 	failedBootJournal *failedBootJournal
 	purposes          async.Mutex[[]string]
 	admission         async.Mutex[*core.UpgradeWork]
@@ -90,7 +103,7 @@ type wakeTarget struct {
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
-	return &wakeTarget{t: t, container: newParkContainer(t), gate: core.NewGate(), observing: async.NewNotify()}
+	return &wakeTarget{t: t, relayRoot: t.TempDir(), container: newParkContainer(t), gate: core.NewGate(), observing: async.NewNotify()}
 }
 
 func (w *wakeTarget) recordPurpose(purpose string) {
@@ -128,6 +141,7 @@ func (w *wakeTarget) ExecuteWithStdin(command *core.CommandSpec, input io.Reader
 	if !slices.Contains(command.Args, "publish-launch") {
 		return core.CommandOutput{}, errors.New("unexpected streamed command")
 	}
+	w.recordPurpose(publishedLaunchPurpose)
 	data, err := io.ReadAll(input)
 	if err != nil {
 		return core.CommandOutput{}, err
@@ -191,6 +205,16 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	}
 
 	w.recordPurpose(command.Purpose)
+	if command.Purpose == "stop Mjolnir worker daemon" {
+		if w.checkMoveAdmission {
+			w.moveStops.Add(1)
+			if labels := core.UpgradeActiveLabels(); !slices.Contains(labels, "stop unclaimed parked Move worker") {
+				w.t.Errorf("stop without global guard: %v", labels)
+			}
+		}
+		w.deadBeforeStart.Store(true)
+		return core.CommandOutput{}, nil
+	}
 	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.failNoticeRemoval {
 		return core.CommandOutput{}, errors.New("notice removal failed")
 	}
@@ -327,15 +351,34 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	var stdout []byte
 	switch {
 	case command.Purpose == "inspect stopped worker":
-		if strings.Contains(strings.Join(command.Args, " "), "receipt-check") {
-			var launch worker.LaunchRecord
-			w.launch.With(func(record *worker.LaunchRecord) { launch = *record })
-			w.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
-				if *first == nil {
-					*first = &launch
-				}
-			})
+		args := strings.Join(command.Args, " ")
+		if w.moveStops.Load() > 0 {
+			if global, local := core.UpgradeActiveLabels(), w.gate.ActiveLabels(); len(global)+len(local) != 0 {
+				w.t.Errorf("post-stop inspection (export=%t) held global %v and executor %v", strings.Contains(args, "export-events"), global, local)
+			}
+			if strings.Contains(args, "export-events") {
+				w.moveExports.Add(1)
+			}
 		}
+		if !strings.Contains(args, "receipt-check") {
+			mode := "summary"
+			if strings.Contains(args, "export-events") {
+				if w.refuseEventExport.Load() {
+					w.t.Error("stopped snapshot already rules out rollback, unexpected export-events")
+					return core.CommandOutput{}, errors.New("journal event export refused")
+				}
+				mode = "export-events"
+			}
+			data, err := worker.InspectRoot(w.relayRoot, mode, nil)
+			return core.CommandOutput{Stdout: data}, err
+		}
+		var launch worker.LaunchRecord
+		w.launch.With(func(record *worker.LaunchRecord) { launch = *record })
+		w.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
+			if *first == nil {
+				*first = &launch
+			}
+		})
 		journal := w.failedBootJournal
 		if journal == nil {
 			panic("called `Option::unwrap()` on a `None` value")
@@ -411,6 +454,17 @@ func (w *wakeTarget) BeginResumableWork() error {
 
 // Rust: `CommandExecutor::end_resumable_work`.
 func (w *wakeTarget) EndResumableWork(label string) error {
+	if w.checkMoveAdmission {
+		if prior := w.gate.ActiveLabels(); len(prior) != 0 {
+			w.t.Errorf("readmission %q while holding %v", label, prior)
+		}
+		if label == "settle parked Move evidence" && w.refuseSettlement.Swap(false) {
+			if w.moveExports.Load() == 0 {
+				w.t.Error("settlement attempted before journal export")
+			}
+			return errors.New("handoff during journal export")
+		}
+	}
 	work, err := w.gate.Enter(label)
 	if err != nil {
 		return err
@@ -452,7 +506,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	child.NoProjectMemory = true
 	requireNoError(t, store.SaveSession(child))
 	// The child's worker is the stand-in relay, journaling under root.
-	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, running)
+	relay := parkedWorkerRelay(root, running)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	switch currentParkPlacement(t) {
@@ -477,6 +531,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0o777))
 	controller.Config.Profiles["codex"] = loggedInCodexProfile(t, home)
+	stageRelayWorkerRoot(t, root, &controller)
 	return controller
 }
 
@@ -500,6 +555,7 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 		intent := store.WorkerRestartIntent{
 			OperationID:  owner.OperationID(),
 			Target:       target,
+			ParkedAt:     emptyParkedMoveCut(),
 			DesiredBuild: "",
 		}
 		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
@@ -687,6 +743,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	controller := wakingControllerWithRelay(t, root, 0, false)
 	workerRoot := parkWorkerRootOnHost(t, &controller)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o600))
 	seed, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
 	requireNoError(t, err)
 	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{
@@ -741,15 +798,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		Usage:      nil,
 	})
 	requireNoError(t, err)
-	history := core.MaterializedSessionEmpty(core.LatchRelaySession)
-	events, err := seed.EventsAfter(0, core.RelayEventGenesisDigest)
-	requireNoError(t, err)
-	for i := range events {
-		projected, err := transcript.ProjectRelayEvent(&history, &events[i])
-		requireNoError(t, err)
-		requireNoError(t, transcript.ApplyCommittedProjectionEvent(&history, &events[i], projected.Mutation))
-	}
-	requireNoError(t, store.SaveMaterializedSession(&history))
+	saveParkedRelayHistory(t, seed)
 	seed.Shutdown()
 
 	cleared := "cleared-codex-thread"
@@ -779,6 +828,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	template := previous.TargetTemplateID
 	operation.Selection.TargetTemplateID = &template
 	executor := newWakeTarget(t)
+	executor.relayRoot = root
 	if quota {
 		operation.Queue = core.ResumeQueueDispositionStart
 		reason := "quota exhausted"
@@ -828,6 +878,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			&store.WorkerRestartIntent{
 				OperationID:  owner.OperationID(),
 				Target:       previous.Target,
+				ParkedAt:     parkedRelayCut(t, root),
 				DesiredBuild: "",
 			}, &destination, &stagedAws))
 		if deadBoot {
@@ -982,9 +1033,22 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		recovery := store.SessionAdmission(core.LatchRelaySession)
 		outcome, err := controller.RecoverMoveManagedControlled(ctx, &recovery, operation, newWakeTarget(t), &channels.Control, LifecycleWorker{})
 		requireNoError(t, err)
-		if outcome.Outcome != "completed" {
-			t.Fatalf("%+v", outcome)
+		if outcome.Outcome != "interrupted" {
+			t.Fatalf("missing intent was mistaken for readiness: %+v", outcome)
 		}
+		pending, err := store.WorkerReadinessPending(core.LatchRelaySession)
+		requireNoError(t, err)
+		if !pending {
+			t.Fatal("actor cannot observe the destination without an intent")
+		}
+		owner, err := store.WorkerTestPermit(ctx, core.LatchRelaySession, "observe the destination")
+		requireNoError(t, err)
+		thread := "destination-thread"
+		_, err = store.ObserveWorkerRestartOutcome(owner, previous.Target, &core.ManagedSessionSnapshot{
+			Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: &thread}),
+		}, &store.ParkedMoveReceipt{MoveID: operation.OperationID, BootID: "", State: store.ParkedMoveApplied})
+		owner.Release()
+		requireNoError(t, err)
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	saved, err := store.LoadMoveOperation(core.LatchRelaySession)
@@ -1072,7 +1136,13 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 			DiscardQueuedPrompts:   false,
 			QuotaContinuation:      nil,
 		}
+		operation := SourceRecoveryOperation(&previous)
+		operation.OperationID = parked.OperationID
+		operation.InPlace = true
+		operation.Phase = core.MovePhaseDestinationStarting
+		requireNoError(t, store.SaveMoveOperation(&operation))
 		executor := newWakeTarget(t)
+		executor.checkMoveAdmission = true
 		executor.deadBeforeStart.Store(true)
 		executor.failedBootJournal = &failedBootJournal{
 			path:   filepath.Join(parkWorkerRootOnHost(t, &controller), core.RelayStateFile),
@@ -1083,6 +1153,9 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 			V0 *core.SessionRecord
 			V1 core.ParkedMoveLaunch
 		}{&destination, parked}, nil, executor, prepareTestWake(t, &controller, ctx, executor), nil)
+		if prior := executor.gate.ActiveLabels(); len(prior) != 0 {
+			t.Fatalf("failed launch returned to the foreground Move holding %v", prior)
+		}
 		if unparkErr == nil {
 			t.Fatal("the failed boot was reported as a success")
 		}
@@ -1107,10 +1180,6 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		if (pending != nil) == rolledBack {
 			t.Fatalf("boot intent present = %v with rolled back = %v", pending != nil, rolledBack)
 		}
-		operation := SourceRecoveryOperation(&previous)
-		operation.OperationID = "failed-boot-move"
-		operation.InPlace = true
-		operation.Phase = core.MovePhaseDestinationStarting
 		outcome, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: unparkErr}, executor)
 		requireNoError(t, err)
 		want := "interrupted"
@@ -1417,6 +1486,7 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 			t.Fatalf("cached state = %q", state)
 		}
 		operation.Phase = core.MovePhaseDestinationStarting
+		requireNoError(t, store.SaveMoveOperation(&operation))
 		requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
 		requireNoError(t, store.FailSessionUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
 			store.SessionUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}))
@@ -1460,11 +1530,16 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		// session parked with (#2185).
 		purposes := executor.recordedPurposes()
 		checked := slices.Index(purposes, "identify installed Mjolnir worker binary")
-		published := slices.IndexFunc(purposes, func(purpose string) bool {
-			return purpose == "install local worker launch configuration" || purpose == "upload worker launch configuration"
-		})
+		published := slices.Index(purposes, publishedLaunchPurpose)
 		if checked < 0 || published < checked {
 			t.Fatalf("worker checked at %d, settings published at %d: %q", checked, published, purposes)
+		}
+		// Staging the profile must not copy the live settings, before or
+		// after the check: the publication above is the only write.
+		for i, purpose := range purposes {
+			if purpose == "install local worker launch configuration" || purpose == "upload worker launch configuration" {
+				t.Fatalf("live worker settings written by %q at %d, before the publication at %d: %q", purpose, i, published, purposes)
+			}
 		}
 		contents, err := os.ReadFile(staged)
 		requireNoError(t, err)
@@ -1695,4 +1770,17 @@ func prepareTestWake(t *testing.T, c *Controller, ctx context.Context, executor 
 	prepared := c.PrepareWake(ctx, core.LatchRelaySession, executor)
 	t.Cleanup(prepared.Close)
 	return prepared
+}
+
+func saveParkedRelayHistory(t *testing.T, seed *worker.DurableRelay) {
+	t.Helper()
+	history := core.MaterializedSessionEmpty(core.LatchRelaySession)
+	events, err := seed.EventsAfter(0, core.RelayEventGenesisDigest)
+	requireNoError(t, err)
+	for i := range events {
+		projected, err := transcript.ProjectRelayEvent(&history, &events[i])
+		requireNoError(t, err)
+		requireNoError(t, transcript.ApplyCommittedProjectionEvent(&history, &events[i], projected.Mutation))
+	}
+	requireNoError(t, store.SaveMaterializedSession(&history))
 }

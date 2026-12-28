@@ -2178,7 +2178,7 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		}
 		// So does the Move that is starting a parked session: a failed start
 		// returns the session to its source.
-		if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil || owned {
+		if allowed, err := allowWorkerFailureWith(tx, sessionID, cause); err != nil || !allowed {
 			return nil, err
 		}
 		record.State = core.SessionStateError
@@ -3679,6 +3679,11 @@ func markSessionMissingWordedWith(connection *Connection, sessionID, detail stri
 		// The removal explains why nothing more will be tried. It is not why
 		// the session failed.
 		recorded = *previousError + "\n" + detail
+	}
+	// A parked Move starts in place. Once this target or workspace is
+	// confirmed gone, the source settings cannot restore it either.
+	if err := failParkedMoveWith(tx, sessionID, recorded); err != nil {
+		return "", "", false, err
 	}
 	// Only a confirmed missing target is stored as a placement loss. A
 	// removed host is decided from configuration, and a reconfirmation of
