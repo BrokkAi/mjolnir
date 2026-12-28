@@ -574,3 +574,47 @@ func TestPriorityKeepsUnchangedText(t *testing.T) {
 		d.notifications.decisions.inFlight["da"] = decisionInFlight{question: true}
 	}, append(static, "smallest HA pair")...)
 }
+
+func TestPriorityRepeatedStyledLines(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	const copies = 2048
+	lines := strings.Repeat("echo\n", copies)
+	message := "Example\n\n```\n" + lines + "```\n\n" + lines
+	reused, fresh := newPriorityReuseRig(), newPriorityReuseRig()
+	for _, r := range []*priorityReuseRig{reused, fresh} {
+		r.d.notifications.messages[notificationMessageKey{sessionID: "d2", item: "m3", ordinal: 1}] = notificationMessage{text: &message}
+		r.d.focusPriorityCard("p3")
+		r.frame()
+		r.d.notifications.priorityActionErrors = map[string]string{"p3": "cannot dismiss"}
+	}
+	layouts := reused.d.notifications.priority.current()
+	old := &layouts.layouts["p3"].content.message
+	fresh.d.notifications.priority.current().layouts = nil
+	if got := reused.frame(); got != fresh.frame() || !strings.Contains(got, "cannot dismiss") {
+		t.Fatal("action error missing or frame and copied text differ from fresh layout")
+	}
+	index := old.lineIndex()
+	now := &layouts.layouts["p3"].content.message
+	if now == old {
+		t.Fatal("action error did not trigger rewrap")
+	}
+	seen := make(map[uint64]int)
+	for i, line := range now.lines {
+		if now.logical[i] != "echo" {
+			continue
+		}
+		h := line.Hash()
+		candidates := index[h]
+		if len(candidates) != 1 {
+			t.Fatalf("line %d has %d candidates, want one per style", i, len(candidates))
+		}
+		j := candidates[0]
+		if !line.Equal(old.lines[j]) || &now.parts[i].Rows()[0] != &old.parts[j].Rows()[0] {
+			t.Fatalf("line %d did not reuse the matching styled row", i)
+		}
+		seen[h]++
+	}
+	if len(seen) != 2 || !slices.Equal(slices.Collect(maps.Values(seen)), []int{copies, copies}) {
+		t.Fatalf("expected %d code and plain lines each, got %v", copies, seen)
+	}
+}

@@ -6,6 +6,7 @@ package chat
 import (
 	"bytes"
 	"fmt"
+	"hash/maphash"
 	"iter"
 	"math"
 	"strconv"
@@ -530,6 +531,22 @@ type MarkdownLine struct {
 // Equal compares the inputs to wrapping and copying a Markdown line.
 func (l MarkdownLine) Equal(other MarkdownLine) bool {
 	return l.ContinuationIndent == other.ContinuationIndent && lineEqual(&l.Line, &other.Line)
+}
+
+var markdownLineSeed = maphash.MakeSeed()
+
+// Hash indexes the same inputs as Equal within this process. Callers
+// still check Equal before sharing a layout.
+func (l MarkdownLine) Hash() uint64 {
+	var h maphash.Hash
+	h.SetSeed(markdownLineSeed)
+	maphash.WriteComparable(&h, l.ContinuationIndent)
+	maphash.WriteComparable(&h, l.Alignment)
+	maphash.WriteComparable(&h, l.Style)
+	for _, span := range l.Spans {
+		maphash.WriteComparable(&h, span)
+	}
+	return h.Sum64()
 }
 
 func MarkdownLines(source string, width int, body Style) []MarkdownLine {
