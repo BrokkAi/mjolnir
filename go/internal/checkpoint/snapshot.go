@@ -3387,70 +3387,87 @@ func readExclusionOrigin(runner GitCommandRunner, checkout string) (exclusionRem
 	return exclusionRemote{url: *urls.FetchURL(), transportConfig: settings}, nil
 }
 
-// captureOrigin selects the snapshot's recorded URL and the Git operand
-// for its pack exclusions together. An accepted override bypasses any
-// relocation of the checkout's discarded origin.
+// captureOrigin keeps the accepted spelling for restore. Only a matching
+// configured origin may supply credentials and transport settings for capture.
 func captureOrigin(runner GitCommandRunner, checkout string, override *string, preferOverride bool) (*string, exclusionRemote, error) {
-	var remote exclusionRemote
-	var err error
-	if !preferOverride || override == nil {
-		remote, err = readExclusionOrigin(runner, checkout)
+	remote, err := readExclusionOrigin(runner, checkout)
+	if err != nil {
+		return nil, exclusionRemote{}, err
+	}
+	var accepted *string
+	var standalone exclusionRemote
+	if override != nil && (preferOverride || remote.url == "") {
+		recorded, err := recordedOrigin(checkout, *override)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+		accepted = &recorded
+		standalone.url, err = absoluteConfigURL(checkout, *override)
 		if err != nil {
 			return nil, exclusionRemote{}, err
 		}
 	}
 	if remote.url == "" {
-		if override == nil {
-			return nil, exclusionRemote{}, nil
-		}
-		recorded, err := recordedOrigin(checkout, *override)
-		if err != nil {
-			return nil, exclusionRemote{}, err
-		}
-		remote.url, err = absoluteConfigURL(checkout, *override)
-		if err != nil {
-			return nil, exclusionRemote{}, err
-		}
-		return &recorded, remote, nil
+		return accepted, standalone, nil
 	}
 
+	configured, destination, resolved, err := resolveConfiguredOrigin(runner, checkout, remote)
+	if err != nil {
+		// A rewrite collision in a discarded origin cannot block the accepted one.
+		if _, refused := core.RefusalOf(err); refused && accepted != nil {
+			return accepted, standalone, nil
+		}
+		return nil, exclusionRemote{}, err
+	}
+	if accepted == nil {
+		return &configured, resolved, nil
+	}
+	if *accepted == configured || *accepted == destination {
+		return accepted, resolved, nil
+	}
+	return accepted, standalone, nil
+}
+
+// A portable alias and its destination can both identify the accepted
+// origin. Compare their redacted spellings, but keep the URL Git needs.
+func resolveConfiguredOrigin(runner GitCommandRunner, checkout string, remote exclusionRemote) (recorded, redactedDestination string, resolved exclusionRemote, err error) {
 	effective, err := remote.resolve(runner, checkout)
 	if err != nil {
-		return nil, exclusionRemote{}, err
+		return "", "", exclusionRemote{}, err
 	}
 	destination, err := relocateOrigin(checkout, effective)
 	if err != nil {
-		return nil, exclusionRemote{}, err
+		return "", "", exclusionRemote{}, err
+	}
+	redacted, err := redactSnapshotURL(destination)
+	if err != nil {
+		return "", "", exclusionRemote{}, err
 	}
 	// Keep portable aliases. Even an absolute path can change spelling
 	// when it traverses the checkout through a parent directory.
 	if destination == effective {
 		config, err := relocateOrigin(checkout, remote.url)
 		if err != nil {
-			return nil, exclusionRemote{}, err
+			return "", "", exclusionRemote{}, err
 		}
 		if config == remote.url {
 			recorded, err := redactSnapshotURL(remote.url)
-			return &recorded, remote, err
+			return recorded, redacted, remote, err
 		}
-	}
-	recorded, err := redactSnapshotURL(destination)
-	if err != nil {
-		return nil, exclusionRemote{}, err
 	}
 	// Git applies rewrites again to each relocated input: the pack source
 	// during capture and its redacted spelling during restore.
-	for _, url := range slices.Compact([]string{destination, recorded}) {
+	for _, url := range slices.Compact([]string{destination, redacted}) {
 		got, err := (exclusionRemote{url: url}).resolve(runner, checkout)
 		if err != nil {
-			return nil, exclusionRemote{}, err
+			return "", "", exclusionRemote{}, err
 		}
 		if got != url {
-			return nil, exclusionRemote{}, core.RefusalUnusablef("Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.")
+			return "", "", exclusionRemote{}, core.RefusalUnusablef("Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.")
 		}
 	}
 	remote.url = destination
-	return &recorded, remote, nil
+	return redacted, redacted, remote, nil
 }
 
 // Give Git the selected URL through a command-local remote. The checkout's

@@ -984,13 +984,7 @@ func TestCheckpointTransportUploadPack(t *testing.T) {
 			tip := snapGit(r.origin, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream")
 			snapGit(r.origin, "update-ref", "refs/heads/main", tip)
 
-			wrapper := filepath.Join(r.temp, "upload pack")
-			log := wrapper + ".log"
-			snapMustDo(os.WriteFile(log, nil, 0o600))
-			snapMustDo(os.WriteFile(wrapper, []byte(`echo "$1" >> "$0.log"
-exec git-upload-pack "$@"
-`), 0o600))
-			snapGit(r.checkout, "config", "remote.origin.uploadpack", "sh "+core.PosixQuote(wrapper))
+			log := logOriginUploadPack(r)
 			input := RawSnapshotInput("workspace", r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack"))
 			if source != "configured" {
 				snapGit(r.checkout, "remote", "set-url", "origin", other)
@@ -1013,6 +1007,61 @@ exec git-upload-pack "$@"
 				t.Errorf("origin upload-pack calls %q, want %q", got, want)
 			}
 			snapGit(r.checkout, "cat-file", "-e", tip)
+		})
+	}
+}
+
+func logOriginUploadPack(r *snapRepo) string {
+	wrapper := filepath.Join(r.temp, "upload pack")
+	log := wrapper + ".log"
+	snapMustDo(os.WriteFile(log, nil, 0o600))
+	snapMustDo(os.WriteFile(wrapper, []byte(`echo "$1" >> "$0.log"
+exec git-upload-pack "$@"
+`), 0o600))
+	snapGit(r.checkout, "config", "remote.origin.uploadpack", "sh "+core.PosixQuote(wrapper))
+	return log
+}
+
+func TestLiveCaptureAcceptedTransport(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"matching", "credentials", "alias", "repointed", "relative collision"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			log := logOriginUploadPack(r)
+			accepted := r.origin
+			want := r.origin + "\n"
+			switch source {
+			case "credentials":
+				accepted = "http://127.0.0.1:1/repo.git"
+				// Only the credentialed spelling reaches the bare repository.
+				const configured = "http://token:secret@127.0.0.1:1/repo.git"
+				snapGit(r.checkout, "config", "--unset", "remote.origin.url")
+				config := filepath.Join(r.temp, "private.config")
+				data := fmt.Sprintf("[remote \"origin\"]\nurl = %s\n[url %q]\ninsteadOf = %s\n", configured, r.origin, configured)
+				snapMustDo(os.WriteFile(config, []byte(data), 0o600))
+				snapGit(r.checkout, "config", "include.path", config)
+			case "alias":
+				snapGit(r.checkout, "remote", "set-url", "origin", "mirror:repo.git")
+				snapGit(r.checkout, "config", "url."+r.origin+".insteadOf", "mirror:repo.git")
+			case "repointed":
+				snapGit(r.checkout, "remote", "set-url", "origin", filepath.Join(r.temp, "other.git"))
+				want = ""
+			case "relative collision":
+				configureCollidingRelativeOrigin(t, r)
+				want = ""
+			}
+			snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "accepted.pack"),
+				&accepted, nil, nil, true, false)
+			if got := string(snapMust(os.ReadFile(log))); got != want {
+				t.Errorf("origin upload-pack calls %q, want %q", got, want)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
+				t.Errorf("expected recorded origin %q", accepted)
+			}
 		})
 	}
 }

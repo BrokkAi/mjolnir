@@ -4979,6 +4979,34 @@ func TestLiveCaptureUsesAcceptedOriginAfterRemoteIsRemoved(t *testing.T) {
 	}
 }
 
+func TestAcceptedOriginInventoryPreservesConfiguredTransport(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	accepted := "https://accepted.example/repo.git"
+	configured := "https://user:remote-secret@accepted.example/repo.git"
+	proxy := "https://proxy-user:proxy-secret@proxy.example"
+	config := filepath.Join(r.temp, "private.config")
+	snapGit(r.checkout, "config", "--unset-all", "remote.origin.url")
+	snapMustDo(os.WriteFile(config, []byte("[remote \"origin\"]\nurl = "+configured+"\nproxy = "+proxy+"\n"), 0o600))
+	snapGit(r.checkout, "config", "include.path", config)
+	input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", &accepted))
+	inventory := snapMust(SessionInventoryWithAcceptedOrigin(fileGit{}, []RepositoryInput{input}, true))["project"]
+	if got := inventory.ObservedOrigin; got == nil || *got != accepted {
+		t.Fatal("accepted origin was not stored redacted")
+	}
+	if inventory.originRemote.url != configured || !slices.Contains(inventory.originRemote.transportConfig, remoteConfigEntry{key: "proxy", value: proxy, hasValue: true}) {
+		t.Fatal("configured origin transport was not retained")
+	}
+	snapMustDo(os.WriteFile(config, []byte("[remote \"origin\"]\nurl = https://repointed.example/other.git\nproxy = https://different-proxy.example\n"), 0o600))
+	repointed := snapMust(SessionInventoryWithAcceptedOrigin(fileGit{}, []RepositoryInput{input}, true))["project"]
+	if got := repointed.ObservedOrigin; got == nil || *got != accepted {
+		t.Fatal("repointed configured origin replaced the accepted origin")
+	}
+	if repointed.originRemote.url != accepted || len(repointed.originRemote.transportConfig) != 0 {
+		t.Fatal("repointed origin retained discarded configuration")
+	}
+}
+
 func TestLiveCaptureUsesAcceptedOriginDespiteRelativeRewrite(t *testing.T) {
 	r := newSnapRepo(t)
 	accepted := r.origin
