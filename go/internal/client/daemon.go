@@ -1171,6 +1171,8 @@ func (v *LifecycleReceipt) UnmarshalJSON(data []byte) error {
 }
 
 type CreateSessionRequest struct {
+	// DirectoryLaunch also marks HTTP local_project launches without a remote.
+	DirectoryLaunch bool `json:"-"`
 	// DiscoveredSource is the controller checkout's sanitized remote for
 	// HTTP directory launches. Terminal launches use the local checkout.
 	DiscoveredSource string `json:"-"`

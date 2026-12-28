@@ -580,27 +580,13 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
-	// Keep queued user prompts behind the archive context even if another
-	// client observes the newly registered session before this call returns.
-	r.startupEnqueue.Lock()
-	defer r.startupEnqueue.Unlock()
-	registered, err := r.startCreateSessionWithDefaults(ctx, create, createDefaultsHarness)
-	if err != nil {
-		return client.RegisteredSession{}, false, err
-	}
-	sessionID := registered.Session.ID
-	// The hand-off rides the session's startup queue so that a prompt
-	// typed while the session starts is submitted after the hand-off it
-	// is supposed to read, not before it.
 	commandID, err := core.NewCommandID("startup")
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
-	snapshot := archived.Snapshot
-	if err := r.queueStartupStepsAdmitted(ctx, sessionID, []struct {
-		V0 string
-		V1 store.StartupStep
-	}{{commandID, store.StartupStepInstallHandoff{Value: &snapshot}}}, nil); err != nil {
+	handoff := startupStepWithID{commandID, store.StartupStepInstallHandoff{Value: &archived.Snapshot}}
+	registered, err := r.startCreateSessionWithDefaults(ctx, create, createDefaultsHarness, handoff)
+	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
 	return registered, true, nil
@@ -1121,20 +1107,19 @@ func (r *RuntimeState) refreshWorkspaces(ctx context.Context) error {
 	return nil
 }
 
-func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []struct {
+type startupStepWithID = struct {
 	V0 string
 	V1 store.StartupStep
-}, groupID *string) error {
+}
+
+func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []startupStepWithID, groupID *string) error {
 	r.startupEnqueue.Lock()
 	defer r.startupEnqueue.Unlock()
 	return r.queueStartupStepsAdmitted(ctx, sessionID, steps, groupID)
 }
 
 // Caller holds startup_enqueue across durable insertion and drain registration.
-func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID string, steps []struct {
-	V0 string
-	V1 store.StartupStep
-}, groupID *string) error {
+func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID string, steps []startupStepWithID, groupID *string) error {
 	// A session that takes no steps will never become ready, so queueing
 	// would only lose the text later.
 	destination := r.startupDestination(sessionID)

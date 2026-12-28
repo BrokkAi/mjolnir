@@ -49,12 +49,12 @@ func TestPrepareLaunchProjectKeepsHiddenCanonicalUntilRegistration(t *testing.T)
 	}
 	fresh := cloneProjectConfig(config)
 	fresh.Advanced.AutoAfkMinutes++
-	changed, err := prepared.apply(&fresh)
+	changed, err := prepared.Apply(&fresh)
 	requireNoError(t, err)
 	if !changed {
 		t.Fatal("expected an edit to install the canonical project")
 	}
-	changed, err = prepared.apply(&fresh)
+	changed, err = prepared.Apply(&fresh)
 	requireNoError(t, err)
 	if changed {
 		t.Fatal("repeated discovery should not rewrite the config")
@@ -63,7 +63,7 @@ func TestPrepareLaunchProjectKeepsHiddenCanonicalUntilRegistration(t *testing.T)
 		t.Fatal("applying the candidate lost settings")
 	}
 	config.Images.Bundles[alias]["linux/amd64"] = "other/image"
-	if _, err := prepared.apply(&config); err == nil || config.Images.Bundles[alias]["linux/amd64"] != "other/image" {
+	if _, err := prepared.Apply(&config); err == nil || config.Images.Bundles[alias]["linux/amd64"] != "other/image" {
 		t.Fatal("concurrent image edit was lost")
 	}
 }
@@ -148,5 +148,50 @@ func TestLaunchProjectAdmissionRechecksTargetAndReusesDiscovery(t *testing.T) {
 		if !ok || session.BundleID != first.BundleID || durable.Sessions.Len() != i+1 {
 			t.Fatalf("launch %d failed to reuse project %s for session %s", i, first.BundleID, id)
 		}
+	}
+}
+
+func TestLaunchProjectAdmissionPreservesUnrelatedRegistrationsAndImages(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_LAUNCH_PROJECT_UNRELATED") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	requireNoError(t, config.SaveTo(core.ConfigPath()))
+	original, err := core.ConfigLoad()
+	requireNoError(t, err)
+	controller := launchController(t, original)
+	prepare := func(name string) *LaunchProject {
+		p, err := PrepareLaunchProject(original, []string{"https://github.com/org/" + name + ".git"}, true)
+		requireNoError(t, err)
+		return p
+	}
+	first, second := prepare("alpha"), prepare("beta")
+	launch := func(p *LaunchProject) {
+		controller.Config = p.Config
+		options := launchOptions(nil)
+		options.LaunchProject = p
+		_, err := controller.RegisterSessionWithResources("codex", p.BundleID, "podman", p.BundleID, options)
+		requireNoError(t, err)
+	}
+	launch(first)
+	const repository = "example/images"
+	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Images.Repository = ctlStr(repository)
+		config.Images.Bundles = map[string]map[string]string{first.BundleID: {"linux/amd64": "example/image"}}
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+	launch(second)
+	fresh, err := core.ConfigLoad()
+	requireNoError(t, err)
+	for _, p := range []*LaunchProject{first, second} {
+		saved, shown := catalogShows(t, p.BundleID)
+		if !shown || !saved.Bundle.SameRepositoryDefinition(p.Project.Bundle) || !fresh.Bundles[p.BundleID].SameRepositoryDefinition(saved.Bundle) {
+			t.Fatalf("missing registration for %s", p.BundleID)
+		}
+	}
+	if fresh.Images.Repository == nil || *fresh.Images.Repository != repository || fresh.Images.Bundles[first.BundleID]["linux/amd64"] != "example/image" {
+		t.Fatalf("lost concurrent image edits: %+v", fresh.Images)
 	}
 }

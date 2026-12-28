@@ -164,12 +164,39 @@ func TestFailedDirectoryRegistrationLeavesNoProject(t *testing.T) {
 	})
 	before := restoreConfigContents(t)
 
-	// The target may have become bare since the API discovered the project.
-	_, err := admitRestore(t, state, client.CreateSessionRequest{
+	// HTTP resolved a container directory launch before admission loaded
+	// the new bare target configuration. local_project has no remote.
+	for _, discovered := range []string{"", source} {
+		action := server.ControllerActionNew{
+			WorkspaceID: workspaceID, ProfileID: "codex", TargetID: "bare",
+			ProjectDirectory: &project, DirectoryLaunch: true, DiscoveredSource: discovered,
+		}
+		control := phoneActionControlForAction(action)
+		started := async.NewUnbounded[phoneActionStarted]()
+		started.Close() // An unexpected registration must not wait for publication.
+		err := applyPhoneAction(t.Context(), nil, phoneActionServices{daemonRuntime: state}, action, 1, started, &control)
+		control.requestCancel("registration check complete")
+		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "Target bare configuration changed during launch admission") {
+			t.Fatalf("directory launch with source %q: expected target change refusal, got %v", discovered, err)
+		}
+		assertNoRestoreRegistration(t, before)
+	}
+
+	// A discovered remote alone also identifies a directory launch.
+	request := client.CreateSessionRequest{
 		WorkspaceID: workspaceID, ProfileID: "codex", TargetTemplateID: "bare",
 		ProjectDirectory: &project, DiscoveredSource: source,
 		At: ptrTo(strings.Repeat("a", 40)), Title: "Pomegranate work",
-	})
+	}
+	_, err := admitRestore(t, state, request)
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "configuration changed during launch admission") {
+		t.Fatalf("expected target change refusal before at validation, got %v", err)
+	}
+	assertNoRestoreRegistration(t, before)
+
+	// A genuine bare launch still validates at.
+	request.DiscoveredSource = ""
+	_, err = admitRestore(t, state, request)
 	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(err.Error(), "`at` requires `bundle_id`") {
 		t.Fatalf("expected bare target to refuse at without a bundle, got %v", err)
 	}

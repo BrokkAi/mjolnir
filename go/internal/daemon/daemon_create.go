@@ -64,7 +64,7 @@ func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core
 	return requested
 }
 
-func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
+func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults, initial ...startupStepWithID) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
 	var placementNotices []l10n.Message
@@ -158,7 +158,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
 	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
-	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{}, false)
+	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{}, false, initial...)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -385,11 +385,13 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
-		if launchProject != nil {
-			loaded.Config = launchProject.Config
-		}
 		if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
 			return core.SubagentRecord{}, err
+		}
+		if launchProject != nil {
+			if _, err := launchProject.Apply(&loaded.Config); err != nil {
+				return core.SubagentRecord{}, err
+			}
 		}
 		var resolved *string
 		if directory != nil {
@@ -856,7 +858,7 @@ func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID str
 	}
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...startupStepWithID) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -971,7 +973,11 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
-		if !core.IsBareProjectTarget(target) {
+		if core.IsBareProjectTarget(target) {
+			if request.DirectoryLaunch || request.DiscoveredSource != "" {
+				return client.RegisteredSession{}, nil, nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", request.TargetTemplateID)
+			}
+		} else {
 			source := request.DiscoveredSource
 			discovered := source != ""
 			if !discovered {
@@ -1061,6 +1067,7 @@ prepareDestination:
 		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
 	var retryConfig core.Config
+	releaseStartup := func() {}
 	// Once admission starts, hold capacity until the writer answers even
 	// if the caller disconnects.
 	registration, err := blocking(context.WithoutCancel(ctx), func() (createRegistration, error) {
@@ -1072,8 +1079,10 @@ prepareDestination:
 			// A candidate is bound to its validated container placement.
 			// Refuse a change instead of retrying it on another target.
 			// The config lock checks the placement again at commit.
-			loaded.Config = launchProject.Config
 			if err := containerAdmission.validateDestination(&loaded.Config, request.TargetTemplateID); err != nil {
+				return createRegistration{}, err
+			}
+			if _, err := launchProject.Apply(&loaded.Config); err != nil {
 				return createRegistration{}, err
 			}
 		} else {
@@ -1114,6 +1123,13 @@ prepareDestination:
 				return createRegistration{}, err
 			}
 			projectDirectory = &resolved
+		}
+		// Hold the queue only from the point the session can become visible
+		// until its initial steps are durable. Discovery and destination
+		// preparation must not block prompts for other sessions.
+		if len(initial) != 0 {
+			r.startupEnqueue.Lock()
+			releaseStartup = sync.OnceFunc(r.startupEnqueue.Unlock)
 		}
 		registration, err := loaded.RegisterSessionReportingReview(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
 			LaunchProject:         launchProject,
@@ -1186,6 +1202,7 @@ prepareDestination:
 		}, nil
 	})
 	if err != nil {
+		releaseStartup()
 		upgradeWork.Release()
 		containerAdmission.Drop()
 		if errors.Is(err, destinationChanged) {
@@ -1201,6 +1218,7 @@ prepareDestination:
 	}
 	defer containerAdmission.Drop()
 	defer upgradeWork.Release()
+	defer releaseStartup()
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
@@ -1240,6 +1258,11 @@ prepareDestination:
 	publishing.End()
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
+	}
+	if len(initial) != 0 {
+		if err := r.queueStartupStepsAdmitted(context.WithoutCancel(ctx), sessionID, initial, nil); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
 	}
 	return registered, registration.reviewNotice, notices, nil
 }

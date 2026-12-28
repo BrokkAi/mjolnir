@@ -116,11 +116,21 @@ func (p *LaunchProject) changed() error {
 	return core.RefusalPreconditionf("Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(p.BundleID))
 }
 
-// apply preserves unrelated settings saved while discovery was running.
+// Apply preserves unrelated settings saved while discovery was running.
 // An identical launch may already have installed exactly this edit.
-func (p *LaunchProject) apply(config *core.Config) (bool, error) {
+func (p *LaunchProject) Apply(config *core.Config) (bool, error) {
+	ids := []string{p.sourceID}
+	if p.BundleID != p.sourceID {
+		ids = append(ids, p.BundleID)
+	}
 	matches := func(other core.Config) bool {
-		return reflect.DeepEqual(config.Bundles, other.Bundles) && reflect.DeepEqual(config.Images, other.Images)
+		for _, id := range ids {
+			if !sameLaunchEntry(config.Bundles, other.Bundles, id) ||
+				!sameLaunchEntry(config.Images.Bundles, other.Images.Bundles, id) {
+				return false
+			}
+		}
+		return true
 	}
 	if matches(p.Config) {
 		return false, nil
@@ -128,9 +138,30 @@ func (p *LaunchProject) apply(config *core.Config) (bool, error) {
 	if !matches(p.original) {
 		return false, p.changed()
 	}
-	candidate := cloneProjectConfig(p.Config)
-	config.Bundles, config.Images = candidate.Bundles, candidate.Images
+	config.Bundles = mergeLaunchEntries(config.Bundles, p.Config.Bundles, ids, cloneBundle)
+	config.Images.Bundles = mergeLaunchEntries(config.Images.Bundles, p.Config.Images.Bundles, ids, maps.Clone[map[string]string])
 	return true, nil
+}
+
+func sameLaunchEntry[V any](a, b map[string]V, id string) bool {
+	x, okX := a[id]
+	y, okY := b[id]
+	return okX == okY && reflect.DeepEqual(x, y)
+}
+
+func mergeLaunchEntries[V any](current, candidate map[string]V, ids []string, clone func(V) V) map[string]V {
+	result := maps.Clone(current)
+	for _, id := range ids {
+		if value, ok := candidate[id]; ok {
+			if result == nil {
+				result = make(map[string]V)
+			}
+			result[id] = clone(value)
+		} else {
+			delete(result, id)
+		}
+	}
+	return result
 }
 
 // register records the accepted launch snapshot, including network sources,
@@ -191,7 +222,7 @@ func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func
 		return err
 	}
 	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
-	changed, err := p.apply(&fresh)
+	changed, err := p.Apply(&fresh)
 	if err != nil {
 		return err
 	}

@@ -19117,7 +19117,8 @@
     "Target %s configuration changed during launch admission": {
       "in": [
         "internal/controller/project_launch.go",
-        "internal/daemon/daemon_capacity.go"
+        "internal/daemon/daemon_capacity.go",
+        "internal/daemon/daemon_create.go"
       ]
     },
     "Target %s environment": {

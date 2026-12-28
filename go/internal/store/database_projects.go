@@ -139,6 +139,9 @@ func projectsWrite[T any](label string, activity func() (*core.UpgradeWork, erro
 }
 
 func StoreProjectLocation(location *core.ProjectLocation) error {
+	if err := validateProjectLocation(location); err != nil {
+		return err
+	}
 	stored := *location
 	_, err := projectsWrite("store_project_location", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("project location catalog")
@@ -151,11 +154,8 @@ func StoreProjectLocation(location *core.ProjectLocation) error {
 }
 
 func (tx *Transaction) StoreProjectLocation(location *core.ProjectLocation) error {
-	if strings.TrimSpace(location.Host) == "" ||
-		!core.IsProjectAbsolute(location.Directory) ||
-		!core.IsProjectAbsolute(location.CheckoutRoot) ||
-		!core.IsProjectAbsolute(location.RepositoryRoot) {
-		return fmt.Errorf("project location on %s must contain absolute directory, checkout, and repository paths", core.RustDebugString(location.Host))
+	if err := validateProjectLocation(location); err != nil {
+		return err
 	}
 	identity, err := databaseMarshalJSON(location.Identity)
 	if err != nil {
@@ -167,6 +167,16 @@ func (tx *Transaction) StoreProjectLocation(location *core.ProjectLocation) erro
             identity_json=excluded.identity_json,seen_at=max(project_locations.seen_at,excluded.seen_at)`,
 		location.Host, pathToBlob(location.Directory), pathToBlob(location.CheckoutRoot), pathToBlob(location.RepositoryRoot), string(identity), location.SeenAt)
 	return err
+}
+
+func validateProjectLocation(location *core.ProjectLocation) error {
+	if strings.TrimSpace(location.Host) == "" ||
+		!core.IsProjectAbsolute(location.Directory) ||
+		!core.IsProjectAbsolute(location.CheckoutRoot) ||
+		!core.IsProjectAbsolute(location.RepositoryRoot) {
+		return fmt.Errorf("project location on %s must contain absolute directory, checkout, and repository paths", core.RustDebugString(location.Host))
+	}
+	return nil
 }
 
 // StoreCatalogProject records a configured project. Existing choices win
