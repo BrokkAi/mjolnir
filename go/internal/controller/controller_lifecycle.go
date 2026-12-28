@@ -977,6 +977,9 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			selection.Prior, err = c.loadSuspendPriorGit(sessionID, missing, live, executor)
 			if err == nil && selection.Prior == nil {
 				if err := ValidateHistoryOnlySuspend(previous, &c.Config, nil); err != nil {
+					if errors.Is(err, errHistoryOnlyOrigin) {
+						return missing.rawOriginRefusal(sessionID).Wrap(errHistoryOnlyOrigin)
+					}
 					return err
 				}
 				historyOnly = true
@@ -2525,6 +2528,10 @@ func (c *Controller) missingRawOriginRefusal(sessionID string, missing *missingD
 	if !errors.Is(ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config, nil), errHistoryOnlyOrigin) {
 		return nil
 	}
+	return missing.rawOriginRefusal(sessionID)
+}
+
+func (missing *missingDirectory) rawOriginRefusal(sessionID string) *core.Refusal {
 	trace := missing.traceCommand(sessionID)
 	refusal := core.RefusalPreconditionf("This session's working directory no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 	if missing.sshHost != "" {
@@ -2618,11 +2625,10 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 			if err := checkWorker(); err != nil || reattachOnly {
 				return err
 			}
-			// A final refusal names its own way on. A saved-Git refusal
-			// already says the directory is missing and how to keep the
-			// saved changes, final or not.
+			// Saved-Git and missing-origin refusals already explain the
+			// missing directory and log its path for the session trace.
 			reason, _ := core.RefusalOf(errorArg)
-			if code, _ := reason.Code(); reason.IsFinal() || code == savedGitRefusal {
+			if code, _ := reason.Code(); reason.IsFinal() || code == savedGitRefusal || errors.Is(errorArg, errHistoryOnlyOrigin) {
 				refusal = errorArg
 			} else {
 				refusal = c.missingCheckoutRefusal(sessionID, missing, attempt.attached, errorArg)

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1104,4 +1105,54 @@ func TestInterruptedClosePinnedHistoryOnlyLiveCheckout(t *testing.T) {
 	}
 	_, err = os.Stat(filepath.Join(path, "nested", "file.txt"))
 	requireNoError(t, err)
+}
+
+func TestSuspendMissingCheckoutWithoutOriginOrCheckpoint(t *testing.T) {
+	const child = "MJ_TEST_MISSING_RAW_NO_ORIGIN"
+	if !teInChild(t, child, []string{"running", "parked"}, nil) {
+		return
+	}
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	t.Setenv(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification)
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	const id = core.LatchRelaySession
+	ctl, channels, handle := unscopedCheckpointWorker(t, ctx)
+	defer shutdownLatchSessionManager(ctx, t, channels)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	session := ctl.State.Sessions.IndexMut(id)
+	path := *session.ProjectDirectory
+	session.Checkpoint = nil
+	ctl.Config.Bundles[session.BundleID] = store.LocalBundle(path)
+	want := core.SessionStateError
+	if os.Getenv(child) == "parked" {
+		session.State = core.SessionStateParked
+		want = core.SessionStateParked
+	}
+	requireNoError(t, store.SaveSession(session))
+	requireNoError(t, os.RemoveAll(path))
+	logs := captureSessionLog(t)
+	executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+	executor.publishFiles = true
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, err := ctl.SuspendSessionManagedControlled(ctx, &admission, id, executor, &channels.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
+	if !errors.Is(err, errHistoryOnlyOrigin) {
+		t.Fatalf("want missing network origin, got %v", err)
+	}
+	record := lifecycleCRequireDurableState(t, id, want, err.Error())
+	generation, loadErr := store.LoadPublishedGeneration(id)
+	requireNoError(t, loadErr)
+	if generation != nil || record.Checkpoint != nil {
+		t.Fatal("refused Suspend published a checkpoint")
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.IsFinal() || !strings.Contains(refusal.Error(), "Recreate the directory") ||
+		!strings.Contains(refusal.Error(), "--history-only cannot rebuild") ||
+		!strings.Contains(refusal.Error(), "trace --session "+id) || strings.Contains(alternateErrorText(err), path) {
+		t.Errorf("want a retryable missing-directory refusal with trace advice, got %v", alternateErrorText(err))
+	}
+	if got := logs.traced(id, path); got != 1 {
+		t.Errorf("got %d session warnings naming the directory, want 1:\n%s", got, logs.text())
+	}
 }
