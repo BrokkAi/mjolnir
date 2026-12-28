@@ -1478,18 +1478,18 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 	if command.Env == nil {
 		command.Env = map[string]string{}
 	}
-	command.Env["GIT_TERMINAL_PROMPT"] = "0"
-	command.Env["GCM_INTERACTIVE"] = "never"
-	command.Env["GIT_NO_LAZY_FETCH"] = "1"
+	SetEnvironmentForTarget(command.Env, "GIT_TERMINAL_PROMPT", "0", ThisMachineOS())
+	SetEnvironmentForTarget(command.Env, "GCM_INTERACTIVE", "never", ThisMachineOS())
+	SetEnvironmentForTarget(command.Env, "GIT_NO_LAZY_FETCH", "1", ThisMachineOS())
 	operator := false
-	if inheritOperatorAskpass {
+	if inheritOperatorAskpass && !command.ClearEnv {
 		_, operator = os.LookupEnv("SSH_ASKPASS_REQUIRE")
 	}
-	if _, caller := command.Env["SSH_ASKPASS_REQUIRE"]; !operator && !caller {
-		command.Env["SSH_ASKPASS_REQUIRE"] = "force"
+	if _, caller := LookupEnvironmentForTarget(command.Env, "SSH_ASKPASS_REQUIRE", ThisMachineOS()); !operator && !caller {
+		SetEnvironmentForTarget(command.Env, "SSH_ASKPASS_REQUIRE", "force", ThisMachineOS())
 		// Found on PATH like any askpass program. Where it is missing, SSH
 		// fails to start it, which refuses the question all the same.
-		command.Env["SSH_ASKPASS"] = "false"
+		SetEnvironmentForTarget(command.Env, "SSH_ASKPASS", "false", ThisMachineOS())
 	}
 	*command = command.WithoutControllingTerminal()
 }
@@ -1676,9 +1676,21 @@ const NonInteractiveGitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecki
 // Unlike UnattendedNetworkGit we need the value even if GIT_SSH is set,
 // because core.sshCommand takes precedence over that executable.
 func ForwardGitSSHCommand(env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
+	return ForwardGitSSHCommandIn(nil, env, lookup)
+}
+
+// ForwardGitSSHCommandIn uses the Git runner's environment, inheriting the
+// process environment only when base is nil.
+func ForwardGitSSHCommandIn(base map[string]string, env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
 	has := func(key string) bool {
-		_, inherited := os.LookupEnv(key)
-		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return pair[0] == key })
+		var inherited bool
+		if base == nil {
+			_, inherited = os.LookupEnv(key)
+		} else {
+			_, inherited = LookupEnvironmentForTarget(base, key, ThisMachineOS())
+		}
+		matches := gitEnvKey(key)
+		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return matches(pair[0]) })
 	}
 	if has("GIT_SSH_COMMAND") {
 		return env, nil
