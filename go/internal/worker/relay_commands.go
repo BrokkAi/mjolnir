@@ -1858,6 +1858,27 @@ func checkpointBarrierOf(command core.RelayCommand) *string {
 	return nil
 }
 
+// Resolve a mode alias before committing the claim. Only the outgoing copy
+// changes. If the option is missing, an explicit Plan request still owns
+// its hold and the session reports the unavailable selector.
+func (r *DurableRelay) claimTarget(command core.RelayCommand) core.RelayCommand {
+	set, ok := command.(core.RelayCommandSetConfig)
+	launch := r.snapshot.AcceptedLaunch
+	if !ok || launch == nil {
+		return command
+	}
+	options := r.snapshot.ConfigOptions
+	option := core.FindSessionConfigOption(options, set.Key)
+	if option == nil || string(option.ID) != launch.Harness.PlanSelectorKey() {
+		return command
+	}
+	set.Key = string(option.ID)
+	if value, resolved, _ := resolveSelectorValue(options, launch.Harness, set.Key, set.Value); resolved {
+		set.Value = value
+	}
+	return set
+}
+
 // ClaimPendingCommands durably claims commands before they are handed to
 // the live ACP driver. A checkpoint barrier is admitted only after every
 // previously-started ACP effect is terminal. Once admitted, it is the sole
@@ -2078,7 +2099,7 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 		claimed = append(claimed, core.ClaimedRelayCommand{
 			CommandID:             commandID,
 			AcceptedOrdinal:       acceptedOrdinal,
-			Command:               dispatch.Command,
+			Command:               r.claimTarget(dispatch.Command),
 			HiddenPromptContext:   hiddenPromptContext,
 			QuotaInterruptedInput: slices.Clone(next.QuotaPromptContexts[commandID]),
 			SteeringPrompt:        steeringPrompt,
@@ -2848,20 +2869,7 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 // configuration observation also carries the decision into a later archive.
 func (r *DurableRelay) holdFailedPlan(commandID string) error {
 	d := r.snapshot.Dispatches[commandID]
-	if d.State != core.RelayDispatchStateInFlight || r.snapshot.AcceptedLaunch == nil {
-		return nil
-	}
-	h := r.snapshot.AcceptedLaunch.Harness
-	var key, value string
-	switch cmd := d.Command.(type) {
-	case core.RelayCommandSetConfig:
-		key, value = cmd.Key, cmd.Value
-	case core.RelayCommandSetSessionMode:
-		key, value = "mode", cmd.ModeID
-	default:
-		return nil
-	}
-	if !h.IsPlanSelection(key, value) {
+	if d.State != core.RelayDispatchStateInFlight || !d.EnteringPlan {
 		return nil
 	}
 	return r.holdForPlanDecision()

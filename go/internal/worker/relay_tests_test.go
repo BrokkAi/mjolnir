@@ -803,6 +803,57 @@ func TestRejectedLivePlanHoldsQueuedPrompt(t *testing.T) {
 	rtEqual(t, queuedCommandIDs(relay), []string{"after-plan"})
 }
 
+func TestInterruptedPlanClaimSurvivesCatalogueLoss(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"WhitespaceAndCase", " PLAN "},
+		{"DisplayName", "Design first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			open := func() *DurableRelay {
+				return rtMust(openRelayForHarness(t, root, session, "test", core.HarnessKindCodex, nil))
+			}
+			relay := open()
+			rtNoErr(relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}))
+			const key = "collaboration_mode"
+			rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{{
+				Kind: schema.SessionConfigOptionKindSelect, ID: key, Name: "Collaboration",
+				Select: &schema.SessionConfigSelect{
+					CurrentValue: "default",
+					Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Design first"}},
+				},
+			}}}))
+			raw := setConfig(key, tc.value)
+			ordinal := submitRelay(relay, "enable-plan", raw)
+			claimed := rtMust(relay.ClaimPendingCommands(true))
+			rtEqual(t, len(claimed), 1)
+			rtEqual(t, claimed[0].CommandID, "enable-plan")
+			if got := claimed[0].Command; got != setConfig(key, "plan") {
+				t.Errorf("expected canonical Plan claim, got %#v", got)
+			}
+			submitRelay(relay, "after-plan", prompt("review"))
+
+			// The bridge drops the selector, then the worker exits before recording
+			// rejection. Restart must recover the intent from the in-flight dispatch.
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			relay.Shutdown()
+			relay = open()
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			rtEqual(t, submitRelay(relay, "enable-plan", raw), ordinal)
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+			rtEqual(t, relay.snapshot.PlanDecisionPending(), true)
+
+			id := core.PlanRecoveryID + "-test"
+			rtMust(relay.RecordObservation(core.RelayObservationElicitationRequested{Request: rtFormQuestion(id, "Retry Plan?")}))
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+			rtMust(relay.RecordObservation(core.RelayObservationElicitationResolved{ElicitationID: id, Action: "accept"}))
+			claimed = rtMust(relay.ClaimPendingCommands(true))
+			rtEqual(t, len(claimed), 1)
+			rtEqual(t, claimed[0].CommandID, "after-plan")
+		})
+	}
+}
+
 func TestPlanDecisionHoldsPendingPrompt(t *testing.T) {
 	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
 	submitRelay(relay, "pending-prompt", prompt("review"))

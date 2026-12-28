@@ -722,6 +722,15 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			}
 			debugAssert(dispatch.State == RelayDispatchStatePending, "claimed a command that is not pending")
 			dispatch.State = RelayDispatchStateInFlight
+			if launch := next.AcceptedLaunch; launch != nil {
+				switch target := claim.Command.(type) {
+				case RelayCommandSetConfig:
+					dispatch.EnteringPlan = launch.Harness.IsPlanSelection(target.Key, target.Value)
+				case RelayCommandSetSessionMode:
+					dispatch.EnteringPlan = launch.Harness.IsPlanSelection("mode", target.ModeID)
+				default:
+				}
+			}
 			next.Dispatches[claim.CommandID] = dispatch
 			if _, prompt := RelayCommandPromptBlocks(dispatch.Command); prompt {
 				nativePrompt = true

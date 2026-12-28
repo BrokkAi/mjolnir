@@ -265,7 +265,11 @@ func resolveSelectorValue(options []schema.SessionConfigOption, harness core.Har
 	if harness == core.HarnessKindClaude && key == "model" && wanted != "" {
 		return "", false, nil
 	}
-	return "", false, fmt.Errorf("%s is not an available %s value; %s",
+	return "", false, unavailableSelectorValue(options, key, value)
+}
+
+func unavailableSelectorValue(options []schema.SessionConfigOption, key, value string) error {
+	return fmt.Errorf("%s is not an available %s value; %s",
 		sessionConfigDebugString(value), key, acceptedValuesSentence(options, key))
 }
 
@@ -306,15 +310,25 @@ func setSessionConfig(
 	key string,
 	value string,
 ) (string, error) {
-	resolved, isResolved, err := resolveSelectorValue(*options, harness, key, value)
-	if err != nil {
-		return "", err
-	}
 	option := core.FindSessionConfigOption(*options, key)
 	if option == nil {
 		return "", errors.New(core.MissingConfigSelectorRefusal(&harness, key))
 	}
 	optionID := option.ID
+	// The claim already resolved the Plan selector. A changed catalogue
+	// may invalidate that target, never reinterpret a label as Plan.
+	resolved, isResolved := value, true
+	if string(optionID) == harness.PlanSelectorKey() {
+		if key != string(optionID) || !core.SelectContains(option, value) {
+			return "", unavailableSelectorValue(*options, key, value)
+		}
+	} else {
+		var err error
+		resolved, isResolved, err = resolveSelectorValue(*options, harness, key, value)
+		if err != nil {
+			return "", err
+		}
+	}
 	if harness.IsPlanSelection(key, value) {
 		// A generic selector may accept a substitute. Entering Plan must
 		// meet the same confirmation rules as restoring it at startup.
@@ -367,8 +381,7 @@ func setSessionConfig(
 			fallback := defaultModelValue
 			adoptRequestedValue(*options, optionID, &fallback, previous)
 		}
-		return "", fmt.Errorf("%s is not an available %s value; %s",
-			sessionConfigDebugString(value), key, acceptedValuesSentence(*options, key))
+		return "", unavailableSelectorValue(*options, key, value)
 	}
 	var previousValue *string
 	if hasPrevious {

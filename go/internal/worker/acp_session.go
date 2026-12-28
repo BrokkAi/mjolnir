@@ -486,7 +486,7 @@ type servedSession struct {
 	goalQuestion          *Question
 	goalControls          *PendingControls
 	configRecovery        *CommandLoopQuestion
-	planRecovery          *CommandLoopQuestion
+	planRecovery          *planRecoveryQuestion
 	// mcodeStaleTurnRestarted is the runtime's note that the last prompt's
 	// stale turn already replaced the bridge once.
 	mcodeStaleTurnRestarted *bool
@@ -962,6 +962,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	// Preserve Plan on the policy selector while still enforcing independent
 	// settings such as Muse's approval mode and auto-review.
 	plan := spec.RestorePlan
+	var exit *planRecoveryExit
 	sync := PolicySyncAlways
 	if !resumed && reset == nil && plan == core.RestorePlan {
 		plan = core.AskPlan
@@ -972,6 +973,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 				return nil, err
 			}
 		} else {
+			exit = offeredPlanExit(harness, configOptions, modes)
 			_, err = applyPlanControl(ctx, connection, sessionID, harness, &configOptions, modes, control)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -1141,7 +1143,20 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		}
 	}()
 	if plan == core.AskPlan {
-		if err := session.askPlanRecovery(); err != nil {
+		if exit == nil {
+			// No switch attempted on this open. A native session can have
+			// entered Plan before interruption. Only a fresh catalogue can
+			// establish that it is off, not a stale legacy mode.
+			current := core.ConfigCurrentValue(configOptions, harness.PlanSelectorKey())
+			confirmedOff := current != nil && *current != "" && *current != harness.PlanModeID()
+			if !confirmedOff {
+				exit = offeredPlanExit(harness, configOptions, modes)
+				if !resumed && reset == nil && exit.control == nil && current == nil {
+					exit = nil // fresh session without Plan support
+				}
+			}
+		}
+		if err := session.askPlanRecovery(exit); err != nil {
 			return nil, err
 		}
 	}
@@ -1484,7 +1499,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestSetConfig:
 		return nil, false, s.setConfig(request)
 	case CommandRequestRestoreExecutionMode:
-		refusal, err := s.restoreExecutionMode(request.RequestID)
+		refusal, err := s.restoreExecutionMode(request.RequestID, nil)
 		if refusal != nil {
 			return nil, false, s.reject(core.OutcomeReasonCommandFailed, request.RequestID, "restore execution mode: "+refusal.Error())
 		}
@@ -1586,7 +1601,34 @@ func (s *servedSession) recoveringConfiguration() bool {
 	return s.configRecovery != nil || s.planRecovery != nil
 }
 
-func (s *servedSession) askPlanRecovery() error {
+type planRecoveryQuestion struct {
+	*CommandLoopQuestion
+	exit *planRecoveryExit // nil when startup needs no exit
+}
+
+// A switch can take effect even when its reply drops the selector. Keep
+// the offered control separate from the catalogue reported to the relay.
+type planRecoveryExit struct {
+	control    core.PlanControl
+	policyMode *schema.SessionConfigOption
+}
+
+func offeredPlanExit(harness core.HarnessKind, options []schema.SessionConfigOption, modes *schema.SessionModeState) *planRecoveryExit {
+	facts := core.AcpSessionFactsFromOperational(harness, nil, options, modes)
+	control, _ := facts.PlanControl(false)
+	exit := &planRecoveryExit{control: control}
+	if _, policy := control.(core.PlanControlRestoreExecutionMode); policy && modes == nil {
+		// Only retain the offered choices. The value preceding a failed
+		// switch is not evidence of what the bridge is running now.
+		if option := core.FindSessionConfigOption(options, "mode"); option != nil && option.Select != nil {
+			exit.policyMode = core.DeepClone(option)
+			exit.policyMode.Select.CurrentValue = ""
+		}
+	}
+	return exit
+}
+
+func (s *servedSession) askPlanRecovery(exit *planRecoveryExit) error {
 	if s.planRecovery != nil {
 		return nil
 	}
@@ -1621,16 +1663,26 @@ func (s *servedSession) askPlanRecovery() error {
 			"action": {Title: &field, Options: map[string]*l10n.Message{"retry": &retry, "continue": &proceed}},
 		},
 	}
-	s.planRecovery = s.pending.registerCommandLoop(request, words)
+	s.planRecovery = &planRecoveryQuestion{s.pending.registerCommandLoop(request, words), exit}
 	return s.emit(core.RuntimeEventElicitationRequested{Request: request, Words: words})
 }
 
 // restoreExecutionMode serves both a live Plan exit and a recovery answer.
 // A refusal keeps the session usable. A publication error ends the bridge.
-func (s *servedSession) restoreExecutionMode(requestID string) (refusal, err error) {
+func (s *servedSession) restoreExecutionMode(requestID string, offered *schema.SessionConfigOption) (refusal, err error) {
 	options, modes := s.configOptions, cloneModes(s.modes)
+	if offered != nil && core.FindSessionConfigOption(options, "mode") == nil {
+		// With no legacy set_mode, only a confirmed config write can
+		// succeed. Its reply replaces these choices before publication.
+		options = append(slices.Clone(options), *offered)
+	}
 	warning, hasWarning, err := leavePlanForPolicy(s.ctx, s.connection, s.sessionID, s.spec.Harness, s.enforcement, &options, modes)
 	if err != nil {
+		var mismatch *unconfirmedSelection
+		if s.planRecovery != nil && errors.As(err, &mismatch) {
+			s.configOptions = options
+			return err, s.sessionConfigured()
+		}
 		return err, nil
 	}
 	value := currentSessionMode(options, modes)
@@ -1653,32 +1705,36 @@ func (s *servedSession) restoreExecutionMode(requestID string) (refusal, err err
 
 func (s *servedSession) recoverPlan(enter bool) (refusal, err error) {
 	harness := s.spec.Harness
+	question := s.planRecovery
+	var control core.PlanControl
 	if !enter {
-		// Codex's permission mode is independent of collaboration_mode.
-		current := currentSessionMode(s.configOptions, s.modes)
-		if key := harness.PlanSelectorKey(); key != "mode" {
-			current = core.ConfigCurrentValue(s.configOptions, key)
-		}
-		if current == nil || *current != harness.PlanModeID() {
+		if question.exit == nil {
 			return nil, nil
 		}
+		control = question.exit.control
 	}
-	facts := core.AcpSessionFactsFromOperational(harness, nil, s.configOptions, s.modes)
-	control, err := facts.PlanControl(enter)
-	if err != nil {
-		return err, nil
+	if control == nil {
+		facts := core.AcpSessionFactsFromOperational(harness, nil, s.configOptions, s.modes)
+		var err error
+		control, err = facts.PlanControl(enter)
+		if err != nil {
+			return err, nil
+		}
+	}
+	if enter {
+		question.exit = offeredPlanExit(harness, s.configOptions, s.modes)
 	}
 	if _, policy := control.(core.PlanControlRestoreExecutionMode); policy {
-		return s.restoreExecutionMode("")
+		return s.restoreExecutionMode("", question.exit.policyMode)
 	}
-	// Keep the last confirmed state on refusal, so a second answer cannot
-	// mistake a missing selector in a failed reply for an exit from Plan.
-	options := s.configOptions
-	value, err := applyPlanControl(s.ctx, s.connection, s.sessionID, harness, &options, s.modes, control)
+	value, err := applyPlanControl(s.ctx, s.connection, s.sessionID, harness, &s.configOptions, s.modes, control)
 	if err != nil {
+		var mismatch *unconfirmedSelection
+		if errors.As(err, &mismatch) {
+			return err, s.sessionConfigured()
+		}
 		return err, nil
 	}
-	s.configOptions = options
 	if _, changed := control.(core.PlanControlSetSessionMode); changed {
 		if err := s.sessionModesConfigured(); err != nil {
 			return nil, err
@@ -1751,12 +1807,12 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 	return s.pending.resolve(request.ElicitationID, request.Response), nil
 }
 
-func (s *servedSession) rejectSelection(id, key, value, message string) error {
+func (s *servedSession) rejectSelection(id, key, value, message string, options []schema.SessionConfigOption) error {
 	if err := s.reject(core.OutcomeReasonCommandFailed, id, message); err != nil {
 		return err
 	}
 	if s.spec.Harness.IsPlanSelection(key, value) {
-		return s.askPlanRecovery()
+		return s.askPlanRecovery(offeredPlanExit(s.spec.Harness, options, s.modes))
 	}
 	return nil
 }
@@ -1765,8 +1821,9 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 	spec := s.spec
 	key, value := request.Key, request.Value
 	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, &key, value) {
-		return s.rejectSelection(request.RequestID, key, value, policyOwnedMode)
+		return s.rejectSelection(request.RequestID, key, value, policyOwnedMode, s.configOptions)
 	}
+	previousOptions := s.configOptions
 	previousModel, hadModel := sessionModel(s.configOptions)
 	// A model change, even one the bridge then refuses and rolls back, can
 	// move the bridge's mode, so the policy follows it.
@@ -1807,7 +1864,7 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 			return err
 		}
 	}
-	return s.rejectSelection(request.RequestID, key, value, err.Error())
+	return s.rejectSelection(request.RequestID, key, value, err.Error(), previousOptions)
 }
 
 func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, modes *schema.SessionModeState, modeID string) error {
@@ -1828,10 +1885,10 @@ func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID
 func (s *servedSession) setSessionMode(request CommandRequestSetSessionMode) error {
 	modeID := request.ModeID
 	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, nil, modeID) {
-		return s.rejectSelection(request.RequestID, "mode", modeID, policyOwnedMode)
+		return s.rejectSelection(request.RequestID, "mode", modeID, policyOwnedMode, s.configOptions)
 	}
 	if err := applySessionMode(context.WithoutCancel(s.ctx), s.connection, s.sessionID, s.spec.Harness, s.modes, modeID); err != nil {
-		return s.rejectSelection(request.RequestID, "mode", modeID, err.Error())
+		return s.rejectSelection(request.RequestID, "mode", modeID, err.Error(), s.configOptions)
 	}
 	return s.emit(core.RuntimeEventSessionModeApplied{
 		RequestID:     request.RequestID,

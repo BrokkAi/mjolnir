@@ -73,7 +73,10 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		{"CodexDroppedSelectorAnnounced", []core.RelayCommand{codexPlan}, "default"},
 		{"Substitute", []core.RelayCommand{plan}, "auto"},
 		{"ClaudeUnchanged", []core.RelayCommand{plan}, "auto"},
-		{"CodexSubstitute", []core.RelayCommand{codexPlan}, "default"},
+		{"CodexSubstituteCanonical", []core.RelayCommand{codexPlan}, "default"},
+		{"CodexSubstitute", []core.RelayCommand{core.RelayCommandSetConfig{Key: codexPlan.Key, Value: " PLAN "}}, "default"},
+		{"CodexSubstituteAlias", []core.RelayCommand{core.RelayCommandSetConfig{Key: codexPlan.Key, Value: "Design first"}}, "default"},
+		{"CodexDroppedSelectorTwice", []core.RelayCommand{codexPlan}, "default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -94,26 +97,35 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				// Claude's Mode selector carries the execution policy, so it
 				// cannot go away. Kimi's carries only the mode.
 				harness = core.HarnessKindKimi
+				if tc.name == "DroppedSelector" {
+					source = strings.ReplaceAll(source, ",'modes':modes()", "")
+				}
 			}
 			key := harness.PlanSelectorKey()
 			if command, ok := tc.commands[0].(core.RelayCommandSetConfig); ok && command.Key == codexPlan.Key {
 				harness, key = core.HarnessKindCodex, codexPlan.Key
 				source = codexPlanSource(source)
 			}
-			// captured is the Plan selector's value the relay and the archive
-			// hold after the commands, "" for none.
+			// The failed entry reports this value before Continue, "" for none.
 			captured, checkCapture := map[string]string{
+				"CodexDroppedSelectorTwice": "", "CodexSubstituteAlias": "acceptEdits",
 				"DroppedSelector": "", "CodexDroppedSelector": "",
 				"DroppedSelectorAnnounced": "", "CodexDroppedSelectorAnnounced": "",
-				"Substitute": "acceptEdits", "CodexSubstitute": "acceptEdits",
+				"Substitute": "acceptEdits", "CodexSubstitute": "acceptEdits", "CodexSubstituteCanonical": "acceptEdits",
 				"ClaudeUnchanged": "auto",
 			}[tc.name]
 			set := fmt.Sprintf("elif key == '%s':\n            mode = value", key)
 			switch strings.TrimPrefix(tc.name, "Codex") {
-			case "DroppedSelector", "DroppedSelectorAnnounced":
-				dropped := set + fmt.Sprintf("\n            DROP = '%s'", key)
+			case "DroppedSelector", "DroppedSelectorAnnounced", "DroppedSelectorTwice":
+				// Enter Plan but omit the selector. Only an explicit exit can
+				// change the mode the bridge will use for the live prompt.
+				dropped := set + "\n            DROP = key if value == 'plan' else None"
+				if tc.name == "CodexDroppedSelectorTwice" {
+					dropped = set + "\n            DROP = key if value == 'plan' or first_exit else None\n            if value != 'plan': first_exit = False"
+					source = "first_exit = True\n" + source
+				}
 				if strings.HasSuffix(tc.name, "Announced") {
-					dropped += "\n            notify({'sessionUpdate':'config_option_update','configOptions':options()})"
+					dropped += "\n            if DROP: notify({'sessionUpdate':'config_option_update','configOptions':options()})"
 				}
 				source = strings.NewReplacer(set, dropped, "def options():", `DROP = None
 def options():
@@ -121,7 +133,10 @@ def options():
 def all_options():`).Replace(source)
 			case "ClaudeUnchanged":
 				source = strings.Replace(source, set, set+" if value != 'plan' else mode", 1)
-			case "Substitute":
+			case "Substitute", "SubstituteAlias", "SubstituteCanonical":
+				if tc.name == "CodexSubstituteAlias" {
+					source = strings.Replace(source, "'value':x,'name':x", "'value':x,'name':'Design first' if x == 'plan' else x", 1)
+				}
 				source = strings.Replace(source, set, fmt.Sprintf("elif key == '%s':\n            mode = %q if value == 'plan' else value", key, captured), 1)
 			}
 			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "plan.py", source), core.AcceptedSessionConfig{})
@@ -227,19 +242,44 @@ def all_options():`).Replace(source)
 							t.Fatal("asked before rejecting unconfirmed Plan")
 						}
 						question = planRecoveryQuestionID(t, e.Request)
+						if tc.name == "CodexDroppedSelectorTwice" {
+							resolved := make(chan error, 1)
+							sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: planRecoveryChoice("continue"), Resolved: resolved})
+							select {
+							case err := <-resolved:
+								if err == nil || !strings.Contains(strings.ToLower(err.Error()), "mode") {
+									t.Fatalf("expected a mode error for unconfirmed exit, got %v", err)
+								}
+							case <-time.After(10 * time.Second):
+								t.Fatal("no recovery response")
+							}
+							if relay.savedPlan(harness) != core.AskPlan {
+								t.Fatal("unconfirmed exit cleared Plan recovery")
+							}
+						}
 						continueWithoutPlan(question)
+					case core.RuntimeEventConfigApplied:
+						if question == "" || e.Key != key || e.Value != tc.want {
+							t.Fatalf("unexpected Plan recovery config: %+v", e)
+						}
+						captured = e.Value
 					case core.RuntimeEventElicitationResolved:
 						if question == "" || e.ElicitationID != question || e.Action != "accept" {
 							t.Fatalf("unexpected resolution %+v", e)
 						}
 						break recovery
-					case core.RuntimeEventConfigApplied, core.RuntimeEventStopped:
+					case core.RuntimeEventStopped:
 						t.Fatalf("unexpected event during Plan recovery: %+v", e)
 					default:
 					}
 				}
 				dispatch()
 				wait("live-prompt")
+				got, err := os.ReadFile(log)
+				runtimeRelayMust(t, err)
+				if strings.TrimSpace(string(got)) != captured || captured == "" || captured == "plan" {
+					t.Fatalf("live prompt ran in %q, expected confirmed execution mode %q", got, captured)
+				}
 				runtimeRelayMust(t, os.Truncate(log, 0))
 			}
 			runtime.stop(t)
@@ -950,8 +990,9 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 	}{
 		{core.HarnessKindClaude, "auto"},
 		{core.HarnessKindCodex, "default"},
+		{core.HarnessKindCodex, ""}, // native load omits the selector
 	} {
-		t.Run(string(tc.harness), func(t *testing.T) {
+		t.Run(string(tc.harness)+"/"+tc.want, func(t *testing.T) {
 			root := t.TempDir()
 			log := filepath.Join(root, "prompt-mode")
 			// Refuse the first exit so the same question must remain answerable.
@@ -964,6 +1005,9 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 			).Replace(sessionConfigClaudeModeSource)
 			if tc.harness == core.HarnessKindCodex {
 				source = codexPlanSource(source)
+				if tc.want == "" {
+					source = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':[o for o in options() if o['id'] != 'collaboration_mode']")
+				}
 			}
 			relay := sessionConfigOpenRelay(t, t.TempDir())
 			config := core.WorkerLaunchConfig{Harness: tc.harness}
@@ -991,7 +1035,7 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 				case core.RuntimeEventElicitationRequested:
 					question = planRecoveryQuestionID(t, e.Request)
 				case core.RuntimeEventSessionConfigured:
-					if question == "" || relay.snapshot.Config[key] != "plan" {
+					if question == "" || tc.want != "" && relay.snapshot.Config[key] != "plan" {
 						t.Fatalf("expected recovery in Plan, got %q %+v", question, relay.snapshot.Config)
 					}
 					answer := planRecoveryChoice("continue")
@@ -1009,6 +1053,9 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 					runtimeRelayMust(t, err)
 					if len(claims) != 0 || relay.savedPlan(tc.harness) != core.AskPlan {
 						t.Fatalf("refusal released recovery: %+v", claims)
+					}
+					if tc.want == "" {
+						return
 					}
 					sessionConfigAnswerRecovery(t, runtime.commands, question, answer)
 				case core.RuntimeEventElicitationResolved:
