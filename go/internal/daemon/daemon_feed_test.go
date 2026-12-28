@@ -2453,6 +2453,14 @@ func messageTailForTest(sender, input string) wiretypes.SessionTail {
 	return wiretypes.SessionTailOf(&m, &core.ProjectionWindow{}, 1)
 }
 
+func publishMessageTails(history *runtimeHistory, raw wiretypes.RuntimeProjection) {
+	full := raw
+	history.messageDeps = history.nameMessages(&full)
+	history.full = full
+	history.lastInputs = &runtimeCaptureInputs{}
+	history.lastInputs.capture.full = raw
+}
+
 func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const second = "cccccccccccccccccccccccccccccccc"
@@ -2469,13 +2477,7 @@ func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	title(second, "Second")
 	raw.Transcripts.Insert("sender", messageTailForTest("sender", `{"session_id":"BBBBBBBB"}`))
 	raw.Transcripts.Insert("other", messageTailForTest("other", `{"session_id":"`+second+`"}`))
-	publish := func() {
-		full := raw
-		history.messageDeps = history.nameMessages(&full)
-		history.full = full
-		history.lastInputs = &runtimeCaptureInputs{}
-		history.lastInputs.capture.full = raw
-	}
+	publish := func() { publishMessageTails(&history, raw) }
 	publish()
 	other := history.full.Transcripts.Index("other")
 	sender := history.full.Transcripts.Index("sender")
@@ -2524,5 +2526,98 @@ func TestMessageNamesInvalidateOnlyDependentTails(t *testing.T) {
 	publish()
 	if history.messageDeps.Len() != 0 {
 		t.Error("kept dependencies after the last send left the tail")
+	}
+}
+
+func TestMessageNamesReuseUnchangedRows(t *testing.T) {
+	const first = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const second = "cccccccccccccccccccccccccccccccc"
+	send := func(id, stable string, pos uint64) *core.TranscriptItem {
+		tail := messageTailForTest("sender", `{"session_id":"`+id+`"}`)
+		row := *tail.Materialized().Transcript[0]
+		row.StableID, row.Position = stable, pos
+		return &row
+	}
+	stream := func(text string) *core.TranscriptItem {
+		return &core.TranscriptItem{StableID: "agent", Position: 3, Body: core.TranscriptBodyAgent{
+			Streaming: true, Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"` + text + `"}}`)},
+		}}
+	}
+	for _, change := range []string{"stream", "queue", "rename", "replace", "remove"} {
+		t.Run(change, func(t *testing.T) {
+			var raw wiretypes.RuntimeProjection
+			var history runtimeHistory
+			title := func(id, name string) {
+				record := feedRecord(id, core.SessionStateRunning)
+				record.Title = name
+				raw.Records.Insert(id, record)
+			}
+			title(first, "First")
+			title(second, "Second")
+			m := core.MaterializedSessionEmpty("sender")
+			m.Transcript = []*core.TranscriptItem{send(first, "tool:1", 1), send(second, "tool:2", 2), stream("a")}
+			publish := func() *wiretypes.SessionTail {
+				publishMessageTails(&history, raw)
+				return history.full.Transcripts.Index("sender")
+			}
+			raw.Transcripts.Insert("sender", wiretypes.SessionTailOf(&m, &core.ProjectionWindow{}, 3))
+			before := publish().Materialized().Transcript
+			deps := history.messageDeps
+			for i, name := range []string{"First", "Second"} {
+				if before[i] == m.Transcript[i] || before[i].Body.(core.TranscriptBodyTool).Presentation.Summary != "mj_send_message "+name {
+					t.Fatalf("send %d did not resolve to %s", i, name)
+				}
+			}
+			switch change {
+			case "stream":
+				m.Transcript[2] = stream("ab")
+				m.AppliedEventOrdinal++
+			case "queue":
+				m.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "queued"}}
+			case "rename":
+				title(first, "Renamed")
+			case "replace":
+				m.Transcript[0] = send(second, "tool:1", 1)
+			case "remove":
+				m.Transcript = m.Transcript[1:]
+			}
+			if change != "rename" {
+				raw.Transcripts.Insert("sender", wiretypes.SessionTailOf(&m, &core.ProjectionWindow{}, 3))
+			}
+			tail := publish()
+			got := tail.Materialized()
+			rows := got.Transcript
+			if len(rows) != len(m.Transcript) || rows[len(rows)-1] != m.Transcript[len(m.Transcript)-1] {
+				t.Fatal("lost transcript update")
+			}
+			if got.AppliedEventOrdinal != m.AppliedEventOrdinal || !reflect.DeepEqual(got.QueuedPrompts, m.QueuedPrompts) {
+				t.Fatal("lost header update")
+			}
+			if rows[len(rows)-2] != before[1] {
+				t.Error("replaced unchanged second send")
+			}
+			switch change {
+			case "stream", "queue":
+				// Each lookup records the requested ID in a new dependency entry.
+				if history.messageDeps != deps {
+					t.Error("repeated recipient lookup for unchanged sends")
+				}
+				if rows[0] != before[0] {
+					t.Error("replaced unchanged first send")
+				}
+			case "rename":
+				if rows[0] == before[0] || rows[0].Body.(core.TranscriptBodyTool).Presentation.Summary != "mj_send_message Renamed" {
+					t.Error("did not refresh renamed recipient")
+				}
+			case "replace", "remove":
+				if rows[0].Body.(core.TranscriptBodyTool).Presentation.Summary != "mj_send_message Second" {
+					t.Error("retained obsolete recipient")
+				}
+				title(first, "Former")
+				if publish() != tail {
+					t.Error("former recipient still invalidated tail")
+				}
+			}
+		})
 	}
 }

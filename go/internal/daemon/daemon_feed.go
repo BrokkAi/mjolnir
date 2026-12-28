@@ -36,8 +36,9 @@ type priorityTailRevCache struct {
 	revs  map[string]uint64
 }
 
-// Each published sender owns an immutable set of requested IDs and prefixes.
-type messageDependencies = core.SnapshotMap[string, map[string]struct{}]
+// Only rows that requested a name depend on the recipient registry.
+type messageRowDeps = core.SnapshotMap[wiretypes.TailMapKey, []string]
+type messageDependencies = core.SnapshotMap[string, messageRowDeps]
 
 type runtimeHistory struct {
 	priorityTailRevs         map[string]priorityTailRevCache
@@ -1344,16 +1345,15 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 // a name. LoadState uses the committed writer in the daemon and the local
 // database in the terminal, whose runtime feed omits out-of-scope children.
 type messageNames struct {
-	requested map[string]struct{}
-	state     *core.StateState
-	err       error
+	state *core.StateState
+	err   error
 }
 
 func messageLabel(record *core.SessionRecord) string {
 	return core.BoundedOneLine(record.NoticeName(), core.MessageNameChars)
 }
 
-func (m *messageNames) name(item *core.TranscriptItem) *core.TranscriptItem {
+func (m *messageNames) name(item *core.TranscriptItem, requestedIDs *[]string) *core.TranscriptItem {
 	return transcript.WithMessageNames(item, func(requested string) string {
 		if m.state == nil {
 			var state core.StateState
@@ -1366,8 +1366,8 @@ func (m *messageNames) name(item *core.TranscriptItem) *core.TranscriptItem {
 		// Delivery owns exact ID, prefix and hidden-session semantics.
 		requested = strings.TrimSpace(requested)
 		// A missing or ambiguous prefix can become resolvable later.
-		if m.requested != nil {
-			m.requested[requested] = struct{}{}
+		if requestedIDs != nil {
+			*requestedIDs = append(*requestedIDs, requested)
 		}
 		id, err := resolveSessionTarget(m.state, targetResolutionScopeAgentPeer{}, requested)
 		if err != nil {
@@ -1387,7 +1387,7 @@ func (m *messageNames) name(item *core.TranscriptItem) *core.TranscriptItem {
 
 func (m *messageNames) apply(items []*core.TranscriptItem) {
 	for i, item := range items {
-		items[i] = m.name(item)
+		items[i] = m.name(item, nil)
 	}
 }
 
@@ -1399,16 +1399,64 @@ func nameStoredMessages(items []*core.TranscriptItem) error {
 
 func namedTail(tail wiretypes.SessionTail, state *core.StateState) wiretypes.SessionTail {
 	names := messageNames{state: state}
-	return names.renderTail(tail)
-}
-
-func (names *messageNames) renderTail(tail wiretypes.SessionTail) wiretypes.SessionTail {
 	for key, row := range tail.Items.All() {
-		if named := names.name(*row); named != *row {
+		if named := names.name(*row, nil); named != *row {
 			tail.Items.Insert(key, named)
 		}
 	}
 	return tail
+}
+
+func referencesChangedSession(requests []string, changed map[string]struct{}) bool {
+	for _, requested := range requests {
+		for id := range changed {
+			if sessionIDMatches(id, requested) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Carry the new header and window forward even when only the queue changed.
+// Refresh each affected row once, always from the raw actor snapshot.
+func (m *messageNames) updateTail(
+	raw wiretypes.SessionTail, prevRaw, prevNamed *wiretypes.SessionTail,
+	deps messageRowDeps, renamed map[wiretypes.TailMapKey]struct{},
+) (wiretypes.SessionTail, messageRowDeps) {
+	next := raw
+	var previous core.SnapshotMap[wiretypes.TailMapKey, *core.TranscriptItem]
+	reuse := prevRaw != nil && prevNamed != nil
+	if reuse {
+		previous = prevRaw.Items
+		next.Items = prevNamed.Items
+	} else {
+		deps.Clear()
+	}
+	refresh := func(key wiretypes.TailMapKey, row **core.TranscriptItem) {
+		deps.Remove(key)
+		if row == nil {
+			next.Items.Remove(key)
+			return
+		}
+		var requests []string
+		item := m.name(*row, &requests)
+		if reuse || item != *row {
+			next.Items.Insert(key, item)
+		}
+		if len(requests) != 0 {
+			deps.Insert(key, requests)
+		}
+	}
+	same := func(a, b **core.TranscriptItem) bool { return wiretypes.TranscriptItemEqual(*a, *b) }
+	for key, row := range previous.Changes(raw.Items, same) {
+		delete(renamed, key)
+		refresh(key, row)
+	}
+	for key := range renamed {
+		refresh(key, raw.Items.GetShared(key))
+	}
+	return next, deps
 }
 
 // Reuse the last rendered tails until their source or the names visible to
@@ -1434,38 +1482,43 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) message
 	for id := range before.Subagents.Changes(full.Subagents, sameVisibility) {
 		changed[id] = struct{}{}
 	}
-	dirty := make(map[string]struct{})
+	dirty := make(map[string]map[wiretypes.TailMapKey]struct{})
 	for id := range before.Transcripts.Changes(full.Transcripts, wiretypes.SessionTailEqual) {
-		dirty[id] = struct{}{}
+		dirty[id] = nil
 	}
 	if len(changed) > 0 {
-	senders:
-		for sender, requests := range h.messageDeps.All() {
-			for requested := range *requests {
-				for id := range changed {
-					if sessionIDMatches(id, requested) {
-						dirty[sender] = struct{}{}
-						continue senders
-					}
+		for sender, rows := range h.messageDeps.All() {
+			for key, requests := range rows.All() {
+				if !referencesChangedSession(*requests, changed) {
+					continue
 				}
+				if dirty[sender] == nil {
+					dirty[sender] = make(map[wiretypes.TailMapKey]struct{})
+				}
+				dirty[sender][key] = struct{}{}
 			}
 		}
 	}
 
+	names := messageNames{state: &state}
 	nextDeps := h.messageDeps
-	for sender := range dirty {
+	for sender, renamed := range dirty {
 		tail := full.Transcripts.GetShared(sender)
 		if tail == nil {
 			named.Remove(sender)
 			nextDeps.Remove(sender)
 			continue
 		}
-		names := messageNames{state: &state, requested: make(map[string]struct{})}
-		named.Insert(sender, names.renderTail(*tail))
-		if len(names.requested) == 0 {
+		previous, _ := h.messageDeps.Get(sender)
+		next, deps := names.updateTail(*tail, before.Transcripts.GetShared(sender), named.GetShared(sender), previous, renamed)
+		named.Insert(sender, next)
+		if deps == previous {
+			continue
+		}
+		if deps.IsEmpty() {
 			nextDeps.Remove(sender)
 		} else {
-			nextDeps.Insert(sender, names.requested)
+			nextDeps.Insert(sender, deps)
 		}
 	}
 	full.Transcripts = named
