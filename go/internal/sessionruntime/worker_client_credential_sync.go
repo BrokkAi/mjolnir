@@ -1611,7 +1611,7 @@ func githubLookupSource(target *core.CredentialSyncTarget) string {
 	}
 	if target.Github.App != nil {
 		// App coverage and permissions depend on the session's repositories.
-		return "app:" + target.SessionID
+		return "app:" + target.SessionID + ":" + target.Github.App.IdentityKey()
 	}
 	return "" // lookupGithubCredential reports host failures across all callers.
 }

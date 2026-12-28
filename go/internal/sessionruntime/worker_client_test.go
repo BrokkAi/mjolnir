@@ -8189,7 +8189,11 @@ func TestGithubFailurePublication(t *testing.T) {
 	pat := core.CredentialSyncTarget{SessionID: "first", SyncGithubToken: true, Github: core.GithubConfig{SessionTokenPath: &path}}
 	other := pat
 	other.SessionID = "second"
-	app := core.CredentialSyncTarget{SessionID: "install", SyncGithubToken: true, Github: core.GithubConfig{App: &core.GithubAppConfig{}}}
+	appTarget := func(id, installation uint64) core.CredentialSyncTarget {
+		config := &core.GithubAppConfig{AppID: id, PrivateKeyPath: "app.pem", Installations: map[string]uint64{"owner": installation}}
+		return core.CredentialSyncTarget{SessionID: "install", SyncGithubToken: true, Github: core.GithubConfig{App: config}}
+	}
+	app := appTarget(1, 10)
 	err := errors.New("unavailable")
 	old := publish(pat, app)
 	old.logGithubLookup(t.Context(), &pat, err)
@@ -8210,6 +8214,25 @@ func TestGithubFailurePublication(t *testing.T) {
 	if warnings := log.At(slog.LevelWarn); len(warnings) != 3 {
 		t.Errorf("want one shared PAT warning and two App warnings across removal, got %q", warnings)
 	}
+
+	checkLookup := func(reason string, p syncPublication, target core.CredentialSyncTarget, failure error, want int) {
+		t.Helper()
+		before := len(log.At(slog.LevelWarn))
+		p.logGithubLookup(t.Context(), &target, failure)
+		if got := len(log.At(slog.LevelWarn)) - before; got != want {
+			t.Errorf("%s emitted %d warnings, want %d", reason, got, want)
+		}
+	}
+	next := appTarget(2, 10)
+	replacement := publish(next)
+	checkLookup("replacement App", replacement, next, err, 1)
+	denied := errors.New("permission denied")
+	checkLookup("late original App", current, app, denied, 1)
+	checkLookup("replacement after late failure", replacement, next, denied, 1)
+	equivalent := appTarget(2, 10)
+	checkLookup("equivalent App", publish(equivalent), equivalent, denied, 0)
+	changed := appTarget(2, 11)
+	checkLookup("changed installation", publish(changed), changed, denied, 1)
 	if n := len(publish().githubFailures); n != 0 {
 		t.Errorf("empty publication retained %d sources", n)
 	}
