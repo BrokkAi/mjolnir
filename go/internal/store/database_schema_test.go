@@ -2857,6 +2857,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < writerGenerationRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS writer_generation")
+	}
 	if version < mirrorCaptureRevision {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_mirror_captures")
 	}

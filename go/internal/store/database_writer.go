@@ -492,6 +492,13 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 		_ = connection.Close()
 		return nil, err
 	}
+	// Reserve the generation durably before publishing the first snapshot.
+	if err := connection.QueryRow(`INSERT INTO writer_generation(singleton, generation) VALUES (1, 1)
+        ON CONFLICT(singleton) DO UPDATE SET generation = generation + 1
+        RETURNING generation`).Scan(&initial.Generation); err != nil {
+		_ = connection.Close()
+		return nil, fmt.Errorf("advance database writer generation: %w", err)
+	}
 	receiver := make(chan databaseWriterMessage, databaseWriteQueueCapacity)
 	disconnected := make(chan struct{})
 	stopped := make(chan error, 1)
