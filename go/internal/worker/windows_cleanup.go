@@ -7,9 +7,10 @@ import (
 )
 
 // WindowsCleanup stops the owner before removing exactly the requested paths.
-// Paths may be files or directories; the removal leaves missing paths alone,
-// never enters a directory link, and retries while another process still
-// holds a file, as the local Windows cleanup does (targets.RemoveWindowsTree).
+// Paths may be files or directories; os.RemoveAll leaves missing paths alone
+// and, on Windows, handles long paths, read-only files and directory links,
+// and targets.RemoveWindowsTree retries it while another process still holds
+// a file.
 func WindowsCleanup(root string, stop bool, paths []string) error {
 	if stop {
 		if err := WorkerStopStop(root, 0); err != nil {
@@ -17,7 +18,7 @@ func WindowsCleanup(root string, stop bool, paths []string) error {
 		}
 	}
 	for _, path := range paths {
-		if err := targets.RemoveWindowsTree(path, nil); err != nil {
+		if err := targets.RemoveWindowsTree(path); err != nil {
 			return err
 		}
 	}

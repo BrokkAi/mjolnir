@@ -507,7 +507,7 @@ func RemoveTreeOnManagedTarget(executor core.CommandExecutor, target core.Manage
 			return false, fmt.Errorf("%s: %w", purpose, err)
 		}
 		if runtime.GOOS == "windows" {
-			if err := RemoveWindowsTree(path, executor.CancellationRequested); err != nil {
+			if err := RemoveWindowsTree(path); err != nil {
 				return false, fmt.Errorf("%s: %w", purpose, err)
 			}
 			return true, nil

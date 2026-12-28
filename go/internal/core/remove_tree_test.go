@@ -77,14 +77,7 @@ func TestRemoveTreeRefusesADirectorySwappedForALinkToASibling(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "windows" {
-		// Unlike a symlink, a junction needs no privilege.
-		if output, err := exec.Command("cmd", "/c", "mklink", "/J", path, sibling).CombinedOutput(); err != nil {
-			t.Fatalf("make a junction: %v: %s", err, output)
-		}
-	} else if err := os.Symlink(sibling, path); err != nil {
-		t.Fatal(err)
-	}
+	linkDirectory(t, sibling, path)
 	if root, err := openVerifiedRoot(info, path, func() (*os.Root, error) { return os.OpenRoot(path) }); err == nil {
 		root.Close() //nolint:errcheck // read-only handle
 		t.Fatal("opened the directory a swapped-in link reaches")
@@ -98,5 +91,76 @@ func TestRemoveTreeRefusesADirectorySwappedForALinkToASibling(t *testing.T) {
 	}
 	if got, err := os.ReadFile(keep); err != nil || string(got) != "other session" {
 		t.Fatalf("removal entered the sibling: %q %v", got, err)
+	}
+}
+
+// linkDirectory makes path a link to the directory target: a junction on
+// Windows, which needs no privilege, and a symlink elsewhere.
+func linkDirectory(t *testing.T, target, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", path, target).CombinedOutput(); err != nil {
+			t.Fatalf("make a junction: %v: %s", err, output)
+		}
+	} else if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoveTreeRefusesAPathThatIsNotItsOwnEntry(t *testing.T) {
+	parent := t.TempDir()
+	dir, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "checkout")
+	kept := []string{filepath.Join(dir, "keep"), filepath.Join(checkout, "keep")}
+	for _, file := range kept {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(parent, "link")
+	linkDirectory(t, checkout, link)
+	t.Chdir(dir)
+	sep := string(filepath.Separator)
+	// Each of these names a directory through ".", "..", or a trailing
+	// separator that resolves the link, not an entry it could unlink.
+	for _, path := range []string{"", ".", dir + sep + ".", dir + sep + "..", dir + sep, link + sep} {
+		if err := RemoveTreeUnless(path, nil); !errors.Is(err, syscall.EINVAL) {
+			t.Errorf("RemoveTreeUnless(%q) = %v", path, err)
+		}
+	}
+	for _, file := range append(kept, link) {
+		if _, err := os.Lstat(file); err != nil {
+			t.Errorf("%s was removed: %v", file, err)
+		}
+	}
+}
+
+func TestRemoveTreeDeletesAnEntryBeforeAskingToOpenIt(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "worker")
+	// An empty directory nobody may list or enter is still deletable from
+	// its parent, at the top and below.
+	closed := filepath.Join(root, "closed")
+	if err := os.MkdirAll(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveTreeUnless(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	top := filepath.Join(t.TempDir(), "closed")
+	if err := os.Mkdir(top, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveTreeUnless(top, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{root, top} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s survived: %v", path, err)
+		}
 	}
 }

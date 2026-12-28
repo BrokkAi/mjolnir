@@ -67,7 +67,7 @@ func TestRemovingAClonePrunesReadOnlyGitObjectsAndWaitsForAHeldFile(t *testing.T
 	}
 }
 
-func TestRemoveWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testing.T) {
+func TestRemoveLocalWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testing.T) {
 	parent := t.TempDir()
 	root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
 	readOnly := filepath.Join(root, "read-only")
@@ -109,7 +109,7 @@ func TestRemoveWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testing.T)
 	if err := windows.CloseHandle(held); err != nil {
 		t.Fatal(err)
 	}
-	if err := RemoveWindowsTree(root, nil); err != nil {
+	if err := removeLocalWindowsTree(root, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(root); !os.IsNotExist(err) {
@@ -117,5 +117,21 @@ func TestRemoveWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testing.T)
 	}
 	if got, err := os.ReadFile(source); err != nil || string(got) != "package checkout\n" {
 		t.Fatalf("removal entered the junction: %q %v", got, err)
+	}
+}
+
+func TestRemovingAFailedCloneFinishesUnderACancelledExecutor(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "clone")
+	if err := os.MkdirAll(filepath.Join(root, "objects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A clone whose creation was cancelled is rolled back with the same
+	// executor; the rollback must still remove it.
+	cancelled := &testExecutor{cancelled: func() bool { return true }}
+	if _, err := RemoveTreeOnManagedTarget(cancelled, core.ManagedWorktreeTargetLocal{}, root, "remove failed managed clone staging directory"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("rollback left the clone: %v", err)
 	}
 }

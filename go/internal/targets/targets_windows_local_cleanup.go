@@ -98,7 +98,7 @@ func (c *localWindowsCleanup) run(ctx context.Context, executor core.CommandExec
 		outputs = append(outputs, output)
 	}
 	for _, path := range c.remove {
-		if err := RemoveWindowsTree(path, cancelled); err != nil {
+		if err := removeLocalWindowsTree(path, cancelled); err != nil {
 			return nil, fmt.Errorf("%s: %w", c.purpose, err)
 		}
 	}
@@ -117,20 +117,28 @@ func isUnstartableLocalWindowsWorker(executable string, err error) bool {
 	return errors.Is(pathErr, os.ErrNotExist) || errors.Is(pathErr, os.ErrPermission) || errors.Is(pathErr, syscall.Errno(193)) || errors.Is(pathErr, syscall.Errno(216))
 }
 
-// RemoveWindowsTree removes path and everything under it on this machine,
-// asking cancelled (nil: never) before each filesystem operation
-// (core.RemoveTreeUnless); a path that is already gone is removed.
+// RemoveWindowsTree removes path and everything under it, a path that is
+// already gone included, with os.RemoveAll.
 //
 // Windows refuses to delete a file another process still has open, or an
 // executable a process still runs. Once `worker stop` has ended the worker's
 // job, the processes still holding files in the root are ones that are
 // exiting, such as the daemon's `hel.exe worker proxy` for the session,
 // which ends when the worker's connection closes. Removal of what is left is
-// retried while one of those refusals lasts, for both the local cleanup and
-// `hel.exe worker windows-cleanup` on an SSH host, within one bound
-// (WindowsCleanupAttempts, WindowsCleanupRetryMs); a path still held after
-// the last attempt fails, naming the path and the error.
-func RemoveWindowsTree(path string, cancelled func() bool) error {
+// retried while one of those refusals lasts, for the local cleanup, managed
+// clones on this machine and `hel.exe worker windows-cleanup` on an SSH
+// host, within one bound (WindowsCleanupAttempts, WindowsCleanupRetryMs); a
+// path still held after the last attempt fails, naming the path and the
+// error.
+func RemoveWindowsTree(path string) error {
+	return retryHeldPath("remove", path, nil, func() error { return os.RemoveAll(path) })
+}
+
+// removeLocalWindowsTree is RemoveWindowsTree for a session's own worker or
+// profile root, which a destroy or reset may cancel: it asks cancelled
+// before each filesystem operation (core.RemoveTreeUnless) and during each
+// wait.
+func removeLocalWindowsTree(path string, cancelled func() bool) error {
 	return retryHeldPath("remove", path, cancelled, func() error { return core.RemoveTreeUnless(path, cancelled) })
 }
 
@@ -142,8 +150,11 @@ func RenameRetiredTree(path, destination string) error {
 
 // retryHeldPath runs work again while Windows reports a held handle. A
 // cancellation, whether work reports it or cancelled (nil: never) answers it
-// before a wait, is returned as it is.
+// during a wait, is returned as it is.
 func retryHeldPath(action, path string, cancelled func() bool, work func() error) error {
+	if cancelled == nil {
+		cancelled = func() bool { return false }
+	}
 	for attempt := 1; ; attempt++ {
 		err := work()
 		if err == nil {
@@ -159,9 +170,8 @@ func retryHeldPath(action, path string, cancelled func() bool, work func() error
 		if !heldByAnotherProcess(err) || attempt == WindowsCleanupAttempts {
 			return fmt.Errorf("cannot %s %s: %w", action, path, err)
 		}
-		if cancelled != nil && cancelled() {
+		if !core.SleepUnlessCancelled(WindowsCleanupRetryMs*time.Millisecond, cancelled) {
 			return core.ErrOperationCancelled
 		}
-		time.Sleep(WindowsCleanupRetryMs * time.Millisecond)
 	}
 }
