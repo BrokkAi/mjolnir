@@ -8,6 +8,7 @@ cd "$MJ_TEST_REMOTE"
 hold() { while [ ! -f "$1" ]; do [ -d "$MJ_TEST_REMOTE" ] && kill -0 $PPID 2>/dev/null || exit 1; sleep .02; done; }
 printf '%s\n' "$*" | tr '\n' ' ' | cut -c1-135 >>log
 case "$*" in
+    "update "*) echo x >>updated ;;
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
 esac
 # Run the script of an image check as an image with only these commands would.
@@ -38,29 +39,23 @@ case "$MJ_TEST_MODE $*" in
     parked-resize-*" info --format {{json .Host}}")
         echo '{"cgroupVersion":"v2","cgroupControllers":["cpu","memory"]}'
         exit ;;
-    parked-resize-sample*" exec source-container sh -c "*memory.current*)
+    parked-resize-sample" exec source-container sh -c "*memory.current*)
         touch sampling; hold unstall
         echo 9663676416
         exit ;;
     parked-resize-*" exec source-container sh -c "*memory.current*)
         echo 1048576
         exit ;;
-    parked-resize-shrink" update --cpus 4 --memory 12884901888 source-container")
-        echo "cannot lower memory" >&2; exit 125 ;;
     parked-resize-grow" update --cpus 3 --memory 17179869184 source-container")
         touch entered; hold unstall; exit ;;
-    parked-resize-grow" update --cpus 3 --memory 4294967296 source-container"|parked-resize-shrink" update --cpus 3 --memory 17179869184 source-container")
-        touch restored; exit ;;
     parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
-        if [ -f retry ]; then touch restored; exit; fi
         case "$MJ_TEST_MODE" in
-            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown|parked-resize-retry)
+            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
                 touch entered; hold unstall ;;
         esac
-        echo x >>updated
         case "$MJ_TEST_MODE" in
-            parked-resize-error|parked-resize-partial|parked-resize-unreadable)
-                echo "cannot lower memory" >&2; exit 125 ;;
+            parked-resize-error) echo "lost update reply" >&2; exit 125 ;;
+            parked-resize-lost) echo "lost update reply" >&2; exit 1 ;;
         esac
         exit ;;
     parked*" container inspect --format {{json .Mounts}} "*)
@@ -74,26 +69,14 @@ case "$MJ_TEST_MODE $*" in
             parked-running) limits='{"NanoCpus":3000000000,"Memory":6442450944}' ;;
             parked-resize-*)
                 cpu=4000000000 memory=4294967296
-                if [ "$MJ_TEST_MODE" = parked-resize-retry ]; then cpu=2000000000; fi
                 case "$MJ_TEST_MODE" in
                     parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
-                    parked-resize-shrink|parked-resize-sample*) cpu=3000000000 memory=17179869184 ;;
+                    parked-resize-shrink|parked-resize-sample) cpu=3000000000 memory=17179869184 ;;
                 esac
-                if [ -f retry ]; then
-                    touch rechecked
-                elif [ -f entered ] || [ -f updated ]; then
+                if [ -f entered ] || [ -f updated ]; then
                     touch readback
-                    if [ "$*" = "container inspect source-container" ]; then touch verified; fi
-                fi
-                if [ -f entered ]; then cpu=3000000000 memory=8589934592; fi
-                if [ -f restored ]; then memory=17179869184; fi
-                if [ -f updated ]; then
-                    case "$MJ_TEST_MODE" in
-                        parked-resize-unreadable) exit 125 ;;
-                        parked-resize-partial) cpu=3000000000 ;;
-                        parked-resize-error) ;;
-                        *) cpu=3000000000 memory=8589934592 ;;
-                    esac
+                    # A lost reply can leave the old limits visible until after the inspection.
+                    if [ "$MJ_TEST_MODE" != parked-resize-lost ]; then cpu=3000000000 memory=8589934592; fi
                 fi
                 limits='{"NanoCpus":'"$cpu"',"Memory":'"$memory"'}' ;;
         esac

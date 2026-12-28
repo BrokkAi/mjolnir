@@ -3166,3 +3166,25 @@ func TestRefreshedSSHSettingsKeepTheRecordedDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolCountsPendingCPUsWithUnknownAppliedSize(t *testing.T) {
+	session := &SessionRecord{
+		ID: "podman", State: SessionStateRunning,
+		Target: TargetLocatorLocalPodman{ContainerID: "regular", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}},
+		TargetRuntime: &TargetRuntimeSettings{ContainerSettings: &ContainerSettings{
+			UnconfirmedResize: &SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30},
+		}},
+	}
+	if got := CountedContainerAllocation(session); got != nil {
+		t.Errorf("unknown applied allocation counted as %+v", got)
+	}
+	total := HostContainerSize{Cpus: 16, MemoryBytes: 32 << 30}
+	sessions := []*SessionRecord{session}
+	if physical := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, nil, nil, sessions, nil); physical.Complete {
+		t.Error("physical capacity is complete despite unknown applied size")
+	}
+	pool := ComputeHostContainerCapacity(total, true, LocalCapacityHostID, nil, nil, sessions, nil)
+	if !pool.Complete || pool.Committed != (HostContainerSize{Cpus: 6}) {
+		t.Errorf("pool should count only the pending CPUs: %+v", pool)
+	}
+}

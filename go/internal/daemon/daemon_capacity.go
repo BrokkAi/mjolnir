@@ -944,7 +944,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		case before != nil && owner != nil &&
 			before.TargetTemplateID == owner.TargetTemplateID &&
 			sameContainerPlacement(before, owner) &&
-			reflect.DeepEqual(core.CountedContainerAllocation(before), core.CountedContainerAllocation(owner)):
+			core.SameContainerCapacityAllocation(before, owner):
 		case owner != nil:
 			c.owners.Insert(id, *owner)
 			changed = true

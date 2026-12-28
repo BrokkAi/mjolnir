@@ -4014,10 +4014,10 @@ func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSe
 	})
 }
 
-// RecordContainerResize sets or releases a reservation and optionally records
-// observed limits without accepting edits to the saved settings.
-func RecordContainerResize(sessionID string, baseline ContainerSettingsBaseline, observed core.SessionResourceAllocation, unconfirmed *core.SessionResourceAllocationContainer) error {
-	settings := ValidatedContainerSettings{Baseline: baseline, AppliedSize: observed, UnconfirmedResize: unconfirmed}
+// RecordContainerResize reserves a live resize, or releases the reservation
+// when the memory check stopped it before dispatch.
+func RecordContainerResize(sessionID string, baseline ContainerSettingsBaseline, unconfirmed *core.SessionResourceAllocationContainer) error {
+	settings := ValidatedContainerSettings{Baseline: baseline, UnconfirmedResize: unconfirmed}
 	settings = settings.clone()
 	_, err := submitDatabaseWrite("record_container_resize", func(*Connection) ([]string, error) {
 		return updateSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, nil)
@@ -4069,6 +4069,9 @@ func updateSessionContainerSettingsTo(path string, sessionID string, settings *V
 		}
 		// loadSessionWith decodes this row into a private record.
 		applied := record.TargetRuntime.ContainerSettings
+		if updatedAt == nil && settings.UnconfirmedResize != nil && applied.UnconfirmedResize != nil {
+			return nil, core.RefusalPreconditionf("container settings changed while saving; review them and save again")
+		}
 		if settings.AppliedSize != nil {
 			applied.ResourceAllocation = settings.AppliedSize
 		}

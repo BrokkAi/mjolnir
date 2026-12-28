@@ -84,6 +84,17 @@ func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
 	dtEqual(t, core.CountedContainerAllocation(&pending), dtContainerAllocation(2, 12<<30))
 	dtEqual(t, ContainerSettingsBaselineOf(&pending), settings.Baseline)
 
+	if _, err := updateSessionContainerSettingsTo(database, record.ID, &reservation, nil); err == nil {
+		t.Fatal("accepted a second resize while an earlier one was unconfirmed")
+	}
+	deferred := ValidatedContainerSettings{
+		Baseline: settings.Baseline,
+		Change:   core.ContainerSettingsChange{ResourceAllocation: record.ResourceAllocation, Mounts: record.AdditionalMounts},
+	}
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &deferred, record.UpdatedAt))
+	saved := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
+	dtEqual(t, saved.TargetRuntime.ContainerSettings, pending.TargetRuntime.ContainerSettings)
+
 	// A refused memory check releases even a first reservation, with
 	// neither an observed size nor an earlier reservation to restore.
 	rollback := ValidatedContainerSettings{Baseline: settings.Baseline}

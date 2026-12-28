@@ -58,8 +58,8 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	if err := r.validateContainerSettingsSize(ctx, sessionID, settings.ResourceAllocation); err != nil {
 		return core.ContainerUpgradePreview{}, false, err
 	}
-	// The blocking task owns the guards. After cancellation it still
-	// reconciles any engine mutation before releasing capacity.
+	// The blocking task retains the guards through the final store write
+	// even when the caller disconnects.
 	preview, err := processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (*core.ContainerUpgradePreview, error) {
 		if sessionruntime.MoveOwnsSession(sessionID) {
 			return nil, core.RefusalPreconditionf("This session is moving. Change its container settings after the Move finishes.")
@@ -169,20 +169,12 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	}
 	defer admission.Release()
 	if update != nil {
-		// Every dispatch can lose its reply, including a shrink. A later
-		// success cannot prove an older command has finished.
-		prior := resize.UnconfirmedResize
-		high := resize.Size
-		if prior != nil {
-			high = high.Max(*prior)
-			save.UnconfirmedResize = &high
-		}
-		if err := store.RecordContainerResize(sessionID, save.Baseline, nil, &high); err != nil {
+		if err := store.RecordContainerResize(sessionID, save.Baseline, &resize.Size); err != nil {
 			return err
 		}
 		// Drop observes the committed charge under the capacity owner's lock.
 		capacity.Drop()
-		if err := r.applyContainerResize(ctx, executor, update, sessionID, save.Baseline, prior); err != nil {
+		if err := r.applyContainerResize(ctx, executor, update, sessionID, save.Baseline); err != nil {
 			return err
 		}
 		save.AppliedSize = resize.Size
@@ -196,36 +188,22 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	return r.ReloadController(context.Background())
 }
 
-func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.CancellableProcessExecutor, update *targets.ContainerResize, sessionID string, baseline store.ContainerSettingsBaseline, prior *core.SessionResourceAllocationContainer) error {
+func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.CancellableProcessExecutor, update *targets.ContainerResize, sessionID string, baseline store.ContainerSettingsBaseline) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	_, stop := cancelOnDrain(run, cancel)
 	defer stop()
 	engine := executor.WithCancellation(run).WithShutdownCancellation(r.shutdown)
 	if err := targets.CheckContainerResizeMemory(update, engine); err != nil {
-		// No update was dispatched. Restore the previous reservation even
-		// if the requester or a handoff cancelled the sample.
-		return errors.Join(err, store.RecordContainerResize(sessionID, baseline, nil, prior))
+		// No update was dispatched, so even a cancelled sample can release the reservation.
+		return errors.Join(err, store.RecordContainerResize(sessionID, baseline, nil))
 	}
-	uncertain, err := targets.ApplyContainerResize(update, engine)
-	if err == nil {
-		return nil
+	if err := targets.ApplyContainerResize(update, engine); err != nil {
+		// A nonzero exit can mean the client lost the engine's reply.
+		// Keep the reservation. A later inspection cannot prove completion.
+		return core.RefusalPreconditionf("The container size change could not be confirmed. Save the settings again.").Wrap(err)
 	}
-	// An interrupted command may still take effect after an inspection.
-	// Only a finished failure can safely settle a partial update.
-	if !uncertain {
-		observed, inspectErr := prepareWindowsBeforeAdmission(context.WithoutCancel(ctx), r.shutdown, nil, resourcePollTimeout, false, func(_ context.Context, probe core.CancellableProcessExecutor) (core.SessionResourceAllocationContainer, error) {
-			return targets.InspectContainerSize(update, probe)
-		})
-		if inspectErr == nil {
-			if writeErr := store.RecordContainerResize(sessionID, baseline, observed, prior); writeErr != nil {
-				return core.RefusalPreconditionf("The container limits changed, but the new size could not be saved. Save the settings again.").Wrap(errors.Join(err, writeErr))
-			}
-			return core.RefusalPreconditionf("The container engine rejected the size change. Check the limits and save again.").Wrap(err)
-		}
-		err = errors.Join(err, inspectErr)
-	}
-	return core.RefusalPreconditionf("The container size change could not be confirmed. Save the settings again.").Wrap(err)
+	return nil
 }
 
 func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {

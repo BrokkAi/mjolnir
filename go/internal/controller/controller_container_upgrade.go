@@ -669,9 +669,8 @@ func (c *Controller) editableContainer(sessionID string) (*core.ContainerSetting
 // ContainerResize is a change to an existing container. Size is the requested
 // limit, even when the request clears an override back to a target default.
 type ContainerResize struct {
-	Backend           core.TargetsTargetLocator
-	Size              core.SessionResourceAllocationContainer
-	UnconfirmedResize *core.SessionResourceAllocationContainer
+	Backend core.TargetsTargetLocator
+	Size    core.SessionResourceAllocationContainer
 }
 
 // PlanContainerResize does not inspect, start or change the container.
@@ -680,21 +679,24 @@ func (c *Controller) PlanContainerResize(sessionID string, settings *core.Contai
 	if err != nil || applied == nil || !slices.Equal(applied.AdditionalMounts, settings.Mounts) {
 		return nil, err
 	}
+	// A lost reply leaves the earlier update free to land later. Only a
+	// replacement can apply new settings independently of that command.
+	if applied.UnconfirmedResize != nil {
+		return nil, nil
+	}
 	size, ok := effectiveContainerSize(template, settings.ResourceAllocation).(core.SessionResourceAllocationContainer)
 	if !ok {
 		return nil, nil
 	}
 	record := c.State.Sessions.GetShared(sessionID)
-	// An earlier resize can still land after its reply was lost, even if
-	// the last confirmed size and the saved settings agree.
-	if applied.UnconfirmedResize == nil && applied.ResourceAllocation == size && effectiveContainerSize(template, record.ResourceAllocation) == size {
+	if applied.ResourceAllocation == size && effectiveContainerSize(template, record.ResourceAllocation) == size {
 		return nil, nil
 	}
 	backend, err := targets.BackendLocator(record.Target, record, &c.Config)
 	if err != nil {
 		return nil, err
 	}
-	return &ContainerResize{Backend: backend, Size: size, UnconfirmedResize: cloneOptional(applied.UnconfirmedResize)}, nil
+	return &ContainerResize{Backend: backend, Size: size}, nil
 }
 
 // Neither engine removes a limit on update with a zero value.

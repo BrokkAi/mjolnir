@@ -4320,7 +4320,6 @@
     "The configured source does not contain checkpoint base %s.": "La fuente configurada no contiene la base del punto de control %s.",
     "The connection works, but it could not be saved: %s": "La conexión funciona, pero no se pudo guardar: %s",
     "The container already uses the selected image.": "El contenedor ya usa la imagen seleccionada.",
-    "The container engine rejected the size change. Check the limits and save again.": "El motor de contenedores rechazó el cambio de tamaño. Revisa los límites y vuelve a guardar la configuración.",
     "The container filesystem, workspace, and caches are preserved.": "Se conservan el sistema de archivos del contenedor, el espacio de trabajo y las cachés.",
     "The container is using %d bytes. Free memory or choose a higher limit.": "El contenedor usa %d bytes. Libera memoria o elige un límite mayor.",
     "The container limits changed, but the new size could not be saved. Save the settings again.": "Los límites del contenedor cambiaron, pero no se pudo guardar el nuevo tamaño. Vuelve a guardar la configuración.",

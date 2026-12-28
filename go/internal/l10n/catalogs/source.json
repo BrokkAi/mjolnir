@@ -19781,11 +19781,6 @@
         "internal/tui/dialogs.go"
       ]
     },
-    "The container engine rejected the size change. Check the limits and save again.": {
-      "in": [
-        "internal/daemon/daemon_container_upgrade.go"
-      ]
-    },
     "The container filesystem, workspace, and caches are preserved.": {
       "in": [
         "internal/tui/dialogs_render.go"

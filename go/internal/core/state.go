@@ -3713,20 +3713,37 @@ func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings
 // CountedContainerAllocation is the size a session's container is charged
 // at, including unknown sizes (nil).
 func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocation {
+	counted, _ := containerCapacityAllocation(session)
+	return counted
+}
+
+// SameContainerCapacityAllocation compares the inputs to both physical and pool accounting.
+func SameContainerCapacityAllocation(a, b *SessionRecord) bool {
+	left, leftCPUs := containerCapacityAllocation(a)
+	right, rightCPUs := containerCapacityAllocation(b)
+	return leftCPUs == rightCPUs && reflect.DeepEqual(left, right)
+}
+
+// When the applied size is unknown, only the pending CPU count can be
+// charged to a pool that does not supply this container's RAM.
+func containerCapacityAllocation(session *SessionRecord) (SessionResourceAllocation, uint64) {
 	if session.Target == nil {
 		// Provisioning reserves the next creation, even if a prior snapshot remains.
-		return session.ResourceAllocation
+		return session.ResourceAllocation, 0
 	}
 	applied, known := AppliedContainerSettingsOf(session).ResourceAllocation.(SessionResourceAllocationContainer)
-	if !known {
-		return nil
-	}
 	if runtime := session.TargetRuntime; runtime != nil && runtime.ContainerSettings != nil {
 		if pending := runtime.ContainerSettings.UnconfirmedResize; pending != nil {
-			return applied.Max(*pending)
+			if !known {
+				return nil, pending.Cpus
+			}
+			return applied.Max(*pending), 0
 		}
 	}
-	return applied
+	if !known {
+		return nil, 0
+	}
+	return applied, 0
 }
 
 // LocalCapacityHostID is the capacity host of this machine.
@@ -3864,7 +3881,11 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 			placement = ContainerPlacement{HostID: hostID, Nitro: slices.Contains(nitroTargetIDs, session.TargetTemplateID)}
 		}
 		if placement.HostID == hostID {
-			charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
+			allocation, pendingCPUs := containerCapacityAllocation(session)
+			if memoryIsPool && !placement.Nitro && allocation == nil && pendingCPUs != 0 {
+				allocation = SessionResourceAllocationContainer{Cpus: pendingCPUs}
+			}
+			charge(session.ID, placement.Nitro, allocation)
 		}
 	}
 	for _, other := range charges {

@@ -10,10 +10,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// ContainerResize binds the update and any subsequent readback to the same container.
+// ContainerResize binds the memory check and update to the same immutable ID.
 type ContainerResize struct {
 	host              core.ImageHost
-	id, sessionID     string
+	id                string
 	update            core.CommandSpec
 	checkShrinkMemory bool
 	memoryBytes       uint64
@@ -34,7 +34,7 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 	if !ok || size.Validate() != nil {
 		return nil, errors.New("container update needs positive CPU and memory limits")
 	}
-	if size.MemoryBytes > math.MaxInt64/2 || size.Cpus > math.MaxInt64/1_000_000_000 {
+	if size.MemoryBytes > math.MaxInt64 || size.Cpus > math.MaxInt64/1_000_000_000 {
 		return nil, errors.New("container limits are too large")
 	}
 	host, name, err := hostAndName(locator)
@@ -70,20 +70,23 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 		return nil, fmt.Errorf("%s cannot enforce both CPU and memory limits on %s. %s", host.Engine(), host.Label(), cgroupDelegationRemediation)
 	}
 
-	// Both engines default memory+swap to twice memory at creation. Docker
-	// rejects growth past the old ceiling unless both change together.
+	// The ceiling includes RAM. Preserve the extra swap bytes, including
+	// zero for disabled swap. Without a usable pair, use the engine default.
 	args := []string{host.Engine(), "update", "--cpus", strconv.FormatUint(size.Cpus, 10),
 		"--memory", strconv.FormatUint(size.MemoryBytes, 10)}
 	old := record.HostConfig.Memory
 	if swap := record.HostConfig.MemorySwap; swap > 0 {
-		ceiling := 2 * size.MemoryBytes
-		if old > 0 && uint64(old) == size.MemoryBytes && uint64(swap) >= size.MemoryBytes {
-			ceiling = uint64(swap)
+		extra := size.MemoryBytes
+		if old > 0 && swap >= old {
+			extra = uint64(swap - old)
 		}
-		args = append(args, "--memory-swap", strconv.FormatUint(ceiling, 10))
+		if extra > math.MaxInt64-size.MemoryBytes {
+			return nil, errors.New("container limits are too large")
+		}
+		args = append(args, "--memory-swap", strconv.FormatUint(size.MemoryBytes+extra, 10))
 	}
 	return &ContainerResize{
-		host: host, id: record.ID, sessionID: sessionID,
+		host: host, id: record.ID,
 		update:            host.Command(append(args, record.ID), "resize container"),
 		checkShrinkMemory: record.State.mayRunProcesses() && (old <= 0 || uint64(old) > size.MemoryBytes),
 		memoryBytes:       size.MemoryBytes,
@@ -112,38 +115,10 @@ func CheckContainerResizeMemory(plan *ContainerResize, executor core.CommandExec
 	return nil
 }
 
-// ApplyContainerResize reports uncertainty when the update may have run
-// but the executor or SSH transport lost its result.
-func ApplyContainerResize(plan *ContainerResize, executor core.CommandExecutor) (uncertain bool, err error) {
-	output, err := executor.Execute(&plan.update)
-	if err != nil {
-		return true, err
-	}
-	_, err = CheckOutput(&plan.update, output)
-	return plan.host.SSH != nil && output.Status == 255, err
-}
-
-// InspectContainerSize reads the owned container's current limits by ID.
-func InspectContainerSize(plan *ContainerResize, executor core.CommandExecutor) (core.SessionResourceAllocationContainer, error) {
-	var zero core.SessionResourceAllocationContainer
-	record, err := inspect(&plan.host, plan.id, executor)
-	if err != nil {
-		return zero, err
-	}
-	if record == nil {
-		return zero, ErrRetainedContainerMissing
-	}
-	if record.ID != plan.id {
-		return zero, errors.New("container inspection returned a different ID")
-	}
-	if err := owned(record, plan.sessionID); err != nil {
-		return zero, err
-	}
-	size, ok := record.HostConfig.containerSize()
-	if !ok {
-		return zero, fmt.Errorf("expected positive whole CPUs and memory limits, got NanoCpus=%d Memory=%d", record.HostConfig.NanoCpus, record.HostConfig.Memory)
-	}
-	return size, nil
+// ApplyContainerResize cannot distinguish engine refusal from a lost reply.
+func ApplyContainerResize(plan *ContainerResize, executor core.CommandExecutor) error {
+	_, err := ExecuteChecked(executor, plan.update)
+	return err
 }
 
 // With the host cgroup namespace the mount can expose the whole hierarchy.
