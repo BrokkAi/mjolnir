@@ -158,13 +158,13 @@ func cloneSessionConfiguration(configuration core.SessionConfiguration) core.Ses
 	return core.SessionConfiguration{Goal: configuration.Goal, ModelIdentity: identity, Values: values}
 }
 
-// keepHandoffState keeps the hidden handoff state the harness cannot see
-// across a configuration replacement: the projected value is dropped and the
-// current one restored.
-func keepHandoffState(current *core.MaterializedSession, configuration *core.SessionConfiguration) {
-	delete(configuration.Values, HandoffStateKey)
-	if state, ok := current.Configuration.Values[HandoffStateKey]; ok {
-		configuration.Values[HandoffStateKey] = state
+// A harness catalogue cannot replace state owned by Mjolnir.
+func keepInternalState(current *core.MaterializedSession, configuration *core.SessionConfiguration) {
+	for _, key := range []string{HandoffStateKey, core.PlanRecoveryID} {
+		delete(configuration.Values, key)
+		if state, ok := current.Configuration.Values[key]; ok {
+			configuration.Values[key] = state
+		}
 	}
 }
 
@@ -277,7 +277,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 		configuration.Values = values
 		configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(observation.ConfigOptions, nil)
-		keepHandoffState(current, &configuration)
+		keepInternalState(current, &configuration)
 		mutation.Configuration = &configuration
 	case core.RelayObservationSessionModesConfigured:
 	case core.RelayObservationSessionUpdate:
@@ -290,7 +290,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			return err
 		}
 		if mutation.Configuration != nil {
-			keepHandoffState(current, mutation.Configuration)
+			keepInternalState(current, mutation.Configuration)
 		}
 	case core.RelayObservationGuardianReviewed:
 	case core.RelayObservationPermissionAutoApproved:
@@ -318,6 +318,11 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			})
 		}
 	case core.RelayObservationElicitationResolved:
+		if core.PlanDecisionAccepted(observation.ElicitationID, observation.Action) {
+			configuration := cloneSessionConfiguration(current.Configuration)
+			delete(configuration.Values, core.PlanRecoveryID)
+			mutation.Configuration = &configuration
+		}
 		if observation.Action == core.OperatorAwayAction {
 			for i := range current.PendingElicitations {
 				request := &current.PendingElicitations[i]
