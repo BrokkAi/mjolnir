@@ -9181,6 +9181,11 @@
         "internal/daemon/daemon_ec2_admission.go"
       ]
     },
+    "EC2 host %s record %s is missing; restore the record before using this target": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
     "EC2 host fencing skipped because another operation owns these sessions: %s": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
@@ -9189,6 +9194,11 @@
     "EC2 host record %s conflicts with recorded termination metadata: %s": {
       "in": [
         "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
+    "EC2 host replacement for target %s is in progress; retry shortly or choose another target": {
+      "in": [
+        "internal/core/ec2_records.go"
       ]
     },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
@@ -29958,6 +29968,11 @@
     "target %s (%s): %s": {
       "in": [
         "internal/core/config.go"
+      ]
+    },
+    "target %s EC2 Spot host was terminated or replaced; choose another target such as localhost": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
       ]
     },
     "target %s has enabled = %s; write true or false": {
