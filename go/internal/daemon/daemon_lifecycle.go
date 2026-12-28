@@ -66,6 +66,9 @@ type lifecycleStart struct {
 	// through the drain, and the stop or handoff waits for it under the
 	// bound of the admission it holds.
 	holdsThroughDrain bool
+	// Only the root of a recovered destroy can be skipped as settled.
+	// It yields to a drain until registered under a bounded destroy hold.
+	recoveringDestroy bool
 	// Durable failure settlement must wait behind a person's queued action.
 	queueAutomatic bool
 	// A Restart becomes a wake when the session is parked, which has no worker
@@ -742,6 +745,13 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		kind == lifecycleKindUnpark || kind == lifecycleKindUpgradeContainer,
 	)
 	if existing == nil || completedOtherRequest {
+		// Check before replacing a completed receipt. The owner lock keeps
+		// another lifecycle from settling the destroy before registration.
+		if start.recoveringDestroy {
+			if err := checkPendingDestroy(sessionID); err != nil {
+				return startedLifecycle{}, err
+			}
+		}
 		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
 			return startedLifecycle{}, err
 		}
@@ -791,7 +801,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		case deferrableAdmission != nil:
 			return core.UpgradeActivityUnlessDrainingDescribed(*deferrableAdmission, describer)
 		case kind == lifecycleKindForceDestroy:
-			if queued || (origin == core.LifecycleOriginPerson && !holdsThroughDrain) {
+			if queued || start.recoveringDestroy || (origin == core.LifecycleOriginPerson && !holdsThroughDrain) {
 				return core.UpgradeDestroyActivityUnlessDraining(sessionID)
 			}
 			return core.UpgradeDestroyActivity(sessionID)

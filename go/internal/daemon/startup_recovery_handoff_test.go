@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -339,7 +340,8 @@ func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recovere
 	recovered := make(chan error, 1)
 	go func() {
 		defer hold.Release()
-		recovered <- state.recoverDestruction(ctx, sessionID, hold)
+		_, err := state.recoverDestruction(ctx, sessionID, hold)
+		recovered <- err
 	}()
 	// The teardown asks the turn to end before it waits for the slot.
 	select {
@@ -544,6 +546,36 @@ func testStartupWindowsDestroyDrain(t *testing.T, outcome string) {
 	}()
 	gate := core.UpgradeGate()
 	defer gate.ExpireDrainForTest()
+	// Admit a user's Resume before the drain, but finish it while startup waits.
+	var resume startedLifecycle
+	finish := make(chan struct{})
+	if outcome == "settled" {
+		pollDaemonTest(t, daemonTestWait, "destroy preparation", func() bool {
+			_, err := os.Stat(fixture.entered)
+			return err == nil
+		})
+		resume, err = state.admitPreparedLifecycle(t.Context(), id, lifecycleKindResume,
+			lifecycleStartRequest("user-resume", nil, nil), nil,
+			func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				select {
+				case <-finish:
+					running := session
+					running.State = core.SessionStateRunning
+					running.LastError, running.LastFailure = nil, nil
+					return daemonLifecycleResultDone{}, store.SaveSession(&running)
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			})
+		parkedMust(t, err)
+	}
+	checkReceipt := func() {
+		completion, err := state.waitSessionLifecycle(t.Context(), resume.receipt)
+		parkedMust(t, err)
+		if _, ok := completion.(client.LifecycleCompletionDone); !ok {
+			t.Errorf("Resume receipt = %#v, want Done", completion)
+		}
+	}
 	drainDuringWindowsPreparation(t, fixture)
 	switch outcome {
 	case "lapse":
@@ -559,9 +591,11 @@ func testStartupWindowsDestroyDrain(t *testing.T, outcome string) {
 		})
 		stop()
 	case "settled":
+		close(finish)
+		_, err = waitStartedLifecycle(t.Context(), resume)
+		parkedMust(t, err)
 		session.State = core.SessionStateRunning
-		session.LastError, session.LastFailure = nil, nil
-		resumeSaveSession(t, &session)
+		checkReceipt()
 		// Let the retry finish preparation and recheck the session under admission.
 		parkedMust(t, os.WriteFile(os.Getenv("MJ_TEST_CLOSE_RELEASE"), nil, 0600))
 		gate.ExpireDrainForTest()
@@ -574,8 +608,11 @@ func testStartupWindowsDestroyDrain(t *testing.T, outcome string) {
 	}
 	select {
 	case result := <-done:
-		if result.err != nil || result.report != (outcome == "settled") {
-			t.Fatalf("recovery result = %+v for %s", result, outcome)
+		if outcome == "settled" {
+			checkReceipt()
+		}
+		if result.err != nil || result.report {
+			t.Errorf("recovery result = %+v for %s", result, outcome)
 		}
 	case <-time.After(daemonTestWait):
 		t.Fatal("destroy recovery kept waiting")

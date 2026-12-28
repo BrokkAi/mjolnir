@@ -1762,9 +1762,13 @@ func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, 
 }
 
 func (r *RuntimeState) recoverInterruptedDestroy(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
-	return runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
-		return r.recoverDestruction(ctx, sessionID, hold)
+	var skipped bool
+	report, err := runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
+		var err error
+		skipped, err = r.recoverDestruction(ctx, sessionID, hold)
+		return err
 	})
+	return report && !skipped, err
 }
 
 // runStartupRecovery reports only the final outcome. A handoff refusal made
