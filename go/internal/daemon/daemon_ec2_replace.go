@@ -467,12 +467,7 @@ func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]str
 		if !ok || ssh.SSH.IdentityFile == nil {
 			continue
 		}
-		op, ok := core.Ec2IdentityOperation(*ssh.SSH.IdentityFile, recordsRoot)
-		if !ok {
-			continue
-		}
-		// Only a key whose directory can hold a record names an operation.
-		if _, err := (&controller.Ec2Record{Operation: op}).Directory(recordsRoot); err == nil {
+		if op := core.Ec2RecordOperation(*ssh.SSH.IdentityFile, recordsRoot); op != "" {
 			configured[op] = struct{}{}
 		}
 	}
@@ -627,36 +622,44 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 }
 func (r *RuntimeState) setEc2ReplacementService(s *ec2ReplacementService) { r.ec2Replacement.Store(s) }
 
-// ec2ReplacementSessionOperation is the managed EC2 operation the session's
-// host runs. A recorded placement decides by its own connection; only a
+// ec2ReplacementSessionOperation is the operation replacement acts on for the
+// session's host. A recorded placement decides by its own connection; only a
 // session with none recorded asks the machine its template resolves to.
-// Empty when the session is on no managed host.
-func (r *RuntimeState) ec2ReplacementSessionOperation(id string) string {
+// Empty when that connection's key names no operation a record can exist for.
+func (r *RuntimeState) ec2ReplacementSessionOperation(id, recordsRoot string) string {
 	return withOwner(r, func(o *runtimeStateOwner) string {
 		c := o.controller()
 		session, ok := c.State.Sessions.Get(id)
 		if !ok {
 			return ""
 		}
+		var ssh core.SshConnection
 		if session.TargetRuntime != nil {
-			if ssh, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh); ok {
-				op, _ := core.Ec2OperationOf(ssh.SSH)
-				return op
+			connection, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh)
+			if !ok {
+				return ""
 			}
+			ssh = connection.SSH
+		} else {
+			machineID, ok := c.Config.TemplateMachineID(session.TargetTemplateID)
+			if !ok {
+				return ""
+			}
+			machine, ok := c.Config.Machines[machineID].(core.MachineSsh)
+			if !ok {
+				return ""
+			}
+			ssh = machine.SSH
+		}
+		if ssh.IdentityFile == nil {
 			return ""
 		}
-		if machineID, ok := c.Config.TemplateMachineID(session.TargetTemplateID); ok {
-			if machine, ok := c.Config.Machines[machineID].(core.MachineSsh); ok {
-				op, _ := core.Ec2OperationOf(machine.SSH)
-				return op
-			}
-		}
-		return ""
+		return core.Ec2RecordOperation(*ssh.IdentityFile, recordsRoot)
 	})
 }
 func (r *RuntimeState) NotifySessionUnreachable(id string) {
 	if s := r.ec2Replacement.Load(); s != nil {
-		if op := r.ec2ReplacementSessionOperation(id); op != "" {
+		if op := r.ec2ReplacementSessionOperation(id, s.cfg.recordsRoot); op != "" {
 			if s.isInterruptionNoticed(op) {
 				s.wakeImdsReplacement(op)
 			} else {
@@ -667,7 +670,7 @@ func (r *RuntimeState) NotifySessionUnreachable(id string) {
 }
 func (r *RuntimeState) NotifySessionReconnected(id string) {
 	if s := r.ec2Replacement.Load(); s != nil {
-		if op := r.ec2ReplacementSessionOperation(id); op != "" {
+		if op := r.ec2ReplacementSessionOperation(id, s.cfg.recordsRoot); op != "" {
 			s.wakes.reconnected(op)
 			s.ensureImdsWatcher(op)
 		}

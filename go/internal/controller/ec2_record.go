@@ -219,20 +219,10 @@ func (r *Ec2Record) MatchesSelector(host string) bool {
 
 // directory is where the operation keeps its keys, under the records root.
 func (r *Ec2Record) Directory(root string) (string, error) {
-	if len(r.Operation) != 32 || !ec2AllHexDigits(r.Operation) {
+	if !core.ValidEc2OperationID(r.Operation) {
 		return "", l10n.Errorf("invalid managed EC2 operation ID %s", core.RustDebugString(r.Operation))
 	}
 	return filepath.Join(root, r.Operation), nil
-}
-
-func ec2AllHexDigits(text string) bool {
-	for index := 0; index < len(text); index++ {
-		character := text[index]
-		if !(character >= '0' && character <= '9' || character >= 'a' && character <= 'f' || character >= 'A' && character <= 'F') {
-			return false
-		}
-	}
-	return true
 }
 
 func (r *Ec2Record) Save(root string) error {

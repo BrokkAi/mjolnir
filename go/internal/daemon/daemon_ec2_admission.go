@@ -266,7 +266,9 @@ func (r *RuntimeState) ec2OperationTerminated(selected, targetID string, unreada
 	if act {
 		if machine, changed := r.settleUnreadableEc2Operation(selected, *unreadable, true); changed && machine != "" {
 			if svc := r.ec2Replacement.Load(); svc != nil {
-				svc.wakes.wake(op, false)
+				if replaceable := core.Ec2RecordOperation(selected, svc.cfg.recordsRoot); replaceable != "" {
+					svc.wakes.wake(replaceable, false)
+				}
 			}
 		}
 	}

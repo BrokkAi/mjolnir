@@ -213,6 +213,24 @@ func Ec2IdentityOperation(identity, recordsRoot string) (string, bool) {
 	return operation, ok
 }
 
+// ValidEc2OperationID is whether op can name a provisioning record: 32 hex
+// digits, as every create generates.
+func ValidEc2OperationID(op string) bool {
+	return len(op) == 32 && isSSHASCIIHex(op)
+}
+
+// Ec2RecordOperation is the operation of a managed key that a provisioning
+// record can exist for, or empty. Ec2IdentityOperation names the placement a
+// key identifies, whatever its directory is called; replacement acts only on
+// operations that can have a record, so every replacement input converts a
+// key here.
+func Ec2RecordOperation(identity, recordsRoot string) string {
+	if op, ok := Ec2IdentityOperation(identity, recordsRoot); ok && ValidEc2OperationID(op) {
+		return op
+	}
+	return ""
+}
+
 // Ec2OperationOf extracts the EC2 provisioning operation ID when ssh uses a
 // managed EC2 identity file under Ec2RecordsDir(). The managed key path is the
 // sole definition of EC2 operation identity across the resolver, admission,
@@ -255,8 +273,8 @@ func (c Config) Ec2ManagedBinding(lineage, recordsRoot string) (Ec2ManagedBindin
 	if !ok || machine.SSH.IdentityFile == nil || template.SSH.IdentityFile == nil || !HostPathEqual(*machine.SSH.IdentityFile, *template.SSH.IdentityFile) {
 		return Ec2ManagedBinding{}, false
 	}
-	operation, ok := Ec2IdentityOperation(*machine.SSH.IdentityFile, recordsRoot)
-	if !ok {
+	operation := Ec2RecordOperation(*machine.SSH.IdentityFile, recordsRoot)
+	if operation == "" {
 		return Ec2ManagedBinding{}, false
 	}
 	return Ec2ManagedBinding{MachineID: machineID, Machine: machine, Template: template, Operation: operation}, true

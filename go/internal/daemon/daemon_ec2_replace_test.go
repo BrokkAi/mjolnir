@@ -135,6 +135,57 @@ func TestEc2ReplacementReconnectOnAnOrdinaryPlacementKeepsTheEc2Check(t *testing
 	}
 }
 
+// A key under the records root whose directory is no operation ID names no
+// record, so a session on it, recorded or through its template's machine,
+// schedules no replacement: the runner would retry the unreadable record
+// forever.
+func TestEc2ReplacementSessionOnAKeyOutsideAnOperationDirectoryWakesNothing(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	r := testRuntimeState(t)
+	key := filepath.Join(core.Ec2RecordsDir(), "not-an-operation", "id_ed25519")
+	withOwner(r, func(o *runtimeStateOwner) struct{} {
+		c := o.controller()
+		ssh := core.SshConnection{Host: "malformed.example", IdentityFile: &key}
+		c.Config.Machines["malformed"] = core.MachineSsh{SSH: ssh}
+		c.Config.Targets["malformed"] = core.TargetTemplateSshPodman{SSH: ssh}
+		recorded := runtimeTestSession("recorded", "workspace", core.SessionStateRunning)
+		rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+		recorded.TargetRuntime = &rt
+		c.State.Sessions.Insert(recorded.ID, recorded)
+		templated := runtimeTestSession("templated", "workspace", core.SessionStateRunning)
+		templated.TargetTemplateID = "malformed"
+		c.State.Sessions.Insert(templated.ID, templated)
+		return struct{}{}
+	})
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{debounce: 10 * time.Millisecond})
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, 10*time.Millisecond, func(_ context.Context, op string, _ bool) { t.Errorf("woke replacement of %s", op) })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	for _, id := range []string{"recorded", "templated"} {
+		r.NotifySessionUnreachable(id)
+		r.NotifySessionReconnected(id)
+		r.NotifySessionUnreachable(id)
+	}
+	s.wakes.mu.Lock()
+	scheduled := len(s.wakes.operations)
+	s.wakes.mu.Unlock()
+	if scheduled != 0 {
+		t.Fatalf("%d operations scheduled, want none", scheduled)
+	}
+	s.mu.Lock()
+	watchers := len(s.imdsWatchers)
+	s.mu.Unlock()
+	if watchers != 0 {
+		t.Fatalf("%d IMDS watchers started, want none", watchers)
+	}
+}
+
 func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
