@@ -230,15 +230,7 @@ func (c *ControllerEnvironment) SessionExists(sessionID string) (bool, error) {
 
 // Rust: `ReviewEnvironment::register_child`.
 func (c *ControllerEnvironment) RegisterChild(sessionID string, reviewer *reviewhost.ReviewerIdentity, role core.ReviewChildRole, prompt string, requestKey string, workingDirectory *string) (string, error) {
-	child, err := c.registerChild(sessionID, reviewer, role, prompt, requestKey, workingDirectory)
-	if err != nil {
-		reviewer.Reservation.Release()
-		return "", err
-	}
-	return child, nil
-}
-
-func (c *ControllerEnvironment) registerChild(sessionID string, reviewer *reviewhost.ReviewerIdentity, role core.ReviewChildRole, prompt string, requestKey string, workingDirectory *string) (string, error) {
+	defer reviewer.Reservation.Release()
 	if runtimeArg, ok := c.runtimeField.Get(); ok && runtimeArg != nil {
 		if gate := runtimeArg.borrowerRegistrationGate(sessionID); gate != nil {
 			if _, acquired := gate.TryRLock(); !acquired {
@@ -273,7 +265,8 @@ func (c *ControllerEnvironment) registerChild(sessionID string, reviewer *review
 	if workingDirectory != nil {
 		directory = *workingDirectory
 	}
-	child, err := controllerArg.RegisterSubagentWithManager(sessiontypes.RegisterSubagentRequest{
+	child, _, err := controllerArg.RegisterSubagentWithManager(sessiontypes.RegisterSubagentRequest{
+		Placement:           reviewer.Reservation,
 		SpawnWorktree:       nil,
 		NoGithubCredentials: false,
 		Kind:                core.SubagentKindReviewer,
@@ -295,7 +288,6 @@ func (c *ControllerEnvironment) registerChild(sessionID string, reviewer *review
 	if err != nil {
 		return "", alternateError(err)
 	}
-	reviewer.Reservation.Commit(child.ChildSessionID)
 	return child.ChildSessionID, nil
 }
 

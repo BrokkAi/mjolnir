@@ -37,15 +37,21 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 		absent = original
 	}
 	for _, tc := range []struct {
-		name            string
-		session         core.SessionRecord
-		profile, target string
-		absent          bool
+		name               string
+		session            core.SessionRecord
+		profile, target    string
+		checkout, native   string
+		liveness, recovery string
+		absent             bool
 	}{
-		{"other profile", original, "other", "lost-host", false},
-		{"managed to other target", managed, "codex", "podman", false},
-		{"local raw to container", local, "codex", "podman", false},
-		{"absent environment", absent, "other", "podman", true},
+		{"other profile", original, "other", "lost-host", "present", "", "alive", "recoverable", false},
+		{"managed to other target", managed, "codex", "podman", "present", "", "alive", "recoverable", false},
+		{"local raw to container", local, "codex", "podman", "present", "", "alive", "recoverable", false},
+		{"live worker only", original, "other", "lost-host", "absent", "absent", "alive", "nothing", false},
+		{"starting worker only", original, "other", "lost-host", "absent", "absent", "starting", "nothing", false},
+		{"parent runtime only", original, "other", "lost-host", "absent", "absent", "dead", "recoverable", false},
+		{"native home only", original, "other", "lost-host", "absent", "present", "dead", "nothing", false},
+		{"absent environment", absent, "other", "podman", "absent", "absent", "dead", "absent", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireNoError(t, store.SaveSession(&tc.session))
@@ -60,23 +66,17 @@ func TestResumeRepairPreflightMatchesAdmission(t *testing.T) {
 				var answer string
 				switch cmd.Purpose {
 				case "probe Mjolnir worker daemon liveness":
-					answer = "alive"
-					if tc.absent {
-						answer = "dead"
-					}
+					answer = tc.liveness
 				case "probe retained environment directory":
-					if !tc.absent && strings.Contains(strings.Join(cmd.Args, " "), home) {
-						return core.CommandOutput{Status: 1}, nil
-					}
-					answer = "present"
-					if tc.absent {
-						answer = "absent"
+					answer = tc.checkout
+					if strings.Contains(strings.Join(cmd.Args, " "), home) {
+						if tc.native == "" {
+							return core.CommandOutput{Status: 1}, nil
+						}
+						answer = tc.native
 					}
 				case "probe Mjolnir worker root":
-					answer = "recoverable"
-					if tc.absent {
-						answer = "absent"
-					}
+					answer = tc.recovery
 				}
 				if cmd.Program == "git" || admitted.Load() {
 					return git.Execute(cmd)

@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/acp-go/agent"
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -410,7 +411,8 @@ func (a *acpAdapter) newSession(ctx context.Context, cwd string) (string, error)
 	go func() {
 		defer a.creating.Done()
 		defer func() {
-			if recovered := recover(); recovered != nil {
+			if recovered := async.CapturePanic(recover()); recovered != nil {
+				slog.Error("session creation task panicked", "panic", recovered.Error(), "stack", recovered.Stack)
 				answered <- created{err: fmt.Errorf("the session creation task failed: %s", core.PanicMessage(recovered))} //l10n:ignore error text for the editor (see acpServe)
 			}
 		}()
@@ -596,7 +598,8 @@ func (a *acpAdapter) applyExitPolicy(ctx context.Context) error {
 		go func() {
 			defer retiring.Done()
 			defer func() {
-				if recovered := recover(); recovered != nil {
+				if recovered := async.CapturePanic(recover()); recovered != nil {
+					slog.Error("session retirement task panicked", "panic", recovered.Error(), "stack", recovered.Stack)
 					outcomes[i] = fmt.Errorf("a retirement task failed: %s", core.PanicMessage(recovered)) //l10n:ignore error text for the editor (see acpServe)
 				}
 			}()

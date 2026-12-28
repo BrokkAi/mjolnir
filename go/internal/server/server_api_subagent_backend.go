@@ -225,6 +225,8 @@ type SubagentBackend interface {
 	// This is independent of the enabled profile set available for sub-agent
 	// use.
 	SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error)
+	// ReplaySubagent returns (nil, nil) when the key has no registration.
+	ReplaySubagent(ctx context.Context, parentSessionID string, kind core.SubagentKind, requestKey string) (*core.SubagentRecord, error)
 	StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
 	ListSubagents(ctx context.Context, parentSessionID string) ([]core.SubagentRecord, error)
 	// SubagentHandedBack is whether a sub-agent child has handed back its
@@ -558,6 +560,10 @@ func (SubagentBackendDefaults) CachedModelEfforts(profile, model string) *[]core
 
 func (SubagentBackendDefaults) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("session profile selection is unavailable")
+}
+
+func (SubagentBackendDefaults) ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error) {
+	return nil, errors.New("sub-agent creation is unavailable")
 }
 
 func (SubagentBackendDefaults) StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {

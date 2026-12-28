@@ -31,9 +31,17 @@ type repairProbeExecutor struct {
 	container *scriptedContainer
 	absent    bool
 	// oldWorker: the installed worker has no liveness command (status 78).
-	oldWorker bool
-	calls     int
-	purposes  map[string]int
+	oldWorker          bool
+	liveness, recovery string
+	stagingAttempts    int
+	calls              int
+	purposes           map[string]int
+}
+
+// RunStagedControlCommand yields before trying to stage even if preparation fails.
+func (e *repairProbeExecutor) YieldAdmissionIfResumable() bool {
+	e.stagingAttempts++
+	return false
 }
 
 func (e *repairProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
@@ -54,6 +62,9 @@ func (e *repairProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 		if e.absent {
 			answer = "dead"
 		}
+		if e.liveness != "" {
+			answer = e.liveness
+		}
 	case "probe retained environment directory":
 		answer = "present"
 		if e.absent {
@@ -63,6 +74,9 @@ func (e *repairProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 		answer = "recoverable"
 		if e.absent {
 			answer = "absent"
+		}
+		if e.recovery != "" {
+			answer = e.recovery
 		}
 	}
 	return core.CommandOutput{Stdout: []byte(answer)}, nil
@@ -257,13 +271,55 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	if err := os.Remove(retained); err != nil {
 		t.Fatal(err)
 	}
-	missing := &repairProbeExecutor{oldWorker: true, absent: true}
-	if err := c.PreflightResumeRepair(context.Background(), id, &other, "local-bare", missing); err != nil || len(missing.unexpected(bare...)) != 0 {
-		t.Errorf("missing bare checkout, refusal only: %v, commands=%v", err, missing.purposes)
+	const probeLive = "probe Mjolnir worker daemon liveness"
+	bare = append(bare, probeLive)
+	want = "Resume repairs the existing environment. Resume with profile " + session.LastProfile + " on target local-bare, then use Move to change them."
+	for _, tc := range []struct {
+		name, recovery, liveness string
+		refused                  bool
+	}{
+		{"old worker with retained relay", "recoverable", "", true},
+		{"old worker with partial checkout", "checkout-partial", "", true},
+		{"live worker", "absent", "alive", true},
+		{"starting worker", "absent", "starting", true},
+		{"old worker without retention", "absent", "", false},
+	} {
+		newProbe := func() *repairProbeExecutor {
+			return &repairProbeExecutor{absent: true, oldWorker: tc.liveness == "", liveness: tc.liveness, recovery: tc.recovery}
+		}
+		tui, web := newProbe(), newProbe()
+		resultTUI, err := c.PreflightResumeRepositorySources(t.Context(), id, &other, "local-bare", tui)
+		result := runResumePreflightWithExecutor(config, state, id, &other, "local-bare", false, web)
+		if tc.refused {
+			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != want {
+				t.Errorf("%s, TUI: %v", tc.name, err)
+			}
+			if refusal, ok := result.Value.(server.PreflightResumeUnavailable); !ok || refusal.Words.English() != want {
+				t.Errorf("%s, web: %#v", tc.name, result)
+			}
+		} else {
+			if _, ok := resultTUI.(core.ResumeRepositorySourcePreflightReady); err != nil || !ok {
+				t.Errorf("%s, TUI: %#v, %v", tc.name, resultTUI, err)
+			}
+			if _, ok := result.Value.(server.PreflightResumeReady); !ok {
+				t.Errorf("%s, web: %#v", tc.name, result)
+			}
+		}
+		for surface, probe := range map[string]*repairProbeExecutor{"TUI": tui, "web": web} {
+			count := probe.purposes[probeLive]
+			if probe.stagingAttempts != 0 || count > 1 || (!tc.refused && count != 1) || len(probe.unexpected(bare...)) != 0 {
+				t.Errorf("%s, %s: staging attempts=%d, commands=%v", tc.name, surface, probe.stagingAttempts, probe.purposes)
+			}
+		}
 	}
+	refusalOnly := &repairProbeExecutor{oldWorker: true, absent: true}
+	if err := c.PreflightResumeRepair(t.Context(), id, &other, "local-bare", refusalOnly); err != nil || refusalOnly.stagingAttempts != 0 || refusalOnly.purposes[probeLive] > 1 || len(refusalOnly.unexpected(bare...)) != 0 {
+		t.Errorf("missing bare checkout, refusal only: %v, staging attempts=%d, commands=%v", err, refusalOnly.stagingAttempts, refusalOnly.purposes)
+	}
+	missing := &repairProbeExecutor{oldWorker: true, absent: true}
 	resultTUI, err := c.PreflightResumeRepositorySources(context.Background(), id, nil, "local-bare", missing)
 	ready, ok := resultTUI.(core.ResumeRepositorySourcePreflightReady)
-	if err != nil || !ok || ready.Value.CheckpointSha256 != "" || len(ready.Value.Repositories) != 0 {
-		t.Errorf("missing bare checkout with old worker: %#v, %v", resultTUI, err)
+	if err != nil || !ok || ready.Value.CheckpointSha256 != "" || len(ready.Value.Repositories) != 0 || missing.stagingAttempts != 0 || missing.purposes[probeLive] > 1 || len(missing.unexpected(bare...)) != 0 {
+		t.Errorf("missing bare checkout with old worker: %#v, %v, staging attempts=%d, commands=%v", resultTUI, err, missing.stagingAttempts, missing.purposes)
 	}
 }
