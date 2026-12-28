@@ -723,9 +723,12 @@ func TestViewerSessionsSuspendedScopeIncludesRecoveryHolds(t *testing.T) {
 	lost := feedRow(t, "lost", "failed")
 	lost.State = core.SessionStateLost.AsStr()
 	lost.Verdict.ContainerUpgrade = held.Verdict.ContainerUpgrade
+	lostDestroy := feedRow(t, "lost-destroy", "failed")
+	lostDestroy.State = lost.State
+	lostDestroy.Verdict.FailedDestroy = true
 
 	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
-		s.Sessions = ViewerSessionsFromRows([]ViewerSession{destroy, held, committed, plain, running, child, lost})
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{destroy, held, committed, plain, running, child, lost, lostDestroy})
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 	resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended", cookieHeader(cookie), "")
@@ -737,7 +740,7 @@ func TestViewerSessionsSuspendedScopeIncludesRecoveryHolds(t *testing.T) {
 	for _, row := range rows {
 		ids[row.(map[string]any)["id"].(string)] = true
 	}
-	if len(rows) != 3 || !ids[destroy.ID] || !ids[held.ID] || !ids[committed.ID] {
+	if len(rows) != 4 || !ids[destroy.ID] || !ids[lostDestroy.ID] || !ids[held.ID] || !ids[committed.ID] {
 		t.Fatalf("suspended rows: %v", ids)
 	}
 }

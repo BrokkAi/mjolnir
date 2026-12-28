@@ -827,6 +827,7 @@ export function isSuspendedCatalogRow(row: SessionRow): boolean {
   return !row.subagent_parent_id && (
     row.lifecycle === 'suspended' ||
     row.capabilities.resume === true ||
+    (row.state === 'lost' && row.verdict?.failed_destroy === true) ||
     (row.state === 'error' && hasRecoveryHold(row))
   );
 }

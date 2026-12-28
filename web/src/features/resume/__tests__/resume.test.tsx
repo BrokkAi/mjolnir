@@ -11,6 +11,7 @@ import type {
   WikiSearchPage,
   WikiSessionInfo,
 } from '../../../api/types';
+import { isSuspendedCatalogRow } from '../../../api/types';
 import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
@@ -299,7 +300,20 @@ describe('resume and session history', () => {
     expect(screen.queryByText(refusal)).not.toBeInTheDocument();
   });
 
+  it('excludes Lost roots held for a container upgrade from the suspended catalog', () => {
+    const row = suspendedDetail();
+    expect(isSuspendedCatalogRow({
+      ...row,
+      state: 'lost',
+      lifecycle: 'failed',
+      capabilities: { ...row.capabilities, resume: false },
+      verdict: { ...row.verdict, container_upgrade: 'held' },
+    })).toBe(false);
+  });
+
   it.each([
+    [{ failed_destroy: true }, /Destroy failed.*Choose Destroy to finish cleanup/, false, 'catalog-only'],
+    [{ failed_destroy: true }, /Destroy failed.*Choose Destroy to finish cleanup/, false, 'cached'],
     [{ failed_destroy: true }, /Destroy failed.*Choose Destroy to finish cleanup/, false],
     [{ failed_destroy: true, transition_failure: 'destroying' }, /Destroy failed.*Choose Destroy to finish cleanup/, false],
     [{ failed_destroy: true, transition: 'destroying' }, /Destroying/, false],
@@ -308,18 +322,18 @@ describe('resume and session history', () => {
     [{ container_upgrade: 'held' }, /Only Destroy can go on/, false],
     [{ container_upgrade: 'committed', transition: null }, /Retry the upgrade or destroy the session/, true],
     [{ container_upgrade: 'committed', transition: 'moving' }, /A container upgrade is in progress/, false],
-  ] as const)('explains the hold %j and offers only available actions', async (verdict, text, retry) => {
+  ] as const)('explains the hold %# %j and offers only available actions', async (verdict, text, retry, lostSource = undefined) => {
     const held = (): ViewerSession => {
       const row = suspendedDetail();
       return {
         ...row,
-        state: 'error',
+        state: lostSource ? 'lost' : 'error',
         lifecycle: 'failed',
         capabilities: { ...row.capabilities, resume: false, retry_container_upgrade: retry || undefined },
         verdict: { ...row.verdict, ...verdict },
       };
     };
-    seedStore([held()]);
+    seedStore(lostSource === 'catalog-only' ? [] : [held()]);
     const fetchMock = mockFetch({
       '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [held()], total: 1, has_more: false }),
       '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: held() } as SessionRowResponse),
@@ -331,6 +345,7 @@ describe('resume and session history', () => {
 
     const notice = await screen.findByTestId('container-upgrade-hold');
     expect(notice).toHaveTextContent(text);
+    expect(isSuspendedCatalogRow(held())).toBe(true);
     expect(fetchMock.calls.some(call => call.url.includes('/preflight/resume'))).toBe(false);
     expect(screen.queryByText(/Use the terminal to finish recovery/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Resume session' })).toBeNull();
