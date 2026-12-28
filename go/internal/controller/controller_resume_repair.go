@@ -778,12 +778,12 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	// The generated mirror archive is removed when the recovery ends.
+	// Native mirror and attachment-only archives live for this repair.
 	var transient *checkpoint.TransientArchive
 	defer func() {
 		if transient != nil {
 			if err := transient.Close(); err != nil {
-				slog.Warn("could not remove the transient mirror archive", "session_id", sessionID, "error", err.Error())
+				slog.Warn("could not remove the transient repair archive", "session_id", sessionID, "error", err.Error())
 			}
 		}
 	}()
@@ -793,10 +793,10 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	var recovery parentRecoveryCopy
 	switch source := source.(type) {
 	case restoreSourceLegacyArchive:
-		archive, err = verifyResumeCheckpoint(sessionID, &source.value)
-		if err != nil {
-			return core.MaterializedSession{}, err
+		if selection.Archive == nil {
+			return core.MaterializedSession{}, errors.New("selected archive was not verified")
 		}
+		archive = *selection.Archive
 		recovery.archived = archive.CanonicalSession
 		capturedHarness, capturedProfile = archive.Manifest.Session.HarnessKind, archive.Manifest.Session.ProfileID
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
@@ -816,12 +816,9 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	if foreign {
 		recovery.openArchive = func(groups []parentAttachmentGroup) (verifiedResumeArchive, error) {
-			if selection.Mirror == nil {
-				return archive, nil
-			}
 			var attachments verifiedResumeArchive
 			var err error
-			transient, attachments, err = c.parentMirrorAttachments(&record, &selection, groups)
+			transient, attachments, err = c.stageParentAttachments(&record, &selection, groups)
 			return attachments, err
 		}
 		return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, recovery, parentRestartHandoff, "")
@@ -1330,41 +1327,40 @@ func (r parentRecoveryCopy) attachmentArchive(seed *core.RestoredRelaySeed) (str
 	return archive.ArchivePath, err
 }
 
-// Mirrors store relay blobs alongside native artifacts. Keep just the
-// referenced blobs, filling gaps from the session's verified checkpoint.
-// Neither source gets to change the queue or import foreign history.
-func (c *Controller) parentMirrorAttachments(record *core.SessionRecord, selection *restoreSelection, groups []parentAttachmentGroup) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
+// Only the requested blobs may cross to the new target. The portable
+// manifest path is the same in mirrors and checkpoints on every platform.
+func (c *Controller) stageParentAttachments(record *core.SessionRecord, selection *restoreSelection, groups []parentAttachmentGroup) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
+	const prefix = core.LiveSyncNativePrefix + core.ArchiveAttachmentDir + "/"
 	wanted := make(map[string]bool)
 	for _, group := range groups {
 		for _, image := range group.images {
-			wanted[core.ArchiveAttachmentDir+"/"+image.Sha256] = true
+			wanted[prefix+image.Sha256] = true
 		}
 		for _, file := range group.files {
-			wanted[core.ArchiveAttachmentDir+"/"+file.Sha256] = true
+			wanted[prefix+file.Sha256] = true
 		}
 	}
-	blobs := *selection
-	blobs.Mirror = selection.Mirror.Clone()
-	blobs.Mirror.RetainFiles(func(file *checkpoint.ManifestFile) bool {
-		path, native := strings.CutPrefix(file.Path, core.LiveSyncNativePrefix)
-		if !native || !wanted[path] {
-			return false
-		}
-		delete(wanted, path)
-		return true
-	})
+	blobs := &checkpoint.VerifiedPublishedMirror{}
+	if selection.Mirror != nil {
+		blobs = selection.Mirror.Clone()
+		blobs.RetainFiles(func(file *checkpoint.ManifestFile) bool {
+			if !wanted[file.Path] {
+				return false
+			}
+			delete(wanted, file.Path)
+			return true
+		})
+	}
 	var supplemental []core.NativeArtifact
 	if len(wanted) != 0 {
-		archive := c.parentAttachmentCheckpoint(record)
-		if len(blobs.Mirror.Manifest().Files) == 0 {
-			return nil, archive, nil
+		archive := selection.Archive
+		if archive == nil {
+			fallback := c.parentAttachmentCheckpoint(record)
+			archive = &fallback
 		}
-		// Split coverage needs one archive for the worker. Only read the
-		// blobs the mirror lacks, never the checkpoint's conversation.
 		for i := range archive.Manifest.Payloads {
 			payload := &archive.Manifest.Payloads[i]
-			path := payload.Role.RelativePath
-			if payload.Role.Kind != core.PayloadRoleNativeArtifact || !wanted[path] {
+			if payload.Role.Kind != core.PayloadRoleNativeArtifact || !wanted[payload.Path] {
 				continue
 			}
 			data, err := checkpoint.ReadVerifiedCheckpointPayload(archive.ArchivePath, payload, core.MaxFileBytes)
@@ -1372,11 +1368,25 @@ func (c *Controller) parentMirrorAttachments(record *core.SessionRecord, selecti
 				slog.Warn("could not read parent attachment from checkpoint", "session_id", record.ID, "error", err)
 				continue
 			}
-			supplemental = append(supplemental, core.NativeArtifact{RelativePath: path, Data: core.NativeArtifactDataBytes(data), Mode: 0600})
+			supplemental = append(supplemental, core.NativeArtifact{
+				RelativePath: strings.TrimPrefix(payload.Path, core.LiveSyncNativePrefix),
+				Data:         core.NativeArtifactDataBytes(data),
+				Mode:         0600,
+			})
 		}
 	}
-	mirror := selection.Source.(restoreSourceMirror)
-	return c.openMirrorRepairArchive(record, &mirror.value, false, &blobs, supplemental...)
+	if len(blobs.Manifest().Files) == 0 && len(supplemental) == 0 {
+		return nil, verifiedResumeArchive{}, nil
+	}
+	session := core.SessionManifest{ID: record.ID, HarnessKind: record.HarnessKind}
+	target := core.TargetManifest{TemplateID: record.TargetTemplateID, TargetKind: "attachments", Details: map[string]string{}}
+	bundle := core.BundleManifest{ID: record.BundleID}
+	generated, err := checkpoint.SynthesizeVerifiedMirrorArchive(blobs, emptyRepairSnapshot(), session, target, bundle,
+		nil, nil, core.CurrentDataLayout().MirrorArchiveTempDir(), supplemental...)
+	if err != nil {
+		return nil, verifiedResumeArchive{}, err
+	}
+	return verifyRepairArchive(record.ID, generated)
 }
 
 func (c *Controller) parentAttachmentCheckpoint(record *core.SessionRecord) verifiedResumeArchive {
