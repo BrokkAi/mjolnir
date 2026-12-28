@@ -149,7 +149,11 @@ func TestWorkCompleteReconcileSerializesDismiss(t *testing.T) {
 		})
 		reconciled <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-reconciled:
+		t.Fatalf("reconcile returned before callback: %v", err)
+	}
 	dismissed := make(chan error, 1)
 	go func() {
 		ok, err := DismissWorkComplete(s.ID, "one", 123)
@@ -256,7 +260,11 @@ func TestReconcileWorkCompleteForSessions(t *testing.T) {
 		})
 		reconciled <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-reconciled:
+		t.Fatalf("reconcile returned before callback: %v", err)
+	}
 	dismissed := make(chan error, 1)
 	go func() {
 		ok, err := DismissWorkComplete(ids[0], "one", 123)

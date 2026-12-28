@@ -1000,7 +1000,7 @@ func TestIncrementalWorkCompleteMatchesFullScan(t *testing.T) {
 		_, err = store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
 			m, d := workCompleteTransitions(&p, rows, now, facts, nil)
 			if len(m) != 0 || len(d) != 0 {
-				t.Fatalf("%s: a full scan still changes %+v %+v", name, m, d)
+				return nil, fmt.Errorf("%s: a full scan still changes %+v %+v", name, m, d)
 			}
 			return nil, nil
 		})
@@ -1107,6 +1107,7 @@ func TestIncrementalWorkCompleteFencesStaleProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cache workCompleteReconcile
+	defer cache.close()
 	var p wiretypes.RuntimeProjection
 	var committedSessions core.SnapshotMap[string, core.SessionRecord]
 	now := int64(100)
@@ -1119,7 +1120,7 @@ func TestIncrementalWorkCompleteFencesStaleProjection(t *testing.T) {
 		}
 		_, err = store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
 			if m, d := workCompleteTransitions(&p, rows, now, facts, nil); len(m) != 0 || len(d) != 0 {
-				t.Fatalf("%s: a full scan still changes %+v %+v", name, m, d)
+				return nil, fmt.Errorf("%s: a full scan still changes %+v %+v", name, m, d)
 			}
 			return nil, nil
 		})
