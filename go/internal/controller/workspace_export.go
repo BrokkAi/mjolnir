@@ -495,25 +495,35 @@ type exportPublishManifest struct {
 	OwnedPaths []string
 }
 
-func exportPublishMarkers(dst core.DataLayout) ([]string, error) {
+func exportRecoveryEntries(dst core.DataLayout) (markers, stages []string, err error) {
 	entries, err := os.ReadDir(dst.Root())
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var markers []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, exportPublishPrefix) && strings.HasSuffix(name, ".json") {
+		switch {
+		case strings.HasPrefix(name, exportPublishPrefix) && strings.HasSuffix(name, ".json"):
 			if !entry.Type().IsRegular() {
-				return nil, fmt.Errorf("invalid publication manifest %s", name)
+				return nil, nil, fmt.Errorf("invalid publication manifest %s", name)
 			}
 			markers = append(markers, filepath.Join(dst.Root(), name))
+		case strings.HasPrefix(name, exportStagePrefix):
+			if !entry.Type().IsDir() {
+				return nil, nil, fmt.Errorf("invalid export stage %s", name)
+			}
+			stages = append(stages, name)
 		}
 	}
-	return markers, nil
+	return markers, stages, nil
+}
+
+func exportPublishMarkers(dst core.DataLayout) ([]string, error) {
+	markers, _, err := exportRecoveryEntries(dst)
+	return markers, err
 }
 
 func preflightExportDestination(dst core.DataLayout) error {
@@ -546,8 +556,8 @@ func RecoverDestinationExportOnStartup() error {
 }
 
 func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncomplete bool, err error) {
-	markers, err := exportPublishMarkers(dst)
-	if err != nil || len(markers) == 0 {
+	markers, stages, err := exportRecoveryEntries(dst)
+	if err != nil || (len(markers) == 0 && len(stages) == 0) {
 		return false, err
 	}
 	_, err = os.Lstat(dst.Database())
@@ -594,6 +604,27 @@ func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncompl
 		}
 		if e = finishExportPublish(marker, dst.Root()); e != nil {
 			return false, e
+		}
+	}
+	sweptStage := false
+	for _, name := range stages {
+		path := filepath.Join(dst.Root(), name)
+		if _, e := os.Lstat(path); os.IsNotExist(e) {
+			continue
+		} else if e != nil {
+			return false, e
+		}
+		if e := core.RejectSymlinks(dst.Root(), name, true); e != nil {
+			return false, e
+		}
+		if e := os.RemoveAll(path); e != nil {
+			return false, e
+		}
+		sweptStage = true
+	}
+	if sweptStage {
+		if err = exportSyncDir(dst.Root()); err != nil {
+			return false, err
 		}
 	}
 	return !published, nil

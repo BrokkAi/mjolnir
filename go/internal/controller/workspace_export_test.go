@@ -550,3 +550,53 @@ func TestExportWorkspaceAncestorSyncFailure(t *testing.T) {
 	}
 	exportTestCheck(t, exportAbsent(markers[0]))
 }
+
+func TestExportWorkspaceSweepsAbandonedStageDir(t *testing.T) {
+	t.Run("export retry sweeps pre-manifest stage", func(t *testing.T) {
+		_, o := exportTestSetup(t)
+		dst := core.DataLayoutAt(*o.DestDataDir)
+		abandoned := filepath.Join(dst.Root(), exportStagePrefix+"crashed")
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(abandoned, "mj.sqlite3"), []byte("staged-db")))
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(abandoned, "sessions", "archive.hel.zip"), []byte("archive")))
+
+		r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+		exportTestCheck(t, err)
+		if !r.RemovedFromSource {
+			t.Fatalf("%+v", r)
+		}
+		exportTestCheck(t, exportAbsent(abandoned))
+	})
+
+	t.Run("daemon startup sweeps pre-manifest stage without creating DB", func(t *testing.T) {
+		src, o := exportTestSetup(t)
+		dst := core.DataLayoutAt(*o.DestDataDir)
+		abandoned := filepath.Join(dst.Root(), exportStagePrefix+"crashed-startup")
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(abandoned, "mj.sqlite3"), []byte("staged-db")))
+
+		t.Setenv("MJ_DATA_DIR", dst.Root())
+		err := RecoverDestinationExportOnStartup()
+		if err == nil || !strings.Contains(err.Error(), "interrupted workspace export") {
+			t.Fatalf("got %v, want interrupted export notice", err)
+		}
+		exportTestCheck(t, exportAbsent(abandoned))
+		exportTestCheck(t, exportAbsent(dst.Database()))
+
+		// Retrying export from the source now succeeds cleanly.
+		t.Setenv("MJ_DATA_DIR", src.Root())
+		r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+		exportTestCheck(t, err)
+		if !r.RemovedFromSource {
+			t.Fatalf("%+v", r)
+		}
+
+		// A stray stage dir beside a completed DB is swept without failing startup.
+		stray := filepath.Join(dst.Root(), exportStagePrefix+"post-publish")
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(stray, "leftover"), []byte("x")))
+		t.Setenv("MJ_DATA_DIR", dst.Root())
+		exportTestCheck(t, RecoverDestinationExportOnStartup())
+		exportTestCheck(t, exportAbsent(stray))
+		if _, err := os.Stat(dst.Database()); err != nil {
+			t.Fatalf("published DB missing: %v", err)
+		}
+	})
+}
