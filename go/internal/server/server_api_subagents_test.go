@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -1374,6 +1375,100 @@ func TestSpawnSubagentRetryKey(t *testing.T) {
 		if !core.ValidCommandID(store.StartupStepID(child.StartupGroupID(), "fast-mode")) {
 			t.Fatalf("registration key %q produces an invalid startup command", key)
 		}
+	}
+}
+
+// Keep placement simulated, but use the real registration and startup indexes.
+type storedSpawnBackend struct{ *FakeBackend }
+
+func (b storedSpawnBackend) ReplaySubagent(_ context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error) {
+	return store.LookupSubagentRequest(parent, kind.RequestKey(key))
+}
+
+func (b storedSpawnBackend) StartSubagent(_ context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
+	child := store.CheckpointTestSession("child-" + request.ParentSessionID)
+	relation := core.SubagentRecord{
+		Kind: request.Kind, ParentSessionID: request.ParentSessionID, ChildSessionID: child.ID,
+		RequestKey: request.RequestKey, TaskName: request.TaskName, ProfileID: request.ProfileID,
+		InitialPrompt: request.InitialPrompt, CreatedAt: child.CreatedAt,
+	}
+	group := relation.StartupGroupID()
+	prompt, err := core.SerdeJSON(store.StartupStepApiPrompt{Text: request.InitialPrompt})
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	steps := []store.StartupDelivery{{
+		SessionID: child.ID, GroupID: &group, CommandID: store.StartupStepID(group, "prompt"),
+		StepJSON: string(prompt), Phase: "pending",
+	}}
+	registered, _, err := store.RegisterSubagentWithStartupAdmitted(&child, &relation, steps, nil, nil, false, nil, "")
+	return registered, err
+}
+
+func TestSpawnSubagentRequestKeyIsScopedToParent(t *testing.T) {
+	if !inIsolatedStore(t, t.Name()) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	parents := []string{"parent-a", "parent-b"}
+	backend := storedSpawnBackend{&FakeBackend{}}
+	server := apiOptionsWithClientState(t, backend.FakeBackend, func(snapshot *ViewerSnapshot) {
+		session := *firstSession(snapshot)
+		session.HarnessKind = "codex"
+		session.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+		for _, id := range parents {
+			parent := store.CheckpointTestSession(id)
+			if err := store.SaveSession(&parent); err != nil {
+				t.Fatal(err)
+			}
+			session.ID = id
+			snapshot.Sessions.Push(session)
+			session.ID = "child-" + id
+			snapshot.Sessions.Push(session)
+		}
+	}, absentPreferencesPath(t), nil)
+	server.options.SetSubagentBackend(backend)
+	app := serve(server.options)
+	body := `{"task_name":"probe","instructions":"say ready","request_key":"` + strings.Repeat("a.", 32) + `"}`
+	spawn := func(id string) {
+		t.Helper()
+		response := postJSON(app, "/api/v1/sessions/"+id+"/subagents", apiBearer, body)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("spawn under %s returned %d: %s", id, response.Code, response.Body.String())
+		}
+		if child := jsonBody(t, response)["session"].(map[string]any)["id"]; child != "child-"+id {
+			t.Fatalf("wrong child for %s: %v", id, child)
+		}
+	}
+	var previous string
+	for _, id := range parents {
+		spawn(id)
+		relation, err := store.LoadSubagent("child-" + id)
+		if err != nil || relation == nil {
+			t.Fatalf("registration for %s: %v, %v", id, relation, err)
+		}
+		group := relation.StartupGroupID()
+		if group == previous || !core.ValidCommandID(store.StartupStepID(group, "fast-mode")) {
+			t.Fatalf("reused or invalid startup group %q", group)
+		}
+		previous = group
+		steps, err := store.LoadStartupGroup(relation.ChildSessionID, group)
+		if err != nil || len(steps) != 1 || steps[0].CommandID != store.StartupStepID(group, "prompt") {
+			t.Fatalf("startup for %s: %+v, %v", id, steps, err)
+		}
+	}
+	reads := backend.subagentCandidateReads.Load()
+	backend.subagentModelCandidates = &accounts.SubagentCandidates{}
+	for _, id := range parents {
+		spawn(id)
+	}
+	if backend.subagentCandidateReads.Load() != reads {
+		t.Fatal("replay queried placement candidates")
 	}
 }
 

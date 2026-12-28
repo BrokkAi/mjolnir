@@ -14,7 +14,7 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -52,9 +52,10 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		if err := validatePublicIDField("request_key", *request.RequestKey); err != nil {
 			return nil, err
 		}
-		// Separate caller keys from generated IDs. Public IDs allow dots,
-		// but the worker uses this key in relay command IDs, which do not.
-		requestKey = "http-" + base64.RawURLEncoding.EncodeToString([]byte(*request.RequestKey))
+		// Caller keys are per parent, but startup groups and commands are
+		// global. Hash the pair to keep even the longest key relay-safe.
+		digest := sha256.Sum256([]byte(parentSessionID + "\x00" + *request.RequestKey))
+		requestKey = "http-" + core.LowerHex(digest[:])
 	} else {
 		requestKey, err = core.NewSessionID()
 		if err != nil {
