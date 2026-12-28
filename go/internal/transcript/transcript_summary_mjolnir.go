@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -106,14 +107,7 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	var source string
 	var target string
 	if mjToolUsesOutput(tool) && toolCallStatus(call) != acp.ToolCallStatusFailed {
-		if state.TrackedOutput {
-			target = state.OutputTarget
-			if target == "" {
-				target = state.ContentTarget
-			}
-		} else {
-			target = mjolnirOutputTargetFor(call.RawOutput, call.Content, tool)
-		}
+		target = mjolnirOutputTargetFor(call, tool, state)
 	}
 	fromOutput := target != ""
 	if fromOutput && tool.CanonicalTitle() == "mj-util.gh_subscribe" && strings.HasPrefix(target, "#") {
@@ -182,20 +176,76 @@ func toolContentTextsEqual(a, b []acp.ToolCallContent) bool {
 	return slices.Equal(callContentTexts(a), callContentTexts(b))
 }
 
-// mjolnirOutputTargetFor is the summary target a tool's rawOutput or content
-// gives, empty when it gives none and the call's input is read instead.
-func mjolnirOutputTargetFor(rawOutput json.RawMessage, content []acp.ToolCallContent, tool core.MjolnirMCPTool) string {
-	if !mjToolUsesOutput(tool) {
-		return ""
+func mjolnirOutputTargetFor(call *acp.ToolCall, tool core.MjolnirMCPTool, state core.ToolUpdateState) string {
+	target := func(labels core.ToolOutputTargets, extract func([]map[string]any) string) string {
+		if state.TrackedOutput {
+			return cmp.Or(labels.RawOutput, labels.Content)
+		}
+		return extract(core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content)))
 	}
-	objects := core.UnwrapMCPResultObjects(rawOutput, callContentTexts(content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
-		return sendMessageOutputTarget(objects)
+		return target(state.SendMessage, sendMessageOutputTarget)
 	case "mj-util.gh_subscribe":
-		return ghSubscribeOutputTarget(objects)
+		return target(state.GHSubscribe, ghSubscribeOutputTarget)
 	}
 	return ""
+}
+
+// A display title may be provisional. A structured name, a resolved MCP
+// tool or a recognizable native tool title already identifies the call.
+func awaitingToolIdentity(tool core.MjolnirMCPTool, name *string, title string) bool {
+	if tool.Tool != "" {
+		return tool.Tool == "unknown" && core.IsProtectedMjolnirMCPServer(tool.Server)
+	}
+	if stringValue(name) != "" {
+		return false
+	}
+	token, _, _, _ := core.ToolTitleToken(title)
+	token = strings.ToLower(token)
+	switch token {
+	case "read", "edit", "write", "terminal":
+		return false
+	}
+	return !isShellInterpreterName(token) && !strings.HasPrefix(token, "mcp__")
+}
+
+// Never infer identity from output. Keep both bounded guesses until the
+// tool resolves, replacing only the channels present in this update.
+func updateMjolnirOutput(entry *core.ChatEntry, raw json.RawMessage, content []acp.ToolCallContent, failedChanged bool) bool {
+	state := &entry.ToolUpdateState
+	tool, protected := ResolveMjolnirMCPCall(&acp.ToolCall{Name: state.Name, Title: entry.Text, RawInput: entry.ToolInput})
+	known := protected && mjToolUsesOutput(tool)
+	failed := entry.ToolStatus != nil && *entry.ToolStatus == core.ToolStatusFailed
+	pending := !failed && awaitingToolIdentity(tool, state.Name, entry.Text)
+	wasTracked := state.TrackedOutput
+	state.TrackedOutput = known
+	// A failed call can still identify its result. Keep attributed labels
+	// for status corrections, but discard guesses when identity is absent.
+	if !known && !pending {
+		state.SendMessage, state.GHSubscribe = core.ToolOutputTargets{}, core.ToolOutputTargets{}
+		return false
+	}
+	rawObjects := core.UnwrapMCPResultObjects(raw, nil)
+	contentObjects := core.UnwrapMCPResultObjects(nil, callContentTexts(content))
+	update := func(prev core.ToolOutputTargets, title string, extract func([]map[string]any) string) core.ToolOutputTargets {
+		if !pending && tool.CanonicalTitle() != title {
+			return core.ToolOutputTargets{}
+		}
+		// A short label can still share a larger backing string.
+		if raw != nil {
+			prev.RawOutput = strings.Clone(extract(rawObjects))
+		}
+		if content != nil {
+			prev.Content = strings.Clone(extract(contentObjects))
+		}
+		return prev
+	}
+	message := update(state.SendMessage, "mj-agents.send_message", sendMessageOutputTarget)
+	subscription := update(state.GHSubscribe, "mj-util.gh_subscribe", ghSubscribeOutputTarget)
+	changed := message != state.SendMessage || subscription != state.GHSubscribe
+	state.SendMessage, state.GHSubscribe = message, subscription
+	return known && (failedChanged || changed || !wasTracked)
 }
 
 func ghJSONNumber(value any) uint64 {

@@ -1577,6 +1577,13 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	return transcriptMarshal(p)
 }
 
+// ToolOutputTargets holds the bounded labels from the two result channels
+// for one tool. Either channel can be replaced independently.
+type ToolOutputTargets struct {
+	RawOutput string
+	Content   string
+}
+
 // ToolUpdateState keeps the original identity, raw location paths, and parsed
 // output command for partial ACP updates. Rendered location details may include
 // a line number.
@@ -1584,9 +1591,9 @@ type ToolUpdateState struct {
 	Name          *string
 	LocationPaths []string
 	OutputCommand any
-	TrackedOutput bool
-	OutputTarget  string
-	ContentTarget string
+	TrackedOutput bool // The channel labels belong to an identified tool.
+	SendMessage   ToolOutputTargets
+	GHSubscribe   ToolOutputTargets
 }
 
 func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }

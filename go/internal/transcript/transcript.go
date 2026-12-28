@@ -2454,17 +2454,12 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *call.Name
 			callName = &name
 		}
-		state := core.ToolUpdateState{
+		entry.ToolUpdateState = core.ToolUpdateState{
 			Name:          callName,
 			LocationPaths: toolLocationPaths(call.Locations),
 			OutputCommand: commandSource(call.RawOutput),
-			TrackedOutput: true,
 		}
-		if tool, protected := ResolveMjolnirMCPCall(call); protected && mjToolUsesOutput(tool) {
-			state.OutputTarget = mjolnirOutputTargetFor(call.RawOutput, nil, tool)
-			state.ContentTarget = mjolnirOutputTargetFor(nil, call.Content, tool)
-		}
-		entry.ToolUpdateState = state
+		updateMjolnirOutput(&entry, call.RawOutput, call.Content, false)
 		*entries = append(*entries, entry)
 	case update.ToolCallUpdate != nil:
 		fields := update.ToolCallUpdate
@@ -2540,27 +2535,9 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *fields.Name
 			entry.ToolUpdateState.Name = &name
 		}
-		if rawOutput != nil || fields.Content != nil || statusFailedChanged {
-			identity := &acp.ToolCall{Name: entry.ToolUpdateState.Name, Title: entry.Text, RawInput: entry.ToolInput}
-			if tool, protected := ResolveMjolnirMCPCall(identity); protected && mjToolUsesOutput(tool) {
-				entry.ToolUpdateState.TrackedOutput = true
-				if rawOutput != nil {
-					next := mjolnirOutputTargetFor(rawOutput, nil, tool)
-					if next != entry.ToolUpdateState.OutputTarget {
-						entry.ToolUpdateState.OutputTarget = next
-						presentationChanged = true
-					}
-				}
-				if fields.Content != nil {
-					next := mjolnirOutputTargetFor(nil, fields.Content, tool)
-					if next != entry.ToolUpdateState.ContentTarget {
-						entry.ToolUpdateState.ContentTarget = next
-						presentationChanged = true
-					}
-				}
-				if statusFailedChanged {
-					presentationChanged = true
-				}
+		if presentationChanged || rawOutput != nil || fields.Content != nil || statusFailedChanged {
+			if updateMjolnirOutput(entry, rawOutput, fields.Content, statusFailedChanged) {
+				presentationChanged = true
 			}
 		}
 		if presentationChanged {
