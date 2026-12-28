@@ -47,7 +47,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 19
+const ToolSummaryVersion uint8 = 20
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -237,6 +237,14 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	name, protected := HistoryToolName(&call)
 	if protected {
 		presentation.ErrorSnippet = nil
+	} else if presentation.ToolKind == acp.ToolKindExecute && strings.HasPrefix(presentation.Summary, "gh ") {
+		// A late terminal can replace a provisional result or report failure.
+		presentation.Summary = strings.TrimSuffix(presentation.Summary, presentation.GithubItemSuffix)
+		presentation.GithubItemSuffix = ""
+		if !isError {
+			presentation.GithubItemSuffix = ghShellSuffix(presentation.Summary, output, call.RawOutput)
+			presentation.Summary += presentation.GithubItemSuffix
+		}
 	}
 	if strings.HasPrefix(name, "spawn_") {
 		if params := core.HistorySpawnParams(call.RawInput); params != nil {
@@ -652,7 +660,7 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 		rebuilt.Source = core.PackedText{}
 	}
 	presentation := *stored
-	presentation.Summary = rebuilt.Summary
+	presentation.Summary = rebuilt.Summary + stored.GithubItemSuffix
 	presentation.Source = rebuilt.Source
 	presentation.SourceKind = rebuilt.SourceKind
 	presentation.ToolKind = rebuilt.ToolKind
@@ -1682,6 +1690,9 @@ invocations:
 					continue
 				}
 				words = append(words, argument.value)
+				if basename == "gh" && (firstVerb == "issue" || firstVerb == "pr") {
+					words = append(words, ghShellTargets(firstVerb, argument.value, arguments[index+2:])...)
+				}
 			}
 		}
 		break invocations

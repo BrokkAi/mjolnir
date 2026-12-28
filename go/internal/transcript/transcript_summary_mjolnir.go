@@ -226,6 +226,142 @@ func safeGitHubInputRepo(rawTarget string) (string, uint64, bool) {
 	return repo, ref.Number, repo != ""
 }
 
+// ghShellTargets reads only leading operands. A flag's value can itself be
+// a number, and a PR selector like fix/topic#42 can be a branch name.
+func ghShellTargets(group, verb string, args []invocationArgument) []string {
+	var targets []string
+	for _, arg := range args {
+		if !arg.literal {
+			break
+		}
+		value := arg.value
+		if arg.word != nil {
+			value, _ = shellLiteralText(arg.word, arg.source)
+		}
+		ref, ok := core.ParseGithubSubscribeTarget(value)
+		if !ok || (ref.Owner != nil && !strings.HasPrefix(value, "https://")) {
+			break
+		}
+		targets = append(targets, core.FormatGithubItemTitle(nil, ref.Number, "", 80))
+		if group != "issue" || verb != "edit" {
+			break
+		}
+	}
+	return targets
+}
+
+// ghShellSuffix only attributes output to a single command. The shell
+// summarizer has already unwrapped bash -lc and retained any other steps.
+func ghShellSuffix(summary, output string, raw json.RawMessage) string {
+	command, target, explicit := strings.Cut(summary, " #")
+	switch command {
+	case "gh issue view", "gh pr view", "gh issue create", "gh pr create", "gh pr merge":
+	default:
+		return ""
+	}
+	var number uint64
+	if explicit {
+		var err error
+		if number, err = strconv.ParseUint(target, 10, 64); err != nil {
+			return "" // multiple targets, pipeline, redirect or another command
+		}
+	}
+	if output == "" {
+		output = ghRawStdout(raw)
+	}
+	output = strings.TrimSpace(output)
+	line, rest, _ := strings.Cut(output, "\n")
+	var item struct {
+		Number uint64
+		Title  string
+		URL    string
+	}
+	switch {
+	case strings.HasSuffix(command, " create"):
+		item.URL = line
+	case command == "gh pr merge":
+		action, message, _ := strings.Cut(strings.TrimPrefix(line, "✓ "), " pull request ")
+		switch action {
+		case "Merged", "Rebased and merged", "Squashed and merged":
+		default:
+			return ""
+		}
+		ref, title, found := strings.Cut(message, " (")
+		if !found || !strings.HasSuffix(title, ")") {
+			return ""
+		}
+		_, item.Number, _ = safeGitHubInputRepo(ref)
+		item.Title = strings.TrimSuffix(title, ")")
+	case strings.HasPrefix(line, "{"):
+		// --json title omits the number. ToolOutput can append an exit line.
+		item.Number = number
+		if json.NewDecoder(strings.NewReader(output)).Decode(&item) != nil {
+			return ""
+		}
+	case strings.HasPrefix(line, "title:"):
+		item.Number = number
+		item.Title = strings.TrimPrefix(line, "title:")
+		for field := range strings.Lines(rest) {
+			if strings.TrimSpace(field) == "--" {
+				break
+			}
+			if value, ok := strings.CutPrefix(field, "number:"); ok {
+				item.Number, _ = strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+				break
+			}
+		}
+	default:
+		// The TTY view header ends in OWNER/REPO#number.
+		if i := strings.LastIndexByte(line, ' '); i >= 0 {
+			_, item.Number, _ = safeGitHubInputRepo(line[i+1:])
+			item.Title = line[:i]
+		}
+	}
+	if strings.HasPrefix(item.URL, "https://") {
+		if ref, ok := core.ParseGithubSubscribeTarget(item.URL); ok {
+			item.Number = ref.Number
+		}
+	}
+	if item.Number == 0 || (explicit && item.Number != number) {
+		return ""
+	}
+	label := core.FormatGithubItemTitle(nil, item.Number, safeLabel(item.Title, 80), 80)
+	if explicit {
+		return strings.TrimPrefix(label, "#"+target)
+	}
+	return " " + label
+}
+
+// Raw-only calls have no content or terminal for ToolOutput to render.
+func ghRawStdout(raw json.RawMessage) string {
+	var result struct {
+		Stdout    string
+		Formatted string `json:"formatted_output"`
+		Output    json.RawMessage
+	}
+	if json.Unmarshal(raw, &result) == nil {
+		if result.Stdout != "" {
+			return core.SanitizeTerminalText(result.Stdout)
+		}
+		if result.Formatted != "" {
+			return core.SanitizeTerminalText(result.Formatted)
+		}
+		if result.Output == nil {
+			return string(raw) // a direct JSON result
+		}
+		raw = result.Output
+	}
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		var data []byte // Kimi byte array
+		if json.Unmarshal(raw, &data) != nil {
+			return ""
+		}
+		text = string(data)
+	}
+	return core.SanitizeTerminalText(text)
+}
+
 func ghSubscribeOutputTarget(objects []map[string]any) string {
 	for _, obj := range objects {
 		n := ghJSONNumber(obj["number"])

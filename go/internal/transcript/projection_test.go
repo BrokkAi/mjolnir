@@ -5081,3 +5081,117 @@ func TestLegacySessionModeCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestGhShellTargets(t *testing.T) {
+	for _, tc := range []struct {
+		command any
+		want    string
+	}{
+		{[]string{"gh", "issue", "edit", "#23", "#24"}, "gh issue edit #23 #24"},
+		{"gh issue view 42", "gh issue view #42"},
+		{"gh pr merge '#42'", "gh pr merge #42"},
+		{`gh issue edit \#23 '#24' --title 55`, "gh issue edit #23 #24"},
+		{"gh pr view #42", "gh pr view"}, // Bash comment, not an argument
+		{"gh issue edit 23 https://github.com/o/r/issues/24 --title 55", "gh issue edit #23 #24"},
+		{"gh pr view fix/topic#42", "gh pr view"},
+		{"gh pr diff fix/topic#42", "gh pr diff"},
+		{"gh pr checkout fix/topic#42", "gh pr checkout"},
+		{"gh issue view --repo o/r --json 42", "gh issue view"},
+		{"gh pr view $number", "gh pr view"},
+	} {
+		call := githubActionsCall("x", "shell", acp.ToolCallStatusPending, map[string]any{"command": tc.command}, nil)
+		call.Kind = new(acp.ToolKindExecute)
+		if got := ToolCallPresentation(call).Summary; got != tc.want {
+			t.Errorf("%s got %q want %q", tc.command, got, tc.want)
+		}
+	}
+}
+
+func TestGhShellSettled(t *testing.T) {
+	const result = `{"number":42,"title":"Repair widget"}`
+	stdout := map[string]any{"stdout": result}
+	for _, tc := range []struct {
+		command string
+		raw     any
+		want    string
+	}{
+		{"gh issue view 42 --json number,title", stdout, "gh issue view #42 (Repair widget)"},
+		{`bash -lc "gh pr view 42 --json title"`, map[string]any{"formatted_output": `{"title":"Repair widget"}`}, "gh pr view #42 (Repair widget)"},
+		{"gh pr view 42", "title:\tRepair widget\nstate:\tOPEN", "gh pr view #42 (Repair widget)"},
+		{"gh pr view fix/topic#42", "\x1b[1mRepair widget\x1b[0m o/r#53\nOpen", "gh pr view #53 (Repair widget)"},
+		{"gh issue view --repo o/r 42", "title:\tRepair widget\nnumber:\t42\n--\nnumber: 12", "gh issue view #42 (Repair widget)"},
+		{"gh issue create", "https://github.com/o/r/issues/42\n", "gh issue create #42"},
+		{"gh pr create", "https://github.com/o/r/pull/42\n", "gh pr create #42"},
+		{"gh pr merge 42 --squash", "✓ Squashed and merged pull request o/r#42 (Repair widget)", "gh pr merge #42 (Repair widget)"},
+		{"gh issue view 43 --json number,title", stdout, "gh issue view #43"},
+		{"gh issue view 42 | cat", stdout, "gh issue view #42 | cat"},
+		{"gh issue view 42 && echo done", stdout, "gh issue view #42 && echo"},
+		{"gh pr view 42 --json title", map[string]any{"exit_code": 1, "stdout": result}, "gh pr view #42"},
+		{"gh pr diff 42", stdout, "gh pr diff #42"},
+	} {
+		call := githubActionsCall("x", "shell", acp.ToolCallStatusCompleted, map[string]any{"command": tc.command}, tc.raw)
+		call.Kind = new(acp.ToolKindExecute)
+		if text, ok := tc.raw.(string); ok {
+			call.RawOutput = nil
+			call.Content = sendMessageContent(text)
+		}
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(transcriptTestJSON(call))})
+		enrichSettledToolAt(&body, 0, 0)
+		if got := body.(core.TranscriptBodyTool).Presentation.Summary; got != tc.want {
+			t.Errorf("%s got %q want %q", tc.command, got, tc.want)
+		}
+	}
+}
+
+func TestGhShellTerminal(t *testing.T) {
+	call := projectionToolCall(schema.ToolCall{
+		ToolCallID: "x", Title: "shell", Kind: new(schema.ToolKindExecute), Status: projectionStatus(schema.ToolCallStatusCompleted),
+		RawInput: transcriptTestJSON(map[string]any{"command": []string{"bash", "-lc", "gh pr view 42 --json number,title"}}),
+		Content:  []schema.ToolCallContent{{Kind: schema.ToolCallContentKindTerminal, Terminal: &schema.Terminal{TerminalID: "term"}}},
+	})
+	output := projectionTerminalOutput("term").(core.RelayObservationTerminalOutput)
+	output.Output = "{\"number\":42,\"title\":\"Repair widget\"}\n"
+	for _, order := range [][]core.RelayObservation{{output, call}, {call, output}} {
+		session := core.MaterializedSessionEmpty("session-1")
+		for _, event := range order {
+			projectionApplyObservation(t, &session, event)
+		}
+		if len(session.Transcript) != 1 {
+			t.Fatalf("got %d items", len(session.Transcript))
+		}
+		body := session.Transcript[0].Body
+		tool := body.(core.TranscriptBodyTool)
+		const want = "gh pr view #42 (Repair widget)"
+		if tool.Presentation.Summary != want {
+			t.Errorf("%T first got %q", order[0], tool.Presentation.Summary)
+		}
+		for _, compact := range []bool{false, true} {
+			if compact && !CompactToolCallForRetention(&body) {
+				t.Fatal("not compacted")
+			}
+			reloaded, err := core.DecodeTranscriptBody(transcriptTestJSON(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool = reloaded.(core.TranscriptBodyTool)
+			stored, err := tool.Call.Decode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := *tool.Presentation
+			if !compact {
+				p.SummaryVersion--
+				p.Summary = "gh pr view"
+			}
+			if got := MaterializedToolCallPresentation(&p, &stored).Summary; got != want {
+				t.Errorf("compact=%t got %q want %q", compact, got, want)
+			}
+		}
+		projectionApplyObservation(t, &session, projectionToolCallUpdate(schema.ToolCallUpdate{
+			ToolCallID: "x", Status: projectionStatus(schema.ToolCallStatusFailed),
+		}))
+		if got := session.Transcript[0].Body.(core.TranscriptBodyTool).Presentation.Summary; got != "gh pr view #42" {
+			t.Errorf("late failure retained title: %q", got)
+		}
+	}
+}
