@@ -1447,3 +1447,37 @@ func TestReviewOfferTracksEffectiveReviewersAndWorker(t *testing.T) {
 		t.Fatal("only the parked primary can wake for review")
 	}
 }
+
+func TestReviewOfferTracksBorrowerOwnerAvailability(t *testing.T) {
+	var capture, before wiretypes.RuntimeProjection
+	parent := runtimeTestSession("parent", "default", core.SessionStateRunning)
+	capture.Records.Insert("parent", parent)
+	capture.EnvironmentOwners.Insert("parent", "parent")
+	verdInsertManagedChild(&capture)
+	live := runtimeTestOperational("child")
+	protocol := core.RelayProtocolVersion
+	live.RelayProtocolVersion = &protocol
+	view := operationalView("child", live)
+	view.Connected = true
+	capture.Sessions.Insert("child", view)
+	capture.Metadata.Config.Mut().Review = core.ReviewConfig{Reviewers: []core.SubagentChoice{{Model: "reviewer"}}}
+
+	check := func(want wiretypes.SessionOffer) {
+		t.Helper()
+		projectActivity(&capture, &before, nil, nil)
+		before = capture
+		if got := verdictOf(t, &capture, "child").StartReview; got != want {
+			t.Errorf("child review offer = %v, want %v", got, want)
+		}
+	}
+	check(wiretypes.SessionOfferHidden)
+	capture.EnvironmentOwners.Insert("child", "parent")
+	check(wiretypes.SessionOfferReady)
+	capture.Records.Remove("parent")
+	check(wiretypes.SessionOfferHidden)
+	capture.Records.Insert("parent", parent)
+	check(wiretypes.SessionOfferReady)
+	var off core.SessionReview = core.SessionReviewOff{}
+	capture.Records.GetMut("parent").Review = &off
+	check(wiretypes.SessionOfferReady)
+}

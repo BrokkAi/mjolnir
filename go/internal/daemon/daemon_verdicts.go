@@ -446,6 +446,10 @@ func startReviewOffer(runtime *wiretypes.RuntimeProjection, record *core.Session
 		}
 	}
 	state := core.StateState{Sessions: runtime.Records, Subagents: runtime.Subagents, EnvironmentOwners: runtime.EnvironmentOwners}
+	// Reviewer selection requires a resolved owner even for manual review.
+	if _, _, ok := state.EffectiveReview(record.ID); !ok {
+		return wiretypes.SessionOfferHidden
+	}
 	config := state.EffectiveReviewConfig(&runtime.Metadata.Config.Get().Review, record.ID)
 	// Disabled controls automatic review only. Legacy chooses reviewers at capture.
 	if !config.IsLegacy() && len(config.Reviewers) == 0 {
@@ -698,8 +702,8 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		}
 	}
 	addChanged(changedKeys(previous.EnvironmentOwners.Changes(runtimeArg.EnvironmentOwners, deepEqualValues[string])))
-	// A borrowed checkout follows its owner's reviewer choice. Visit the
-	// ownership ledger once only when that choice changes.
+	// A borrowed checkout needs its owner to exist even when the owner
+	// inherits the global reviewer choice.
 	reviewChoice := func(record *core.SessionRecord) *core.SessionReview {
 		if record == nil {
 			return nil
@@ -710,7 +714,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 	for id := range changedKeys(previous.Records.Changes(runtimeArg.Records, deepEqualValues[core.SessionRecord])) {
 		changed[id] = struct{}{}
 		before, after := previous.Records.GetShared(id), runtimeArg.Records.GetShared(id)
-		if !reflect.DeepEqual(reviewChoice(before), reviewChoice(after)) {
+		if (before == nil) != (after == nil) || !reflect.DeepEqual(reviewChoice(before), reviewChoice(after)) {
 			reviewChanges[id] = struct{}{}
 		}
 	}
