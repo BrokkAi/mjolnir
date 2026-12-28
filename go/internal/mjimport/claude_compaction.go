@@ -430,8 +430,11 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 				forward(name, value)
 			}
 		}
-		// Custom AWS files can reference SSO sessions but replace the host's
-		// default files and environment credentials.
+		if !claudeUsesHostAWS(profile, auth.AWS) {
+			break
+		}
+		// Each file can refer to the other or to the SSO cache. A profile
+		// choosing either file owns the identity, including static credentials.
 		files := [][2]string{
 			{"AWS_SHARED_CREDENTIALS_FILE", "credentials"},
 			{"AWS_CONFIG_FILE", "config"},
@@ -440,20 +443,13 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 			_, set := core.LookupEnvironmentForTarget(profile, name, core.ThisMachineOS())
 			return set
 		}
-		if !claudeUsesHostAWS(profile, auth.AWS) || slices.ContainsFunc(files, func(entry [2]string) bool {
-			return profileSets(entry[0])
-		}) {
-			break
-		}
-		if !slices.ContainsFunc(claudeAWSSelectors, profileSets) {
-			for _, name := range slices.Concat(claudeAWSSelectors, claudeStaticAWSCredentials, []string{auth.AWS.APIKey}) {
-				if value, set := host[name]; set {
-					forward(name, value)
-				}
-			}
-		}
+		ownIdentity := slices.ContainsFunc(claudeAWSSelectors, profileSets)
 		for _, entry := range files {
 			name, file := entry[0], entry[1]
+			if profileSets(name) {
+				ownIdentity = true
+				continue
+			}
 			path, set := host[name]
 			if !set {
 				if path, set = claudeHostFile(host, "HOME", ".aws/"+file); !set {
@@ -462,6 +458,13 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 			}
 			if claudeIsFile(path) {
 				forward(name, path)
+			}
+		}
+		if !ownIdentity {
+			for _, name := range slices.Concat(claudeAWSSelectors, claudeStaticAWSCredentials, []string{auth.AWS.APIKey}) {
+				if value, set := host[name]; set {
+					forward(name, value)
+				}
 			}
 		}
 	case ok && auth.Kind == core.ClaudeEnvironmentAuthExternalProvider:

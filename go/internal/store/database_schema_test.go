@@ -631,8 +631,9 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	schemaTestWriter(t, path).Close()
 	stampSchemaVersion(t, path, 151)
 	connection := schemaTestOpen(t, path)
-	// This fixture saves sessions with current code, which writes the
-	// placement column revision 161 adds. Revision 152 never reaches 161.
+	// This fixture reads and writes sessions with current code but stops
+	// before the placement and AWS provider migrations.
+	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN launched_aws_provider TEXT;")
 	for _, table := range []string{"session_targets", "environment_workers"} {
 		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT; ALTER TABLE "+table+" ADD COLUMN data_root BLOB;")
 	}

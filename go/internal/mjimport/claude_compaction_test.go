@@ -561,20 +561,29 @@ func TestClaudeCompactionAWSOwnFilesKeepSSOCache(t *testing.T) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"config", "credentials", "sso/cache/token.json"} {
+	for _, file := range []string{"config", "custom-credentials", "sso/cache/token.json"} {
 		if err := os.WriteFile(filepath.Join(home, ".aws", file), []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	host := map[string]string{"HOME": home, "AWS_ACCESS_KEY_ID": "host", "AWS_SECRET_ACCESS_KEY": "secret"}
-	for name, env := range map[string]map[string]string{
-		"config":      {"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace", "AWS_CONFIG_FILE": "custom"},
-		"credentials": {"CLAUDE_CODE_USE_MANTLE": "1", "AWS_SHARED_CREDENTIALS_FILE": "custom"},
-		"both":        {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_CONFIG_FILE": "custom", "AWS_SHARED_CREDENTIALS_FILE": "custom-creds"},
+	const config, credentials = "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"
+	host := map[string]string{
+		"HOME": home, credentials: filepath.Join(home, ".aws", "custom-credentials"),
+		"AWS_PROFILE": "host", "AWS_ACCESS_KEY_ID": "host", "AWS_SECRET_ACCESS_KEY": "secret",
+		"AWS_BEARER_TOKEN_BEDROCK": "bearer", "ANTHROPIC_AWS_API_KEY": "key",
+	}
+	for _, tc := range []struct {
+		name      string
+		env, want map[string]string
+	}{
+		{"config", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace", config: "custom"}, map[string]string{credentials: host[credentials]}},
+		{"credentials", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "sso", credentials: "custom"}, map[string]string{config: filepath.Join(home, ".aws", "config")}},
+		{"both", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", config: "custom", credentials: "custom-creds"}, nil},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if got := claudeCloudEnvironment(host, env); len(got) != 0 {
-				t.Errorf("unexpected inheritance %v", got)
+		t.Run(tc.name, func(t *testing.T) {
+			env := tc.env
+			if got := claudeCloudEnvironment(host, env); !maps.Equal(got, tc.want) {
+				t.Errorf("inherited %v, want %v", got, tc.want)
 			}
 			source, ok := claudeSSOCacheSource(host, env)
 			if !ok || source != cache {
