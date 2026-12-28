@@ -1036,6 +1036,7 @@ type lifecycleFailure struct {
 	// wakeBootPending: a failed wake left its launched boot pending, for the
 	// session actor to settle.
 	wakeBootPending bool
+	wakeRefused     bool
 	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
@@ -1108,7 +1109,9 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
+	_, wakeRefused := errors.AsType[controller.WakeRefusal](errorArg)
 	failure := lifecycleFailure{
+		wakeRefused:                wakeRefused,
 		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),

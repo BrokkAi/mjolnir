@@ -1622,6 +1622,25 @@ func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T)
 	dtEqual(t, mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusUnanswered), []string{"parent-1", "parent-2"})
 }
 
+func TestMailboxDeliveryStateProjectsPendingUnpark(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	dtExec(t, connection, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at) VALUES
+		('pending','session-1','{"created_at_ms":1}',1,1,'now',NULL),
+		('quiet','session-1','{"created_at_ms":1}',1,0,'now',NULL),
+		('accepted','session-1','{"created_at_ms":1}',1,1,'now','later'),
+		('merged','session-1','{"created_at_ms":1}',1,1,'now',NULL)`)
+	dtExec(t, connection, `INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms)
+		VALUES ('session-1','merged',0,'wake','prompt',1)`)
+	wakes := map[string]bool{}
+	for _, delivery := range dtMust(LoadProjectedMailboxDeliveries(connection, record.ID)) {
+		wakes[delivery.EventKey] = delivery.WakesRecipient
+	}
+	dtEqual(t, wakes, map[string]bool{"pending": true, "quiet": false, "accepted": false, "merged": true})
+}
+
 func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 	path := dtDatabase(t, "store.sqlite3")
 	record := session("session-1", "project-1")

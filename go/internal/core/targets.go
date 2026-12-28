@@ -3054,6 +3054,27 @@ type targetChild struct {
 // is still entering its working directory when isCancelled turns true fails
 // with ErrOperationCancelled, and the command does not run.
 func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
+	child, input, stdout, stderr, err = startPipedTarget(process, stdin, ownTree, isCancelled)
+	if err == nil {
+		go func() {
+			child.reap()
+			close(child.exited)
+		}()
+	}
+	return
+}
+
+func (c *targetChild) reap() {
+	err := c.process.Wait()
+	c.state = c.process.ProcessState
+	if c.state == nil {
+		c.err = err
+	}
+}
+
+// startPipedTarget leaves the wait to the caller, so an owner that must
+// keep the group ID reserved can observe exit before reaping.
+func startPipedTarget(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
@@ -3100,14 +3121,6 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled f
 	// open past the child's exit.
 	closeAll(childEnds)
 	child = &targetChild{process: process, tree: tree, exited: make(chan struct{})}
-	go func() {
-		err := process.Wait()
-		child.state = process.ProcessState
-		if child.state == nil {
-			child.err = err
-		}
-		close(child.exited)
-	}()
 	return child, input, stdoutRead, stderrRead, nil
 }
 

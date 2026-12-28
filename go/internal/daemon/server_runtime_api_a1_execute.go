@@ -641,12 +641,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if observedChild, found := summaries[childID]; found {
 			summary, progress = observedChild.summary, &observedChild.progress
 		}
-		state, output, finished := subagentStatus(cand.observation.record, summary, starts[childID], nil, cand.observation.closeRequested, progress, cand.observation.isAutoSuspended())
-		state, output, _ = inputs.Status(childID, cand.observation.record, struct {
-			V0 string
-			V1 *string
-			V2 bool
-		}{state, output, finished}, cand.observation.isAutoSuspended())
+		state, output, _ := inputs.childStatus(childID, cand.observation, summary, starts[childID], progress, deliveries[childID], a.accountRefusal)
 		if stateFilter && !slices.Contains(action.State, state) {
 			omittedFiltered++
 			continue
@@ -747,7 +742,9 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
 		compactDeliveredEntries(entry)
-		if state == "error" {
+		if progress.accountHeld() && output != nil {
+			entry.Set("error", *output)
+		} else if state == "error" {
 			if output != nil {
 				entry.Set("error", *output)
 			}
