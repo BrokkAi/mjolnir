@@ -1386,3 +1386,28 @@ func TestAnOutputPipeKeepsWhatIsWrittenWhileNobodyReads(t *testing.T) {
 		t.Fatalf("read %q, %v", got, err)
 	}
 }
+
+func TestCancellationOnlyError(t *testing.T) {
+	other := errors.New("store write failed")
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"context canceled", context.Canceled, true},
+		{"operation cancelled", ErrOperationCancelled, true},
+		{"wrapped cancel", fmt.Errorf("wrap: %w", context.Canceled), true},
+		{"retry scheduled cancel", RetryScheduled(OperationCancelled("stopped")), true},
+		{"joined cancels", errors.Join(context.Canceled, OperationCancelled("stopped")), true},
+		{"joined mixed", errors.Join(context.Canceled, other), false},
+		{"wrapped joined mixed", fmt.Errorf("wrap: %w", errors.Join(ErrOperationCancelled, other)), false},
+		{"deadline exceeded", context.DeadlineExceeded, false},
+		{"independent", other, false},
+	}
+	for _, tc := range cases {
+		if got := CancellationOnlyError(tc.err); got != tc.want {
+			t.Errorf("%s: CancellationOnlyError(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}

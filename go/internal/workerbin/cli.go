@@ -767,6 +767,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				repeated(flags, &clearProfile.clear, "clear", "clear", "", false)
 				repeated(flags, &clearProfile.protected, "protected", "protected", "", false)
 			}, func() workerCommand { return clearProfile }),
+		leaf("check-memory-replica", "Check a parked worker's project memory against the staged seed", true,
+			nil, func() workerCommand { return workerCommandCheckMemoryReplica{} }),
 		leaf("read-launch", "Read the current worker launch", true, func(flags *pflag.FlagSet) {
 			path(flags, &readLaunch.root, "root", "")
 		}, func() workerCommand { return readLaunch }),

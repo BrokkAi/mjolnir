@@ -409,7 +409,8 @@ func (c *Controller) registerSubagentAfterLookup(request sessiontypes.RegisterSu
 			return core.SubagentRecord{}, false, err
 		}
 		if !profile.Kind.SupportsDelegationTools() {
-			return core.SubagentRecord{}, false, errors.New("orchestrator profile must support delegation")
+			return core.SubagentRecord{}, false, core.RefusalUnusablef(
+				"%s does not support Mjolnir delegation. Choose an orchestrator profile that supports delegation.", profile.Kind.DisplayName())
 		}
 		if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), placement.Allocation); err != nil {
 			return core.SubagentRecord{}, false, err

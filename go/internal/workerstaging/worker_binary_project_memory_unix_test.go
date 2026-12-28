@@ -8,6 +8,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // memorySeedTransfer runs commands locally and either pauses the seed's
@@ -1095,5 +1097,55 @@ func TestAnAttemptOvertakenByANewerPublicationNeitherStagesNorPublishes(t *testi
 	}
 	if names := memorySeedStagingNames(t, parent); len(names) != 0 {
 		t.Fatalf("no staging debris: %q", names)
+	}
+}
+
+func TestMemoryReplicaIntactRequiresExactWorkerConfirmation(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	windows, container := windowsTestLocator(), sshPodmanLocator()
+	windows.Workspace = "workspace/" + id
+	container.ContainerID = strings.Repeat("a", 64)
+	memory := &core.ProjectMemoryLaunchConfig{ProjectKey: "project", Root: "replica", BaselineRoot: "baseline"}
+	launch := &core.WorkerLaunchConfig{SessionID: id, ProjectMemory: memory, Harness: core.HarnessKindCodex, HarnessHome: "profile home"}
+	version := core.TreeVersion(strings.Repeat("b", 64))
+	for _, locator := range []core.TargetsTargetLocator{sshBareLocator(id), windows, container} {
+		root, err := core.WorkerRoot(&locator, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary := root + "/hel"
+		want := worker.MemoryReplicaCheck{WorkerRoot: root, SessionID: id, ProfileID: "profile",
+			Harness: launch.Harness, HarnessHome: launch.HarnessHome,
+			ProjectKey: memory.ProjectKey, Root: memory.Root, BaselineRoot: memory.BaselineRoot, Version: version}
+		if locator.SSH.Os == core.SshHostOsWindows {
+			binary = windowsJoin(root, "hel.exe")
+		}
+		for _, tc := range []struct {
+			status int
+			stdout string
+			err    error
+			want   bool
+		}{
+			{0, "intact\n", nil, true},
+			{0, "intact", nil, false},
+			{0, "intact\nextra\n", nil, false},
+			{0, "", nil, false},
+			{1, "intact\n", nil, false},
+			{0, "intact\n", errors.New("transport failed"), false},
+		} {
+			executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				args := strings.Join(command.Args, " ")
+				input, ok := command.SensitiveStdin()
+				var request worker.MemoryReplicaCheck
+				if !strings.Contains(args, binary) || !strings.Contains(args, "check-memory-replica") || strings.Contains(args, string(version)) ||
+					!ok || json.Unmarshal(input, &request) != nil || request != want {
+					t.Fatalf("unexpected probe %q with stdin %q", args, input)
+				}
+				return core.CommandOutput{Status: tc.status, Stdout: []byte(tc.stdout)}, tc.err
+			}}
+			if got := MemoryReplicaIntact(executor, &locator, root, "profile", launch, version); got != tc.want {
+				t.Errorf("%s probe %+v returned %v", binary, tc, got)
+			}
+		}
 	}
 }
