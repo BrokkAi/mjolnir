@@ -29034,6 +29034,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
       "in": [
         "internal/daemon/daemon_capacity.go",

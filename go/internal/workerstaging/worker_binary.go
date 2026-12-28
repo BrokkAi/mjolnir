@@ -48,8 +48,13 @@ func rustArch() string {
 // isFile is Rust's `Path::is_file`: path exists, after following links, as
 // a regular file.
 func isFile(path string) bool {
+	regular, _ := probeRegularFile(path)
+	return regular
+}
+
+func probeRegularFile(path string) (bool, error) {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
+	return err == nil && info.Mode().IsRegular(), err
 }
 
 // lossyText is Rust's String::from_utf8_lossy for command output.

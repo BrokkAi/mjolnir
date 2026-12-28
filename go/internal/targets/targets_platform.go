@@ -172,6 +172,23 @@ func ProbeSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (Targe
 	return platform, err
 }
 
+// ConfiguredSessionImagePlatform returns the OCI platform when the template
+// determines it. An empty platform means only the engine can tell.
+func ConfiguredSessionImagePlatform(host core.ImageHost, container *core.ContainerTemplate) (string, error) {
+	if container.Platform != nil {
+		for _, part := range strings.Split(*container.Platform, "/") {
+			if normalized, err := NormalizeArchitecture(part); err == nil {
+				return core.CanonicalImagePlatform(normalized), nil
+			}
+		}
+		return "", errors.New("unsupported container platform")
+	}
+	if host.Kind == core.ImageHostAppleContainer || host.Kind == core.ImageHostSshAppleContainer {
+		return "linux/arm64", nil
+	}
+	return "", nil
+}
+
 // SessionImagePlatform is the OCI platform of a container target, before its
 // container exists.
 func SessionImagePlatform(template core.TargetTemplate, executor core.CommandExecutor) (string, error) {
@@ -179,55 +196,38 @@ func SessionImagePlatform(template core.TargetTemplate, executor core.CommandExe
 	if !ok {
 		return "", errors.New("image operation requires a container target")
 	}
+	if platform, err := ConfiguredSessionImagePlatform(host, container); err != nil || platform != "" {
+		return platform, err
+	}
+
 	var architecture string
-	switch {
-	case container.Platform != nil:
-		for _, part := range strings.Split(*container.Platform, "/") {
-			if normalized, err := NormalizeArchitecture(part); err == nil {
-				architecture = normalized
-				break
-			}
-		}
-		if architecture == "" {
-			return "", errors.New("unsupported container platform")
-		}
-	case host.Kind == core.ImageHostAppleContainer || host.Kind == core.ImageHostSshAppleContainer:
-		architecture = "aarch64"
+	// The engine owns its native architecture, including Docker Desktop
+	// on a Windows daemon host where uname is not available.
+	var args []string
+	switch host.Engine() {
+	case "podman":
+		args = []string{"podman", "info", "--format", "{{.Host.Arch}}"}
+	case "docker":
+		args = []string{"docker", "info", "--format", "{{.Architecture}}"}
 	default:
-		// The engine owns its native architecture, including Docker Desktop
-		// on a Windows daemon host where uname is not available.
-		var args []string
-		switch host.Engine() {
-		case "podman":
-			args = []string{"podman", "info", "--format", "{{.Host.Arch}}"}
-		case "docker":
-			args = []string{"docker", "info", "--format", "{{.Architecture}}"}
-		default:
-			args = []string{"uname", "-sm"} // Nitro hosts run Linux.
-		}
-		output, err := ExecuteChecked(executor, host.Command(args, "detect image platform"))
+		args = []string{"uname", "-sm"} // Nitro hosts run Linux.
+	}
+	output, err := ExecuteChecked(executor, host.Command(args, "detect image platform"))
+	if err != nil {
+		return "", err
+	}
+	text, err := libFromUTF8(output.Stdout)
+	if err != nil {
+		return "", err
+	}
+	if host.Kind == core.ImageHostSshNitro {
+		platform, err := TargetPlatformParse(text)
 		if err != nil {
 			return "", err
 		}
-		text, err := libFromUTF8(output.Stdout)
-		if err != nil {
-			return "", err
-		}
-		if host.Kind == core.ImageHostSshNitro {
-			platform, err := TargetPlatformParse(text)
-			if err != nil {
-				return "", err
-			}
-			architecture = platform.Architecture
-		} else if architecture, err = NormalizeArchitecture(strings.TrimSpace(text)); err != nil {
-			return "", err
-		}
+		architecture = platform.Architecture
+	} else if architecture, err = NormalizeArchitecture(strings.TrimSpace(text)); err != nil {
+		return "", err
 	}
-	switch architecture {
-	case "x86_64":
-		return "linux/amd64", nil
-	case "aarch64":
-		return "linux/arm64", nil
-	}
-	panic("unreachable: NormalizeArchitecture names only x86_64 and aarch64")
+	return core.CanonicalImagePlatform(architecture), nil
 }

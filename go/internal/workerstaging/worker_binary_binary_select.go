@@ -140,11 +140,25 @@ func PreflightWorkerBinary(template core.TargetTemplate, executor core.CommandEx
 	return PreflightHostWorkerBinary(template, executor)
 }
 
-// WorkerSourceError reports a failed worker lookup after platform resolution.
-type WorkerSourceError struct{ err error }
+// WorkerSourceError reports a missing or incompatible worker source.
+type WorkerSourceError struct {
+	err             error
+	invalidOverride bool
+}
 
 func (e *WorkerSourceError) Error() string { return e.err.Error() }
 func (e *WorkerSourceError) Unwrap() error { return e.err }
+
+// InvalidOverride reports whether the explicitly named MJ_WORKER_BINARY failed.
+func (e *WorkerSourceError) InvalidOverride() bool { return e.invalidOverride }
+
+// Missing sources explain failure only when every platform lacks a source.
+func workerFailure(previous, current error) error {
+	if _, missing := errors.AsType[*WorkerSourceError](current); missing && previous != nil {
+		return previous
+	}
+	return current
+}
 
 // PreflightHostWorkerBinary is PreflightWorkerBinary without trusting a
 // release's image: a worker of this build must be available from the host.
@@ -162,14 +176,11 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 		arches = []string{platform.Architecture}
 		requirement = WorkerBinaryRequirementForOs(platform.Os)
 	}
-	var lookupErr, materializeErr error
+	var failure error
 	for _, arch := range arches {
 		availability, err := workerBinaryForArch(ctx, arch, requirement)
-		if err != nil {
-			lookupErr = err
-		} else {
+		if err == nil {
 			_, err = materializeWorkerSource(ctx, availability)
-			materializeErr = err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -177,11 +188,7 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 		if err == nil {
 			return nil
 		}
-	}
-	// A source was available if any architecture reached materialization.
-	failure := materializeErr
-	if failure == nil && lookupErr != nil {
-		failure = &WorkerSourceError{lookupErr}
+		failure = workerFailure(failure, err)
 	}
 	if ssh || failure == nil {
 		return failure
@@ -239,7 +246,7 @@ func templateWorkerSourceProblem(template core.TargetTemplate, pinReplacement bo
 	for _, requirement := range requirements {
 		for _, arch := range PreflightArchitectures(template) {
 			if _, err := resolveWorkerSource(context.Background(), arch, requirement, pinReplacement); err != nil {
-				failure = err
+				failure = workerFailure(failure, err)
 				continue
 			}
 			return nil

@@ -89,9 +89,10 @@ func TestResumePreflightsAgreeWithResumeForMissingWorkerBinary(t *testing.T) {
 	profile, target := session.LastProfile, session.TargetTemplateID
 	web := f.web(session.ID, &profile, target)
 	tui := f.tui(session.ID, &profile, target)
-	resume := resumeAnswer(f.state.ResumeSession(t.Context(), request(session, profile, target)))
-	if resume.kind != "refused" || strings.Contains(resume.words, "missing-worker") || !strings.Contains(resume.words, "MJ_WORKER_BINARY") || !strings.Contains(resume.words, "cannot run sessions") {
-		t.Errorf("Resume answered %s, want a missing worker refusal", resume)
+	err := f.state.ResumeSession(t.Context(), request(session, profile, target))
+	resume := resumeAnswer(err)
+	if resume.kind != "refused" || strings.Contains(resume.words, "missing-worker") || !strings.Contains(resume.words, "MJ_WORKER_BINARY") || !strings.Contains(resume.words, "unset") || strings.Contains(resume.words, "MJ_WORKER_DIR") {
+		t.Errorf("Resume answered %s, want path-safe instructions to fix or unset the override", resume)
 	}
 	wantRefusal(t, "web preflight", web, resume.words)
 	wantRefusal(t, "terminal preflight", tui, resume.words)

@@ -868,15 +868,15 @@ func recordBuildPin(cacheRoot, buildID, arch string, requirement WorkerBinaryReq
 
 // lookupBuildPinnedWorker is the pinned worker this build recorded for arch
 // and requirement, when it is still present, passes verify and still has the
-// digest it was pinned under; false otherwise.
-func lookupBuildPinnedWorker(cacheRoot, buildID, arch string, requirement WorkerBinaryRequirement, isFile func(path string) bool, verify func(path string) error) (string, bool) {
+// digest it was pinned under. I/O failures are distinct from stale pins.
+func lookupBuildPinnedWorker(cacheRoot, buildID, arch string, requirement WorkerBinaryRequirement, isFile func(path string) bool, verify func(path string) error) (string, bool, error) {
 	lookup := func() (string, bool, error) {
 		recorded, err := os.ReadFile(buildPinEntry(cacheRoot, buildID, arch, requirement))
 		if errors.Is(err, os.ErrNotExist) {
 			return "", false, nil
 		}
 		if err != nil {
-			return "", false, rustIOError(err)
+			return "", false, fmt.Errorf("read build-target worker pin: %w", err)
 		}
 		digest := strings.TrimSpace(string(recorded))
 		valid := len(digest) == 64
@@ -905,11 +905,14 @@ func lookupBuildPinnedWorker(cacheRoot, buildID, arch string, requirement Worker
 	}
 	path, ok, err := lookup()
 	if err != nil {
+		if workerIOFailure(err) {
+			return "", false, err
+		}
 		slog.Warn("could not use build-target worker pin", "error", err.Error(), "build_id", buildID,
 			"arch", arch, "requirement", string(requirement))
-		return "", false
+		return "", false, nil
 	}
-	return path, ok
+	return path, ok, nil
 }
 
 // indexEntryPath is the cached record of a source file this daemon already
@@ -1232,16 +1235,28 @@ func PinnedSourceIsUsable(pinned WorkerBinaryAvailability, pinnedErr error, isFi
 // A preview follows the same lookup as a launch but never locks the cache
 // or publishes a replacement for a missing startup pin.
 func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBinaryRequirement, pinReplacement bool) (WorkerBinaryAvailability, error) {
+	var probeErr error
+	probe := func(path string) bool {
+		regular, err := probeRegularFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			probeErr = err
+		}
+		return regular
+	}
 	snapshot := PinnedWorkerBinarySources.Get()
 	var pinnedError error
 	if snapshot != nil {
 		pinned, err := snapshot.Resolve(arch, requirement)
-		if PinnedSourceIsUsable(pinned, err, isFile) {
+		if PinnedSourceIsUsable(pinned, err, probe) {
 			return pinned, nil
 		}
 		// A missing source can appear after startup, or a cache reaper
 		// can remove a previously available file (#1068). Look again.
-		pinnedError = err
+		if workerIOFailure(err) && !errors.Is(err, os.ErrNotExist) {
+			probeErr = err
+		} else {
+			pinnedError = err
+		}
 	}
 	current, err := os.Executable()
 	if err != nil {
@@ -1256,8 +1271,11 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 		}
 		defer shared.drop()
 	}
-	resolved, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
+	resolved, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, probe, core.VerifyWorkerBuild, &cacheRoot)
 	if err != nil {
+		if probeErr != nil {
+			err = workerFailure(probeErr, err)
+		}
 		// Report what the daemon found at startup as well: it may name a
 		// different, more useful absence than this attempt does.
 		if pinnedError != nil {
@@ -1300,31 +1318,44 @@ func WorkerBinaryPrerequisiteWithVerifier(arch string, requirement WorkerBinaryR
 	return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, verify, nil)
 }
 
+func workerIOFailure(err error) bool {
+	_, pathErr := errors.AsType[*os.PathError](err)
+	return pathErr || errors.Is(err, os.ErrPermission) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // workerBinaryPrerequisiteWithCache is the lookup that, when cacheRoot is
 // set, falls back to the worker this build pinned there before, so a daemon
 // whose installed worker was replaced by a newer build can still run its own.
 func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequirement, current string, isFile func(path string) bool, verify func(path string) error, cacheRoot *string) (WorkerBinaryAvailability, error) {
 	triple := requirement.Triple(arch)
-	var rejected []string
+	var rejected []error
+	var ioErr error
 	matchesBuild := func(path string) bool {
 		if !isFile(path) {
 			return false
 		}
 		if err := verify(path); err != nil {
+			if workerIOFailure(err) {
+				ioErr = err
+				return false
+			}
 			slog.Debug("skipping incompatible worker source", "path", path, "error", err.Error())
-			rejected = append(rejected, err.Error())
+			rejected = append(rejected, err)
 			return false
 		}
 		return true
 	}
 	if path, ok := core.EnvOverrideOS("WORKER_BINARY"); ok {
 		if !isFile(path) {
-			return nil, fmt.Errorf("MJ_WORKER_BINARY is not a file: %s", path)
+			return nil, &WorkerSourceError{invalidOverride: true, err: fmt.Errorf("MJ_WORKER_BINARY is not a file: %s", path)}
 		}
 		// An explicit override names the one worker to use. Installing a
 		// different one instead would hide the mismatch.
 		if err := verify(path); err != nil {
-			return nil, fmt.Errorf("MJ_WORKER_BINARY does not match the running mj; rebuild it from the same commit or unset MJ_WORKER_BINARY: %w", err)
+			if workerIOFailure(err) {
+				return nil, err
+			}
+			return nil, &WorkerSourceError{invalidOverride: true, err: fmt.Errorf("MJ_WORKER_BINARY does not match the running mj; rebuild it from the same commit or unset MJ_WORKER_BINARY: %w", err)}
 		}
 		return WorkerBinaryAvailabilityLocal{Path: path, Source: workerBinaryOverrideSource}, nil
 	}
@@ -1376,13 +1407,18 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 		}, nil
 	}
 	if cacheRoot != nil {
-		if path, ok := lookupBuildPinnedWorker(*cacheRoot, core.WorkerBuildID(), arch, requirement, isFile, verify); ok {
+		if path, ok, err := lookupBuildPinnedWorker(*cacheRoot, core.WorkerBuildID(), arch, requirement, isFile, verify); err != nil {
+			return nil, err
+		} else if ok {
 			return WorkerBinaryAvailabilityLocal{Path: path, Source: pinnedWorkerCacheSource}, nil
 		}
 	}
+	if ioErr != nil {
+		return nil, ioErr
+	}
 	if len(rejected) != 0 {
-		return nil, fmt.Errorf("no worker matching controller worker inputs %s for %s; rejected sources:\n%s\nInstall the worker from the same mj release, or run scripts/install.sh in the checkout this mj was built from.",
-			core.WorkerBuildID(), triple, strings.Join(rejected, "\n"))
+		return nil, &WorkerSourceError{err: fmt.Errorf("no worker matching controller worker inputs %s for %s; rejected sources:\n%w\nInstall the worker from the same mj release, or run scripts/install.sh in the checkout this mj was built from.",
+			core.WorkerBuildID(), triple, errors.Join(rejected...))}
 	}
 	// Telling someone to install a worker beside a binary that is no longer
 	// there sends them looking in the wrong place.
@@ -1393,5 +1429,5 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 	if strings.HasSuffix(triple, "-pc-windows-msvc") {
 		name += ".exe"
 	}
-	return nil, fmt.Errorf("no worker for %s; install %s beside mj, set MJ_WORKER_DIR/MJ_WORKER_BINARY, or configure MJ_WORKER_URL and MJ_WORKER_SHA256", triple, name)
+	return nil, &WorkerSourceError{err: fmt.Errorf("no worker for %s; install %s beside mj, set MJ_WORKER_DIR/MJ_WORKER_BINARY, or configure MJ_WORKER_URL and MJ_WORKER_SHA256", triple, name)}
 }

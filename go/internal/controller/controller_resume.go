@@ -541,14 +541,16 @@ func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
 		// Destination validation owns unavailable runtimes.
 		return nil
 	}
-	if container := template.Container(); container != nil && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
+	if host, container, ok := core.TargetTemplateImageHost(template); ok && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
 		// Without probing the engine, refuse only if neither possible
 		// project image supplies a worker.
-		platforms := []string{"linux/amd64", "linux/arm64"}
-		if container.Platform != nil {
-			platforms = []string{*container.Platform}
-		} else if host, _, ok := core.TargetTemplateImageHost(template); ok && (host.Kind == core.ImageHostAppleContainer || host.Kind == core.ImageHostSshAppleContainer) {
-			platforms = []string{"linux/arm64"}
+		platform, err := targets.ConfiguredSessionImagePlatform(host, container)
+		if err != nil {
+			return err
+		}
+		platforms := []string{platform}
+		if platform == "" {
+			platforms = []string{"linux/amd64", "linux/arm64"}
 		}
 		for _, platform := range platforms {
 			candidate, err := c.Config.SessionTarget(&session.BundleID, targetID, platform)
@@ -562,13 +564,19 @@ func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
 	} else if workerstaging.ReleaseImageSuppliesWorker(template) {
 		return nil
 	}
-	if err := workerstaging.CheckWorkerSourceReadOnly(template); err != nil {
-		return resumeWorkerSourceRefusal(targetID, err)
-	}
-	return nil
+	return resumeWorkerSourceRefusal(targetID, workerstaging.CheckWorkerSourceReadOnly(template))
 }
 
 func resumeWorkerSourceRefusal(targetID string, cause error) error {
+	missing, ok := errors.AsType[*workerstaging.WorkerSourceError](cause)
+	if !ok {
+		return cause
+	}
+	if missing.InvalidOverride() {
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.",
+			targetID).Wrap(cause)
+	}
 	return core.RefusalUnusablef(
 		"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
 		targetID, l10n.Msg("no matching worker is available")).Wrap(cause)

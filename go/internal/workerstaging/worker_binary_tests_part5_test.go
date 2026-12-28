@@ -446,7 +446,7 @@ func TestSSHPreflightWorkerSourceError(t *testing.T) {
 	}}
 	var missing *WorkerSourceError
 	err := PreflightWorkerBinary(template, executor)
-	if probes != 1 || !errors.As(err, &missing) || !strings.Contains(missing.Error(), "MJ_WORKER_BINARY") {
+	if probes != 1 || !errors.As(err, &missing) || !missing.InvalidOverride() || !strings.Contains(missing.Error(), "MJ_WORKER_BINARY") {
 		t.Fatalf("expected missing worker after one SSH probe, got %d probes and %v", probes, err)
 	}
 	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
@@ -454,6 +454,49 @@ func TestSSHPreflightWorkerSourceError(t *testing.T) {
 	}
 	if err := PreflightWorkerBinary(template, executor); err == nil || errors.As(err, &missing) {
 		t.Fatalf("expected SSH probe failure, got %v", err)
+	}
+}
+
+func TestMixedWorkerSourceFailures(t *testing.T) {
+	const child = "MJ_TEST_MIXED_WORKER_FAILURES"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).
+			Env(child, "1").IsolatedStore(t.TempDir()).
+			EnvRemove("MJ_WORKER_BINARY").EnvRemove("MJ_WORKER_URL").EnvRemove("MJ_WORKER_DIR").Run(t)
+		return
+	}
+	template := core.TargetTemplateSshPodman{}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{})
+	checks := []func() error{
+		func() error { return CheckWorkerSourceReadOnly(template) },
+		func() error { return PreflightHostWorkerBinary(template, &workerTestExecutor{}) },
+	}
+	var missing *WorkerSourceError
+	for _, check := range checks {
+		if err := check(); !errors.As(err, &missing) || missing.InvalidOverride() {
+			t.Fatalf("expected absent sources, got %v", err)
+		}
+	}
+	// A directory in place of the first platform's pin makes ReadFile fail even as root.
+	cache := core.CurrentDataLayout().PinnedWorkersDir()
+	req := WorkerBinaryRequirementPortableLinux
+	entry := buildPinEntry(cache, core.WorkerBuildID(), "x86_64", req)
+	if err := os.MkdirAll(entry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		var pathErr *os.PathError
+		if err := check(); errors.As(err, &missing) || !errors.As(err, &pathErr) || pathErr.Path != entry {
+			t.Fatalf("expected pin read failure, got %v", err)
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("MJ_WORKER_DIR", dir)
+	writeFixture(t, PackagedWorkerBinaryPath(dir, req.Triple("aarch64")), StampedWorker([]byte("worker")))
+	for _, check := range checks {
+		if err := check(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -472,12 +515,29 @@ func TestReadOnlyWorkerSourceProblem(t *testing.T) {
 	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); err == nil || !strings.Contains(err.Error(), "missing at startup") || !strings.Contains(err.Error(), "MJ_WORKER_BINARY") {
 		t.Fatalf("expected startup and current lookup failures, got %v", err)
 	}
+	writeFixture(t, source, []byte("unstamped"))
+	var missing *WorkerSourceError
+	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); !errors.As(err, &missing) || !missing.InvalidOverride() || !strings.Contains(err.Error(), "missing worker build stamp") {
+		t.Fatalf("expected incompatible override, got %v", err)
+	}
 	writeFixture(t, source, StampedWorker([]byte("replacement")))
 	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); err != nil {
 		t.Fatalf("replacement unavailable: %v", err)
 	}
 	if _, err := os.Stat(core.CurrentDataLayout().PinnedWorkersDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected no worker cache after preview, stat returned %v", err)
+	}
+
+	// A file blocking the digest directory prevents publishing the verified
+	// replacement even when the test runs as root.
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest), []byte("blocked"))
+	err = PreflightHostWorkerBinary(core.TargetTemplateLocalBare{}, &workerTestExecutor{})
+	if err == nil || errors.As(err, &missing) || !strings.Contains(err.Error(), "pin the re-resolved worker source") {
+		t.Fatalf("expected an operational error pinning the replacement, got %v", err)
 	}
 }
 

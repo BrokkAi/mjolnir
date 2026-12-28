@@ -6171,6 +6171,7 @@
     "suspension accepted for %s": "suspension acceptée pour %s",
     "target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.": "la cible « %s » ne peut pas exécuter de sessions : %s. Compilez le worker pour cette plateforme, installez-le à côté de `mj`, ou définissez MJ_WORKER_BINARY, MJ_WORKER_DIR ou MJ_WORKER_URL avec MJ_WORKER_SHA256.",
     "target \"%s\" cannot run sessions: %s. Install it or choose another target.": "la cible « %s » ne peut pas exécuter de sessions : %s. Installez-le ou choisissez une autre cible.",
+    "target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.": "la cible « %s » ne peut pas exécuter de sessions : MJ_WORKER_BINARY ne désigne pas un worker compatible. Corrigez ou supprimez la variable MJ_WORKER_BINARY, puis réessayez.",
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": "la cible « %s » n'est pas une cible de conteneur ; `cpus` et `memory_bytes` ne dimensionnent que les sessions en conteneur",
     "target %[1]s: %[2]s": {
       "one": "cible %[1]s : %[2]s",
