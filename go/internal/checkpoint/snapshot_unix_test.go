@@ -1049,12 +1049,82 @@ func TestLiveCaptureRedirectedAcceptedOrigin(t *testing.T) {
 	fresh := filepath.Join(r.temp, "fresh")
 	snapGit(r.temp, "init", "--initial-branch=main", fresh)
 	snapGit(fresh, "config", "url."+redirected+".insteadOf", accepted)
+	checkFreshRestore(t, r, snapshot, fresh)
+}
+
+func checkFreshRestore(t *testing.T, r *snapRepo, snapshot WorkspaceSnapshot, fresh string) {
+	t.Helper()
 	if _, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, fresh); err != nil {
-		t.Fatalf("restore redirected accepted origin: %v", err)
+		t.Fatalf("restore into fresh repository: %v", err)
 	}
 	if got, want := snapGit(fresh, "rev-parse", "HEAD"), snapGit(r.checkout, "rev-parse", "HEAD"); got != want {
 		t.Errorf("restored HEAD = %s, want checkout HEAD %s", got, want)
 	}
+}
+
+func configurePrivateOrigin(r *snapRepo, url, rules string) {
+	snapGit(r.checkout, "config", "--unset", "remote.origin.url")
+	config := filepath.Join(r.temp, "private.config")
+	data := fmt.Sprintf("[remote \"origin\"]\nurl = %s\n%s", url, rules)
+	snapMustDo(os.WriteFile(config, []byte(data), 0o600))
+	snapGit(r.checkout, "config", "include.path", config)
+}
+
+func TestLiveCaptureCredentialedRewrite(t *testing.T) {
+	t.Parallel()
+	for _, preferOverride := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preferOverride=%t", preferOverride), func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			log := logOriginUploadPack(r)
+			redirected := filepath.Join(r.temp, "redirected.git")
+			snapGit(r.temp, "init", "--bare", redirected)
+			accepted := "http://127.0.0.1:1/repo.git"
+			const configured = "http://token:secret@127.0.0.1:1/repo.git"
+			configurePrivateOrigin(r, configured, fmt.Sprintf("[url %q]\ninsteadOf = %s\n", r.origin, configured))
+			snapGit(r.checkout, "config", "url."+redirected+".insteadOf", accepted)
+
+			var override *string
+			wantOrigin, wantCalls := r.origin, r.origin+"\n"
+			if preferOverride {
+				override = &accepted
+				wantOrigin, wantCalls = accepted, ""
+			}
+			snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout,
+				filepath.Join(r.temp, "accepted.pack"), override, nil, nil, preferOverride, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snapshot.Metadata.OriginURL; got == nil || *got != wantOrigin {
+				t.Errorf("expected recorded origin %q", wantOrigin)
+			}
+			if got := string(snapMust(os.ReadFile(log))); got != wantCalls {
+				t.Errorf("origin upload-pack calls %q, want %q", got, wantCalls)
+			}
+
+			fresh := filepath.Join(r.temp, "fresh")
+			snapGit(r.temp, "init", "--initial-branch=main", fresh)
+			snapGit(fresh, "config", "url."+redirected+".insteadOf", accepted)
+			checkFreshRestore(t, r, snapshot, fresh)
+		})
+	}
+}
+
+func configureLocalSSH(r *snapRepo, repo string) {
+	host, upload := "token@example.invalid", "git-upload-pack"
+	if repo == r.checkout {
+		host = "token:secret@example.invalid"
+		upload = snapGit(repo, "config", "remote.origin.uploadpack")
+	}
+	wrapper := filepath.Join(repo, ".git", "ssh")
+	script := fmt.Sprintf(`set -eu
+test "$1" = %s
+test "$2" = %s
+exec %s %s
+`, core.PosixQuote(host), core.PosixQuote(upload+" '/repo.git'"), upload, core.PosixQuote(r.origin))
+	snapMustDo(os.WriteFile(wrapper, []byte(script), 0o600))
+	snapGit(repo, "config", "ssh.variant", "simple")
+	snapGit(repo, "config", "core.sshCommand", "sh "+core.PosixQuote(wrapper))
 }
 
 func TestLiveCaptureAcceptedTransport(t *testing.T) {
@@ -1068,14 +1138,9 @@ func TestLiveCaptureAcceptedTransport(t *testing.T) {
 			want := r.origin + "\n"
 			switch source {
 			case "credentials":
-				accepted = "http://127.0.0.1:1/repo.git"
-				// Only the credentialed spelling reaches the bare repository.
-				const configured = "http://token:secret@127.0.0.1:1/repo.git"
-				snapGit(r.checkout, "config", "--unset", "remote.origin.url")
-				config := filepath.Join(r.temp, "private.config")
-				data := fmt.Sprintf("[remote \"origin\"]\nurl = %s\n[url %q]\ninsteadOf = %s\n", configured, r.origin, configured)
-				snapMustDo(os.WriteFile(config, []byte(data), 0o600))
-				snapGit(r.checkout, "config", "include.path", config)
+				accepted = "ssh://token@example.invalid/repo.git"
+				configurePrivateOrigin(r, "ssh://token:secret@example.invalid/repo.git", "")
+				configureLocalSSH(r, r.checkout)
 			case "alias":
 				snapGit(r.checkout, "remote", "set-url", "origin", "mirror:repo.git")
 				snapGit(r.checkout, "config", "url."+r.origin+".insteadOf", "mirror:repo.git")
@@ -1096,6 +1161,12 @@ func TestLiveCaptureAcceptedTransport(t *testing.T) {
 			}
 			if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
 				t.Errorf("expected recorded origin %q", accepted)
+			}
+			if source == "credentials" {
+				fresh := filepath.Join(r.temp, "fresh")
+				snapGit(r.temp, "init", "--initial-branch=main", fresh)
+				configureLocalSSH(r, fresh)
+				checkFreshRestore(t, r, snapshot, fresh)
 			}
 		})
 	}

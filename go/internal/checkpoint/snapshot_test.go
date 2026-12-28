@@ -3431,11 +3431,22 @@ func TestOriginDependenciesFollowBothSidesOfCredentialRedaction(t *testing.T) {
 			snapMustDo(os.WriteFile(config, []byte(data), 0o600))
 			snapGit(r.checkout, "config", "include.path", config)
 
-			origins := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown
+			inventory, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if tc.match == recorded {
+				// Only the redacted spelling redirects. Refuse before teardown checks.
+				requireRewriteRefusal(t, err)
+				_, err = captureRecordedOrigin(r, false)
+				requireRewriteRefusal(t, err)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			origins := inventory.OriginsRemovedByTeardown
 			if len(origins) != 1 || origins[0].Value.ObjectProvider != nil {
 				t.Error("inventory missed the mirror inside the checkout")
 			}
-			_, err := captureRecordedOrigin(r, false)
+			_, err = captureRecordedOrigin(r, false)
 			if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
 				t.Errorf("expected teardown refusal, got %T", err)
 			}

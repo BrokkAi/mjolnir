@@ -3422,25 +3422,30 @@ func captureOrigin(runner GitCommandRunner, checkout string, override *string, p
 	if accepted == nil {
 		return &configured, resolved, nil
 	}
-	if *accepted == configured {
-		return accepted, resolved, nil
-	}
-	if *accepted == destination {
-		// Restore gives Git the accepted URL as a fresh input. A second
-		// insteadOf rule can send it somewhere the alias never reached.
-		got, err := (exclusionRemote{url: *accepted}).resolve(runner, checkout)
+	if *accepted == configured || *accepted == destination {
+		ok, err := sameResolvedDestination(runner, checkout, *accepted, destination)
 		if err != nil {
 			return nil, exclusionRemote{}, err
 		}
-		redactedGot, err := recordedOrigin(checkout, got)
-		if err != nil {
-			return nil, exclusionRemote{}, err
-		}
-		if redactedGot == destination {
+		if ok {
 			return accepted, resolved, nil
 		}
 	}
 	return accepted, standalone, nil
+}
+
+// Restore gives Git the recorded URL as a fresh input. Removing credentials
+// or replacing an alias can change which insteadOf rule applies.
+func sameResolvedDestination(runner GitCommandRunner, checkout, rawURL, destination string) (bool, error) {
+	got, err := (exclusionRemote{url: rawURL}).resolve(runner, checkout)
+	if err != nil {
+		return false, err
+	}
+	redactedGot, err := recordedOrigin(checkout, got)
+	if err != nil {
+		return false, err
+	}
+	return redactedGot == destination, nil
 }
 
 // A portable alias and its destination can both identify the accepted
@@ -3467,7 +3472,19 @@ func resolveConfiguredOrigin(runner GitCommandRunner, checkout string, remote ex
 		}
 		if config == remote.url {
 			recorded, err := redactSnapshotURL(remote.url)
-			return recorded, redacted, remote, err
+			if err != nil {
+				return "", "", exclusionRemote{}, err
+			}
+			if recorded == remote.url {
+				return recorded, redacted, remote, nil
+			}
+			ok, err := sameResolvedDestination(runner, checkout, recorded, redacted)
+			if err != nil {
+				return "", "", exclusionRemote{}, err
+			}
+			if ok {
+				return recorded, redacted, remote, nil
+			}
 		}
 	}
 	// Git applies rewrites again to each relocated input: the pack source
