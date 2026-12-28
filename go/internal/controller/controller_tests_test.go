@@ -625,7 +625,7 @@ func TestRegistrationAllowsDisabledProfileButRejectsRetiredTarget(t *testing.T) 
 	requireNoError(t, err)
 	controller.Config.Targets["retired-ec2"] = retired
 	_, err = controller.RegisterSessionWithResources("codex", "project", "retired-ec2", "retired", launchOptions(nil))
-	requireErrorContains(t, err, core.LegacyEC2TargetNotice)
+	requireErrorContains(t, err, core.LegacyEC2TargetRefusal().Message())
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")
 	}

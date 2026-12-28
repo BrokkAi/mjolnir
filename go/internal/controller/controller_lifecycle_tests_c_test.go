@@ -472,10 +472,10 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 		t.Fatalf("skips = %v", skips)
 	}
 	lost := preflight.UntrackedDisplayPaths()
-	if !slices.Equal(lost, []string{"untracked.txt"}) || len(preflight.KeepDirs) != 3 {
+	if !slices.Equal(lost, []string{"project:untracked.txt"}) || len(preflight.KeepDirs) != 3 {
 		t.Fatalf("lost: %v, dirs: %v", lost, preflight.KeepDirs)
 	}
-	lost = append(lost, ".mj/keep/")
+	lost = append(lost, "project:.mj/keep/")
 	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, core.ProcessExecutor{})
 	refusalText := lifecycleCLossyChain(lifecycleCError(t, err, "the Move preflight accepted unconsented scratch"))
 	for _, path := range lost {
@@ -508,8 +508,8 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 		keep *core.MoveKeepSpec
 		want string
 	}{
-		{&keep, "in-progress merge requires `--abort-operation` consent before moving"},
-		{nil, "in-progress merge requires `--abort-operation` consent before suspending"},
+		{&keep, "in-progress project: merge requires `--abort-operation` consent before moving"},
+		{nil, "in-progress project: merge requires `--abort-operation` consent before suspending"},
 	} {
 		_, err = controller.checkOriginDeltaPreflight(name, &shown, check.keep, nil, core.ProcessExecutor{})
 		if stated, ok := core.RefusalOf(err); !ok || stated.Message() != check.want {

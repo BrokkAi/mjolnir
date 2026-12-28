@@ -87,20 +87,20 @@ func (c *Controller) SessionWorkingContext(sessionID string, executor core.Comma
 	if plain {
 		return cwd, notAGitCheckout, false, nil
 	}
-	output, err := checkoutGit(executor, &backend, sessionID, cwd, []string{"rev-parse", "--abbrev-ref", "HEAD"}, "read current session branch")
+	const purpose = "read current session branch"
+	output, err := checkoutGit(executor, &backend, sessionID, cwd, symbolicHeadArgs(), purpose)
 	if err != nil {
 		return "", "", false, err
 	}
-	if output.Status != 0 {
+	if output.Status != 0 && output.Status != 1 {
 		failure, unread := checkoutGitFailure(&output)
 		return cwd, failure, unread, nil
 	}
-	text, err := stringFromUTF8(output.Stdout)
+	_, branch, err = checkoutHead(output, purpose)
 	if err != nil {
-		return "", "", false, fmt.Errorf("decode session branch: %w", err)
+		return "", "", false, err
 	}
-	branch = strings.TrimSpace(text)
-	if branch == "HEAD" {
+	if branch == "" {
 		branch = "detached HEAD"
 	}
 	return cwd, branch, false, nil
@@ -184,20 +184,12 @@ func sshTargetsEqual(left, right core.SshTarget) bool { return targets.SSHTarget
 
 // The full check behind the Targets pane's Test action.
 func (c *Controller) TestTarget(targetID string, executor core.CommandExecutor) ([]targets.ContainerPreflightWarning, error) {
-	template, err := c.configuredTarget(targetID)
+	template, err := c.Config.ConfiguredTarget(targetID)
 	if err != nil {
 		return nil, err
 	}
 	preflight, _, err := verifyTarget(template, executor, targetCheckBeforeLaunch)
 	return preflight.Warnings, err
-}
-
-func (c *Controller) configuredTarget(targetID string) (core.TargetTemplate, error) {
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
-		return nil, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
-	}
-	return template, nil
 }
 
 // When a target is checked, which decides how its refusal ends.
@@ -337,7 +329,7 @@ func verifyTarget(template core.TargetTemplate, executor core.CommandExecutor, c
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		return none(verifySSHConnectivity(&ssh, executor))
 	case core.TargetTemplateAwsEc2:
-		return none(errors.New(core.LegacyEC2TargetNotice))
+		return none(core.LegacyEC2TargetRefusal())
 	case core.TargetTemplateLocalBare:
 		return none(nil)
 	}
@@ -465,9 +457,9 @@ func containerOverridesForSession(session *core.SessionRecord) containerOverride
 // Resolve the project assignment before preflight, creation, or recreation.
 // A target without project images does not require an additional host probe.
 func SessionTarget(config *core.Config, bundleID string, targetID string, executor core.CommandExecutor) (core.TargetTemplate, error) {
-	template, ok := config.Targets[targetID]
-	if !ok {
-		return nil, errors.New("session target configuration is missing")
+	template, err := config.ConfiguredTarget(targetID)
+	if err != nil {
+		return nil, err
 	}
 	if template.Container() == nil || len(config.Images.Bundles[bundleID]) == 0 {
 		return template, nil
@@ -498,7 +490,7 @@ func backendTarget(template core.TargetTemplate, allocation core.SessionResource
 		backend := backendContainer(&template.ContainerTemplate, allocation, overrides)
 		return core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateSshAppleContainer, SSH: &ssh, Container: &backend}, nil
 	case core.TargetTemplateAwsEc2:
-		return core.TargetsTargetTemplate{}, errors.New(core.LegacyEC2TargetNotice)
+		return core.TargetsTargetTemplate{}, core.LegacyEC2TargetRefusal()
 	case core.TargetTemplateSshBare:
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		return core.TargetsTargetTemplate{
@@ -718,7 +710,7 @@ func locatorAfterProvisionNamed(canonical core.TargetTemplate, backend *core.Tar
 	case core.TargetTemplateSshNitro:
 		return core.TargetLocatorSshNitro{BorrowedFrom: nil, Host: canonical.SSH.Host, ContainerID: generated}, nil
 	case core.TargetTemplateAwsEc2:
-		return nil, errors.New(core.LegacyEC2TargetNotice)
+		return nil, core.LegacyEC2TargetRefusal()
 	}
 	panic(fmt.Sprintf("unknown target template %T", canonical))
 }

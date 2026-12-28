@@ -48,7 +48,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
         <div>
           <p className="text-xs font-medium text-fg">{t('Files')}</p>
           {pathList(
-            preflight.untracked.map(entry => visiblePath(checkoutPath(entry))),
+            preflight.untracked.map(entry => visiblePath(checkoutPath(entry.checkout, entry.path))),
             tc('file list', 'None'),
             20,
           )}
@@ -58,7 +58,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
         <div>
           <p className="text-xs font-medium text-fg">{t('Nested repositories')}</p>
           {pathList(
-            preflight.nested_repositories.map(entry => tf('%s (nested repository)', visiblePath(checkoutPath(entry)))),
+            preflight.nested_repositories.map(entry => tf('%s (nested repository)', visiblePath(checkoutPath(entry.checkout, entry.path)))),
             tc('file list', 'None'),
             20,
           )}

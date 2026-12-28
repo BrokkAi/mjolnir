@@ -29,9 +29,9 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 	case core.CompletionHostLocal:
 		cacheHost = buildcache.CacheHost{}
 	case core.CompletionHostTarget:
-		target, found := c.Config.Targets[host.ID]
-		if !found {
-			return core.PathCompletion{}, fmt.Errorf("unknown target template %s", core.RustDebugString(host.ID))
+		target, err := c.Config.ConfiguredTarget(host.ID)
+		if err != nil {
+			return core.PathCompletion{}, err
 		}
 		resolved, err := buildcache.CacheHostForPathTarget(target)
 		if err != nil {

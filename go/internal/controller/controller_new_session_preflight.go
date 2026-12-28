@@ -38,9 +38,9 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 	if executor.CancellationRequested() {
 		return NewSessionPreflight{}, core.OperationCancelled("project preflight cancelled")
 	}
-	template, found := c.Config.Targets[targetID]
-	if !found {
-		return NewSessionPreflight{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	template, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return NewSessionPreflight{}, err
 	}
 	if core.IsBareProjectTarget(template) {
 		if projectDirectory == nil {

@@ -221,6 +221,9 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 			t.Fatalf("push findings = %+v, want none", reviews.PushFindings)
 		}
 		parkedMust(t, state.ReviewHost().Shutdown(ctx))
+		// The reviewer row disappears before its destroy lifecycle returns.
+		// Join that owner before shutting down the manager and store.
+		parkedMust(t, state.cancelAndWaitLifecycles(ctx))
 	} else {
 		foreground := state.sessionGate().Reserve(core.LatchRelaySession)
 		closeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)

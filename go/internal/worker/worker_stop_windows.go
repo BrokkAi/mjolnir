@@ -11,10 +11,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// workerStopKillWait is how long a stop waits for the tree to disappear after
-// its job is terminated.
-const workerStopKillWait = 3 * time.Second
-
 // drainRecordedWorkerAfterUnlock terminates what is left of the worker a
 // startup record names once its lock is free. The birth-qualified job avoids
 // probing a recycled PID from a stale record. Once its last handle closes,

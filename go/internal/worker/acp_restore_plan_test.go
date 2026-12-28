@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		{"InterruptedOpen", []core.RelayCommand{plan}, "plan"},
 		{"GrokTransportLost", []core.RelayCommand{legacy}, "plan"},
 		{"GrokJournal", []core.RelayCommand{legacy}, "plan"},
+		{"SetSessionModeIncompleteSelector", []core.RelayCommand{legacy}, "plan"},
 		{"SetSessionModeJournal", []core.RelayCommand{legacy}, "plan"},
 		// A model change replaces a catalogue that never offered a mode.
 		{"SetSessionModeThenModel", []core.RelayCommand{legacy, model}, "plan"},
@@ -88,7 +90,9 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
         mode = params['modeId']
     elif method == 'session/prompt':
         with open(%q,'a') as f: print(mode,file=f)`, log)).Replace(sessionConfigClaudeModeSource)
-			if tc.commands[0] == legacy {
+			if tc.name == "SetSessionModeIncompleteSelector" {
+				source = strings.Replace(source, "['default','acceptEdits','plan','auto']", "['default','acceptEdits','auto']", 1)
+			} else if tc.commands[0] == legacy {
 				source = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':options()[1:]")
 			}
 			harness := core.HarnessKindClaude
@@ -598,18 +602,87 @@ func assertProjectedModes(t *testing.T, relay *DurableRelay, m *core.Materialize
 	}
 }
 
+func planSelector(key, value string) schema.SessionConfigOption {
+	return schema.SessionConfigOption{
+		Kind: schema.SessionConfigOptionKindSelect, ID: schema.SessionConfigId(key), Name: "Mode",
+		Select: &schema.SessionConfigSelect{
+			CurrentValue: schema.SessionConfigValueId(value),
+			Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Plan"}},
+		},
+	}
+}
+
+// A stale report must not change the worker or its readers, including the
+// journal projection.
+func TestClaudePlanSelectorWinsAgainstStaleCurrentModeUpdate(t *testing.T) {
+	for _, tc := range []struct{ selector, notification string }{
+		{"plan", "default"},
+		{"default", "plan"},
+	} {
+		t.Run(tc.selector+"-then-"+tc.notification, func(t *testing.T) {
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{
+				ConfigOptions: []schema.SessionConfigOption{planSelector("mode", tc.selector)},
+			})
+			journalTestSessionUpdate(t, relay, schema.SessionUpdate{
+				Kind:              schema.SessionUpdateKindCurrentModeUpdate,
+				CurrentModeUpdate: &schema.CurrentModeUpdate{CurrentModeID: schema.SessionModeId(tc.notification)},
+			})
+			state := relay.OperationalState()
+			facts := core.AcpSessionFactsFromOperational(core.HarnessKindClaude, state.Config, state.ConfigOptions, state.Modes)
+			wantPlan := tc.selector == "plan"
+			saved := relay.savedPlan(core.HarnessKindClaude)
+			if state.Config["mode"] != tc.selector || facts.PlanModeActive() != wantPlan || (saved == core.RestorePlan) != wantPlan {
+				t.Errorf("selector %q, folded mode %q, Plan active %t, saved %q", tc.selector, state.Config["mode"], facts.PlanModeActive(), saved)
+			}
+			assertProjectedModes(t, relay, projectJournal(t, relay))
+		})
+	}
+}
+
+func TestOldJournalSetSessionModeWithIncompleteSelector(t *testing.T) {
+	for _, name := range []string{"ExplicitUpdate", "CompletionOnly"} {
+		t.Run(name, func(t *testing.T) {
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			selector := planSelector("mode", "default")
+			selector.Select.Options = []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}}
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{selector}})
+			earlier := relay.snapshot.ConfigOptions
+			check := func(stage string, want core.PlanRequirement) {
+				t.Helper()
+				if got := relay.savedPlan(core.HarnessKindClaude); got != want {
+					t.Errorf("%s: saved Plan = %q, want %q", stage, got, want)
+				}
+				wantChoices := []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}}
+				if earlier[0].Select.CurrentValue != "default" || !reflect.DeepEqual(relay.snapshot.ConfigOptions[0].Select.Options, wantChoices) {
+					t.Errorf("%s: mutated earlier selector or changed choices", stage)
+				}
+			}
+			runtimeRelayTestsSubmit(t, relay, "session-mode-1", core.RelayCommandSetSessionMode{ModeID: "plan"})
+			if len(journalTestClaim(t, relay)) != 1 {
+				t.Fatal("expected mode command")
+			}
+			sessionConfigObserve(t, relay, core.RelayObservationSessionModesConfigured{Modes: &schema.SessionModeState{CurrentModeID: "plan"}})
+			if name == "ExplicitUpdate" {
+				sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{Key: "mode", Value: "plan"})
+				check("before completion", core.RestorePlan)
+			}
+			journalTestComplete(t, relay, "session-mode-1", core.RelayCommandOutcomeSessionModeSet{})
+			check("completion", core.RestorePlan)
+			journalTestSessionUpdate(t, relay, schema.SessionUpdate{
+				Kind:              schema.SessionUpdateKindCurrentModeUpdate,
+				CurrentModeUpdate: &schema.CurrentModeUpdate{CurrentModeID: "default"},
+			})
+			check("stale notification", core.RestorePlan)
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{selector}})
+			check("replacement catalogue", "")
+		})
+	}
+}
+
 // A journal from a build whose catalogue fold mirrored only `mode` can hold a
 // Codex SetConfig's collaboration_mode=plan after its catalogue moved on.
 func TestOldCodexJournalRestoresPlanFromItsCatalogue(t *testing.T) {
-	collaboration := func(value schema.SessionConfigValueId) schema.SessionConfigOption {
-		return schema.SessionConfigOption{
-			Kind: schema.SessionConfigOptionKindSelect, ID: "collaboration_mode", Name: "Collaboration",
-			Select: &schema.SessionConfigSelect{
-				CurrentValue: value,
-				Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Plan"}},
-			},
-		}
-	}
 	model := schema.SessionConfigOption{
 		Kind: schema.SessionConfigOptionKindSelect, ID: "model", Name: "Model",
 		Select: &schema.SessionConfigSelect{CurrentValue: "m", Options: []schema.SessionConfigSelectOption{{Value: "m", Name: "M"}}},
@@ -617,21 +690,33 @@ func TestOldCodexJournalRestoresPlanFromItsCatalogue(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		options []schema.SessionConfigOption
-		want    bool
+		want    string
 	}{
-		{"CatalogueDefault", []schema.SessionConfigOption{collaboration("default"), model}, false},
-		{"CatalogueWithoutSelector", []schema.SessionConfigOption{model}, false},
-		{"CataloguePlan", []schema.SessionConfigOption{collaboration("plan"), model}, true},
+		{"CatalogueDefault", []schema.SessionConfigOption{planSelector("collaboration_mode", "default"), model}, "default"},
+		{"CatalogueWithoutSelector", []schema.SessionConfigOption{model}, ""},
+		{"CataloguePlan", []schema.SessionConfigOption{planSelector("collaboration_mode", "plan"), model}, "plan"},
 		// A seeded restore has no catalogue before its first open.
-		{"Seed", nil, true},
+		{"Seed", nil, "plan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			relay := sessionConfigOpenRelay(t, t.TempDir())
-			relay.snapshot.ConfigOptions = tc.options
-			relay.snapshot.Config["collaboration_mode"] = "plan"
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: tc.options})
+			relay.snapshot.ApplyConfigurationUpdated("collaboration_mode", "plan")
 			config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
-			if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; (got == core.RestorePlan) != tc.want {
-				t.Fatalf("restorePlan = %v, want %v", got, tc.want)
+			wantPlan := tc.want == "plan"
+			if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; (got == core.RestorePlan) != wantPlan {
+				t.Fatalf("restorePlan = %v, want Plan %t", got, wantPlan)
+			}
+			adopted, err := transcript.MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{State: relay.OperationalState()})
+			runtimeRelayMust(t, err)
+			value, exists := adopted.Configuration.Values["collaboration_mode"].(string)
+			if value != tc.want || exists != (tc.want != "") {
+				t.Errorf("adopted collaboration_mode = %v (%t), want %q", value, exists, tc.want)
+			}
+			facts := core.AcpSessionFactsFromOperational(core.HarnessKindCodex, relay.snapshot.Config, relay.snapshot.ConfigOptions, relay.snapshot.Modes)
+			wantActive := wantPlan && len(tc.options) != 0
+			if facts.PlanModeActive() != wantActive {
+				t.Errorf("adopted ACP facts PlanModeActive = %t, want %t", facts.PlanModeActive(), wantActive)
 			}
 		})
 	}
@@ -1376,6 +1461,96 @@ func TestPlanRecoveryWithoutExitControl(t *testing.T) {
 			if string(got) != tc.wantLog {
 				t.Fatalf("bridge requests %q, want %q", got, tc.wantLog)
 			}
+		})
+	}
+}
+
+func TestReopenPreFoldedPlanWithIncompleteSelector(t *testing.T) {
+	const harness = core.HarnessKindClaude
+	selector := planSelector("mode", "default")
+	selector.Select.Options = []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}}
+	modeList := []schema.SessionMode{{ID: "default", Name: "Default"}, {ID: "plan", Name: "Plan"}}
+	modes := func(current string) *schema.SessionModeState {
+		return &schema.SessionModeState{CurrentModeID: schema.SessionModeId(current), AvailableModes: modeList}
+	}
+	currentModeUpdate := func(mode string) core.RelayObservation {
+		return core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+			Kind:              schema.SessionUpdateKindCurrentModeUpdate,
+			CurrentModeUpdate: &schema.CurrentModeUpdate{CurrentModeID: schema.SessionModeId(mode)},
+		}}
+	}
+	check := func(t *testing.T, relay *DurableRelay, stage, want string, requirement core.PlanRequirement) {
+		t.Helper()
+		if got := relay.savedPlan(harness); got != requirement {
+			t.Errorf("%s: saved Plan = %q, want %q", stage, got, requirement)
+		}
+		if got, ok := relay.snapshot.ConfigInUse("mode"); got != want || ok != (want != "") {
+			t.Errorf("%s: mode in use = %q (%t), want %q", stage, got, ok, want)
+		}
+		state := relay.OperationalState()
+		adopted, err := transcript.MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{State: state})
+		runtimeRelayMust(t, err)
+		if got, ok := adopted.Configuration.Values["mode"].(string); got != want || ok != (want != "") {
+			t.Errorf("%s: baseline mode = %q (%t), want %q", stage, got, ok, want)
+		}
+		active := want == "plan"
+		facts := core.AcpSessionFactsFromOperational(harness, state.Config, state.ConfigOptions, state.Modes)
+		if facts.PlanModeActive() != active {
+			t.Errorf("%s: ACP facts Plan active = %t", stage, facts.PlanModeActive())
+		}
+		surface := core.AcpSessionSurfaceFromConfiguration(adopted.Configuration.Values)
+		surface.SetHarnessKind(harness)
+		surface.SetConfigOptions(state.ConfigOptions)
+		surface.AdoptOperationalModes(state.Config, state.Modes)
+		if surface.PlanModeActive() != active {
+			t.Errorf("%s: adopted Plan active = %t", stage, surface.PlanModeActive())
+		}
+		surface.SetHarnessKind(harness)
+		if surface.PlanModeActive() != active {
+			t.Errorf("%s: refreshed Plan active = %t", stage, surface.PlanModeActive())
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		first core.RelayObservation
+	}{
+		{"SessionModesConfiguredPlan", core.RelayObservationSessionModesConfigured{Modes: modes("plan")}},
+		{"SessionModesConfiguredDefault", core.RelayObservationSessionModesConfigured{Modes: modes("default")}},
+		{"CurrentModePlan", currentModeUpdate("plan")},
+		{"CurrentModeDefault", currentModeUpdate("default")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			relay := sessionConfigOpenRelay(t, root)
+			runtimeRelayTestsSubmit(t, relay, "active-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("active")}})
+			runtimeRelayTestsSubmit(t, relay, "queued-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued")}})
+			// Write the old fold directly. No mode command receipt survives to replay.
+			relay.snapshot.Config["mode"] = "plan"
+			relay.snapshot.ConfigOptions = []schema.SessionConfigOption{selector}
+			relay.snapshot.Modes = modes("plan")
+			runtimeRelayMust(t, relay.persistSnapshot())
+			relay.Shutdown()
+			relay = sessionConfigOpenRelay(t, root)
+			if q := relay.snapshot.QueuedPrompts; len(q) != 1 || q[0].CommandID != "queued-turn" {
+				t.Fatalf("reopened queue = %+v", q)
+			}
+			oldSelector := relay.snapshot.ConfigOptions
+			check(t, relay, "reopen", "plan", core.RestorePlan)
+			if oldSelector[0].Select.CurrentValue != "default" {
+				t.Fatalf("reopened selector = %q, want default", oldSelector[0].Select.CurrentValue)
+			}
+			sessionConfigObserve(t, relay, tc.first)
+			check(t, relay, "first event", "plan", core.RestorePlan)
+			if oldSelector[0].Select.CurrentValue != "default" || relay.snapshot.ConfigOptions[0].Select.CurrentValue != "plan" {
+				t.Errorf("first event selector = %q, old selector = %q; want a copied plan selector and unchanged default", relay.snapshot.ConfigOptions[0].Select.CurrentValue, oldSelector[0].Select.CurrentValue)
+			}
+
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{selector}})
+			check(t, relay, "replacement", "default", "")
+			sessionConfigObserve(t, relay, currentModeUpdate("plan"))
+			check(t, relay, "stale Plan after replacement", "default", "")
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}})
+			check(t, relay, "drop", "", "")
 		})
 	}
 }

@@ -148,6 +148,13 @@ func testRuntimeStateWith(t *testing.T, controllerArg controller.Controller) *Ru
 		state = runtimeStateNewWithControllerLoader(
 			remote.Control, controllerArg, recovery, upgrades.Observer(), nil, testControllerLoader,
 		)
+		// Even an empty runtime starts a review recovery sweep. Drain it
+		// before the fixture shuts down the writer and removes the store.
+		t.Cleanup(func() {
+			if err := state.ReviewHost().Shutdown(context.Background()); err != nil {
+				t.Errorf("shut down the review host: %v", err)
+			}
+		})
 	})
 	return state
 }

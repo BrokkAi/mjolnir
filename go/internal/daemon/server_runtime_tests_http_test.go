@@ -476,8 +476,11 @@ func TestPhoneResumePreviewUsesTheSelectedMirrorAfterCheckoutDisappears(t *testi
 		t.Fatalf("expected mirror conversion preview: %#v", result)
 	}
 	preview := converting.Preview
-	if preview.Branch == nil || *preview.Branch != "refs/heads/captured-branch" {
-		t.Fatalf("preview branch = %v, want refs/heads/captured-branch", preview.Branch)
+	if preview.Branch == nil {
+		t.Fatal("missing preview branch")
+	}
+	if *preview.Branch != "captured-branch" {
+		t.Fatalf("preview branch = %q, want captured-branch", *preview.Branch)
 	}
 	if preview.CaptureDescription == nil {
 		t.Fatal("the preview has no capture description")
