@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -22,6 +23,34 @@ import (
 )
 
 func init() { core.EnableTestFixtures() }
+
+func TestRunnerStartWriteFailurePreventsMutation(t *testing.T) {
+	if path := os.Getenv("MJ_TEST_RUNNER_CREATE_DIR"); path != "" {
+		os.Args = []string{"hel.exe", "worker", "--hel-run", "ensure-directory", "--path", path}
+		if err := os.Stderr.Close(); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(Main())
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "created")
+	cmd := exec.Command(exe, "-test.run=^TestRunnerStartWriteFailurePreventsMutation$")
+	cmd.Env = append(os.Environ(), "MJ_TEST_RUNNER_CREATE_DIR="+path)
+	output, err := core.RunWithInput(cmd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("ensure-directory ran despite failed start marker write: stat error = %v", err)
+	}
+	if output.Status.ExitCode() != 1 || len(output.Stdout) != 0 {
+		t.Fatalf("status=%v stdout=%q stderr=%q", output.Status, output.Stdout, output.Stderr)
+	}
+}
 
 func TestMemoryMcpIgnoresTheLegacyRootArgument(t *testing.T) {
 	parsed, err := parseCli([]string{

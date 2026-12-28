@@ -1447,7 +1447,8 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		}
 		identity := core.RepositoryIdentityFromRemote(metadata.Origin)
 		if identity == nil {
-			return rawToWorkspaceConversion{}, errors.New("archived origin has no network identity")
+			return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin cannot identify the project, so this checkout cannot move to another target.").Final().
+				Wrap(errors.New("archived origin has no network identity"))
 		}
 		project = core.ProjectBundleSnapshot{
 			Identities:       map[string]core.RepositoryIdentity{bundle.PrimaryRepo: identity},
@@ -1539,10 +1540,8 @@ func historyOnlyMirrorSource(session *core.SessionRecord, config *core.Config, r
 	if repository == nil {
 		return core.NetworkGitSource{}, false, errors.New("session repository is missing")
 	}
-	if session.Project != nil {
-		if source, ok := session.Project.NetworkSources[repository.ID]; ok {
-			return source, true, nil
-		}
+	if source := session.Project.NetworkSource(repository.ID); source != nil {
+		return *source, true, nil
 	}
 	if repository.Github != nil {
 		source, err := core.ResolveRepository(repository, core.ProcessExecutor{})
@@ -1554,50 +1553,94 @@ func historyOnlyMirrorSource(session *core.SessionRecord, config *core.Config, r
 	return core.NetworkGitSource{}, false, nil
 }
 
-// Plan a fresh workspace from the recorded origin of a history-only mirror.
-func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	lostCheckout := core.RefusalPreconditionf("The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.").Final()
+var errHistoryOnlyOrigin = errors.New("history-only mirror has no recorded network origin")
+
+// A raw history-only mirror has no Git. Decide whether the record alone
+// can supply the fresh checkout, even while the original host is reachable.
+func rawHistoryOnlyMirrorMetadata(session *core.SessionRecord, config *core.Config) (core.RepositoryMetadata, error) {
 	bundle := session.ProjectBundle(config)
 	if bundle == nil {
-		return rawToWorkspaceConversion{}, lostCheckout
+		return core.RepositoryMetadata{}, errHistoryOnlyOrigin
 	}
 	if len(bundle.Repositories) != 1 {
-		return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
+		return core.RepositoryMetadata{}, rawRecoveryBundleRefusal()
 	}
-	var repository *core.ProjectRepository
-	for i := range bundle.Repositories {
-		if bundle.Repositories[i].ID == bundle.PrimaryRepo {
-			repository = &bundle.Repositories[i]
-			break
-		}
-	}
-	if repository == nil {
-		return rawToWorkspaceConversion{}, errors.New("accepted project primary repository is missing")
+	repository := &bundle.Repositories[0]
+	if repository.ID != bundle.PrimaryRepo {
+		return core.RepositoryMetadata{}, errors.New("accepted project primary repository is missing")
 	}
 	source, found, err := historyOnlyMirrorSource(session, config, repository.ID)
 	if err != nil {
-		return rawToWorkspaceConversion{}, err
+		return core.RepositoryMetadata{}, err
 	}
-	if !found {
-		return rawToWorkspaceConversion{}, lostCheckout
+	if !found || core.ValidateNetworkURL(source.FetchURL) != nil {
+		return core.RepositoryMetadata{}, errHistoryOnlyOrigin
 	}
-	metadata := core.RepositoryMetadata{
+	return core.RepositoryMetadata{
 		ID:                     repository.ID,
 		RelativeDestination:    repository.Destination,
-		CheckoutSubdirectory:   nil,
 		Origin:                 source.FetchURL,
 		PushURLs:               source.PushURLs,
-		RemoteWorkspace:        false,
-		PlainDirectory:         false,
-		BaseCommit:             "",
-		HeadCommit:             "",
-		Branch:                 nil,
 		ReviewRefsMetadataOnly: true,
-		ReviewBaselineRef:      nil,
-		SavedRefs:              nil,
-		StashStack:             nil,
-		GitOperation:           nil,
-		OriginDelta:            nil,
+	}, nil
+}
+
+// ValidateHistoryOnlySuspend checks attached Git checkouts only. A nil
+// executor limits the decision to recorded evidence.
+func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) error {
+	checkout, attached := session.RecordCheckout().(core.CheckoutAttached)
+	if !attached || session.Project.PrimaryIsPlainDirectory() {
+		return nil
+	}
+	_, err := rawHistoryOnlyMirrorMetadata(session, config)
+	if !errors.Is(err, errHistoryOnlyOrigin) {
+		return err
+	}
+	// Older local sessions did not record plain folders. A folder can be
+	// opened as plain even when missing Git or a broken link hides a checkout.
+	if session.Project == nil && executor != nil && localAttachedCheckout(session, config) {
+		resolved, probeErr := core.ResolveLocalDirectory(checkout.Path, executor)
+		var missing core.RepositoryUnavailableDirectory
+		if probeErr != nil && !errors.As(probeErr, &missing) && !core.PathAbsent(probeErr) {
+			return probeErr
+		}
+		if probeErr == nil {
+			switch resolved.Plain {
+			case core.PlainDirectoryNoRepository, core.PlainDirectoryNoCommit:
+				return nil
+			case core.PlainDirectoryGitUnavailable:
+				found, lookupErr := core.HasLocalGitEntry(resolved.CheckoutRoot, executor)
+				if lookupErr != nil || !found {
+					return lookupErr
+				}
+			case "", core.PlainDirectoryRepositoryUnusable, core.PlainDirectoryUnrecorded:
+				// A committed checkout or an inconclusive probe still requires an origin.
+			}
+		}
+	}
+	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.").Final().Wrap(err)
+}
+
+func localAttachedCheckout(session *core.SessionRecord, config *core.Config) bool {
+	if session.Target != nil {
+		_, local := session.Target.(core.TargetLocatorLocalBare)
+		return local
+	}
+	_, local := mirrorOwnerTarget(session, config).(core.ManagedWorktreeTargetLocal)
+	return local
+}
+
+func lostHistoryOnlyCheckoutRefusal() core.Refusal {
+	return core.RefusalPreconditionf("The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.").Final()
+}
+
+func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
+	metadata, err := rawHistoryOnlyMirrorMetadata(session, config)
+	if errors.Is(err, errHistoryOnlyOrigin) {
+		return rawToWorkspaceConversion{}, lostHistoryOnlyCheckoutRefusal()
+	}
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
 	}
 	return planRawToWorkspaceFromMetadata(session, &metadata, config, executor)
 }
@@ -1814,9 +1857,9 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), checkoutPath, err)
 		}
 	}
-	sourceIdentity := core.RepositoryIdentityFromRemote(source.Network.FetchURL)
-	if sourceIdentity == nil {
-		return rawToWorkspaceConversion{}, errors.New("resolved checkout source has no repository identity")
+	sourceIdentity, err := core.CheckoutRemoteIdentity(checkoutPath, source.Network.FetchURL)
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
 	}
 	acceptedIdentity, ok := project.Identities[repository.ID]
 	if !ok {
@@ -1969,7 +2012,7 @@ func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceCo
 	// A source read from the checkout is asked by remote name inside it. A
 	// configured GitHub source is no remote of the checkout and is asked by
 	// URL, as the new workspace clones it (#3191).
-	defaultBranch, err := conversion.source.DefaultBranch(executor)
+	defaultBranch, err := repositoryDefaultBranch(conversion.repositoryID, &conversion.source, executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
@@ -2330,10 +2373,11 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		return checkoutPosition{}, err
 	}
 	if headCommit == "" && branch == "" {
-		if ref == "" {
-			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD", directory)
+		detail := fmt.Errorf("the checkout at %s has a damaged HEAD", directory)
+		if ref != "" {
+			detail = fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, ref)
 		}
-		return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, ref)
+		return checkoutPosition{}, core.RefusalUnusablef("The checkout has a broken HEAD. Check out a branch with a commit or choose another checkout.").Wrap(detail)
 	}
 	position := checkoutPosition{headCommit: headCommit}
 	if branch != "" {

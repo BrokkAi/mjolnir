@@ -128,6 +128,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 	case server.ControllerActionRecordOperatorActivity:
 		services.daemonRuntime.RecordOperatorActivity(ctx)
 		return nil
+	case server.ControllerActionDismissLaunchFailure:
+		services.daemonRuntime.dismissBrowserLaunchFailure(action.ID)
+		return nil
 	case server.ControllerActionSetOperatorAway:
 		return services.daemonRuntime.SetOperatorAway(ctx, action.Away)
 	case server.ControllerActionNew:
@@ -458,7 +461,7 @@ func finishPhoneLifecycle(reply client.LifecycleCompletion) error {
 	case client.LifecycleCompletionMoveOutcome:
 		outcome := reply.Outcome
 		switch outcome.Outcome {
-		case "completed", "unchanged", "interrupted":
+		case "completed", "unchanged", "interrupted", core.MoveContainerResizeDeferred:
 			return nil
 		case "cancelled", "failed":
 			// The daemon keeps detailed diagnostics in its durable

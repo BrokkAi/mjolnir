@@ -129,10 +129,8 @@ type utilMCPService struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 
-	monitorDiscoveryMu sync.Mutex
-	monitorDiscovery   sync.WaitGroup
-	monitorsMu         sync.Mutex
-	monitors           map[string]*utilMCPMonitor
+	monitorsMu sync.Mutex
+	monitors   map[string]*utilMCPMonitor
 	// supervisors counts the monitor supervisors and timers still running.
 	// Each is added under its own map's lock while ctx is live, so Shutdown,
 	// which cancels ctx and then takes those locks, waits for every one
@@ -144,13 +142,15 @@ type utilMCPService struct {
 	wakeup      *utilMCPTask
 	// fetchCache is the worker-scoped cache web_fetch pages from.
 	fetchCache *utilMCPFetchCache
+	// monitorBeforeResolve stops the next monitor start before its shell is
+	// looked up, until the test releases it (test only).
+	monitorBeforeResolveMu sync.Mutex
+	monitorBeforeResolve   *utilMCPMonitorGate
 	// monitorBeforeSpawn stops the next monitor start after its registration
 	// and before its process spawns, until the test releases it (Rust:
 	// cfg(test)).
-	monitorBeforeResolveMu sync.Mutex
-	monitorBeforeResolve   *utilMCPMonitorGate
-	monitorBeforeSpawnMu   sync.Mutex
-	monitorBeforeSpawn     *utilMCPMonitorGate
+	monitorBeforeSpawnMu sync.Mutex
+	monitorBeforeSpawn   *utilMCPMonitorGate
 	// monitorBeforeOutput holds the next output delivery after its
 	// cancellation check and before its relay write (test only).
 	monitorBeforeOutputMu sync.Mutex
@@ -557,9 +557,6 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		s := g.service
 		s.cancel()
 		g.listener.Close() //nolint:errcheck // listener: closing it cannot lose data
-		s.monitorDiscoveryMu.Lock()
-		s.monitorDiscoveryMu.Unlock() //nolint:staticcheck // wait for discovery registrations already in progress
-		s.monitorDiscovery.Wait()
 		s.wakeupMu.Lock()
 		if task := s.wakeup; task != nil {
 			s.wakeup = nil

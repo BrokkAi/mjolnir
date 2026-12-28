@@ -11,6 +11,21 @@ import (
 // variables, then quotes, carets, `&` and `&&`, then the program's own argument
 // parsing. Syntax outside that is an error. For tests only.
 func FakeWindowsCommandLine(line string, variables map[string]string) ([][]string, error) {
+	// This fake models a nonempty installed program. Check that the guard tests
+	// exactly the path the else branch runs before parsing that branch.
+	const home = `cd /d "%USERPROFILE%" && `
+	if prefix, guarded, ok := strings.Cut(line, home+"if not exist "); ok {
+		program, direct, found := strings.Cut(guarded, windowsMissingBranch)
+		if path, digest, ok := strings.Cut(guarded, windowsDigestBranch); !found && ok {
+			_, direct, found = strings.Cut(digest, ") else ")
+			if !found || !strings.HasPrefix(digest, path+") do if ") || !strings.HasSuffix(direct, " -hashfile "+path+" SHA256") {
+				return nil, fmt.Errorf("invalid Windows digest guard: %s", line)
+			}
+		} else if !found || (direct != program && !strings.HasPrefix(direct, program+" ")) {
+			return nil, fmt.Errorf("invalid Windows launch guard: %s", line)
+		}
+		line = prefix + home + direct
+	}
 	commands := []string{""}
 	quoted := false
 	text := fakeWindowsExpand(line, variables)

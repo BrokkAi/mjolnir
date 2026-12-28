@@ -194,3 +194,41 @@ func TestInspectExportEventsRejectsTamperedSqlitePayload(t *testing.T) {
 		t.Fatalf("expected digest validation error, got %v", err)
 	}
 }
+
+func TestInspectNativeUseAtSameFrontier(t *testing.T) {
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o600))
+	relay := rtMust(openRelay(t, root, session, "test"))
+	journalTestRecord(t, relay, core.RelayObservationSessionOpened{NativeSessionID: "native"})
+	frontier := relay.snapshot.LatestOrdinal
+	rtEqual(t, relay.snapshot.NativeUseEvidence.Usage, core.NativeSessionUseUnused)
+	rtNoErr(relay.MarkNativeSessionUsed())
+	relay.Shutdown()
+
+	var summary inspectSummary
+	rtNoErr(json.Unmarshal(rtMust(InspectRoot(root, "summary", nil)), &summary))
+	rtEqual(t, summary.LatestOrdinal, frontier)
+	if evidence := summary.NativeUseEvidence; evidence == nil || evidence.NativeSessionID != "native" || evidence.Usage != core.NativeSessionUseUsed {
+		t.Fatalf("reopened native use evidence = %+v", evidence)
+	}
+}
+
+func TestInspectDispatchedPromptContradictsUnusedEvidence(t *testing.T) {
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o600))
+	relay := rtMust(openRelay(t, root, session, "test"))
+	journalTestRecord(t, relay, core.RelayObservationSessionOpened{NativeSessionID: "native"})
+	submitRelay(relay, "covered-command", prompt("hello"))
+	rtEqual(t, len(journalTestClaim(t, relay)), 1)
+	// Model an older snapshot that recorded the dispatch alone.
+	next := relay.snapshot.Clone()
+	next.NativeUseEvidence.Usage = core.NativeSessionUseUnused
+	rtNoErr(relay.commitSnapshot(next))
+	relay.Shutdown()
+
+	var summary inspectSummary
+	rtNoErr(json.Unmarshal(rtMust(InspectRoot(root, "summary", nil)), &summary))
+	if evidence := summary.NativeUseEvidence; evidence == nil || evidence.Usage != core.NativeSessionUseUnknown {
+		t.Fatalf("dispatched prompt evidence = %+v", evidence)
+	}
+}

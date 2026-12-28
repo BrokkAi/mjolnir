@@ -142,17 +142,24 @@ func decodeWire[T any](root string, name string, bytesArg *[]byte) (T, bool, err
 	return value, true, nil
 }
 
-func readWire[T any](backend *core.TargetsTargetLocator, sessionID string, root string, name string, executor core.CommandExecutor) (T, bool, error) {
+func readWireBytes(backend *core.TargetsTargetLocator, sessionID, root, name string, executor core.CommandExecutor) (*[]byte, error) {
 	answers, err := readWireBatch(backend, sessionID, root, []string{name}, "read suspend record "+name, executor)
+	if err != nil {
+		return nil, err
+	}
+	if len(answers) != 1 {
+		return nil, fmt.Errorf("read suspend record %s: unexpected answer count", name)
+	}
+	return answers[0], nil
+}
+
+func readWire[T any](backend *core.TargetsTargetLocator, sessionID string, root string, name string, executor core.CommandExecutor) (T, bool, error) {
+	data, err := readWireBytes(backend, sessionID, root, name, executor)
 	if err != nil {
 		var zero T
 		return zero, false, err
 	}
-	if len(answers) != 1 {
-		var zero T
-		return zero, false, fmt.Errorf("read suspend record %s: unexpected answer count", name)
-	}
-	return decodeWire[T](root, name, answers[0])
+	return decodeWire[T](root, name, data)
 }
 
 // readWorkerExitRecord reads one worker exit record through
@@ -160,24 +167,15 @@ func readWire[T any](backend *core.TargetsTargetLocator, sessionID string, root 
 // a missing file and the launch fence's padded `null` placeholder both
 // mean no record was written.
 func readWorkerExitRecord(backend *core.TargetsTargetLocator, sessionID string, root string, name string, executor core.CommandExecutor) (*workerstaging.WorkerExitRecord, bool, error) {
-	answers, err := readWireBatch(backend, sessionID, root, []string{name}, "read suspend record "+name, executor)
-	if err != nil {
+	data, err := readWireBytes(backend, sessionID, root, name, executor)
+	if err != nil || data == nil {
 		return nil, false, err
 	}
-	if len(answers) != 1 {
-		return nil, false, fmt.Errorf("read suspend record %s: unexpected answer count", name)
-	}
-	if answers[0] == nil {
-		return nil, false, nil
-	}
-	record, err := workerstaging.ReadWorkerExitRecord(*answers[0])
+	record, err := workerstaging.ReadWorkerExitRecord(*data)
 	if err != nil {
 		return nil, false, fmt.Errorf("decode %s/%s: %w", root, name, err)
 	}
-	if record == nil {
-		return nil, false, nil
-	}
-	return record, true, nil
+	return record, record != nil, nil
 }
 
 func writeWire(backend *core.TargetsTargetLocator, sessionID string, root string, name string, value any, executor core.CommandExecutor) error {
@@ -1103,31 +1101,42 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				return nil, readmitted
 			}
 		}
+		// Collect the live receipt while the wait is still resumable. Both
+		// reattachment and replacement must readmit even on failure.
+		settle := func(connection *sessionruntime.StandaloneSession, startErr error, label string) error {
+			if startErr != nil {
+				if err := executor.EndResumableWork(label); err != nil {
+					return err
+				}
+				return startErr
+			}
+			var receipt *store.ParkedMoveReceipt
+			owner, err := store.Require(ctx, sessionID)
+			if err == nil {
+				receipt, err = connection.ParkedMoveReceipt(ctx, sessionID)
+			}
+			if held := executor.EndResumableWork(label); held != nil {
+				err = held
+			}
+			if err == nil {
+				err = controller.settleWorkerRestart(owner, connection.Snapshot(), receipt)
+			}
+			if err != nil {
+				connection.Close()
+			}
+			return err
+		}
 		var connection sessionruntime.StandaloneSession
 		reattached := false
 		if existing != nil && existing.RunMode == runMode {
-			owner, err := store.Require(ctx, sessionID)
-			if err != nil {
-				return nil, err
-			}
 			if err := executor.BeginResumableWork(); err != nil {
 				return nil, err
 			}
 			observed, observeErr := controller.observeStartedWorker(ctx, sessionID, executor, restart)
-			if err := executor.EndResumableWork("reattach to the retained suspend worker"); err != nil {
-				if observeErr == nil {
-					observed.Close()
-				}
+			if err := settle(&observed, observeErr, "reattach to the retained suspend worker"); err != nil {
 				return nil, err
-			}
-			if observeErr != nil {
-				return nil, observeErr
 			}
 			connection = observed
-			if err := controller.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
-				connection.Close()
-				return nil, err
-			}
 			// A worker checks its scope only at launch. An unscoped worker
 			// can report a seal, but cannot prove a checkout safe for capture.
 			execution := connection.OperationalState().Execution
@@ -1154,21 +1163,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			// The restart released the swap on every exit, and nothing
 			// under it refilled the lifecycle slot. If a handoff closed the
 			// gate meanwhile, the restart intent stays for the next daemon.
-			if err := executor.EndResumableWork("record managed clone suspend worker readiness"); err != nil {
-				if restartErr == nil {
-					restarted.Close()
-				}
-				return nil, err
-			}
-			if restartErr != nil {
-				return nil, restartErr
-			}
-			owner, err := store.Require(ctx, sessionID)
-			if err == nil {
-				err = controller.settleWorkerRestart(owner, restarted.Snapshot())
-			}
-			if err != nil {
-				restarted.Close()
+			if err := settle(&restarted, restartErr, "record managed clone suspend worker readiness"); err != nil {
 				return nil, err
 			}
 			connection = restarted

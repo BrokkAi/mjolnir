@@ -329,8 +329,11 @@ func (e *missingCleanupWorkerExecutor) Execute(command *core.CommandSpec) (core.
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	}
 	line := strings.Join(command.Args, " ")
-	if strings.Contains(line, "build-id") || command.Purpose == "verify shared Mjolnir worker" {
+	if strings.Contains(line, "build-id") {
 		return core.CommandOutput{Status: 1}, nil
+	}
+	if command.Purpose == "verify shared Mjolnir worker" {
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}
 	return core.CommandOutput{}, nil
 }

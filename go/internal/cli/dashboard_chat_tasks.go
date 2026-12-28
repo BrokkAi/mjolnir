@@ -78,15 +78,7 @@ func (c *dashboardContext) startResumeDiscovery() {
 func (c *dashboardContext) startResumeDiscoveryWithFilter(filter *resumeDiscoveryFilter) {
 	c.importDiscoveryID++
 	config := c.controller.Config
-	c.dashboard.ShowResumeDialog(c.importDiscoveryID, tui.ResumeProfilePlaceholders(
-		func(yield func(string, core.HarnessKind) bool) {
-			for id, profile := range config.EnabledProfiles() {
-				if !yield(id, profile.Kind) {
-					return
-				}
-			}
-		},
-	))
+	c.dashboard.ShowResumeDialog(c.importDiscoveryID, tui.ResumeScanProfiles(config))
 	if filter != nil {
 		c.dashboard.SetResumeFilter(filter.query, filter.state)
 	}
@@ -104,8 +96,12 @@ func (c *dashboardContext) startResumeDiscoveryWithFilter(filter *resumeDiscover
 		}
 		c.wikiSearchTask = &generationTask{generation: requestID, cancel: guard}
 	}
+	c.scanResumeProfiles()
+}
+
+func (c *dashboardContext) scanResumeProfiles() {
 	discoveryID := c.importDiscoveryID
-	for profileID, profile := range config.EnabledProfiles() {
+	for profileID, profile := range c.controller.Config.EnabledProfiles() {
 		updates := c.importUpdatesTx
 		cache := c.nativeScanCache
 		core.SpawnBlocking(func() struct{} {

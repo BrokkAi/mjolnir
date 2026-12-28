@@ -33,6 +33,7 @@ type pendingFinalSync struct {
 	trigger      string
 	repositories *[]core.SyncRepository
 	prior        *PriorGit
+	validation   *publishValidation
 	historyOnly  bool
 	reply        *async.OneshotSender[async.Result[FinalSyncReceipt]]
 }
@@ -819,6 +820,7 @@ func (a *sessionActor) beginPass() bool {
 	projection := a.projection
 	var selectedRepositories *[]core.SyncRepository
 	var prior *PriorGit
+	var validation *publishValidation
 	historyOnly := false
 	finalCoversLive := false
 	var caller context.Context
@@ -826,6 +828,7 @@ func (a *sessionActor) beginPass() bool {
 		caller = a.finalPending[0].ctx
 		selectedRepositories = a.finalPending[0].repositories
 		prior = a.finalPending[0].prior
+		validation = a.finalPending[0].validation
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
@@ -851,6 +854,7 @@ func (a *sessionActor) beginPass() bool {
 					}
 					if isFinal {
 						provided.Value.prior = prior
+						provided.Value.validation = validation
 						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
 						if err != nil {
 							return nil, err
@@ -2304,6 +2308,7 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			trigger:      command.Trigger,
 			repositories: command.Repositories,
 			prior:        command.Prior,
+			validation:   command.validation,
 			historyOnly:  command.HistoryOnly,
 			reply:        command.Reply,
 		})
@@ -3784,13 +3789,12 @@ func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, targ
 			startupOwned bool
 		}
 		admitting := core.SpawnBlocking(func() async.Result[admitted] {
-			// If there is no intent, a snapshot cannot complete one. Skip
-			// ownership so ordinary actor sync never competes with a swap.
-			intent, err := store.LoadWorkerRestart(id)
+			// Skip ownership when this snapshot has nothing to settle.
+			pending, err := store.WorkerReadinessPending(id)
 			if err != nil {
 				return async.Result[admitted]{Err: err}
 			}
-			if intent == nil {
+			if !pending {
 				return async.Result[admitted]{}
 			}
 			attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerObservation)
@@ -3867,7 +3871,7 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 		}
 		fresh.StartObserving(ctx, target)
 		snapshot := fresh.Snapshot()
-		if err := observeWorkerReadiness(ctx, target, &snapshot, observation); err != nil {
+		if err := observeWorkerReadiness(ctx, target, fresh, &snapshot, observation); err != nil {
 			return nil, err
 		}
 		if owner, ok := ctx.Value(crashReportOwnerKey{}).(*crashReportOwner); ok && fresh.Client.ProtocolVersion() >= core.RelayCrashReportsProtocol {
@@ -3909,7 +3913,7 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 		// Readiness can already have been published while the swap owner was
 		// active. Its abandoned intent still needs completion on a quiet tick.
 		snapshot := current.Snapshot()
-		if err := observeWorkerReadiness(ctx, target, &snapshot, observation); err != nil {
+		if err := observeWorkerReadiness(ctx, target, current, &snapshot, observation); err != nil {
 			return nil, err
 		}
 		if current.unpublished {
@@ -4062,16 +4066,22 @@ func reopenSubagentAdmissionAfterMove(ctx context.Context, gate *core.RecoveryGa
 	return admissionRepairOutcome{}, err
 }
 
-func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessionTarget, snapshot *core.ManagedSessionSnapshot, observation *store.WorkerPermit) error {
+// observeWorkerReadiness settles the boot this snapshot completes, with the
+// parked Move receipt read on the same live connection under the permit.
+func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessionTarget, connection *StandaloneSession, snapshot *core.ManagedSessionSnapshot, observation *store.WorkerPermit) error {
 	if observation == nil || target.WorkerRecovery == nil {
 		return nil
+	}
+	receipt, err := connection.ParkedMoveReceipt(ctx, target.SessionID)
+	if err != nil {
+		return fmt.Errorf("read the parked Move receipt: %w", err)
 	}
 	sourceTarget := target.WorkerRecovery.SourceTarget
 	owner := observation.Clone()
 	observed := *snapshot
 	settling := core.SpawnBlocking(func() error {
 		defer owner.Release()
-		_, err := store.ObserveWorkerRestartOutcome(owner, sourceTarget, &observed)
+		_, err := store.ObserveWorkerRestartOutcome(owner, sourceTarget, &observed, receipt)
 		return err
 	})
 	err, joinErr := settling.Join(ctx)

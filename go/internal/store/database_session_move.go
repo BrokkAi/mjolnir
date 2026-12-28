@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -119,6 +120,54 @@ func SaveMoveOperation(operation *core.MoveOperation) error {
 		return struct{}{}, saveMoveOperationWith(connection, operation)
 	})
 	return err
+}
+
+// ParkedMoveResult holds the boot outcome and session from the same transaction.
+type ParkedMoveResult struct {
+	Move    *core.MoveOperation
+	Session *core.SessionRecord
+}
+
+// RecordParkedMoveAttempt returns nil before the wake commits or after rollback,
+// when the lifecycle still owns the outcome. After wake, only boot settlement
+// can finish the Move. An interruption must not change the session revision
+// used to confirm target loss or overwrite a concurrent settlement.
+func RecordParkedMoveAttempt(sessionID, operationID string, interruption *string) (*ParkedMoveResult, error) {
+	return submitDatabaseWrite("record parked Move attempt", func(connection *Connection) (*ParkedMoveResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		move, err := loadMoveOperationWith(tx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if move == nil || move.OperationID != operationID {
+			return nil, errors.New("parked Move disappeared or was replaced")
+		}
+		session, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
+		if err != nil {
+			return nil, err
+		}
+		if session == nil {
+			return nil, errors.New("Move session disappeared")
+		}
+		// The lifecycle still handles a wake that never committed or that
+		// returned to Parked (Error for a child whose directory vanished).
+		if move.IsActive() && !move.StartsParkedSession(session.State) {
+			return nil, nil
+		}
+		if move.IsActive() && interruption != nil {
+			move.Error = interruption
+			move.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+			if _, err := tx.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.error', ?2, '$.updated_at', ?3)
+					WHERE session_id=?1`, sessionID, *interruption, move.UpdatedAt); err != nil {
+				return nil, err
+			}
+		}
+		return &ParkedMoveResult{Move: move, Session: session}, tx.Commit()
+	})
 }
 
 // CompleteInPlaceMove records that an in-place Move finished and queues the

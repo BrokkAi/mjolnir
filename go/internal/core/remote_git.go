@@ -1027,17 +1027,18 @@ func parseDefaultBranch(output *CommandOutput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if branch == nil {
-		return "", errors.New("remote did not advertise a symbolic HEAD branch")
-	}
-	if err := validateBranchName(*branch); err != nil {
-		return "", err
-	}
-	if commit == nil {
-		return "", errors.New("remote did not advertise a commit for HEAD")
-	}
-	if !IsObjectID(*commit) {
+	switch {
+	case commit != nil && !IsObjectID(*commit):
 		return "", errors.New("remote advertised an invalid commit id for HEAD")
+	case branch == nil:
+		err = errors.New("remote did not advertise a symbolic HEAD branch")
+	case commit == nil:
+		err = errors.New("remote did not advertise a commit for HEAD")
+	default:
+		err = validateBranchName(*branch)
+	}
+	if err != nil {
+		return "", RefusalPreconditionf("The remote has no usable default branch. Set its default branch to a valid branch with at least one commit.").Wrap(err)
 	}
 	return *branch, nil
 }

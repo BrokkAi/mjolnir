@@ -398,6 +398,21 @@ func environmentColumnText(row []any, index int, name string) (string, error) {
 	return text, nil
 }
 
+func decodeWorkerRuntime(row []any, index int) (*core.TargetRuntimeSettings, error) {
+	if row[index] == nil {
+		return nil, nil
+	}
+	runtime, err := environmentColumnText(row, index, "runtime_json")
+	if err != nil {
+		return nil, err
+	}
+	var settings core.TargetRuntimeSettings
+	if err := json.Unmarshal([]byte(runtime), &settings); err != nil {
+		return nil, fmt.Errorf("read environment worker access: %w", err)
+	}
+	return &settings, nil
+}
+
 func readEnvironmentWorkers(connection Queryer, environmentID string) ([]EnvironmentWorker, error) {
 	return readEnvironmentWorkersWith(connection, environmentID, "machine_id")
 }
@@ -445,16 +460,9 @@ func readEnvironmentWorkersWith(connection Queryer, environmentID, machineColumn
 			TargetTemplateID: templateID,
 			MachineID:        machineID,
 		}
-		if row[11] != nil {
-			runtime, err := environmentColumnText(row, 11, "runtime_json")
-			if err != nil {
-				return nil, err
-			}
-			var settings core.TargetRuntimeSettings
-			if err := json.Unmarshal([]byte(runtime), &settings); err != nil {
-				return nil, fmt.Errorf("read environment worker access: %w", err)
-			}
-			worker.Runtime = &settings
+		worker.Runtime, err = decodeWorkerRuntime(row, 11)
+		if err != nil {
+			return nil, err
 		}
 		workers = append(workers, worker)
 	}

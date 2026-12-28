@@ -59,14 +59,18 @@ func TestAFailedStagingLeavesAWorkerThatReadsTheSettingsBesideIt(t *testing.T) {
 	defer writer.Shutdown()
 	current := workerLaunchReadFile(t, core.FakeWorkerDispatcher())
 	const oldWorker = "worker of release 2.20.0"
-	const publishSettings = "install local worker launch configuration"
+
 	const installWorker = "link shared Mjolnir worker into session"
 	index := 0
 	for _, kind := range []workerstaging.WorkerFilePreparationKind{
 		workerstaging.WorkerFilePreparationInstall,
 		workerstaging.WorkerFilePreparationRefreshProfile,
 	} {
-		for _, failing := range []string{installWorker, publishSettings} {
+		installFile := "install local worker launch configuration"
+		if kind == workerstaging.WorkerFilePreparationRefreshProfile {
+			installFile = "install local worker ownership marker"
+		}
+		for _, failing := range []string{installWorker, installFile} {
 			index++
 			id := strings.Repeat(fmt.Sprint(index), 32)
 			dir := t.TempDir()
@@ -89,7 +93,7 @@ func TestAFailedStagingLeavesAWorkerThatReadsTheSettingsBesideIt(t *testing.T) {
 			workerLaunchMust(t, store.SaveSession(&session))
 			state := workerLaunchValue[core.StateState](t)(store.LoadState())
 
-			worker := filepath.Join(root, "hel")
+			workerPath := filepath.Join(root, "hel")
 			settings := filepath.Join(root, "launch.json")
 			profile := filepath.Join(targets.TargetProfileHome(&backend, id, &codex), "config.toml")
 			oldSettings := fmt.Sprintf(`{"session_id":%q,"run_mode":"harness","harness":"codex","bridge_command":"codex-acp",`+
@@ -97,7 +101,7 @@ func TestAFailedStagingLeavesAWorkerThatReadsTheSettingsBesideIt(t *testing.T) {
 			workerLaunchMust(t, v2_20LaunchError([]byte(oldSettings)))
 			workerLaunchMkdirAll(t, root)
 			workerLaunchMkdirAll(t, filepath.Dir(profile))
-			workerLaunchWriteFile(t, worker, oldWorker)
+			workerLaunchWriteFile(t, workerPath, oldWorker)
 			workerLaunchWriteFile(t, settings, oldSettings)
 			workerLaunchWriteFile(t, profile, "old profile")
 
@@ -124,14 +128,14 @@ func TestAFailedStagingLeavesAWorkerThatReadsTheSettingsBesideIt(t *testing.T) {
 				t.Fatalf("kind %v, %s: settings changed to %s", kind, failing, got)
 			}
 			if failing == installWorker {
-				if got := string(workerLaunchReadFile(t, worker)); got != oldWorker {
+				if got := string(workerLaunchReadFile(t, workerPath)); got != oldWorker {
 					t.Fatalf("kind %v: a failed install changed the worker", kind)
 				}
 				if got := string(workerLaunchReadFile(t, profile)); got != "old profile" {
 					t.Fatalf("kind %v: a failed install changed the profile to %q", kind, got)
 				}
 			} else {
-				if !bytes.Equal(workerLaunchReadFile(t, worker), current) {
+				if !bytes.Equal(workerLaunchReadFile(t, workerPath), current) {
 					t.Fatalf("kind %v: the settings were due before the current worker", kind)
 				}
 				launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(settings))
@@ -142,8 +146,20 @@ func TestAFailedStagingLeavesAWorkerThatReadsTheSettingsBesideIt(t *testing.T) {
 
 			staged, err := stage(false)
 			workerLaunchMust(t, err)
-			if !bytes.Equal(workerLaunchReadFile(t, worker), current) {
+			if !bytes.Equal(workerLaunchReadFile(t, workerPath), current) {
 				t.Fatalf("kind %v, %s: the retry left the old worker", kind, failing)
+			}
+			if kind == workerstaging.WorkerFilePreparationRefreshProfile {
+				if got := string(workerLaunchReadFile(t, settings)); got != oldSettings {
+					t.Fatalf("refresh replaced settings before publication: %s", got)
+				}
+				digest := sha256.Sum256(staged.Settings)
+				result, err := worker.PublishSettingsLaunch(root, 0, "", "worker-owner-refresh", core.WorkerBuildID(), staged.Settings, fmt.Sprintf("%x", digest))
+				workerLaunchMust(t, err)
+				if result != worker.LaunchPublished {
+					t.Fatalf("publish refreshed settings: %v", result)
+				}
+				settings = filepath.Join(root, core.FencedWorkerSettingsFile)
 			}
 			published := workerLaunchReadFile(t, settings)
 			if !bytes.Equal(published, staged.Settings) {

@@ -51,9 +51,7 @@ func dialogAnswers() map[string]coveredAnswer {
 		return dashboard
 	}
 	underSetup := func(d *DashboardState, run func(uint64)) {
-		var generation uint64
-		d.underConfirmations(func() { generation = d.mode.(ModeSetup).generation })
-		run(generation)
+		run(setupDialogMut(d.mode).generation)
 	}
 	web := func(*testing.T) *DashboardState {
 		dashboard := dashboardWithSession(runningSession())
@@ -172,9 +170,7 @@ func dialogAnswers() map[string]coveredAnswer {
 			}
 			return dashboard
 		}, func(d *DashboardState) {
-			var generation uint64
-			d.underConfirmations(func() { generation = d.mode.(ModeSetup).guardianRequest })
-			d.GuardianStatsFinished(generation, core.GuardianStatsResponse{}, failed)
+			d.GuardianStatsFinished(setupDialogMut(d.mode).guardianRequest, core.GuardianStatsResponse{}, failed)
 		}},
 		"welcome: checked": {func(*testing.T) *DashboardState {
 			dashboard := welcomeDashboard()
@@ -261,8 +257,8 @@ func TestDeletingASessionEndsItsPendingResume(t *testing.T) {
 }
 
 // A restart question opens on the dashboard only. It neither replaces what the
-// person has opened since nor waits beneath a failure, whose Settings button
-// would discard it unseen; a notice then says how to ask again.
+// person has opened since nor waits beneath a failure. A notice says how to
+// ask again.
 func TestALateRestartQuestionKeepsWhatIsOpen(t *testing.T) {
 	image := "sha256:next"
 	preview := core.ContainerUpgradePreview{SessionID: "session-1", Available: true, TargetImageID: &image}

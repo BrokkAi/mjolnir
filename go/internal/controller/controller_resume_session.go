@@ -118,7 +118,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 	)
 }
 
-func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operation *core.MoveOperation, machineFingerprint string, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	sessionID := operation.Selection.SessionID
 	if operation.Selection.ProfileID == nil {
 		return core.MaterializedSession{}, errors.New("move profile is unresolved")
@@ -137,8 +137,7 @@ func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operat
 		profileID,
 		targetID,
 		store.SessionResumeOptions{
-			AdditionalMounts:   nil,
-			ResourceAllocation: nil,
+			MachineFingerprint: machineFingerprint,
 			DiscardQueue:       true,
 		},
 		nil,
@@ -364,7 +363,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				settledReload = true
 				changed, err := c.settleCommittedInPlaceReload(sessionID, executor)
 				if err != nil {
-					return none, c.settleRepairFailure(sessionID, err)
+					return none, c.settleRepairFailure(sessionID, executor, err)
 				}
 				if changed {
 					previous = *c.State.Sessions.GetShared(sessionID)
@@ -376,7 +375,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					observation = resumeObservationOf(condition)
 					selection, err = selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(), pinnedGeneration)
 					if err != nil {
-						return none, c.settleRepairFailure(sessionID, err)
+						return none, c.settleRepairFailure(sessionID, executor, err)
 					}
 					selectedSource = selection.Source
 				}
@@ -386,7 +385,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if observation.repairsInPlace() && !live && !(awaitingReload && retainedContainerMissing) {
 				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
 					if settledReload {
-						return none, c.settleRepairFailure(sessionID, err)
+						return none, c.settleRepairFailure(sessionID, executor, err)
 					}
 					return none, err
 				}
@@ -1126,6 +1125,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, errors.New("resume target disappeared")
 	}
 	runtimeSettings := core.TargetRuntimeSettingsFromTemplateWithGuardian(resumeTemplate, c.Config.Guardian)
+	runtimeSettings.MachineFingerprint = options.MachineFingerprint
 	record.TargetRuntime = &runtimeSettings
 	if machineID, ok := c.Config.TemplateMachineID(targetID); ok {
 		record.MachineID = &machineID

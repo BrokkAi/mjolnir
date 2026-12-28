@@ -134,6 +134,21 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 	}
 }
 
+// confirmUpgradeSource reports whether the container under the plan's name is
+// still its confirmed source. Until the upgrade commits nothing can replace
+// the container without that source, so its loss ends the upgrade while it
+// can still be cancelled, before anything runs in whatever now has the name.
+func confirmUpgradeSource(plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) (bool, error) {
+	source, err := plan.SourceIsCurrent(executor)
+	if err != nil {
+		return false, err
+	}
+	if !source && !committed {
+		return false, store.ContainerUpgradeSourceMissing()
+	}
+	return source, nil
+}
+
 // One pass of the retry loop in [`Controller::upgrade_container_worker`]: the
 // worker permit, the idle reservation and the replacement. Nested in
 // `upgrade_container_worker` in Rust (the `owner.scope(async { .. })` block).
@@ -148,7 +163,7 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err := owner.VerifyTarget(target); err != nil {
 		return false, err
 	}
-	source, err := plan.SourceIsCurrent(executor)
+	source, err := confirmUpgradeSource(plan, recovering, executor)
 	if err != nil {
 		return false, err
 	}
@@ -180,7 +195,9 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		}
 		if strings.TrimSpace(string(liveness.Stdout)) == "dead" {
 			if !recovering {
-				return false, errors.New("the source worker is unavailable; Restart agent before requesting a container upgrade")
+				// Restart agent is not offered while this upgrade is retained,
+				// and needs a live worker anyway.
+				return false, core.RefusalPreconditionf("The agent's worker is not running, so the container was not upgraded. Cancel this upgrade and wait for Mjolnir to reconnect the agent, or Resume the session if it failed. Then upgrade the container again.").Final()
 			}
 		} else {
 			handle, err := whileUpgradeActive(ctx, executor, func(ctx context.Context) (*sessionruntime.ManagedSessionHandle, error) {
@@ -310,7 +327,11 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
 		return false, err
 	}
-	if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
+	receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	if err := c.settleWorkerRestart(owner, connection.Snapshot(), receipt); err != nil {
 		return false, err
 	}
 	if lease != nil {
@@ -579,11 +600,11 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	}
 	// Only the recreated container can show which account the Move committed.
 	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	record = *c.State.Sessions.GetShared(sessionID)
 	if err := accountHolds.Refusal(record.LastProfile); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {

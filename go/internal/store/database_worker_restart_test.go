@@ -155,7 +155,7 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		} else if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
 			return err
 		}
-		_, err = ActivateWorkerRestart(ctx, record.ID, intent.OperationID)
+		_, err = ActivateWorkerRestart(ctx, record.ID, intent.OperationID, &core.RelayOperationalState{NativeSessionID: new("destination-thread")}, nil)
 		return err
 	}
 	mustRestart := func(record *core.SessionRecord, unpark bool) {
@@ -170,22 +170,30 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 			t.Fatalf("restart %s (unpark %v) must wait for the upgrade: %v", record.ID, unpark, err)
 		}
 	}
-	ownsTarget := func(record *core.SessionRecord) bool {
+	ownership := func(record *core.SessionRecord) (recorded, committed bool) {
 		t.Helper()
-		owned, err := ContainerUpgradeOwnsTarget(record.ID)
+		recorded, err := ContainerUpgradeRecorded(record.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return owned
+		committed, err = ContainerReplacementCommitted(record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recorded, committed
 	}
 
 	beginUpgrade(&parent)
-	if !ownsTarget(&borrowed) {
-		t.Fatal("the parent's upgrade must own the borrowed child's target")
+	if recorded, committed := ownership(&borrowed); !recorded || committed {
+		t.Fatalf("borrowed child under the parent's pending upgrade: recorded %v, committed %v; want true, false", recorded, committed)
 	}
-	if ownsTarget(&owned) {
-		t.Fatal("the parent's upgrade must not own the owned environment")
+	if recorded, _ := ownership(&owned); recorded {
+		t.Fatal("the parent's upgrade must not reach the owned environment")
 	}
+	// Until the upgrade commits it has not touched the container, so a peer's
+	// worker may start: an upgrade waiting for that peer must not also stop
+	// it from restarting.
+	mustRestart(&borrowed, false)
 	// A parked worker may wake before commit. The resulting running peer
 	// prevents the upgrade from crossing into recreation.
 	mustRestart(&borrowed, true)
@@ -204,6 +212,9 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 	}
 	if !commitUpgrade(&parent) {
 		t.Fatal("the upgrade must commit once its peers are parked")
+	}
+	if _, committed := ownership(&borrowed); !committed {
+		t.Fatal("the parent's committed upgrade must own the borrowed child's target")
 	}
 	mustRestart(&parent, false)
 	refusedRestart(&borrowed, true)
@@ -504,11 +515,11 @@ func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
 		make func(owner *WorkerPermit, record *core.SessionRecord) error
 	}{
 		{"ready", func(owner *WorkerPermit, record *core.SessionRecord) error {
-			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)})
+			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)}, nil)
 			return err
 		}},
 		{"preparation-failed", func(owner *WorkerPermit, record *core.SessionRecord) error {
-			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)})
+			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)}, nil)
 			return err
 		}},
 		{"startup-failed", func(_ *WorkerPermit, record *core.SessionRecord) error {
@@ -810,7 +821,7 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	}
 	activate := func(want core.WorkerAWS) {
 		t.Helper()
-		got, err := ActivateWorkerRestart(ctx, id, op)
+		got, err := ActivateWorkerRestart(ctx, id, op, &core.RelayOperationalState{NativeSessionID: new("destination-thread")}, nil)
 		must(err)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("activation = %+v, want %+v", got, want)

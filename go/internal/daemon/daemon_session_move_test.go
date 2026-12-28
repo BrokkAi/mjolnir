@@ -759,7 +759,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 					// settling workerlessly, while explicit without-checkpoint suspend still
 					// cleans up without tripping interrupted Move recovery.
 					parked := movesLoadSession(t, id)
-					if daemonCloseRoute(&parked, true) != closeRouteGraceful {
+					if controller.CloseRouteFor(&parked, true) != controller.CloseRouteGraceful {
 						t.Fatal("a placed Parked owner does not close gracefully")
 					}
 					err := movesBounded(t, "the suspend without a checkpoint", func(ctx context.Context) error {

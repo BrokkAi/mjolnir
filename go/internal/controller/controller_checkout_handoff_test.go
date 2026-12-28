@@ -302,7 +302,16 @@ func TestResumeRepairDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
 		_, root, err := f.controller.workerPlacement(f.ctx, f.id)
 		requireNoError(t, err)
 		f.retainWorker(t, root)
+		original := "worker exited unexpectedly"
+		f.before.State = core.SessionStateError
+		f.before.LastError = &original
+		requireNoError(t, store.SaveLifecycleSession(f.before))
 		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, false, f.executor, nil, LifecycleWorker{}, nil)
+		after, loadErr := store.LoadSessionRecord(f.id)
+		requireNoError(t, loadErr)
+		if !optionalStringsEqual(after.LastError, f.before.LastError) || after.State != f.before.State || after.UpdatedAt != f.before.UpdatedAt {
+			t.Errorf("handoff changed repair record to state=%v updated=%s error=%q", after.State, after.UpdatedAt, optionalString(after.LastError))
+		}
 		return err
 	})
 }
