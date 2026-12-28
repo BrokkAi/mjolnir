@@ -5,6 +5,7 @@ package workerlaunch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -183,10 +185,14 @@ func TestClaudeInstallOverExistingLogin(t *testing.T) {
 		name                  string
 		profileEnv, targetEnv map[string]string
 		wantLogin             bool
+		switchTo              string
 	}{
-		{"profile", bedrock, nil, false},
-		{"target", nil, bedrock, false},
-		{"native", nil, nil, true},
+		{"profile", bedrock, nil, false, ""},
+		{"target", nil, bedrock, false, ""},
+		{"native", nil, nil, true, ""},
+		{"recovery-bedrock", nil, nil, true, "CLAUDE_CODE_USE_BEDROCK"},
+		{"recovery-vertex", nil, nil, true, "CLAUDE_CODE_USE_VERTEX"},
+		{"recovery-foundry", nil, nil, true, "CLAUDE_CODE_USE_FOUNDRY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := strings.Repeat(fmt.Sprint(i+1), 32)
@@ -229,6 +235,29 @@ func TestClaudeInstallOverExistingLogin(t *testing.T) {
 				}
 			} else if !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("Bedrock install left login %s (read error %v)", data, err)
+			}
+			if tc.switchTo == "" {
+				return
+			}
+
+			// Recovery and idle upgrades publish new settings without staging
+			// the profile again. Start with the real native login installed above.
+			profile.Environment = core.EnvironmentFromMap(map[string]string{tc.switchTo: "1"})
+			config.Profiles["claude"] = profile
+			launch := workerLaunchValue[core.WorkerLaunchConfig](t)(WorkerLaunchConfigForMove(&config, &state, id, &backend, nil))
+			if launch.Environment[tc.switchTo] != "1" {
+				t.Fatalf("missing %s in recovery settings", tc.switchTo)
+			}
+			refresh, err := workerstaging.WorkerLaunchRefreshPlan(&backend, id, &launch)
+			workerLaunchMust(t, err)
+			digest := sha256.Sum256(refresh.Settings)
+			result, err := worker.PublishSettingsLaunch(root, 0, "", "worker-owner-recovery", core.WorkerBuildID(), refresh.Settings, fmt.Sprintf("%x", digest))
+			workerLaunchMust(t, err)
+			if result != worker.LaunchPublished {
+				t.Fatalf("publish recovery settings: %v", result)
+			}
+			if after, err := os.ReadFile(login); err != nil || !bytes.Equal(after, data) {
+				t.Errorf("%s recovery publication changed native login (read error %v)", tc.switchTo, err)
 			}
 		})
 	}
