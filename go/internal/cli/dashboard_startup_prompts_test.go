@@ -118,7 +118,7 @@ func standbyDraft(t *testing.T, dashboard *tui.DashboardState, sessionID string)
 	return draft
 }
 
-func TestDurableStartupReceiptsSettleWithoutRestoringLocalCopies(t *testing.T) {
+func TestStartupReceiptsRestoreOnlyLegacyRefusals(t *testing.T) {
 	config := core.DefaultConfig()
 	dashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	reference, err := core.NewAttachmentRef([]byte("\x89PNG\r\n\x1a\ninstalled"), "image/png", 2, 2)
@@ -272,14 +272,30 @@ func TestDurableStartupReceiptsSettleWithoutRestoringLocalCopies(t *testing.T) {
 		},
 	}
 	chats := map[string]*chat.ActiveChat{}
+	t.Run("legacy receipt resumed after delayed first save erased shared seed", func(t *testing.T) {
+		// A late terminal save cleared the old daemon's session draft.
+		// Resume with only the terminal's newer text and retry receipt.
+		owner := standbyComposer("session", &config)
+		owner.SetDraft(saved)
+		retry := owner.StartupRetryPrompts()[0]
+		d := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+		d.AdoptStandbyComposer("session", owner.TakeLiveComposer())
+		resumed := startupPrompts{mailboxes: map[string]*sessionMailbox{"session": heldMailbox()}}
+		resumed.resume(namedSession{id: "session"}, retry.Prompt, retry.InheritedDraft, updates, tracker)
+		resumed.applyOutcomes("session", outcomes, d, nil)
+		if got := standbyDraft(t, d, "session"); got != recoveredBefore {
+			t.Fatalf("resumed legacy refusal lost the merged draft: %q", got)
+		}
+	})
+
 	pending.applyOutcomes("session", outcomes, dashboard, chats)
 	recovered := standbyDraft(t, dashboard, "session")
 	pending.applyOutcomes("session", outcomes, dashboard, chats)
 	if got := standbyDraft(t, dashboard, "session"); got != recovered {
 		t.Fatalf("second refusal changed the draft to %q", got)
 	}
-	if recovered != "newer text" {
-		t.Fatalf("historical refusal changed the local draft to %q", recovered)
+	if recovered != recoveredBefore {
+		t.Fatalf("legacy refusal did not restore the original text and image exactly once: %q", recovered)
 	}
 	if previews := dashboard.StandbyStartupPrompts("session"); len(previews) != 0 {
 		t.Fatalf("startup previews = %#v", previews)
@@ -374,13 +390,13 @@ func TestQuickReplySettlement(t *testing.T) {
 							wantNotice = "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: " + reason
 						case "merged":
 							outcome = wiretypes.StartupPromptOutcomeRefused{Reason: reason, EncodedDraft: prompt.Payload.EncodeDraft()}
-							wantNotice = "Queued prompt for session " + dashboard.SessionNoticeTitle(sessionID) + " returned to the draft: " + reason
 						}
 						pending.applyOutcomes(sessionID, map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, nil)
 					}
 					if !promptSettled(&pending, sessionID, prompt.CommandID) {
 						t.Fatal("the quick reply must settle")
 					}
+					restore := result == "unadmitted" || result == "merged"
 					saved, _ := dashboard.StandbyPromptDraft(sessionID)
 					decoded, err := chat.PromptPayloadDecodeDraft(saved)
 					if err != nil {
@@ -390,16 +406,16 @@ func TestQuickReplySettlement(t *testing.T) {
 					switch {
 					case occupied:
 						want = "Keep the real composer"
-					case result == "unadmitted" && cardGone:
+					case restore && cardGone:
 						want = "Quick response"
 					}
 					if decoded.Text != want {
 						t.Fatalf("cardGone=%v occupied=%v: draft %q, want %q", cardGone, occupied, decoded.Text, want)
 					}
 					history := notices.History()
-					if result == "unadmitted" {
+					if restore {
 						if len(history) == 0 || !history[0].Failure || !strings.Contains(history[0].Text, reason) || !strings.Contains(history[0].Text, "Quick response") {
-							t.Fatalf("missing unsent reply in failure notice: %#v", history)
+							t.Errorf("missing unsent reply in failure notice: %#v", history)
 						}
 					} else if wantNotice != "" {
 						if len(history) == 0 || !history[0].Failure || history[0].Text != wantNotice {
@@ -410,7 +426,7 @@ func TestQuickReplySettlement(t *testing.T) {
 						continue
 					}
 					next := dashboard.HandleKey(pressKey(tea.KeyEnter))
-					if result == "unadmitted" {
+					if restore {
 						again, ok := next.(tui.DashboardActionNotificationReply)
 						if !ok || again.Prompt.Payload.Text != "Quick response" {
 							t.Fatalf("expected retryable quick reply, got %#v", next)
@@ -424,7 +440,7 @@ func TestQuickReplySettlement(t *testing.T) {
 	}
 }
 
-func TestRecalledStartupPromptDurableRefusalKeepsOnlyNewEdits(t *testing.T) {
+func TestRecalledStartupPromptKeepsEditsAndLegacyInput(t *testing.T) {
 	config := core.DefaultConfig()
 	for _, encoded := range []string{"", "edit me"} {
 		for _, edit := range []string{"", " now"} {
@@ -447,7 +463,7 @@ func TestRecalledStartupPromptDurableRefusalKeepsOnlyNewEdits(t *testing.T) {
 				prompt.CommandID: wiretypes.StartupPromptOutcomeRefused{EncodedDraft: encoded, Reason: "not sent"},
 			}, dashboard, nil)
 			want := ""
-			if edit != "" {
+			if encoded != "" || edit != "" {
 				want = "edit me" + edit
 			}
 			if got := standbyDraft(t, dashboard, "session"); got != want {

@@ -537,7 +537,7 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unboun
 }
 
 // retainUnconfirmed saves outstanding prompts on close. Only waiting prompts
-// can be queued again. An admission failure is saved as unsent input.
+// can be queued again. A local recovery is saved as unsent input.
 func (p *startupPrompts) retainUnconfirmed(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
 	for _, sessionID := range p.sortedPending() {
 		entries := p.pending[sessionID]
@@ -934,15 +934,16 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 		prompt := waiting.prompt
 		switch outcome := outcome.(type) {
 		case wiretypes.StartupPromptOutcomeRefused:
-			// The daemon saved the input before publishing this outcome.
-			// Older receipts name a merge into the session draft.
-			dashboard.NotificationReplySaved(sessionID, commandID)
 			reason := outcome.ReasonIn(l10n.Current())
-			if outcome.EncodedDraft == "" {
-				dashboard.SetFailureNotice(l10n.F("Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", reason))
-			} else {
-				dashboard.SetFailureNotice(l10n.F("Queued prompt for session %s returned to the draft: %s", dashboard.SessionNoticeTitle(sessionID), reason))
+			if outcome.EncodedDraft != "" {
+				// A late terminal save can erase a pre-upgrade merge into
+				// the session draft. Keep the terminal's recovery path.
+				p.refuse(sessionID, waiting, reason, dashboard, chats)
+				continue
 			}
+			// The daemon saved a detached draft before issuing this receipt.
+			dashboard.NotificationReplySaved(sessionID, commandID)
+			dashboard.SetFailureNotice(l10n.F("Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", reason))
 		case wiretypes.StartupPromptOutcomeAccepted:
 			finishNotificationReply(dashboard, chats, sessionID, &prompt, nil)
 		case wiretypes.StartupPromptOutcomeWithdrawn:
@@ -974,8 +975,8 @@ func (p *startupPrompts) settleInComposer(sessionID, commandID string, dashboard
 	p.settle(sessionID, commandID)
 }
 
-// refuse returns a prompt the daemon never took. The terminal still owns
-// its only copy, even if it will not fit in the composer yet.
+// refuse preserves the terminal's copy when the daemon has no reliable
+// draft, even if the input will not fit in the composer yet.
 func (p *startupPrompts) refuse(sessionID string, waiting *trackedPromptWaiting, reason string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
 	prompt := waiting.prompt
 	if finishNotificationReply(dashboard, chats, sessionID, &prompt, errors.New(reason)) {
