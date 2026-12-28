@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -622,7 +624,7 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 	replacement := backend.WithProfileCatalog(catalog)
 	for _, discover := range []func(context.Context) (accounts.SubagentCandidates, error){
 		func(ctx context.Context) (accounts.SubagentCandidates, error) {
-			return replacement.SessionProfileCandidates(ctx, server.CandidateHost{}, []core.HarnessKind{core.HarnessKindCodex})
+			return replacement.SessionProfileCandidates(ctx, server.CandidateHost{}, server.SessionProfileFilter{Harnesses: []core.HarnessKind{core.HarnessKindCodex}})
 		},
 		func(ctx context.Context) (accounts.SubagentCandidates, error) {
 			return replacement.SubagentCandidates(ctx, server.CandidateHost{}, []core.HarnessKind{core.HarnessKindCodex})
@@ -637,9 +639,66 @@ func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	_, _ = replacement.SessionProfileCandidates(ctx, server.CandidateHost{}, nil)
+	_, _ = replacement.SessionProfileCandidates(ctx, server.CandidateHost{}, server.SessionProfileFilter{})
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatal("unconstrained discovery did not wait for blocked profile")
 	}
 
+}
+
+// A provider placement discovers only its pool, so a stuck probe for
+// another provider's profile of the same harness cannot hold it.
+func TestProviderPlacementFiltersBeforeProbe(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := selectionBackend(t, sameModels)
+	config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{{ID: "selected", Kind: core.HarnessKindCodex}, {ID: "other", Kind: core.HarnessKindCodex}})
+	profile := config.Profiles["selected"]
+	profile.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{"CODEX_API_KEY": core.EnvironmentValueLiteral{Value: "test-key"}})
+	config.Profiles["selected"] = profile
+	other := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	if err := os.WriteFile(filepath.Join(other.Home, "config.toml"), []byte(`model_provider = "ollama"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config.Profiles["other"] = other
+	if _, ok := other.QuotaProvider().LaunchPreferenceKey(); !ok || other.QuotaProvider() == profile.QuotaProvider() {
+		t.Fatalf("unexpected provider %v", other.QuotaProvider())
+	}
+	base := modelsProbe(map[string][]string{"selected": {"luna"}, "other": {"luna"}})
+	release := make(chan struct{})
+	defer close(release)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(id string) profilecatalog.ProbeRun {
+		if id == "other" {
+			return func(ctx context.Context) (core.ProfileConfig, error) {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return core.ProfileConfig{}, ctx.Err()
+				}
+				return base(id)(ctx)
+			}
+		}
+		return base(id)
+	})
+	exports.config = config
+	catalog.Sync(&config)
+	replacement := backend.WithProfileCatalog(catalog)
+	for _, name := range []string{"provider", "provider_of_profile"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			var selected server.ProviderSessionSelection
+			var err error
+			if name == "provider" {
+				selected, err = server.ResolveProviderSessionSelection(ctx, &replacement, &config, profile.QuotaProvider(), nil, server.CandidateHost{})
+			} else {
+				selected, _, err = server.ResolveCopiedSessionPlacement(ctx, &replacement, &config, "selected", nil, server.CandidateHost{})
+			}
+			defer selected.Reservation.Release()
+			if err != nil || selected.ProfileID != "selected" || ctx.Err() != nil {
+				t.Fatalf("placement = %q, %v, context %v", selected.ProfileID, err, ctx.Err())
+			}
+		})
+	}
 }
