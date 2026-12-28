@@ -305,7 +305,7 @@ func phoneCommands(session *server.ViewerSession, operational *core.RelayOperati
 			command("plan", "toggle plan mode", argument("message")),
 			command("implement", "leave plan mode and implement", argument("instruction")))
 	}
-	if session.Capabilities.StartReview || session.TurnReview != nil {
+	if session.Capabilities.Prompt || session.Capabilities.StartReview || session.TurnReview != nil {
 		commands = append(commands, command("review", "review the finished turn now, or report how review is configured", argument("status")))
 	}
 	// These names are handled by Mjolnir even when the corresponding control

@@ -135,7 +135,6 @@ func TestOnlyAStoppedSubAgentCanReadItsHistory(t *testing.T) {
 
 func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t *testing.T) {
 	controllerArg := controllerWithProfiles("claude")
-	controllerArg.Config.Review.Reviewers = []core.SubagentChoice{{Model: "reviewer"}}
 	record := phoneSessionS1("session-1", 0)
 	record.HarnessKind = core.HarnessKindClaude
 	record.LastProfile = "claude"
@@ -187,6 +186,20 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 		views.sessions = fixtureRuntimeSessionsS1(operational, materializedActivity)
 		return viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
+	// Status remains discoverable even when a new review cannot start.
+	controllerArg.Config.Review.Reviewers = nil
+	withoutReviewers := firstViewerRow(t, project(operational))
+	if !withoutReviewers.Capabilities.Prompt || withoutReviewers.Capabilities.StartReview || withoutReviewers.TurnReview != nil {
+		t.Fatal("expected a promptable session without a review or reviewers")
+	}
+	if !slices.ContainsFunc(withoutReviewers.AvailableCommands, func(command server.ViewerMjCommand) bool {
+		return command.Name == "review" && command.Source == server.ViewerCommandSourceMj &&
+			command.Argument != nil && *command.Argument == "status"
+	}) {
+		t.Fatal("/review status is missing for a promptable session without reviewers")
+	}
+
+	controllerArg.Config.Review.Reviewers = []core.SubagentChoice{{Model: "reviewer"}}
 	snapshot := project(operational)
 	session := firstViewerRow(t, snapshot)
 

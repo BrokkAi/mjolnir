@@ -172,6 +172,12 @@
       "name": "detach",
       "description": "leave the conversation without stopping the worker",
       "source": "mj"
+    },
+    {
+      "name": "review",
+      "description": "review the finished turn now, or report how review is configured",
+      "source": "mj",
+      "argument": "status"
     }
   ],
   "capabilities": {
@@ -296,11 +302,11 @@
       "state": "idle"
     },
     "activity": "<relative activity clock>",
-    "available_commands_ref": "295935a75dc1d85a",
+    "available_commands_ref": "20ccb1ff18326783",
     "compatible_resume_targets_ref": "be0135ab881b9218"
   },
   "interned": {
-    "295935a75dc1d85a": [
+    "20ccb1ff18326783": [
       {
         "name": "help",
         "description": "show available Mjolnir and agent commands",
@@ -310,6 +316,12 @@
         "name": "detach",
         "description": "leave the conversation without stopping the worker",
         "source": "mj"
+      },
+      {
+        "name": "review",
+        "description": "review the finished turn now, or report how review is configured",
+        "source": "mj",
+        "argument": "status"
       }
     ],
     "bcf4646c4eef3f11": {
@@ -429,6 +441,12 @@
       "name": "detach",
       "description": "leave the conversation without stopping the worker",
       "source": "mj"
+    },
+    {
+      "name": "review",
+      "description": "review the finished turn now, or report how review is configured",
+      "source": "mj",
+      "argument": "status"
     }
   ],
   "capabilities": {
@@ -540,11 +558,11 @@
         "since_ms": 1000
       },
       "activity": "<relative activity clock>",
-      "available_commands_ref": "295935a75dc1d85a",
+      "available_commands_ref": "20ccb1ff18326783",
       "compatible_resume_targets_ref": "be0135ab881b9218"
     },
     "interned": {
-      "295935a75dc1d85a": [
+      "20ccb1ff18326783": [
         {
           "name": "help",
           "description": "show available Mjolnir and agent commands",
@@ -554,6 +572,12 @@
           "name": "detach",
           "description": "leave the conversation without stopping the worker",
           "source": "mj"
+        },
+        {
+          "name": "review",
+          "description": "review the finished turn now, or report how review is configured",
+          "source": "mj",
+          "argument": "status"
         }
       ],
       "ac3e08c06c2a1265": {
@@ -670,11 +694,11 @@
         "since_ms": 1000
       },
       "activity": "<relative activity clock>",
-      "available_commands_ref": "295935a75dc1d85a",
+      "available_commands_ref": "20ccb1ff18326783",
       "compatible_resume_targets_ref": "be0135ab881b9218"
     },
     "interned": {
-      "295935a75dc1d85a": [
+      "20ccb1ff18326783": [
         {
           "name": "help",
           "description": "show available Mjolnir and agent commands",
@@ -684,6 +708,12 @@
           "name": "detach",
           "description": "leave the conversation without stopping the worker",
           "source": "mj"
+        },
+        {
+          "name": "review",
+          "description": "review the finished turn now, or report how review is configured",
+          "source": "mj",
+          "argument": "status"
         }
       ],
       "ac3e08c06c2a1265": {
@@ -805,6 +835,12 @@
         "name": "detach",
         "description": "leave the conversation without stopping the worker",
         "source": "mj"
+      },
+      {
+        "name": "review",
+        "description": "review the finished turn now, or report how review is configured",
+        "source": "mj",
+        "argument": "status"
       }
     ],
     "capabilities": {
@@ -922,6 +958,12 @@
         "name": "detach",
         "description": "leave the conversation without stopping the worker",
         "source": "mj"
+      },
+      {
+        "name": "review",
+        "description": "review the finished turn now, or report how review is configured",
+        "source": "mj",
+        "argument": "status"
       }
     ],
     "capabilities": {
@@ -1038,6 +1080,12 @@
       "name": "detach",
       "description": "leave the conversation without stopping the worker",
       "source": "mj"
+    },
+    {
+      "name": "review",
+      "description": "review the finished turn now, or report how review is configured",
+      "source": "mj",
+      "argument": "status"
     }
   ],
   "capabilities": {

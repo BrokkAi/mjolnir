@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // slashCommandName is the command name when text is shaped like a slash
@@ -1014,7 +1015,6 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 	case localCommandReview:
 		c.RecordPromptHistory(prompt)
 		c.clearInput()
-		review := c.ReviewConfig()
 		switch textASCIILower(strings.TrimSpace(args)) {
 		case "":
 			// Bare `/review` reviews committed work, whether or not
@@ -1027,11 +1027,17 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			c.SetNotice(l10n.T("review runs before push when reviewers are set in Settings › Code Review"))
 			return ChatActionNone{}
 		case "status":
-			if reason := c.startReviewReason(); reason != nil {
+			reason := c.startReviewReason()
+			if c.startReview == wiretypes.SessionOfferPlainDirectory && reason != nil {
 				c.SetNotice(reason.In(l10n.Current()))
-			} else {
-				c.SetNotice(ReviewStatusLine(&review, c.hasTurnReview()))
+				return ChatActionNone{}
 			}
+			review := c.ReviewConfig()
+			status := ReviewStatusLine(&review, c.hasTurnReview())
+			if reason != nil {
+				status += FooterSeparator() + reason.In(l10n.Current())
+			}
+			c.SetNotice(status)
 			return ChatActionNone{}
 		}
 		c.SetNotice(l10n.T("usage: /review [status]"))

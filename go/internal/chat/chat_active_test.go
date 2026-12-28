@@ -1228,6 +1228,40 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 	}
 }
 
+func TestReviewStatusKeepsOpenReviewAlongsideStartRefusal(t *testing.T) {
+	fixture := client.NewReplacementSessionTestFixture("session-review-refusal", 89)
+	review := core.ReviewConfig{Reviewers: []core.SubagentChoice{
+		{Model: "gpt-6-terra"},
+		{Model: "gpt-6-sol"},
+	}}
+	sessionContext := chatContext("session-review-refusal", nil)
+	sessionContext.Config.Review = review
+	active := activeOpenChat(t, fixture.Stopped, sessionContext, fixture.Control, SessionHeaderIdentity{}, "")
+	active.setTurnReviews([]wiretypes.RuntimeReviewView{
+		activeLaunchingReview("review-1", []string{"/workspace/repo"}, "reviewers are starting"),
+	})
+
+	for _, offer := range []wiretypes.SessionOffer{
+		wiretypes.SessionOfferTransitioning,
+		wiretypes.SessionOfferWorkerUnavailable,
+	} {
+		active.SetStartReviewOffer(offer)
+		active.restoreDraft("/review status")
+		active.submitDraft()
+		want := ReviewStatusLine(&review, true) + FooterSeparator() + offer.ReviewReason().In(l10n.Current())
+		if got, _ := active.Notice(); got != want {
+			t.Errorf("/review status with offer %v = %q, want localized reason %q", offer, got, want)
+		}
+	}
+
+	active.SetStartReviewOffer(wiretypes.SessionOfferReady)
+	active.restoreDraft("/review status")
+	active.submitDraft()
+	if got, _ := active.Notice(); got != ReviewStatusLine(&review, true) {
+		t.Fatalf("/review status when ready = %q, want review status %q", got, ReviewStatusLine(&review, true))
+	}
+}
+
 // TestARecordedCheckpointErrorReachesTheNoticeWhenTheChatOpens: a failed
 // recovery copy is the one thing the user has to see on opening the session,
 // so it is raised after the connection notice a cold open also sets: a notice
