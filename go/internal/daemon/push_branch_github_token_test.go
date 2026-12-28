@@ -588,8 +588,35 @@ echo '{"remote":"origin","branch":"topic"}'
 	}
 
 	feedWithOwner(state, func(owner *runtimeStateOwner) { delete(owner.lifecycle, session.ID) })
+	committed, err := store.SubscribeCommittedState()
+	liveMust(t, err)
+	state.committed = committed
+	session.State = core.SessionStateError
+	liveMust(t, store.SaveLifecycleSession(&session))
 	_, err = backend.PushBranch(t.Context(), session.ID, "topic", true)
 	liveMust(t, err)
 	_, err = os.Stat(pushed)
 	liveMust(t, err)
+	liveMust(t, os.Remove(pushed))
+
+	move := retainedStartupTestMove(&session)
+	move.SourceTarget = session.Target
+	liveMust(t, store.SaveMoveOperation(&move))
+	_, err = store.BeginSessionDestroy(session.ID)
+	liveMust(t, err)
+	session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	liveMust(t, store.SaveLifecycleSession(&session))
+	snapshot := withOwner(state, (*runtimeStateOwner).committed)
+	hold, _ := snapshot.RecoveryHolds.Get(session.ID)
+	if active := snapshot.Moves.GetShared(session.ID); active == nil || !active.IsActive() || !hold.DestroyOnly() {
+		t.Fatalf("expected retained active Move and Destroy-only hold, got %v and %v", active, hold)
+	}
+	want, _ := hold.Refusal(session.ID, nil)
+	_, err = backend.PushBranch(t.Context(), session.ID, "topic", true)
+	if reason, refused := exportErrorReason(t, err); !refused || reason != want.Message() {
+		t.Errorf("expected %v, got %v", want, err)
+	}
+	if _, err := os.Stat(pushed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no worker push during Destroy recovery, stat = %v", err)
+	}
 }

@@ -2017,6 +2017,7 @@
     "Destroy": "Détruire",
     "Destroy an untracked managed resource after exact-ID confirmation": "Détruire une ressource gérée non suivie après confirmation de l'ID exact",
     "Destroy each session once its turn has stopped, for a scheduler that takes its answer from the turn and wants nothing left behind": "Détruire chaque session une fois son tour arrêté, pour un planificateur qui tire sa réponse du tour et ne veut rien laisser derrière lui",
+    "Destroy has already begun. Finish removing this session with `mj destroy --session %s`.": "L'opération de destruction a déjà commencé. Terminez de supprimer cette session avec `mj destroy --session %s`.",
     "Destroy session": "Détruire la session",
     "Destroy session…": "Détruire la session…",
     "Destroyed %s.": "%s détruite.",

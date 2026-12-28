@@ -248,7 +248,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	if d.resumeInProgress(verdict) {
 		return DashboardActionNone{}
 	}
-	if refusal := upgradeRecoveryRefusal(sessionID, verdict); refusal != "" {
+	if refusal := recoveryRefusal(sessionID, verdict); refusal != "" {
 		d.notices.Set(refusal)
 		return DashboardActionNone{}
 	}

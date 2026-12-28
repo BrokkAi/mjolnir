@@ -8,7 +8,7 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
-import { blockedByContainerUpgrade, containerUpgradeHoldText, containerUpgradeInProgress } from '../lifecycle/ContainerUpgradeHold';
+import { hasRecoveryHold, recoveryProgressText } from '../lifecycle/ContainerUpgradeHold';
 
 // A question can appear under a different session from the one that holds it.
 export function priorityTargetSessionId(item: PriorityItem): string {
@@ -75,8 +75,9 @@ export function badgeTone(badge: InboxBadge): string {
 
 /** Live status label for Decisions session headers and card metadata. */
 export function decisionSessionStatusLabel(row: SessionRow, suspended: boolean | undefined, suspendedLabel: string): string {
-  if (containerUpgradeInProgress(row)) return containerUpgradeHoldText(row)!;
-  if (blockedByContainerUpgrade(row)) return t('Failed');
+  const progress = recoveryProgressText(row);
+  if (progress !== null) return progress;
+  if (hasRecoveryHold(row)) return t('Failed');
   return suspended ? suspendedLabel : liveSessionStatusLabel(row);
 }
 
@@ -124,8 +125,8 @@ export function openRouteFor(row: SessionRow): 'conversation' | 'resume' {
 
 /** The label of the button that opens the resume screen for `row`. */
 export function resumeRouteLabel(row: SessionRow): string {
-  if (containerUpgradeInProgress(row)) return t('Details');
-  return blockedByContainerUpgrade(row) ? t('Recovery options') : t('Resume');
+  if (recoveryProgressText(row) !== null) return t('Details');
+  return hasRecoveryHold(row) ? t('Recovery options') : t('Resume');
 }
 
 export function priorityDestination(row: SessionRow) {

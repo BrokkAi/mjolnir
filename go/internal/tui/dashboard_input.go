@@ -821,9 +821,9 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 	return nil
 }
 
-// A failed upgrade owns Enter and its row hint even if the profile is missing.
+// A recovery hold owns Enter and its row hint even if the profile is missing.
 func (d *DashboardState) configurationRepairIssue(session *core.SessionRecord) (string, bool) {
-	if d.verdict(session.ID).ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+	if d.verdict(session.ID).RecoveryHold() != core.RecoveryHoldNone {
 		return "", false
 	}
 	return d.state.Get().ConfigurationIssue(session, d.config.Get())
@@ -900,15 +900,15 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		d.notices.Set(l10n.F("%s is in progress; select another session while it completes.", transition.Label()))
 		return DashboardActionNone{}
 	}
-	if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+	if hold := verdict.RecoveryHold(); hold != core.RecoveryHoldNone {
 		if d.resumeInProgress(verdict) {
 			return DashboardActionNone{}
 		}
 		dialog := d.confirmDialog(ConfirmationRecoverFailed{
 			SessionID:    session.ID,
 			Error:        session.LastError,
-			Refusal:      upgradeRecoveryRefusal(session.ID, verdict),
-			DestroyOnly:  verdict.ContainerUpgrade == core.ContainerUpgradeDispositionHeld,
+			Refusal:      recoveryRefusal(session.ID, verdict),
+			DestroyOnly:  hold.DestroyOnly(),
 			RetryUpgrade: verdict.ContainerUpgradeRetry.Offered(),
 		})
 		d.mode = ModeConfirm{&dialog}

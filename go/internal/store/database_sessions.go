@@ -3636,8 +3636,8 @@ func suppressToldHostLossWith(tx *Transaction, id, detail string) error {
 	return pruneChildMailboxAfterStateWith(tx, &core.SessionRecord{ID: id, State: core.SessionStateLost})
 }
 
-// LostSessionBlocksDiscard retains sessions with recovery copies, parents
-// with surviving children and suppressed parked children with a target.
+// LostSessionBlocksDiscard retains interrupted Destroys, sessions with recovery
+// copies, parents with children and suppressed parked children with a target.
 // Spot fencing clears the target, so suppression alone only gates delivery.
 func LostSessionBlocksDiscard(id string) (bool, error) {
 	tx, closeSnapshot, err := openReadSnapshot(DatabasePath())
@@ -3646,7 +3646,8 @@ func LostSessionBlocksDiscard(id string) (bool, error) {
 	}
 	defer closeSnapshot()
 	var keep bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=?1 AND s.state='lost'
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND destroy_started=1)
+		OR EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=?1 AND s.state='lost'
 			AND (EXISTS(SELECT 1 FROM session_mirrors m WHERE m.session_id=s.session_id)
 				OR EXISTS(SELECT 1 FROM session_checkpoints c WHERE c.session_id=s.session_id)))
 		OR EXISTS(SELECT 1 FROM subagent_sessions WHERE parent_session_id=?1)

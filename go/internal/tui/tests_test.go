@@ -1995,22 +1995,28 @@ func TestEnterOnAFailedSessionOffersRecoveryAndTheTranscript(t *testing.T) {
 			t.Fatal("expected missing profile")
 		}
 		if _, repair := rowPresentation(d, row, true, false, false).form.(SessionRowFormRepair); repair {
-			t.Fatal("upgrade row offered configuration repair")
+			t.Fatal("blocked session offered configuration repair")
 		}
 	}
-	held := failedUpgradeDashboard(core.ContainerUpgradeDispositionHeld)
-	removeProfile(held)
-	requireDashboardAction(t, held.BeginResumeFor(session.ID), DashboardActionNone{})
-	if notice, _ := held.Notice(); notice != core.HeldContainerUpgradeRefusal(session.ID).Message() {
-		t.Fatalf("held notice: %q", notice)
-	}
-	held.HandleKey(key(tea.KeyEnter))
-	held.HandleKey(key('d'))
-	if _, ok := held.mode.(ModeConfirm).confirmation.(ConfirmationForceDestroy); !ok {
-		t.Fatal("Destroy should ask for confirmation")
+	for _, hold := range []core.RecoveryHold{core.RecoveryHoldHeldUpgrade, core.RecoveryHoldFailedDestroy} {
+		held := recoveryHoldDashboard(hold)
+		removeProfile(held)
+		want, ok := hold.Refusal(session.ID, nil)
+		if !ok || held.stoppedFailureGuidance(session.ID) != want.Message() {
+			t.Fatalf("%s guidance: %q", hold, held.stoppedFailureGuidance(session.ID))
+		}
+		requireDashboardAction(t, held.BeginResumeFor(session.ID), DashboardActionNone{})
+		if notice, _ := held.Notice(); notice != want.Message() {
+			t.Fatalf("%s notice: %q", hold, notice)
+		}
+		held.HandleKey(key(tea.KeyEnter))
+		held.HandleKey(key('d'))
+		if _, ok := held.mode.(ModeConfirm).confirmation.(ConfirmationForceDestroy); !ok {
+			t.Fatalf("%s: Destroy should ask for confirmation", hold)
+		}
 	}
 
-	committed := failedUpgradeDashboard(core.ContainerUpgradeDispositionCommitted)
+	committed := recoveryHoldDashboard(core.RecoveryHoldCommittedUpgrade)
 	removeProfile(committed)
 	if hint := committed.stoppedFailureGuidance(session.ID); hint != core.CommittedContainerUpgradeRefusal(session.ID).Message() {
 		t.Fatalf("upgrade hint: %q", hint)
@@ -2060,15 +2066,17 @@ func TestEnterOnAFailedSessionOffersRecoveryAndTheTranscript(t *testing.T) {
 	}
 }
 
-func failedUpgradeDashboard(disposition core.ContainerUpgradeDisposition) *DashboardState {
+func recoveryHoldDashboard(hold core.RecoveryHold) *DashboardState {
 	session := stoppedSession()
 	session.State = core.SessionStateError
-	session.LastError = optionalText("container recreation failed")
-	dashboard := dashboardWithSession(session)
-	verdict := wiretypes.SessionVerdict{LiveDashboard: true, ContainerUpgrade: disposition}
-	if disposition == core.ContainerUpgradeDispositionCommitted {
-		verdict.ContainerUpgradeRetry = wiretypes.SessionOfferReady
+	verdict := wiretypes.SessionVerdict{LiveDashboard: true}
+	verdict.SetRecoveryHold(hold, wiretypes.SessionOfferReady)
+	if verdict.FailedDestroy {
+		session.LastError = optionalText("cleanup failed")
+	} else {
+		session.LastError = optionalText("container recreation failed")
 	}
+	dashboard := dashboardWithSession(session)
 	dashboard.setSessionVerdict(session.ID, verdict)
 	dashboard.SetFailedLaunchRetries(map[string]struct{}{session.ID: {}})
 	return dashboard

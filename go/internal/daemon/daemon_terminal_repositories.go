@@ -123,9 +123,9 @@ func (r *RuntimeState) ResumeRepositoryPreflight(ctx context.Context, request cl
 	defer cancelRequest()
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (core.ResumeRepositorySourcePreflight, error) {
-		// A held container upgrade leaves only Destroy; say so before any
+		// Once teardown begins, only Destroy can continue; say so before any
 		// host is probed, as Resume itself does.
-		if err := refuseHeldContainerUpgrade(request.SessionID); err != nil {
+		if err := refuseAfterTeardown(request.SessionID); err != nil {
 			return nil, err
 		}
 		projection, err := r.runtimePublication()
