@@ -840,3 +840,16 @@ func (e *unbornOriginExecutor) Execute(command *core.CommandSpec) (core.CommandO
 	}
 	return e.ProcessExecutor.Execute(command)
 }
+
+func TestCheckoutHistoryRemoteRefusesTrailingCR(t *testing.T) {
+	dir := t.TempDir()
+	store.TestGit(dir, []string{"init", "-b", "main"})
+	store.TestGit(dir, []string{"remote", "add", "preferred", "https://github.com/example/app.git"})
+	store.TestGit(dir, []string{"remote", "add", "other", "https://github.com/example/other.git"})
+	store.TestGit(dir, []string{"config", "branch.main.remote", "preferred\r"})
+	checkout := core.ManagedWorktree{SourceRepository: dir, Target: core.ManagedWorktreeTargetLocal{}}
+	url, _, err := checkoutHistoryRemote(core.ProcessExecutor{}, &checkout, "")
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("expected refusal for tracking remote %q, got URL %q, err %v", "preferred\r", url, err)
+	}
+}

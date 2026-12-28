@@ -803,6 +803,16 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if len(snapshot.Metadata.Stash) != 0 != test.before {
 					t.Fatalf("stash %+v", snapshot.Metadata.Stash)
 				}
+				if test.before {
+					origin := snapGit(r.checkout, "rev-parse", "origin/main")
+					_, count, err := PreviewSnapshotHistory(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), []string{origin})
+					// The unrelated commit reaches both branches. The captured
+					// autostash adds its own commit and its index parent (#2573).
+					want := snapGit(r.checkout, "rev-list", "--count", unrelated, snapshot.Metadata.Stash[0].Commit, "^"+origin)
+					if err != nil || fmt.Sprint(count) != want {
+						t.Fatalf("preview commits outside origin = %d, %v, want %s including autostash and index", count, err, want)
+					}
+				}
 				restored := r.provision("restored")
 				if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
 					t.Fatalf("%q", notices)

@@ -706,12 +706,16 @@ func importProfileID(config *core.Config, requested *string, harness core.Harnes
 // HEAD, but offline the import cannot tell which ancestry a newly
 // provisioned clone has, and Hel never bundles full history.
 func importDeltaBase(path string, fetchURL string) (base string, unverifiable error, err error) {
-	remotes, _, err := gitOptionalText(path, "remote")
+	listed, err := gitOutput(path, nil, "remote")
+	if err != nil {
+		return "", nil, err
+	}
+	remotes, err := core.ParseRemoteNames(listed)
 	if err != nil {
 		return "", nil, err
 	}
 	var matching []string
-	for _, remote := range importLines(remotes) {
+	for _, remote := range remotes {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
 			return "", nil, err

@@ -86,6 +86,8 @@ type GitCommand struct {
 	// when this process ends, so a caller may stop waiting for it. A command
 	// with Stdin does not get this.
 	ReadOnly bool
+	// reviewRefTransaction marks the validated edits from UpdateReviewRefs.
+	reviewRefTransaction bool
 }
 
 // GitOutput is a finished Git command: its exit status (-1 when it has none,
@@ -122,10 +124,10 @@ var runnerGitEnv = [...][2]string{
 // SystemGit runs the host's `git` executable.
 //
 // With a Context, each command runs in its own process group. Ending the
-// Context stops that group (Git and any helper it started), with time for Git
-// to remove its lock files, and reaps Git before the call returns with the
-// Context's error. A zero SystemGit is not cancellable and leaves Git in the
-// caller's process group.
+// Context stops the command and reaps Git before returning the Context's
+// error. Review ref transactions abort through Git's own stdin protocol
+// so it can release its locks even after a filesystem stall. A zero SystemGit
+// is not cancellable and leaves Git in the caller's process group.
 type SystemGit struct {
 	Context context.Context
 }
@@ -137,6 +139,8 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	switch {
 	case g.Context == nil:
 		output, err = core.RunWithInput(process, command.Stdin)
+	case command.reviewRefTransaction:
+		output, err = core.CaptureGitRefTransaction(g.Context, process, command.Stdin)
 	case command.ReadOnly && len(command.Stdin) == 0:
 		output, err = core.CaptureUntilOwnerExits(g.Context, process, math.MaxInt)
 	default:
@@ -1064,6 +1068,37 @@ func PushReviewBaseStackedRef(scope string, remoteID string) (string, error) {
 	return "refs/mj/push-base-stacked/" + remoteID + "/" + digestBytes([]byte(scope)), nil
 }
 
+// ReviewRefEdit names one create, update or conditional delete.
+type ReviewRefEdit struct {
+	Operation, Ref string
+}
+
+// UpdateReviewRefs applies all edits atomically. The object is the expected
+// old value for a delete and the new value for a create or update.
+func UpdateReviewRefs(runner GitCommandRunner, repository, action, object string, edits ...ReviewRefEdit) error {
+	if !core.IsObjectID(object) {
+		return fmt.Errorf("%s: invalid object ID %q", action, object)
+	}
+	var input bytes.Buffer
+	for _, edit := range edits {
+		switch edit.Operation {
+		case "create", "update", "delete":
+		default:
+			return fmt.Errorf("%s: invalid ref operation %q", action, edit.Operation)
+		}
+		if !strings.HasPrefix(edit.Ref, "refs/mj/") || strings.IndexFunc(edit.Ref, func(r rune) bool { return r <= ' ' || r == 127 }) >= 0 {
+			return fmt.Errorf("%s: invalid review ref %q", action, edit.Ref)
+		}
+		fmt.Fprintf(&input, "%s %s %s\n", edit.Operation, edit.Ref, object)
+	}
+	_, err := gitSuccess(runner, repository, &GitCommand{
+		Arguments:            []string{"update-ref", "--stdin"},
+		Stdin:                input.Bytes(),
+		reviewRefTransaction: true,
+	}, action)
+	return err
+}
+
 // MigrateReviewRef moves a legacy session-start ref without overwriting a
 // concurrent initializer or deleting a legacy value that changed after it
 // was read.
@@ -1088,10 +1123,8 @@ func MigrateReviewRef(runner GitCommandRunner, repository string, legacy string,
 	}
 	// One Git transaction publishes the new ref and removes the old one only
 	// if neither value changed. Failure is visible; no baseline is discarded.
-	transaction := fmt.Sprintf("create %s %s\ndelete %s %s\n", reference, object, legacy, object)
-	_, err = gitBytes(runner, repository, []string{"update-ref", "--stdin"}, []byte(transaction),
-		"migrate the legacy session-start ref")
-	return err
+	return UpdateReviewRefs(runner, repository, "migrate the legacy session-start ref", object,
+		ReviewRefEdit{"create", reference}, ReviewRefEdit{"delete", legacy})
 }
 
 // gitOutputPath is the one path Git printed in output, without the line
@@ -1546,8 +1579,7 @@ func TreeWithoutPaths(runner GitCommandRunner, repository string, tree string, p
 // A failure here is not fatal to a review -- the objects are still reachable
 // until the next gc -- so the caller logs it rather than losing the capture.
 func PinReviewTree(runner GitCommandRunner, repository string, reference string, tree string) error {
-	_, err := gitBytes(runner, repository, []string{"update-ref", reference, tree}, nil, "pin the review capture tree")
-	return err
+	return UpdateReviewRefs(runner, repository, "pin the review capture tree", tree, ReviewRefEdit{"update", reference})
 }
 
 // RecordReviewedTree records a clean review of `tree` at `commit`.
@@ -1652,7 +1684,7 @@ type gitHistorySelection struct {
 // from standard input: as arguments they outgrow the 32,767 characters
 // Windows allows a command line (#2296).
 type gitRevisions struct {
-	// tips are `HEAD` and full ref names. A bundle lists them by these names.
+	// tips are object IDs, `HEAD` or full ref names. Bundles require names.
 	tips []string
 	// branchesAndTags adds every local branch and tag to the tips.
 	branchesAndTags bool
@@ -7890,23 +7922,23 @@ func pushRemote(runner GitCommandRunner, repository string) (string, PushBranchE
 	if err != nil {
 		return "", PushBranchErrorFailed{Err: err}
 	}
-	if configured.Status == 0 {
-		name, err := trimOutput(configured.Stdout, "read the configured push remote")
-		if err != nil {
-			return "", PushBranchErrorFailed{Err: err}
-		}
-		if name != "" {
-			return name, nil
-		}
-	}
-	remotes, err := gitText(runner, repository, []string{"remote"})
+	name, err := core.ParseRemoteSetting("remote.pushDefault", (*core.CommandOutput)(&configured))
 	if err != nil {
-		return "", PushBranchErrorFailed{Err: fmt.Errorf("list the repository remotes: %w", err)}
+		return "", PushBranchErrorFailed{Err: err}
 	}
-	for _, remote := range gitLines(remotes) {
-		if strings.TrimSpace(remote) == "origin" {
-			return "origin", nil
-		}
+	if name != nil {
+		return *name, nil
+	}
+	listed, err := gitBytesOwned(runner, repository, []string{"remote"}, "list the repository remotes")
+	if err != nil {
+		return "", PushBranchErrorFailed{Err: err}
+	}
+	remotes, err := core.ParseRemoteNames(string(listed))
+	if err != nil {
+		return "", PushBranchErrorFailed{Err: err}
+	}
+	if slices.Contains(remotes, "origin") {
+		return "origin", nil
 	}
 	return "", PushBranchErrorNoRemote{}
 }

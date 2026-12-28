@@ -446,11 +446,59 @@ func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 	}
 }
 
+// The conversion preview missed unpushed commits outside HEAD.
+func TestAConversionPreviewCountsUnpushedCommitsOutsideHEADOnce(t *testing.T) {
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	session := RawSessionOn("local-bare", checkout)
+	commit := func(dir, message string) {
+		store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", message})
+	}
+	store.TestGit(checkout, []string{"checkout", "-b", "old"})
+	commit(checkout, "unchanged since launch")
+	store.TestGit(checkout, []string{"checkout", "master"})
+	requireNoError(t, checkpoint.RecordLaunch(checkpoint.SystemGit{}, checkout, session.ID))
+
+	store.TestGit(checkout, []string{"checkout", "-b", "main"})
+	commit(checkout, "only on main")
+	store.TestGit(checkout, []string{"checkout", "master"})
+
+	checkPreview := func(t *testing.T, branch string, want uint64) {
+		t.Helper()
+		executor := &FixtureRemoteExecutor{remote: remote}
+		conversion, err := planRawToWorkspace(&session, executor)
+		requireNoError(t, err)
+		preview, err := rawConversionPreview(&session, &conversion, executor)
+		requireNoError(t, err)
+		if preview.Branch == nil || *preview.Branch != branch || preview.UnpushedCommits != want {
+			t.Fatalf("want %d unpushed commits while on %s, got %+v", want, branch, preview)
+		}
+	}
+	t.Run("clean master", func(t *testing.T) { checkPreview(t, "master", 1) })
+	store.TestGit(checkout, []string{"checkout", "--orphan", "pages"})
+	t.Run("unborn pages", func(t *testing.T) { checkPreview(t, "pages", 1) })
+	store.TestGit(checkout, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "tag", "-a", "snapshot", "-m", "snapshot", "main"})
+	t.Run("annotated tag also points at main", func(t *testing.T) { checkPreview(t, "pages", 1) })
+
+	linked := filepath.Join(checkout, "linked")
+	store.TestGit(checkout, []string{"worktree", "add", "--detach", linked, "master"})
+	commit(linked, "only in linked worktree")
+	t.Run("detached linked worktree", func(t *testing.T) { checkPreview(t, "pages", 2) })
+	store.TestGit(checkout, []string{"branch", "-D", "main"})
+	t.Run("annotated tag alone", func(t *testing.T) { checkPreview(t, "pages", 2) })
+
+	requireNoError(t, os.WriteFile(filepath.Join(linked, "nested/file.txt"), []byte("stash me"), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(linked, "extra"), []byte("leave behind"), 0o666))
+	store.TestGit(linked, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "stash", "push", "-u"})
+	// The stash and its index travel, but its untracked parent stays behind.
+	t.Run("tracked stash parents", func(t *testing.T) { checkPreview(t, "pages", 4) })
+}
+
 // Hard-won: #2517: a branch with no commit stopped the preview of a Move.
 func TestAConversionPreviewDescribesABranchWithNoCommit(t *testing.T) {
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
-	store.TestGit(checkout, []string{"checkout", "-q", "--orphan", "pages"})
 	session := RawSessionOn("local-bare", checkout)
+	requireNoError(t, checkpoint.RecordLaunch(checkpoint.SystemGit{}, checkout, session.ID))
+	store.TestGit(checkout, []string{"checkout", "-q", "--orphan", "pages"})
 	executor := &FixtureRemoteExecutor{remote: remote}
 	conversion, err := planRawToWorkspace(&session, executor)
 	requireNoError(t, err)

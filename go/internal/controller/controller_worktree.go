@@ -1101,24 +1101,44 @@ func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTa
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 
-func commandStdout(output core.CommandOutput, purpose string) (string, error) {
+func checkedCommandBytes(output core.CommandOutput, purpose string) ([]byte, error) {
 	if output.Status != 0 {
-		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
+		return nil, fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
 	}
-	stdout, err := stringFromUTF8(output.Stdout)
+	return output.Stdout, nil
+}
+
+func trimmedCommandText(data []byte, purpose string) (string, error) {
+	stdout, err := stringFromUTF8(data)
 	if err != nil {
 		return "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
 	}
 	return strings.TrimRight(stdout, "\r\n"), nil
 }
 
-func managedGitStdout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
-	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
-	output, err := executor.Execute(&command)
+func commandStdout(output core.CommandOutput, purpose string) (string, error) {
+	data, err := checkedCommandBytes(output, purpose)
 	if err != nil {
 		return "", err
 	}
-	return commandStdout(output, purpose)
+	return trimmedCommandText(data, purpose)
+}
+
+func managedGitBytes(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) ([]byte, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	return checkedCommandBytes(output, purpose)
+}
+
+func managedGitStdout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
+	data, err := managedGitBytes(executor, target, directory, args, purpose)
+	if err != nil {
+		return "", err
+	}
+	return trimmedCommandText(data, purpose)
 }
 
 // An absolute path Git printed on `target`: canonical on this machine, so it
@@ -1926,6 +1946,19 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 }
 
 func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor) (core.RawConversionPreview, error) {
+	ownership := checkpoint.CheckoutOwnershipManaged()
+	if conversion.retire == nil {
+		git := executorGitLocal(executor)
+		launch, err := checkpoint.ReadLaunchRecord(&git, conversion.checkout, session.ID)
+		if err != nil {
+			return core.RawConversionPreview{}, err
+		}
+		ownership = checkpoint.CheckoutOwnershipRaw(launch)
+	}
+	return previewConversion(session, conversion, executor, ownership)
+}
+
+func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor, ownership checkpoint.CheckoutOwnership) (core.RawConversionPreview, error) {
 	checkoutPath := conversion.checkout
 	// A dirty submodule cannot be captured, so say so now rather than failing
 	// after the session has been stopped.
@@ -1940,15 +1973,9 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	position, err := readCheckoutPosition(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath)
+	head, unpushedCommits, err := previewCheckoutHistory(executor, checkoutPath, ownership)
 	if err != nil {
 		return core.RawConversionPreview{}, err
-	}
-	var unpushedCommits uint64
-	if position.headCommit != "" {
-		if unpushedCommits, err = unpushedCommitCount(executor, checkoutPath); err != nil {
-			return core.RawConversionPreview{}, err
-		}
 	}
 	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
 	if err != nil {
@@ -1975,7 +2002,7 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	return core.RawConversionPreview{
 		Checkout:             checkoutPath,
 		Destination:          core.Join(containerWorkspace, conversion.destination),
-		Branch:               position.branch,
+		Branch:               head.BranchName(),
 		FetchURL:             conversion.source.Network.FetchURL,
 		PushURLs:             slices.Clone(conversion.source.Network.PushURLs),
 		DefaultBranch:        defaultBranch,
@@ -2086,13 +2113,10 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	return checkpoint.GitOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
 }
 
-// Commits the conversion archive has to carry. A checkout whose origin refs
-// are missing even after a repair fetch reports nothing rather than counting
-// its entire history as unpushed.
-func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (uint64, error) {
+func previewCheckoutHistory(executor core.CommandExecutor, checkoutPath string, ownership checkpoint.CheckoutOwnership) (core.SnapshotHead, uint64, error) {
 	origin, err := readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath)
 	if err != nil {
-		return 0, err
+		return core.SnapshotHead{}, 0, err
 	}
 	if len(origin.ByBranch) == 0 {
 		// A checkout that has never fetched has no origin refs yet. Try
@@ -2107,41 +2131,22 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 			"fetch origin refs",
 		)
 		if err != nil {
-			return 0, err
+			return core.SnapshotHead{}, 0, err
 		}
 		if _, err := executor.Execute(&fetch); err != nil {
-			return 0, err
+			return core.SnapshotHead{}, 0, err
 		}
 		if origin, err = readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath); err != nil {
-			return 0, err
-		}
-		if len(origin.ByBranch) == 0 {
-			return 0, nil
+			return core.SnapshotHead{}, 0, err
 		}
 	}
-	// Thousands of branches can exceed the command-line limit, so the
-	// revisions go on standard input.
-	var revisions strings.Builder
-	revisions.WriteString("HEAD\n")
 	// Use the listed commit for each selected ref since a fetch can prune it.
+	exclusions := make([]string, 0, len(origin.ByBranch))
 	for _, reference := range origin.ByBranch {
-		revisions.WriteString("^" + reference.Commit + "\n")
+		exclusions = append(exclusions, reference.Commit)
 	}
-	command := managedGitCommand(core.SshTrafficClassControl, core.ManagedWorktreeTargetLocal{}, checkoutPath,
-		[]string{"rev-list", "--count", "--stdin"}, "count commits outside origin")
-	output, err := executor.ExecuteWithStdin(&command, strings.NewReader(revisions.String()))
-	if err != nil {
-		return 0, err
-	}
-	counted, err := commandStdout(output, command.Purpose)
-	if err != nil {
-		return 0, err
-	}
-	count, err := strconv.ParseUint(strings.TrimSpace(counted), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse the commit count %s: %w", core.RustDebugString(counted), err)
-	}
-	return count, nil
+	git := executorGitLocal(executor)
+	return checkpoint.PreviewSnapshotHistory(&git, checkoutPath, ownership, exclusions)
 }
 
 // Rust derives: Debug, Default, Clone, Copy, PartialEq, Eq
@@ -2835,11 +2840,10 @@ func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktree
 	if err != nil {
 		return "", "", err
 	}
-	status, err := stringFromUTF8(stdout)
+	status, err := trimmedCommandText(stdout, purpose)
 	if err != nil {
-		return "", "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
+		return "", "", err
 	}
-	status = strings.TrimRight(status, "\r\n")
 	if status != "" || problems == "" {
 		return status, "", nil
 	}
@@ -4133,11 +4137,17 @@ func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.Man
 // after its URL is unset if other settings such as promisor remain.
 func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, promisor string) (string, bool, error) {
 	target, source := checkout.Target, checkout.SourceRepository
-	listed, err := managedGitStdout(executor, target, source, []string{"remote"}, "list checkout remotes")
-	if err != nil || listed == "" {
+	read := func(args ...string) ([]byte, error) {
+		return managedGitBytes(executor, target, source, args, "read checkout remotes")
+	}
+	listed, err := read("remote")
+	if err != nil {
 		return "", false, err
 	}
-	remotes := rustLines(listed)
+	remotes, err := core.ParseRemoteNames(string(listed))
+	if err != nil || len(remotes) == 0 {
+		return "", false, err
+	}
 	preferred := func(name string) (string, bool, error) {
 		index := slices.Index(remotes, name)
 		if index < 0 {
@@ -4149,18 +4159,16 @@ func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.Managed
 	if url, ok, err := preferred(promisor); ok || err != nil {
 		return url, ok, err
 	}
-	branch, err := managedGitStdout(executor, target, source, []string{"branch", "--show-current"}, "read current checkout branch")
+	branch, err := read("branch", "--show-current")
 	if err != nil {
 		return "", false, err
 	}
-	if branch != "" {
-		tracked, err := managedGitStdout(executor, target, source, []string{"config", "--default=", "--get", "branch." + branch + ".remote"}, "read checkout tracking remote")
-		if err != nil {
-			return "", false, err
-		}
-		if url, ok, err := preferred(tracked); ok || err != nil {
-			return url, ok, err
-		}
+	tracked, err := core.ReadTrackingRemote(core.GitOutputLine(string(branch)), read)
+	if err != nil {
+		return "", false, err
+	}
+	if url, ok, err := preferred(tracked); ok || err != nil {
+		return url, ok, err
 	}
 	var sole string
 	for _, remote := range remotes {
