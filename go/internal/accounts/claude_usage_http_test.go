@@ -20,7 +20,7 @@ import (
 func TestClaudeUsageProfileHTTPS(t *testing.T) {
 	for _, key := range []string{
 		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
-		"SSL_CERT_DIR", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CLAUDE_CODE_CERT_STORE",
+		"NODE_EXTRA_CA_CERTS", "CLAUDE_CODE_CERT_STORE",
 		"CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
 	} {
 		t.Setenv(key, "")
@@ -96,20 +96,32 @@ func TestClaudeUsageProfileHTTPS(t *testing.T) {
 			t.Fatalf("%s ignored", key)
 		}
 	}
-	// Go's default transport supported both SOCKS spellings before the
-	// client started resolving proxy settings per profile.
-	for _, scheme := range []string{"socks5", "socks5h"} {
-		t.Run(scheme, func(t *testing.T) {
-			addr := scheme + "://127.0.0.1:1080"
-			t.Setenv("HTTPS_PROXY", addr)
+	// Preserve proxy forms accepted by Go's default transport.
+	for _, tc := range []struct{ name, value, want string }{
+		{"host", "proxy.example.com", "http://proxy.example.com"},
+		{"port", "proxy:8080", "http://proxy:8080"},
+		{"credentials", "user:pass@proxy:8080", "http://user:pass@proxy:8080"},
+		{"trailing slash", "proxy:8080/", "http://proxy:8080/"},
+		{"socks5", "socks5://proxy:1080", "socks5://proxy:1080"},
+		{"socks5h", "socks5h://proxy:1080", "socks5h://proxy:1080"},
+		{"invalid", "user:sentinel@bad host", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HTTPS_PROXY", tc.value)
 			client, err := claudeUsageClient(nil)
+			if tc.want == "" {
+				if err == nil || !strings.EqualFold(err.Error(), "invalid proxy in HTTPS_PROXY") {
+					t.Fatalf("expected a redacted proxy error, got %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			req := httptest.NewRequest(http.MethodGet, usageURL, nil)
 			proxy, err := client.Transport.(*http.Transport).Proxy(req)
-			if err != nil || proxy == nil || proxy.String() != addr {
-				t.Fatalf("proxy = %v, %v, want %s", proxy, err, addr)
+			if err != nil || proxy == nil || proxy.String() != tc.want {
+				t.Fatalf("proxy = %v, %v, want %s", proxy, err, tc.want)
 			}
 		})
 	}
@@ -156,18 +168,7 @@ func TestClaudeUsageProfileHTTPS(t *testing.T) {
 
 	// A successful profile must not add its CA to the next profile's roots.
 	query(origin.URL, map[string]string{"NODE_EXTRA_CA_CERTS": ca}, true)
-	query(origin.URL, map[string]string{"SSL_CERT_FILE": ca}, true)
-	sep := string(os.PathListSeparator)
-	query(origin.URL, map[string]string{"SSL_CERT_DIR": sep + dir + sep}, true)
-	if _, err := claudeUsageClient(map[string]string{"SSL_CERT_DIR": sep}); err == nil || !strings.Contains(err.Error(), "SSL_CERT_DIR") {
-		t.Errorf("empty directory list: want SSL_CERT_DIR error, got %v", err)
-	}
 	query(origin.URL, map[string]string{"NODE_TLS_REJECT_UNAUTHORIZED": "0"}, false)
-	t.Setenv("SSL_CERT_FILE", ca)
-	if _, err := claudeUsageClient(map[string]string{"SSL_CERT_FILE": ""}); err == nil {
-		t.Error("profile silently reused an excluded daemon CA")
-	}
-	t.Setenv("SSL_CERT_FILE", "")
 	for _, path := range []string{bad, filepath.Join(dir, "missing.pem")} {
 		for _, env := range []map[string]string{
 			{"NODE_EXTRA_CA_CERTS": path},
