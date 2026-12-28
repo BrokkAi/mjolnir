@@ -578,11 +578,7 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		previous.State == core.SessionStateClosing &&
 		workerlaunch.SessionHasAStagedHomeOnTarget(previous, &c.Config, executor)
 	if !retainNative {
-		workerTarget, err := SessionTarget(&c.Config, previous.BundleID, targetTemplateID, executor)
-		if err != nil {
-			return inPlaceRestorePlan{}, err
-		}
-		if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
+		if err := c.preflightLaunchWorker(targetTemplateID, previous.BundleID, executor); err != nil {
 			return inPlaceRestorePlan{}, err
 		}
 	}
