@@ -132,16 +132,8 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			timeout = 300_000
 		}
 	}
-	// Track discovery independently so shutdown cancels and joins its subprocess.
-	s.monitorDiscoveryMu.Lock()
-	if s.ctx.Err() != nil {
-		s.monitorDiscoveryMu.Unlock()
-		return nil, errors.New("service is shutting down")
-	}
-	s.monitorDiscovery.Add(1)
-	s.monitorDiscoveryMu.Unlock()
-	defer s.monitorDiscovery.Done()
-	// Resolve without holding the mutation admission or monitorsMu.
+	// Looking up the shell touches the file system, so it holds neither the
+	// mutation admission nor monitorsMu.
 	s.monitorBeforeResolveMu.Lock()
 	resolveGate := s.monitorBeforeResolve
 	s.monitorBeforeResolve = nil
@@ -157,7 +149,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			return nil, s.ctx.Err()
 		}
 	}
-	child, err := utilMCPMonitorCommand(starting, s.environmentSnapshot(), command)
+	child, err := utilMCPMonitorCommand(s.environmentSnapshot(), command)
 	if err != nil {
 		return nil, err
 	}

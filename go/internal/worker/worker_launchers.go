@@ -586,15 +586,12 @@ func (l *launcher) setPath(entries []string) error {
 func (l *launcher) lookPath(program string) (string, error) {
 	self, _ := os.Stat(l.self)
 	extensions := []string{""}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && filepath.Ext(program) == "" {
 		pathext, ok := l.env.get("PATHEXT")
 		if !ok || pathext == "" {
 			pathext = ".COM;.EXE;.BAT;.CMD"
 		}
 		extensions = nil
-		if filepath.Ext(program) != "" {
-			extensions = append(extensions, "")
-		}
 		for _, extension := range strings.Split(pathext, ";") {
 			if extension != "" {
 				extensions = append(extensions, strings.ToLower(extension))
@@ -605,7 +602,7 @@ func (l *launcher) lookPath(program string) (string, error) {
 		for _, extension := range extensions {
 			candidate := filepath.Join(directory, program+extension)
 			info, err := os.Stat(candidate)
-			if err != nil || info.IsDir() {
+			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
 			if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
