@@ -288,3 +288,51 @@ func TestOrchestratorReplayCannotFailConcurrentWinner(t *testing.T) {
 		t.Fatalf("replay changed the winner: %+v", saved)
 	}
 }
+
+func TestSavedBundleKeepsGithubCredentialsWithheldAfterCapacity(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := configuredCapacityCommitFixture(t, core.SessionStateStopped, func(config *core.Config, _ *core.SessionRecord) {
+		config.Github.SessionCredentials = false
+		config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: filepath.Join(t.TempDir(), "missing.pem"),
+			Installations: map[string]uint64{"acme": 11, "widgets": 22}}
+		config.Bundles["multi"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{
+			{ID: "app", Github: ptrTo("acme/app"), Destination: "app"},
+			{ID: "shared", Github: ptrTo("widgets/shared"), Destination: "shared"},
+		}}
+	})
+	request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, ProfileID: "codex", TargetTemplateID: "podman", BundleID: "multi", Title: "multi"}
+	const hook = "fresh_create_after_capacity"
+	root := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", root)
+	var registered client.RegisteredSession
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		registered, err = admitRestore(t, f.state, request)
+		done <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("launch ended before capacity hook: %v", err)
+		default:
+		}
+		_, err := os.Stat(filepath.Join(root, hook+".reached"))
+		return err == nil
+	})
+	f.config.Github.SessionCredentials = true
+	resumeMust(t, f.config.Save())
+	resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
+	resumeMust(t, <-done)
+	if !registered.Session.NoGithubCredentials {
+		t.Error("registered session gained GitHub credentials after skipping installation validation")
+	}
+	if _, err := admitRestore(t, f.state, request); err == nil || !strings.Contains(errorChainText(err), "one installation per session") {
+		t.Fatalf("expected multiple-installation refusal on next launch, got %v", err)
+	}
+}

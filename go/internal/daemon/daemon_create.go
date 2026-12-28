@@ -1031,6 +1031,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}
 	}
 	if request.ProjectDirectory == nil && request.BundleID != "" {
+		// A config reload during capacity admission or a destination retry
+		// must not enable credentials after we skipped installation validation.
+		request.NoGithubCredentials = config.Github.WithholdsCredentials(request.NoGithubCredentials)
 		if err := validateLaunchGithub(ctx, &config, request.BundleID, request.NoGithubCredentials); err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
