@@ -642,27 +642,40 @@ func PrepareContainerUpgrade(sessionID, operationID string, plan targets.Retaine
 	return err
 }
 
-// containerParentUpgrading is whether a member of the parent's environment is
-// recreating its container. Child startup and replacement share the database
-// writer's decision: a parked child's stale target cannot be woken after
-// replacement commits.
-func containerParentUpgrading(conn Queryer, member string) (bool, error) {
+// containerReplacementCommittedWith is whether a member of the environment has
+// committed a container upgrade, which owns the environment's container from
+// then on. Before it commits an upgrade has not touched the container, and the
+// commit waits for every member that is using it. Child startup and
+// replacement share the database writer's decision: a parked child's stale
+// target cannot be woken after replacement commits.
+func containerReplacementCommittedWith(conn Queryer, member string) (bool, error) {
 	peers, err := environmentPeers(conn, member)
 	if err != nil {
 		return false, err
 	}
 	for _, peer := range peers {
-		if peer.upgradePhase != nil && *peer.upgradePhase == "recreating_container" {
+		if peer.replacesContainer() {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
+// ContainerReplacementCommitted is containerReplacementCommittedWith for a
+// caller about to start, probe or report the loss of the session's target.
+func ContainerReplacementCommitted(sessionID string) (bool, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer reader.Close()
+	return containerReplacementCommittedWith(reader, sessionID)
+}
+
 // ensureContainerParentAvailable refuses while member's environment is being
 // replaced.
 func ensureContainerParentAvailable(conn Queryer, member string) error {
-	upgrading, err := containerParentUpgrading(conn, member)
+	upgrading, err := containerReplacementCommittedWith(conn, member)
 	if err != nil {
 		return err
 	}
@@ -683,18 +696,19 @@ func EnsureContainerParentAvailable(sessionID string) error {
 	return ensureContainerParentAvailable(reader, sessionID)
 }
 
-// ensureNoPeerContainerUpgrade refuses while another member's replacement
-// owns the environment. An environment replacement may boot its own worker
-// before releasing its intent. Other members of the environment must wait
-// for that release.
+// ensureNoPeerContainerUpgrade refuses while another member's committed
+// replacement owns the environment. An environment replacement may boot its
+// own worker before releasing its intent. Other members of the environment
+// must wait for that release. An upgrade that has not committed waits for
+// them instead (TryCommitContainerUpgrade).
 func ensureNoPeerContainerUpgrade(conn Queryer, sessionID string) error {
 	peers, err := environmentPeers(conn, sessionID)
 	if err != nil {
 		return err
 	}
 	for _, peer := range peers {
-		if peer.id != sessionID && peer.upgradePhase != nil {
-			return errors.New("the container is being upgraded; retry after it reconnects")
+		if peer.id != sessionID && peer.replacesContainer() {
+			return core.RefusalPreconditionf("The container this session shares with session %s is being upgraded. Retry when that upgrade finishes. If it failed, retry it from session %s, or destroy that session.", peer.id, peer.id).Final()
 		}
 	}
 	return nil
@@ -707,6 +721,12 @@ type environmentPeer struct {
 	restartingWorker bool
 	kind             *string
 	upgradePhase     *string
+}
+
+// replacesContainer is whether the member's container upgrade has committed,
+// as SessionRestartIntent.IsCommittedContainerUpgrade decides for an intent.
+func (peer environmentPeer) replacesContainer() bool {
+	return peer.upgradePhase != nil && *peer.upgradePhase == SessionRestartPhaseRecreatingContainer.asStr()
 }
 
 func (peer environmentPeer) upgradeBlocker() l10n.Message {
@@ -847,19 +867,21 @@ func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (
 	})
 }
 
-// ContainerUpgradeOwnsTarget is whether a retained-container intent owns the
-// session's environment. The intent is the sole authority over its
-// environment, including after an engine failure or daemon replacement.
-func ContainerUpgradeOwnsTarget(sessionID string) (bool, error) {
+// ContainerUpgradeRecorded is whether a member of the session's environment
+// has a container upgrade, pending or committed. Optional worker maintenance
+// waits for it, because the upgrade replaces the worker, and so does the wake
+// of a stopped shared container. Only a committed upgrade owns the container
+// (ContainerReplacementCommitted).
+func ContainerUpgradeRecorded(sessionID string) (bool, error) {
 	reader, err := openReader(DatabasePath())
 	if err != nil {
 		return false, err
 	}
 	defer reader.Close()
-	return containerUpgradeOwnsTargetWith(reader, sessionID)
+	return containerUpgradeRecordedWith(reader, sessionID)
 }
 
-func containerUpgradeOwnsTargetWith(conn Queryer, sessionID string) (bool, error) {
+func containerUpgradeRecordedWith(conn Queryer, sessionID string) (bool, error) {
 	peers, err := environmentPeers(conn, sessionID)
 	if err != nil {
 		return false, err

@@ -1187,7 +1187,7 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		return store.EnsureContainerParentAvailable(sessionID)
 	}
 	// An upgrade renames the container, so a missing one may be its work.
-	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	upgrading, err := store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return err
 	}

@@ -253,9 +253,24 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
+	// Sources with a target, whose failures and losses are their own.
+	source := runtimeTestSession("failing-source", core.DefaultWorkspaceID, core.SessionStateRunning)
+	source.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/failing-source")}
+	lost := runtimeTestSession("lost-source", core.DefaultWorkspaceID, core.SessionStateRunning)
+	lost.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/lost-source")}
+	for _, record := range []*core.SessionRecord{&source, &lost} {
+		if err := store.SaveSession(record); err != nil {
+			t.Fatal(err)
+		}
+	}
 	state := testRuntimeState(t)
+	feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+		sessions.Insert(source.ID, source)
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
+	// whilePending runs inside the upgrade's lifecycle once its intent is bound.
+	var whilePending func(sessionID string)
 	failPreparation := func(sessionID string) {
 		t.Helper()
 		result, err := state.startOrJoinLifecycle(ctx, sessionID, lifecycleKindUpgradeContainer,
@@ -266,6 +281,9 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 				}
 				if err := state.bindRestartIntent(id, intent.OperationID); err != nil {
 					return nil, err
+				}
+				if whilePending != nil {
+					whilePending(id)
 				}
 				return nil, errors.New("fixture image preparation failure before stopping the worker")
 			})
@@ -290,15 +308,52 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 
 	// The upgrade has replaced nothing yet, so a harness that fails now is the
 	// source's. Its failure is recorded, and Cancel leaves it for Resume.
-	source := runtimeTestSession("failing-source", core.DefaultWorkspaceID, core.SessionStateRunning)
-	source.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/failing-source")}
-	if err := store.SaveSession(&source); err != nil {
-		t.Fatal(err)
+	missing := client.ManagedSessionView{
+		Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "the source container was removed"},
+	}
+	// A running upgrade that has not committed can wait for a long time, and
+	// it lets recovery run while it stages the worker.
+	whilePending = func(id string) {
+		if _, _, found := state.missingTargetRecord(id, &missing); !found {
+			t.Error("a running pending upgrade hid its source's missing target")
+		}
 	}
 	failPreparation(source.ID)
+	whilePending = nil
 	observed, err := store.LoadSessionRecord(source.ID)
 	if err != nil || observed == nil {
 		t.Fatalf("source record = %+v (%v)", observed, err)
+	}
+	// Nor has it touched the container, so a missing one is a real loss and
+	// a stopped worker is recovery's to probe. (Completing the lifecycle
+	// reloaded the sessions the fixture holds.)
+	feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+		sessions.Insert(source.ID, *observed)
+	})
+	if _, _, found := state.missingTargetRecord(source.ID, &missing); !found {
+		t.Error("a failed pending upgrade hid its source's missing target")
+	}
+	recovery := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:  observed.Target,
+		LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("probe-source", nil)),
+		Restart:       targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{Description: "restart the source worker"}),
+	}
+	// The refusing executor panics on the first command recovery runs.
+	probed := func() (ran any) {
+		defer func() { ran = recover() }()
+		outcome, err := sessionruntime.RecoverWorkerControlled(ctx, recovery, true, &source.ID, &controller.RefusingExecutor{Value: "recovery"})
+		t.Logf("recovery ran no command: %#v (%v)", outcome, err)
+		return nil
+	}()
+	if !strings.Contains(fmt.Sprint(probed), "probe-source") {
+		t.Errorf("recovery of a source whose upgrade is pending did not probe it: %v", probed)
+	}
+	failPreparation(lost.ID)
+	if _, changed, err := store.MarkSessionTargetMissing(lost.ID, "the source container was removed", "later"); err != nil || !changed {
+		t.Errorf("a pending upgrade hid a missing target: %v, %v", changed, err)
+	}
+	if err := state.CancelContainerUpgrade(ctx, lost.ID); err != nil {
+		t.Fatal(err)
 	}
 	if failed, err := store.FailUnreadySession(source.ID, "the source's harness failed", observed.State, observed.UpdatedAt); err != nil || failed == nil {
 		t.Fatalf("a pending upgrade hid the source's failure: %+v (%v)", failed, err)

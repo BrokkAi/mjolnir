@@ -180,7 +180,9 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		}
 		if strings.TrimSpace(string(liveness.Stdout)) == "dead" {
 			if !recovering {
-				return false, errors.New("the source worker is unavailable; Restart agent before requesting a container upgrade")
+				// Restart agent is not offered while this upgrade is retained,
+				// and needs a live worker anyway.
+				return false, core.RefusalPreconditionf("The agent's worker is not running, so the container was not upgraded. Cancel this upgrade and wait for Mjolnir to reconnect the agent, or Resume the session if it failed. Then upgrade the container again.").Final()
 			}
 		} else {
 			handle, err := whileUpgradeActive(ctx, executor, func(ctx context.Context) (*sessionruntime.ManagedSessionHandle, error) {

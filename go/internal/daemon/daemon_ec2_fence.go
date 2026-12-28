@@ -382,7 +382,7 @@ func (r *RuntimeState) fenceReservedEc2Group(ctx context.Context, row *core.Ec2H
 		if move != nil && !move.IsResolved() {
 			return empty, false, nil
 		}
-		upgrade, err := store.ContainerUpgradeOwnsTarget(id)
+		upgrade, err := store.ContainerUpgradeRecorded(id)
 		if err != nil {
 			return empty, false, err
 		}

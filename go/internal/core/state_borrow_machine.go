@@ -191,7 +191,7 @@ func (BorrowRefusalParentNotAcceptingWork) Error() string {
 	return "parent is no longer accepting child work"
 }
 func (BorrowRefusalContainerUpgrading) Error() string {
-	return "the parent container is being upgraded; retry after it reconnects"
+	return "the parent container is being upgraded; retry when that upgrade finishes, or cancel or retry it from the parent session if it failed"
 }
 func (BorrowRefusalOracleAlreadyLive) Error() string {
 	return "this session already has a live oracle"

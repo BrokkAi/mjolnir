@@ -398,7 +398,7 @@ func RegisterSubagentWithProject(session *core.SessionRecord, subagent *core.Sub
 		durable := core.WorkspaceDurableOf(&committed.State, subagentCopy.ParentSessionID, capacity, poolKeys)
 		durable.ParentState = storedSessionState(parentState)
 		if !ownEnvironment {
-			upgrading, err := containerParentUpgrading(tx, subagentCopy.ParentSessionID)
+			upgrading, err := containerReplacementCommittedWith(tx, subagentCopy.ParentSessionID)
 			if err != nil {
 				return unitResult{}, err
 			}
@@ -3608,7 +3608,9 @@ func markSessionMissingWordedWith(connection *Connection, sessionID, detail stri
 		return "", "", false, err
 	}
 	defer tx.Rollback()
-	owned, err := containerUpgradeOwnsTargetWith(tx, sessionID)
+	// A committed container upgrade may have removed or renamed the container
+	// already. One that has not committed has not touched it.
+	owned, err := containerReplacementCommittedWith(tx, sessionID)
 	if err != nil {
 		return "", "", false, err
 	}
