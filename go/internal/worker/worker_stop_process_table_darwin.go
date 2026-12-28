@@ -52,7 +52,10 @@ type darwinProcBSDInfo struct {
 func processTableLookup(pid uint32) (processEntry, bool, error) {
 	var info darwinProcBSDInfo
 	size := int(unsafe.Sizeof(info))
-	written, err := darwinProcInfo(darwinProcInfoCallPidInfo, uintptr(pid), darwinProcPidTBSDInfo, 0, unsafe.Pointer(&info), uintptr(size))
+	// XNU's PROC_PIDTBSDINFO requires a nonzero argument to find an
+	// unreaped zombie. Monitor exit polling needs that positive evidence.
+	const includeZombies = 1
+	written, err := darwinProcInfo(darwinProcInfoCallPidInfo, uintptr(pid), darwinProcPidTBSDInfo, includeZombies, unsafe.Pointer(&info), uintptr(size))
 	if err == nil && written == size {
 		start := core.SaturatingMulUint64(info.StartTvsec, 1_000_000)
 		start = core.SaturatingAddUint64(start, info.StartTvusec)
@@ -103,7 +106,7 @@ func processTableList() ([]processEntry, error) {
 				if err != nil {
 					return nil, err
 				}
-				if found {
+				if found && !entry.zombie {
 					entries = append(entries, entry)
 				}
 			}

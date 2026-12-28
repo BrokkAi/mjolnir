@@ -1713,6 +1713,7 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 	if relay.terminals != nil {
 		relay.terminals.Close()
 	}
+	relay.monitorReapers.Wait()
 	return finishSuspend(context.Background(), root, sessionID, request, flushError)
 }
 
