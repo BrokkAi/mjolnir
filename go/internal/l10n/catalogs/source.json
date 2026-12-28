@@ -19784,6 +19784,11 @@
         "internal/daemon/daemon_ec2_fence.go"
       ]
     },
+    "The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "The EC2 instance will be created and checked after you confirm Move.": {
       "in": [
         "internal/cli/main.go",

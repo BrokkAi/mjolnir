@@ -133,8 +133,16 @@ func backend(worker *store.EnvironmentWorker, config *core.Config) (core.Targets
 	)
 }
 
+// Older borrowers may have only the shared environment's access settings.
+func workerPlacementRuntime(placement *store.EnvironmentPlacement, worker *store.EnvironmentWorker) *core.TargetRuntimeSettings {
+	if worker.Runtime == nil && placement.Target != nil && placement.Target.SameResource(worker.Target) {
+		return placement.Runtime
+	}
+	return worker.Runtime
+}
+
 func workerSharesPlacement(placement *store.EnvironmentPlacement, worker *store.EnvironmentWorker) bool {
-	ownerOp, workerOp := core.Ec2RuntimeOperation(placement.Runtime), core.Ec2RuntimeOperation(worker.Runtime)
+	ownerOp, workerOp := core.Ec2RuntimeOperation(placement.Runtime), core.Ec2RuntimeOperation(workerPlacementRuntime(placement, worker))
 	if ownerOp != "" || workerOp != "" {
 		return ownerOp == workerOp
 	}
@@ -592,7 +600,8 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 			if workers[i].SessionID != sessionID {
 				continue
 			}
-			_, terminated, err := placementEc2Terminated(workers[i].Runtime)
+			runtime := workerPlacementRuntime(&environment.Placement, &workers[i])
+			_, terminated, err := placementEc2Terminated(runtime)
 			if err != nil {
 				return err
 			}

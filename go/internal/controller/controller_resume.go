@@ -46,6 +46,7 @@ func (restoreSourceIdLegacyArchive) isRestoreSourceId() {}
 func (restoreSourceIdMirror) isRestoreSourceId()        {}
 
 type selectedMirror struct {
+	Generation     int64
 	BuildDir       string
 	ManifestSHA256 string
 	PublishedAt    string

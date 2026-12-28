@@ -31,6 +31,7 @@ import (
 // Rust: `From<&SessionMirrorRecord> for SelectedMirror`.
 func newSelectedMirror(mirror *store.SessionMirrorRecord, digest string) selectedMirror {
 	return selectedMirror{
+		Generation:     mirror.Generation,
 		BuildDir:       mirror.BuildDir,
 		ManifestSHA256: digest,
 		PublishedAt:    mirror.PublishedAt,

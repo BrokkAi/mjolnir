@@ -1538,23 +1538,9 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		return core.SuspendPreflight{}, nil, fmt.Errorf("unknown session %s", sessionID)
 	}
 	session := *current
-	var existingCheckpoint *core.ExistingCheckpointSummary
-	if session.Checkpoint != nil {
-		verified := verifyInstalledCheckpointGate(sessionID, session.Checkpoint) == nil
-		var ageSeconds *uint64
-		if created, err := time.Parse(time.RFC3339, session.Checkpoint.CreatedAt); err == nil {
-			age := uint64(0)
-			if elapsed := int64(time.Since(created) / time.Second); elapsed > 0 {
-				age = uint64(elapsed)
-			}
-			ageSeconds = &age
-		}
-		createdAt := session.Checkpoint.CreatedAt
-		existingCheckpoint = &core.ExistingCheckpointSummary{
-			Verified:   verified,
-			CreatedAt:  &createdAt,
-			AgeSeconds: ageSeconds,
-		}
+	existingCheckpoint, err := existingCheckpointSummary(&session, &c.Config)
+	if err != nil {
+		return core.SuspendPreflight{}, nil, err
 	}
 
 	preflight := core.SuspendPreflight{
@@ -1971,16 +1957,23 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 		// A repeated Suspend can change consent while a cancelled checkpoint
 		// stop still owns REQUEST. Recover that close before any teardown.
 		if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateClosing {
-			cancelled, err := store.LoadClosingCancelRequested(sessionID)
+			terminated, err := SessionConfirmedTerminatedEc2(session)
 			if err != nil {
 				return false, err
 			}
-			if cancelled {
-				deferred, err := c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, heldReservation)
+			// A terminated worker can no longer own REQUEST.
+			if !terminated {
+				cancelled, err := store.LoadClosingCancelRequested(sessionID)
 				if err != nil {
-					return false, c.pendingSuspendIfClosing(sessionID, err)
+					return false, err
 				}
-				return deferred, nil
+				if cancelled {
+					deferred, err := c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, heldReservation)
+					if err != nil {
+						return false, c.pendingSuspendIfClosing(sessionID, err)
+					}
+					return deferred, nil
+				}
 			}
 		}
 		if err := func() error {
@@ -2854,16 +2847,79 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		return false, fmt.Errorf("session %s has no interrupted close to recover", sessionID)
 	}
 	state, verified := session.State, session.Checkpoint
+	terminated, err := SessionConfirmedTerminatedEc2(session)
+	if err != nil {
+		return false, err
+	}
 	intent, err := store.LoadSuspendGeneration(sessionID)
 	if err != nil {
 		return false, err
 	}
 	capture := &suspendCapture{manager: manager}
 	defer capture.release()
-	if intent != nil || state == core.SessionStateDestroying {
+	if terminated || intent != nil || state == core.SessionStateDestroying {
 		if err := capture.hold(ctx, core.NewShutdownOnly(executor), sessionID); err != nil {
 			return false, err
 		}
+	}
+	// A terminated host cannot finish the worker handshake or restart.
+	// Keep the live-sync hold from source selection through teardown.
+	if terminated && state == core.SessionStateClosing {
+		historyOnly := consent != nil && consent.HistoryOnly
+		var generation int64
+		var archive *core.CheckpointMetadata
+		if intent != nil {
+			generation, historyOnly = intent.Generation, intent.HistoryOnly
+		} else {
+			selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+			if err != nil {
+				return false, err
+			}
+			if len(selection.MissingRepositories) > 0 {
+				return false, terminatedSuspendPending(nil)
+			}
+			switch source := selection.Source.(type) {
+			case restoreSourceMirror:
+				generation = source.value.Generation
+			case restoreSourceLegacyArchive:
+				archive = &source.value
+				if err := verifyInstalledCheckpointGate(sessionID, archive); err != nil {
+					return false, terminatedSuspendPending(err)
+				}
+			case restoreSourceNone:
+				return false, terminatedSuspendPending(nil)
+			}
+		}
+		if archive == nil {
+			current, err := store.LoadPublishedGeneration(sessionID)
+			if err != nil {
+				return false, err
+			}
+			if current == nil || current.Generation < generation || (intent == nil && current.Generation != generation) {
+				return false, terminatedSuspendPending(nil)
+			}
+			if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, historyOnly, executor); err != nil {
+				return false, terminatedSuspendPending(err)
+			}
+			generation = current.Generation
+		}
+		if beforeClose != nil {
+			if err := beforeClose(ctx); err != nil {
+				return false, err
+			}
+		}
+		var deferred bool
+		if archive != nil {
+			deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, archive, executor, settlement)
+		} else {
+			if intent == nil || generation > intent.Generation {
+				if err := store.RecordSuspendGeneration(sessionID, generation, historyOnly); err != nil {
+					return false, err
+				}
+			}
+			deferred, err = c.settleFinalGeneration(ctx, sessionID, generation, executor, settlement, capture.selection.Exclusion)
+		}
+		return c.suspendTeardownResult(sessionID, deferred, err)
 	}
 	if intent != nil {
 		generation, historyOnly := intent.Generation, intent.HistoryOnly
@@ -3510,6 +3566,10 @@ func (c *Controller) finishObservedSealedSuspend(ctx context.Context, sessionID 
 	default:
 		deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, verified, executor, settlement)
 	}
+	return c.suspendTeardownResult(sessionID, deferred, err)
+}
+
+func (c *Controller) suspendTeardownResult(sessionID string, deferred bool, err error) (bool, error) {
 	if err == nil {
 		return deferred, nil
 	}
@@ -5185,19 +5245,25 @@ func teardownStoppingSession(ctx context.Context, session *core.SessionRecord, c
 	if session.Target == nil {
 		return false, nil
 	}
-	backend, err := targets.BackendLocator(session.Target, session, config)
+	terminated, err := SessionConfirmedTerminatedEc2(session)
 	if err != nil {
 		return false, err
 	}
-	plan, err := targets.QuiescePlan(&backend, session.ID)
-	if err != nil {
-		return false, err
-	}
-	if plan != nil {
-		if err := quiesceSessionEnvironment(ctx, session, config, executor); err != nil {
+	if !terminated {
+		backend, err := targets.BackendLocator(session.Target, session, config)
+		if err != nil {
 			return false, err
 		}
-		return true, nil
+		plan, err := targets.QuiescePlan(&backend, session.ID)
+		if err != nil {
+			return false, err
+		}
+		if plan != nil {
+			if err := quiesceSessionEnvironment(ctx, session, config, executor); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 	}
 	if err := retireSessionEnvironmentWithClonePrerequisite(
 		ctx,
@@ -5315,4 +5381,42 @@ func applyInterruptedCloseError(record *core.SessionRecord, errorArg error, upda
 		text = "close is safely resumable from its verified checkpoint: " + alternateErrorText(errorArg)
 	}
 	record.LastError = &text
+}
+
+func existingCheckpointSummary(session *core.SessionRecord, config *core.Config) (*core.ExistingCheckpointSummary, error) {
+	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return nil, err
+	}
+	var summary core.ExistingCheckpointSummary
+	if len(selection.MissingRepositories) == 0 {
+		switch source := selection.Source.(type) {
+		case restoreSourceMirror:
+			summary.CreatedAt = &source.value.PublishedAt
+		case restoreSourceLegacyArchive:
+			summary.CreatedAt = &source.value.CreatedAt
+		case restoreSourceNone:
+		}
+		summary.Verified = summary.CreatedAt != nil
+	}
+	if !summary.Verified {
+		if session.Checkpoint == nil {
+			return nil, nil
+		}
+		summary.CreatedAt = &session.Checkpoint.CreatedAt
+	}
+	if created, err := time.Parse(time.RFC3339, *summary.CreatedAt); err == nil {
+		age := uint64(max(0, time.Since(created)/time.Second))
+		summary.AgeSeconds = &age
+	}
+	return &summary, nil
+}
+
+func terminatedSuspendPending(cause error) error {
+	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.").Final()
+	var err error = refusal
+	if cause != nil {
+		err = refusal.Wrap(cause)
+	}
+	return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 }
