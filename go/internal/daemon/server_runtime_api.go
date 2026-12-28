@@ -5088,8 +5088,8 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 }
 
 // Make a session hold token, or no token when it is nil, through its live
-// actor when one is attached and directly in its worker root otherwise. The
-// caller holds the session's delivery turn.
+// actor when attached. An unreachable worker's actor uses the same root
+// operation as a retained checkout. The caller holds the delivery turn.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there. A failure is the
@@ -5100,15 +5100,46 @@ func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionCont
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
 	}
-	if handle != nil {
-		if err := handle.SyncGithubToken(ctx, token); err != nil {
-			return server.ExportErrorFailed{Err: err}
+	writeRoot := func(actorCtx context.Context, admission *core.ForegroundAdmission) error {
+		runCtx := ctx
+		if actorCtx != nil && actorCtx != ctx {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(actorCtx, cancel)
+			defer stop()
 		}
-		return nil
+		// On cancellation, keep ownership until the target command exits.
+		var work sync.WaitGroup
+		defer work.Wait()
+		return core.TrackBlockingWork(runCtx, &work, func(ctx context.Context) error {
+			return writeSessionGithubToken(ctx, sessionID, layout, token, stager, admission)
+		})
 	}
+	if handle == nil {
+		return writeRoot(ctx, nil)
+	}
+	if err := handle.SyncGithubToken(ctx, token, writeRoot); err != nil {
+		return server.ExportErrorFailed{Err: err}
+	}
+	return nil
+}
+
+func writeSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager, admission *core.ForegroundAdmission) error {
 	root, err := core.WorkerRoot(&layout.Backend, sessionID)
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
+	}
+	if admission != nil {
+		owner, err := store.WorkerPermitAcquire(ctx, sessionID, admission)
+		if err != nil {
+			return err
+		}
+		defer owner.Release()
+		ctx = owner.Scope(ctx)
+		if err := workerstaging.VerifyLaunchPlacement(ctx, owner, &layout.Backend, root); err != nil {
+			return err
+		}
 	}
 	if token == nil {
 		// The worker that runs the push removes the copy, so the removal

@@ -124,6 +124,63 @@ func TestPendingPlanIsAppliedBeforeCommandRejectsMissingTarget(t *testing.T) {
 	}
 }
 
+// An unreachable worker still has a root. Only the actor can choose
+// to write it, after ruling out a lifecycle lease (#2784).
+func TestUnreachableActorDeliversGithubTokenUnlessLeased(t *testing.T) {
+	target := smTarget("sh")
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	updates, _ := CoalescedUpdateChannel()
+	view := async.NewWatchCell(client.ManagedSessionView{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	actor := newSessionActor(ctx, target, NewActorCommandQueue(commands, target.SessionID),
+		async.NewUnbounded[ReturnedConnection](), retirement, view, updates, recovery)
+	defer actor.stopStorage()
+
+	var writeCtx context.Context
+	writes := 0
+	deliver := func() error {
+		reply, result := async.NewOneshot[error]()
+		job := &syncGithubTokenJob{sessionID: target.SessionID, token: new("renewed"), reply: reply, writeRoot: func(ctx context.Context, _ *core.ForegroundAdmission) error {
+			writeCtx = ctx
+			writes++
+			if attempt, refusal := updates.SessionGate.TryStart(target.SessionID, core.BackgroundWorkRelayRecovery); refusal == nil {
+				attempt.Release()
+				t.Fatal("recovery admitted during root write")
+			}
+			return nil
+		}}
+		actor.handleCommand(ActorCommandRelayJob{Job: job})
+		return smMustRecv(t, result, time.Second, "the actor answered the job")
+	}
+	if err := deliver(); err == nil || err.Error() != RelayJobReconnecting || writes != 0 {
+		t.Fatalf("initial connection: %d writes, error %v", writes, err)
+	}
+	view.SendReplace(client.ManagedSessionView{Error: viewUnreachable("worker stopped")})
+	if err := deliver(); err != nil || writes != 1 {
+		t.Fatalf("unreachable: %d writes, error %v", writes, err)
+	}
+	held, refusal := updates.SessionGate.TryEnterForeground(target.SessionID, "restart", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	err := deliver()
+	held.Release()
+	if err == nil || writes != 1 {
+		t.Fatalf("between leases: %d writes, error %v", writes, err)
+	}
+	actor.lifecycle.ActiveLease = &ActiveLease{ID: 1}
+	if err := deliver(); err == nil || writes != 1 {
+		t.Fatalf("leased: %d writes, error %v", writes, err)
+	}
+	cancel()
+	if writeCtx == nil || !errors.Is(writeCtx.Err(), context.Canceled) {
+		t.Fatal("actor cancellation did not reach the worker-root operation")
+	}
+}
+
 // smRegisterWithRecoveryTarget registers the leased relay session and gives
 // its record the target the test's recovery plans name.
 func smRegisterWithRecoveryTarget(t *testing.T) {

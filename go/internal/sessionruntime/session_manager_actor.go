@@ -2308,6 +2308,14 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			return false
 		}
 		if a.connection == nil {
+			// Keep the root write in the actor's turn. Returning permission
+			// to the caller would let recovery or a lease race the write.
+			if job, ok := command.Job.(*syncGithubTokenJob); ok && job.writeRoot != nil {
+				if failure := a.viewTx.Borrow().Error; failure != nil && failure.Kind == wiretypes.ViewErrorKindUnreachable {
+					job.reply.Send(job.writeUnreachableRoot(a.ctx, a.updates.SessionGate))
+					return false
+				}
+			}
 			a.credentialsOwed = a.credentialsOwed || command.Job.WakeWhenUsable()
 			command.Job.Refuse(&RelayJobDeferred{Reason: RelayJobReconnecting})
 			return false

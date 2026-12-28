@@ -517,11 +517,12 @@ func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, reques
 // SyncGithubToken makes the worker hold token, or no token when it is nil,
 // on its actor-owned relay connection, with credential sync's own install and
 // removal; a worker that refuses either reports it to the caller. This
-// keeps export from opening a second connection while a turn is active. The
-// caller holds the session's delivery turn (DeliveryRegistry.DeliverGithubToken).
-func (h *ManagedSessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
+// keeps export from opening a second connection while a turn is active.
+// An unreachable worker's actor runs writeRoot before it resumes recovery.
+// The caller holds the session's delivery turn (DeliveryRegistry.DeliverGithubToken).
+func (h *ManagedSessionHandle) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
 	reply, response := async.NewOneshot[error]()
-	h.RunOnConnection(ctx, &syncGithubTokenJob{sessionID: h.SessionID, token: token, reply: reply})
+	h.RunOnConnection(ctx, &syncGithubTokenJob{sessionID: h.SessionID, token: token, writeRoot: writeRoot, reply: reply})
 	installed, err := response.Recv(ctx)
 	if err != nil {
 		return fmt.Errorf("GitHub token refresh did not receive a relay result: %w", err)
@@ -650,9 +651,21 @@ func (j *claimSubagentRequestsJob) WakeWhenUsable() bool { return false }
 
 // syncGithubTokenJob is the relay job behind SyncGithubToken.
 type syncGithubTokenJob struct {
+	writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error
 	sessionID string
 	token     *string
 	reply     *async.OneshotSender[error]
+}
+
+// A lifecycle operation may still own the worker between relay leases.
+// Never wait on its admission from the actor that must grant the lease.
+func (j *syncGithubTokenJob) writeUnreachableRoot(ctx context.Context, gate *core.RecoveryGate) error {
+	admission, refusal := gate.TryEnterForeground(j.sessionID, "session GitHub token refresh", core.LifecycleOriginPerson)
+	if refusal != nil {
+		return fmt.Errorf("session GitHub token refresh deferred: %v", refusal.Holders)
+	}
+	defer admission.Release()
+	return j.writeRoot(ctx, admission)
 }
 
 func (j *syncGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
