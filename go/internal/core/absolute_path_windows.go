@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf16"
+
+	"golang.org/x/sys/windows"
 )
 
 // absolutePathWindows is Rust's std::path::absolute on Windows: a verbatim
@@ -109,6 +112,14 @@ restart:
 			resolved, mounted = candidate, true
 			continue
 		}
+		// Readlink returns ordinary drive and UNC names even when the
+		// caller needs verbatim spelling for the rest of the walk.
+		if verbatim {
+			target, err = ExtendedLengthPath(target)
+			if err != nil {
+				return "", err
+			}
+		}
 		if links++; links > maxLinks {
 			return "", &fs.PathError{Op: "canonicalize", Path: absolute, Err: errors.New("too many links")}
 		}
@@ -123,6 +134,14 @@ restart:
 	}
 	if mounted {
 		return resolved, nil
+	}
+	// EvalSymlinks calls FindFirstFile directly. MAX_PATH counts UTF-16
+	// code units including the terminating NUL.
+	if !verbatim && len(utf16.Encode([]rune(resolved)))+1 > windows.MAX_PATH {
+		resolved, err = ExtendedLengthPath(resolved)
+		if err != nil {
+			return "", err
+		}
 	}
 	// No link is left, so this only gives each name its stored spelling
 	// (letter case, long names), as it does off Windows.

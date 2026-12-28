@@ -352,8 +352,17 @@ func hostMbxWritableDirectories(environment map[string]string, existingWritable 
 		if !filepath.IsAbs(root) {
 			continue
 		}
-		info, statErr := os.Stat(root)
-		if statErr == nil && info.IsDir() {
+		info, err := mbxPathInfo(root)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			if warn {
+				slog.Warn("could not identify writable directory; continuing without extra mbx sandbox roots", "path", root, "error", err)
+			}
+			return nil
+		}
+		if info.IsDir() {
 			writableRoots = append(writableRoots, existingWritableRoot{raw: root, info: info})
 		}
 	}

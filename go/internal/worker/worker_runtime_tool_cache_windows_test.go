@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -19,7 +20,8 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 		toolCacheMust(t, err)
 		return name
 	}
-	root := t.TempDir()
+	root, err := core.Canonicalize(t.TempDir())
+	toolCacheMust(t, err)
 	roaming := filepath.Join(root, "Roaming")
 	local := filepath.Join(root, "Local")
 	cache := filepath.Join(local, "mbx")
@@ -36,14 +38,52 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 	t.Cleanup(func() { toolCacheMust(t, os.Remove(inner)) })
 	toolCacheMust(t, core.InstallDirectoryLink(inner, outer))
 	t.Cleanup(func() { toolCacheMust(t, os.Remove(outer)) })
-	toolCacheMust(t, os.WriteFile(config, fmt.Appendf(nil, "[target]\nroot = %q\n", extended(outer)), 0o600))
 
 	env := map[string]string{"AppData": extended(roaming), "LocalAppData": extended(local)}
-	want := []string{gitSandboxCanonical(extended(cache)), gitSandboxCanonical(target)}
-	if got := hostMbxWritableDirectories(env, nil, false); !slices.Equal(got, want) {
-		t.Fatalf("trusted junctions granted %q, want %q", got, want)
+	check := func(candidate, destination, parent string) {
+		t.Helper()
+		toolCacheMust(t, os.WriteFile(extended(config), fmt.Appendf(nil, "[target]\nroot = %q\n", candidate), 0o600))
+		want := []string{extended(cache), extended(destination)}
+		if got := hostMbxWritableDirectories(env, nil, false); !slices.Equal(got, want) {
+			t.Fatalf("trusted %q granted %q, want %q", candidate, got, want)
+		}
+		if got := hostMbxWritableDirectories(env, []string{parent}, false); !slices.Equal(got, want[:1]) {
+			t.Fatalf("%q through writable %q granted %q, want %q", candidate, parent, got, want[:1])
+		}
 	}
-	if got := hostMbxWritableDirectories(env, []string{writable}, false); !slices.Equal(got, want[:1]) {
-		t.Fatalf("writable intermediate junction granted %q, want %q", got, want[:1])
+	check(extended(outer), target, writable)
+	suffix := filepath.Join(strings.Repeat("a", 140), strings.Repeat("b", 140))
+	deepTarget := filepath.Join(target, suffix)
+	toolCacheMust(t, os.MkdirAll(extended(deepTarget), 0o755))
+	check(extended(filepath.Join(outer, suffix)), deepTarget, writable)
+
+	// Create the junction at a short name for mklink, then move its parent
+	// beyond MAX_PATH. Either spelling of the parent must exclude the escape.
+	stage := filepath.Join(root, "stage")
+	deepWritable := filepath.Join(root, suffix, "checkout")
+	toolCacheMust(t, os.Mkdir(stage, 0o755))
+	toolCacheMust(t, os.MkdirAll(extended(filepath.Dir(deepWritable)), 0o755))
+	redirect := filepath.Join(stage, "redirect")
+	toolCacheMust(t, core.InstallDirectoryLink(target, redirect))
+	t.Cleanup(func() { toolCacheMust(t, os.Remove(extended(redirect))) })
+	toolCacheMust(t, os.Rename(stage, extended(deepWritable)))
+	redirect = filepath.Join(deepWritable, "redirect")
+	candidate := filepath.Join(redirect, suffix)
+	check(extended(candidate), deepTarget, deepWritable)
+	check(candidate, deepTarget, extended(deepWritable))
+}
+
+func TestMbxPathInfoCapturesIdentityBeforeRename(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, "old")
+	moved := filepath.Join(root, "moved")
+	toolCacheMust(t, os.Mkdir(old, 0o755))
+	before, err := mbxPathInfo(old)
+	toolCacheMust(t, err)
+	toolCacheMust(t, os.Rename(old, moved))
+	after, err := mbxPathInfo(moved)
+	toolCacheMust(t, err)
+	if !os.SameFile(before, after) {
+		t.Fatal("mbxPathInfo lost directory identity after rename")
 	}
 }

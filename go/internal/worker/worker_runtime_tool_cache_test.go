@@ -700,6 +700,12 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		if got := acpSessionDirectories(&config, map[string]string{"MBX_CACHE_DIR": first}); len(got) != 0 {
 			t.Fatalf("cyclic cache = %q, want empty", got)
 		}
+		// A cycle in an existing writable root prevents checking whether
+		// even an otherwise usable cache depends on that root.
+		env := map[string]string{"MBX_CACHE_DIR": t.TempDir()}
+		if got := hostMbxWritableDirectories(env, []string{first}, false); len(got) != 0 {
+			t.Fatalf("unresolved writable root granted %q", got)
+		}
 	})
 
 	t.Run("uses_existing_defaults_only_when_mbx_is_on_path", func(t *testing.T) {

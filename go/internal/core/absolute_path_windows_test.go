@@ -6,36 +6,55 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestResolveWindowsLinksTracesVerbatimJunctions(t *testing.T) {
-	root := t.TempDir()
-	target, link := filepath.Join(root, "target"), filepath.Join(root, "alias")
-	if err := os.MkdirAll(filepath.Join(target, "child"), 0o700); err != nil {
+	root, err := Canonicalize(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallDirectoryLink(target, link); err != nil {
+	root = WindowsPathWithoutVerbatimPrefix(root)
+	extended, err := ExtendedLengthPath(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := os.Remove(link); err != nil {
-			t.Error(err)
+	part := strings.Repeat("x", 90)
+	suffix := filepath.Join(part, part, part)
+	target := filepath.Join(root, "target")
+	want := filepath.Join(extended, "target")
+	if err := os.MkdirAll(filepath.Join(want, suffix), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	junction := func(target, link string) {
+		t.Helper()
+		if err := InstallDirectoryLink(target, link); err != nil {
+			t.Fatal(err)
 		}
-	})
-	extended, err := ExtendedLengthPath(link)
-	if err != nil {
-		t.Fatal(err)
+		t.Cleanup(func() {
+			if err := os.Remove(link); err != nil {
+				t.Error(err)
+			}
+		})
 	}
-	want, err := Canonicalize(filepath.Join(target, "child"))
-	if err != nil {
-		t.Fatal(err)
+	junction(target, filepath.Join(root, "inner"))
+	junction(filepath.Join(root, "inner"), filepath.Join(root, "outer"))
+
+	check := func(path, want string, links ...string) {
+		t.Helper()
+		var followed []string
+		got, err := ResolveWindowsLinks(path, func(path string) { followed = append(followed, path) })
+		if err != nil || got != want || !slices.Equal(followed, links) {
+			t.Errorf("ResolveWindowsLinks(%q) = %q, %v via %q, want %q via %q", path, got, err, followed, want, links)
+		}
 	}
-	var followed []string
-	got, err := ResolveWindowsLinks(extended+`\child`, func(path string) { followed = append(followed, path) })
-	if err != nil || got != want || !slices.Contains(followed, extended) {
-		t.Fatalf("resolved %q, %v via %q, want %q via %q", got, err, followed, want, extended)
-	}
+	inner, outer := filepath.Join(extended, "inner"), filepath.Join(extended, "outer")
+	check(inner, want, inner)
+	check(outer, want, outer, inner)
+	check(filepath.Join(outer, suffix), filepath.Join(want, suffix), outer, inner)
+	check(filepath.Join(target, suffix), filepath.Join(want, suffix))
+	check(target, target)
 }
 
 func TestResolveWindowsLinksRefusesDeviceAndInvalidVerbatimNames(t *testing.T) {

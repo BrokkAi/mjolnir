@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+func mbxPathInfo(path string) (os.FileInfo, error) {
+	return os.Stat(path)
+}
+
 func unixRawPathParts(path string) (string, []string) {
 	root := "/"
 	var rest string

@@ -6,7 +6,19 @@ import (
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"golang.org/x/sys/windows"
 )
+
+// File.Stat captures the identity now. With os.Stat, SameFile can reopen
+// the original path later and report a failed long-path lookup as unequal.
+func mbxPathInfo(path string) (os.FileInfo, error) {
+	file, err := core.OpenWindowsFile(path, 0, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return file.Stat()
+}
 
 // Windows normalizes parent steps before looking up any junction. Each
 // followed link and the final name depend on their entire parent chain.
@@ -19,7 +31,7 @@ func resolveMbxPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate
 	if err != nil {
 		return candidate
 	}
-	info, err := os.Stat(canonical)
+	info, err := mbxPathInfo(canonical)
 	if err != nil || requireDir && !info.IsDir() {
 		return candidate
 	}
@@ -29,7 +41,7 @@ func resolveMbxPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate
 			if parent == path {
 				break
 			}
-			dir, err := os.Stat(parent)
+			dir, err := mbxPathInfo(parent)
 			if err != nil {
 				return candidate
 			}
