@@ -1154,6 +1154,66 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	}
 }
 
+func TestQuitReportsInterruptedMbxInstall(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		detach, drain bool
+	}{
+		{name: "quit", detach: true, drain: true},
+		{name: "termination before answer drains"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := idleDrainContext(actionsPopulatedDashboard())
+			report := c.retainSaveReport("unconfirmed")
+			cancelled := new(atomic.Bool)
+			guard := c.criticalOperations.BeginCancellable("installing mbx", cancelled)
+			c.beginShutdown(test.detach)
+			if !cancelled.Load() || c.refreshShutdownNotice() {
+				t.Fatal("quit must cancel the install and wait for its answer")
+			}
+			completion := installMbxThenPreview(report, func() (string, error) {
+				return "", core.OperationCancelled("machine request cancelled")
+			}, func() (client.BuildCacheAvailability, error) {
+				return client.BuildCacheAvailability{}, context.Canceled
+			})
+			if test.drain {
+				c.applyDashboardIoUpdate(dashboardIoUpdateMbxInstalled{
+					report: report, machineID: "local", err: errors.New(*completion.installError),
+				})
+			}
+			guard.Release()
+			if !c.refreshShutdownNotice() {
+				t.Fatal("quit still waiting after the install answered")
+			}
+			got := capture(t, &os.Stderr, func() error {
+				c.printSaveFailures()
+				return nil
+			})
+			if !strings.Contains(got, "mbx installation interrupted — run Install again") {
+				t.Fatalf("exit did not explain how to repair the cancelled install: stderr = %q", got)
+			}
+		})
+	}
+}
+
+func TestQuitDuringMbxPreviewDoesNotWarnAboutAConfirmedInstall(t *testing.T) {
+	c := idleDrainContext(actionsPopulatedDashboard())
+	report := c.retainSaveReport("unconfirmed")
+	installMbxThenPreview(report, func() (string, error) {
+		return "installed", nil
+	}, func() (client.BuildCacheAvailability, error) {
+		c.requestShutdown()
+		got := capture(t, &os.Stderr, func() error {
+			c.printSaveFailures()
+			return nil
+		})
+		if got != "" {
+			t.Fatalf("quit during preview reported %q", got)
+		}
+		return client.BuildCacheAvailability{}, context.Canceled
+	})
+}
+
 // Installing mbx reports a failed install in its answer, not as the job's
 // failure, so that the preview after it still runs. The install is a save
 // that nothing retries: unconfirmed, it is logged at ERROR, as the rule for
@@ -1179,7 +1239,7 @@ func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.
 		var output bytes.Buffer
 		original := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-		completion := installMbxThenPreview(
+		completion := installMbxThenPreview(new(atomic.Pointer[string]),
 			func() (string, error) { return "installed", test.install },
 			func() (client.BuildCacheAvailability, error) {
 				return client.BuildCacheAvailability{First: preview, Second: true}, test.preview

@@ -571,6 +571,7 @@ type dashboardIoUpdateBuildCachePreviewed struct {
 }
 
 type dashboardIoUpdateMbxInstalled struct {
+	report     *atomic.Pointer[string]
 	generation uint64
 	key        any
 	machineID  string
@@ -1867,6 +1868,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateBuildCachePreviewed:
 		c.dashboard.BuildCachePreviewed(update.generation, update.key, update.preview, update.err, update.installMbxAvailable)
 	case dashboardIoUpdateMbxInstalled:
+		if c.shutdownRequestedAt == nil {
+			c.saveReports = slices.DeleteFunc(c.saveReports, func(report *atomic.Pointer[string]) bool { return report == update.report })
+		}
 		c.dashboard.MbxInstallFinished(
 			update.generation,
 			update.key,

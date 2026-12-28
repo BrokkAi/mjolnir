@@ -44,7 +44,7 @@ type mbxInstallCompletion struct {
 // the job, so the preview still runs and the dashboard shows both answers;
 // each failure is logged here instead, the install as a save and the
 // preview as a read.
-func installMbxThenPreview(install func() (string, error), preview func() (client.BuildCacheAvailability, error)) mbxInstallCompletion {
+func installMbxThenPreview(report *atomic.Pointer[string], install func() (string, error), preview func() (client.BuildCacheAvailability, error)) mbxInstallCompletion {
 	var completion mbxInstallCompletion
 	installed, err := install()
 	if err != nil {
@@ -54,6 +54,8 @@ func installMbxThenPreview(install func() (string, error), preview func() (clien
 	} else {
 		completion.install = installed
 	}
+	// Quitting during the preview must not report a successful install as interrupted.
+	report.Store(completion.installError)
 	availability, err := preview()
 	if err != nil {
 		logJobFailure(l10n.T("previewing the build cache"), jobReads, err)
@@ -416,9 +418,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			return nil
 		}
 		generation, key, machineID, machine := action.Generation, action.Key, action.MachineID, action.Machine
+		report := c.retainSaveReport(l10n.F("Could not confirm the mbx installation on %s. Run Install again.", client.MachineLabel(machineID, machine)))
 		spawnCancellableIOWithToken(jobSaves, c.criticalOperations, l10n.T("installing mbx"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (mbxInstallCompletion, error) {
-				return installMbxThenPreview(
+				return installMbxThenPreview(report,
 					func() (string, error) {
 						return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
 							return api.InstallMbx(ctx, machine)
@@ -438,6 +441,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					completion = mbxInstallCompletion{installError: &failure, previewError: &skipped}
 				}
 				update := dashboardIoUpdateMbxInstalled{
+					report:              report,
 					generation:          generation,
 					key:                 key,
 					machineID:           machineID,

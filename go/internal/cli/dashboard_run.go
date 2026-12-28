@@ -1066,6 +1066,11 @@ func (c *dashboardContext) forceQuit(closeTerminal func()) error {
 // printSaveFailures reports the saves that failed on stderr, once the
 // terminal has been handed back.
 func (c *dashboardContext) printSaveFailures() {
+	for _, report := range c.saveReports {
+		if failure := report.Load(); failure != nil {
+			fmt.Fprintln(os.Stderr, core.VisibleReport(*failure))
+		}
+	}
 	for _, id := range sortedKeys(c.draftSaveFailures) {
 		fmt.Fprintln(os.Stderr, core.VisibleReport(c.draftSaveFailures[id]))
 	}
