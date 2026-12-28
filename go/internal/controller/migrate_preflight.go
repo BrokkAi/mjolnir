@@ -64,7 +64,7 @@ type MigrationPreflight struct {
 // SSH connection). It must check the path itself, including dangling symlinks.
 // The caller must run this filesystem scan and remote probes in a supervised
 // background task, away from UI event and render loops.
-func InspectPreflight(connection *store.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
+func InspectPreflight(connection *store.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, includeLogs bool, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
 	data := core.DataLayoutAt(oldDataRoot)
 	configLayout := core.ConfigLayoutAt(oldConfigRoot)
 	failed := func(err error) (MigrationPreflight, error) { return MigrationPreflight{}, err }
@@ -130,7 +130,35 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		return failed(err)
 	}
 	var homeCopies []HomeCopy
+	shared, err := sharedMigrationRoot(oldDataRoot, oldConfigRoot)
+	if err != nil {
+		return failed(err)
+	}
+	sessionwikiDb, err := core.SessionIndexDBPath()
+	if err != nil {
+		return failed(err)
+	}
+	include := migrationFileFilter(oldDataRoot, oldConfigRoot, sessionwikiDb, shared, includeLogs)
 	dereferenceConfigPaths := map[string]struct{}{}
+	noteCredential := func(source, relative string) error {
+		if shared {
+			// The rewrite always places config-relative credentials under
+			// newConfigRoot. Only the receiver can resolve destination aliases.
+			parts := core.PathComponents(relative)
+			scope := sharedMigrationScope(parts[0])
+			prefix := ""
+			for _, part := range parts {
+				prefix = core.PathPush(prefix, part)
+				if !include(scope, prefix) {
+					return fmt.Errorf("migration skips %s containing credential %s; move the credential outside that path", prefix, source)
+				}
+			}
+			if scope == TransferScopeData && !core.HostPathEqual(newDataRoot, newConfigRoot) {
+				return fmt.Errorf("credential %s belongs to the data directory and cannot move to a separate config directory; move it outside %s or migrate to a shared destination", source, parts[0])
+			}
+		}
+		return noteSymlinkedConfigCredential(source, relative, dereferenceConfigPaths)
+	}
 	warnings := ec2Warnings
 	checkedDestinations := map[string]struct{}{}
 	for _, id := range sortedKeys(config.Profiles) {
@@ -220,7 +248,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			if !regular {
 				return failed(fmt.Errorf("%s does not exist or is not a regular file on source: %s", label, source))
 			}
-			if err := noteSymlinkedConfigCredential(source, relative, dereferenceConfigPaths); err != nil {
+			if err := noteCredential(source, relative); err != nil {
 				return failed(err)
 			}
 			continue
@@ -360,7 +388,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			}
 		}
 		if configCopied {
-			if err := noteSymlinkedConfigCredential(source, configRelative, dereferenceConfigPaths); err != nil {
+			if err := noteCredential(source, configRelative); err != nil {
 				return failed(err)
 			}
 			continue
@@ -481,10 +509,6 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		}
 		deduplicated = append(deduplicated, copy)
 	}
-	shared, err := sharedMigrationRoot(oldDataRoot, oldConfigRoot)
-	if err != nil {
-		return failed(err)
-	}
 	var dataEntries, configEntries []ClassifiedEntry
 	err = visitMigrationRoots(oldDataRoot, oldConfigRoot, shared, func(scope TransferScope, name string) error {
 		if scope == TransferScopeData {
@@ -498,10 +522,6 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 	compare := func(a, b ClassifiedEntry) int { return core.ComparePaths(a.Path, b.Path) }
 	slices.SortFunc(dataEntries, compare)
 	slices.SortFunc(configEntries, compare)
-	sessionwikiDb, err := core.SessionIndexDBPath()
-	if err != nil {
-		return failed(err)
-	}
 	return MigrationPreflight{
 		Preconditions:          preconditions,
 		Inventory:              inventory,
@@ -1045,8 +1065,7 @@ func localRuntimeTemplate(target core.TargetTemplate) bool {
 }
 
 // configRelativeCredential is where a credential sits under the source
-// configuration directory, outside its nested stores: a place the transfer
-// copies with the configuration.
+// configuration directory, outside its nested stores.
 func configRelativeCredential(source string, oldConfigRoot string) (string, bool) {
 	relative, ok := core.StripNormalPrefix(source, oldConfigRoot)
 	if !ok || core.PathStartsWith(relative, "instances") {

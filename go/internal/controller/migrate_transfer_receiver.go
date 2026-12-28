@@ -246,21 +246,15 @@ func installEntry(stage *stage, record *publicationRecord, which owned, name str
 }
 
 // The top-level names of `raw` that publication moves or copies on.
-func publishableNames(raw string, scope TransferScope, shared bool) ([]string, error) {
+func publishableNames(raw string, skip func(string) bool) ([]string, error) {
 	entries, err := os.ReadDir(raw)
 	if err != nil {
 		return nil, err
 	}
-	skip := skippedDataName
-	if scope == TransferScopeConfig {
-		skip = skippedConfigName
-	}
 	names := []string{}
 	for _, entry := range entries {
-		name := entry.Name()
-		// Unknown files from separate roots retain their original scope.
-		if !skip(name) && (!shared || sharedMigrationScope(name, scope) == scope) {
-			names = append(names, name)
+		if !skip(entry.Name()) {
+			names = append(names, entry.Name())
 		}
 	}
 	return names, nil
@@ -1722,20 +1716,36 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 	if err != nil {
 		return published{}, err
 	}
-	dataNames, err := publishableNames(rawData, TransferScopeData, shared)
+	dataNames, err := publishableNames(rawData, skippedDataName)
 	if err != nil {
 		return published{}, err
 	}
-	configNames, err := publishableNames(rawConfig, TransferScopeConfig, shared)
+	configNames, err := publishableNames(rawConfig, skippedConfigName)
 	if err != nil {
 		return published{}, err
 	}
 	if shared {
-		// Only two genuinely unknown entries can still conflict. Neither
-		// is authoritative, so refuse before installing either one.
-		for _, name := range dataNames {
-			if _, found := slices.BinarySearch(configNames, name); found {
-				return published{}, fmt.Errorf("both source directories contain %q; choose separate destination directories", name)
+		// Reserve generated outputs as well as both incoming trees before
+		// placing anything. A name alone does not identify its source.
+		claimed := map[string]bool{filepath.Base(layout.ConfigTOML()): true}
+		if request.MigrateSessionwiki {
+			db := config.SessionwikiDb
+			same, err := sharedMigrationRoot(config.DataDir, filepath.Dir(db))
+			if err != nil {
+				return published{}, err
+			}
+			if same {
+				for _, path := range append(sessionwikiSidecarPaths(db), db, sessionwikiPendingPath(db)) {
+					claimed[filepath.Base(path)] = true
+				}
+			}
+		}
+		for _, names := range [][]string{dataNames, configNames} {
+			for _, name := range names {
+				if skippedDataName(name) || claimed[name] {
+					return published{}, fmt.Errorf("migration entries conflict at %q; choose separate destination directories", name)
+				}
+				claimed[name] = true
 			}
 		}
 	}

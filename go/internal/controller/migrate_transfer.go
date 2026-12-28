@@ -32,14 +32,12 @@ func sharedMigrationRoot(dataDir, configDir string) (bool, error) {
 
 // Assign whole top-level trees before descending. Config takes precedence
 // even for skips and names known to both layouts (profiles).
-func sharedMigrationScope(name string, unknown TransferScope) TransferScope {
-	if core.ClassifyConfigEntry(name).Kind != core.ClassificationUnknown {
-		return TransferScopeConfig
-	}
-	if core.ClassifyDataEntry(name).Kind != core.ClassificationUnknown {
+func sharedMigrationScope(name string) TransferScope {
+	if core.ClassifyConfigEntry(name).Kind == core.ClassificationUnknown &&
+		core.ClassifyDataEntry(name).Kind != core.ClassificationUnknown {
 		return TransferScopeData
 	}
-	return unknown
+	return TransferScopeConfig
 }
 
 // Inventory and both transfer passes walk a shared source once. Carry
@@ -55,7 +53,7 @@ func visitMigrationRoots(dataDir, configDir string, shared bool, visit func(Tran
 			name := entry.Name()
 			owner := scope
 			if shared {
-				owner = sharedMigrationScope(name, TransferScopeConfig)
+				owner = sharedMigrationScope(name)
 			}
 			if err := visit(owner, name); err != nil {
 				return err
@@ -67,4 +65,44 @@ func visitMigrationRoots(dataDir, configDir string, shared bool, visit func(Tran
 		return err
 	}
 	return walk(configDir, TransferScopeConfig)
+}
+
+// migrationFileFilter makes preflight credential checks follow the exact
+// same directory pruning and file selection as the sender.
+func migrationFileFilter(dataDir, configDir, sessionwikiDb string, shared, includeLogs bool) func(TransferScope, string) bool {
+	// The index travels as a database, never as a file. A shared
+	// root can give the same file two different absolute names.
+	excluded := map[string]struct{}{}
+	exclude := func(path string) {
+		excluded[path] = struct{}{}
+		if shared {
+			if rel, ok := core.StripNormalPrefix(path, dataDir); ok {
+				excluded[core.PathPush(configDir, rel)] = struct{}{}
+			} else if rel, ok := core.StripNormalPrefix(path, configDir); ok {
+				excluded[core.PathPush(dataDir, rel)] = struct{}{}
+			}
+		}
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		exclude(sessionwikiDb + suffix)
+	}
+	exclude(core.DataLayoutAt(dataDir).SessionwikiDir())
+	return func(scope TransferScope, relative string) bool {
+		var class core.Classification
+		if scope == TransferScopeData {
+			if skippedDataName(relative) || pathSetContains(excluded, core.PathPush(dataDir, relative)) {
+				return false
+			}
+			class = core.ClassifyDataEntry(relative)
+		} else {
+			if pathSetContains(excluded, core.PathPush(configDir, relative)) {
+				return false
+			}
+			class = core.ClassifyConfigEntry(relative)
+		}
+		if class.Kind != core.ClassificationKnown {
+			return class.Kind == core.ClassificationUnknown
+		}
+		return class.Action == core.MigrateActionCopy || class.Action == core.MigrateActionCopyOptional && includeLogs
+	}
 }

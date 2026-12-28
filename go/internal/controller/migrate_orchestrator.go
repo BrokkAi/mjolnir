@@ -494,7 +494,7 @@ func runStream(ctx context.Context, args *MigrateOptions, source sourceSnapshot,
 		}
 		defer connection.Close()
 		cache := map[string]bool{}
-		preflight, err := InspectPreflight(connection, &sourceConfig, oldData, oldConfig, oldHome, newHome, newData, newConfig, inspectHost,
+		preflight, err := InspectPreflight(connection, &sourceConfig, oldData, oldConfig, oldHome, newHome, newData, newConfig, inspectHost, args.IncludeLogs,
 			func(path string) (bool, error) {
 				key := pathSetKey(path)
 				if value, ok := cache[key]; ok {

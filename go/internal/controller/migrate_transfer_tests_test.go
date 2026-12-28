@@ -1368,9 +1368,13 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
 		sourceShared, destShared bool
+		credential               string
+		refuse                   bool
 	}{
-		{"shared-to-shared", true, true}, {"alias-to-separate", true, false},
-		{"separate-to-shared", false, true}, {"separate-to-separate", false, false},
+		{"shared-to-shared", true, true, "projects/token", false}, {"alias-to-separate", true, false, "keys/linked", false},
+		{"separate-to-shared", false, true, "projects/token", false}, {"separate-to-separate", false, false, "keys/linked", false},
+		{"shared-to-separate-projects", true, false, "projects/token", true},
+		{"shared-to-shared-workers", true, true, "workers/token", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newTransferWorld(t)
@@ -1386,12 +1390,10 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 				for _, entry := range entries {
 					requireNoError(t, os.Rename(filepath.Join(w.aConfig, entry.Name()), filepath.Join(w.aData, entry.Name())))
 				}
-				if tc.destShared {
-					w.aConfig = w.aData
-				} else {
-					requireNoError(t, os.Remove(w.aConfig))
-					requireNoError(t, os.Symlink(w.aData, w.aConfig))
-				}
+				requireNoError(t, os.Remove(w.aConfig))
+				requireNoError(t, os.Symlink(w.aData, w.aConfig))
+			} else if tc.destShared {
+				requireNoError(t, os.RemoveAll(filepath.Join(w.aData, "projects")))
 			} else {
 				for _, name := range shadows {
 					transferWrite(t, filepath.Join(w.aData, name), []byte("shadow"))
@@ -1407,7 +1409,11 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 				}
 			}
 			config := core.DefaultConfig()
-			key := filepath.Join(w.aConfig, "keys/linked")
+			key := filepath.Join(w.aConfig, tc.credential)
+			if tc.destShared || tc.refuse {
+				requireNoError(t, os.MkdirAll(filepath.Dir(key), 0o700))
+				requireNoError(t, os.Symlink(filepath.Join(w.aHome, "secrets/actual"), key))
+			}
 			config.Github.SessionTokenPath = &key
 			requireNoError(t, config.SaveTo(filepath.Join(w.aConfig, "config.toml")))
 			for _, lock := range []string{"config.toml.lock", "go.json.lock"} {
@@ -1416,8 +1422,14 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 			transferWrite(t, filepath.Join(w.aConfig, "config-extra"), []byte("extra"))
 			db, err := store.OpenConnection(core.DataLayoutAt(w.aData).Database())
 			requireNoError(t, err)
-			pre, err := InspectPreflight(db, &config, w.aData, w.aConfig, w.aHome, w.bHome, w.bData, w.bConfig, "192.0.2.1", func(string) (bool, error) { return false, nil })
+			pre, err := InspectPreflight(db, &config, w.aData, w.aConfig, w.aHome, w.bHome, w.bData, w.bConfig, "192.0.2.1", false, func(string) (bool, error) { return false, nil })
 			transferDropDatabase(t, db)
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), tc.credential) {
+					t.Fatalf("expected preflight refusal naming %s, got %v", tc.credential, err)
+				}
+				return
+			}
 			requireNoError(t, err)
 			check := func(stage string, has func(string, string) bool) {
 				t.Helper()
@@ -1483,7 +1495,7 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 			requireNoError(t, err)
 			got, err := core.ConfigLoadFrom(filepath.Join(w.bConfig, "config.toml"))
 			requireNoError(t, err)
-			linked := filepath.Join(w.bConfig, "keys/linked")
+			linked := filepath.Join(w.bConfig, tc.credential)
 			if got.Github.SessionTokenPath == nil || *got.Github.SessionTokenPath != linked {
 				t.Errorf("expected rewritten credential path %s", linked)
 			}
@@ -1516,12 +1528,25 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 }
 
 func TestMigrationCoincidentRootsRefuseAmbiguousUserFiles(t *testing.T) {
-	w := newTransferWorld(t)
-	w.bConfig = w.bData
-	transferWrite(t, filepath.Join(w.aConfig, "unknown-user-file"), []byte("other"))
-	result := transferAttempt(t, w, "t1", nil)
-	transferRequireContains(t, result.requireFailure(t), `both source directories contain "unknown-user-file"`)
-	if transferExists(filepath.Join(w.bData, "unknown-user-file")) {
-		t.Fatal("one of the two user files was published")
+	for _, name := range []string{"ec2", "unknown-user-file", "config.toml", "mj.sqlite3"} {
+		t.Run(name, func(t *testing.T) {
+			w := newTransferWorld(t)
+			w.bConfig = w.bData
+			switch name {
+			case "ec2":
+				transferWrite(t, filepath.Join(w.aData, "ec2/other"), []byte("other"))
+			case "config.toml":
+				transferWrite(t, filepath.Join(w.aData, name), []byte("other"))
+			default:
+				transferWrite(t, filepath.Join(w.aConfig, name), []byte("other"))
+			}
+			result := transferAttempt(t, w, "t1", nil)
+			transferRequireContains(t, result.requireFailure(t), name)
+			for _, entry := range []string{"api-token", "sessions", "projects", "unknown-user-file", "keys", "ec2", "config.toml", "mj.sqlite3"} {
+				if _, err := os.Lstat(filepath.Join(w.bData, entry)); !os.IsNotExist(err) {
+					t.Errorf("expected no installed %s, got %v", entry, err)
+				}
+			}
+		})
 	}
 }

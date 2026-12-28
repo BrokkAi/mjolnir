@@ -1118,41 +1118,18 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 		if err != nil {
 			return scanned{err: err}
 		}
-		// The index travels as a database, never as a file. A shared
-		// root can give the same file two different absolute names.
-		excluded := map[string]struct{}{}
-		exclude := func(path string) {
-			excluded[path] = struct{}{}
-			if shared {
-				if rel, ok := core.StripNormalPrefix(path, dataDir); ok {
-					excluded[core.PathPush(configDir, rel)] = struct{}{}
-				} else if rel, ok := core.StripNormalPrefix(path, configDir); ok {
-					excluded[core.PathPush(dataDir, rel)] = struct{}{}
-				}
-			}
-		}
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			exclude(sessionwikiDb + suffix)
-		}
-		exclude(core.DataLayoutAt(dataDir).SessionwikiDir())
-		include := func(classification core.Classification) bool {
-			if classification.Kind != core.ClassificationKnown {
-				return classification.Kind == core.ClassificationUnknown
-			}
-			return classification.Action == core.MigrateActionCopy ||
-				classification.Action == core.MigrateActionCopyOptional && includeLogs
-		}
-		includeData := func(relative string) bool {
-			return relative != mainDb && relative != mainWal && relative != mainShm && include(core.ClassifyDataEntry(relative))
-		}
-		includeConfig := func(relative string) bool {
-			return include(core.ClassifyConfigEntry(relative))
+		include := migrationFileFilter(dataDir, configDir, sessionwikiDb, shared, includeLogs)
+		// Dereference keys are relative, so shared roots use the same
+		// keys even when dataDir and configDir are different aliases.
+		var dataCredentials map[string]struct{}
+		if shared {
+			dataCredentials = dereference
 		}
 		err = visitMigrationRoots(dataDir, configDir, shared, func(scope TransferScope, name string) error {
 			if scope == TransferScopeData {
-				return scanLayoutVisit(dataDir, name, scope, includeData, excluded, nil, out)
+				return scanLayoutVisit(dataDir, name, scope, include, dataCredentials, out)
 			}
-			return scanLayoutVisit(configDir, name, scope, includeConfig, excluded, dereference, out)
+			return scanLayoutVisit(configDir, name, scope, include, dereference, out)
 		})
 		if err != nil {
 			return scanned{err: err}
@@ -1318,9 +1295,9 @@ func regularKind(metadata os.FileInfo, mode *uint32) FileKind {
 	}
 }
 
-func scanLayoutVisit(root string, relative string, scope TransferScope, include func(string) bool, excludedAbsolute map[string]struct{}, dereference map[string]struct{}, out map[scanKey]sourceEntry) error {
+func scanLayoutVisit(root string, relative string, scope TransferScope, include func(TransferScope, string) bool, dereference map[string]struct{}, out map[scanKey]sourceEntry) error {
 	absolute := core.PathPush(root, relative)
-	if pathSetContains(excludedAbsolute, absolute) || !include(relative) {
+	if !include(scope, relative) {
 		return nil
 	}
 	metadata, err := os.Lstat(absolute)
@@ -1357,7 +1334,7 @@ func scanLayoutVisit(root string, relative string, scope TransferScope, include 
 		}
 		before := len(out)
 		for _, child := range children {
-			if err := scanLayoutVisit(root, core.PathPush(relative, child.Name()), scope, include, excludedAbsolute, dereference, out); err != nil {
+			if err := scanLayoutVisit(root, core.PathPush(relative, child.Name()), scope, include, dereference, out); err != nil {
 				return err
 			}
 		}

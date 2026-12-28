@@ -69,7 +69,7 @@ func TestPreflightCopiesCompleteUnmanagedHomesAndRefusesCollisions(t *testing.T)
 	token := filepath.Join(oldHome, ".secrets/token")
 	config.Github.SessionTokenPath = &token
 	inspect := func() (MigrationPreflight, error) {
-		return InspectPreflight(connection, &config, oldData, oldConfig, oldHome, newHome, newData, newConfig, "192.0.2.1",
+		return InspectPreflight(connection, &config, oldData, oldConfig, oldHome, newHome, newData, newConfig, "192.0.2.1", false,
 			func(path string) (bool, error) {
 				_, err := os.Lstat(path)
 				return err == nil, nil
@@ -194,7 +194,7 @@ func TestPreflightRequiresExternalCredentialsAndCopiesHomeSSHIdentities(t *testi
 	config := core.DefaultConfig()
 	inspect := func(config *core.Config, destinationPresent bool) (MigrationPreflight, error) {
 		return InspectPreflight(connection, config, data, filepath.Join(oldHome, "config"), oldHome, newHome,
-			filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source",
+			filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source", false,
 			func(path string) (bool, error) {
 				return destinationPresent && core.PathStartsWith(path, external), nil
 			})
@@ -284,7 +284,7 @@ func TestPreflightRequiresExternalCredentialsAndCopiesHomeSSHIdentities(t *testi
 		}
 	}
 	_, err = InspectPreflight(connection, &config, data, filepath.Join(oldHome, "config"), oldHome, newHome,
-		filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source",
+		filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source", false,
 		func(path string) (bool, error) { return path == filepath.Join(newHome, ".ssh/id"), nil })
 	requireErrorContains(t, err, "destination path already exists")
 	missingToken := filepath.Join(oldHome, "missing-token")
@@ -344,7 +344,7 @@ func TestPreflightFollowsCredentialSymlinksAndDistinguishesNestedConfig(t *testi
 	setIdentity(identity)
 	inspect := func(config *core.Config) (MigrationPreflight, error) {
 		return InspectPreflight(connection, config, data, oldConfig, oldHome, newHome,
-			filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source",
+			filepath.Join(root, "new-data"), filepath.Join(newHome, "config"), "source", false,
 			func(string) (bool, error) { return false, nil })
 	}
 	preflight, err := inspect(&config)
@@ -454,7 +454,7 @@ func TestPreflightDetectsConfiguredRemoteTemplateWithLocalHistory(t *testing.T) 
 	}
 	inspect := func() (MigrationPreflight, error) {
 		return InspectPreflight(connection, &config, data, filepath.Join(root, "old-config"), filepath.Join(root, "old-home"),
-			filepath.Join(root, "new-home"), filepath.Join(root, "new-data"), filepath.Join(root, "new-config"), "source",
+			filepath.Join(root, "new-home"), filepath.Join(root, "new-data"), filepath.Join(root, "new-config"), "source", false,
 			func(string) (bool, error) { return false, nil })
 	}
 	blocked := func(result MigrationPreflight) bool {
@@ -498,7 +498,7 @@ func TestPreflightDoesNotWalkLocalWorkerOrNestedStoreTrees(t *testing.T) {
 	defer connection.Close()
 	config := core.DefaultConfig()
 	result, inspectErr := InspectPreflight(connection, &config, data, filepath.Join(root, "config"), filepath.Join(root, "oldhome"),
-		filepath.Join(root, "newhome"), filepath.Join(root, "newdata"), filepath.Join(root, "newconfig"), "source",
+		filepath.Join(root, "newhome"), filepath.Join(root, "newdata"), filepath.Join(root, "newconfig"), "source", false,
 		func(string) (bool, error) { return false, nil })
 	requireNoError(t, os.Chmod(worker, 0o700))
 	requireNoError(t, os.Chmod(nested, 0o700))
