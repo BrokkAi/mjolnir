@@ -12,6 +12,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -20,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -729,7 +731,12 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		capacityHosts := targets.CapacityHosts(owner.configSnapshot.Get(), owner.activeRecords())
 		var browser browserInputs
 		r.browser.With(func(state *browserState) {
-			browser = state.capture(owner, &history.full, &records)
+			// Compare actor tails with actor tails, before display-only changes.
+			previous := &history.full
+			if history.lastInputs != nil {
+				previous = &history.lastInputs.capture.full
+			}
+			browser = state.capture(owner, previous, &records)
 		})
 		return ownerCapture{
 			full: wiretypes.RuntimeProjection{
@@ -1000,6 +1007,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	full.Sessions = sessions
 	stampNeedsPerson(&full, &history.full)
+	history.nameMessages(&full)
 	if err := history.retain(full, browser); err != nil {
 		return wiretypes.RuntimeCursor{}, err
 	}
@@ -1325,4 +1333,67 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 		}
 		return frame, nil
 	}
+}
+
+// Read a send against the same immutable records that name sessions in the
+// dashboard. Delivery owns exact ID, prefix and hidden-session semantics.
+func messageNames(state *core.StateState) func(string) string {
+	return func(requested string) string {
+		id, err := resolveSessionTarget(state, targetResolutionScopeAgentPeer{}, strings.TrimSpace(requested))
+		if err != nil {
+			return ""
+		}
+		record := state.Sessions.Index(id)
+		if record.IsNamedByID() {
+			return ""
+		}
+		return record.MessageName()
+	}
+}
+
+func nameMessageItems(items []*core.TranscriptItem, state *core.StateState) {
+	resolve := messageNames(state)
+	for i, item := range items {
+		items[i] = transcript.WithMessageNames(item, resolve)
+	}
+}
+
+func namedTail(tail wiretypes.SessionTail, state *core.StateState) wiretypes.SessionTail {
+	resolve := messageNames(state)
+	for key, row := range tail.Items.All() {
+		if named := transcript.WithMessageNames(*row, resolve); named != *row {
+			tail.Items.Insert(key, named)
+		}
+	}
+	return tail
+}
+
+// Reuse the last rendered tails until their source or the names visible to
+// them change. Always start from the unmodified actor snapshot, so losing a
+// recipient restores the recorded label.
+func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) {
+	var before wiretypes.RuntimeProjection
+	if h.lastInputs != nil {
+		before = h.lastInputs.capture.full
+	}
+	state := core.StateState{Sessions: full.Records, Subagents: full.Subagents}
+	named := h.full.Transcripts
+	sameName := func(a, b *core.SessionRecord) bool {
+		return a.IsNamedByID() == b.IsNamedByID() && a.MessageName() == b.MessageName()
+	}
+	sameVisibility := func(a, b *core.SubagentMetadata) bool {
+		return a.Kind.IsHiddenFromAgents() == b.Kind.IsHiddenFromAgents()
+	}
+	if !before.Subagents.Equal(full.Subagents, sameVisibility) || !before.Records.Equal(full.Records, sameName) {
+		named = full.Transcripts
+		before.Transcripts.Clear()
+	}
+	for id, tail := range before.Transcripts.Changes(full.Transcripts, wiretypes.SessionTailEqual) {
+		if tail == nil {
+			named.Remove(id)
+		} else {
+			named.Insert(id, namedTail(*tail, &state))
+		}
+	}
+	full.Transcripts = named
 }

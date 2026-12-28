@@ -376,7 +376,7 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			}
 			if previous != nil &&
 				(key.ordinal < previous.key.ordinal ||
-					(key.ordinal == previous.key.ordinal && (key == previous.key || key != latest))) {
+					(key.ordinal == previous.key.ordinal && key != latest)) {
 				return
 			}
 			// Do not install a superseded warmup snapshot ahead of a newer
@@ -456,6 +456,7 @@ func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchF
 }
 
 type browserProjectionCapture struct {
+	state core.StateState
 	tail  *wiretypes.SessionTail
 	key   conversationProjectionKey
 	found bool
@@ -467,7 +468,7 @@ func captureBrowserProjectionLocked(owner *runtimeStateOwner, id string) browser
 	if record == nil || !record.State.IsActive() || tail == nil {
 		return browserProjectionCapture{}
 	}
-	return browserProjectionCapture{tail: tail, key: conversationProjectionKeyOf(&tail.Header), found: true}
+	return browserProjectionCapture{state: owner.controller().State, tail: tail, key: conversationProjectionKeyOf(&tail.Header), found: true}
 }
 
 func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown context.Context, id string) (*client.WebBrowserTranscript, error) {
@@ -585,6 +586,7 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 			}
 			job := core.SpawnBlockingIn(flightCtx, func() client.WebBrowserTranscript {
 				materialized := capture.tail.Materialized()
+				nameMessageItems(materialized.Transcript, &capture.state)
 				var p client.BrowserTranscriptProjector
 				return p.ProjectWithDisplay(&materialized, display, browserToolDetailLoader(materialized.SessionID))
 			})

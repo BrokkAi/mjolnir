@@ -434,13 +434,17 @@ func message(ctx context.Context, args messageArgs) error {
 	if args.json {
 		return printJSON(response)
 	}
+	recipient := response.SessionID
+	if response.SessionTitle != nil {
+		recipient += " (" + core.RustDebugString(*response.SessionTitle) + ")"
+	}
 	switch {
 	case response.TurnID != nil && fromTheUser:
 		fmt.Printf("turn %d\n", *response.TurnID) //l10n:ignore the documented answer of `mj message` that callers read; `--json` is the structured form
 	case response.TurnID != nil:
-		printReportLine(l10n.F("message queued for session %s as turn %d", response.SessionID, *response.TurnID))
+		printReportLine(l10n.F("message queued for session %s as turn %d", recipient, *response.TurnID))
 	default:
-		printReportLine(l10n.F("message queued for session %s", response.SessionID))
+		printReportLine(l10n.F("message queued for session %s", recipient))
 	}
 	return nil
 }

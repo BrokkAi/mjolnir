@@ -350,6 +350,11 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
+							// A recipient rename can change the sender's display
+							// without advancing its journal. Retire any old render.
+							if old := transcripts.GetShared(id); old != nil && conversationProjectionKeyOf(&old.Header) == conversationProjectionKeyOf(&tail.Header) {
+								conversationProjections.forget(id)
+							}
 							conversationProjections.enqueue(tail)
 						} else {
 							conversationProjections.forget(id)
@@ -393,8 +398,19 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
-						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					if daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration) != nil {
+						// The owner holds raw actor rows. Retry from the same named
+						// publication as ordinary warmups and compare subsequent
+						// renames against the exact tail the retry took.
+						published, err := daemonRuntime.runtimePublication()
+						if err != nil {
+							failure = err
+							break loop
+						}
+						tail := published.Transcripts.GetShared(sessionID)
+						if conversationProjections.retryAfterRejection(sessionID, key, tail) {
+							transcripts.Insert(sessionID, *tail)
+						}
 					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast

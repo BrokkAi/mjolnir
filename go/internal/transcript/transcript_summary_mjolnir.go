@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -125,6 +126,10 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	if !fromOutput {
 		target, source = mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
 	}
+	return finishMjSummary(p, verb, target, source, fromOutput)
+}
+
+func finishMjSummary(p core.ToolCallPresentation, verb, target, source string, fromOutput bool) core.ToolCallPresentation {
 	if target != "" {
 		if utf8.RuneCountInString(target) > commandPreviewLimit {
 			target = string([]rune(target)[:commandPreviewLimit-1]) + "…"
@@ -190,7 +195,8 @@ func mjolnirOutputTargetFor(rawOutput json.RawMessage, content []acp.ToolCallCon
 	objects := core.UnwrapMCPResultObjects(rawOutput, callContentTexts(content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
-		return sendMessageOutputTarget(objects)
+		target, _, _ := sendMessageOutputTarget(objects, nil, nil)
+		return target
 	case "mj-util.gh_subscribe":
 		return ghSubscribeOutputTarget(objects)
 	}
@@ -243,38 +249,113 @@ func ghSubscribeOutputTarget(objects []map[string]any) string {
 	return ""
 }
 
-func sendMessageOutputTarget(objects []map[string]any) string {
-	for _, object := range objects {
-		if title, _ := object["session_title"].(string); title != "" {
-			if name := safeLabel(title, 64); name != "" {
-				return name
-			}
+// WithMessageNames refreshes recipient names for display without changing the recorded call.
+func WithMessageNames(item *core.TranscriptItem, resolve func(string) string) *core.TranscriptItem {
+	const verb = "mj_send_message"
+	if item == nil || resolve == nil {
+		return item
+	}
+	body, ok := item.Body.(core.TranscriptBodyTool)
+	if !ok {
+		return item
+	}
+	if p := body.Presentation; p == nil || (p.Summary != verb && !strings.HasPrefix(p.Summary, verb+" ")) {
+		if (p != nil && p.SummaryVersion >= ToolSummaryVersion) || !bytes.Contains(body.Call.Value(), []byte("send_message")) {
+			return item
 		}
-		results, _ := object["results"].([]any)
-		if names := sendMessageResultNames(results); names != "" {
-			return names
+	}
+	call, err := body.Call.Decode()
+	if err != nil || toolCallStatus(&call) == acp.ToolCallStatusFailed {
+		return item
+	}
+	tool, protected := ResolveMjolnirMCPCall(&call)
+	if !protected || tool.CanonicalTitle() != "mj-agents.send_message" {
+		return item
+	}
+
+	args := mjolnirRawArgs(call.RawInput)
+	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
+	target, live, fromOutput := sendMessageOutputTarget(objects, args, resolve)
+	if !live || target == "" {
+		return item
+	}
+	p := core.ToolCallPresentation{ToolKind: toolCallKind(&call)}
+	if body.Presentation != nil {
+		p = *body.Presentation
+	}
+	p.Summary = verb
+	p.SummaryVersion = ToolSummaryVersion
+	p = finishMjSummary(p, verb, target, "", fromOutput)
+	if p.Summary == verb {
+		return item
+	}
+	if old := body.Presentation; old != nil && old.SummaryVersion == p.SummaryVersion &&
+		old.Summary == p.Summary && old.SourceKind == p.SourceKind && old.Source.Equal(p.Source) {
+		return item
+	}
+	body.Presentation = &p
+	updated := *item
+	updated.Body = body
+	return &updated
+}
+
+func messageRecipientID(entry map[string]any) string {
+	for _, key := range []string{"session_id", "child_session_id", "recipient"} {
+		if id, _ := entry[key].(string); id != "" {
+			return id
 		}
 	}
 	return ""
 }
 
-func sendMessageResultNames(results []any) string {
+func sendMessageOutputTarget(objects []map[string]any, args map[string]any, resolve func(string) string) (target string, live, fromOutput bool) {
+	for _, object := range objects {
+		results, _ := object["results"].([]any)
+		title, _ := object["session_title"].(string)
+		if len(results) == 0 && title == "" && (resolve == nil || messageRecipientID(object) == "") {
+			continue
+		}
+		target, live, fromOutput = sendMessageNames(object, results, args, resolve)
+		if target != "" || (resolve != nil && fromOutput) {
+			return target, live, fromOutput
+		}
+	}
+	return sendMessageNames(nil, nil, args, resolve)
+}
+
+func sendMessageNames(object map[string]any, results []any, args map[string]any, resolve func(string) string) (target string, live, fromOutput bool) {
+	ids, _ := args["session_ids"].([]any)
+	limit := 48
+	if len(ids) == 0 && len(results) == 0 {
+		limit = 64
+		results = []any{object}
+		ids = []any{args["session_id"]}
+	}
 	var names []string
 	titled := false
-	for _, item := range results {
-		entry, _ := item.(map[string]any)
-		title, _ := entry["session_title"].(string)
-		name := safeLabel(title, 48)
+	for i := 0; i < max(len(results), len(ids)); i++ {
+		var entry map[string]any
+		if i < len(results) {
+			entry, _ = results[i].(map[string]any)
+		}
+		id := messageRecipientID(entry)
+		fromOutput = fromOutput || id != ""
+		if id == "" && i < len(ids) {
+			id, _ = ids[i].(string)
+		}
+		var name string
+		if id != "" && resolve != nil {
+			name = safeLabel(resolve(id), limit)
+			live = live || name != ""
+		}
+		if name == "" {
+			title, _ := entry["session_title"].(string)
+			name = safeLabel(title, limit)
+			fromOutput = fromOutput || name != ""
+		}
 		if name != "" {
 			titled = true
 		} else {
-			id, _ := entry["session_id"].(string)
-			if id == "" {
-				id, _ = entry["child_session_id"].(string)
-			}
-			if id == "" {
-				id, _ = entry["recipient"].(string)
-			}
 			name, _ = shortSessionID(id)
 		}
 		if name != "" {
@@ -282,9 +363,9 @@ func sendMessageResultNames(results []any) string {
 		}
 	}
 	if titled {
-		return formatRecipientList(names)
+		target = formatRecipientList(names)
 	}
-	return ""
+	return target, live, fromOutput
 }
 
 // formatRecipientList shows the first two names and counts the rest.

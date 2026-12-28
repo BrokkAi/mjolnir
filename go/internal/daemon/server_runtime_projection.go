@@ -301,15 +301,16 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 
 // retryAfterRejection clears a completed marker for a projection that
 // installBrowserConversation declined (for example due to a newer one-shot
-// floor) and queues the live owner tail unless a newer render is already running.
-func (c *conversationProjectionDispatcher) retryAfterRejection(sessionID string, rejected conversationProjectionKey, latest *wiretypes.SessionTail) {
+// floor) and reports whether it queued the latest published tail.
+func (c *conversationProjectionDispatcher) retryAfterRejection(sessionID string, rejected conversationProjectionKey, latest *wiretypes.SessionTail) bool {
 	if completed, ok := c.completed[sessionID]; ok && completed == rejected {
 		delete(c.completed, sessionID)
 	}
-	if _, running := c.inFlight[sessionID]; running {
-		return
+	if _, running := c.inFlight[sessionID]; running || latest == nil {
+		return false
 	}
 	c.enqueue(latest)
+	return true
 }
 
 func (c *conversationProjectionDispatcher) clear(next uint64) {
