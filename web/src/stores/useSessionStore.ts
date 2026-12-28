@@ -921,7 +921,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return result;
   },
 
-  dismissLaunchFailure: id =>
+  dismissLaunchFailure: id => {
+    // The daemon owns the dismissal: once it accepts, later frames omit the failure for every
+    // client and `pruneDismissedFailures` drops the local id. The local id hides the alert at
+    // once and stays the only hiding when the daemon refuses (an older daemon rejects the action).
     set(state => {
       if (state.dismissedLaunchFailureIds[id]) return state;
       const dismissedLaunchFailureIds: Record<string, true> = {
@@ -929,7 +932,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         [id]: true,
       };
       return { dismissedLaunchFailureIds };
-    }),
+    });
+    void get().dispatchAction({ action: 'dismiss-launch-failure', id })
+      .catch(error => console.warn('Could not dismiss the launch failure on the daemon', error));
+  },
 
   noteDestroyRequested: id => {
     // An accepted destroy changes what the catalogs list; a 404 refreshes lists through

@@ -771,6 +771,9 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 	case ControllerActionPushUnsubscribe, ControllerActionPushTest, ControllerActionCheckAvailability,
 		ControllerActionRecordOperatorActivity, ControllerActionSetOperatorAway:
 		return nil
+	case ControllerActionDismissLaunchFailure:
+		// An id the ring no longer holds is already dismissed.
+		return nil
 	case ControllerActionRefreshQuota:
 		if err := validatePublicID(typed.ProfileID); err != nil {
 			return err

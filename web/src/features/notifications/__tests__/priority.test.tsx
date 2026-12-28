@@ -329,6 +329,28 @@ it('dismisses a live launch alert and retains it as historical Activity', () => 
   expect(screen.getByText('Launch failed')).toBeInTheDocument();
 });
 
+it('asks the daemon to dismiss a launch failure, keeps it hidden when an older daemon refuses, and prunes the local id once a frame omits it', async () => {
+  const failure = { id: 'launch-1', workspace_id: 'w1', error: 'Launch failed', created_at_ms: 1 };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const dispatch = vi.fn(async (action: ControllerAction): Promise<{ accepted: true }> => {
+    if (action.action === 'dismiss-launch-failure') throw new Error('unknown action');
+    return { accepted: true };
+  });
+  useSessionStore.setState({ dispatchAction: dispatch as typeof originalDispatch });
+  install([], []);
+  useSessionStore.setState(state => ({ meta: state.meta ? { ...state.meta, launch_failures: [failure] } : state.meta }));
+  act(() => useSessionStore.getState().dismissLaunchFailure(failure.id));
+  expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-launch-failure', id: failure.id });
+  await waitFor(() => expect(warn).toHaveBeenCalled());
+  expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({ [failure.id]: true });
+  expect(hasStartupAttention(useSessionStore.getState())).toBe(false);
+  act(() => useSessionStore.getState().applySnapshot(snapshot([row, other], {
+    sequence: 2, meta: { priority_notifications: priorityNotifications([]), priority_activity: priorityActivity([]) },
+  })));
+  expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({});
+  warn.mockRestore();
+});
+
 it('shows an inert skeleton while a decision body streams without clearing its draft', () => {
   const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
   useUiStore.getState().setDecisionDraft('d1', { draft: 'keep me', selected: null, pending: null, error: null });

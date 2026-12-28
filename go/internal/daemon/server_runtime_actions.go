@@ -128,6 +128,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 	case server.ControllerActionRecordOperatorActivity:
 		services.daemonRuntime.RecordOperatorActivity(ctx)
 		return nil
+	case server.ControllerActionDismissLaunchFailure:
+		services.daemonRuntime.dismissBrowserLaunchFailure(action.ID)
+		return nil
 	case server.ControllerActionSetOperatorAway:
 		return services.daemonRuntime.SetOperatorAway(ctx, action.Away)
 	case server.ControllerActionNew:

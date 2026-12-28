@@ -1,13 +1,16 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -1310,5 +1313,95 @@ func TestParkedRootActivityReplay(t *testing.T) {
 	}
 	if feed := state.activity.current.Load().feed; len(feed.Entries) != 1 || len(feed.Answers) != 0 || feed.ReadThroughSeq != 1 {
 		t.Fatalf("replayed a read or dismissed item: %+v", feed)
+	}
+}
+
+// A person who dismisses a launch failure in one browser dismisses it for every
+// browser, including one opened later; `mj wait` still reports the failure.
+func TestDismissedLaunchFailureLeavesTheBrowserSnapshotButNotTheWait(t *testing.T) {
+	isolateTestStore(t)
+	ctx := t.Context()
+	record := runtimeTestSession("failed-launch", core.DefaultWorkspaceID, core.SessionStateStopped)
+	// The session stays in what a controller reload loads, as a stopped session
+	// of a failed launch does.
+	load := func() (controller.Controller, error) {
+		sessions := core.NewStateState()
+		sessions.Sessions.Insert(record.ID, record)
+		sessions.EnvironmentOwners.Insert(record.ID, record.ID)
+		return controller.Controller{Config: core.DefaultConfig(), State: sessions}, nil
+	}
+	loaded, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := sessionruntime.SpawnRemoteSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	gate := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, gate)
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, gate, upgrades.Observer(), nil, load)
+	t.Cleanup(func() {
+		if err := state.ReviewHost().Shutdown(context.Background()); err != nil {
+			t.Errorf("shut down the review host: %v", err)
+		}
+	})
+	reason := "worker bootstrap failed"
+	state.recordBrowserAction(&record.ID, &reason, &server.ViewerLaunchFailure{
+		ID: "launch-ref", WorkspaceID: record.WorkspaceID, SessionID: &record.ID, Error: &reason,
+	})
+	api := startTestHTTPAPI(t, state)
+	defer api.Stop(t)
+
+	shown := func() []string {
+		t.Helper()
+		snapshot, err := client.HttpGetJSON[struct {
+			LaunchFailures []struct {
+				ID string `json:"id"`
+			} `json:"launch_failures"`
+		}](ctx, api.HTTP, "/api/v1/snapshot")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, failure := range snapshot.LaunchFailures {
+			ids = append(ids, failure.ID)
+		}
+		return ids
+	}
+	waited := func() string {
+		t.Helper()
+		response, err := client.HttpPostJSON[server.WaitResponse](ctx, api.HTTP, "/api/v1/sessions/"+record.ID+"/wait", map[string]any{"timeout_secs": 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.Message == nil {
+			return ""
+		}
+		return *response.Message
+	}
+	if got := shown(); len(got) != 1 || got[0] != "launch-ref" {
+		t.Fatalf("launch failures shown before dismissal = %v", got)
+	}
+	if got := waited(); !strings.Contains(got, reason) {
+		t.Fatalf("wait before dismissal = %q, want the launch failure %q", got, reason)
+	}
+
+	dismiss := map[string]any{"action": "dismiss-launch-failure", "id": "launch-ref"}
+	// Dismissing twice, or a failure the ring already evicted, is not an error.
+	for range 2 {
+		if err := api.HTTP.PostJSONNoContent(ctx, "/api/v1/actions", dismiss); err != nil {
+			t.Fatalf("dismiss launch failure: %v", err)
+		}
+	}
+	if err := api.HTTP.PostJSONNoContent(ctx, "/api/v1/actions", map[string]any{"action": "dismiss-launch-failure", "id": "evicted"}); err != nil {
+		t.Fatalf("dismiss an unknown launch failure: %v", err)
+	}
+	// The browser views follow the published revision, so a new browser sees
+	// the dismissal as soon as they catch up.
+	eventually(t, "a new browser no longer shows the dismissed launch failure", func() bool { return len(shown()) == 0 })
+	if got := waited(); !strings.Contains(got, reason) {
+		t.Fatalf("wait after dismissal = %q, want the launch failure %q", got, reason)
 	}
 }

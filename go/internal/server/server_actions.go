@@ -78,6 +78,7 @@ func controllerActionTags() []string {
 		"prompt", "run-shell", "cancel-shell", "suspend", "cancel",
 		"cancel-container-upgrade", "start-review", "remove-queued-prompt",
 		"respond-elicitation", "respond-decision", "ask-decision-question",
+		"dismiss-launch-failure",
 	}
 }
 
@@ -225,6 +226,7 @@ var controllerActionDecoders = map[string]func(members taggedMembers) (Controlle
 	"respond-elicitation":               decodeActionStruct[ControllerActionRespondElicitation],
 	"respond-decision":                  decodeActionStruct[ControllerActionRespondDecision],
 	"ask-decision-question":             decodeActionStruct[ControllerActionAskDecisionQuestion],
+	"dismiss-launch-failure":            decodeActionStruct[ControllerActionDismissLaunchFailure],
 	"dismiss-notification": func(members taggedMembers) (ControllerAction, error) {
 		var wire struct {
 			SessionID string          `json:"session_id"`
@@ -643,6 +645,18 @@ func (ControllerActionAskDecisionQuestion) isControllerAction() {}
 func (v ControllerActionAskDecisionQuestion) MarshalJSON() ([]byte, error) {
 	type plain ControllerActionAskDecisionQuestion
 	return controllerActionJSON("ask-decision-question", plain(v))
+}
+
+// ControllerActionDismissLaunchFailure is a person's dismissal of one browser
+// launch-failure alert. ID is ViewerLaunchFailure.ID.
+type ControllerActionDismissLaunchFailure struct {
+	ID string `json:"id"`
+}
+
+func (ControllerActionDismissLaunchFailure) isControllerAction() {}
+func (v ControllerActionDismissLaunchFailure) MarshalJSON() ([]byte, error) {
+	type plain ControllerActionDismissLaunchFailure
+	return controllerActionJSON("dismiss-launch-failure", plain(v))
 }
 
 type ControllerActionRespondDecision struct {
