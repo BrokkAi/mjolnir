@@ -1156,7 +1156,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 		var identity core.InstanceIdentity
 		identity, err = store.OwnershipIdentity()
 		if err == nil {
-			options := targets.ProvisionOptions{}
+			options := targets.ProvisionOptions{MachineFingerprint: placed.MachineFingerprint}
 			if session.NoGithubCredentials {
 				options.GithubToken = githubToken
 			}

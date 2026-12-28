@@ -16,10 +16,9 @@ type capacityMachine struct {
 	machineMembership
 }
 
-// machineMembership is shared by admission and published headroom. A recorded
-// connection with a known fingerprint is unambiguous even after its target
-// moves. For legacy records and unmeasured routes, charge every possible
-// machine behind the name until we can tell them apart.
+// Admission and published headroom share one placement rule. Only a
+// fingerprint recorded at creation can rule out a candidate machine.
+// A route's current destination may have changed since the launch.
 type machineMembership struct {
 	fingerprint  string
 	names        []string
@@ -35,12 +34,11 @@ func (m machineMembership) equal(other machineMembership) bool {
 }
 
 func (c *containerCapacityInput) matches(p core.ContainerPlacement) bool {
-	known := p.MachineFingerprint
-	if known == "" {
-		known = c.byConnection[p.Connection]
+	if p.MachineFingerprint != "" && c.fingerprint != "" {
+		return p.MachineFingerprint == c.fingerprint
 	}
-	if known != "" && c.fingerprint != "" {
-		return known == c.fingerprint
+	if c.fingerprint != "" && c.byConnection[p.Connection] == c.fingerprint {
+		return true
 	}
 	if name, remote := strings.CutPrefix(p.HostID, "ssh:"); remote {
 		return p.HostID == c.hostID || slices.Contains(c.names, core.SSHHostName(name))
@@ -115,10 +113,10 @@ func (c *capacityProbeSet) machines(configured []core.DeploymentCapacityTarget, 
 		identity := m.StableIdentity
 		identity.StorageConnections = append(identity.StorageConnections, connection)
 		m.names = append(m.names, core.SSHHostName(route.Host))
-		identity.NitroPool = identity.NitroPool && id.NitroPool
 		if len(route.TargetIDs) == 0 {
 			continue
 		}
+		identity.NitroPool = identity.NitroPool && id.NitroPool
 		// Only a Nitro probe measures both budgets. Otherwise prefer
 		// a successful probe over a failed one retaining an old sample.
 		current := &m.reading.latest
@@ -140,7 +138,7 @@ func (c *capacityProbeSet) machines(configured []core.DeploymentCapacityTarget, 
 		// uncertain peers for charging, never for publication or sizing.
 		for _, other := range routes {
 			id := other.StableIdentity
-			if other.ID == m.ID || id == nil || len(id.Connections) == 0 || !slices.Contains(m.names, core.SSHHostName(other.Host)) {
+			if len(other.TargetIDs) == 0 || other.ID == m.ID || id == nil || len(id.Connections) == 0 || !slices.Contains(m.names, core.SSHHostName(other.Host)) {
 				continue
 			}
 			reading, _ := readingOf(states, &other)

@@ -48,10 +48,10 @@ type containerCapacityInput struct {
 	total core.HostContainerSize
 	// `total.memory_bytes` is a boot-time pool, not host RAM: no reserve.
 	memoryIsPool bool
-	// nitroPoolBytes is the Nitro pool of a host whose other containers draw
-	// on its physical memory, total: its sandboxes must fit both. Nil when
-	// the host has no such second budget.
-	nitroPoolBytes *uint64
+	// Keep both readings even when only Nitro targets are configured.
+	// A retained container or reservation can still require physical RAM.
+	nitroPoolBytes     *uint64
+	configuredPoolOnly bool
 }
 
 // newContainerCapacityInput is the admission input for host from its reading.
@@ -70,7 +70,8 @@ func newContainerCapacityInput(host *capacityMachine) containerCapacityInput {
 	}
 	// A reading of the pool carries the host's physical memory beside it
 	// (ParseHostCapacity); without that there is no second budget to charge.
-	if usage.MemoryPool && usage.PhysicalMemory != nil && (identity == nil || !identity.NitroPool) {
+	if usage.MemoryPool && usage.PhysicalMemory != nil {
+		input.configuredPoolOnly = identity != nil && identity.NitroPool
 		pool := usage.MemoryTotalBytes
 		input.total.MemoryBytes, input.memoryIsPool, input.nitroPoolBytes = usage.HostMemory().TotalBytes, false, &pool
 	}
@@ -83,12 +84,15 @@ func (c *containerCapacityInput) equal(other *containerCapacityInput) bool {
 		(c.nitroPoolBytes == nil || *c.nitroPoolBytes == *other.nitroPoolBytes)
 	return c.hostID == other.hostID && c.machineMembership.equal(other.machineMembership) && slices.Equal(c.targetIDs, other.targetIDs) &&
 		slices.Equal(c.nitroTargetIDs, other.nitroTargetIDs) && c.total == other.total &&
-		c.memoryIsPool == other.memoryIsPool && samePool
+		c.memoryIsPool == other.memoryIsPool && c.configuredPoolOnly == other.configuredPoolOnly && samePool
 }
 
 // limits is the most one container of this kind can have on the host: a
 // sandbox on a host with a second budget can have no more than its pool.
 func (c *containerCapacityInput) limits(nitro bool) core.HostContainerSize {
+	if c.configuredPoolOnly {
+		return core.HostContainerSize{Cpus: c.total.Cpus, MemoryBytes: *c.nitroPoolBytes}
+	}
 	if nitro && c.nitroPoolBytes != nil {
 		return core.HostContainerSize{Cpus: c.total.Cpus, MemoryBytes: min(c.total.MemoryBytes, *c.nitroPoolBytes)}
 	}
@@ -407,12 +411,14 @@ func (c *capacityReading) summary() (core.CapacityWindowSummary, bool) {
 // Host rows are retained in runtime history, so build them at most once per
 // input publication. These receivers track only what this projection has seen.
 type hostCapacityProjection struct {
-	inputs  []containerCapacityInput
-	hosts   []core.DeploymentCapacityTarget
-	targets *async.WatchReceiver[capacityProbeSet]
-	states  *async.WatchReceiver[capacityReadings]
-	rows    core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity]
-	storage core.SharedSnapshot[[]core.TargetStorageView]
+	containers containerCapacityProjection
+	measured   []wiretypes.RuntimeHostCapacity
+	inputs     []containerCapacityInput
+	hosts      []core.DeploymentCapacityTarget
+	targets    *async.WatchReceiver[capacityProbeSet]
+	states     *async.WatchReceiver[capacityReadings]
+	rows       core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity]
+	storage    core.SharedSnapshot[[]core.TargetStorageView]
 }
 
 // Rust: `HostCapacityProjection::new`.
@@ -424,25 +430,47 @@ func newHostCapacityProjection(feed *capacityFeed) hostCapacityProjection {
 	return hostCapacityProjection{targets: probes, states: states}
 }
 
-// project publishes one row per host in hosts, which is the grouping of the
-// configuration published beside the rows.
-func (h *hostCapacityProjection) project(hosts []core.DeploymentCapacityTarget) (core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
+// publish chooses the displayed memory from the same budgets as admission.
+// A retained container can change a pool-only machine to mixed use between
+// samples. Keep the measured rows intact so the last such charge can leave.
+func (h *hostCapacityProjection) publish(captured *ownerCapture, metadata *wiretypes.RuntimeMetadata) {
+	changed := h.project(captured.capacityHosts)
+	previous := h.containers.publication
+	metadata.ContainerCapacities = h.containers.project(h.inputs, &captured.capacityRecords, captured.reservations, captured.retired)
+	if changed || !previous.PtrEq(metadata.ContainerCapacities) {
+		rows := slices.Clone(h.measured)
+		for i := range rows {
+			row := &rows[i].Reading
+			if physical := row.PhysicalMemory; physical != nil {
+				if _, mixed := (*metadata.ContainerCapacities.Get())[nitroCapacityKey(row.ID)]; mixed {
+					row.MemoryUsedBytes, row.MemoryTotalBytes = physical.UsedBytes, physical.TotalBytes
+					row.PhysicalMemory = nil
+				}
+			}
+		}
+		if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b wiretypes.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
+			h.rows = core.NewSharedSnapshot(rows)
+		}
+	}
+	metadata.HostCapacities, metadata.Storage = h.rows, h.storage
+}
+
+// project reports whether the configured hosts or their measurements changed.
+func (h *hostCapacityProjection) project(hosts []core.DeploymentCapacityTarget) bool {
+	changed := false
 	h.states.BorrowAndUpdateWith(func(states capacityReadings, statesChanged bool) {
 		h.targets.BorrowAndUpdateWith(func(inputs capacityProbeSet, probesChanged bool) {
 			// Keep the reading lock until the storage snapshot is captured. A
 			// sample updates both under that lock.
 			storage := targets.ViewsSnapshot()
 			if statesChanged || probesChanged || !storage.PtrEq(h.storage) || !reflect.DeepEqual(h.hosts, hosts) {
-				rows, budgets := projectHostRows(&inputs, hosts, states, *storage.Get())
-				h.inputs = budgets
-				if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b wiretypes.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
-					h.rows = core.NewSharedSnapshot(rows)
-				}
+				h.measured, h.inputs = projectHostRows(&inputs, hosts, states, *storage.Get())
+				changed = true
 				h.hosts, h.storage = hosts, storage
 			}
 		})
 	})
-	return h.rows, h.storage
+	return changed
 }
 
 // What the capacity service shares with the surfaces that show capacity.
@@ -930,6 +958,16 @@ func capacityRefusal(capacity core.HostContainerCapacity, allocation core.Sessio
 // Records and reservations are each charged to their own host, so a launch that
 // lands on another host than it was admitted to is charged on both.
 func capacityWithReservationsAfter(input *containerCapacityInput, nitro bool, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, replaced map[string]struct{}, retired store.RetiredContainerAllocations) core.HostContainerCapacity {
+	host, sandbox := containerBudgetsAfter(input, sessions, reservations, replaced, retired)
+	if nitro && sandbox != nil {
+		return *sandbox
+	}
+	return host
+}
+
+// containerBudgetsAfter returns the host budget and, on a mixed host,
+// the separate headroom for Nitro sandboxes.
+func containerBudgetsAfter(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, replaced map[string]struct{}, retired store.RetiredContainerAllocations) (core.HostContainerCapacity, *core.HostContainerCapacity) {
 	if len(replaced) != 0 {
 		sessions = slices.DeleteFunc(slices.Clone(sessions), func(session *core.SessionRecord) bool {
 			_, skipped := replaced[session.ID]
@@ -952,12 +990,17 @@ func capacityWithReservationsAfter(input *containerCapacityInput, nitro bool, se
 		ids = slices.Concat(ids, input.possibleTargets)
 		nitroIDs = slices.Concat(nitroIDs, input.possibleNitro)
 	}
-	capacity := core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.matches, ids, nitroIDs, sessions, charges)
-	if !nitro || input.nitroPoolBytes == nil {
-		return capacity
+	matched := core.HostContainerCharges(input.matches, ids, nitroIDs, sessions, charges)
+	if input.nitroPoolBytes == nil {
+		return core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, matched), nil
 	}
-	pool := core.HostContainerSize{Cpus: input.total.Cpus, MemoryBytes: *input.nitroPoolBytes}
-	return core.NitroSandboxCapacity(core.ComputeHostContainerCapacity(pool, true, input.matches, ids, nitroIDs, sessions, charges), capacity)
+	pool := core.ComputeHostContainerCapacity(core.HostContainerSize{Cpus: input.total.Cpus, MemoryBytes: *input.nitroPoolBytes}, true, matched)
+	if input.configuredPoolOnly && !slices.ContainsFunc(matched, func(charge core.ContainerCharge) bool { return !charge.Nitro }) {
+		return pool, nil
+	}
+	physical := core.ComputeHostContainerCapacity(input.total, false, matched)
+	sandbox := core.NitroSandboxCapacity(pool, physical)
+	return physical, &sandbox
 }
 
 // nitroCapacityKey is the published entry of the budget of a host's Nitro
@@ -1012,10 +1055,11 @@ func (c *containerCapacityProjection) project(hosts []containerCapacityInput, re
 		owners := slices.Collect(c.owners.Values())
 		published := make(map[string]wiretypes.RuntimeContainerCapacity, len(hosts))
 		for _, host := range hosts {
-			if host.nitroPoolBytes == nil {
+			capacity, sandbox := containerBudgetsAfter(&host, owners, reservations, nil, retired)
+			if sandbox == nil {
 				published[host.hostID] = wiretypes.RuntimeContainerCapacity{
 					TargetIDs: slices.Clone(host.targetIDs),
-					Capacity:  capacityWithReservationsAfter(&host, false, owners, reservations, nil, retired),
+					Capacity:  capacity,
 				}
 				continue
 			}
@@ -1025,11 +1069,11 @@ func (c *containerCapacityProjection) project(hosts []containerCapacityInput, re
 				TargetIDs: slices.DeleteFunc(slices.Clone(host.targetIDs), func(targetID string) bool {
 					return slices.Contains(host.nitroTargetIDs, targetID)
 				}),
-				Capacity: capacityWithReservationsAfter(&host, false, owners, reservations, nil, retired),
+				Capacity: capacity,
 			}
 			published[nitroCapacityKey(host.hostID)] = wiretypes.RuntimeContainerCapacity{
 				TargetIDs: slices.Clone(host.nitroTargetIDs),
-				Capacity:  capacityWithReservationsAfter(&host, true, owners, reservations, nil, retired),
+				Capacity:  *sandbox,
 			}
 		}
 		c.publication = core.NewSharedSnapshot(published)

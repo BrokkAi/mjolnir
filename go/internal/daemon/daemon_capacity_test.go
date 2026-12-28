@@ -1386,3 +1386,62 @@ func TestAnOwnerViewKeepsAReservationWhoseRecordItHasNotSeen(t *testing.T) {
 		t.Fatalf("committed cpus = %d during the release and %d after it, want 8", during, after)
 	}
 }
+
+func TestNitroBudgetsFollowChargesWithoutAnotherProbe(t *testing.T) {
+	const gib = 1 << 30
+	var hosts []containerCapacityInput
+	for _, id := range []string{"a", "b"} {
+		target := core.DeploymentCapacityTarget{
+			ID: "ssh:" + id, TargetIDs: []string{id},
+			StableIdentity: &core.HostCapacityIdentity{NitroPool: true, NitroTargetIDs: []string{id}},
+		}
+		hosts = append(hosts, newContainerCapacityInput(&capacityMachine{
+			DeploymentCapacityTarget: target,
+			machineMembership:        machineMembership{fingerprint: id, byConnection: map[string]string{"old": "b"}},
+			reading: capacityReadingWith(target, core.DeploymentCapacityUsage{
+				LogicalCores: 16, MemoryPool: true, MemoryTotalBytes: 8 * gib,
+				PhysicalMemory: &core.HostMemoryUsage{TotalBytes: 9 * gib},
+			}),
+		}))
+	}
+
+	var publisher containerCapacityProjection
+	records := core.NewSnapshotMap[string, core.SessionRecord]()
+	reservations := map[string]containerCapacityReservation{}
+	retired := core.NewSnapshotMap[string, []core.ContainerCharge]()
+	check := func(mixed, complete bool) {
+		t.Helper()
+		published := *publisher.project(hosts, &records, reservations, retired).Get()
+		key := "ssh:a"
+		want := len(hosts)
+		if mixed {
+			want++
+			if published[key].Capacity.Total.MemoryBytes != 9*gib {
+				t.Fatalf("missing physical budget on A: %+v", published)
+			}
+			key = nitroCapacityKey(key)
+		}
+		if len(published) != want {
+			t.Fatalf("unexpected budgets: %+v", published)
+		}
+		if b := published["ssh:b"].Capacity; b.Total.MemoryBytes != 8*gib || b.Remaining.MemoryBytes != 8*gib {
+			t.Fatalf("old login now points to B but its container belongs to A: %+v", b)
+		}
+		pool := published[key].Capacity
+		admitted := capacityWithReservationsAfter(&hosts[0], true, nil, reservations, nil, retired)
+		if pool != admitted || pool.Total.MemoryBytes != 8*gib || pool.Complete != complete || pool.Refuses(container(2, 8*gib), true) != mixed {
+			t.Fatalf("mixed=%t complete=%t: published %+v, admission %+v", mixed, complete, published, admitted)
+		}
+	}
+
+	placement := core.ContainerPlacement{HostID: "ssh:b", Connection: "old", MachineFingerprint: "a"}
+	check(false, true)
+	reservations["moving"] = containerCapacityReservation{placement: placement, allocation: container(2, 4*gib)}
+	check(true, true)
+	delete(reservations, "moving")
+	check(false, true)
+	retired.Insert("old", []core.ContainerCharge{{ContainerPlacement: placement}})
+	check(true, false)
+	retired.Remove("old")
+	check(false, true)
+}

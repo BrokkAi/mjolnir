@@ -854,12 +854,13 @@ func TestSSHCapacityFollowsTheMachineBehindEachConnection(t *testing.T) {
 		templates[route.name] = sshPodman(conn)
 		ssh := core.SshTargetFromSshConnection(&conn)
 		key := core.StorageConnectionOf(&ssh)
-		output[key] = fmt.Sprintf("machine.fingerprint=%s\ncpu.percent=5\nmemory.current=0\nmemory.max=%d\nlogical.cores=%d\n", strings.Repeat(route.machine, 64), route.cores<<30, route.cores)
+		fingerprint := strings.Repeat(route.machine, 64)
+		output[key] = fmt.Sprintf("machine.fingerprint=%s\ncpu.percent=5\nmemory.current=0\nmemory.max=%d\nlogical.cores=%d\n", fingerprint, route.cores<<30, route.cores)
 		disks = append(disks, boardSample("gateway", key, route.cores<<30))
 		session := podmanSource(route.name)
 		session.TargetTemplateID = route.name
 		session.Target = core.TargetLocatorSshPodman{Host: "gateway", ContainerID: route.name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-		session.TargetRuntime = &core.TargetRuntimeSettings{Kind: templates[route.name].KindName(), Connection: core.TargetConnectionSsh{SSH: conn}}
+		session.TargetRuntime = &core.TargetRuntimeSettings{Kind: templates[route.name].KindName(), Connection: core.TargetConnectionSsh{SSH: conn}, MachineFingerprint: fingerprint}
 		session.ResourceAllocation = container(route.committed, route.committed<<30)
 		sessions = append(sessions, &session)
 	}
@@ -959,8 +960,17 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	for _, mixed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("mixed=%t", mixed), func(t *testing.T) {
+	machineA, machineB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name                 string
+		mixed                bool
+		pin, retainedMachine string
+	}{
+		{"mixed=false", false, "", machineA},
+		{"mixed=true", true, "", machineA},
+		{"mixed-pinned-before-redirect", true, machineA, machineB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newCapacityConfigFixture(t, config, nil)
 			followActiveTestStore(t, f.state)
 			add := func(id string, template core.TargetTemplate, target core.TargetLocator) {
@@ -968,7 +978,7 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 				session.State = core.SessionStateRunning
 				session.TargetTemplateID = id
 				session.Target = target
-				session.TargetRuntime = &core.TargetRuntimeSettings{Kind: template.KindName(), Connection: core.TargetConnectionSsh{SSH: retained}}
+				session.TargetRuntime = &core.TargetRuntimeSettings{Kind: template.KindName(), Connection: core.TargetConnectionSsh{SSH: retained}, MachineFingerprint: tc.pin}
 				session.ResourceAllocation = container(2, 2*gib)
 				withOwner(f.state, func(owner *runtimeStateOwner) struct{} {
 					owner.controller().State.EnvironmentOwners.Insert(id, id)
@@ -980,7 +990,7 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 				})
 			}
 			add("old-nitro", nitro, core.TargetLocatorSshNitro{Host: "shared", ContainerID: "sandbox"})
-			if mixed {
+			if tc.mixed {
 				add("old-podman", sshPodman(retained), core.TargetLocatorSshPodman{Host: "shared", ContainerID: "regular", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}})
 			}
 			refreshProbeTargets(f.state, f.probes, f.readings, nil)
@@ -989,8 +999,9 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 				if route.Host != "shared" {
 					continue
 				}
-				usage := core.DeploymentCapacityUsage{MachineFingerprint: strings.Repeat("a", 64), CPUPercent: ptrTo(uint8(1)), LogicalCores: 16, MemoryTotalBytes: 9 * gib}
+				usage := core.DeploymentCapacityUsage{MachineFingerprint: tc.retainedMachine, CPUPercent: ptrTo(uint8(1)), LogicalCores: 16, MemoryTotalBytes: 9 * gib}
 				if slices.Contains(route.TargetIDs, "pool") {
+					usage.MachineFingerprint = machineA
 					usage.PhysicalMemory = &core.HostMemoryUsage{TotalBytes: usage.MemoryTotalBytes}
 					usage.MemoryTotalBytes, usage.MemoryPool = 8*gib, true
 				}
@@ -1006,10 +1017,10 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 			admission, err := f.state.admitContainerLaunch(t.Context(), containerLaunch{targetID: "pool", allocation: container(2, 6*gib)})
 			if err == nil {
 				admission.Drop()
-				if mixed {
+				if tc.mixed {
 					t.Error("admitted a sandbox exceeding the mixed host's physical budget")
 				}
-			} else if refusal, ok := core.RefusalOf(err); !mixed || !ok || !strings.Contains(refusal.Message(), "memory pool the host reserved at boot") {
+			} else if refusal, ok := core.RefusalOf(err); !tc.mixed || !ok || !strings.Contains(refusal.Message(), "memory pool the host reserved at boot") {
 				t.Errorf("unexpected admission error: %v", err)
 			}
 
@@ -1018,17 +1029,24 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 				t.Fatal(err)
 			}
 			budgets := *projection.Metadata.ContainerCapacities.Get()
+			row := hostCapacityForTarget(&projection.Metadata, "pool")
+			if row == nil || row.Reading.MemoryTotalBytes != budgets["ssh:shared"].Capacity.Total.MemoryBytes {
+				t.Errorf("host row disagrees with the primary budget: %+v", row)
+			}
 			key := "ssh:shared"
 			want := 1
 			remaining := uint64(6 * gib)
-			if mixed {
+			if tc.mixed {
 				physical := budgets[key].Capacity
 				if physical.Total.MemoryBytes != 9*gib || physical.Reserved.MemoryBytes != core.ReservedContainerCapacity(physical.Total).MemoryBytes || physical.Committed.MemoryBytes != 4*gib {
 					t.Errorf("wrong physical budget: %+v", physical)
 				}
 				key = nitroCapacityKey(key)
 				want = 2
-				remaining = physical.Remaining.MemoryBytes
+				remaining = 9*gib - core.ReservedContainerCapacity(physical.Total).MemoryBytes - 4*gib
+				if physical.Remaining.MemoryBytes != remaining {
+					t.Errorf("physical headroom = %d bytes, want %d", physical.Remaining.MemoryBytes, remaining)
+				}
 			}
 			pool := budgets[key].Capacity
 			if len(budgets) != want || pool.Total.MemoryBytes != 8*gib || pool.Reserved.MemoryBytes != 0 || pool.Committed.MemoryBytes != 2*gib || pool.Remaining.MemoryBytes != remaining {

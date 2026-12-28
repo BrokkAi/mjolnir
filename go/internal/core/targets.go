@@ -1025,9 +1025,9 @@ type HostCapacityIdentity struct {
 	// NitroTargetIDs are the sorted targets running Nitro sandboxes.
 	// A route with any of them measures the pool and physical memory.
 	NitroTargetIDs []string
-	// NitroPool says that no non-Nitro container draws on this route's
-	// memory. It must hold across the machine's routes for the pool to
-	// be its only budget. Otherwise a sandbox must fit both budgets.
+	// NitroPool says the configured targets can use the pool as their
+	// only budget. A regular container still charged to this machine
+	// requires a physical memory budget too, even if its route moved.
 	NitroPool bool
 	// StorageConnections are the connections (StorageConnectionOf) the host's
 	// storage probes measure through, configured ones then those only a live

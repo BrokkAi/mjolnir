@@ -3805,8 +3805,7 @@ func SessionContainerPlacement(session *SessionRecord) (ContainerPlacement, bool
 	return placement, recorded
 }
 
-// ContainerCharge is a container that ComputeHostContainerCapacity counts
-// besides those of the session records.
+// ContainerCharge is one live, reserved or retired container.
 type ContainerCharge struct {
 	ContainerPlacement
 	// SessionID is the session whose own container this one replaces. Until the
@@ -3818,26 +3817,42 @@ type ContainerCharge struct {
 	Allocation SessionResourceAllocation
 }
 
-// ComputeHostContainerCapacity is state.rs host_container_capacity (renamed:
-// the function and its result type share a name). It sums the owning
-// container allocations for one physical host.
-//
-// A new or resuming owner has no target locator while provisioning, so
-// those states reserve their requested size. Once a target exists, a
-// container child whose locator names a parent is skipped because it
-// already consumes the parent's allocation. Charges account for containers
-// that no session record in sessions stands for.
-//
-// targetIDs are the targets configured on the host now, and nitroTargetIDs
-// those of them that run Nitro sandboxes. They decide only for a session that
-// has recorded no placement: provisioning will use its target as configured
-// now.
-//
+// HostContainerCharges selects the owners, reservations and retired containers
+// on one machine. Only owners with no recorded placement use the current
+// target configuration to decide where and under which runtime they run.
+func HostContainerCharges(matches func(ContainerPlacement) bool, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) []ContainerCharge {
+	var matched []ContainerCharge
+	for _, session := range sessions {
+		if !SessionOwnsContainer(session) {
+			continue
+		}
+		placement, recorded := SessionContainerPlacement(session)
+		if recorded {
+			if !matches(placement) {
+				continue
+			}
+		} else {
+			if !slices.Contains(targetIDs, session.TargetTemplateID) {
+				continue
+			}
+			placement.Nitro = slices.Contains(nitroTargetIDs, session.TargetTemplateID)
+		}
+		matched = append(matched, ContainerCharge{ContainerPlacement: placement, SessionID: session.ID, Allocation: CountedContainerAllocation(session)})
+	}
+	for _, other := range charges {
+		if matches(other.ContainerPlacement) {
+			matched = append(matched, other)
+		}
+	}
+	return matched
+}
+
+// ComputeHostContainerCapacity counts the selected charges against one budget.
 // When the total is a Nitro pool, other containers on the host take CPU but
 // none of its RAM, so an unknown size of theirs does not hide what is left.
 // When it is physical memory, every container takes from it, a Nitro sandbox
 // too: the pool is reserved out of the host's RAM.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, matches func(ContainerPlacement) bool, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3862,13 +3877,14 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ma
 	var committed HostContainerSize
 	complete := true
 	bySession := map[string]HostContainerSize{}
-	charge := func(sessionID string, nitro bool, allocation SessionResourceAllocation) {
-		container, known := allocation.(SessionResourceAllocationContainer)
-		if memoryIsPool && !nitro {
+	for _, charge := range charges {
+		sessionID := charge.SessionID
+		container, known := charge.Allocation.(SessionResourceAllocationContainer)
+		if memoryIsPool && !charge.Nitro {
 			container.MemoryBytes = 0
 		} else if !known {
 			complete = false
-			return
+			break
 		}
 		held := bySession[sessionID]
 		if sessionID != "" {
@@ -3877,28 +3893,6 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ma
 		// Only what this container adds to the session's earlier one.
 		committed.Cpus = saturatingAdd(committed.Cpus, saturatingSub(container.Cpus, held.Cpus))
 		committed.MemoryBytes = saturatingAdd(committed.MemoryBytes, saturatingSub(container.MemoryBytes, held.MemoryBytes))
-	}
-	for _, session := range sessions {
-		if !SessionOwnsContainer(session) {
-			continue
-		}
-		placement, recorded := SessionContainerPlacement(session)
-		if recorded {
-			if !matches(placement) {
-				continue
-			}
-		} else {
-			if !slices.Contains(targetIDs, session.TargetTemplateID) {
-				continue
-			}
-			placement.Nitro = slices.Contains(nitroTargetIDs, session.TargetTemplateID)
-		}
-		charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
-	}
-	for _, other := range charges {
-		if matches(other.ContainerPlacement) {
-			charge(other.SessionID, other.Nitro, other.Allocation)
-		}
 	}
 	if !complete {
 		committed = usable

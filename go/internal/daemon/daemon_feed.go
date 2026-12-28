@@ -60,7 +60,6 @@ type runtimeHistory struct {
 	workCompleteStoreRev uint64
 	workCompleteDBPath   string
 	openWorkComplete     map[string]core.WorkCompleteNotice
-	capacity             containerCapacityProjection
 	hostCapacity         *hostCapacityProjection
 	installedEngines     installedEngines
 	incarnation          string
@@ -855,8 +854,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			projection := newHostCapacityProjection(feed)
 			history.hostCapacity = &projection
 		}
-		full.Metadata.HostCapacities, full.Metadata.Storage = history.hostCapacity.project(captured.capacityHosts)
-		full.Metadata.ContainerCapacities = history.capacity.project(history.hostCapacity.inputs, &captured.capacityRecords, captured.reservations, captured.retired)
+		history.hostCapacity.publish(&captured, &full.Metadata)
 	} else {
 		full.Metadata.Storage = targets.ViewsSnapshot()
 	}
