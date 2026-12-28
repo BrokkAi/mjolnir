@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"image/color"
 	"reflect"
@@ -459,14 +460,26 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		}
 	}
 
-	checkTitle := func(height int, wantSync, wantHeading bool) {
+	const progress, failure = "1204/3090", "database is locked"
+	checkTitle := func(height int, wantSync string, wantHeading bool) {
 		t.Helper()
 		lines := surfaceControlsDraw(dashboard, 60, height)
-		if _, active := dashboard.sessionsSyncLine(58); active != wantSync {
-			t.Fatalf("60x%d: sync active = %t, want %t", height, active, wantSync)
-		}
+		screen := strings.Join(lines, "\n")
 		if !surfaceControlsAnyLineContains(lines, "first") || !point(lines, "first").In(surfaceControlsRowArea(t, dashboard, "a")) {
-			t.Fatalf("60x%d should keep the title visible and clickable:\n%s", height, strings.Join(lines, "\n"))
+			t.Fatalf("60x%d should keep the title visible and clickable:\n%s", height, screen)
+		}
+		if wantSync == "" {
+			if strings.Contains(screen, progress) || strings.Contains(screen, failure) {
+				t.Errorf("60x%d: unexpected sync status:\n%s", height, screen)
+			}
+		} else {
+			row := dashboard.paneAreas[0].Max.Y - 1
+			if height == 22 {
+				row = dashboard.paneAreas[0].Min.Y + 1 + sessionActionsHeight
+			}
+			if strings.Count(screen, wantSync) != 1 || !strings.Contains(lines[row], wantSync) {
+				t.Errorf("60x%d: expected %q once on row %d:\n%s", height, wantSync, row, screen)
+			}
 		}
 		headings := dashboard.projectHeadingAreas
 		if !wantHeading {
@@ -477,11 +490,11 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		}
 		label := dashboard.ProjectSource(dashboard.orderedSessions()[0]).Short
 		if len(headings) != 1 || !surfaceControlsAnyLineContains(lines, label) || !point(lines, label).In(headings[0].Second) || headings[0].Second.Overlaps(surfaceControlsRowArea(t, dashboard, "a")) {
-			t.Fatalf("60x%d: expected a separate clickable heading %q, got %v:\n%s", height, label, headings, strings.Join(lines, "\n"))
+			t.Fatalf("60x%d: expected a separate clickable heading %q, got %v:\n%s", height, label, headings, screen)
 		}
 	}
 
-	checkTitle(21, false, false)
+	checkTitle(21, "", false)
 	dashboard.HandleKey(key('/'))
 	dashboard.HandleKey(key('z'))
 	request, query, ok := dashboard.NextSessionsTextSearch()
@@ -494,7 +507,15 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		surfaceControlsFound("c", client.SessionTextMatchKindAgent),
 	}, nil)
 	check(2)
-	checkTitle(21, true, false)
+	episode, ok := dashboard.WikiSyncEpisode(false)
+	if !ok {
+		t.Fatal("expected a Sessions sync episode")
+	}
+	dashboard.ApplyWikiSync(false, episode, resumeSyncProgressStatus(), nil)
+	checkTitle(21, progress, false)
+	dashboard.ApplyWikiSync(false, episode, client.WikiSyncStatus{}, errors.New(failure))
+	checkTitle(21, failure, false)
+	checkTitle(22, failure, false)
 	dashboard.HandleKey(key('x'))
 	if query, _ := surfaceControlsFilterState(t, dashboard); query != "zx" {
 		t.Fatalf("query = %q, want zx", query)
@@ -505,10 +526,11 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		t.Fatal("Escape did not clear the filter")
 	}
 	check(6)
-	checkTitle(21, true, false)
-	checkTitle(22, true, false)
+	checkTitle(21, failure, false)
+	checkTitle(22, failure, false)
 	dashboard.NextSessionsTextSearch()
-	checkTitle(22, false, true)
+	checkTitle(21, "", false)
+	checkTitle(22, "", true)
 }
 
 // User request 2026-09-29: the Filter searches user and agent messages as

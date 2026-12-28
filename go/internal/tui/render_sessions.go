@@ -1622,13 +1622,14 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	layoutPriority := func(withSync bool) (int, int, bool) {
 		return priorityHeaderLayout(area.Dy(), priorityHeight, minimized, withSync, len(layout.shapes) > 0, emptyLines)
 	}
-	priorityRows, priorityGap, priorityPadded := layoutPriority(hasSyncLine)
-	if hasSyncLine && sessionActionsHeight+1+priorityRows+priorityGap >= content.Dy() {
+	syncInHeader := hasSyncLine
+	priorityRows, priorityGap, priorityPadded := layoutPriority(syncInHeader)
+	if syncInHeader && sessionActionsHeight+1+priorityRows+priorityGap >= content.Dy() {
 		// Leave the last list row available for a match or the empty state.
-		hasSyncLine = false
+		syncInHeader = false
 		priorityRows, priorityGap, priorityPadded = layoutPriority(false)
 	}
-	headerHeight := sessionActionsHeight + combinedFlag(hasSyncLine)
+	headerHeight := sessionActionsHeight + combinedFlag(syncInHeader)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
@@ -1653,6 +1654,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	badgeLevel, badgeCount, hasBadge := dashboard.sessionsAttentionSummary()
 	block, clearChip := sessionsBlock(focused, filterLabel, area.Dx(), dashboard.PaneSize(SupportPaneSessions),
 		badgeLevel, badgeCount, hasBadge, maximizeEnabled, clear)
+	if hasSyncLine && !syncInHeader && area.Dy() >= 2 {
+		block = block.WithTitleBottom(syncLine)
+	}
 	frame.RenderWidget(block, area)
 	if clearChip != nil {
 		// The title starts one cell in, after the border's corner.
@@ -1660,7 +1664,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		renderSessionsFilterClear(frame, uv.Rect(area.Min.X+1+*clearChip, area.Min.Y, chipWidth, min(area.Dy(), 1)), dashboard)
 	}
 	renderSessionButtons(frame, actionsArea, dashboard)
-	if hasSyncLine {
+	if syncInHeader {
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(syncLine)), uv.Rect(
 			content.Min.X,
 			content.Min.Y+sessionActionsHeight,
