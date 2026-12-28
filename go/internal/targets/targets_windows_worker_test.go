@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -587,10 +586,8 @@ func TestLocalWindowsCleanupStopsPartwayThroughALargeTreeAndRetryFinishes(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if process, err := os.FindProcess(child); err == nil {
-		if err := process.Signal(syscall.Signal(0)); err == nil {
-			t.Fatalf("child %d still runs after the cleanup returned", child)
-		}
+	if core.ProcessIsAlive(uint32(child)) {
+		t.Fatalf("child %d still runs after the cleanup returned", child)
 	}
 	if after := countTreeEntries(t, root); after != left || left == 0 || left >= total {
 		t.Fatalf("cancelled cleanup left %d of %d entries, then %d", left, total, after)
@@ -616,5 +613,21 @@ func TestLocalWindowsCleanupStopsPartwayThroughALargeTreeAndRetryFinishes(t *tes
 	}
 	if got, err := os.ReadFile(filepath.Join(checkout, "source.go")); err != nil || string(got) != "package checkout\n" {
 		t.Fatalf("cleanup touched the attached checkout: %q %v", got, err)
+	}
+}
+
+// The child runs outside the tree, so a relative root (from a relative
+// MJ_DATA_DIR) must still name the tree under the caller's directory.
+func TestRemoveLocalWindowsTreeResolvesARelativePathFromTheCallersDirectory(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "worker")
+	total := writeWorkerTree(t, root, filepath.Join(parent, "attached-checkout"), 1)
+	t.Chdir(filepath.Dir(parent))
+	relative := filepath.Join(filepath.Base(parent), "worker")
+	if err := removeLocalWindowsTree(context.Background(), &testExecutor{}, relative); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removing %s left %s (%d entries before): %v", relative, root, total, err)
 	}
 }

@@ -172,6 +172,11 @@ func runLocalWindowsRemove() int {
 // executor ends the child and waits for it to exit, so nothing is removed
 // after this returns, and the next cleanup removes what is left.
 func removeLocalWindowsTree(ctx context.Context, executor core.CommandExecutor, path string) (err error) {
+	// The child runs elsewhere, so a relative path is resolved here first.
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", path, err)
+	}
 	program, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("cannot remove %s: %w", path, err)
@@ -180,7 +185,7 @@ func removeLocalWindowsTree(ctx context.Context, executor core.CommandExecutor, 
 	defer finish(&err)
 	command := exec.Command(program, localWindowsRemoveArg)
 	command.Dir = os.TempDir()
-	output, err := core.CaptureWithInput(ctx, command, []byte(path))
+	output, err := core.CaptureWithInput(ctx, command, []byte(absolute))
 	if err != nil {
 		return fmt.Errorf("cannot remove %s: %w", path, err)
 	}
