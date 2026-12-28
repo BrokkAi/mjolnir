@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1059,6 +1060,9 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 			pre, publicErr := ctl.SuspendPreflight(id, false, false, true, executor)
 			_, actualErr := ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
 			results := map[string]error{"public": publicErr, "actual": actualErr}
+			if kind == "git" {
+				_, results["dry run"] = ctl.SuspendPreflight(id, true, false, true, executor)
+			}
 			if kind == "plain" {
 				results["nil executor"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, nil)
 			}
@@ -1089,6 +1093,18 @@ func TestInterruptedClosePinnedHistoryOnlyLiveCheckout(t *testing.T) {
 	// The same generation would be refused for a fresh capture.
 	if err := ctl.verifySuspendGeneration(id, 1, freshSuspendMirror, core.ProcessExecutor{}); !errors.Is(err, errHistoryOnlyOrigin) {
 		t.Fatalf("fresh capture without a recorded origin: %v", err)
+	}
+	before, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	pre, err := ctl.SuspendPreflight(id, true, false, true, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if len(pre.Blockers) != 0 {
+		t.Fatalf("pinned history-only dry run blocked: %+v", pre.Blockers)
+	}
+	after, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	if before == nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("dry run changed published generation: before %+v, after %+v", before, after)
 	}
 	ctx := t.Context()
 	manager, err := sessionruntime.SpawnSessionManager(ctx)

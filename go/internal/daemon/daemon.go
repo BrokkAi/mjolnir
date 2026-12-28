@@ -721,7 +721,7 @@ func daemonCloseRoute(session *core.SessionRecord, ownsEnvironment bool) closeRo
 	switch {
 	case !ownsEnvironment:
 		return closeRouteBorrower
-	case IsInterruptedClose(session):
+	case controller.IsInterruptedClose(session):
 		return closeRouteRecoverInterrupted
 	case session.State == core.SessionStateStopped:
 		if session.Target != nil {

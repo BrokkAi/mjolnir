@@ -1506,6 +1506,38 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 	}, nil
 }
 
+// Whether a close stopped partway and left the record mid-close with its
+// target still present. Such a record cannot be closed again from the start:
+// its worker is gone, so only recovery can finish it.
+func IsInterruptedClose(session *core.SessionRecord) bool {
+	return (session.State == core.SessionStateClosing || session.State == core.SessionStateDestroying) &&
+		session.Target != nil
+}
+
+// Preview the same pinned publication that an interrupted close would use.
+// Only recovery can advance the pin or start teardown.
+func (c *Controller) preflightHistoryOnlySuspend(session *core.SessionRecord, executor core.CommandExecutor) error {
+	owns, _ := c.State.OwnsEnvironment(session.ID)
+	if _, attached := session.RecordCheckout().(core.CheckoutAttached); attached && owns && IsInterruptedClose(session) {
+		intent, err := store.LoadSuspendGeneration(session.ID)
+		if err != nil {
+			return err
+		}
+		if intent != nil && intent.HistoryOnly {
+			current, err := store.LoadPublishedGeneration(session.ID)
+			if err != nil {
+				return err
+			}
+			terminated, err := SessionConfirmedTerminatedEc2(session)
+			if err != nil {
+				return err
+			}
+			return c.verifyPinnedClose(session, intent, current, terminated, executor)
+		}
+	}
+	return ValidateHistoryOnlySuspend(session, &c.Config, executor)
+}
+
 func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, executor core.CommandExecutor) (core.SuspendPreflight, error) {
 	preflight, _, err := c.checkpointPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, preflightCapture{}, executor)
 	if err != nil {
@@ -1557,7 +1589,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	}
 
 	if historyOnly {
-		return preflight, nil, ValidateHistoryOnlySuspend(&session, &c.Config, executor)
+		return preflight, nil, c.preflightHistoryOnlySuspend(&session, executor)
 	}
 	if withoutCheckpoint {
 		return preflight, nil, nil
@@ -2919,6 +2951,20 @@ func terminatedSuspendPending(cause error) error {
 	return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 }
 
+// A live Closing session must still have its exact pinned generation.
+// After host loss or once cleanup began, a newer verified copy can replace it.
+func (c *Controller) verifyPinnedClose(session *core.SessionRecord, intent *store.SuspendGeneration, current *store.SessionMirrorRecord, terminated bool, executor core.CommandExecutor) error {
+	if current == nil || current.Generation < intent.Generation ||
+		(!terminated && session.State == core.SessionStateClosing && current.Generation != intent.Generation) {
+		return errors.New("suspend recovery copy changed before teardown")
+	}
+	use := acceptedSuspendMirror
+	if terminated {
+		use = portableSuspendMirror
+	}
+	return verifyPublishedSuspendMirror(session.ID, session, &c.Config, current, intent.HistoryOnly, use, executor)
+}
+
 // The recovery itself, under the session's worker permit. Nested in
 // `recover_interrupted_close_managed_reserved` in Rust (the `run_admitted`
 // block).
@@ -2956,10 +3002,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		if err != nil {
 			return false, err
 		}
-		if current == nil || current.Generation < intent.Generation {
-			return false, terminatedSuspendPending(nil)
-		}
-		if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, intent.HistoryOnly, portableSuspendMirror, executor); err != nil {
+		if err := c.verifyPinnedClose(session, intent, current, terminated, executor); err != nil {
 			return false, terminatedSuspendPending(err)
 		}
 		if beforeClose != nil {
@@ -3004,29 +3047,13 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		if err != nil {
 			return false, err
 		}
-		var earlyError error
+		settled := c.verifyPinnedClose(c.State.Sessions.Index(sessionID), intent, current, terminated, executor)
 		if state == core.SessionStateDestroying {
-			recoveryMessage := func() string {
-				var archive *core.CheckpointMetadata
-				if candidate := c.State.Sessions.Index(sessionID).Checkpoint; candidate != nil &&
-					verifyInstalledCheckpointGate(sessionID, candidate) == nil {
-					archive = candidate
+			if settled != nil {
+				if archive := c.State.Sessions.Index(sessionID).Checkpoint; archive != nil && verifyInstalledCheckpointGate(sessionID, archive) == nil {
+					return false, fmt.Errorf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; mj destroy will remove the session: %w", archive.CreatedAt, settled)
 				}
-				if archive != nil {
-					return fmt.Sprintf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; mj destroy will remove the session", archive.CreatedAt)
-				}
-				return "cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use mj destroy to remove the session"
-			}
-			if current == nil {
-				return false, errors.New(recoveryMessage())
-			}
-			if current.Generation < generation {
-				return false, errors.New(recoveryMessage())
-			}
-			if err := verifyPublishedSuspendMirror(
-				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, acceptedSuspendMirror, executor,
-			); err != nil {
-				return false, fmt.Errorf("%s: %w", recoveryMessage(), err)
+				return false, fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use mj destroy to remove the session: %w", settled)
 			}
 			if current.Generation > generation {
 				generation = current.Generation
@@ -3034,20 +3061,11 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 					return false, err
 				}
 			}
-		} else if current != nil && current.Generation == generation {
-			if err := verifyPublishedSuspendMirror(
-				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, acceptedSuspendMirror, executor,
-			); err != nil {
-				earlyError = fmt.Errorf("suspend recovery copy failed verification: %s", alternateErrorText(err))
-			}
-		} else {
-			earlyError = errors.New("suspend recovery copy changed before teardown")
+		} else if settled != nil {
+			settled = fmt.Errorf("suspend recovery copy failed verification: %s", alternateErrorText(settled))
 		}
 		var deferred bool
-		var settled error
-		if earlyError != nil {
-			settled = earlyError
-		} else {
+		if settled == nil {
 			if beforeClose != nil {
 				if err := beforeClose(ctx); err != nil {
 					return false, err
