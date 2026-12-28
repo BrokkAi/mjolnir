@@ -140,6 +140,8 @@
     "interrupt_member": false,
     "interrupt_all": false,
     "interrupt_count": 0,
+    "start_review": "worker_too_old",
+    "push_branch": "no_live_checkout",
     "stop": "ready",
     "restart": "ready",
     "move_session": "ready",
@@ -179,6 +181,8 @@
     }
   ],
   "capabilities": {
+    "start_review": false,
+    "push_branch": false,
     "clear_context": false,
     "open": false,
     "read_history": false,
@@ -208,6 +212,8 @@
     "notification_card": null,
     "review_trigger": "off",
     "review_count": 0,
+    "push_unavailable": "session session-1 has no live target; resume it first",
+    "review_unavailable": "The session's worker is too old for review. Restart the session.",
     "subagents": {
       "mode": "native"
     },
@@ -252,7 +258,7 @@
     "configuration_issue": "Session \"session-1\" needs configuration repair: missing bundle \"project\". Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.",
     "conversation_available": false,
     "prompt_images_supported": false,
-    "capabilities_ref": "6accfc3d8e1416a4",
+    "capabilities_ref": "bcf4646c4eef3f11",
     "project_label": "project",
     "project_key": "1c8e6dc679624037",
     "display_location": "podman",
@@ -274,6 +280,8 @@
       "interrupt_member": false,
       "interrupt_all": false,
       "interrupt_count": 0,
+      "start_review": "worker_too_old",
+      "push_branch": "no_live_checkout",
       "stop": "ready",
       "restart": "ready",
       "move_session": "ready",
@@ -316,7 +324,9 @@
         "argument": "status"
       }
     ],
-    "6accfc3d8e1416a4": {
+    "bcf4646c4eef3f11": {
+      "start_review": false,
+      "push_branch": false,
       "clear_context": false,
       "open": false,
       "read_history": false,
@@ -399,6 +409,8 @@
     "interrupt_member": false,
     "interrupt_all": false,
     "interrupt_count": 0,
+    "start_review": "worker_too_old",
+    "push_branch": "no_live_checkout",
     "stop": "ready",
     "restart": "ready",
     "move_session": "ready",
@@ -438,6 +450,8 @@
     }
   ],
   "capabilities": {
+    "start_review": false,
+    "push_branch": false,
     "clear_context": false,
     "open": false,
     "read_history": false,
@@ -470,6 +484,8 @@
       "notification_card": null,
       "review_trigger": "off",
       "review_count": 0,
+      "push_unavailable": "session session-1 has no live target; resume it first",
+      "review_unavailable": "The session's worker is too old for review. Restart the session.",
       "subagents": {
         "mode": "native"
       },
@@ -496,7 +512,7 @@
       "configuration_issue": "Session \"session-1\" needs configuration repair: missing bundle \"project\". Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.",
       "conversation_available": false,
       "prompt_images_supported": false,
-      "capabilities_ref": "01a760400fccab69",
+      "capabilities_ref": "ac3e08c06c2a1265",
       "project_label": "project",
       "project_key": "1c8e6dc679624037",
       "display_location": "podman",
@@ -518,6 +534,8 @@
         "interrupt_member": false,
         "interrupt_all": false,
         "interrupt_count": 0,
+        "start_review": "worker_too_old",
+        "push_branch": "no_live_checkout",
         "stop": "ready",
         "restart": "ready",
         "move_session": "ready",
@@ -544,7 +562,27 @@
       "compatible_resume_targets_ref": "be0135ab881b9218"
     },
     "interned": {
-      "01a760400fccab69": {
+      "20ccb1ff18326783": [
+        {
+          "name": "help",
+          "description": "show available Mjolnir and agent commands",
+          "source": "mj"
+        },
+        {
+          "name": "detach",
+          "description": "leave the conversation without stopping the worker",
+          "source": "mj"
+        },
+        {
+          "name": "review",
+          "description": "review the finished turn now, or report how review is configured",
+          "source": "mj",
+          "argument": "status"
+        }
+      ],
+      "ac3e08c06c2a1265": {
+        "start_review": false,
+        "push_branch": false,
         "clear_context": false,
         "open": false,
         "read_history": false,
@@ -565,24 +603,6 @@
         "restart": true,
         "interrupt_all": false
       },
-      "20ccb1ff18326783": [
-        {
-          "name": "help",
-          "description": "show available Mjolnir and agent commands",
-          "source": "mj"
-        },
-        {
-          "name": "detach",
-          "description": "leave the conversation without stopping the worker",
-          "source": "mj"
-        },
-        {
-          "name": "review",
-          "description": "review the finished turn now, or report how review is configured",
-          "source": "mj",
-          "argument": "status"
-        }
-      ],
       "be0135ab881b9218": [
         "podman"
       ]
@@ -600,6 +620,8 @@
       "notification_card": null,
       "review_trigger": "off",
       "review_count": 0,
+      "push_unavailable": "session session-1 has no live target; resume it first",
+      "review_unavailable": "The session's worker is too old for review. Restart the session.",
       "subagents": {
         "mode": "native"
       },
@@ -626,7 +648,7 @@
       "configuration_issue": "Session \"session-1\" needs configuration repair: missing bundle \"project\". Restore these entries in config.toml, then retry. Use Detect profiles and Detect runtimes in Settings to rediscover installed agents and runtimes.",
       "conversation_available": false,
       "prompt_images_supported": false,
-      "capabilities_ref": "01a760400fccab69",
+      "capabilities_ref": "ac3e08c06c2a1265",
       "project_label": "project",
       "project_key": "1c8e6dc679624037",
       "display_location": "podman",
@@ -648,6 +670,8 @@
         "interrupt_member": false,
         "interrupt_all": false,
         "interrupt_count": 0,
+        "start_review": "worker_too_old",
+        "push_branch": "no_live_checkout",
         "stop": "ready",
         "restart": "ready",
         "move_session": "ready",
@@ -674,7 +698,27 @@
       "compatible_resume_targets_ref": "be0135ab881b9218"
     },
     "interned": {
-      "01a760400fccab69": {
+      "20ccb1ff18326783": [
+        {
+          "name": "help",
+          "description": "show available Mjolnir and agent commands",
+          "source": "mj"
+        },
+        {
+          "name": "detach",
+          "description": "leave the conversation without stopping the worker",
+          "source": "mj"
+        },
+        {
+          "name": "review",
+          "description": "review the finished turn now, or report how review is configured",
+          "source": "mj",
+          "argument": "status"
+        }
+      ],
+      "ac3e08c06c2a1265": {
+        "start_review": false,
+        "push_branch": false,
         "clear_context": false,
         "open": false,
         "read_history": false,
@@ -695,24 +739,6 @@
         "restart": true,
         "interrupt_all": false
       },
-      "20ccb1ff18326783": [
-        {
-          "name": "help",
-          "description": "show available Mjolnir and agent commands",
-          "source": "mj"
-        },
-        {
-          "name": "detach",
-          "description": "leave the conversation without stopping the worker",
-          "source": "mj"
-        },
-        {
-          "name": "review",
-          "description": "review the finished turn now, or report how review is configured",
-          "source": "mj",
-          "argument": "status"
-        }
-      ],
       "be0135ab881b9218": [
         "podman"
       ]
@@ -777,6 +803,8 @@
       "interrupt_member": false,
       "interrupt_all": true,
       "interrupt_count": 1,
+      "start_review": "worker_too_old",
+      "push_branch": "no_live_checkout",
       "stop": "ready",
       "restart": "ready",
       "move_session": "ready",
@@ -816,6 +844,8 @@
       }
     ],
     "capabilities": {
+      "start_review": false,
+      "push_branch": false,
       "clear_context": false,
       "open": false,
       "read_history": false,
@@ -893,6 +923,8 @@
       "interrupt_member": true,
       "interrupt_all": true,
       "interrupt_count": 1,
+      "start_review": "worker_too_old",
+      "push_branch": "no_live_checkout",
       "stop": "ready",
       "restart": "ready",
       "move_session": "ready",
@@ -935,6 +967,8 @@
       }
     ],
     "capabilities": {
+      "start_review": false,
+      "push_branch": false,
       "clear_context": false,
       "open": false,
       "read_history": false,
@@ -1014,6 +1048,8 @@
     "interrupt_member": false,
     "interrupt_all": false,
     "interrupt_count": 0,
+    "start_review": "worker_too_old",
+    "push_branch": "no_live_checkout",
     "stop": "ready",
     "restart": "ready",
     "move_session": "ready",
@@ -1053,6 +1089,8 @@
     }
   ],
   "capabilities": {
+    "start_review": false,
+    "push_branch": false,
     "clear_context": false,
     "open": false,
     "read_history": false,
@@ -1149,6 +1187,8 @@
     "interrupt_member": false,
     "interrupt_all": false,
     "interrupt_count": 0,
+    "start_review": "worker_unavailable",
+    "push_branch": "no_live_checkout",
     "stop": "hidden",
     "restart": "hidden",
     "move_session": "hidden",
@@ -1178,6 +1218,8 @@
     }
   ],
   "capabilities": {
+    "start_review": false,
+    "push_branch": false,
     "clear_context": false,
     "open": false,
     "read_history": false,
@@ -1206,6 +1248,8 @@
     "attention": "unknown",
     "notification_dismissal": null,
     "notification_card": null,
+    "push_unavailable": "session session-1 has no live target; resume it first",
+    "review_unavailable": "the live session is unavailable",
     "retry_assessment_pending": false,
     "id": "session-1",
     "publication_state": "unknown",
@@ -1243,6 +1287,8 @@
       "interrupt_member": false,
       "interrupt_all": false,
       "interrupt_count": 0,
+      "start_review": "worker_unavailable",
+      "push_branch": "no_live_checkout",
       "stop": "hidden",
       "restart": "hidden",
       "move_session": "hidden",
@@ -1259,10 +1305,12 @@
     "detail": false,
     "queued_prompt_count": 0,
     "pending_elicitation_count": 0,
-    "capabilities_ref": "bbd99780d6bb7308"
+    "capabilities_ref": "f3a8f9d478c992e9"
   },
   "interned": {
-    "bbd99780d6bb7308": {
+    "f3a8f9d478c992e9": {
+      "start_review": false,
+      "push_branch": false,
       "clear_context": false,
       "open": false,
       "read_history": false,
@@ -1341,6 +1389,8 @@
     "interrupt_member": false,
     "interrupt_all": false,
     "interrupt_count": 0,
+    "start_review": "worker_unavailable",
+    "push_branch": "no_live_checkout",
     "stop": "ready",
     "restart": "ready",
     "move_session": "ready",
@@ -1374,6 +1424,8 @@
     }
   ],
   "capabilities": {
+    "start_review": false,
+    "push_branch": false,
     "clear_context": false,
     "open": true,
     "read_history": false,
@@ -1451,6 +1503,8 @@
     "interrupt_member": false,
     "interrupt_all": false,
     "interrupt_count": 0,
+    "start_review": "worker_unavailable",
+    "push_branch": "no_live_checkout",
     "stop": "ready",
     "restart": "ready",
     "move_session": "ready",
@@ -1483,6 +1537,8 @@
     }
   ],
   "capabilities": {
+    "start_review": false,
+    "push_branch": false,
     "clear_context": false,
     "open": true,
     "read_history": false,
@@ -1556,6 +1612,8 @@
     "interrupt_member": false,
     "interrupt_all": false,
     "interrupt_count": 0,
+    "start_review": "worker_unavailable",
+    "push_branch": "no_live_checkout",
     "stop": "ready",
     "restart": "ready",
     "move_session": "ready",
@@ -1588,6 +1646,8 @@
     }
   ],
   "capabilities": {
+    "start_review": false,
+    "push_branch": false,
     "clear_context": false,
     "open": false,
     "read_history": false,
@@ -1680,6 +1740,8 @@
       "interrupt_member": false,
       "interrupt_all": false,
       "interrupt_count": 0,
+      "start_review": "transitioning",
+      "push_branch": "transitioning",
       "stop": "transitioning",
       "restart": "hidden",
       "move_session": "transitioning",
@@ -1712,6 +1774,8 @@
       }
     ],
     "capabilities": {
+      "start_review": false,
+      "push_branch": false,
       "clear_context": false,
       "open": false,
       "read_history": false,

@@ -550,10 +550,25 @@ func (c *ChatState) SetSessionReview(session *core.SessionRecord) {
 	if session.Review != nil {
 		c.sessionReview = *session.Review
 	}
-	c.reviewUnavailable = nil
+	c.plainReviewReason = nil
 	if reason, unavailable := session.ReviewUnavailable(); unavailable {
-		c.reviewUnavailable = &reason
+		c.plainReviewReason = &reason
 	}
+}
+
+func (c *ChatState) SetStartReviewOffer(offer wiretypes.SessionOffer) {
+	changed := c.startReview.Offered() != offer.Offered()
+	c.startReview = offer
+	if changed {
+		c.rebuildCommandChoices()
+	}
+}
+
+func (c *ChatState) startReviewReason() *l10n.Message {
+	if c.startReview == wiretypes.SessionOfferPlainDirectory {
+		return c.plainReviewReason
+	}
+	return c.startReview.ReviewReason()
 }
 
 // ReviewConfig is `[review]` as it applies to this session: Rust's

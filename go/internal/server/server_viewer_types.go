@@ -862,8 +862,8 @@ type ViewerSession struct {
 	OracleChoice         *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	ReviewTrigger        core.ReviewTrigger   `json:"review_trigger" serde:"default"`
 	ReviewCount          int                  `json:"review_count" serde:"default"`
-	// ReviewUnavailable is why review cannot run for this session, when it
-	// cannot.
+	// Reasons for unavailable actions, worded for each reader in shownIn.
+	PushUnavailable   *string `json:"push_unavailable,omitempty" serde:"default"`
 	ReviewUnavailable *string `json:"review_unavailable,omitempty" serde:"default"`
 	// ReviewUnavailableWords is ReviewUnavailable in pieces: each delivery
 	// words it in the language of the client it goes to (shownIn). Not on
@@ -1514,6 +1514,8 @@ type ViewerRepository struct {
 // harness never advertised the option a control would change. Rust:
 // deny_unknown_fields.
 type ViewerSessionCapabilities struct {
+	StartReview  bool `json:"start_review" serde:"default"`
+	PushBranch   bool `json:"push_branch" serde:"default"`
 	ClearContext bool `json:"clear_context" serde:"default"`
 	Open         bool `json:"open"`
 	// ReadHistory is a stopped sub-agent whose stored conversation can be read
@@ -1671,8 +1673,24 @@ func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 		drawn := core.VisibleReport(text)
 		shown.LaunchError = &drawn
 	}
+	switch s.Verdict.PushBranch {
+	case wiretypes.SessionOfferTransitioning:
+		reason := wiretypes.SessionTransitionReason().In(l)
+		shown.PushUnavailable = &reason
+	case wiretypes.SessionOfferNoLiveCheckout:
+		reason := l.F("session %s has no live target; resume it first", s.ID)
+		shown.PushUnavailable = &reason
+	case wiretypes.SessionOfferActive:
+		reason := l.T("this session is running a turn; cancel or wait for it before pushing")
+		shown.PushUnavailable = &reason
+	default:
+		shown.PushUnavailable = nil
+	}
 	if s.ReviewUnavailable != nil && s.ReviewUnavailableWords != nil {
 		worded := s.ReviewUnavailableWords.In(l)
+		shown.ReviewUnavailable = &worded
+	} else if reason := s.Verdict.StartReview.ReviewReason(); reason != nil {
+		worded := reason.In(l)
 		shown.ReviewUnavailable = &worded
 	}
 	// The notice is the launch error the Move owns (WithPublicFailure), so
