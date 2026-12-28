@@ -735,8 +735,7 @@ func adoptProfiles(ctx context.Context, quotas *accounts.QuotaManager, identitie
 			continue
 		}
 		quotas.Forget(ctx, request.ProfileID)
-		// Try the cache once per identity. If adopting a stored report
-		// panics, the next pass can reach siblings and probe this profile live.
+		// Try the cache once per identity so a panic cannot block siblings.
 		identities[request.ProfileID] = identity
 		forRequest := request
 		type stored struct {
@@ -752,14 +751,14 @@ func adoptProfiles(ctx context.Context, quotas *accounts.QuotaManager, identitie
 			read = stored{}
 		}
 		if read.found && read.report.Error == nil && nextProbeAt(&read.report) > core.EpochSeconds() {
-			slog.Debug("using the stored quota report; the next probe waits for it to age",
-				"profile_id", request.ProfileID,
-				"refreshed_at", read.report.RefreshedAtEpochSeconds)
 			quotas.Seed(read.report)
 			outcome := accounts.QuotaRefreshOutcome{CacheIdentity: identity, Report: read.report}
 			if updates.Send(ctx, QuotaUpdateReport{Value: outcome}) != nil {
 				return false
 			}
+			slog.Debug("using the stored quota report; the next probe waits for it to age",
+				"profile_id", request.ProfileID,
+				"refreshed_at", read.report.RefreshedAtEpochSeconds)
 		}
 	}
 	// A one-off probe's identity is tracked the same way, so a profile that
@@ -856,6 +855,7 @@ func (p *profileChecks) openCycle(generation uint64, owed []string) uint64 {
 // consumer's probing set follows reports alone. Reports whether the
 // consumer is still listening.
 func (p *profileChecks) finish(ctx context.Context, joined async.JoinResult[accounts.ProbeResult], quotas *accounts.QuotaManager, batch *QuotaRefreshBatch, updates async.MpscSender[QuotaUpdate]) (listening bool) {
+	defer joined.Value.Discard(ctx)
 	// A handful of profiles: a scan is the simplest lookup.
 	profileID := ""
 	found := false
@@ -867,7 +867,6 @@ func (p *profileChecks) finish(ctx context.Context, joined async.JoinResult[acco
 	}
 	if !found {
 		// Every started task is in `running` until it is joined here.
-		joined.Value.Discard(ctx)
 		slog.Error("a quota check finished that the poller never started")
 		return true
 	}
@@ -876,12 +875,10 @@ func (p *profileChecks) finish(ctx context.Context, joined async.JoinResult[acco
 	if joined.Err != nil {
 		joined.Value = accounts.FailedCheck(&request, fmt.Sprintf("the quota check failed: %s", joined.Err))
 	}
-	// Never replay a panicking result ahead of other profiles. Even during
-	// unwinding, release its client and let policy settle the probing mark
-	// and forward any credential changes.
+	// Publish the final report before cleanup, even for an obsolete profile.
+	// Policy clears its probing mark and forwards any credential changes.
 	defer func() {
-		outcome := joined.Value.Discard(ctx)
-		listening = updates.Send(ctx, QuotaUpdateReport{Value: outcome}) == nil
+		listening = updates.Send(ctx, QuotaUpdateReport{Value: joined.Value.Outcome}) == nil
 	}()
 	if joined.Err != nil {
 		slog.Warn("quota refresh task failed", "error", joined.Err)

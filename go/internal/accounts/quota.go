@@ -418,23 +418,21 @@ type QuotaReportMap = map[string]QuotaReportPublication
 
 // ProbeResult owns a completed check's client until FinishProbe takes it.
 type ProbeResult struct {
-	outcome QuotaRefreshOutcome
+	Outcome QuotaRefreshOutcome
 	client  *CodexUsageClient
 }
 
-// Discard stops any client still owned by the result and returns the
-// outcome, including login changes that apply even to an obsolete check.
-func (r *ProbeResult) Discard(ctx context.Context) QuotaRefreshOutcome {
+// Discard stops any client not taken by FinishProbe.
+func (r *ProbeResult) Discard(ctx context.Context) {
 	if client := r.client; client != nil {
 		r.client = nil
 		client.Shutdown(ctx, slog.Default())
 	}
-	return r.outcome
 }
 
 // FailedCheck gives a task that ended without a result a report of its own.
 func FailedCheck(request *QuotaRefreshRequest, failure string) ProbeResult {
-	return ProbeResult{outcome: QuotaRefreshOutcome{
+	return ProbeResult{Outcome: QuotaRefreshOutcome{
 		CacheIdentity: request.CacheIdentity(),
 		Report:        failureReport(request.ProfileID, request.Harness, failure, core.EpochSeconds(), nil),
 	}}
@@ -499,8 +497,8 @@ func (m *QuotaManager) Seed(report wiretypes.ProfileQuota) {
 func (m *QuotaManager) Forget(ctx context.Context, profileID string) {
 	delete(m.reports, profileID)
 	if client, ok := m.codexClients[profileID]; ok {
-		client.Shutdown(ctx, slog.Default())
 		delete(m.codexClients, profileID)
+		client.Shutdown(ctx, slog.Default())
 	}
 }
 
@@ -532,14 +530,14 @@ func (m *QuotaManager) StartProbe(request QuotaRefreshRequest) func(ctx context.
 	return func(ctx context.Context) ProbeResult {
 		logger := slog.With("profile_id", quotaDisplay(request.ProfileID))
 		outcome, codexClient := refreshProfileWithCacheRoot(ctx, logger, request, codexClient, cacheRoot)
-		return ProbeResult{outcome: outcome, client: codexClient}
+		return ProbeResult{Outcome: outcome, client: codexClient}
 	}
 }
 
 // FinishProbe applies a check StartProbe started: it keeps its client, holds
 // a rate-limited profile at its last reading, and records the report.
-func (m *QuotaManager) FinishProbe(result *ProbeResult) QuotaRefreshOutcome {
-	report := &result.outcome.Report
+func (m *QuotaManager) FinishProbe(result *ProbeResult) {
+	report := &result.Outcome.Report
 	previous := m.Report(report.ProfileID)
 	if report.RateLimitedUntilEpochSeconds != nil {
 		*report = HoldReport(previous, *report)
@@ -555,7 +553,6 @@ func (m *QuotaManager) FinishProbe(result *ProbeResult) QuotaRefreshOutcome {
 		m.codexClients[report.ProfileID] = result.client
 		result.client = nil
 	}
-	return result.outcome
 }
 
 // stopClientsOutsideBatch stops the cached clients whose profiles are not in

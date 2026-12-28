@@ -740,7 +740,7 @@ while IFS= read -r line; do :; done
 	quotas.cacheRoot = &root
 	result := quotas.StartProbe(request)(t.Context())
 	t.Cleanup(func() { result.Discard(t.Context()) })
-	if report := result.outcome.Report; report.Error != nil {
+	if report := result.Outcome.Report; report.Error != nil {
 		t.Fatalf("the stand-in app-server must answer the quota query: %q", *report.Error)
 	}
 	text, err := os.ReadFile(pidFile)
@@ -771,7 +771,8 @@ func TestDiscardStopsCodexClientOnPanicBeforeTransfer(t *testing.T) {
 	if result.client != nil || !processIsGone(pid) {
 		t.Fatal("discard must release and stop the unclaimed app-server")
 	}
-	if outcome := result.Discard(t.Context()); outcome.Report.ProfileID != "codex-1" {
+	result.Discard(t.Context())
+	if result.Outcome.Report.ProfileID != "codex-1" {
 		t.Fatal("repeated discard lost the probe outcome")
 	}
 }
