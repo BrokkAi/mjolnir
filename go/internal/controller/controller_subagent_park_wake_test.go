@@ -197,6 +197,10 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	}
 
 	w.recordPurpose(command.Purpose)
+	if command.Purpose == "stop Mjolnir worker daemon" {
+		w.deadBeforeStart.Store(true)
+		return core.CommandOutput{}, nil
+	}
 	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.failNoticeRemoval {
 		return core.CommandOutput{}, errors.New("notice removal failed")
 	}

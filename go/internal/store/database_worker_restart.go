@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type WorkerRestartIntent struct {
@@ -412,6 +413,11 @@ const (
 	ParkedMoveApplied
 )
 
+// ErrParkedMoveUnclaimed: the destination worker is ready but never claimed
+// the parked Move, so the source settings are still the session's. Settle it
+// with SessionUnparkFailureUnclaimedMove.
+var ErrParkedMoveUnclaimed = errors.New("destination worker has not claimed the parked Move")
+
 // A native session can open without the Move payload after a previous
 // daemon lost it. Check the worker's proof before retiring the boot or
 // publishing success, including on reconnect with no pending boot.
@@ -448,7 +454,7 @@ func activateParkedMoveWith(tx *Transaction, sessionID, bootID string, operation
 		return settleParkedMoveWith(tx, move, nil, core.InPlaceMoveFinished)
 	case ParkedMoveMissing:
 		if ownsSource {
-			return errors.New("destination worker has not claimed the parked Move")
+			return ErrParkedMoveUnclaimed
 		}
 	case ParkedMoveStarted:
 	default:
@@ -647,8 +653,14 @@ type SessionUnparkFailureRetryable struct {
 
 type SessionUnparkFailureWorkingDirectoryUnavailable struct{ Value string }
 
+// SessionUnparkFailureUnclaimedMove: the destination worker started without
+// the handoff of the parked Move MoveID. The Move fails and the session goes
+// back to Parked on its previous settings.
+type SessionUnparkFailureUnclaimedMove struct{ MoveID string }
+
 func (SessionUnparkFailureRetryable) isSessionUnparkFailure()                   {}
 func (SessionUnparkFailureWorkingDirectoryUnavailable) isSessionUnparkFailure() {}
+func (SessionUnparkFailureUnclaimedMove) isSessionUnparkFailure()               {}
 
 // FailSessionUnpark settles a failed wake and its boot intent in one
 // transaction. operationID names the intent, which an earlier daemon may have
@@ -663,6 +675,8 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 	}
 	failsSubagent := false
 	var detail string
+	var unclaimed *SessionUnparkFailureUnclaimedMove
+	var published core.SessionRecord
 	switch failure := failure.(type) {
 	case SessionUnparkFailureRetryable:
 		if failure.Evidence != nil {
@@ -675,6 +689,11 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		}
 	case SessionUnparkFailureWorkingDirectoryUnavailable:
 		failsSubagent, detail = true, failure.Value
+	case SessionUnparkFailureUnclaimedMove:
+		unclaimed = &failure
+		published.ID = sessionID
+		published.SetLastFailureWords(core.SessionFailureMove, l10n.Msg("The destination worker started without the Move handoff. The session is still parked on its previous profile. Try Move again."))
+		detail = *published.LastError
 	}
 	_, err = submitDatabaseWrite("fail_session_unpark", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -683,6 +702,16 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		}
 		defer tx.Rollback()
 		state, archive := core.SessionStateParked, false
+		var move *core.MoveOperation
+		if unclaimed != nil {
+			move, err = startingParkedMoveWith(tx, sessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if move == nil || move.OperationID != unclaimed.MoveID {
+				return struct{}{}, errors.New("parked Move changed before its failed wake")
+			}
+		}
 		if failsSubagent {
 			isSubagent, err := isSubagentWith(tx, sessionID)
 			if err != nil {
@@ -701,8 +730,9 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		}
 		result, err := tx.Exec(`UPDATE sessions SET state=?5, last_error=?3, updated_at=?4, archived=CASE WHEN ?6 THEN 1 ELSE archived END
              WHERE session_id=?1 AND state='running'
-             AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2)`,
-			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive)
+             AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2
+                         AND (NOT ?7 OR parked_source_json IS NOT NULL))`,
+			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive, unclaimed != nil)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -718,6 +748,14 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		}
 		if state == core.SessionStateParked {
 			if err := restoreParkedSource(tx, sessionID, operationID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if move != nil {
+			if err := settleParkedMoveWith(tx, move, &detail, core.NoInPlaceMoveNotice); err != nil {
+				return struct{}{}, err
+			}
+			if err := saveFailureFact(tx, &published); err != nil {
 				return struct{}{}, err
 			}
 		}

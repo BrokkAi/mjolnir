@@ -350,11 +350,11 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 // lease. The worker decides it: it refuses because something arrived since the
 // reservation, or takes no more work. Only an empty refusal without an error
 // allows the stop.
-func (i *IdleWorkspaceLease) commitPark(ctx context.Context) (refused string, err error) {
+func commitPark(ctx context.Context, connection *sessionruntime.StandaloneSession, commandID string, readyCursor core.RelayCursor) (refused string, err error) {
 	return withTimeout(ctx, idleWorkerReservationTimeout, "the worker did not decide about its park in time; it was not stopped",
 		func(ctx context.Context) (string, error) {
-			client := i.lease.ConnectionMut().Client
-			refused, err := client.CommitPark(ctx, i.commandID, i.readyCursor)
+			client := connection.Client
+			refused, err := client.CommitPark(ctx, commandID, readyCursor)
 			if !errors.Is(err, sessionruntime.ErrParkCommitUnsupported) {
 				return refused, err
 			}

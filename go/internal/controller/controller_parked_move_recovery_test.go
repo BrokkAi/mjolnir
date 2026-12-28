@@ -39,8 +39,10 @@ type interruptedParkedMove struct {
 type parkedMoveStage int
 
 const (
+	// beforeWake: the foreground Move has saved its operation.
+	beforeWake parkedMoveStage = iota
 	// wakeCommitted: only the store knows about the wake.
-	wakeCommitted parkedMoveStage = iota
+	wakeCommitted
 	// launchPublished: the worker's root holds the launch, and the intent waits
 	// for a worker that was never started.
 	launchPublished
@@ -49,7 +51,7 @@ const (
 	workerDied
 )
 
-// interruptParkedMove commits the wake of a Move and stops at the given stage.
+// interruptParkedMove prepares a parked Move and stops at the given stage.
 // The Move keeps the harness: with another one, running it again would first
 // need a handoff from the source's transcript.
 func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, marker failedBootMarker) interruptedParkedMove {
@@ -100,6 +102,12 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 	requireNoError(t, os.WriteFile(filepath.Join(destinationProfile.Home, "auth.json"), []byte("{}"), 0o600))
 	controller.Config.Profiles["destination"] = destinationProfile
 	requireNoError(t, store.SaveMoveOperation(&operation))
+
+	target.deadBeforeStart.Store(true)
+	target.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: marker, nextBootStarts: !launched}
+	if stage == beforeWake {
+		return interruptedParkedMove{controller: controller, source: source, operation: operation, target: target, executor: executor}
+	}
 
 	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
 	requireNoError(t, err)
@@ -160,8 +168,6 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 	state, err = store.LoadState()
 	requireNoError(t, err)
 	controller.State = state
-	target.deadBeforeStart.Store(true)
-	target.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: marker, nextBootStarts: !launched}
 	requireNoError(t, executor.EndResumableWork("recover parked Move"))
 	return interruptedParkedMove{controller: controller, source: source, operation: operation, target: target, executor: executor}
 }
@@ -732,5 +738,76 @@ func TestInterruptedParkedMoveFinalizer(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// #2324: repeated observations of a ready worker without Move receipts
+// left the original parked source held indefinitely.
+func TestNativeReadyParkedMoveWithoutReceipts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stage  parkedMoveStage
+		marker failedBootMarker
+	}{
+		{"foreground", beforeWake, failedBootMarkerAbsent},
+		{"recovery", launchPublished, failedBootMarkerAbsent},
+		{"started during stop", launchPublished, failedBootMarkerStarted},
+		{"applied during stop", launchPublished, failedBootMarkerPresent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachParkedRole(t, func(t *testing.T, topLevel bool) {
+				m := interruptParkedMove(t, topLevel, tc.stage, failedBootMarkerAbsent)
+				// The live relay opens the native session without applying the Move.
+				// Only the stopped-worker inspection sees receipts written during stop.
+				requireNoError(t, os.Remove(filepath.Join(*m.source.ProjectDirectory, "staged-worker-root")))
+				m.target.failedBootJournal.marker = tc.marker
+				if tc.stage == beforeWake {
+					ctx := context.Background()
+					prepared := prepareTestWake(t, &m.controller, ctx, m.executor)
+					admission := store.SessionAdmission(m.source.ID)
+					defer admission.Release()
+					if err := m.controller.executeParkedInPlaceMove(ctx, &admission, &m.operation, m.executor, LifecycleWorker{Prepared: prepared}); err == nil {
+						t.Fatal("foreground Move succeeded without receipts")
+					}
+				} else {
+					m.target.deadBeforeStart.Store(false)
+					outcome := m.recoverMove(t)
+					want := "failed"
+					if tc.marker != failedBootMarkerAbsent {
+						want = "interrupted"
+					}
+					if outcome.Outcome != want {
+						t.Fatalf("outcome %s, want %s: %s", outcome.Outcome, want, optionalString(outcome.Error))
+					}
+				}
+				purposes := m.target.recordedPurposes()
+				stop := slices.Index(purposes, "stop Mjolnir worker daemon")
+				if stop < 0 || !slices.Contains(purposes[stop+1:], "probe Mjolnir worker daemon liveness") {
+					t.Fatalf("expected stop followed by a death probe: %v", purposes)
+				}
+				var read *worker.LaunchRecord
+				m.target.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) { read = *first })
+				if read == nil || read.State != worker.LaunchRevoked {
+					t.Fatalf("expected receipt check after fencing, got %+v", read)
+				}
+				saved, err := store.LoadMoveOperation(m.source.ID)
+				requireNoError(t, err)
+				if tc.marker == failedBootMarkerAbsent {
+					record := m.requireParkedOnSource(t)
+					failure := record.LastFailureFact()
+					if saved.Phase != core.MovePhaseFailed || failure == nil || failure.Kind != core.SessionFailureMove ||
+						!strings.Contains(failure.Text, "without the Move handoff") || optionalString(saved.Error) != failure.Text {
+						t.Fatalf("expected a failed Move with the missing handoff diagnosis, got %+v, %+v", saved, failure)
+					}
+					return
+				}
+				requireAwake(t, "receipt during stop", "destination")
+				intent, err := store.LoadWorkerRestart(m.source.ID)
+				requireNoError(t, err)
+				if saved.Phase != core.MovePhaseDestinationStarting || intent == nil || !intent.HasParkedSource {
+					t.Fatalf("expected pending Move, got phase %s, intent %+v", saved.Phase, intent)
+				}
+			})
+		})
 	}
 }

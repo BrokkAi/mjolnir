@@ -4399,6 +4399,7 @@
     "The daemon's build is newer, so it was not restarted. Run `mj daemon restart` from the daemon's build, or run `mj daemon stop` first to start this older build instead.": "O build do daemon é mais recente, então ele não foi reiniciado. Execute `mj daemon restart` a partir do build do daemon ou execute `mj daemon stop` antes para iniciar este build mais antigo.",
     "The daemon.json record changed while stopping the Mjolnir daemon. Run the stop command again.": "O registro daemon.json mudou enquanto o daemon do Mjolnir era parado. Execute o comando de parada novamente.",
     "The dashboard remains responsive while the import runs.": "O dashboard continua respondendo enquanto a importação é executada.",
+    "The destination worker started without the Move handoff. The session is still parked on its previous profile. Try Move again.": "O worker de destino iniciou sem a transferência da movimentação. A sessão continua em repouso no perfil anterior. Tente Mover novamente.",
     "The directory cannot be read. Check its permissions or choose another directory.": "O diretório não pode ser lido. Verifique as permissões dele ou escolha outro diretório.",
     "The directory could not be read. Check the path and filesystem, then retry.": "Não foi possível ler o diretório. Verifique o caminho e o sistema de arquivos e tente novamente.",
     "The discovery input contains a NUL character; remove it and retry.": "A entrada da descoberta contém um caractere NUL; remova-o e tente novamente.",

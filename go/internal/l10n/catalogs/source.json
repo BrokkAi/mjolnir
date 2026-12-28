@@ -20166,6 +20166,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The destination worker started without the Move handoff. The session is still parked on its previous profile. Try Move again.": {
+      "in": [
+        "internal/store/database_worker_restart.go"
+      ]
+    },
     "The directory cannot be read. Check its permissions or choose another directory.": {
       "in": [
         "internal/mjimport/project_picker.go"
