@@ -488,7 +488,7 @@ func suspendNeedsPreparation(loaded *controller.Controller, sessionID string) bo
 		return true
 	}
 	owns, known := loaded.State.OwnsEnvironment(sessionID)
-	return !known || daemonCloseRoute(record, owns) != closeRouteDone
+	return !known || controller.CloseRouteFor(record, owns) != controller.CloseRouteDone
 }
 
 func suspendPreparationHosts(ctx context.Context, sessionID string) ([]core.TargetsTargetLocator, error) {

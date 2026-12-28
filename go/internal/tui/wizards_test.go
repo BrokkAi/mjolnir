@@ -716,7 +716,7 @@ func dashboardAtProjectPicker(t testing.TB) *DashboardState {
 // awaitedProject is the project request the new-session wizard waits for, on
 // screen or under a dialog.
 func awaitedProject(dashboard *DashboardState) (id uint64) {
-	dashboard.underConfirmations(func() { id = newWizard(dashboard).projectRequest.id })
+	dashboard.underOverlays(func() { id = newWizard(dashboard).projectRequest.id })
 	return id
 }
 
@@ -2197,6 +2197,18 @@ func TestATargetRemovedWhileTheReviewIsSkippedReturnsTheDraftToItsStepOrClosesIt
 	dashboard.TakePrerequisiteCheck()
 	drawn(dashboard, 140, 40)
 
+	// A disabled target cannot take new work, even while Settings covers
+	// a draft that skipped its review.
+	dashboard = launching(standardLocalTargetsConfig())
+	chosen = newWizard(dashboard).target
+	openSettingsFromLaunchFailure(t, dashboard)
+	reloaded = *dashboard.config.Get()
+	reloaded.DisabledTargets = map[string]struct{}{chosen: {}}
+	dashboard.SetupSaved(setupDialogMut(dashboard.mode).generation, reloaded, false, nil)
+	if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || wizard.target == chosen || wizard.remotePreflightInFlight {
+		t.Fatal("the skipped review kept a disabled target")
+	}
+
 	// The last target goes: the wizard closes with the reason.
 	dashboard = launching(standardLocalTargetsConfig())
 	reloaded = *dashboard.config.Get()
@@ -3313,6 +3325,25 @@ func wzModalText(lines []string, title string) string {
 // single spaces.
 func wzSpacedText(lines []string) string {
 	return strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+}
+
+func TestMoveReviewLiveResize(t *testing.T) {
+	dashboard, _ := dashboardWithOneSubagent()
+	requestID := openMoveReview(t, dashboard)
+	preparation := movePreparation()
+	preparation.ContainerResize = true
+	preparation.Active = false
+	preparation.StopsSubagents = false
+	preparation.Selection.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	if !dashboard.ApplyMovePreparation(requestID, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	terminal := newWizardsTerminal(200, 44)
+	terminal.draw(dashboard)
+	review := wzSpacedText(terminal.lines())
+	wzContains(t, review, "Resize the container without restarting the session.")
+	wzNotContains(t, review, "will be interrupted")
+	wzNotContains(t, review, "harness and profile are replaced")
 }
 
 // A Move stops the parent's sub-agents as a suspend does. The review counts
@@ -9524,6 +9555,12 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 			if !ok || !redraw.Request.HasAdditionalMounts {
 				t.Fatalf("redraw %#v", action)
 			}
+			checkDraft := func() {
+				t.Helper()
+				if w.step != WizardStepProfile || w.SelectionPending() || w.destinationProfile() != "codex-2" || w.ProfileAdvanceEnabled(d) || len(w.mounts.mounts) != 1 {
+					t.Fatalf("lost unavailable choice or draft: step %v picker %+v", w.step, w.picker)
+				}
+			}
 			if name == "covered" {
 				d.ShowLaunchFailure("failed", nil)
 				// A reviewer can only move to its own harness. The state update
@@ -9537,8 +9574,8 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 				state.Subagents.Insert(session.ID, relation)
 				state.EnvironmentOwners.Insert(session.ID, session.ID)
 				d.SetState(state)
-				if !w.drawCurrent(d, w.picker.profileSelectionRequest) || w.picker.providerOffered(d, redraw.Request.Provider) {
-					t.Fatal("expected current draw for missing provider")
+				if w.picker.providerOffered(d, redraw.Request.Provider) {
+					t.Fatal("OpenAI still offered to reviewer")
 				}
 			} else {
 				cfg := *d.config.Get()
@@ -9547,18 +9584,25 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 				delete(cfg.Profiles, "codex-2")
 				d.SetConfig(cfg)
 			}
+			checkDraft()
 			wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-1", nil), DashboardActionNone{})
 			if name == "covered" {
+				if _, ok := d.mode.(ModeConfirm); !ok {
+					t.Fatal("late draw dismissed launch failure")
+				}
+				checkDraft()
 				d.HandleKey(key(tea.KeyEsc))
 			}
-			if resumeWizard(d) != w || w.step != WizardStepProfile || w.SelectionPending() || w.destinationProfile() != "codex-2" || w.ProfileAdvanceEnabled(d) || len(w.mounts.mounts) != 1 {
-				t.Fatalf("lost unavailable choice or draft: step %v picker %+v", w.step, w.picker)
+			if resumeWizard(d) != w {
+				t.Fatal("replaced move wizard")
 			}
-			for range 2 {
+			checkDraft()
+			for _, profile := range []string{"codex-1", "codex-2"} {
 				if a, again := d.TakePrerequisiteCheck(); again {
 					t.Fatalf("unexpected action %#v", a)
 				}
-				wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-2", nil), DashboardActionNone{})
+				wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, profile, nil), DashboardActionNone{})
+				checkDraft()
 			}
 		})
 	}
@@ -10715,7 +10759,7 @@ func TestMoveAddMachineRetainsSoleAutomaticChoice(t *testing.T) {
 	}
 	profile := config.Profiles["codex-2"]
 	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOther{Value: "proxy"}, Generation: d.quotaProviders.generation}
-	d.reconcileResumeWizard()
+	d.reconcileResumeDestination()
 	if w.step != WizardStepProfile || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
 		t.Fatal("provider change after reopening must require a fresh choice")
 	}
@@ -10879,7 +10923,7 @@ func TestMoveFocusedProviderDiscoveryDoesNotLatchUnknown(t *testing.T) {
 		p := config.Profiles[id]
 		d.quotaProviders.resolved[id] = ResolvedProvider{Profile: p, Provider: core.QuotaProviderOpenAI{}, Generation: d.quotaProviders.generation}
 	}
-	d.reconcileResumeWizard()
+	d.reconcileResumeDestination()
 	if w.picker.profile.Invalid || !w.ProfileAdvanceEnabled(d) {
 		t.Fatal("the same provider should be selectable after discovery")
 	}
@@ -11495,5 +11539,51 @@ func TestProjectDisplayWizardSource(t *testing.T) {
 	url := "https://host/repo?access_token=secret"
 	if got := repositorySource(&core.ProjectRepository{Github: &url}); got != "https://host/repo" {
 		t.Fatalf("wizard source = %q", got)
+	}
+}
+
+func TestResumeOriginReplacement(t *testing.T) {
+	for _, result := range []string{"failure", "next", "ready"} {
+		t.Run(result, func(t *testing.T) {
+			d, _ := resumeOrigin(t, false)
+			d.HandlePaste("owner/repo")
+			check := d.HandleKey(key(tea.KeyEnter)).(DashboardActionReplaceResumeRepositoryOrigin)
+			generation := d.SessionPreflightGeneration()
+			d.ShowImportFailure("unrelated")
+			if !d.LaunchCheckCurrent(generation) {
+				t.Fatal("lost replacement check")
+			}
+			switch result {
+			case "failure":
+				d.ApplyRepositoryOriginFailure("hel", "absent")
+			case "next":
+				d.ShowRepositoryOriginDialog("session-1", "other", "abcdef", "old", "configured", check.Launch)
+			case "ready":
+				d.FinishLaunchCheck()
+			}
+			if !isMode[ModeConfirm](d.mode) {
+				t.Fatal("lost import confirmation")
+			}
+			d.HandleKey(key(tea.KeyEscape))
+			if result == "ready" {
+				wzInDashboard(t, d)
+				if d.LaunchCheckCurrent(generation) {
+					t.Fatal("duplicate Ready accepted")
+				}
+				return
+			}
+			origin := dialogsRepositoryOrigin(t, d)
+			if result == "failure" {
+				if origin.error == nil || *origin.error != "absent" || origin.replacement.Value() != "owner/repo" {
+					t.Fatal("missing inline error or typed replacement")
+				}
+				return
+			}
+			if origin.repositoryID != "other" || origin.replacement.Value() != "" {
+				t.Fatal("expected fresh prompt for next repository")
+			}
+			d.HandleKey(key(tea.KeyEscape))
+			wzInDashboard(t, d)
+		})
 	}
 }

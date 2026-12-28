@@ -2916,10 +2916,10 @@ func (c *DaemonClient) ArchiveSpacePreview(ctx context.Context, olderThanDays *u
 	return api.ArchiveSpacePreview(ctx, olderThanDays)
 }
 
-func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (core.Config, error) {
+func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (SetupSaveResult, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
-		return core.Config{}, err
+		return SetupSaveResult{}, err
 	}
 	return api.SaveSetup(ctx, original, updated, secrets)
 }
@@ -3481,8 +3481,10 @@ const (
 	// A settings save names only forgotten directories instead of the whole
 	// list. Older daemons reject this field in their strict request reader.
 	forgottenMountSourcesProtocol = moveDrawSettingsProtocol + 1
-	ProtocolVersion               = forgottenMountSourcesProtocol
-	MaxFrameBytes                 = 8 * 1024 * 1024
+	// Older clients reject container_resize in a Move preparation.
+	moveResizeProtocol = forgottenMountSourcesProtocol + 1
+	ProtocolVersion    = moveResizeProtocol
+	MaxFrameBytes      = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

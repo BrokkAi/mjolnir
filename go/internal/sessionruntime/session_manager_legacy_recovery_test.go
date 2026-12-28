@@ -50,7 +50,7 @@ func TestLegacyRecoveryWait(t *testing.T) {
 	script := `#!/bin/sh
 root=$(dirname "$0")
 case "$2" in
-read-launch) echo 'unknown command' >&2; exit 2;;
+probe|read-launch) echo 'unknown command' >&2; exit 2;;
 holder) exit 0;;
 proxy)
   : > "$root/proxy-started"

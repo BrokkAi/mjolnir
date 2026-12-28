@@ -91,12 +91,30 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 				recoverMissingCheckout(t, l, "cancelled")
 			} else if kind == "filesystem" {
 				checkFailedSuspend(t, l, true)
+				refused := l.mj("suspend", "--session", l.session, "--history-only")
+				if refused.Status.Success() || !strings.Contains(string(refused.Stderr), "no recorded network origin") {
+					t.Fatalf("history-only suspend: %s %s", refused.Stdout, refused.Stderr)
+				}
 				if _, saved := mirror(); saved != pack {
 					t.Fatal("refusal discarded the saved Git pack")
 				}
-				l.succeed("suspend", "--session", l.session, "--history-only")
-				l.wait("suspended", "after explicit history-only retry")
-				pack = ""
+				if history := string(l.succeed("transcript", "--session", l.session, "--json")); !strings.Contains(history, "before deletion") {
+					t.Fatalf("refusal lost the conversation: %s", history)
+				}
+				git("worktree", "add", l.project, "attached")
+				mustWrite(t, filepath.Join(l.project, "tracked"), []byte("edited\n"), 0644)
+				l.succeed("suspend", "--session", l.session)
+				// The retry starts asynchronously while the previous refusal is still visible.
+				waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
+					var view struct{ State, Error string }
+					if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &view); err != nil {
+						t.Fatal(err)
+					}
+					if view.State == "error" && !strings.Contains(view.Error, "no recorded network origin") {
+						t.Fatalf("ordinary retry: %s", view.Error)
+					}
+					return view.State == "suspended"
+				}, "ordinary Suspend did not complete after recreating checkout")
 			} else {
 				l.succeed("suspend", "--session", l.session)
 				l.wait("suspended", "after suspend")
@@ -105,7 +123,7 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 			if manifest == nil {
 				t.Fatal("no sealed mirror")
 			}
-			if manifest.HistoryOnly != (kind == "filesystem") || stored != pack {
+			if manifest.HistoryOnly || stored != pack {
 				t.Fatalf("sealed history only=%v pack=%q, want pack=%q", manifest.HistoryOnly, stored, pack)
 			}
 			checkGuidance := func(text string) {
@@ -122,7 +140,7 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 				history := string(l.succeed("transcript", "--session", l.session, "--json"))
 				checkGuidance(history)
 				if kind == "filesystem" && strings.Contains(history, "no longer exists") {
-					t.Fatal("explicit history-only added a missing-directory notice")
+					t.Fatal("refused history-only added a missing-directory notice")
 				}
 				notice := "is saving the conversation without it."
 				if kind == "worktree" {
@@ -317,30 +335,27 @@ func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
 	}
 	for range 2 {
 		l.succeed("workspaces", "list", "--json")
-		deadline := time.Now().Add(localSessionWait)
-		for {
+		waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
 			var view struct {
-				State string
-				Error string
+				State     string
+				Error     string
+				Operation *json.RawMessage
 			}
 			data := l.succeed("sessions", "--session", l.session, "--json")
 			if err := json.Unmarshal(data, &view); err != nil {
 				t.Fatal(err)
 			}
-			if view.State != "suspending" || time.Now().After(deadline) {
-				// The published failure names no path and points to the
-				// trace. Recreating the directory lets the same Suspend go
-				// ahead, so the saved-Git refusal ends with the retry advice.
-				if view.State != "error" || strings.Contains(view.Error, l.project) || !strings.Contains(view.Error, "trace --session "+l.session) || filesystem && (!strings.Contains(view.Error, "--history-only") || strings.Count(view.Error, "retry the action") != 1) {
-					t.Fatalf("expected path-free error pointing to the trace: %s", data)
-				}
-				// The session's trace, which reads the daemon log, has it.
-				if traced := string(l.succeed("trace", "--session", l.session)); !strings.Contains(traced, l.project) {
-					t.Fatalf("the session's trace does not name %s:\n%s", l.project, traced)
-				}
-				break
+			// Rollback can expose Error before the operation publishes retry advice.
+			if view.State == "suspending" || view.Operation != nil {
+				return false
 			}
-			time.Sleep(100 * time.Millisecond)
+			if view.State != "error" || strings.Contains(view.Error, l.project) || !strings.Contains(view.Error, "trace --session "+l.session) || filesystem && (!strings.Contains(view.Error, "--history-only cannot rebuild") || strings.Count(view.Error, "retry the action") != 1) {
+				t.Fatalf("expected path-free error pointing to the trace: %s", data)
+			}
+			return true
+		}, "Suspend did not finish publishing the failure")
+		if traced := string(l.succeed("trace", "--session", l.session)); !strings.Contains(traced, l.project) {
+			t.Fatalf("the session's trace does not name %s:\n%s", l.project, traced)
 		}
 		if filesystem {
 			launch, err := core.WorkerLaunchConfigRead(filepath.Join(l.workerRoot, core.FencedWorkerSettingsFile))

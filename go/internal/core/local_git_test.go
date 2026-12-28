@@ -624,6 +624,89 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 	}
 }
 
+func TestRemoteURLsRequireAnEndpoint(t *testing.T) {
+	const remote = "private-remote"
+	const network = "https://example.test/private.git"
+	for _, tc := range []struct {
+		name, setting, value string
+	}{
+		{"fetch refspec only", "fetch", "+refs/heads/*:refs/remotes/private-remote/*"},
+		{"push URL only", "pushurl", network},
+		{"empty fetch URL", "url", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := initializedTestRepository(t)
+			runTestGit(t, path, "config", "remote."+remote+"."+tc.setting, tc.value)
+			_, err := ResolveLocalRepository(path, ProcessExecutor{})
+			refusal, ok := RefusalOf(err)
+			if !ok || refusal.Kind() != RefusalKindUnusable || refusal.Words().IsZero() ||
+				!strings.Contains(refusal.Message(), "has no fetch URL") || strings.Contains(refusal.Message(), "private") {
+				t.Errorf("expected a missing fetch URL refusal, got %v", err)
+			} else if !strings.Contains(fmt.Sprint(errors.Unwrap(err)), remote) {
+				t.Errorf("missing remote in private diagnostic: %v", errors.Unwrap(err))
+			}
+		})
+	}
+	// A distinct push remote can lack both a push URL and a fetch URL to use instead.
+	path := initializedTestRepository(t)
+	runTestGit(t, path, "remote", "add", "origin", network)
+	runTestGit(t, path, "config", "remote."+remote+".fetch", "+refs/heads/*:refs/remotes/private-remote/*")
+	runTestGit(t, path, "config", "remote.pushDefault", remote)
+	_, err := ResolveLocalRepository(path, ProcessExecutor{})
+	if refusal, ok := RefusalOf(err); !ok || refusal.Kind() != RefusalKindUnusable ||
+		!strings.Contains(refusal.Message(), "has no push URL") || strings.Contains(refusal.Message(), "private") {
+		t.Errorf("expected a missing push URL refusal, got %v", err)
+	}
+}
+
+func TestRemoteURLMissingWhenGitCannotFindTheRemote(t *testing.T) {
+	path := initializedTestRepository(t)
+	failedStart := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
+		return CommandOutput{Status: 2}, errors.New("could not start Git")
+	}}
+	for _, push := range []bool{false, true} {
+		_, err := remoteURLs(path, "private-remote", push, ProcessExecutor{})
+		refusal, ok := RefusalOf(err)
+		if !ok || refusal.Kind() != RefusalKindUnusable || refusal.Words().IsZero() || strings.Contains(refusal.Message(), "private") {
+			t.Errorf("push=%t: expected a path-free refusal, got %v", push, err)
+		} else if !strings.Contains(fmt.Sprint(errors.Unwrap(err)), "private-remote") {
+			t.Errorf("push=%t: missing diagnostic for the remote", push)
+		}
+		for _, executor := range []CommandExecutor{failingGit(128, "failed"), cancelledGit{}, failedStart} {
+			_, err = remoteURLs(path, "private-remote", push, executor)
+			if _, refused := RefusalOf(err); err == nil || refused {
+				t.Errorf("push=%t: expected a Git failure, got %v", push, err)
+			}
+		}
+	}
+}
+
+func TestRemoteURLCanBeTheNameOfTheRemote(t *testing.T) {
+	path := initializedTestRepository(t)
+	runTestGit(t, path, "remote", "add", "origin", "origin")
+	for _, push := range []bool{false, true} {
+		url, err := remoteURL(path, "origin", push, ProcessExecutor{})
+		if err != nil || url != "origin" {
+			t.Errorf("push=%t: expected the configured relative URL, got %q, %v", push, url, err)
+		}
+	}
+}
+
+func TestInvalidProjectIdentityKeepsTheCheckoutPrivate(t *testing.T) {
+	path := initializedTestRepository(t)
+	// The scp spelling is accepted, but removing the login leaves the
+	// reserved file: transport, which cannot identify a network project.
+	runTestGit(t, path, "remote", "add", "origin", "git@file:private.git")
+	_, err := directoryIdentity(path, nil, path, ProcessExecutor{})
+	refusal, ok := RefusalOf(err)
+	if !ok || refusal.Kind() != RefusalKindUnusable || refusal.Words().IsZero() || strings.Contains(refusal.Message(), path) || strings.Contains(refusal.Message(), "private.git") {
+		t.Fatalf("expected an unusable identity refusal, got %v", err)
+	}
+	if !strings.Contains(fmt.Sprint(errors.Unwrap(err)), path) {
+		t.Errorf("checkout missing from private cause: %v", errors.Unwrap(err))
+	}
+}
+
 // Integration: Git prints a remote's URLs as they are set, including an empty
 // one or one holding a space, and uses them unchanged. Such a URL, and a
 // default branch that tracks a missing remote or one off the network, are
@@ -675,8 +758,8 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 		{
 			name:    "an empty fetch URL",
 			setup:   [][]string{{"config", "remote.origin.url", ""}},
-			read:    map[string]func(string) error{"resolve": resolve, "discover": discover},
-			setting: "remote.origin.url",
+			read:    everyReader,
+			setting: "has no fetch URL",
 		},
 		{
 			name:    "a push URL with a space",
@@ -1030,7 +1113,7 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 		{"missing objects", GitRepositoryNotAbsent, true},
 		{"symlink", GitRepositoryNotAbsent, true},
 		{"ancestor", GitRepositoryNotAbsent, true},
-		{"dangling", GitRepositoryNone, false},
+		{"dangling", GitRepositoryNotAbsent, true},
 		{"ceiling", GitRepositoryNone, false},
 		{"empty at ceiling", GitRepositoryNone, false},
 		{"empty in starting ceiling", GitRepositoryNotAbsent, true},
@@ -1081,6 +1164,12 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 				must(os.Symlink(target, entry))
 				if tc.name == "dangling" {
 					must(os.Remove(target))
+					t.Run("without Git", func(t *testing.T) {
+						t.Setenv("PATH", t.TempDir())
+						if found, err := HasLocalGitEntry(dir, ProcessExecutor{}); !found || err != nil {
+							t.Fatalf("dangling .git: got %v, %v, want true, nil", found, err)
+						}
+					})
 				}
 			case "bare":
 				runTestGit(t, dir, "init", "--bare")
@@ -1105,6 +1194,17 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 	stderr := "fatal: not a git repository (or any parent up to mount point " + parent + ")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
 	if got, err := ReadLocalGitRepositoryAbsence(context.Background(), mounted, 128, []byte(stderr)); got != GitRepositoryNone || err != nil {
 		t.Fatalf("below mount point %s: got %v, %v, want no repository", parent, got, err)
+	}
+}
+
+func TestHasLocalGitEntryPropagatesLookupError(t *testing.T) {
+	original := nearestGitEntry
+	t.Cleanup(func() { nearestGitEntry = original })
+	nearestGitEntry = func(string, string) (string, error) {
+		return "", os.ErrPermission
+	}
+	if found, err := HasLocalGitEntry(t.TempDir(), ProcessExecutor{}); found || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("got %v, %v, want false and permission error", found, err)
 	}
 }
 

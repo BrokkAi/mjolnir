@@ -33,21 +33,21 @@ func localWindows(locator *core.TargetsTargetLocator) bool {
 // installLocalWindowsWorkerFiles creates the worker root and copies the
 // launch configuration, ownership marker and peer metadata into it, as the
 // POSIX local install does with `mkdir` and `cp`.
-func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer, settingsName string) error {
+func installLocalWindowsWorkerFiles(workerRoot string, files []workerFile, settingsName string) error {
 	if err := os.MkdirAll(workerRoot, 0o700); err != nil {
 		return fmt.Errorf("create local worker directory %s: %w", workerRoot, rustIOError(err))
 	}
-	launchBody, err := os.ReadFile(launchConfig)
-	if err != nil {
-		return fmt.Errorf("read local worker launch configuration: %w", err)
-	}
-	if err := core.AtomicWriteExisting(filepath.Join(workerRoot, settingsName), launchBody); err != nil {
-		return fmt.Errorf("install local worker launch configuration: %w", err)
-	}
-	for _, file := range []struct{ source, name, what string }{
-		{ownership, "ownership.json", "ownership marker"},
-		{peer, "peer.json", "peer metadata"},
-	} {
+	for _, file := range files {
+		if file.name == settingsName {
+			body, err := os.ReadFile(file.source)
+			if err != nil {
+				return fmt.Errorf("read local worker launch configuration: %w", err)
+			}
+			if err := core.AtomicWriteExisting(filepath.Join(workerRoot, file.name), body); err != nil {
+				return fmt.Errorf("install local worker launch configuration: %w", err)
+			}
+			continue
+		}
 		if err := installCopyFile(file.source, filepath.Join(workerRoot, file.name)); err != nil {
 			return fmt.Errorf("install local worker %s: %w", file.what, rustIOError(err))
 		}

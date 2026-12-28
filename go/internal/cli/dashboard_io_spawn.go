@@ -1125,15 +1125,15 @@ func spawnSetupSave(
 		l10n.T("saving setup"),
 		updates,
 		saveAckTimeout,
-		func(ctx context.Context) (core.Config, error) {
+		func(ctx context.Context) (client.SetupSaveResult, error) {
 			// The daemon checks the edit against the stored sessions it would
 			// disturb; only it opens the store.
-			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.Config, error) {
+			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (client.SetupSaveResult, error) {
 				return daemonClient.SaveSetup(ctx, original, updated, secrets)
 			})
 		},
-		func(config core.Config, err error) dashboardIoUpdate {
-			return dashboardIoUpdateSetupSaved{generation: generation, config: config, err: err, loginProfile: loginProfile}
+		func(saved client.SetupSaveResult, err error) dashboardIoUpdate {
+			return dashboardIoUpdateSetupSaved{generation: generation, config: saved.Config, receipt: saved.Receipt, err: err, loginProfile: loginProfile}
 		},
 	)
 }
@@ -1696,6 +1696,7 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *
 // containerSettingsRequest is what the container editor asks the
 // controller to persist.
 type containerSettingsRequest struct {
+	resize                *core.MoveSessionRequest
 	saveID                uint64
 	sessionID             string
 	resourceAllocation    *core.SessionResourceAllocation
@@ -1710,27 +1711,40 @@ func spawnDashboardContainerSettings(
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
-	sessionID := request.sessionID
+	type result struct {
+		preview *core.ContainerUpgradePreview
+		notice  string
+	}
 	spawnCriticalAsync(
 		tracker,
 		l10n.F("saving container settings for %s", sessionName),
 		updates,
 		saveAckTimeout,
-		func(ctx context.Context) (*core.ContainerUpgradePreview, error) {
+		func(ctx context.Context) (result, error) {
 			var allocation core.SessionResourceAllocation
 			if request.resourceAllocation != nil {
 				allocation = *request.resourceAllocation
 			}
-			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.ContainerUpgradePreview, error) {
-				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (result, error) {
+				if request.resize != nil {
+					outcome, err := api.MoveSession(ctx, *request.resize)
+					if err != nil {
+						return result{}, err
+					}
+					notice, err := resizeNotice(outcome, sessionName)
+					return result{notice: notice}, err
+				}
+				preview, err := api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
+				return result{preview: preview}, err
 			})
 		},
-		func(upgradePreview *core.ContainerUpgradePreview, err error) dashboardIoUpdate {
+		func(saved result, err error) dashboardIoUpdate {
 			return dashboardIoUpdateContainerSettings{
 				progressNotice: progress,
 				saveID:         request.saveID,
-				sessionID:      sessionID,
-				upgradePreview: upgradePreview,
+				sessionID:      request.sessionID,
+				resizeNotice:   saved.notice,
+				upgradePreview: saved.preview,
 				err:            err,
 			}
 		},

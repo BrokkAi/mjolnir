@@ -17,12 +17,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -148,6 +150,21 @@ func parkWorkerRootOnHost(t *testing.T, controller *Controller) string {
 	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
 	requireNoError(t, err)
 	return parkHostPath(t, workerRoot)
+}
+
+// Parked workers read the Move from the launch settings and report its
+// receipts. The default latch protocol predates receipt lookup.
+func parkedWorkerRelay(root string, running bool) sessiontypes.RelaySessionTarget {
+	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, running)
+	if _, pinned := relay.Spec.Env[core.LatchRelayMaxProtocol]; !pinned {
+		relay.Spec.Env[core.LatchRelayMaxProtocol] = strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)
+	}
+	return relay
+}
+
+func stageRelayWorkerRoot(t *testing.T, root string, controller *Controller) {
+	t.Helper()
+	requireNoError(t, os.WriteFile(filepath.Join(root, "staged-worker-root"), []byte(parkWorkerRootOnHost(t, controller)), 0o600))
 }
 
 // A parent, and the stand-in relay's session registered as its child on this

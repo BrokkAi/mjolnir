@@ -615,15 +615,22 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		return snapshot.Materialized, nil
 	}()
 	if err != nil {
-		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, err)
+		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
 	}
 	return result, nil
 }
 
 // Record why Resume repair failed on the session and return the error its
-// caller should see. The second result is a failure to record it (Rust:
-// `Result<anyhow::Error>`); the caller returns whichever is set.
-func (c *Controller) settleRepairFailure(sessionID string, errorArg error) error {
+// caller should see, or a failure to record it.
+func (c *Controller) settleRepairFailure(sessionID string, executor core.CommandExecutor, errorArg error) error {
+	// A handoff or shutdown is not a repair failure: write nothing, so the
+	// session keeps its own reason for the next Resume.
+	reason, _ := core.RefusalOf(errorArg)
+	code, _ := reason.Code()
+	if code == core.HandoffRefusalCode || (executor != nil && executor.ShutdownInterrupted()) {
+		return errorArg
+	}
+
 	// A harness that failed after its reload committed is a settled
 	// destination failure, not an unreachable target: keep its exact
 	// failure instead of the generic retry wrapper.

@@ -1323,7 +1323,36 @@ func TestCommittedContainerUpgrades(t *testing.T) {
 	check()
 	dtOK(t, CancelSessionRestart(id))
 	check()
+	recordLoss := func(loss any) {
+		t.Helper()
+		dtOK(t, committedExecute(w.writer, "record loss", func(c *Connection) error {
+			_, err := c.Exec("UPDATE sessions SET placement_loss=?2 WHERE session_id=?1", id, loss)
+			return err
+		}))
+	}
+	// A loss recorded before the commit ends the upgrade while it can still
+	// be cancelled, and names the one step that works there.
+	begin()
+	recordLoss(string(core.SessionFailureTargetMissing))
+	_, err := TryCommitContainerUpgrade(id, op, nil)
+	if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() || refusal.Message() != "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade." {
+		t.Fatalf("commit over a recorded loss = %v, want a final refusal to cancel the upgrade", err)
+	}
+	if intent := dtMust(LoadSessionRestart(id)); intent == nil || intent.Phase != SessionRestartPhaseStopping {
+		t.Fatalf("upgrade after the refused commit = %+v, want it still pending", intent)
+	}
+	recordLoss(nil)
+	dtOK(t, RequestSessionRestartCancel(id, op))
+	dtOK(t, CancelSessionRestart(id))
+	check()
 	commit()
+	// A loss recorded under a committed upgrade (by an older build) does not
+	// take the replacement from it.
+	recordLoss(string(core.SessionFailureTargetMissing))
+	if !dtMust(TryCommitContainerUpgrade(id, op, nil)).IsCommitted() {
+		t.Fatal("a recorded loss stopped a committed upgrade")
+	}
+	recordLoss(nil)
 	dtOK(t, AdvanceSessionRestart(id, op, SessionRestartPhaseRestoringInPlace))
 	check()
 	dtOK(t, FinishSessionRestart(id, op))
@@ -1334,7 +1363,7 @@ func TestCommittedContainerUpgrades(t *testing.T) {
 		dtOK(t, committedExecute(w.writer, "change binding", func(c *Connection) error { _, err := c.Exec(query); return err }))
 		check()
 	}
-	_, _, err := BeginEnvironmentRetirement(env.ID)
+	_, _, err = BeginEnvironmentRetirement(env.ID)
 	dtOK(t, err)
 	check()
 	dtOK(t, FinishEnvironmentRetirement(env.ID))

@@ -43,7 +43,7 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 		session.Target = core.TargetLocatorLocalDocker{ContainerID: id}
 	}
 	requireNoError(t, store.SaveSession(&session))
-	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
+	relay := parkedWorkerRelay(root, false)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	if currentParkPlacement(t) == parkInContainer {
@@ -63,6 +63,7 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0700))
 	controller.Config.Profiles["codex"] = loggedInCodexProfile(t, home)
+	stageRelayWorkerRoot(t, root, &controller)
 	return controller
 }
 
@@ -122,7 +123,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		w.started = true
 		return core.CommandOutput{}, nil
 	case "inspect stopped worker":
-		if w.failedBootJournal == nil {
+		if w.journal.Execution != "" {
 			w.recordPurpose(command.Purpose)
 			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli(), "unfinished_tool_requests": w.toolRequests})
 			return core.CommandOutput{Stdout: data}, err
@@ -493,6 +494,10 @@ func TestParkedTopLevelManualSuspendCaptureFailureRollsBack(t *testing.T) {
 	installIsolatedWriter(t)
 	root := t.TempDir()
 	controller := wakingTopLevelController(t, root)
+	project := acceptPlainDirectory(t, "folder", root)
+	session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+	session.Project = &project
+	requireNoError(t, store.SaveSession(session))
 	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t), failCapture: true}
 	executor.deadBeforeStart.Store(true)
 	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)

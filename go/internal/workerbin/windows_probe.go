@@ -96,19 +96,6 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		}
 		return writeStdout(data)
 	}
-	read := func(name string) (json.RawMessage, error) {
-		data, err := os.ReadFile(filepath.Join(command.root, name))
-		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
-			return json.RawMessage("null"), nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !json.Valid(data) {
-			return nil, fmt.Errorf("invalid %s", name)
-		}
-		return data, nil
-	}
 	if command.mode == "exit" || command.mode == "fenced-exit" {
 		name := core.WorkerRootLayouts(command.mode == "fenced-exit").ExitEvidence
 		if command.exitName != "" {
@@ -156,11 +143,7 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		exitName = command.exitName
 	}
 	observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() result {
-		startup, err := read(startupName)
-		if err != nil {
-			return result{err: err}
-		}
-		exit, err := read(exitName)
+		startup, exit, err := readRootRecords(command.root, startupName, exitName)
 		if err != nil {
 			return result{err: err}
 		}
@@ -182,4 +165,36 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 	default:
 		return errors.New("unknown worker lock status")
 	}
+}
+
+// readRootRecords reads a root's startup and exit records as the worker
+// wrote them; a missing or empty record is null. When only the exit record
+// fails, the startup record read is still returned with the error.
+func readRootRecords(root, startupName, exitName string) (startup, exit json.RawMessage, err error) {
+	if startup, err = readRootRecord(root, startupName); err != nil {
+		return nil, nil, err
+	}
+	if exit, err = readRootRecord(root, exitName); err != nil {
+		return startup, nil, err
+	}
+	return startup, exit, nil
+}
+
+// invalidRootRecord names a record that is not JSON.
+type invalidRootRecord string
+
+func (name invalidRootRecord) Error() string { return "invalid " + string(name) }
+
+func readRootRecord(root, name string) (json.RawMessage, error) {
+	data, err := os.ReadFile(filepath.Join(root, name))
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
+		return json.RawMessage("null"), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, invalidRootRecord(name)
+	}
+	return data, nil
 }
