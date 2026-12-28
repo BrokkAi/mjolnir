@@ -252,3 +252,54 @@ func TestScratchCheckoutSourceKeepsAdvertisedEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestScratchCheckoutSourceFallback(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, scenario := range []string{"unmatched remote", "inherited GIT_CONFIG"} {
+		t.Run(scenario, func(t *testing.T) {
+			first, retry := t.TempDir(), t.TempDir()
+			runTestGit(t, first, "init", "-q", "--bare", "-b", "main")
+			runTestGit(t, retry, "init", "-q", "--bare", "-b", "retry")
+			runTestGit(t, first, "config", "url.first:.insteadOf", "local:")
+			global := filepath.Join(t.TempDir(), "global")
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			var checkout string
+			const rewrite = "url.https://example.org/.insteadOf"
+			if scenario == "unmatched remote" {
+				checkout = initializedTestRepository(t)
+				runTestGit(t, checkout, "symbolic-ref", "HEAD", "refs/heads/other")
+				runTestGit(t, checkout, "remote", "add", "origin", "other:repo")
+				runTestGit(t, first, "config", "--global", "includeIf.onbranch:main.path", "included")
+				runTestGit(t, first, "config", "--file", filepath.Join(filepath.Dir(global), "included"), rewrite, "source:")
+			} else {
+				runTestGit(t, first, "config", "--global", rewrite, "source:")
+				conflict := filepath.Join(t.TempDir(), "conflict")
+				runTestGit(t, first, "config", "--file", conflict, "url.other:.insteadOf", "source:")
+				t.Setenv("GIT_CONFIG", conflict)
+			}
+			const address = "source:repo"
+			want := readTestGit(t, first, "ls-remote", "--get-url", "--", address)
+			if GitOutputLine(want) != "https://example.org/repo" {
+				t.Fatalf("direct Git resolved %q", want)
+			}
+			source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, first, address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(url, expected string) {
+				t.Helper()
+				got, err := runCheckoutGit(ProcessExecutor{}, "resolve endpoint", source.Git("ls-remote", "--get-url", "--", url))
+				if err != nil || GitOutputLine(string(got)) != expected {
+					t.Fatalf("resolved %q to %q, %v, want %q", url, got, err, expected)
+				}
+			}
+			check(source.Address, GitOutputLine(want))
+			source, err = source.InScratch(retry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(source.Address, GitOutputLine(want))
+			check("local:repo", "local:repo")
+		})
+	}
+}

@@ -87,10 +87,10 @@ func (source CheckoutSource) Git(args ...string) CommandSpec {
 // .git/branches gives is not in the copy, resolves to its own name, and is
 // not chosen.
 func ReadCheckoutSource(executor CommandExecutor, path, fetchURL, dir string) (CheckoutSource, error) {
-	return readCheckoutSource(executor, path, fetchURL, dir, false)
+	return readCheckoutSource(executor, path, fetchURL, dir, "")
 }
 
-func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir string, forFetch bool) (CheckoutSource, error) {
+func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir, scratch string) (CheckoutSource, error) {
 	// Git reads an include from the environment only by an absolute path.
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -114,7 +114,7 @@ func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir string, fo
 		if err != nil {
 			return CheckoutSource{}, err
 		}
-		if forFetch {
+		if scratch != "" {
 			// The checkout's repository format and worktree layout do not
 			// describe the bare repository that receives the fetch.
 			entries = slices.DeleteFunc(entries, func(entry configEntry) bool {
@@ -127,16 +127,24 @@ func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir string, fo
 			return CheckoutSource{}, err
 		}
 		source, matched, err := checkoutSourceIn(executor, source, remotes, branch)
-		if err != nil || matched || !forFetch {
+		if err != nil || matched || scratch == "" {
 			return source, err
 		}
 	}
 	// A checkout that has no matching remote must not redirect a fetch.
-	// Read the user's configuration outside this process's own repository.
-	entries, err := listCheckoutConfig(executor, "", []string{"--git-dir=" + dir})
+	// Evaluate conditional includes where Git will run. Each scratch
+	// repository supplies its own local settings, including on retry.
+	args := []string{"--git-dir=" + dir}
+	if scratch != "" {
+		args = []string{"-C", scratch}
+	}
+	entries, err := listCheckoutConfig(executor, scratch, args)
 	if err != nil {
 		return CheckoutSource{}, err
 	}
+	entries = slices.DeleteFunc(entries, func(entry configEntry) bool {
+		return entry.scope == "local" || entry.scope == "worktree"
+	})
 	return freezeCheckoutConfig(entries, "", fetchURL, dir)
 }
 
@@ -232,7 +240,7 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 	if err != nil {
 		return CheckoutSource{}, err
 	}
-	source, err := readCheckoutSource(executor, path, fetchURL, dir, true)
+	source, err := readCheckoutSource(executor, path, fetchURL, dir, scratch)
 	if err != nil {
 		return CheckoutSource{}, err
 	}
