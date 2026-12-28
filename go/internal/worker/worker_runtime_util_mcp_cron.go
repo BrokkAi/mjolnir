@@ -130,11 +130,16 @@ func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
 					return true, false
 				}
 				expired := job.ExpiresAtMs != nil && now >= *job.ExpiresAtMs
-				if !expired && !delivery.deliver(s, fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
-					fmt.Sprintf("[mj-util cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt)) {
+				if expired {
+					delete(s.jobs, id)
+					return true, false
+				}
+				outcome := delivery.deliver(s, fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
+					fmt.Sprintf("[mj-util cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt))
+				if outcome == wakeRetry {
 					return false, true
 				}
-				if !expired && job.Recurring {
+				if outcome == wakeDelivered && job.Recurring {
 					if schedule, err := utilMCPCronParse(job.Cron); err == nil {
 						if next, err := utilMCPCronNext(schedule, time.Now()); err == nil {
 							job.NextFireAtMs = next.UnixMilli()

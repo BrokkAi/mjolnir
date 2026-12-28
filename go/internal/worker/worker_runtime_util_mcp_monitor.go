@@ -344,6 +344,11 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 								return
 							}
 							if err != nil {
+								if permanentMailboxRefusal(err) {
+									slog.Error("monitor output wake permanently refused, stopping monitor", "task_id", taskID, "error", err)
+									cancel()
+									return
+								}
 								if reason := wakeFailureReason(err); reason == failing {
 									slog.Debug("monitor output wake still not accepted", "task_id", taskID, "error", err)
 								} else {
@@ -516,6 +521,10 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 					break
 				}
 				if err != nil {
+					if permanentMailboxRefusal(err) {
+						slog.Error("monitor completion wake permanently refused", "task_id", taskID, "error", err)
+						break delivery
+					}
 					if reason := wakeFailureReason(err); reason == failing {
 						slog.Debug("monitor completion wake still not accepted", "task_id", taskID, "error", err)
 					} else {

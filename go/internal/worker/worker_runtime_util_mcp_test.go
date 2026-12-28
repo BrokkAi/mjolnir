@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -557,6 +558,25 @@ func TestUtilMcpShutdownWaitsForAnOutputDeliveryInFlight(t *testing.T) {
 	}
 	// A delivery still running would now write to a closed relay and panic.
 	relay.Close()
+}
+
+func TestUtilMcpOversizedMonitorWakeStops(t *testing.T) {
+	root := core.ShortTempDir(t)
+	log := newRuntimeRelayCapturedLog()
+	defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
+	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
+	defer guard.Shutdown()
+	monitor := utilMCPTestRPC(t, filepath.Join(root, UtilMCPSocket), "monitor", map[string]any{
+		"description": strings.Repeat("x", core.RelayCommandByteBudget),
+		// The supervisor must stop a still-running command on permanent refusal.
+		"command": "echo output; exec sleep 60",
+	})
+	id := monitor["task_id"].(string)
+	utilMCPTestWaitGone(t, guard, id, ioTimeout)
+	got, _ := log.current()
+	if strings.Count(got, "monitor output wake") != 1 || !strings.Contains(got, `level=ERROR msg="monitor output wake`) || !strings.Contains(got, "task_id="+id) {
+		t.Fatalf("expected one permanent monitor output failure without retries: %s", got)
+	}
 }
 
 // The time a monitor allows for reading its pipe after the command exits is

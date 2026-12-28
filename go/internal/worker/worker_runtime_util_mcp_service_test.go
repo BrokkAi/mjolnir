@@ -279,6 +279,69 @@ func TestGhSubscribeTakesExactlyOneOfTargetAndQuery(t *testing.T) {
 	}
 }
 
+func TestUtilMcpOversizedScheduledWakeStops(t *testing.T) {
+	for _, kind := range []string{"timer", "cron"} {
+		t.Run(kind, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			relay := utilMCPTestRelay(t, root)
+			wake := newDispatchWakeChannel()
+			log := newRuntimeRelayCapturedLog()
+			defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
+			guard := utilMCPTestService(t, root, relay, wake)
+			defer guard.Shutdown()
+			s := guard.service
+			prompt := strings.Repeat("x", core.RelayCommandByteBudget)
+			if kind == "cron" {
+				id := utilMCPID()
+				s.jobsMu.Lock()
+				task, err := utilMCPCronArm(s, id)
+				if err == nil {
+					s.jobs[id] = &utilMCPJob{ID: id, Cron: "* * * * *", Prompt: prompt, Recurring: true, NextFireAtMs: time.Now().UnixMilli() - 1, task: task}
+				}
+				s.jobsMu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := s.schedule(jsonvalue.Object{
+				{Key: "delay_seconds", Value: int64(60)},
+				{Key: "prompt", Value: prompt},
+				{Key: "reason", Value: "test"},
+			}, 0); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				s.supervisors.Wait()
+				close(done)
+			}()
+			select {
+			case <-time.After(ioTimeout):
+				got, _ := log.current()
+				t.Fatalf("scheduler retained oversized wake: %s", got)
+			case <-done:
+			}
+			got, _ := log.current()
+			if utilityWakeLevels(got) != "ERROR" {
+				t.Fatalf("expected one permanent failure: %s", got)
+			}
+			if pending := RelayWriteValue(relay, func(r *DurableRelay) int { return r.scheduledWakes }); pending != 0 {
+				t.Fatalf("%d scheduled wakes still owned", pending)
+			}
+			s.jobsMu.Lock()
+			jobs := len(s.jobs)
+			s.jobsMu.Unlock()
+			if jobs != 0 {
+				t.Fatalf("%d cron jobs still registered", jobs)
+			}
+			select {
+			case <-wake.wakes:
+				t.Fatal("oversized wake signaled dispatch")
+			default:
+			}
+		})
+	}
+}
+
 func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 	root := core.ShortTempDir(t)
 	relay := utilMCPTestRelay(t, root)
@@ -289,14 +352,15 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 	log := newRuntimeRelayCapturedLog()
 	defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
 
+	prompt := strings.Repeat("x", core.RelayMailboxByteBudget/2)
 	retry := scheduledWakeRetry{interval: time.Second}
-	deliver := func() bool {
-		return retry.deliver(guard.service, "wakeup-"+utilMCPID(), "fire")
+	deliver := func() scheduledWakeOutcome {
+		return retry.deliver(guard.service, "wakeup-"+utilMCPID(), prompt)
 	}
 	op := "move"
 	relay.Write(func(r *DurableRelay) { r.setQuiescedOperation(&op) })
 	for range 2 {
-		if deliver() {
+		if deliver() != wakeRetry {
 			t.Fatal("wake accepted while quiesced")
 		}
 	}
@@ -305,11 +369,11 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 		barrier := "checkpoint"
 		r.snapshot.CheckpointBarrier = &barrier
 	})
-	if deliver() {
+	if deliver() != wakeRetry {
 		t.Fatal("wake accepted during checkpoint")
 	}
 	relay.Write(func(r *DurableRelay) { r.snapshot.CheckpointBarrier = nil })
-	if !deliver() {
+	if deliver() != wakeDelivered {
 		t.Fatal("wake still refused after checkpoint")
 	}
 	select {
@@ -317,7 +381,23 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 	default:
 		t.Fatal("accepted wake did not signal dispatch")
 	}
+	// The first wake still occupies half the mailbox.
+	for range 2 {
+		if deliver() != wakeRetry {
+			t.Fatal("wake accepted into full mailbox")
+		}
+	}
+	relay.Write(func(r *DurableRelay) { r.snapshot.PendingMailboxEvents = nil })
+	if deliver() != wakeDelivered {
+		t.Fatal("wake still refused after mailbox drained")
+	}
 	got, _ := log.current()
+	if utilityWakeLevels(got) != "WARN DEBUG DEBUG INFO WARN DEBUG INFO" || !strings.Contains(got, "mailbox is full") {
+		t.Fatalf("expected retries and recovery for checkpoint and full mailbox, got %s", got)
+	}
+}
+
+func utilityWakeLevels(got string) string {
 	var levels []string
 	for line := range strings.Lines(got) {
 		if strings.Contains(line, "utility wake") {
@@ -325,7 +405,5 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 			levels = append(levels, strings.Fields(level)[0])
 		}
 	}
-	if strings.Join(levels, " ") != "WARN DEBUG DEBUG INFO" {
-		t.Fatalf("want first failure, repeat, checkpoint wait and recovery, got %s", got)
-	}
+	return strings.Join(levels, " ")
 }
