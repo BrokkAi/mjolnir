@@ -69,9 +69,7 @@ type HostInitHome struct {
 	Container string `json:"container"`
 }
 
-// HostContainerExists ends with status 0 when the container exists, 1 when it
-// does not, 125 when the engine cannot say, and
-// ContainerExistsRemovalInterrupted.
+// HostContainerExists reports the exit statuses documented on TargetRecoveryPlan.Exists.
 type HostContainerExists struct {
 	Session   string `json:"session,omitempty"`
 	Engine    string `json:"engine"`

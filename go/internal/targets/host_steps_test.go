@@ -87,12 +87,17 @@ case $verb in
                 label=dev.mj.session=*) only="$only${argument##*=}" ;;
             esac
         done
+        if [ -n "$only" ]; then
+            [ "${FAKE_FAIL:-}" != "filtered container ls" ] || refuse "fake filtered container ls failure"
+        fi
         for file in "$state"/container-*; do
             [ -f "$file" ] || continue
             [ -z "$only" ] || [ "$(cat "$file")" = "$only" ] || continue
             name=${file#"$state/container-"}
+            now=$(state_of "$name")
+            if [ -n "$only" ] && [ -f "$state/filtered-$name" ]; then now=$(cat "$state/filtered-$name"); fi
             case "$*" in
-                *'|{{.State}}'*) echo "id-$name $name|$(listed "$(state_of "$name")")" ;;
+                *'|{{.State}}'*) echo "id-$name $name|$(listed "$now")" ;;
                 *) echo "id-$name $name" ;;
             esac
         done
@@ -216,6 +221,11 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		return seed
 	}
 
+	foreignRemoval := left("removing")
+	foreignRemoval["container-"+name] = foreign
+	changedRemoval := left("removing")
+	changedRemoval["filtered-"+name] = "running"
+
 	launch := func(template *core.TargetsContainerTemplate, gate LaunchImageGate) func(*testing.T) []core.CommandSpec {
 		return func(t *testing.T) []core.CommandSpec {
 			command, err := podmanContainerRunGated(template, name, session, "test-instance", nil, nil, "/workspace", gate)
@@ -318,6 +328,9 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		{name: "exists", seed: full, commands: exists},
 		{name: "exists after an interrupted stop", seed: left("stopping"), environment: podman43, commands: exists},
 		{name: "exists after an interrupted removal", seed: left("removing"), environment: podman43, commands: exists},
+		{name: "exists during a foreign removal", seed: foreignRemoval, commands: exists},
+		{name: "exists when the filtered listing fails", seed: left("removing"), environment: map[string]string{"FAKE_FAIL": "filtered container ls"}, commands: exists},
+		{name: "exists when the owned container is now running", seed: changedRemoval, commands: exists},
 		{name: "does not exist", commands: exists},
 		{name: "existence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: exists},
 		{name: "setup smoke test", commands: func(t *testing.T) []core.CommandSpec {
@@ -414,7 +427,7 @@ func TestRecoveryAfterAnInterruptedPodmanStopOrRemoval(t *testing.T) {
 		})
 		t.Run(version+" removing container of another session", func(t *testing.T) {
 			_, changes := engine(t, "removing", "another-session", "")
-			if state, err := parked.State(core.ProcessExecutor{}); err == nil || changes() != "" {
+			if state, err := parked.State(core.ProcessExecutor{}); !errors.Is(err, ErrContainerOwnerMismatch) || changes() != "" {
 				t.Fatalf("state = %v, %v after %q", state, err, changes())
 			}
 		})

@@ -177,9 +177,9 @@ const (
 
 var errAppleHostUnreachable = errors.New("the container's host is unreachable")
 
-func (p *ParkedContainer) appleContainerAvailability(executor core.CommandExecutor, start bool) (TargetAvailability, error) {
+func (p *ParkedContainer) appleContainerAvailability(executor core.CommandExecutor, check ContainerCheck) (TargetAvailability, error) {
 	state, err := p.appleContainerState(executor)
-	if err == nil && start && state == ContainerStateStopped {
+	if err == nil && check == StartIfStopped && state == ContainerStateStopped {
 		if _, err = retainedAppleContainerCommand(p.endpoint, executor, []string{"start", p.endpoint.ContainerID}, "start retained Apple container"); err == nil {
 			state, err = p.appleContainerState(executor)
 			if err == nil && state != ContainerStateRunning {
@@ -192,6 +192,8 @@ func (p *ParkedContainer) appleContainerAvailability(executor core.CommandExecut
 		return TargetAvailabilityUnreachable, nil
 	case err != nil:
 		return 0, err
+	case state == ContainerStateStopping && check != CheckRetention:
+		return 0, ErrContainerStopping
 	case state == ContainerStateMissing:
 		return TargetAvailabilityMissing, nil
 	default:
@@ -237,6 +239,8 @@ func (p *ParkedContainer) appleContainerState(executor core.CommandExecutor) (Co
 		switch status {
 		case "running":
 			return ContainerStateRunning, nil
+		case "stopping":
+			return ContainerStateStopping, nil
 		case "stopped":
 			return ContainerStateStopped, nil
 		default:

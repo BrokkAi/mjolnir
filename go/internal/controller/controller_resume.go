@@ -320,7 +320,7 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		return observationUnknown
 	}
 	switch state {
-	case targets.ContainerStateStopped:
+	case targets.ContainerStateStopped, targets.ContainerStateStopping:
 		return observationRetained
 	case targets.ContainerStateRunning:
 		// Only repository scope needs to enter the running container.

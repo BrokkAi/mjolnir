@@ -410,8 +410,9 @@ function Invoke-MjStep([string]$Op, $Step) {
                 'present' {
                     if ($engine -ceq 'podman' -and $script:MjState -ceq 'removing') {
                         $owned = Test-MjOwnedContainer $engine ([string]$Step.container) ([string]$Step.session)
-                        if ($owned -ne 'present' -or $script:MjState -cne 'removing') { Stop-MjStep 125 '' }
-                        Stop-MjStep 3 ''
+                        if ($owned -eq 'absent') { Stop-MjStep 4 '' }
+                        if ($owned -ne 'present') { Stop-MjStep 125 '' }
+                        if ($script:MjState -ceq 'removing') { Stop-MjStep 3 '' }
                     }
                 }
                 'absent' { Stop-MjStep 1 '' }

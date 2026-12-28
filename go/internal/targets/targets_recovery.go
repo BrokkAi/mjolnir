@@ -177,10 +177,13 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 session=$2
 resource_exists podman container "$container" || exit
 [ "$mj_state" = removing ] || exit 0
-`+podmanOwnedContainerExists+` || exit 125
-[ "$mj_state" = removing ] || exit 125
+`+podmanOwnedContainerExists+` || {
+    [ "$?" -eq 1 ] && exit %d
+    exit 125
+}
+[ "$mj_state" = removing ] || exit 0
 exit %d
-`, core.ContainerExistsRemovalInterrupted),
+`, core.ContainerExistsOwnerMismatch, core.ContainerExistsRemovalInterrupted),
 			"mj-podman-exists",
 			containerID, ownerID,
 		}).
@@ -361,17 +364,26 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 	return &ParkedContainer{owner: owner, endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
 }
 
-// Availability checks retention without entering the container unless
-// start requests recovery. Only an owned container can be reachable.
-func (p *ParkedContainer) Availability(executor core.CommandExecutor, start bool) (TargetAvailability, error) {
+// ContainerCheck distinguishes evidence of retention from checks before
+// entering a container, with or without permission to start it.
+type ContainerCheck int
+
+const (
+	CheckRetention ContainerCheck = iota
+	CheckBeforeExec
+	StartIfStopped
+)
+
+// Availability only reports an owned container as reachable.
+func (p *ParkedContainer) Availability(executor core.CommandExecutor, check ContainerCheck) (TargetAvailability, error) {
 	if p.plan == nil {
-		return p.appleContainerAvailability(executor, start)
+		return p.appleContainerAvailability(executor, check)
 	}
 	presence, err := p.presence(executor)
 	if err != nil || presence != TargetAvailabilityReachable {
 		return presence, err
 	}
-	if !start {
+	if check != StartIfStopped {
 		if _, err := inspectRecoveryTarget(executor, p.plan); err != nil {
 			return 0, err
 		}
@@ -391,13 +403,28 @@ func (p *ParkedContainer) ConfirmedMissing(executor core.CommandExecutor) (bool,
 	return err == nil && presence == TargetAvailabilityMissing, err
 }
 
+// ErrContainerOwnerMismatch means the engine answered but its ownership
+// filter excluded the named container.
+var ErrContainerOwnerMismatch = errors.New("the container does not belong to this session")
+
+func recoveryTargetExistence(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (core.CommandOutput, error) {
+	output, err := executor.Execute(&plan.Exists)
+	if err != nil {
+		return output, fmt.Errorf("check whether container session target exists: %w", err)
+	}
+	if output.Status == core.ContainerExistsOwnerMismatch {
+		return output, ErrContainerOwnerMismatch
+	}
+	return output, nil
+}
+
 func (p *ParkedContainer) presence(executor core.CommandExecutor) (TargetAvailability, error) {
 	if p.plan == nil {
-		return p.appleContainerAvailability(executor, false)
+		return p.appleContainerAvailability(executor, CheckRetention)
 	}
-	output, err := executor.Execute(&p.plan.Exists)
+	output, err := recoveryTargetExistence(executor, p.plan)
 	if err != nil {
-		return 0, fmt.Errorf("check retained target before Restart: %w", err)
+		return 0, err
 	}
 	switch {
 	case output.Status == 0:
@@ -450,7 +477,7 @@ func (p *ParkedContainer) Start(executor core.CommandExecutor) error {
 		}
 		return err
 	}
-	availability, err := p.appleContainerAvailability(executor, true)
+	availability, err := p.appleContainerAvailability(executor, StartIfStopped)
 	if err == nil && availability != TargetAvailabilityReachable {
 		return errors.New("the container became unavailable before it was started")
 	}
@@ -467,7 +494,11 @@ const (
 	ContainerStateRemovalInterrupted
 	ContainerStateStopped
 	ContainerStateRunning
+	// Apple is still stopping the container. It cannot be entered or started.
+	ContainerStateStopping
 )
+
+var ErrContainerStopping = errors.New("the container is stopping. Wait for it to stop and try again")
 
 // recoveryInspectState distinguishes a cleanly stopped container from one
 // whose engine database still says "running" after conmon died without writing
@@ -573,9 +604,9 @@ func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecover
 }
 
 func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (recoveryInspectState, error) {
-	existence, err := executor.Execute(&plan.Exists)
+	existence, err := recoveryTargetExistence(executor, plan)
 	if err != nil {
-		return 0, fmt.Errorf("check whether container session target exists: %w", err)
+		return 0, err
 	}
 	switch existence.Status {
 	case 0:

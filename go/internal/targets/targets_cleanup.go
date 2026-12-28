@@ -785,7 +785,7 @@ func CleanupTargetIsConfirmedAbsent(locator *core.TargetsTargetLocator, sessionI
 	}
 	if endpoint, ok := locator.ContainerEndpoint(); ok && endpoint.Engine == "container" {
 		container := ParkedContainer{endpoint: endpoint, owner: sessionID}
-		availability, err := container.appleContainerAvailability(executor, false)
+		availability, err := container.appleContainerAvailability(executor, CheckRetention)
 		if err != nil {
 			return false, err
 		}

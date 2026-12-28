@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -453,4 +454,43 @@ func TestSuspendMissingCheckoutProbe(t *testing.T) {
 			t.Fatalf("present=%v, error=%v", present, err)
 		}
 	})
+}
+
+func TestStoppingAppleContainerIsRetainedButCannotBeEntered(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	s := c.State.Sessions.IndexMut(id)
+	containerID, err := core.ResourceName(id)
+	requireNoError(t, err)
+	s.TargetTemplateID = "apple"
+	s.Target = core.TargetLocatorAppleContainer{ContainerID: containerID}
+	c.Config.Targets["apple"] = core.TargetTemplateAppleContainer{ContainerTemplate: c.Config.Targets["podman"].(core.TargetTemplateLocalPodman).ContainerTemplate}
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose != "check retained Apple container" {
+			t.Fatalf("unexpected command %s", cmd.Purpose)
+		}
+		return core.CommandOutput{Stdout: fmt.Appendf(nil,
+			`[{"id":%q,"configuration":{"id":%q,"labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"status":{"state":"stopping"}}]`,
+			containerID, containerID, id)}, nil
+	}}
+	backend, _, err := c.workerPlacement(t.Context(), id)
+	requireNoError(t, err)
+	parked, err := targets.ParkedContainerOf(&backend, id)
+	requireNoError(t, err)
+	if state, err := parked.StateWithoutExec(executor); err != nil || state != targets.ContainerStateStopping {
+		t.Fatalf("state = %v, error = %v, want stopping", state, err)
+	}
+	if err := parked.Start(executor); !errors.Is(err, targets.ErrContainerStopping) {
+		t.Errorf("parked start error = %v, want stopping", err)
+	}
+	got, err := ClassifyTargetLoss(&c, id, executor)
+	if _, ok := got.(TargetLossClassificationReachable); !ok || err != nil {
+		t.Errorf("stopping container classified as %T, error %v", got, err)
+	}
+	if _, err := TargetAvailability(&c, id, executor); !errors.Is(err, targets.ErrContainerStopping) {
+		t.Errorf("start error = %v, want stopping", err)
+	}
+	if _, err := resumeCheckoutAvailable(context.Background(), &c, id, executor); !errors.Is(err, targets.ErrContainerStopping) {
+		t.Errorf("checkout probe error = %v, want stopping", err)
+	}
 }

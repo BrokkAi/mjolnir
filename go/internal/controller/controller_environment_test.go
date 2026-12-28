@@ -1411,3 +1411,20 @@ func TestAStalledMissingTargetCheckDoesNotHoldTheContainerRecoveryLock(t *testin
 		t.Fatalf("the check of a container the engine says is gone: missing=%v err=%v", got.missing, got.err)
 	}
 }
+
+func TestClassifyTargetLossAfterPodmanRemoval(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	for _, tc := range []struct {
+		status int
+		want   string
+	}{
+		{core.ContainerExistsOwnerMismatch, "does not belong to this session"},
+		{125, "unreachable"},
+	} {
+		got, err := ClassifyTargetLoss(&c, id, preflightProbe(tc.status))
+		if got != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("exists status %d: classification %T, error %v, want unknown with %q", tc.status, got, err, tc.want)
+		}
+	}
+}

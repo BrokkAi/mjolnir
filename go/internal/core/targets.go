@@ -5381,7 +5381,8 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 // container back to a startable stopped state before Start runs.
 //
 // Exists ends with status 0 when the container is there, 1 when it is not, 125
-// when the engine cannot say, and ContainerExistsRemovalInterrupted.
+// when the engine cannot say, or one of the Podman-specific statuses
+// ContainerExistsRemovalInterrupted and ContainerExistsOwnerMismatch.
 //
 // ContainerKey uniquely identifies the container across every session sharing
 // it (owner and borrowed sub-agents) so recovery transitions serialize on one
@@ -5400,6 +5401,10 @@ type TargetRecoveryPlan struct {
 // that finds a Podman container whose removal was interrupted. Podman lists it
 // and keeps its name, but its files may be gone.
 const ContainerExistsRemovalInterrupted = 3
+
+// ContainerExistsOwnerMismatch means Podman listed a removing container
+// but did not list it with this session's ownership labels.
+const ContainerExistsOwnerMismatch = 4
 
 // TargetRecoveryOutcome is what recovering a target did.
 type TargetRecoveryOutcome int
