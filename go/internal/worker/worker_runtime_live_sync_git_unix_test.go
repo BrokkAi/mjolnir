@@ -60,8 +60,20 @@ done
 	}
 	runtimeRelayWriteFile(t, filepath.Join(root, "launch.json"), launch)
 	testSupportGit(repo, "remote", "add", "origin", "session://github.com/project")
-	for _, token := range []string{"first", "rotated", "periodic"} {
+	for _, token := range []string{"first", "rotated", "periodic", "legacy"} {
 		t.Run(token, func(t *testing.T) {
+			if token == "legacy" {
+				setup, err := currentGitSetupPath(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(launcherPath(newGithubCliPaths(setup).bin, launcherGit)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := AttachSessionGitEnvironment(root, map[string]string{"PATH": path}, false); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := core.WriteGithubToken(filepath.Join(root, "github-token"), []byte(token)); err != nil {
 				t.Fatal(err)
 			}
@@ -98,8 +110,9 @@ func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
 	testSupportGit(repo, "init", "-b", "main")
 	const header = "http.https://github.com/org/repo.extraheader"
 	testSupportGit(repo, "config", header, "host-header")
-	for _, broken := range []bool{false, true} {
-		if broken {
+	for _, missing := range []string{"", launcherGit, launcherGitSSH} {
+		var oldBin string
+		if missing != "" {
 			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, nil, true); err != nil {
 				t.Fatal(err)
 			}
@@ -107,7 +120,11 @@ func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(launcherPath(newGithubCliPaths(setup).bin, launcherGitSSH)); err != nil {
+			oldBin = newGithubCliPaths(setup).bin
+			if err := os.Remove(launcherPath(oldBin, missing)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := AttachSessionGitEnvironment(root, map[string]string{"PATH": os.Getenv("PATH")}, true); err != nil {
 				t.Fatal(err)
 			}
 			stage = t.TempDir()
@@ -115,6 +132,12 @@ func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
 		runner, err := liveSyncGitRunner(t.Context(), root, stage, &core.WorkerLaunchConfig{NoGithubCredentials: true})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if oldBin != "" && slices.Contains(filepath.SplitList(runner.Env["PATH"]), oldBin) {
+			t.Fatalf("retained published PATH after staging missing %s", missing)
+		}
+		if !setupHasCredentialFreeLaunchers(filepath.Join(stage, "git-setup")) {
+			t.Fatalf("missing %s: incomplete staged launchers", missing)
 		}
 		// The final value resets any headers set by the repository.
 		for key, want := range map[string]string{header: "", "core.sshCommand": sshCommandFor(filepath.Join(stage, "git-setup", "bin"))} {

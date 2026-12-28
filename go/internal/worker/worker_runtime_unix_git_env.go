@@ -202,20 +202,13 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 		if !info.IsDir() {
 			return errors.New("GitHub wrapper directory is not a directory")
 		}
-		required := []string{paths.wrapper, paths.gitConfig, launcherPath(paths.bin, launcherGit)}
-		if noGithubCredentials {
-			required = append(required, launcherPath(paths.bin, launcherGitSSH))
-		}
-		for _, path := range required {
+		for _, path := range []string{paths.wrapper, paths.gitConfig} {
 			info, err := os.Lstat(path)
 			if err != nil {
 				return fmt.Errorf("inspect %s: %w", path, err)
 			}
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("%s is not a regular file", path)
-			}
-			if !sessionLaunchersArePrograms && path != paths.gitConfig && info.Mode().Perm()&0100 == 0 {
-				return fmt.Errorf("%s is not executable", path)
 			}
 			file, err := os.Open(path)
 			if err != nil {
@@ -244,6 +237,25 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	}
 	applyGitConfigEnvironment(setup, environment)
 	return setup, nil
+}
+
+// Older workers published a gh helper without the Git launcher. Their
+// setup remains usable for branch export and authenticated live sync.
+func setupHasCredentialFreeLaunchers(setup string) bool {
+	bin := newGithubCliPaths(setup).bin
+	for _, name := range []string{launcherGit, launcherGitSSH} {
+		path := launcherPath(bin, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || (!sessionLaunchersArePrograms && info.Mode().Perm()&0100 == 0) {
+			return false
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return false
+		}
+		_ = file.Close()
+	}
+	return true
 }
 
 // ApplyBranchPushGithubCredential makes credential the only GitHub credential

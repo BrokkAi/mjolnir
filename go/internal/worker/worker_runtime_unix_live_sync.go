@@ -432,25 +432,32 @@ func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePaylo
 func liveSyncGitRunner(ctx context.Context, root, stagingDir string, launch *core.WorkerLaunchConfig) (checkpoint.SystemGit, error) {
 	env := core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS(), launch.TargetEnvironment)
 	RemovePrivateLaunchSettings(env)
-	_, err := AttachSessionGitEnvironment(root, env, launch.NoGithubCredentials)
-	if err == nil {
-		return checkpoint.SystemGit{Context: ctx, Env: env}, nil
+	attachEnv := env
+	if launch.NoGithubCredentials {
+		// Staging must not inherit an older generation's PATH or Git config.
+		attachEnv = maps.Clone(env)
 	}
-	level := slog.LevelWarn
+	setup, err := AttachSessionGitEnvironment(root, attachEnv, launch.NoGithubCredentials)
+	if err == nil && (!launch.NoGithubCredentials || setupHasCredentialFreeLaunchers(setup)) {
+		return checkpoint.SystemGit{Context: ctx, Env: attachEnv}, nil
+	}
 	absent := errors.Is(err, os.ErrNotExist) && gitSetupAbsent(root)
-	if absent {
-		level = slog.LevelDebug
-	}
 	if !launch.NoGithubCredentials {
 		if !absent {
 			return checkpoint.SystemGit{}, err
 		}
-		slog.Log(ctx, level, "could not attach session Git environment for live sync; continuing with worker environment", "error", err)
+		slog.DebugContext(ctx, "could not attach session Git environment for live sync; continuing with worker environment", "error", err)
 		return checkpoint.SystemGit{Context: ctx}, nil
 	}
-	// A checkpoint-only root may never have published a setup. Stage the
-	// same launchers to enforce repository-specific Git and SSH policy.
-	slog.Log(ctx, level, "could not attach session Git environment for live sync; staging credential-free Git setup", "error", err)
+	if err == nil {
+		slog.DebugContext(ctx, "published Git setup lacks credential-free launchers; staging credential-free Git setup")
+	} else {
+		level := slog.LevelWarn
+		if absent {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "could not attach session Git environment for live sync; staging credential-free Git setup", "error", err)
+	}
 	setupDir := filepath.Join(stagingDir, "git-setup")
 	if err = core.CreateOwnerOnlyDirectory(setupDir); err == nil {
 		err = configureGitSetupWithInstaller(ctx, setupDir, filepath.Join(root, "github-token"), maps.Clone(env), nil, nil, true, installLaunchers)
