@@ -615,7 +615,7 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
 			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 				executor := newDaemonStageReportingExecutor(inner, r, sessionID)
-				return loaded.PrepareContainerWorker(ctx, sessionID, plan, &executor), nil
+				return loaded.PrepareContainerWorker(ctx, sessionID, plan, control.isCommitted(), &executor), nil
 			})
 		},
 		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {

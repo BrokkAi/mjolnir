@@ -921,13 +921,14 @@ func (p *PreparedWorker) Close() {
 
 // PrepareContainerWorker stages the worker a container replacement will run.
 // While the source exists it always stages a host worker's bytes: even an
-// identical installed worker can be a link into the old image.
-func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, executor core.CommandExecutor) *PreparedWorker {
+// identical installed worker can be a link into the old image. committed is
+// whether the upgrade has committed by the time this runs.
+func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	source, err := plan.SourceIsCurrent(executor)
+	source, err := confirmUpgradeSource(plan, committed, executor)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}

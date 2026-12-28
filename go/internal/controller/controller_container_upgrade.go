@@ -134,6 +134,21 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 	}
 }
 
+// confirmUpgradeSource reports whether the container under the plan's name is
+// still its confirmed source. Until the upgrade commits nothing can replace
+// the container without that source, so its loss ends the upgrade while it
+// can still be cancelled, before anything runs in whatever now has the name.
+func confirmUpgradeSource(plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) (bool, error) {
+	source, err := plan.SourceIsCurrent(executor)
+	if err != nil {
+		return false, err
+	}
+	if !source && !committed {
+		return false, store.ContainerUpgradeSourceMissing()
+	}
+	return source, nil
+}
+
 // One pass of the retry loop in [`Controller::upgrade_container_worker`]: the
 // worker permit, the idle reservation and the replacement. Nested in
 // `upgrade_container_worker` in Rust (the `owner.scope(async { .. })` block).
@@ -148,7 +163,7 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err := owner.VerifyTarget(target); err != nil {
 		return false, err
 	}
-	source, err := plan.SourceIsCurrent(executor)
+	source, err := confirmUpgradeSource(plan, recovering, executor)
 	if err != nil {
 		return false, err
 	}
@@ -233,9 +248,6 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 				return false, nil
 			}
 		}
-	}
-	if !source && !recovering {
-		return false, store.ContainerUpgradeSourceMissing()
 	}
 	committed, err := commit()
 	if err != nil {
