@@ -71,13 +71,20 @@ case "$1" in -n|run) echo fake-container-id ;; *) exec podman "$@" ;; esac`)
 					t.Fatal("missing creation command")
 				}
 				command := creation.Commands[len(creation.Commands)-1]
-				if command.Program != "ssh" || !command.CreatesTarget {
+				destination := host.target.SSH.Destination
+				if command.Program != "ssh" || !command.CreatesTarget ||
+					command.SSHSession == nil || command.SSHSession.Target.Destination != destination ||
+					command.SSHDestination == nil || *command.SSHDestination != destination {
 					t.Fatal(command)
 				}
-				// Keep the plan's sensitive stdin while replacing only the SSH hop.
-				command.Program, command.Args = "sh", []string{"-c", lastArg(&command)}
+				input, ok := command.SensitiveStdin()
+				if !ok {
+					t.Fatal("missing sensitive stdin")
+				}
+				// Run the remote script locally without requesting an SSH session.
+				remote := core.NewCommandSpec("sh", []string{"-c", lastArg(&command)}).WithSensitiveStdin(input)
 				run := func(digest, image string) core.CommandOutput {
-					return executeWithFakeDocker(t, root, &command, environmentVariable{"DIGEST", digest},
+					return executeWithFakeDocker(t, root, &remote, environmentVariable{"DIGEST", digest},
 						environmentVariable{"FAKE_IMAGE", image}, environmentVariable{"FAKE_SESSION", testSession},
 						environmentVariable{"FAKE_TMP_VOLUME", name + "-tmp"})
 				}

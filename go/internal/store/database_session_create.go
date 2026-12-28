@@ -305,6 +305,16 @@ func ReadFailedLaunchRecord(id string) (*core.SessionRecord, error) {
 	return failedLaunchRecordWith(snapshot, id)
 }
 
+// SameFailedLaunchRequest compares the stored choices checked before retiring
+// a failed attempt and again when accepting its replacement.
+func SameFailedLaunchRequest(record, expected *core.SessionRecord) bool {
+	return record != nil && record.WorkspaceID == expected.WorkspaceID &&
+		record.LastProfile == expected.LastProfile &&
+		record.TargetTemplateID == expected.TargetTemplateID &&
+		record.ResourceAllocation == expected.ResourceAllocation &&
+		slices.Equal(record.AdditionalMounts, expected.AdditionalMounts)
+}
+
 // BeginFailedLaunchRetry accepts the retry and publishes a recoverable
 // create in the same transaction. It returns the create's operation ID, or
 // nil when the session is no longer the failed launch expected describes.
@@ -319,11 +329,9 @@ func BeginFailedLaunchRetry(expected core.SessionRecord, fallbackEc2Op, machineF
 		if err != nil || record == nil {
 			return nil, err
 		}
-		if record.WorkspaceID != expected.WorkspaceID ||
-			record.LastProfile != expected.LastProfile ||
-			record.TargetTemplateID != expected.TargetTemplateID ||
-			record.ResourceAllocation != expected.ResourceAllocation ||
-			!slices.Equal(record.AdditionalMounts, expected.AdditionalMounts) {
+		// StartupCleanup may own an environment even before its locator
+		// is published. Keep its placement until retirement has settled.
+		if record.State != core.SessionStateError || record.Target != nil || !SameFailedLaunchRequest(record, &expected) {
 			return nil, nil
 		}
 		// A legacy launch may have no stored runtime. In that case use

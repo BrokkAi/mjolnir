@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -417,6 +418,72 @@ func TestEc2ReplacementOnlyRefusesNewCreateIntents(t *testing.T) {
 	delegationMust(t, SaveNewSession(&top, nil, nil, false))
 }
 
+func failedRemoteLaunch(id string) core.SessionRecord {
+	record := session(id, "project")
+	record.State = core.SessionStateError
+	record.Target, record.NativeSessionID, record.Checkpoint = nil, nil, nil
+	record.TargetTemplateID = "remote"
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder"}})
+	runtime.MachineFingerprint = "old-machine"
+	record.TargetRuntime = &runtime
+	return record
+}
+
+func TestFailedLaunchRetryRequiresSettledCleanup(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_RETRY_CLEANUP", "retry-cleanup", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for id, fingerprint := range map[string]string{"published": "new-machine", "reserved": ""} {
+		t.Run(id, func(t *testing.T) {
+			record := failedRemoteLaunch(id)
+			record.State = core.SessionStateStartupCleanup
+			if id == "published" {
+				record.Target = core.TargetLocatorSshPodman{Host: "builder", ContainerID: "old-container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			}
+			delegationMust(t, SaveSession(&record))
+			before, err := ReadFailedLaunchRecord(id)
+			delegationMust(t, err)
+			if before == nil || before.State != core.SessionStateStartupCleanup || !reflect.DeepEqual(before.Target, record.Target) || before.TargetRuntime == nil || before.TargetRuntime.MachineFingerprint != "old-machine" {
+				t.Fatalf("pending cleanup must be eligible for preflight: %+v", before)
+			}
+			env, err := SessionEnvironment(id)
+			delegationMust(t, err)
+			if env == nil || env.Phase != EnvironmentPhaseActive || env.Placement.Runtime == nil || env.Placement.Runtime.MachineFingerprint != "old-machine" {
+				t.Fatalf("missing old reservation: %+v", env)
+			}
+
+			// The writer must check durable state even if the caller saw settled cleanup.
+			expected := *before
+			expected.State, expected.Target = core.SessionStateError, nil
+			for _, snapshot := range []core.SessionRecord{*before, expected} {
+				op, err := BeginFailedLaunchRetry(snapshot, "", fingerprint)
+				delegationMust(t, err)
+				if op != nil {
+					t.Errorf("accepted retry during cleanup with caller state %v: %s", snapshot.State, *op)
+					break
+				}
+			}
+			after, err := ReadDurableSessionRecord(id)
+			delegationMust(t, err)
+			if !reflect.DeepEqual(before, after) {
+				t.Errorf("retry changed pending cleanup: %+v", after)
+			}
+			retained, err := SessionEnvironment(id)
+			delegationMust(t, err)
+			if !reflect.DeepEqual(env, retained) {
+				t.Errorf("retry changed old environment: %+v", retained)
+			}
+			intents, err := LoadSessionCreateIntents()
+			delegationMust(t, err)
+			if len(intents) != 0 {
+				t.Errorf("unexpected create intents: %+v", intents)
+			}
+		})
+	}
+}
+
 func TestFailedLaunchRetryReplacesAdmittedMachine(t *testing.T) {
 	if !delegationIsolated(t, "MJ_TEST_RETRY_MACHINE", "retry-machine", t.Name()) {
 		return
@@ -424,25 +491,29 @@ func TestFailedLaunchRetryReplacesAdmittedMachine(t *testing.T) {
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	for id, fingerprint := range map[string]string{"changed": "new-machine", "unknown": ""} {
-		record := session(id, "project")
-		record.State = core.SessionStateError
-		record.Target, record.NativeSessionID, record.Checkpoint = nil, nil, nil
-		record.TargetTemplateID = "remote"
-		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder"}})
-		runtime.MachineFingerprint = "old-machine"
-		record.TargetRuntime = &runtime
+		record := failedRemoteLaunch(id)
 		delegationMust(t, SaveSession(&record))
-		op, err := BeginFailedLaunchRetry(record, "", fingerprint)
+		failed, err := ReadFailedLaunchRecord(id)
+		delegationMust(t, err)
+		if failed == nil || failed.State != core.SessionStateError || failed.Target != nil || failed.TargetRuntime == nil {
+			t.Fatalf("%s missing settled launch", id)
+		}
+		op, err := BeginFailedLaunchRetry(*failed, "", fingerprint)
 		delegationMust(t, err)
 		if op == nil {
 			t.Fatal("retry was not accepted")
 		}
 		saved, err := ReadDurableSessionRecord(id)
 		delegationMust(t, err)
-		if saved == nil || saved.TargetRuntime == nil || saved.TargetRuntime.MachineFingerprint != fingerprint {
+		if saved == nil || saved.State != core.SessionStateProvisioning || saved.Target != nil || saved.TargetRuntime == nil || saved.TargetRuntime.MachineFingerprint != fingerprint {
 			t.Fatalf("retry %s did not persist fingerprint %q", id, fingerprint)
 		}
-		if runtime.MachineFingerprint != "old-machine" {
+		intents, err := LoadSessionCreateIntents()
+		delegationMust(t, err)
+		if !slices.Contains(intents, SessionCreateIntent{SessionID: id, OperationID: *op}) {
+			t.Fatalf("missing retry intent for %s in %+v", id, intents)
+		}
+		if failed.TargetRuntime.MachineFingerprint != "old-machine" {
 			t.Fatal("retry modified the original settings")
 		}
 	}

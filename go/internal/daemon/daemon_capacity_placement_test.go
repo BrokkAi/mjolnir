@@ -111,6 +111,11 @@ func sshPlacementUsage() core.DeploymentCapacityUsage {
 
 func launchOnSSHGateway(t *testing.T, gateway, alias core.SshConnection, pinned bool) *capacityConfigFixture {
 	t.Helper()
+	return placeOnSSHGateway(t, gateway, alias, pinned, podmanSource("running"))
+}
+
+func placeOnSSHGateway(t *testing.T, gateway, alias core.SshConnection, pinned bool, session core.SessionRecord) *capacityConfigFixture {
+	t.Helper()
 	installIsolatedWriter(t)
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, core.CurrentDataLayout().Root()+"/unused-capacity-profile")
@@ -134,7 +139,6 @@ func launchOnSSHGateway(t *testing.T, gateway, alias core.SshConnection, pinned 
 	}
 	refreshProbeTargets(state, probes, readings, nil)
 
-	session := podmanSource("running")
 	session.TargetTemplateID = "gateway"
 	admission, err := state.admitContainerLaunch(t.Context(), containerLaunch{targetID: session.TargetTemplateID, allocation: container(2, 24<<30), sessionID: &session.ID})
 	resumeMust(t, err)

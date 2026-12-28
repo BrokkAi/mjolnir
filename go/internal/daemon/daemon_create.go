@@ -1543,15 +1543,61 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return nil, err
 				}
 			}
+			// Check the same launch before retiring its old environment and
+			// again before committing the retry. Cleanup can take arbitrarily long.
+			changed := func() error {
+				return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
+			}
+			validate := func() (*controller.Controller, error) {
+				loaded, err := state.controllerLoader()
+				if err != nil {
+					return nil, err
+				}
+				if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
+					return nil, err
+				}
+				move, err := store.LoadMoveOperation(sessionID)
+				if err != nil {
+					return nil, err
+				}
+				current := loaded.State.Sessions.GetShared(sessionID)
+				if !store.SameFailedLaunchRequest(current, &record) || !store.FailedFirstLaunch(current, loaded.State.Subagents.ContainsKey(sessionID), move) {
+					return nil, changed()
+				}
+				if err := state.accountHolds().Refusal(current.LastProfile); err != nil {
+					return nil, err
+				}
+				if err := loaded.ValidateRetryLaunchPlacement(current); err != nil {
+					return nil, err
+				}
+				destination := windowsCreateHostInventory{prospective: windowsCreateDestination(&loaded, sessionID)}
+				if !sameWindowsCreateDestination(hosts, destination) {
+					return nil, errWindowsCreateDestinationChanged
+				}
+				if cancelled.Load() {
+					return nil, core.OperationCancelled("launch retry cancelled before admission")
+				}
+				return &loaded, nil
+			}
 			if err := func() error {
+				// The old session and the new reservation each charge their
+				// own machine until the old environment is gone.
+				if record.State == core.SessionStateStartupCleanup {
+					pending, err := blocking(ctx, validate)
+					if err != nil {
+						return err
+					}
+					if pending.State.Sessions.GetShared(sessionID).State == core.SessionStateStartupCleanup {
+						if err := state.cleanupFailedStartup(ctx, pending, sessionID, control, &core.FailureLog{}); err != nil {
+							return err
+						}
+					}
+				}
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
 				if err != nil {
 					return err
 				}
 				defer handoff.Release()
-				if cancelled.Load() {
-					return core.OperationCancelled("launch retry cancelled before admission")
-				}
 				type retryBegun struct {
 					operationID       *string
 					firstPromptUnsent bool
@@ -1576,22 +1622,11 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 							}
 						}
 					}
-					loaded, err := state.controllerLoader()
+					loaded, err := validate()
 					if err != nil {
 						return retryBegun{}, err
 					}
-					if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
-						return retryBegun{}, err
-					}
-					// Recheck the account and recorded placement after preparing
-					// hosts and waiting for capacity, before accepting the retry.
-					if err := state.accountHolds().Refusal(record.LastProfile); err != nil {
-						return retryBegun{}, err
-					}
-					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
-						return retryBegun{}, err
-					}
-					expected := record
+					expected := *loaded.State.Sessions.GetShared(sessionID)
 					if expected.TargetRuntime == nil && capacity.machineFingerprint != "" {
 						runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(capacity.target, loaded.Config.Guardian)
 						expected.TargetRuntime = &runtime
@@ -1603,14 +1638,17 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return err
 				}
 				if begun.operationID == nil {
-					return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
+					return changed()
 				}
 				slog.Info("accepted retry of failed session launch", "session_id", sessionID, "operation_id", *begun.operationID)
 				notice := failedLaunchRetryNotice(sessionID, begun.firstPromptUnsent)
 				state.pushSurfaceNoticeWords(sessionID, notice, &notice)
 				accepted.SendReplace(&async.Result[struct{}]{})
 				return nil
-			}(); err != nil {
+			}(); errors.Is(err, errWindowsCreateDestinationChanged) {
+				accepted.SendReplace(&async.Result[struct{}]{Err: err})
+				return daemonLifecycleResultDone{}, nil
+			} else if err != nil {
 				return nil, err
 			}
 			if err := state.ReloadController(ctx); err != nil {
