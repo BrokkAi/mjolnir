@@ -246,6 +246,11 @@ func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.
 		"target-b": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "bob@build"}},
 	}), nil)
 	connections := map[string]string{a: f.connectionOf(a), b: f.connectionOf(b)}
+	readings := capacityReadings{}
+	for _, id := range []string{a, b} {
+		readings[id] = capacityReadingWith(f.entryOf(id), core.DeploymentCapacityUsage{MachineFingerprint: strings.Repeat("a", 64)})
+	}
+	f.readings.SendReplace(readings)
 	home := func(connection string, quota bool) core.HostStorageSample {
 		return core.HostStorageSample{Host: "build", Connection: connection, Filesystems: []core.FilesystemSpace{
 			{Mount: "/home", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/home"}, QuotaLimited: quota},
@@ -284,6 +289,12 @@ func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.
 	announceFullHosts(f.state, announced)
 	if got := notices()[2:]; len(got) != 1 || strings.Contains(got[0], "target-") {
 		t.Errorf("full shared disk notices = %q, want one for the host", got)
+	}
+
+	f.readings.SendReplace(capacityReadings{a: readings[a], b: capacityReadingWith(f.entryOf(b), core.DeploymentCapacityUsage{MachineFingerprint: strings.Repeat("b", 64)})})
+	announceFullHosts(f.state, announced)
+	if got := notices()[2:]; len(got) != 2 {
+		t.Errorf("full disk notices = %q, want one per machine", got)
 	}
 }
 
@@ -373,6 +384,39 @@ var fullThenHeld = []struct {
 
 func liveOnSSH(id, targetID, host string) core.SessionRecord {
 	return liveSessionOn(id, targetID, core.TargetLocatorSshBare{Host: host, Workspace: "/srv/ws/" + id}, "")
+}
+
+func TestChangedSSHPortDoesNotInheritAFullDiskBeforeReplan(t *testing.T) {
+	isolateTestStore(t)
+	config := func(port string) core.Config {
+		return capacityConfig(map[string]core.TargetTemplate{
+			"build": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gateway", ExtraArgs: []string{"-p", port}}},
+		})
+	}
+	f := newCapacityConfigFixture(t, config("2222"), nil)
+	const entry = "ssh:gateway"
+	old := f.connectionOf(entry)
+	f.report(entry, 100, boardSample("gateway", old, 0))
+
+	// This session resolves its connection from the current template.
+	session := liveOnSSH("live-build", "build", "gateway")
+	f.setLiveSessions(session)
+	f.serve(config("2223"))
+	current := f.state.activeControllerProjection()
+	paths, err := current.State.SessionStorage(&session, &current.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locator, err := targets.BackendLocator(session.Target, &session, &current.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &f.entryOf(entry).StorageProbes[0]
+	requireBlocked(t, "gateway", old, locatorOf(core.TargetsTargetLocatorSshBare, probe), "old port before replan")
+	if problem, full := paths.ProblemIn(targets.Views()); full {
+		t.Errorf("session on new port: %s", problem)
+	}
+	requireNotBlocked(t, paths.Host, paths.Connection, &locator, "new port before replan")
 }
 
 // A host whose configured target was removed while a live session still

@@ -138,7 +138,7 @@ func TestEc2ReplacementResumeOriginRejectsArchiveFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = try()
-	if err == nil || !strings.Contains(err.Error(), "failed verification") {
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(refusal.Message(), "No recovery copy could be verified") {
 		t.Fatalf("corrupt mirror fell back to archive: %v", err)
 	}
 }

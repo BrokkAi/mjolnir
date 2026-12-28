@@ -209,8 +209,8 @@ func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) 
 		t.Fatalf("checkpoint = %+v, want %+v", retained.Checkpoint, checkpoint)
 	}
 	public, hasPublic := retained.PublicError()
-	if !hasPublic || !strings.Contains(public, "Retry Suspend") {
-		t.Fatalf("public error = %q (present %v), want a Retry Suspend instruction", public, hasPublic)
+	if !hasPublic || !strings.Contains(public, "Try again to continue") {
+		t.Fatalf("public error = %q (present %v), want a Try again instruction", public, hasPublic)
 	}
 	stillAccepted, present := liveAcceptedSuspend(t, root)
 	if !present || stillAccepted.Operation() != operation {

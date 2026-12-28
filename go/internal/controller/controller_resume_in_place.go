@@ -478,21 +478,19 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		}
 	}
 	var selection *restoreSelection
-	if handoff == nil {
+	var source restoreSource
+	if handoff != nil {
+		source = restoreSourceLegacyArchive{value: *handoff}
+	} else {
 		selected, err := selectRestoreSource(previous, &c.Config, restoreScopeFullRestore, pinnedGeneration)
 		if err != nil {
 			return inPlaceRestorePlan{}, err
 		}
 		selection = &selected
-	}
-	var source restoreSource
-	if handoff != nil {
-		source = restoreSourceLegacyArchive{value: *handoff}
-	} else {
-		source = selection.Source
-	}
-	if _, none := source.(restoreSourceNone); none && selection != nil && len(selection.Failures) != 0 {
-		return inPlaceRestorePlan{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		source, err = selection.intoSource()
+		if err != nil {
+			return inPlaceRestorePlan{}, err
+		}
 	}
 	var verifiedArchive verifiedResumeArchive
 	switch source := source.(type) {

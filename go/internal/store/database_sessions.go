@@ -4963,6 +4963,7 @@ func dismissRecordedFailureWith(connection Queryer, sessionID string, failure co
 // SessionResumeOptions is what a resume may change about the session it
 // restarts. A nil AdditionalMounts or ResourceAllocation is no request.
 type SessionResumeOptions struct {
+	MachineFingerprint    string // Capacity admission for a fresh placement only.
 	RequireVerifiedMirror bool
 	FromHostReplacement   bool
 	AdditionalMounts      *[]core.AdditionalMount

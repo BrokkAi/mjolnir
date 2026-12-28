@@ -100,6 +100,17 @@ func TestRetiredContainersAreChargedToTheHostTheyWereCreatedOn(t *testing.T) {
 	} {
 		record := CheckpointTestSession(id)
 		record.Target, record.ResourceAllocation = created.target, size
+		// Only a has recorded access. The older environment on b must
+		// still be charged by host alone.
+		if created.placement.HostID == "ssh:a" {
+			ssh := core.SshConnection{Host: "a"}
+			settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: ssh})
+			settings.MachineFingerprint = strings.Repeat("a", 64)
+			record.TargetRuntime = &settings
+			target := core.SshTargetFromSshConnection(&ssh)
+			created.placement.Connection = core.StorageConnectionOf(&target)
+			created.placement.MachineFingerprint = settings.MachineFingerprint
+		}
 		state.Sessions.Insert(id, record)
 		want[id] = []core.ContainerCharge{{ContainerPlacement: created.placement, Allocation: size}}
 	}
@@ -130,9 +141,11 @@ func TestRetiredContainerKeepsPendingResizeUntilReclaimed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "controller.sqlite")
 			record := CheckpointTestSession("11111111111111111111111111111111")
-			record.Target = core.TargetLocatorLocalPodman{ContainerID: "one", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			ssh := core.SshConnection{Host: "gateway"}
+			record.Target = core.TargetLocatorSshPodman{Host: ssh.Host, ContainerID: "one", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 			record.ResourceAllocation = dtContainerAllocation(2, 4<<30)
-			runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+			runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: ssh})
+			runtime.MachineFingerprint = strings.Repeat("b", 64)
 			runtime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: tc.applied}
 			record.TargetRuntime = &runtime
 			dtOK(t, SaveSessionTo(path, &record))
@@ -152,15 +165,18 @@ func TestRetiredContainerKeepsPendingResizeUntilReclaimed(t *testing.T) {
 			if len(charges) != 1 {
 				t.Fatalf("retired charges = %+v", charges)
 			}
+			if loaded.TargetRuntime.MachineFingerprint != runtime.MachineFingerprint || charges[0].MachineFingerprint != runtime.MachineFingerprint {
+				t.Fatalf("resize lost the machine identity in the session or retired environment")
+			}
 			if tc.applied != nil {
 				dtEqual(t, charges[0].Allocation, dtContainerAllocation(6, 12<<30))
 			} else {
 				total := core.HostContainerSize{Cpus: 32, MemoryBytes: 64 << 30}
-				pool := core.ComputeHostContainerCapacity(total, true, core.LocalCapacityHostID, nil, nil, nil, charges)
+				pool := core.ComputeHostContainerCapacity(total, true, charges)
 				if !pool.Complete || pool.Committed != (core.HostContainerSize{Cpus: 4}) {
 					t.Errorf("pool capacity = %+v, want only 4 pending CPUs charged", pool)
 				}
-				if core.ComputeHostContainerCapacity(total, false, core.LocalCapacityHostID, nil, nil, nil, charges).Complete {
+				if core.ComputeHostContainerCapacity(total, false, charges).Complete {
 					t.Error("unknown applied RAM was counted as known")
 				}
 			}
@@ -200,7 +216,7 @@ func TestRetiredContainersUseTheirOwnEnvironmentSettings(t *testing.T) {
 	capacity := func() core.HostContainerCapacity {
 		charges := *dtMust(retiredContainerAllocationsWith(connection, record.ID))
 		total := core.HostContainerSize{Cpus: 32, MemoryBytes: 64 << 30}
-		return core.ComputeHostContainerCapacity(total, false, core.LocalCapacityHostID, nil, nil, nil, charges)
+		return core.ComputeHostContainerCapacity(total, false, charges)
 	}
 	if got := capacity(); !got.Complete || got.Committed != (core.HostContainerSize{Cpus: 5, MemoryBytes: 14 << 30}) {
 		t.Fatalf("capacity across environments = %+v", got)

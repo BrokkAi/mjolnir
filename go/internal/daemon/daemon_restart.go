@@ -95,7 +95,9 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 				return nil, err
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
+			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() bool {
+				return control.GrantCommit() || control.isCommitted()
+			}, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})
 			}, state.restartWorker(&loaded, sessionID, control, prepared), state.accountHolds()); err != nil {
 				return nil, err
@@ -444,7 +446,9 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 				return nil, err
 			}
 		}
-		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared), nil); err != nil {
+		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() bool {
+			return control.GrantCommit() || control.isCommitted()
+		}, func() {}, r.restartWorker(&loaded, sessionID, control, prepared), nil); err != nil {
 			return nil, err
 		}
 		if err := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); err != nil {

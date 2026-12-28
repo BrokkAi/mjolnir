@@ -379,7 +379,7 @@ exit 0
 			operation.RecoverySession = &session
 			operation.Phase = core.MovePhaseDestinationStarting
 			requireNoError(t, store.SaveMoveOperation(&operation))
-			if _, restoreErr = controller.resumeSessionForCrossTargetMove(ctx, &operation, core.ProcessExecutor{}); restoreErr != nil {
+			if _, restoreErr = controller.resumeSessionForCrossTargetMove(ctx, &operation, "", core.ProcessExecutor{}); restoreErr != nil {
 				return struct{}{}
 			}
 			destination := *controller.State.Sessions.GetShared(sessionID)

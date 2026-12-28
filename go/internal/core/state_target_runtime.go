@@ -20,6 +20,10 @@ type TargetRuntimeSettings struct {
 	Kind            string           `json:"kind"`
 	Connection      TargetConnection `json:"connection"`
 	ExecutionPolicy ExecutionPolicy  `json:"execution_policy"`
+	// MachineFingerprint identifies the physical SSH host that admitted
+	// this container for capacity accounting. Empty for legacy placements
+	// and when the host identity was unknown at admission.
+	MachineFingerprint string `json:"machine_fingerprint,omitempty"`
 	// Environment is the literal target environment entries. Values that
 	// name a secret live in EnvironmentReferences, never here.
 	Environment map[string]string `json:"environment"`

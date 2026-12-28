@@ -21,7 +21,7 @@ export function isLiveFailureSession(row: SessionRow): boolean {
     row.verdict.needs_person === true;
 }
 
-/** Launch failures from the daemon that have not been dismissed in this client. */
+/** Launch failures from the daemon, minus those dismissed here that the daemon has not yet dropped from its frames. */
 export function visibleLaunchFailures(
   failures: readonly ViewerLaunchFailure[] | undefined,
   dismissed?: Readonly<Record<string, true>>,

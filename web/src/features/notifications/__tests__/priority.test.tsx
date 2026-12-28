@@ -329,6 +329,44 @@ it('dismisses a live launch alert and retains it as historical Activity', () => 
   expect(screen.getByText('Launch failed')).toBeInTheDocument();
 });
 
+it('asks the daemon to dismiss a launch failure once, returns the alert with an error when it refuses, and prunes the local id once a frame omits it', async () => {
+  const failure = { id: 'launch-1', workspace_id: 'w1', error: 'Launch failed', created_at_ms: 1 };
+  let refuse: (error: Error) => void = () => undefined;
+  let accept: () => void = () => undefined;
+  const dispatch = vi.fn((action: ControllerAction): Promise<{ accepted: true }> => action.action !== 'dismiss-launch-failure'
+    ? Promise.resolve({ accepted: true })
+    : new Promise((resolve, reject) => {
+      refuse = reject;
+      accept = () => resolve({ accepted: true });
+    }));
+  useSessionStore.setState({ dispatchAction: dispatch as typeof originalDispatch });
+  install([], []);
+  useSessionStore.setState(state => ({ meta: state.meta ? { ...state.meta, launch_failures: [failure] } : state.meta }));
+  const dismissCalls = () => dispatch.mock.calls.filter(([action]) => action.action === 'dismiss-launch-failure');
+
+  act(() => useSessionStore.getState().dismissLaunchFailure(failure.id));
+  act(() => useSessionStore.getState().dismissLaunchFailure(failure.id));
+  expect(dismissCalls()).toEqual([[{ action: 'dismiss-launch-failure', id: failure.id }]]);
+  expect(hasStartupAttention(useSessionStore.getState())).toBe(false);
+
+  await act(async () => refuse(new Error('daemon unreachable')));
+  await waitFor(() => expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({}));
+  expect(hasStartupAttention(useSessionStore.getState())).toBe(true);
+  expect(useUiStore.getState().toasts.map(toast => [toast.kind, toast.text])).toEqual([
+    ['error', 'Could not dismiss launch failure: daemon unreachable'],
+  ]);
+
+  act(() => useSessionStore.getState().dismissLaunchFailure(failure.id));
+  expect(dismissCalls()).toHaveLength(2);
+  await act(async () => accept());
+  expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({ [failure.id]: true });
+  expect(useUiStore.getState().toasts).toHaveLength(1);
+  act(() => useSessionStore.getState().applySnapshot(snapshot([row, other], {
+    sequence: 2, meta: { priority_notifications: priorityNotifications([]), priority_activity: priorityActivity([]) },
+  })));
+  expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({});
+});
+
 it('shows an inert skeleton while a decision body streams without clearing its draft', () => {
   const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
   useUiStore.getState().setDecisionDraft('d1', { draft: 'keep me', selected: null, pending: null, error: null });
