@@ -1113,7 +1113,8 @@ func honorSSHCommand(
 	command *GitCommand,
 	lookup func(GitCommandRunner, string, [][2]string) (*string, error),
 ) error {
-	env, err := core.ForwardGitSSHCommand(command.Env, func() (*string, error) {
+	sys, _ := runner.(SystemGit)
+	env, err := core.ForwardGitSSHCommandIn(sys.Env, command.Env, func() (*string, error) {
 		return lookup(runner, repository, command.Env)
 	})
 	command.Env = env

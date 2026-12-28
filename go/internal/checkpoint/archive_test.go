@@ -5472,3 +5472,25 @@ func TestSystemGitSessionEnvironment(t *testing.T) {
 		t.Fatal("lost caller askpass preference")
 	}
 }
+
+func TestSystemGitSSHUsesRunnerEnvironment(t *testing.T) {
+	t.Setenv("GIT_SSH_COMMAND", "host")
+	for _, key := range []string{"GIT_SSH_COMMAND", "GIT_SSH", ""} {
+		runner := SystemGit{Env: map[string]string{}}
+		if key != "" {
+			runner.Env[key] = "target"
+		}
+		cmd := &GitCommand{}
+		err := honorSSHCommand(runner, "", cmd, func(GitCommandRunner, string, [][2]string) (*string, error) { return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == "" {
+			if !slices.Contains(cmd.Env, [2]string{"GIT_SSH_COMMAND", core.NonInteractiveGitSSHCommand}) {
+				t.Fatalf("inherited host override: %v", cmd.Env)
+			}
+		} else if len(cmd.Env) != 0 {
+			t.Fatalf("overrode target %s: %v", key, cmd.Env)
+		}
+	}
+}

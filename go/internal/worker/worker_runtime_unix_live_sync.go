@@ -17,7 +17,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,13 +160,9 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		}
 	}
 	// Every Git command of the capture ends when ctx does.
-	var gitRunner checkpoint.SystemGit
-	if slices.ContainsFunc(repositories, func(repo core.SyncRepository) bool { return !repo.Borrowed }) {
-		gitRunner, err = liveSyncGitRunner(ctx, root, prepared.directory, &launch)
-		if err != nil {
-			return nil, err
-		}
-	}
+	runnerForSync := sync.OnceValues(func() (checkpoint.SystemGit, error) {
+		return liveSyncGitRunner(ctx, root, prepared.directory, &launch)
+	})
 	git := []core.RepositoryGitCapture{}
 	for _, repository := range repositories {
 		if err := ctx.Err(); err != nil {
@@ -195,7 +190,12 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			// directory inside it.
 			var snapshot checkpoint.WorkspaceSnapshot
 			captured := false
-			checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(gitRunner, captureRoot)
+			gitRunner, captureErr := runnerForSync()
+			var checkout string
+			var subdirectory *string
+			if captureErr == nil {
+				checkout, subdirectory, captureErr = checkpoint.CheckoutLocation(gitRunner, captureRoot)
+			}
 			if captureErr == nil {
 				var originOverride *string
 				required := false
@@ -431,15 +431,20 @@ func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePaylo
 // Use the same target settings and published Git setup as branch export.
 func liveSyncGitRunner(ctx context.Context, root, stagingDir string, launch *core.WorkerLaunchConfig) (checkpoint.SystemGit, error) {
 	env := core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS(), launch.TargetEnvironment)
+	RemovePrivateLaunchSettings(env)
 	_, err := AttachSessionGitEnvironment(root, env, launch.NoGithubCredentials)
 	if err == nil {
 		return checkpoint.SystemGit{Context: ctx, Env: env}, nil
 	}
 	level := slog.LevelWarn
-	if errors.Is(err, os.ErrNotExist) {
+	absent := errors.Is(err, os.ErrNotExist) && gitSetupAbsent(root)
+	if absent {
 		level = slog.LevelDebug
 	}
 	if !launch.NoGithubCredentials {
+		if !absent {
+			return checkpoint.SystemGit{}, err
+		}
 		slog.Log(ctx, level, "could not attach session Git environment for live sync; continuing with worker environment", "error", err)
 		return checkpoint.SystemGit{Context: ctx}, nil
 	}

@@ -1676,9 +1676,21 @@ const NonInteractiveGitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecki
 // Unlike UnattendedNetworkGit we need the value even if GIT_SSH is set,
 // because core.sshCommand takes precedence over that executable.
 func ForwardGitSSHCommand(env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
+	return ForwardGitSSHCommandIn(nil, env, lookup)
+}
+
+// ForwardGitSSHCommandIn uses the Git runner's environment, inheriting the
+// process environment only when base is nil.
+func ForwardGitSSHCommandIn(base map[string]string, env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
 	has := func(key string) bool {
-		_, inherited := os.LookupEnv(key)
-		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return pair[0] == key })
+		var inherited bool
+		if base == nil {
+			_, inherited = os.LookupEnv(key)
+		} else {
+			_, inherited = LookupEnvironmentForTarget(base, key, ThisMachineOS())
+		}
+		matches := gitEnvKey(key)
+		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return matches(pair[0]) })
 	}
 	if has("GIT_SSH_COMMAND") {
 		return env, nil

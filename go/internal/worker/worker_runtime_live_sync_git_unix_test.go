@@ -5,9 +5,12 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -56,13 +59,17 @@ done
 		t.Fatal(err)
 	}
 	runtimeRelayWriteFile(t, filepath.Join(root, "launch.json"), launch)
-	for _, token := range []string{"first", "rotated"} {
+	testSupportGit(repo, "remote", "add", "origin", "session://github.com/project")
+	for _, token := range []string{"first", "rotated", "periodic"} {
 		t.Run(token, func(t *testing.T) {
 			if _, err := core.WriteGithubToken(filepath.Join(root, "github-token"), []byte(token)); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("EXPECTED_TOKEN", token)
 			repos := []core.SyncRepository{{Checkout: repo, Primary: true, AcceptedOrigin: core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: "session://github.com/project"}}}
+			if token == "periodic" {
+				repos[0].AcceptedOrigin = core.AcceptedOrigin{}
+			}
 			lock := &sync.Mutex{}
 			lock.Lock()
 			prepared, response, err := prepareLiveSync(t.Context(), root, nil, repos, nil, core.SyncWorkerFields{}, nil, newLiveSyncPermit(lock))
@@ -78,7 +85,7 @@ done
 			if err := json.Unmarshal(data, &metadata); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(metadata.Prerequisites, base) || bytes.Contains(data, []byte("Accepted origin was unreachable")) || prepared.paths["git/pack"] == "" {
+			if metadata.RemoteRefsStale || !slices.Contains(metadata.Prerequisites, base) || bytes.Contains(data, []byte("Accepted origin was unreachable")) || prepared.paths["git/pack"] == "" {
 				t.Fatalf("expected delta against %s: %s", base, data)
 			}
 		})
@@ -91,15 +98,30 @@ func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
 	testSupportGit(repo, "init", "-b", "main")
 	const header = "http.https://github.com/org/repo.extraheader"
 	testSupportGit(repo, "config", header, "host-header")
-	runner, err := liveSyncGitRunner(t.Context(), root, stage, &core.WorkerLaunchConfig{NoGithubCredentials: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The final value resets any headers set by the repository.
-	for key, want := range map[string]string{header: "", "core.sshCommand": sshCommandFor(filepath.Join(stage, "git-setup", "bin"))} {
-		got, err := runner.Run(repo, &checkpoint.GitCommand{Arguments: []string{"config", "--get", key}})
-		if err != nil || got.Status != 0 || string(got.Stdout) != want+"\n" {
-			t.Fatalf("%s: got %q, want %q: %v %s", key, got.Stdout, want, err, got.Stderr)
+	for _, broken := range []bool{false, true} {
+		if broken {
+			if err := ConfigureGitSetupGeneration(root, core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), nil, nil, true); err != nil {
+				t.Fatal(err)
+			}
+			setup, err := currentGitSetupPath(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(launcherPath(newGithubCliPaths(setup).bin, launcherGitSSH)); err != nil {
+				t.Fatal(err)
+			}
+			stage = t.TempDir()
+		}
+		runner, err := liveSyncGitRunner(t.Context(), root, stage, &core.WorkerLaunchConfig{NoGithubCredentials: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The final value resets any headers set by the repository.
+		for key, want := range map[string]string{header: "", "core.sshCommand": sshCommandFor(filepath.Join(stage, "git-setup", "bin"))} {
+			got, err := runner.Run(repo, &checkpoint.GitCommand{Arguments: []string{"config", "--get", key}})
+			if err != nil || got.Status != 0 || string(got.Stdout) != want+"\n" {
+				t.Fatalf("%s: got %q, want %q: %v %s", key, got.Stdout, want, err, got.Stderr)
+			}
 		}
 	}
 	launch, err := json.Marshal(map[string]any{
@@ -137,6 +159,39 @@ func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
 		}
 		if _, err := os.Stat(setup); !os.IsNotExist(err) {
 			t.Fatalf("setup survived release=%t: %v", release, err)
+		}
+	}
+}
+
+func TestLiveSyncGitPrivateSettings(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := map[string]string{"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\n")
+	for _, key := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath}, core.JevPrivateEnvironment...) {
+		target[key] = "target"
+		t.Setenv(key, "ambient")
+		script.WriteString("if printenv " + key + " >/dev/null; then exit 99; fi\n")
+	}
+	script.WriteString("exec " + core.PosixQuote(git) + " \"$@\"\n")
+	core.InstallFakeCommand(bin, "git", script.String())
+	for _, attached := range []bool{false, true} {
+		if attached {
+			if err := ConfigureGitSetupGeneration(root, maps.Clone(target), nil, nil, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runner, err := liveSyncGitRunner(t.Context(), root, t.TempDir(), &core.WorkerLaunchConfig{NoGithubCredentials: !attached, TargetEnvironment: target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := runner.Run(root, &checkpoint.GitCommand{Arguments: []string{"--version"}})
+		if err != nil || got.Status != 0 {
+			t.Fatalf("attached=%t: git status %d: %v %s", attached, got.Status, err, got.Stderr)
 		}
 	}
 }
