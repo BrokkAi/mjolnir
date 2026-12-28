@@ -422,50 +422,50 @@ func TestAStopOnARecordLeftMidCloseRoutesToRecovery(t *testing.T) {
 	for _, mid := range []core.SessionState{core.SessionStateClosing, core.SessionStateDestroying} {
 		session := runtimeTestSession("session", "workspace", mid)
 		session.Target = target()
-		if got := daemonCloseRoute(&session, true); got != closeRouteRecoverInterrupted {
+		if got := controller.CloseRouteFor(&session, true); got != controller.CloseRouteRecoverInterrupted {
 			t.Errorf("%s with a target: route = %v, want RecoverInterrupted", mid, got)
 		}
 		// Without a target there is nothing left for recovery to finish, and
 		// nothing to checkpoint either: the close settles instead of waiting
 		// on a relay that does not exist.
 		session.Target = nil
-		if got := daemonCloseRoute(&session, true); got != closeRouteSettleWithoutCheckpoint {
+		if got := controller.CloseRouteFor(&session, true); got != controller.CloseRouteSettleWithoutCheckpoint {
 			t.Errorf("%s without a target: route = %v, want SettleWithoutCheckpoint", mid, got)
 		}
 	}
 
 	running := runtimeTestSession("session", "workspace", core.SessionStateRunning)
 	running.Target = target()
-	if got := daemonCloseRoute(&running, true); got != closeRouteGraceful {
+	if got := controller.CloseRouteFor(&running, true); got != controller.CloseRouteGraceful {
 		t.Errorf("running: route = %v, want Graceful", got)
 	}
 
 	// A session wedged in provisioning has no harness state and no relay, with
 	// or without the container it managed to create (#1059).
 	provisioning := runtimeTestSession("session", "workspace", core.SessionStateProvisioning)
-	if got := daemonCloseRoute(&provisioning, true); got != closeRouteSettleWithoutCheckpoint {
+	if got := controller.CloseRouteFor(&provisioning, true); got != controller.CloseRouteSettleWithoutCheckpoint {
 		t.Errorf("provisioning: route = %v, want SettleWithoutCheckpoint", got)
 	}
 	provisioning.Target = target()
-	if got := daemonCloseRoute(&provisioning, true); got != closeRouteSettleWithoutCheckpoint {
+	if got := controller.CloseRouteFor(&provisioning, true); got != controller.CloseRouteSettleWithoutCheckpoint {
 		t.Errorf("provisioning with a target: route = %v, want SettleWithoutCheckpoint", got)
 	}
 
 	// The same session once startup reconciliation has failed it (#1070).
 	failed := runtimeTestSession("session", "workspace", core.SessionStateError)
-	if got := daemonCloseRoute(&failed, true); got != closeRouteSettleWithoutCheckpoint {
+	if got := controller.CloseRouteFor(&failed, true); got != controller.CloseRouteSettleWithoutCheckpoint {
 		t.Errorf("failed: route = %v, want SettleWithoutCheckpoint", got)
 	}
 	// A failed session that still names its target keeps a workspace worth
 	// checkpointing, so it takes the graceful close.
 	failedWithTarget := failed
 	failedWithTarget.Target = target()
-	if got := daemonCloseRoute(&failedWithTarget, true); got != closeRouteGraceful {
+	if got := controller.CloseRouteFor(&failedWithTarget, true); got != controller.CloseRouteGraceful {
 		t.Errorf("failed with a target: route = %v, want Graceful", got)
 	}
 	// Every child takes the ownership-aware close, including recovery of an
 	// interrupted teardown; none needs its parent's workspace checkpoint.
-	if got := daemonCloseRoute(&failedWithTarget, false); got != closeRouteBorrower {
+	if got := controller.CloseRouteFor(&failedWithTarget, false); got != controller.CloseRouteBorrower {
 		t.Errorf("failed child with a target: route = %v, want Borrower", got)
 	}
 	for _, childState := range []core.SessionState{
@@ -479,17 +479,17 @@ func TestAStopOnARecordLeftMidCloseRoutesToRecovery(t *testing.T) {
 	} {
 		child := running
 		child.State = childState
-		if got := daemonCloseRoute(&child, false); got != closeRouteBorrower {
+		if got := controller.CloseRouteFor(&child, false); got != controller.CloseRouteBorrower {
 			t.Errorf("%s child: route = %v, want Borrower", childState, got)
 		}
 	}
 
 	stopped := runtimeTestSession("session", "workspace", core.SessionStateStopped)
-	if got := daemonCloseRoute(&stopped, true); got != closeRouteDone {
+	if got := controller.CloseRouteFor(&stopped, true); got != controller.CloseRouteDone {
 		t.Errorf("stopped: route = %v, want Done", got)
 	}
 	stopped.Target = target()
-	if got := daemonCloseRoute(&stopped, true); got != closeRouteDeferredCleanup {
+	if got := controller.CloseRouteFor(&stopped, true); got != controller.CloseRouteDeferredCleanup {
 		t.Errorf("stopped with a target: route = %v, want DeferredCleanup", got)
 	}
 }

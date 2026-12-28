@@ -429,7 +429,7 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 			t.Errorf("not the session's worker: %s", line)
 		}
 		if !installed {
-			return core.CommandOutput{Status: 1, Stderr: []byte("The system cannot find the path specified.\r\n")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
 		output, err := answer(command)
 		if err != nil {
