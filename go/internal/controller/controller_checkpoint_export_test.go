@@ -659,13 +659,20 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 	requireNoError(t, repair.Close())
 	// Export only consumes Git and must tolerate corrupt worker fields.
 	requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), []byte("corrupt"), 0o666))
-	exported, archive, err := controller.CheckpointForExport(&record, guard)
+	record.State = core.SessionStateLost
+	source, err := controller.CheckpointForExport(&record, guard)
 	requireNoError(t, err)
-	if archive != nil {
-		defer archive.Close()
+	stored, ok := source.(ExportSourceStoredCopy)
+	if !ok {
+		t.Fatalf("lost session export selected %T", source)
 	}
+	exported := stored.Checkpoint
+	defer exported.Archive.Close()
 	guard.Release()
-	exportedBundle, err := ExportCheckpointBundle(&exported, core.ProcessExecutor{}, nil)
+	if got, want := exported.Notice.English(), "This export uses the recovery copy from "+generation.PublishedAt+". Later work may be missing."; got != want {
+		t.Fatalf("notice = %q, want %q", got, want)
+	}
+	exportedBundle, err := ExportCheckpointBundle(&exported.Record, core.ProcessExecutor{}, nil)
 	requireNoError(t, err)
 	commits, _ := importExportBundle(t, &fixture, exportedBundle.Bytes)
 	if !slices.Contains(commits, store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})) {

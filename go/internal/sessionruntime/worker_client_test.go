@@ -5706,7 +5706,7 @@ func TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt(t *testing.T)
 		var preempted func() bool
 		switch holderCase {
 		case "review":
-			reservation, err := gate.ReserveWhenIdle(ctx, SessionID)
+			reservation, err := gate.ReserveWhenIdle(ctx, SessionID, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -6077,7 +6077,7 @@ func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.
 			client := duplexRelayClient(controller, SessionID)
 			cancelled, cancelWork := context.WithCancel(context.Background())
 			defer cancelWork()
-			progress, messages := async.NewWatch[*[]l10n.Message](nil)
+			progress, messages := async.NewWatch(AdoptionWait{})
 			client.SetAdoptionWaitProgress(progress)
 			release := make(chan struct{})
 			peer := make(chan error, 1)
@@ -6123,7 +6123,7 @@ func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.
 				t.Fatal(err)
 			}
 			blockers := messages.BorrowAndUpdate()
-			if blockers == nil || len(*blockers) != 1 || (*blockers)[0].In(l10n.For("fr")) != "la fin de l'outil de premier plan test" {
+			if !blockers.WorkerIdle || len(blockers.Blockers) != 1 || blockers.Blockers[0].In(l10n.For("fr")) != "la fin de l'outil de premier plan test" {
 				t.Fatalf("blockers: %v", blockers)
 			}
 			time.Sleep(relayRPCTimeout * 4)
@@ -7169,13 +7169,13 @@ for line in sys.stdin:
 	if err := client.CacheAttachments(ctx, []core.AttachmentRef{recoveredImage}, []core.FileAttachmentRef{recoveredFile}); err != nil {
 		t.Fatal(err)
 	}
-	progress, observed := async.NewWatch[*[]l10n.Message](nil)
+	progress, observed := async.NewWatch(AdoptionWait{})
 	client.SetAdoptionWaitProgress(progress)
 	_, err = client.LiveSessionBaseline(ctx)
 	if err == nil {
 		t.Fatal("an undecodable baseline was accepted")
 	}
-	if blockers := observed.Borrow(); blockers == nil || len(*blockers) != 1 || (*blockers)[0].In(l10n.For("fr")) != "held-turn" {
+	if blockers := observed.Borrow(); !blockers.WorkerIdle || len(blockers.Blockers) != 1 || blockers.Blockers[0].In(l10n.For("fr")) != "held-turn" {
 		t.Fatalf("blockers: %v", blockers)
 	}
 	if !strings.Contains(err.Error(), "decode live recovery baseline") {

@@ -76,7 +76,7 @@ type ClaudeEnvironmentAuthKind int
 
 const (
 	ClaudeEnvironmentAuthToken ClaudeEnvironmentAuthKind = iota
-	ClaudeEnvironmentAuthBedrock
+	ClaudeEnvironmentAuthAWS
 	ClaudeEnvironmentAuthExternalProvider
 )
 
@@ -88,13 +88,15 @@ type ClaudeEnvironmentAuth struct {
 	// in ClaudeTokenVariables order, for ClaudeEnvironmentAuthToken.
 	Tokens []string
 	// Switch is the cloud provider switch that selected the provider, for
-	// ClaudeEnvironmentAuthBedrock and ClaudeEnvironmentAuthExternalProvider,
+	// ClaudeEnvironmentAuthAWS and ClaudeEnvironmentAuthExternalProvider,
 	// and CLAUDE_CODE_USE_GATEWAY for a ClaudeEnvironmentAuthToken in gateway
 	// mode.
 	Switch string
 	// Provider is the cloud provider's name as a person reads it, for
 	// ClaudeEnvironmentAuthExternalProvider.
 	Provider string
+	// AWS describes the selected provider for ClaudeEnvironmentAuthAWS.
+	AWS AuthSchemeAws
 }
 
 // ClaudeEnvironmentAuthFrom is ClaudeEnvironmentAuthFromForTarget for a
@@ -113,11 +115,11 @@ func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironment
 // Measured with `claude auth status --json` and `claude -p`, one and two
 // switches at a time (#2705).
 var claudeCloudProviders = []ClaudeEnvironmentAuth{
-	{Kind: ClaudeEnvironmentAuthBedrock, Switch: "CLAUDE_CODE_USE_BEDROCK"},
+	{Kind: ClaudeEnvironmentAuthAWS, Switch: "CLAUDE_CODE_USE_BEDROCK", AWS: bedrock},
 	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_FOUNDRY", Provider: "Microsoft Foundry"},
-	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_AWS", Provider: "Claude Platform on AWS"},
+	{Kind: ClaudeEnvironmentAuthAWS, Switch: "CLAUDE_CODE_USE_ANTHROPIC_AWS", AWS: anthropicAWS},
 	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", Provider: "Claude Platform on Google Cloud"},
-	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_MANTLE", Provider: "Amazon Bedrock (Mantle)"},
+	{Kind: ClaudeEnvironmentAuthAWS, Switch: "CLAUDE_CODE_USE_MANTLE", AWS: mantle},
 	{Kind: ClaudeEnvironmentAuthExternalProvider, Switch: "CLAUDE_CODE_USE_VERTEX", Provider: "Google Vertex AI"},
 }
 
@@ -127,6 +129,18 @@ var ClaudeCloudProviderVariables = func() []string {
 	names := make([]string, 0, len(claudeCloudProviders))
 	for _, provider := range claudeCloudProviders {
 		names = append(names, provider.Switch)
+	}
+	return names
+}()
+
+// ClaudeAWSAPIKeyVariables are the keys print compaction may inherit.
+// Each invocation receives only its selected provider's key.
+var ClaudeAWSAPIKeyVariables = func() []string {
+	var names []string
+	for _, provider := range claudeCloudProviders {
+		if provider.Kind == ClaudeEnvironmentAuthAWS && !slices.Contains(names, provider.AWS.APIKey) {
+			names = append(names, provider.AWS.APIKey)
+		}
 	}
 	return names
 }()
@@ -1409,8 +1423,8 @@ func LoginCommand(profile *HarnessProfile, sites []SessionSite) (string, []strin
 		return "", nil, fmt.Errorf("this profile authenticates with the %s API key, from its `environment` entry, a runtime's environment or the environment Mjolnir started with, so it has no interactive login", scheme.EnvKey)
 	case AuthSchemeInlineApiKey:
 		return "", nil, errors.New("this profile inlines its provider API key in its Codex `config.toml`, so it has no interactive login")
-	case AuthSchemeAwsCredentialChain:
-		return "", nil, errors.New("this profile authenticates with the AWS credential chain, so it has no interactive login")
+	case AuthSchemeAws:
+		return "", nil, fmt.Errorf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
 	case AuthSchemeCloudProvider:
 		return "", nil, fmt.Errorf("this profile authenticates with %s, so it has no interactive login", scheme.Provider)
 	case AuthSchemeNoAuthentication:

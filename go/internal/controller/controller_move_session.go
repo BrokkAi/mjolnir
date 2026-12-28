@@ -168,8 +168,8 @@ func (InPlaceMoveReconciliationFailedAfterCommit) isInPlaceMoveReconciliation() 
 func (InPlaceMoveReconciliationNeedsRepair) isInPlaceMoveReconciliation()       {}
 
 type committedReloadFailure struct {
-	message    string
-	awsProfile *string
+	message string
+	aws     core.WorkerAWS
 }
 
 // Static Move safety refusals that may be written to the worker's quota journal.

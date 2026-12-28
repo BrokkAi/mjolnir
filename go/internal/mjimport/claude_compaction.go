@@ -99,7 +99,6 @@ var claudeCloudHostVariables = []string{
 	"AWS_ACCESS_KEY_ID",
 	"AWS_SECRET_ACCESS_KEY",
 	"AWS_SESSION_TOKEN",
-	"AWS_BEARER_TOKEN_BEDROCK",
 	"AWS_ROLE_ARN",
 	"AWS_WEB_IDENTITY_TOKEN_FILE",
 	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
@@ -117,23 +116,10 @@ var claudeCloudHostVariables = []string{
 	"ANTHROPIC_FOUNDRY_BASE_URL",
 }
 
-// claudeAWSIdentityVariables are the AWS variables that decide who a
-// request runs as. A profile that sets any of them keeps its own identity:
-// the host's are not mixed in.
-var claudeAWSIdentityVariables = []string{
-	"AWS_PROFILE",
-	"AWS_DEFAULT_PROFILE",
-	"AWS_ACCESS_KEY_ID",
-	"AWS_SECRET_ACCESS_KEY",
-	"AWS_SESSION_TOKEN",
-	"AWS_BEARER_TOKEN_BEDROCK",
-	"AWS_ROLE_ARN",
-	"AWS_WEB_IDENTITY_TOKEN_FILE",
-	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-	"AWS_CONTAINER_CREDENTIALS_FULL_URI",
-}
+// Named profiles still need the host's AWS files and SSO cache.
+var claudeAWSSelectors = []string{"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ROLE_ARN"}
 
-// claudeAWSSettingVariables are the other AWS settings a Bedrock request
+// claudeAWSSettingVariables are the other AWS settings an AWS request
 // takes from the host unless the profile sets them.
 var claudeAWSSettingVariables = []string{
 	"AWS_REGION",
@@ -166,13 +152,12 @@ var claudeFoundryVariables = []string{
 	"ANTHROPIC_FOUNDRY_BASE_URL",
 }
 
-// claudeStaticAWSCredentials are credentials a Bedrock profile sets itself
+// claudeStaticAWSCredentials are credentials an AWS profile sets itself
 // instead of signing in through the AWS SSO token cache.
 var claudeStaticAWSCredentials = []string{
 	"AWS_ACCESS_KEY_ID",
 	"AWS_SECRET_ACCESS_KEY",
 	"AWS_SESSION_TOKEN",
-	"AWS_BEARER_TOKEN_BEDROCK",
 	"AWS_WEB_IDENTITY_TOKEN_FILE",
 	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
 	"AWS_CONTAINER_CREDENTIALS_FULL_URI",
@@ -351,7 +336,10 @@ func claudeReadNativeLogin(ctx context.Context, profile *core.HarnessProfile) ([
 // claudePrepareAuth is how one profile authenticates a request, or why it
 // cannot.
 func claudePrepareAuth(ctx context.Context, profile *core.HarnessProfile, environment map[string]string) (claudeAuth, error) {
-	if _, ok := core.ClaudeEnvironmentAuthFrom(environment); ok {
+	if auth, ok := core.ClaudeEnvironmentAuthFrom(environment); ok {
+		if auth.Kind == core.ClaudeEnvironmentAuthAWS && auth.AWS.MissingWorkspace(environment, core.ThisMachineOS()) {
+			return claudeAuth{}, fmt.Errorf("%s requires %s", auth.AWS.Provider, auth.AWS.Workspace)
+		}
 		return claudeAuthEnvironment, nil
 	}
 	bytes, err := claudeReadNativeLogin(ctx, profile)
@@ -396,7 +384,7 @@ func claudeHostFile(host map[string]string, relativeTo string, path string) (str
 	return joined, claudeIsFile(joined)
 }
 
-// claudeCloudEnvironment is what a Bedrock, Vertex, Claude Platform on Google
+// claudeCloudEnvironment is what an AWS, Vertex, Claude Platform on Google
 // Cloud, or Foundry profile needs
 // from the host and does not set itself. Anything the profile sets wins,
 // and a profile that names an AWS identity keeps it whole.
@@ -436,28 +424,27 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 	}
 	auth, ok := core.ClaudeEnvironmentAuthFrom(profile)
 	switch {
-	case ok && auth.Kind == core.ClaudeEnvironmentAuthBedrock:
-		ownIdentity := false
-		for _, name := range claudeAWSIdentityVariables {
-			if _, set := profile[name]; set {
-				ownIdentity = true
-			}
-		}
-		var names []string
-		if !ownIdentity {
-			names = append(names, claudeAWSIdentityVariables...)
-		}
-		names = append(names, claudeAWSSettingVariables...)
-		for _, name := range names {
+	case ok && auth.Kind == core.ClaudeEnvironmentAuthAWS:
+		for _, name := range claudeAWSSettingVariables {
 			if value, set := host[name]; set {
 				forward(name, value)
 			}
 		}
-		for _, entry := range [][2]string{
+		access := claudeHostAWSAccess(profile, auth.AWS)
+		if !access.files {
+			break
+		}
+		// Keep both paths visible in the empty HOME so the AWS SDK can
+		// resolve the selected profile and decide credential precedence.
+		files := [][2]string{
 			{"AWS_SHARED_CREDENTIALS_FILE", "credentials"},
 			{"AWS_CONFIG_FILE", "config"},
-		} {
+		}
+		for _, entry := range files {
 			name, file := entry[0], entry[1]
+			if _, set := core.LookupEnvironmentForTarget(profile, name, core.ThisMachineOS()); set {
+				continue
+			}
 			path, set := host[name]
 			if !set {
 				if path, set = claudeHostFile(host, "HOME", ".aws/"+file); !set {
@@ -466,6 +453,13 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 			}
 			if claudeIsFile(path) {
 				forward(name, path)
+			}
+		}
+		if access.inheritIdentity {
+			for _, name := range slices.Concat(claudeAWSSelectors, claudeStaticAWSCredentials, []string{auth.AWS.APIKey}) {
+				if value, set := host[name]; set {
+					forward(name, value)
+				}
 			}
 		}
 	case ok && auth.Kind == core.ClaudeEnvironmentAuthExternalProvider:
@@ -490,17 +484,43 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 	return forwarded
 }
 
-// claudeSSOCacheSource is the host's AWS SSO token cache, for a Bedrock
-// profile that signs in through it rather than with credentials of its own.
-// The request's empty `HOME` hides it otherwise.
+type claudeAWSAccess struct {
+	files, sso, inheritIdentity bool
+}
+
+func claudeHostAWSAccess(profile map[string]string, aws core.AuthSchemeAws) claudeAWSAccess {
+	target := core.ThisMachineOS()
+	if aws.SkipsAuth(profile, target) || aws.MissingWorkspace(profile, target) {
+		return claudeAWSAccess{}
+	}
+	access := claudeAWSAccess{files: true, sso: true, inheritIdentity: true}
+	for _, name := range slices.Concat(claudeStaticAWSCredentials, []string{aws.APIKey}) {
+		if name == "" {
+			continue
+		}
+		if value, set := core.LookupEnvironmentForTarget(profile, name, target); set {
+			// Even a cleared credential rules out mixing in host keys.
+			access.inheritIdentity = false
+			if strings.TrimSpace(value) != "" {
+				access.sso = false
+			}
+		}
+	}
+	for _, name := range slices.Concat(claudeAWSSelectors, []string{"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}) {
+		if _, set := core.LookupEnvironmentForTarget(profile, name, target); set {
+			access.inheritIdentity = false
+		}
+	}
+	return access
+}
+
 func claudeSSOCacheSource(host map[string]string, profile map[string]string) (string, bool) {
-	if auth, ok := core.ClaudeEnvironmentAuthFrom(profile); !ok || auth.Kind != core.ClaudeEnvironmentAuthBedrock {
+	auth, ok := core.ClaudeEnvironmentAuthFrom(profile)
+	if !ok || auth.Kind != core.ClaudeEnvironmentAuthAWS {
 		return "", false
 	}
-	for _, name := range claudeStaticAWSCredentials {
-		if _, set := profile[name]; set {
-			return "", false
-		}
+	if !claudeHostAWSAccess(profile, auth.AWS).sso {
+		return "", false
 	}
 	home := host["HOME"]
 	if home == "" {
@@ -617,7 +637,7 @@ func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Confi
 		}
 		_, ownModel := environment["ANTHROPIC_MODEL"]
 		auth, hasAuth := core.ClaudeEnvironmentAuthFrom(environment)
-		cloud := hasAuth && (auth.Kind == core.ClaudeEnvironmentAuthBedrock || auth.Kind == core.ClaudeEnvironmentAuthExternalProvider)
+		cloud := hasAuth && (auth.Kind == core.ClaudeEnvironmentAuthAWS || auth.Kind == core.ClaudeEnvironmentAuthExternalProvider)
 		chooseModel := !ownModel && !cloud
 		// The alias we request has a 200k-token window whatever the
 		// profile's own sessions use; otherwise trust the profile.
@@ -657,7 +677,7 @@ func newClaudePrintCompactionBackend(ctx context.Context, cli string, host map[s
 	// out of this object.
 	kept := map[string]string{}
 	for name, value := range host {
-		if slices.Contains(claudeInheritedHostVariables, name) || slices.Contains(claudeCloudHostVariables, name) {
+		if slices.Contains(claudeInheritedHostVariables, name) || slices.Contains(claudeCloudHostVariables, name) || slices.Contains(core.ClaudeAWSAPIKeyVariables, name) {
 			kept[name] = value
 		}
 	}
