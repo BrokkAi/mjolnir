@@ -5,13 +5,19 @@
 
 package workerstaging
 
-import "os"
+import (
+	"os"
 
-// profileArchiveSpool creates a file in the temporary directory that has no
-// name: it is unlinked as soon as it is open, so nothing is left behind when
-// it closes.
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// profileArchiveSpool unlinks the spool before any private data is written.
 func profileArchiveSpool() (*os.File, error) {
-	file, err := os.CreateTemp("", ".tmp")
+	parent, prefix, err := core.SecretStagingPrefix()
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(parent, prefix)
 	if err != nil {
 		return nil, err
 	}

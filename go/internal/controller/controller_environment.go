@@ -1351,6 +1351,10 @@ func (c *Controller) ConfirmedTargetMissing(ctx context.Context, sessionID strin
 	if err != nil || terminated {
 		return terminated, err
 	}
+	return c.confirmedContainerMissing(ctx, sessionID, executor)
+}
+
+func (c *Controller) confirmedContainerMissing(ctx context.Context, sessionID string, executor core.CommandExecutor) (bool, error) {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil || core.IsBorrowed(&backend) {
 		return false, err
