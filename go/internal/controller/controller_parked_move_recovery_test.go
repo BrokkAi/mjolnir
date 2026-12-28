@@ -630,3 +630,106 @@ func TestParkedMoveFailureSettlementPreservesConfirmedTargetLoss(t *testing.T) {
 		}
 	})
 }
+
+func TestInterruptedParkedMoveFinalizer(t *testing.T) {
+	for _, event := range []string{"target loss", "activation", "replacement"} {
+		for _, order := range []string{"before", "after"} {
+			t.Run(order+" "+event, func(t *testing.T) {
+				eachParkedRole(t, func(t *testing.T, topLevel bool) {
+					move := interruptParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+					id := move.source.ID
+					observed := move.controller.State.Sessions.Index(id).UpdatedAt
+					const detail = "destination target disappeared during boot"
+					const disconnect = "temporary readiness disconnect"
+					settle := func() {
+						switch event {
+						case "target loss":
+							t.Helper()
+							_, marked, err := store.MarkSessionTargetMissingIfCurrent(id, detail, now(), observed)
+							requireNoError(t, err)
+							if !marked {
+								t.Fatal("interruption invalidated the target observation")
+							}
+						case "activation":
+							intent, err := store.LoadWorkerRestart(id)
+							requireNoError(t, err)
+							owner, err := store.WorkerTestPermit(context.Background(), id, "activate parked Move")
+							requireNoError(t, err)
+							defer owner.Release()
+							_, err = store.ActivateWorkerRestart(owner.ScopeBlocking(context.Background()), id, intent.OperationID, &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
+							requireNoError(t, err)
+						case "replacement":
+							next := move.operation
+							next.OperationID = "replacement"
+							requireNoError(t, store.SaveMoveOperation(&next))
+						}
+					}
+					if order == "after" {
+						settle()
+					}
+					before, err := store.LoadSessionRecord(id)
+					requireNoError(t, err)
+					saved, err := store.LoadMoveOperation(id)
+					requireNoError(t, err)
+					notices, err := store.LoadSessionNotices(id)
+					requireNoError(t, err)
+					stale := move.operation
+					stale.CancellationRequested = true
+					got, err := move.controller.FinishMoveResult(&stale, async.Result[struct{}]{Err: errors.New(disconnect)}, move.executor)
+					if order == "after" && event == "replacement" {
+						if err == nil {
+							t.Errorf("accepted obsolete Move: %+v", got)
+						}
+					} else {
+						requireNoError(t, err)
+					}
+					after, err := store.LoadSessionRecord(id)
+					requireNoError(t, err)
+					if after.UpdatedAt != before.UpdatedAt || !reflect.DeepEqual(after.LastError, before.LastError) {
+						t.Errorf("session changed from %s %q to %s %q", before.UpdatedAt, optionalString(before.LastError), after.UpdatedAt, optionalString(after.LastError))
+					}
+					pending, err := store.LoadSessionNotices(id)
+					requireNoError(t, err)
+					if !reflect.DeepEqual(pending, notices) {
+						t.Errorf("notices changed from %+v to %+v", notices, pending)
+					}
+					row, err := store.LoadMoveOperation(id)
+					requireNoError(t, err)
+					if order == "before" {
+						saved.Error = moveFinishPtr(disconnect)
+						saved.UpdatedAt = row.UpdatedAt
+						if got.Outcome != "interrupted" || !reflect.DeepEqual(row, saved) {
+							t.Errorf("interrupted Move returned %q, stored error %q, cancellation %t (want %t)", got.Outcome, optionalString(row.Error), row.CancellationRequested, saved.CancellationRequested)
+						}
+						settle()
+						row, err = store.LoadMoveOperation(id)
+						requireNoError(t, err)
+						pending, err = store.LoadSessionNotices(id)
+						requireNoError(t, err)
+					} else {
+						if !reflect.DeepEqual(row, saved) || (event != "replacement" && !reflect.DeepEqual(&stale, saved)) {
+							t.Errorf("finalizer failed to preserve winning Move %s/%s, stored %s/%s", saved.OperationID, saved.Phase, row.OperationID, row.Phase)
+						}
+					}
+					switch event {
+					case "replacement":
+						if row.OperationID != "replacement" || row.Error != nil {
+							t.Errorf("replacement changed: %s %q", row.OperationID, optionalString(row.Error))
+						}
+					case "activation":
+						if row.Phase != core.MovePhaseCompleted || row.Error != nil || (order == "after" && got.Outcome != "completed") {
+							t.Errorf("activation lost: %+v", got)
+						}
+					case "target loss":
+						if order == "after" && (got.Outcome != "failed" || optionalString(got.Error) != detail) {
+							t.Errorf("wrong target loss result: %+v", got)
+						}
+						if row.Phase != core.MovePhaseFailed || optionalString(row.Error) != detail || len(pending) != 1 || pending[0].Text != row.SwitchedInPlaceNotice(core.InPlaceMoveFailedAfterSwitch).English() {
+							t.Errorf("Move %s error %q notices %+v", row.Phase, optionalString(row.Error), pending)
+						}
+					}
+				})
+			})
+		}
+	}
+}

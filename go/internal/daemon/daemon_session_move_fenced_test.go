@@ -1919,7 +1919,7 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 				fencedMustNoError(t, "read session before Restart", err)
 				fencedMustNoError(t, "admit Restart on destination", controller.RefuseRestartOfState(current))
 				startReplacement()
-				_, err = store.ActivateWorkerRestart(ctx, id, owner.BootID())
+				_, err = store.ActivateWorkerRestart(ctx, id, owner.BootID(), &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
 				fencedMustNoError(t, "activate Restart", err)
 			case "relaunch", "completion-save":
 				if scenario == "completion-save" {
@@ -1928,7 +1928,7 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 					_, err = db.Exec(`CREATE TRIGGER reject_move_completion BEFORE UPDATE ON session_moves
 						BEGIN SELECT RAISE(ABORT, 'injected'); END;`)
 					fencedMustNoError(t, "inject Move save failure", err)
-					_, activationErr := store.ActivateWorkerRestart(ctx, id, owner.BootID())
+					_, activationErr := store.ActivateWorkerRestart(ctx, id, owner.BootID(), &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
 					_, err = db.Exec("DROP TRIGGER reject_move_completion")
 					fencedMustNoError(t, "close store", db.Close())
 					fencedMustNoError(t, "remove Move save failure", err)

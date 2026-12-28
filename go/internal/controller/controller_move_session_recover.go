@@ -952,18 +952,7 @@ func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *cor
 			"session_id", id, "operation_id", operation.OperationID, "error", err.Error())
 		return c.executeParkedInPlaceMove(ctx, admission, operation, executor, worker)
 	}
-	if err != nil {
-		return err
-	}
-	// Activation settles the Move. An absent boot alone proves nothing:
-	// the actor also retires a boot before it records startup failure.
-	saved, err := store.LoadMoveOperation(id)
-	if err != nil {
-		return err
-	}
-	if saved == nil || saved.OperationID != operation.OperationID || saved.Phase != core.MovePhaseCompleted {
-		return errors.New("the destination worker has not reported readiness")
-	}
-	*operation = *saved
-	return nil
+	// The finalizer reads the boot outcome in the transaction that records
+	// an interrupted attempt. Retirement of an intent alone proves nothing.
+	return err
 }

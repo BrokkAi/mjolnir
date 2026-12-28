@@ -155,7 +155,7 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		} else if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
 			return err
 		}
-		_, err = ActivateWorkerRestart(ctx, record.ID, intent.OperationID)
+		_, err = ActivateWorkerRestart(ctx, record.ID, intent.OperationID, &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
 		return err
 	}
 	mustRestart := func(record *core.SessionRecord, unpark bool) {
@@ -810,7 +810,7 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	}
 	activate := func(want core.WorkerAWS) {
 		t.Helper()
-		got, err := ActivateWorkerRestart(ctx, id, op)
+		got, err := ActivateWorkerRestart(ctx, id, op, &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
 		must(err)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("activation = %+v, want %+v", got, want)

@@ -145,11 +145,10 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 		operational = &core.RelayOperationalState{}
 	}
 	ready, failed := core.SnapshotReadiness(operational)
-	nativeReady := operational.NativeSessionIsReady() && !failed
 	if intent == nil {
 		// Earlier daemons could activate the destination and then fail
 		// to save the Move. Require a fresh native readiness observation.
-		if !nativeReady {
+		if !core.WorkerRestartNativeReady(operational) {
 			return nil, nil
 		}
 		if err := owner.VerifyTarget(target); err != nil {
@@ -203,7 +202,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 				return nil, err
 			}
 		}
-		aws, err := activateWorkerRestart(ctx, sessionID, intent.OperationID, nativeReady)
+		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID, operational)
 		if err != nil {
 			return nil, err
 		}

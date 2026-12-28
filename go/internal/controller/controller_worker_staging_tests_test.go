@@ -1102,7 +1102,7 @@ func TestWorkerStagingAwsProfileIsPublishedOnlyOnActivation(t *testing.T) {
 				}
 				check("connected", tc.wantProfile, tc.wantProvider)
 			case "restart":
-				return controller.activateWorkerRestart(ctx, id, owner.OperationID())
+				return controller.activateWorkerRestart(ctx, id, owner.OperationID(), &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
 			}
 			return store.FinishWorkerRestart(ctx, id, owner.OperationID())
 		})

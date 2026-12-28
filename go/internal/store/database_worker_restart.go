@@ -496,20 +496,24 @@ func RecordWorkerRestartAWS(ctx context.Context, sessionID, operationID string, 
 
 // ActivateWorkerRestart publishes the ready worker's AWS settings and
 // retires its intent in the same transaction.
-func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string) (core.WorkerAWS, error) {
-	return activateWorkerRestart(ctx, sessionID, operationID, true)
-}
-
-func activateWorkerRestart(ctx context.Context, sessionID, operationID string, nativeReady bool) (core.WorkerAWS, error) {
+func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string, operational *core.RelayOperationalState) (core.WorkerAWS, error) {
 	if _, err := Require(ctx, sessionID); err != nil {
 		return core.WorkerAWS{}, err
 	}
+	nativeReady := core.WorkerRestartNativeReady(operational)
 	return submitDatabaseWrite("activate_worker_restart", func(connection *Connection) (core.WorkerAWS, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return core.WorkerAWS{}, err
 		}
 		defer tx.Rollback()
+		if !nativeReady {
+			if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil {
+				return core.WorkerAWS{}, err
+			} else if owned {
+				return core.WorkerAWS{}, errors.New("parked Move destination has no ready native session")
+			}
+		}
 		aws, err := publishWorkerRestartAWS(tx, sessionID, &operationID)
 		if err != nil {
 			return core.WorkerAWS{}, err

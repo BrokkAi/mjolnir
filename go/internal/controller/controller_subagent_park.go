@@ -834,9 +834,6 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			Messages:             &restartFromParked,
 		})
 		held := executor.EndResumableWork("settle parked Move worker boot")
-		if observed == nil {
-			connection.Close()
-		}
 		if observed != nil {
 			// Without admission a handoff is under way, and the next daemon
 			// settles the boot.
@@ -846,10 +843,12 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			}
 			return false, observed
 		}
+		operational := connection.OperationalState()
+		connection.Close()
 		if held != nil {
 			return false, held
 		}
-		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID); err != nil {
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, operational); err != nil {
 			return false, err
 		}
 		return false, c.reloadSession(sessionID)
@@ -1447,7 +1446,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		}
 		// Rust keeps the observing connection until the closure ends.
 		defer observed.Close()
-		if _, err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID(), observed.OperationalState()); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, c.reloadSession(sessionID)

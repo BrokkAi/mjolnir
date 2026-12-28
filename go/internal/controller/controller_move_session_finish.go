@@ -71,6 +71,25 @@ func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result asyn
 
 func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
 	id := operation.Selection.SessionID
+	if operation.IsParkedMoveStart() {
+		var interruption *string
+		if result.Err != nil {
+			interruption = moveFinishPtr(alternateErrorText(result.Err))
+		}
+		boot, err := store.RecordParkedMoveAttempt(id, operation.OperationID, interruption)
+		if err != nil {
+			return core.MoveOutcome{}, err
+		}
+		if boot != nil {
+			*operation = *boot.Move
+			c.State.Sessions.Insert(id, *boot.Session)
+			if operation.IsActive() {
+				return outcome(operation.OperationID, &operation.Selection, "interrupted", operation.Error,
+					moveFinishPtr("Move is awaiting destination worker readiness")), nil
+			}
+			return finishedMoveOutcome(operation, boot.Session, string(operation.Phase), operation.Error, nil), nil
+		}
+	}
 	latest, err := store.LoadSessionRecord(id)
 	if err != nil {
 		return core.MoveOutcome{}, err
@@ -83,7 +102,6 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		return core.MoveOutcome{}, errors.New("Move session missing from controller")
 	}
 	record.State = latest.State
-	committedParkedBoot := operation.StartsParkedSession(latest.State)
 	record.ResourceAllocation = latest.ResourceAllocation
 	record.AdditionalMounts = latest.AdditionalMounts
 	if result.Err != nil &&
@@ -107,24 +125,12 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		return core.MoveOutcome{}, err
 	}
 	if saved != nil && saved.OperationID == operation.OperationID {
-		// The store settles the boot before changing Running to Error or Lost.
-		if saved.Phase == core.MovePhaseFailed && operation.StartsParkedSession(core.SessionStateRunning) {
-			*operation = *saved
-			record.LastError, record.LastFailure = latest.LastError, latest.LastFailure
-			record.UpdatedAt = latest.UpdatedAt
-			return finishedMoveOutcome(operation, record, "failed", operation.Error, nil), nil
-		}
-		// A reload error after activation cannot undo a committed wake.
-		if committedParkedBoot && saved.Phase == core.MovePhaseCompleted {
-			*operation = *saved
-			result.Err = nil
-		}
 		operation.PreparedDestination = saved.PreparedDestination
 		operation.CancellationRequested = operation.CancellationRequested || saved.CancellationRequested
 	}
 	if result.Err != nil &&
 		operation.InPlace &&
-		(operation.InPlaceState.IsFenced() || committedParkedBoot) &&
+		operation.InPlaceState.IsFenced() &&
 		operation.Phase != core.MovePhaseDispatchReleased &&
 		operation.Phase != core.MovePhaseFailed {
 		message := alternateErrorText(result.Err)

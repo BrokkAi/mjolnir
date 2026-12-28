@@ -1085,6 +1085,11 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 			DiscardQueuedPrompts:   false,
 			QuotaContinuation:      nil,
 		}
+		operation := SourceRecoveryOperation(&previous)
+		operation.OperationID = parked.OperationID
+		operation.InPlace = true
+		operation.Phase = core.MovePhaseDestinationStarting
+		requireNoError(t, store.SaveMoveOperation(&operation))
 		executor := newWakeTarget(t)
 		executor.deadBeforeStart.Store(true)
 		executor.failedBootJournal = &failedBootJournal{
@@ -1120,10 +1125,6 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		if (pending != nil) == rolledBack {
 			t.Fatalf("boot intent present = %v with rolled back = %v", pending != nil, rolledBack)
 		}
-		operation := SourceRecoveryOperation(&previous)
-		operation.OperationID = "failed-boot-move"
-		operation.InPlace = true
-		operation.Phase = core.MovePhaseDestinationStarting
 		outcome, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: unparkErr}, executor)
 		requireNoError(t, err)
 		want := "interrupted"
@@ -1430,6 +1431,7 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 			t.Fatalf("cached state = %q", state)
 		}
 		operation.Phase = core.MovePhaseDestinationStarting
+		requireNoError(t, store.SaveMoveOperation(&operation))
 		requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
 		requireNoError(t, store.FailSessionUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
 			store.SessionUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}))

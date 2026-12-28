@@ -692,7 +692,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 		return nil, err
 	}
-	if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
+	if err := c.activateWorkerRestart(ctx, sessionID, operationID, connection.OperationalState()); err != nil {
 		return nil, err
 	}
 	handedOn = true
@@ -702,8 +702,8 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 
 // Publish the ready boot before handing the replacement connection back.
 // A failed replacement only retires its intent and leaves the old pins intact.
-func (c *Controller) activateWorkerRestart(ctx context.Context, sessionID, operationID string) error {
-	aws, err := store.ActivateWorkerRestart(ctx, sessionID, operationID)
+func (c *Controller) activateWorkerRestart(ctx context.Context, sessionID, operationID string, operational *core.RelayOperationalState) error {
+	aws, err := store.ActivateWorkerRestart(ctx, sessionID, operationID, operational)
 	if err != nil {
 		return err
 	}
@@ -1036,7 +1036,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 			return err
 		}
-		if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
+		if err := c.activateWorkerRestart(ctx, sessionID, operationID, connection.OperationalState()); err != nil {
 			return err
 		}
 		handedOn = true

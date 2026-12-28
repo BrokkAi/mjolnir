@@ -449,7 +449,7 @@ func TestCommittedReloadSupersedesRestartAWS(t *testing.T) {
 				if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &locator, root, &core.GithubConfig{}, &pin, []byte(executor.proposed)); err != nil {
 					return core.WorkerAWS{}, err
 				}
-				return store.ActivateWorkerRestart(ctx, id, owner.BootID())
+				return store.ActivateWorkerRestart(ctx, id, owner.BootID(), &core.RelayOperationalState{NativeSessionID: new("destination-thread")})
 			})
 			if err != nil {
 				t.Fatal(err)
