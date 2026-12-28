@@ -101,7 +101,8 @@ case "$*" in
  *PROCESSOR_ARCHITECTURE*)
    if [ "$host" = new ] && [ -n "$MJ_TEST_FAIL_CREATE_PREPARATION" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/restored" ]; then exit 255; fi
    printf 'AMD64\n'; exit 0;;
- *tar.exe*) cat >/dev/null; printf '%s\n' "$host" >> "$MJ_TEST_CREATE_HOSTS/uploads"; while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow" ]; do sleep 0.01; done; exit 0;;
+ *tar.exe*) cat >/dev/null; printf '%s\n' "$host" >> "$MJ_TEST_CREATE_HOSTS/uploads"; ` + core.TestShellGate(t, `"$MJ_TEST_CREATE_HOSTS/allow"`) + `
+ exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
  *--hel-run*)
    [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || exit 1
@@ -511,7 +512,7 @@ case "$*" in *old.test*) host=old;; *new.test*) host=new;; *) host=other;; esac
 printf '%s\n' "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
 if [ "$host" = new ] && [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; then
   : > "$MJ_TEST_CREATE_HOSTS/provision-observed"
-  while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
+  ` + core.TestShellGate(t, `"$MJ_TEST_CREATE_HOSTS/allow-provision"`) + `
 fi
 case "$*" in
  *windows-git*)
@@ -535,7 +536,8 @@ case "$*" in
  *get-url*) printf 'https://example.test/project.git\n'; exit 0;;
  *'"remote"'*) printf 'origin\n'; exit 0;;
  *'"config"'*) exit 1;;
- *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CREATE_HOSTS/upload-$host"; if [ "$host" = old ]; then while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow" ]; do sleep 0.01; done; fi; exit 0;;
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CREATE_HOSTS/upload-$host"; if [ "$host" = old ]; then ` + core.TestShellGate(t, `"$MJ_TEST_CREATE_HOSTS/allow"`) + `
+ fi; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
  *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || exit 1; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
  *) exit 0;;
@@ -821,7 +823,6 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_CREATE_HOSTS", root)
 			t.Setenv("MJ_TEST_CREATE_MISSING_GIT", fmt.Sprint(scenario.missing))
-			t.Setenv("MJ_TEST_OWNER_PID", strconv.Itoa(os.Getpid()))
 			core.EnableTestHooks()
 			t.Setenv("MJ_CHAOS_ISOLATED", "1")
 			hook := "fresh_create_after_capacity"
@@ -835,7 +836,7 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 printf '%s\n' "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
 if [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; then
   : > "$MJ_TEST_CREATE_HOSTS/provision-observed"
-  while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ] && [ -d "$MJ_TEST_CREATE_HOSTS" ] && kill -0 "$MJ_TEST_OWNER_PID" 2>/dev/null; do sleep 0.01; done
+  ` + core.TestShellGate(t, `"$MJ_TEST_CREATE_HOSTS/allow-provision"`) + `
 fi
 case "$*" in
  *windows-git*)

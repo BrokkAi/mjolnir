@@ -146,7 +146,7 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	parkedMust(t, err)
 	recovery := channels.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 	closeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if scenario != "close" {
@@ -436,7 +436,7 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 	}
 	recovery := channels.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 	closeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if err := state.CloseSubagentRequest(closeCtx, core.LatchRelaySession, parentID, "recover-dead-child"); err != nil {
@@ -639,7 +639,7 @@ func withOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *Runti
 	liveMust(t, err)
 	recovery := channels.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 	if exercise != nil {
 		exercise(state, session.ID)
 		return

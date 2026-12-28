@@ -53,6 +53,13 @@ func NewUploadBody(reader io.Reader, abort func()) UploadBody {
 // IntoParts is `UploadBody::into_parts`.
 func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 
+// SessionProfileFilter scopes discovery before waiting for capabilities.
+// An empty harness list or nil ID set leaves that dimension unrestricted.
+type SessionProfileFilter struct {
+	Harnesses  []core.HarnessKind
+	ProfileIDs map[string]struct{}
+}
+
 // CandidateHost is where a selected profile will run, so candidate checks
 // read its variables by that runtime's rules: SessionID names the session
 // whose runtime it shares (a sub-agent's or oracle's parent, a reviewed
@@ -220,7 +227,7 @@ type SubagentBackend interface {
 	// user-created session, with its discovered choices and remaining quota.
 	// This is independent of the enabled profile set available for sub-agent
 	// use.
-	SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error)
+	SessionProfileCandidates(ctx context.Context, host CandidateHost, filter SessionProfileFilter) (accounts.SubagentCandidates, error)
 	// ReplaySubagent returns (nil, nil) when the key has no registration.
 	ReplaySubagent(ctx context.Context, parentSessionID string, kind core.SubagentKind, requestKey string) (*core.SubagentRecord, error)
 	StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
@@ -248,8 +255,8 @@ type SubagentBackend interface {
 	// name instead of one of them meeting a SQLite conflict. The daemon
 	// overrides it to republish the list afterwards.
 	CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error)
-	RefreshWorkspaces(ctx context.Context) error
-	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
+	RefreshWorkspaces()
+	CloseWorkspace(ctx context.Context, id string) error
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
 	RemoveProject(ctx context.Context, id string) error
 	// SetConfig changes one setting on the session's live actor
@@ -550,7 +557,7 @@ func (SubagentBackendDefaults) CachedModelEfforts(profile, model string) *[]core
 	return nil
 }
 
-func (SubagentBackendDefaults) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (SubagentBackendDefaults) SessionProfileCandidates(ctx context.Context, host CandidateHost, filter SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("session profile selection is unavailable")
 }
 
@@ -584,9 +591,9 @@ func (SubagentBackendDefaults) CreateWorkspace(ctx context.Context, name string)
 	return store.CreateOrGetWorkspace(name)
 }
 
-func (SubagentBackendDefaults) RefreshWorkspaces(ctx context.Context) error { return nil }
+func (SubagentBackendDefaults) RefreshWorkspaces() {}
 
-func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
+func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string) error {
 	return ApiFailureUnavailablef("workspace close is unavailable")
 }
 

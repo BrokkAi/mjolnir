@@ -174,7 +174,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	}{{"spawn", func() (accounts.SubagentCandidates, error) {
 		return backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
 	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) {
-		return backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
+		return backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, server.SessionProfileFilter{})
 	}}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
 		return backend.ReviewerReadyCandidates(t.Context(), server.CandidateHost{}, "luna", nil)
 	}}}
@@ -372,11 +372,13 @@ func TestCandidatesApplyTheLaunchesGithubCredentialPolicyToAnEnterpriseProviderK
 			backend = backend.WithProfileCatalog(catalog)
 			backend = backend.withQuotaPublications(feed)
 			backend = backend.withQuotaRefresh(async.NewUnbounded[quotaRefreshIntent]())
-			draw := backend.SubagentCandidates
+			var candidates accounts.SubagentCandidates
+			var err error
 			if tc.relaunch {
-				draw = backend.SessionProfileCandidates
+				candidates, err = backend.SessionProfileCandidates(t.Context(), tc.host, server.SessionProfileFilter{})
+			} else {
+				candidates, err = backend.SubagentCandidates(t.Context(), tc.host, nil)
 			}
-			candidates, err := draw(t.Context(), tc.host, nil)
 			if tc.offered {
 				if err != nil || len(candidates.Offered) != 1 {
 					t.Fatalf("candidates = %+v, %v", candidates, err)

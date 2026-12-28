@@ -2728,6 +2728,11 @@ type SessionResourceAllocationAwsEc2 struct {
 func (SessionResourceAllocationContainer) isSessionResourceAllocation() {}
 func (SessionResourceAllocationAwsEc2) isSessionResourceAllocation()    {}
 
+// Max returns the larger commitment for each resource.
+func (v SessionResourceAllocationContainer) Max(other SessionResourceAllocationContainer) SessionResourceAllocationContainer {
+	return SessionResourceAllocationContainer{Cpus: max(v.Cpus, other.Cpus), MemoryBytes: max(v.MemoryBytes, other.MemoryBytes)}
+}
+
 func (v SessionResourceAllocationContainer) Validate() error {
 	if v.Cpus == 0 || v.MemoryBytes == 0 {
 		return fmt.Errorf("container resource allocation must have non-zero CPU and memory")
@@ -3322,10 +3327,9 @@ type SessionRecord struct {
 	// compatibility. Current surfaces do not hide sessions based on this flag.
 	Archived bool `json:"archived,omitempty"`
 	// NotificationsIgnored hides Activity updates, answers, work completions and
-	// failures and silences terminal alerts. Decision Cards remain visible in
-	// Notifications and Activity and eligible for desktop alerts and Web Push;
-	// blocking input prompts remain visible in Notifications and Activity and
-	// trigger desktop alerts (Web Push stays muted for prompts).
+	// failures and silences terminal alerts. Decision Cards and blocking input
+	// prompts remain visible in Notifications and Activity and eligible for
+	// desktop alerts and Web Push.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
 	// WorkCompleteIgnored hides answers and work completions only in Decisions.
 	WorkCompleteIgnored              bool          `json:"work_complete_ignored,omitempty"`
@@ -3732,11 +3736,37 @@ func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings
 // CountedContainerAllocation is the size a session's container is charged
 // at, including unknown sizes (nil).
 func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocation {
+	counted, _ := containerCapacityAllocation(session)
+	return counted
+}
+
+// SameContainerCapacityAllocation compares the inputs to both physical and pool accounting.
+func SameContainerCapacityAllocation(a, b *SessionRecord) bool {
+	left, leftCPUs := containerCapacityAllocation(a)
+	right, rightCPUs := containerCapacityAllocation(b)
+	return leftCPUs == rightCPUs && reflect.DeepEqual(left, right)
+}
+
+// When the applied size is unknown, only the pending CPU count can be
+// charged to a pool that does not supply this container's RAM.
+func containerCapacityAllocation(session *SessionRecord) (SessionResourceAllocation, uint64) {
 	if session.Target == nil {
 		// Provisioning reserves the next creation, even if a prior snapshot remains.
-		return session.ResourceAllocation
+		return session.ResourceAllocation, 0
 	}
-	return AppliedContainerSettingsOf(session).ResourceAllocation
+	applied, known := AppliedContainerSettingsOf(session).ResourceAllocation.(SessionResourceAllocationContainer)
+	if runtime := session.TargetRuntime; runtime != nil && runtime.ContainerSettings != nil {
+		if pending := runtime.ContainerSettings.UnconfirmedResize; pending != nil {
+			if !known {
+				return nil, pending.Cpus
+			}
+			return applied.Max(*pending), 0
+		}
+	}
+	if !known {
+		return nil, 0
+	}
+	return applied, 0
 }
 
 // LocalCapacityHostID is the capacity host of this machine.
@@ -3815,6 +3845,14 @@ type ContainerCharge struct {
 	SessionID string
 	// Allocation is the size it is charged at, nil when unknown.
 	Allocation SessionResourceAllocation
+	// Pending CPUs still count against shared CPU capacity when RAM is unknown.
+	pendingCPUs uint64
+}
+
+// ContainerChargeForSession counts applied limits and any unconfirmed resize.
+func ContainerChargeForSession(placement ContainerPlacement, session *SessionRecord) ContainerCharge {
+	allocation, pending := containerCapacityAllocation(session)
+	return ContainerCharge{ContainerPlacement: placement, SessionID: session.ID, Allocation: allocation, pendingCPUs: pending}
 }
 
 // HostContainerCharges selects the owners, reservations and retired containers
@@ -3837,7 +3875,7 @@ func HostContainerCharges(matches func(ContainerPlacement) bool, targetIDs, nitr
 			}
 			placement.Nitro = slices.Contains(nitroTargetIDs, session.TargetTemplateID)
 		}
-		matched = append(matched, ContainerCharge{ContainerPlacement: placement, SessionID: session.ID, Allocation: CountedContainerAllocation(session)})
+		matched = append(matched, ContainerChargeForSession(placement, session))
 	}
 	for _, other := range charges {
 		if matches(other.ContainerPlacement) {
@@ -3881,6 +3919,7 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ch
 		sessionID := charge.SessionID
 		container, known := charge.Allocation.(SessionResourceAllocationContainer)
 		if memoryIsPool && !charge.Nitro {
+			container.Cpus = max(container.Cpus, charge.pendingCPUs)
 			container.MemoryBytes = 0
 		} else if !known {
 			complete = false
@@ -4112,7 +4151,11 @@ func defaultSessionWorkspaceID() string { return DefaultWorkspaceID }
 // were stored.
 const DestructionFailurePrefix = "the destruction did not finish"
 
-const CloseFailurePrefix = "the suspension did not finish"
+const CloseFailurePrefix = "stopping the session did not finish"
+
+// The migration for rows without a failure kind still recognizes this
+// prefix. Older failures also store it as a translatable message.
+var _ = l10n.Msg("the suspension did not finish")
 
 const RestartFailurePrefix = "Restart failed"
 

@@ -664,7 +664,7 @@ func TestAcceptedSuspendFailureIsPublishedWithoutAnObserver(t *testing.T) {
 	outcome, err := parent.state.waitSessionLifecycle(t.Context(), receipt)
 	liveMust(t, err)
 	failed, isFailed := outcome.(client.LifecycleCompletionLifecycleFailed)
-	if !isFailed || !strings.Contains(failed.Detail, "suspension did not finish") || strings.Contains(failed.Detail, "held child teardown diagnostic") {
+	if !isFailed || !strings.HasPrefix(failed.Detail, core.CloseFailurePrefix) || strings.Contains(failed.Detail, "held child teardown diagnostic") {
 		t.Fatalf("outcome = %#v, want a public suspension failure", outcome)
 	}
 	ownerError := withOwner(parent.state, func(owner *runtimeStateOwner) *string {
@@ -769,7 +769,7 @@ func TestDiscardIntentRecoversWithoutCheckpointingAndReconcilesChildren(t *testi
 	}
 	recovery := parent.channels.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(parent.channels.Control, recovery)
-	restarted := runtimeStateNewWithControllerLoader(parent.channels.Control, durable, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	restarted := runtimeStateNewWithControllerLoader(parent.channels.Control, durable, recovery, upgrades.Observer(), controller.ControllerLoad)
 	_, recoveryErr := restarted.recoverSuspension(liveTimeout(t, 60*time.Second), core.LatchRelaySession, nil)
 	liveMust(t, recoveryErr)
 	restoredState := liveStoredState(t)

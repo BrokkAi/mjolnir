@@ -872,7 +872,7 @@ func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (Container
 		}
 	}
 	cgroupVersion, _ := preflightPointer(info, "CgroupVersion").(string)
-	var cgroups CgroupCapabilities
+	cgroups := CgroupCapabilities{needsCgroupV2: rootless && cgroupVersion == "1", noDriver: noDriver}
 	if rootless && (cgroupVersion == "2" || noDriver) {
 		unsupported := func(field string) bool {
 			supported, ok := preflightPointer(info, field).(bool)
@@ -884,7 +884,6 @@ func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (Container
 		if unsupported("MemoryLimit") {
 			cgroups.UnenforceableLimits = append(cgroups.UnenforceableLimits, CgroupLimitMemory)
 		}
-		cgroups.needsCgroupV2 = cgroupVersion == "1"
 	}
 	var warnings []ContainerPreflightWarning
 	if warning := cgroups.warning("Docker", ssh); warning != nil {
@@ -1313,6 +1312,7 @@ const cgroupDelegationRemediation l10n.Text = "Have systemd delegate the control
 type CgroupCapabilities struct {
 	UnenforceableLimits []CgroupLimit
 	needsCgroupV2       bool
+	noDriver            bool
 	// unreadable is why the engine's report could not be read. The limits
 	// are then unknown, not enforceable.
 	unreadable *string
@@ -1462,7 +1462,11 @@ func probeContainerUnenforceableLimits(host *core.ImageHost, executor core.Comma
 	if err := json.Unmarshal(output.Stdout, &info); err != nil {
 		return CgroupCapabilities{}, fmt.Errorf("`podman info --format '{{json .Host}}'` returned unparsable output: %w", err)
 	}
-	return CgroupCapabilities{UnenforceableLimits: unenforceableLimits(info)}, nil
+	rootless, _ := preflightPointer(info, "security", "rootless").(bool)
+	return CgroupCapabilities{
+		UnenforceableLimits: unenforceableLimits(info),
+		needsCgroupV2:       rootless && preflightPointer(info, "cgroupVersion") == "v1",
+	}, nil
 }
 
 // podmanInfo is the parts of `podman info` the preflight checks.

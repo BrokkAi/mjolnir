@@ -851,7 +851,7 @@ func (b *FakeBackend) SubagentCandidates(ctx context.Context, host CandidateHost
 	}, nil
 }
 
-func (b *FakeBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *FakeBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, filter SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	if b.sessionModelCandidates == nil {
 		return accounts.SubagentCandidates{}, errors.New("session profile candidates are unavailable")
 	}

@@ -615,6 +615,11 @@ func managedWorktreeEqual(a, b *core.ManagedWorktree) bool {
 	return reflect.DeepEqual(left, right)
 }
 
+// A closing or parked borrower still names its old worker, even after a parent move.
+func borrowerSaveAdmitsPlacement(state core.SessionState) bool {
+	return state == core.SessionStateProvisioning || state == core.SessionStateRunning
+}
+
 // captureSessionEnvironment is called in the same transaction that publishes
 // a placement. A binding is presentation; the environment and its worker
 // leases never cascade with it.
@@ -629,7 +634,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 	}
 	var id string
 	if bound {
-		if boundOwner == session.ID || session.Target == nil {
+		if boundOwner == session.ID || session.Target == nil || !borrowerSaveAdmitsPlacement(session.State) {
 			id = boundID
 		} else if id, err = rebindBorrower(transaction, session.ID, boundID); err != nil {
 			return err

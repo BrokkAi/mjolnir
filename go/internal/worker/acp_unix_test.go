@@ -339,8 +339,8 @@ func codexBridgeRestartPreservesOnlyUsedThreads(t *testing.T, sendPrompt bool) {
 		"__LAUNCHES__", acpTestsPythonPath(t, launches),
 		"__EXIT_REQUESTED__", acpTestsPythonPath(t, exitRequested),
 		"__USED__", used,
-	).Replace(`
-import json, os, sys, time
+	).Replace(core.TestPythonGate(t)+`
+import json, os, sys
 launches = __LAUNCHES__
 exit_requested = __EXIT_REQUESTED__
 used = __USED__
@@ -384,8 +384,7 @@ for line in sys.stdin:
         write({"jsonrpc": "2.0", "id": ident, "result": result})
     if method == "session/set_mode" and not used and launch == 1:
         # Wait until the runtime has published this open before exiting.
-        while not os.path.exists(exit_requested):
-            time.sleep(0.01)
+        wait_for_file(exit_requested)
         break
 `))
 	requests := newCommandChannel(4)

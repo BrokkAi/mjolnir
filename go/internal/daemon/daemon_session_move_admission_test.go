@@ -85,7 +85,7 @@ func admissionRuntimeLoadingTheStore(t *testing.T) (*RuntimeState, *WorkerUpgrad
 	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
 	loaded, err := controller.ControllerLoad()
 	admissionUnwrap(t, err)
-	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad), upgrades
+	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad), upgrades
 }
 
 // admissionMoveSelection is the selection the preparation tests share.

@@ -21,7 +21,7 @@ import reliability_lab
 from mirror_manifest import read_mirror
 
 WAIT = 120
-CLOSE_FAILURE_PREFIX = "the suspension did not finish"
+CLOSE_FAILURE_PREFIX = "stopping the session did not finish"
 RECOVERY_HOOKS = {
     "dead-worker-live": "origin_delta_before_live_stop",
     "dead-worker-startup": "origin_delta_after_preflight",

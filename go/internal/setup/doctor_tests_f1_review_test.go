@@ -211,7 +211,6 @@ func TestGoldenDoctorRetiredHarnessSessions(t *testing.T) {
 			"TestGoldenDoctorRetiredHarnessSessions",
 		)).
 			Env(child, "1").
-			Env("MJ_INSTANCE", "retired-harness-doctor").
 			IsolatedStore(root).
 			Run(t)
 		return

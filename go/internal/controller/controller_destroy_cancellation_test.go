@@ -110,3 +110,30 @@ func TestDestroyCancellationAfterRawLaunchProbeKeepsBaseline(t *testing.T) {
 		t.Fatalf("baseline = %q, %v", data, err)
 	}
 }
+
+func TestRetiredDestroyFailureNamesInstanceWithoutAskingForRetry(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_RETIRED_DESTROY_FAILURE") {
+		return
+	}
+	t.Setenv(core.InstanceEnv, "qa")
+	installIsolatedWriter(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	session := erroredPodmanSession(t, id)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: resourceName(id), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	requireNoError(t, store.SaveSession(&session))
+	requireNoError(t, store.RetireTestHarness(id))
+	controller, listing := podmanScanController(session)
+	controller.State.Sessions.Remove(id)
+	listing.teardown = &recoveryContainerTeardown{}
+	err := store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+		_, err := controller.ForceDestroySession(ctx, id, listing.executor(t), BranchDispositionKeep)
+		return err
+	})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !refusal.IsFinal() {
+		t.Fatalf("expected final cleanup refusal, got %v", err)
+	}
+	if words := refusal.Message(); strings.Contains(strings.ToLower(words), "retry") || !strings.Contains(words, core.MjCommand("destroy --session "+id)) {
+		t.Errorf("unexpected cleanup guidance: %s", words)
+	}
+}

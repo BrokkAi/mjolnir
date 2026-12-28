@@ -1163,6 +1163,9 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	releaseStartupEnqueue()
 	runSuspendTestHook(ctx, &suspendAfterClosingTestHook)
 	acceptedRecord := intent.Previous
+	// The saved Closing intent accepts the Suspend: from here a handoff
+	// leaves it to the next daemon's recovery, so it cannot be "not started".
+	accepted.SendReplace(&async.Result[struct{}]{})
 	// Owners still in Error or Lost record acceptance during the close.
 	if inventoryOrigins && intent.EnteredClosing {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
@@ -1200,7 +1203,6 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			return nil, recorded
 		}
 	}
-	accepted.SendReplace(&async.Result[struct{}]{})
 	runSuspendTestHook(ctx, &suspendAfterAcceptanceTestHook)
 	outcome, outcomeErr := state.suspendAdmitted(ctx, sessionAdmission, sessionID, control, consent, &acceptedRecord,
 		cascadeOwned, heldReservation, closeKind, invocation.checkpointRetry())

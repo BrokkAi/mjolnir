@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestTestHooksStayOffWithoutExplicitOptIn(t *testing.T) {
@@ -138,5 +139,49 @@ func TestFakeCommandStreamsInputWhileItsScriptIsOpenForWriting(t *testing.T) {
 	}
 	if !bytes.Equal(output.Stdout, input) || len(output.Stderr) != 0 {
 		t.Fatalf("stdout %d bytes, stderr %q", len(output.Stdout), output.Stderr)
+	}
+}
+
+const heldCommandDirectory = "MJ_TEST_WRITE_GATES"
+
+// The fake may start after its test has already died. Neither reparenting
+// nor a missing test directory can be relied on to reveal that loss.
+func TestHeldCommandsAbortAfterTheirTestExits(t *testing.T) {
+	if root := os.Getenv(heldCommandDirectory); root != "" {
+		for name, script := range map[string]string{
+			"shell":  TestShellGate(t, "release"),
+			"python": TestPythonGate(t) + "wait_for_file('release')",
+		} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		os.Exit(0) // Like a killed test, do not run cleanup.
+	}
+	root := t.TempDir()
+	owner := heldCommandOwner(root)
+	if out, err := RunCapturingStdout(owner); err != nil || !out.Status.Success() {
+		t.Fatalf("write gates: %v, %v, %s%s", err, out.Status, out.Stdout, out.Stderr)
+	}
+	checkHeldCommandsAbort(t, root)
+}
+
+func heldCommandOwner(directory string) *exec.Cmd {
+	owner := exec.Command(os.Args[0], "-test.run=^TestHeldCommandsAbortAfterTheirTestExits$")
+	owner.Env = append(os.Environ(), heldCommandDirectory+"="+directory)
+	return owner
+}
+
+func checkHeldCommandsAbort(t *testing.T, root string) {
+	t.Helper()
+	for name, program := range map[string]string{"shell": subprocessShell(t), "python": TestPython()} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command(program, name)
+			cmd.Dir = root
+			out, err := RunBounded(t.Context(), cmd, 4096, 10*time.Second)
+			if err != nil || out.Status.ExitCode() != 1 || len(out.Stderr) != 0 {
+				t.Fatalf("held command: %v, %v, %s", err, out.Status, out.Stderr)
+			}
+		})
 	}
 }

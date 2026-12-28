@@ -6,6 +6,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -294,8 +295,8 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string) (b
 }
 
 // retiredContainerAllocations is Rust's ContainerAllocations: each
-// unreclaimed container environment's placement, charged at the session's
-// recorded allocation.
+// unreclaimed container environment's placement, charged at its own applied
+// and pending limits.
 type retiredContainerAllocations = []core.ContainerCharge
 
 // RetiredContainerAllocations holds every retired session, including those
@@ -319,7 +320,7 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		return nil, err
 	}
 	rows, err := connection.Query(`SELECT w.worker_session_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
-                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`, w.runtime_json
+                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`, e.placement_json
          FROM environments e JOIN environment_workers w ON w.lease_id=e.target_lease_id
          WHERE e.owner_session_id=?1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
 	if err != nil {
@@ -343,14 +344,22 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		if !target.OwnsContainer() {
 			continue
 		}
-		runtime, err := decodeWorkerRuntime(row, 10)
+		// The placement tracks resizes. The worker lease retains its initial runtime.
+		raw, err := sqlRowText(row, 10)
 		if err != nil {
-			// A retired worker's access settings can outlive their format.
-			slog.Warn("retired-harness worker access is unreadable, charging by host", "session_id", workerSessionID, "error", err.Error())
+			return nil, err
 		}
-		session := core.SessionRecord{Target: target, TargetRuntime: runtime}
+		var environment EnvironmentPlacement
+		// Leave ID empty so each unreclaimed environment counts independently.
+		session := core.SessionRecord{Target: target}
+		if err := json.Unmarshal([]byte(raw), &environment); err != nil {
+			slog.Warn("retired container placement is unreadable, counting size as unknown", "session_id", sessionID, "error", err)
+		} else {
+			session.TargetRuntime = environment.Runtime
+			session.ResourceAllocation = allocation
+		}
 		if placement, held := core.SessionContainerPlacement(&session); held {
-			containers = append(containers, core.ContainerCharge{ContainerPlacement: placement, Allocation: allocation})
+			containers = append(containers, core.ContainerChargeForSession(placement, &session))
 		}
 	}
 	if err := rows.Err(); err != nil {

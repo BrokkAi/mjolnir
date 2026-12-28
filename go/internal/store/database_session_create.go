@@ -165,12 +165,12 @@ func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLa
 	if err != nil {
 		return nil, err
 	}
-	// Only a new intent competes with a replacement claim on the serialized writer.
+	// Only a new intent competes with a replacement or destroy claim on the serialized writer.
 	op := core.Ec2RuntimeOperation(session.TargetRuntime)
 	if op == "" {
 		op = fallbackEc2Op
 	}
-	if err := ec2ReplacementInFlightRefusalWith(tx, op, session.TargetTemplateID); err != nil {
+	if err := ec2LaunchBlockedRefusalWith(tx, op, session.TargetTemplateID); err != nil {
 		return nil, err
 	}
 	return &inserted, nil

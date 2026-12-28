@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -581,6 +582,7 @@ func TestSuspendPreflightReportsTheUnsealedCancelledMoveTheCloseRefuses(t *testi
 	if !inIsolatedStore(t) {
 		return
 	}
+	t.Setenv(core.InstanceEnv, "-work")
 	installIsolatedWriter(t)
 	sessionID := "preflight-unsealed-move"
 	session := store.CheckpointTestSession(sessionID)
@@ -619,8 +621,16 @@ func TestSuspendPreflightReportsTheUnsealedCancelledMoveTheCloseRefuses(t *testi
 	if len(preflight.Blockers) != 1 || preflight.Blockers[0].Kind != core.SuspendBlockerUnsealedMoveSource {
 		t.Fatalf("blockers = %+v, want the unsealed Move", preflight.Blockers)
 	}
-	if preflight.Blockers[0].Remedy != sessiontypes.UnsealedMoveSourceRemedy {
+	if remedy := preflight.Blockers[0].Remedy; !strings.Contains(remedy, "mj --instance=-work resume") || !strings.Contains(remedy, "mj --instance=-work destroy --session <id>") {
 		t.Fatalf("remedy = %q", preflight.Blockers[0].Remedy)
+	}
+	remedy := sessiontypes.UnsealedMoveSourceRemedy()
+	for _, lang := range []l10n.Language{"es", "fr", "pt-BR"} {
+		loc := l10n.For(lang)
+		preflight.Localize(loc)
+		if got, want := preflight.Blockers[0].Remedy, remedy.In(loc); got != want || got == remedy.English() {
+			t.Errorf("%s preflight remedy = %q, want %q", lang, got, want)
+		}
 	}
 	admission := store.SessionAdmission(sessionID)
 	defer admission.Release()

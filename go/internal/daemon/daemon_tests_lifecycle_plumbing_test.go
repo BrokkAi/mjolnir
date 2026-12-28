@@ -190,7 +190,7 @@ func testRuntimeStateWithStoppedManager(t *testing.T) *RuntimeState {
 		upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
 		state = runtimeStateNewWithControllerLoader(
 			remote.Control, controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
-			recovery, upgrades.Observer(), nil, testControllerLoader,
+			recovery, upgrades.Observer(), testControllerLoader,
 		)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()

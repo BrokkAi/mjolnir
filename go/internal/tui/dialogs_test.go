@@ -860,6 +860,7 @@ func TestDeletingASessionKeepsItsBranchUnlessAsked(t *testing.T) {
 	}
 }
 
+// Hard-won: #3182: the retry dialog let users delete their only copy without a warning.
 func TestFailedSuspensionOffersRetryAndSuspendWithoutCheckpoint(t *testing.T) {
 	session := stoppedSession()
 	session.State = core.SessionStateRunning
@@ -883,6 +884,9 @@ func TestFailedSuspensionOffersRetryAndSuspendWithoutCheckpoint(t *testing.T) {
 	dashboard.ShowCloseFailure("session-1", "archive unavailable")
 	dashboard.HandleKey(key(tea.KeyRight))
 	dashboard.HandleKey(key(tea.KeyRight))
+	if screen := strings.Join(drawn(dashboard, 70, 24), "\n"); !strings.Contains(screen, "is lost forever.") {
+		t.Fatalf("missing warning before discard:\n%s", screen)
+	}
 	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardActionSuspend{
 		SessionID: "session-1",
 		Consent: core.SuspendConsent{

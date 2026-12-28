@@ -154,11 +154,38 @@ func (s *TargetRuntimeSettings) runsContainer() bool {
 	return true
 }
 
+// PendingContainerResize records the edit to finish on this container.
+type PendingContainerResize struct {
+	ContainerID string                  `json:"container_id"`
+	Change      ContainerSettingsChange `json:"change"`
+}
+
+// PendingContainerResize returns the edit still awaiting application.
+func (s *SessionRecord) PendingContainerResize() *PendingContainerResize {
+	if s == nil || s.TargetRuntime == nil || s.TargetRuntime.ContainerSettings == nil {
+		return nil
+	}
+	return s.TargetRuntime.ContainerSettings.PendingResize
+}
+
+// RequireNoPendingResize protects an accepted edit until it settles.
+func (s *SessionRecord) RequireNoPendingResize() error {
+	if s.PendingContainerResize() != nil {
+		return RefusalPreconditionf("A container resize is in progress. Wait for it to finish before changing the container.")
+	}
+	return nil
+}
+
 // ContainerSettings: desired settings and the applied creation snapshot
 // share one representation.
 type ContainerSettings struct {
-	AdditionalMounts   []AdditionalMount         `json:"additional_mounts"`
-	ResourceAllocation SessionResourceAllocation `json:"resource_allocation"`
+	// Only on the applied snapshot. A lost engine reply can leave a resize
+	// outstanding for the lifetime of this container.
+	// PendingResize is cleared after an ambiguous reply, leaving only the charge.
+	PendingResize      *PendingContainerResize             `json:"pending_resize,omitempty"`
+	UnconfirmedResize  *SessionResourceAllocationContainer `json:"unconfirmed_resize,omitempty"`
+	AdditionalMounts   []AdditionalMount                   `json:"additional_mounts"`
+	ResourceAllocation SessionResourceAllocation           `json:"resource_allocation"`
 }
 
 func (s ContainerSettings) MarshalJSON() ([]byte, error) {

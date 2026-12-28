@@ -25,5 +25,5 @@ func parityRuntimeState(t *testing.T, loaded controller.Controller) *RuntimeStat
 			t.Errorf("shut down worker upgrades: %v", err)
 		}
 	})
-	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, testControllerLoader)
+	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), testControllerLoader)
 }

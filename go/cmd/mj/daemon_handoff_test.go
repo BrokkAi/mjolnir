@@ -311,6 +311,32 @@ func TestAcpWithAnUnknownWorkspaceRefusesAtStartWhenADaemonIsRunning(t *testing.
 	}
 }
 
+func olderStartupCommand(t *testing.T, storage *daemonStorage) *exec.Cmd {
+	t.Helper()
+	// The same build an hour older on disk: same release and commit, so only
+	// the executable time orders the two, and this test's client is newer.
+	// Go's os/exec runs a Windows program only under an executable
+	// extension, where Rust's Command ran the bare name.
+	oldBinary := filepath.Join(storage.path(), "mj-old")
+	if runtime.GOOS == "windows" {
+		oldBinary += ".exe"
+	}
+	body, err := os.ReadFile(mjExecutable(t).executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldBinary, body, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(oldBinary, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	command := ordinaryStartupCommand(t, storage)
+	command.Path, command.Args[0] = oldBinary, oldBinary
+	return command
+}
+
 // A daemon handoff waits only for daemon-owned work. Live, a SessionWiki sync
 // held admission while it walked every native session store, and an ordinary
 // startup of a newer build waited minutes for it. A sync is safe to stop and
@@ -334,29 +360,7 @@ func TestAHandoffDoesNotWaitForASessionwikiSyncInFlight(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The same build an hour older on disk: same release and commit, so only
-	// the executable time orders the two, and this test's client is newer.
-	// Go's os/exec runs a Windows program only under an executable
-	// extension, where Rust's Command ran the bare name.
-	oldBinary := filepath.Join(storage.path(), "mj-old")
-	if runtime.GOOS == "windows" {
-		oldBinary += ".exe"
-	}
-	body, err := os.ReadFile(mjExecutable(t).executable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(oldBinary, body, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	hourAgo := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(oldBinary, hourAgo, hourAgo); err != nil {
-		t.Fatal(err)
-	}
-	oldClient := ownTestDaemons(newCommand(oldBinary, "--instance", "upgrade-test", "daemon", "endpoint", "--json"))
-	setEnv(oldClient, "MJ_DATA_DIR", filepath.Join(storage.path(), "data"))
-	setEnv(oldClient, "MJ_CONFIG_DIR", filepath.Join(storage.path(), "config"))
-	setEnv(oldClient, "MJOLNIR_NO_UPDATE_CHECK", "1")
+	oldClient := olderStartupCommand(t, storage)
 	setEnv(oldClient, "HOME", home)
 	setEnv(oldClient, "MJ_CHAOS_ISOLATED", "1")
 	setEnv(oldClient, "MJ_TEST_HOOK", "sessionwiki_sync_pass")
