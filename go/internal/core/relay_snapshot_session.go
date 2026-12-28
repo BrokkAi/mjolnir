@@ -113,10 +113,34 @@ func IsSessionModeKey(key string) bool {
 	return slices.Contains(SessionModeKeys[:], key)
 }
 
-// recordCatalogueMode: a catalogue and a legacy CurrentModeUpdate are both
-// ordered relay facts. Keep one effective value so a later recovery cut need
-// not guess precedence. A selector the previous catalogue offered and this one
-// drops takes its value with it. The legacy modes are not a fallback here: on
+// sessionMode is the fold's precedence rule. A confirmed selector wins even
+// over a later legacy report (Claude can send a stale one after /plan).
+// Older workers also left collaboration_mode in Config when the catalogue
+// moved on. Only a restore seed can supply it without a catalogue.
+func sessionMode(key string, options []acpschema.SessionConfigOption, outside *string) *string {
+	if selected := ConfigCurrentValue(options, key); selected != nil {
+		return selected
+	}
+	if key == "collaboration_mode" && len(options) != 0 {
+		return nil
+	}
+	return outside
+}
+
+// OperationalSessionMode also handles snapshots folded by older workers.
+// Their legacy mode list can outlive a retired selector (#3201).
+func OperationalSessionMode(config map[string]string, options []acpschema.SessionConfigOption, key string) *string {
+	return sessionMode(key, options, configuredMode(config, key))
+}
+
+func configuredMode(config map[string]string, key string) *string {
+	if value, ok := config[key]; ok {
+		return &value
+	}
+	return nil
+}
+
+// A dropped selector takes its value with it. Legacy modes are no fallback: on
 // the first catalogue after a fresh open they still belong to the previous
 // session, and the worker reports the new session's modes next. A mode the
 // catalogue never carried (Grok's unadvertised set_mode) stays.
@@ -134,13 +158,16 @@ func recordCatalogueMode(snapshot *RelaySnapshot, previous []acpschema.SessionCo
 
 // ConfigInUse is the value the session uses for key, as every surface reads
 // it; offered is false when the catalogue no longer offers the selector. A
-// mode key reads what recordCatalogueMode kept, model and effort the
+// mode key reads the fold's effective mode, model and effort the
 // effective pair, and any other selector the value the catalogue reports, or
 // the applied value when it reports none.
 func (s *RelaySnapshot) ConfigInUse(key string) (value string, offered bool) {
 	if IsSessionModeKey(key) {
-		value, offered = s.Config[key]
-		return value, offered
+		mode := OperationalSessionMode(s.Config, s.ConfigOptions, key)
+		if mode == nil {
+			return "", false
+		}
+		return *mode, true
 	}
 	option := FindSessionConfigOption(s.ConfigOptions, key)
 	if option == nil {
@@ -220,8 +247,13 @@ func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation
 				return string(option.ID) == key
 			})
 			needed = index < 0 || replaced[index].Select == nil || string(replaced[index].Select.CurrentValue) != value
-		} else if previous, had := before.Config[key]; !had || previous != value {
-			needed = !(current != nil && key == "mode" && *current == value)
+		} else if current != nil && key == "mode" {
+			// The projection applies the raw notification even when the
+			// selector kept the fold's value unchanged.
+			needed = *current != value
+		} else {
+			previous, had := before.Config[key]
+			needed = !had || previous != value
 		}
 		if needed {
 			restated = append(restated, RelayObservationConfigurationUpdated{Key: key, Value: value})
@@ -425,18 +457,14 @@ func (s *RelaySnapshot) ApplySessionConfigured(configOptions []acpschema.Session
 
 // ApplySessionModesConfigured: modes is Rust's Option: nil for none.
 func (s *RelaySnapshot) ApplySessionModesConfigured(modes *acpschema.SessionModeState) {
-	snapshot := s
-
-	snapshot.Modes = modes
-	mode := ConfigCurrentValue(snapshot.ConfigOptions, "mode")
-	if mode == nil && modes != nil {
+	s.Modes = modes
+	var reported *string
+	if modes != nil {
 		current := string(modes.CurrentModeID)
-		mode = &current
+		reported = &current
 	}
-	if mode != nil {
-		// Initial negotiation prefers the ACP option over legacy modes, as
-		// the live runtime does. Later CurrentModeUpdate is ordered.
-		snapshot.Config["mode"] = *mode
+	if mode := sessionMode("mode", s.ConfigOptions, reported); mode != nil {
+		s.Config["mode"] = *mode
 	}
 }
 
@@ -484,7 +512,8 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			modes.CurrentModeID = update.CurrentModeUpdate.CurrentModeID
 			snapshot.Modes = &modes
 		}
-		snapshot.Config["mode"] = string(update.CurrentModeUpdate.CurrentModeID)
+		reported := string(update.CurrentModeUpdate.CurrentModeID)
+		snapshot.Config["mode"] = *sessionMode("mode", snapshot.ConfigOptions, &reported)
 	default:
 	}
 

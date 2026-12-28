@@ -56,11 +56,10 @@ type AcpSessionSurface struct {
 	harnessKind   *HarnessKind
 	configOptions []schema.SessionConfigOption
 	sessionModes  *schema.SessionModeState
-	// modeOutsideCatalogue is the current mode reported outside the option
-	// catalogue: by the legacy session modes on a live surface, or by the
-	// relay fold on a surface that adopted operational state. It is the mode
-	// when the catalogue has no mode value.
+	// Keep the source key with the fallback so a legacy permission mode
+	// cannot become Codex's collaboration mode on a harness refresh.
 	modeOutsideCatalogue  *string
+	outsideModeKey        string
 	currentMode           *string
 	agentCommands         []schema.AvailableCommand
 	currentModel          *string
@@ -79,16 +78,17 @@ func AcpSessionSurfaceFromConfiguration(configuration map[string]any) AcpSession
 	}
 	// Rust: `.get("collaboration_mode").or_else(|| .get("mode")).and_then(as_str)`:
 	// a present non-string collaboration_mode hides mode.
-	var currentMode *string
+	key := "mode"
 	if _, ok := configuration["collaboration_mode"]; ok {
-		currentMode = text("collaboration_mode")
-	} else {
-		currentMode = text("mode")
+		key = "collaboration_mode"
 	}
+	currentMode := text(key)
 	return AcpSessionSurface{
-		currentMode:   currentMode,
-		currentModel:  text("model"),
-		currentEffort: text("effort"),
+		currentMode:          currentMode,
+		modeOutsideCatalogue: currentMode,
+		outsideModeKey:       key,
+		currentModel:         text("model"),
+		currentEffort:        text("effort"),
 	}
 }
 
@@ -125,7 +125,7 @@ func (s *AcpSessionSurface) SetSessionModes(modes *schema.SessionModeState) {
 		mode := string(modes.CurrentModeID)
 		current = &mode
 	}
-	s.setSessionModes(modes, current)
+	s.setSessionModes(modes, "mode", current)
 }
 
 // AdoptOperationalModes takes the session's modes from a relay snapshot's
@@ -135,14 +135,11 @@ func (s *AcpSessionSurface) SetSessionModes(modes *schema.SessionModeState) {
 // harness change forgets it, while the legacy list keeps its last current
 // mode. So the legacy list only says which modes are offered (#3201).
 func (s *AcpSessionSurface) AdoptOperationalModes(configuration map[string]string, modes *schema.SessionModeState) {
-	var current *string
-	if mode, ok := configuration[s.modeConfigKey()]; ok {
-		current = &mode
-	}
-	s.setSessionModes(modes, current)
+	key := s.modeConfigKey()
+	s.setSessionModes(modes, key, configuredMode(configuration, key))
 }
 
-func (s *AcpSessionSurface) setSessionModes(modes *schema.SessionModeState, current *string) {
+func (s *AcpSessionSurface) setSessionModes(modes *schema.SessionModeState, key string, current *string) {
 	// The surface owns its copy, as Rust's by-value Option does.
 	// modeOutsideCatalogue holds the current mode, so the copy carries none.
 	if modes != nil {
@@ -151,7 +148,7 @@ func (s *AcpSessionSurface) setSessionModes(modes *schema.SessionModeState, curr
 		modes = &copied
 	}
 	s.sessionModes = modes
-	s.modeOutsideCatalogue = current
+	s.outsideModeKey, s.modeOutsideCatalogue = key, current
 	s.syncPlanMode()
 }
 
@@ -159,17 +156,8 @@ func (s *AcpSessionSurface) ApplyCurrentModeUpdate(mode string) {
 	if s.modeConfigKey() == "collaboration_mode" {
 		return
 	}
-	s.modeOutsideCatalogue = &mode
-	if s.planModeChangePending {
-		return
-	}
-	if ConfigCurrentValue(s.configOptions, s.modeConfigKey()) != nil {
-		// Claude can publish a mode change before its matching config-option
-		// update. Keep the selector authoritative when it exists.
-		s.syncPlanMode()
-	} else {
-		s.currentMode = &mode
-	}
+	s.outsideModeKey, s.modeOutsideCatalogue = "mode", &mode
+	s.syncPlanMode()
 }
 
 func (s *AcpSessionSurface) ApplyProjectedConfiguration(configuration map[string]any) {
@@ -417,11 +405,12 @@ func (s *AcpSessionSurface) syncPlanMode() {
 	if s.planModeChangePending {
 		return
 	}
-	if value := ConfigCurrentValue(s.configOptions, s.modeConfigKey()); value != nil {
-		s.currentMode = value
-	} else if s.harnessKind == nil || *s.harnessKind != HarnessKindCodex {
-		s.currentMode = s.modeOutsideCatalogue
+	key := s.modeConfigKey()
+	outside := s.modeOutsideCatalogue
+	if key != s.outsideModeKey {
+		outside = nil
 	}
+	s.currentMode = sessionMode(key, s.configOptions, outside)
 }
 
 // carriesExecutionModeOnPlanSelector reports Claude, Kimi and Antigravity,

@@ -59,6 +59,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		{"InterruptedOpen", []core.RelayCommand{plan}, "plan"},
 		{"GrokTransportLost", []core.RelayCommand{legacy}, "plan"},
 		{"GrokJournal", []core.RelayCommand{legacy}, "plan"},
+		{"SetSessionModeIncompleteSelector", []core.RelayCommand{legacy}, "plan"},
 		{"SetSessionModeJournal", []core.RelayCommand{legacy}, "plan"},
 		// A model change replaces a catalogue that never offered a mode.
 		{"SetSessionModeThenModel", []core.RelayCommand{legacy, model}, "plan"},
@@ -88,7 +89,9 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
         mode = params['modeId']
     elif method == 'session/prompt':
         with open(%q,'a') as f: print(mode,file=f)`, log)).Replace(sessionConfigClaudeModeSource)
-			if tc.commands[0] == legacy {
+			if tc.name == "SetSessionModeIncompleteSelector" {
+				source = strings.Replace(source, "['default','acceptEdits','plan','auto']", "['default','acceptEdits','auto']", 1)
+			} else if tc.commands[0] == legacy {
 				source = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':options()[1:]")
 			}
 			harness := core.HarnessKindClaude
@@ -598,18 +601,47 @@ func assertProjectedModes(t *testing.T, relay *DurableRelay, m *core.Materialize
 	}
 }
 
+func planSelector(key, value string) schema.SessionConfigOption {
+	return schema.SessionConfigOption{
+		Kind: schema.SessionConfigOptionKindSelect, ID: schema.SessionConfigId(key), Name: "Mode",
+		Select: &schema.SessionConfigSelect{
+			CurrentValue: schema.SessionConfigValueId(value),
+			Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Plan"}},
+		},
+	}
+}
+
+// A stale report must not change the worker or its readers, including the
+// journal projection which sees only values and cannot identify a selector.
+func TestClaudePlanSelectorWinsAgainstStaleCurrentModeUpdate(t *testing.T) {
+	for _, tc := range []struct{ selector, notification string }{
+		{"plan", "default"},
+		{"default", "plan"},
+	} {
+		t.Run(tc.selector+"-then-"+tc.notification, func(t *testing.T) {
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{
+				ConfigOptions: []schema.SessionConfigOption{planSelector("mode", tc.selector)},
+			})
+			journalTestSessionUpdate(t, relay, schema.SessionUpdate{
+				Kind:              schema.SessionUpdateKindCurrentModeUpdate,
+				CurrentModeUpdate: &schema.CurrentModeUpdate{CurrentModeID: schema.SessionModeId(tc.notification)},
+			})
+			state := relay.OperationalState()
+			facts := core.AcpSessionFactsFromOperational(core.HarnessKindClaude, state.Config, state.ConfigOptions, state.Modes)
+			wantPlan := tc.selector == "plan"
+			saved := relay.savedPlan(core.HarnessKindClaude)
+			if state.Config["mode"] != tc.selector || facts.PlanModeActive() != wantPlan || (saved == core.RestorePlan) != wantPlan {
+				t.Errorf("selector %q, folded mode %q, Plan active %t, saved %q", tc.selector, state.Config["mode"], facts.PlanModeActive(), saved)
+			}
+			assertProjectedModes(t, relay, projectJournal(t, relay))
+		})
+	}
+}
+
 // A journal from a build whose catalogue fold mirrored only `mode` can hold a
 // Codex SetConfig's collaboration_mode=plan after its catalogue moved on.
 func TestOldCodexJournalRestoresPlanFromItsCatalogue(t *testing.T) {
-	collaboration := func(value schema.SessionConfigValueId) schema.SessionConfigOption {
-		return schema.SessionConfigOption{
-			Kind: schema.SessionConfigOptionKindSelect, ID: "collaboration_mode", Name: "Collaboration",
-			Select: &schema.SessionConfigSelect{
-				CurrentValue: value,
-				Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Plan"}},
-			},
-		}
-	}
 	model := schema.SessionConfigOption{
 		Kind: schema.SessionConfigOptionKindSelect, ID: "model", Name: "Model",
 		Select: &schema.SessionConfigSelect{CurrentValue: "m", Options: []schema.SessionConfigSelectOption{{Value: "m", Name: "M"}}},
@@ -617,21 +649,33 @@ func TestOldCodexJournalRestoresPlanFromItsCatalogue(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		options []schema.SessionConfigOption
-		want    bool
+		want    string
 	}{
-		{"CatalogueDefault", []schema.SessionConfigOption{collaboration("default"), model}, false},
-		{"CatalogueWithoutSelector", []schema.SessionConfigOption{model}, false},
-		{"CataloguePlan", []schema.SessionConfigOption{collaboration("plan"), model}, true},
+		{"CatalogueDefault", []schema.SessionConfigOption{planSelector("collaboration_mode", "default"), model}, "default"},
+		{"CatalogueWithoutSelector", []schema.SessionConfigOption{model}, ""},
+		{"CataloguePlan", []schema.SessionConfigOption{planSelector("collaboration_mode", "plan"), model}, "plan"},
 		// A seeded restore has no catalogue before its first open.
-		{"Seed", nil, true},
+		{"Seed", nil, "plan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			relay := sessionConfigOpenRelay(t, t.TempDir())
-			relay.snapshot.ConfigOptions = tc.options
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: tc.options})
 			relay.snapshot.Config["collaboration_mode"] = "plan"
 			config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
-			if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; (got == core.RestorePlan) != tc.want {
-				t.Fatalf("restorePlan = %v, want %v", got, tc.want)
+			wantPlan := tc.want == "plan"
+			if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; (got == core.RestorePlan) != wantPlan {
+				t.Fatalf("restorePlan = %v, want Plan %t", got, wantPlan)
+			}
+			adopted, err := transcript.MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{State: relay.OperationalState()})
+			runtimeRelayMust(t, err)
+			value, exists := adopted.Configuration.Values["collaboration_mode"].(string)
+			if value != tc.want || exists != (tc.want != "") {
+				t.Errorf("adopted collaboration_mode = %v (%t), want %q", value, exists, tc.want)
+			}
+			facts := core.AcpSessionFactsFromOperational(core.HarnessKindCodex, relay.snapshot.Config, relay.snapshot.ConfigOptions, relay.snapshot.Modes)
+			wantActive := wantPlan && len(tc.options) != 0
+			if facts.PlanModeActive() != wantActive {
+				t.Errorf("adopted ACP facts PlanModeActive = %t, want %t", facts.PlanModeActive(), wantActive)
 			}
 		})
 	}
