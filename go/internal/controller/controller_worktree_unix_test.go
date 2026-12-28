@@ -66,6 +66,78 @@ func TestAnUnsavedCommitOnAnSSHHostIsFoundInASubmoduleWhoseNameHoldsNewlines(t *
 	expect(true)
 }
 
+func TestManagedCloneAnchorsLocalOriginPathsContainingNewlines(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin\nrepository.git")
+	seed := CommittedRepository(t)
+	store.TestGit(root, []string{"clone", "--bare", seed, origin})
+	parent := store.TestGit(origin, []string{"rev-parse", "HEAD"})
+	store.TestGit(origin, []string{"branch", "later", parent})
+
+	for _, variant := range []string{"absolute", "relative", "multiple"} {
+		t.Run(variant, func(t *testing.T) {
+			source := filepath.Join(root, "source-"+variant)
+			store.TestGit(root, []string{"clone", "--no-local", origin, source})
+			configured, want := origin, origin
+			if variant == "relative" {
+				var err error
+				configured, err = filepath.Rel(source, origin)
+				requireNoError(t, err)
+				want = source + "/" + configured
+			}
+			store.TestGit(source, []string{"remote", "set-url", "origin", configured})
+			urls := []string{want}
+			if variant == "multiple" {
+				const secondary = "https://example.com/secondary.git"
+				store.TestGit(source, []string{"remote", "set-url", "--add", "origin", secondary})
+				urls = append(urls, secondary)
+			}
+
+			clone := cloneWithConfiguredOrigin(t, source)
+			checkManagedOriginURLs(t, clone, urls...)
+			if out := worktreeTestsCapture(t, clone, "fetch", "origin", "refs/heads/later"); !out.Status.Success() {
+				t.Fatalf("fetch from newline path %q: %s", origin, out.Stderr)
+			}
+			if got := store.TestGit(clone, []string{"rev-parse", "FETCH_HEAD"}); got != parent {
+				t.Fatalf("fetched %q, want %q", got, parent)
+			}
+		})
+	}
+}
+
+func checkManagedOriginURLs(t *testing.T, clone string, urls ...string) {
+	t.Helper()
+	out := worktreeTestsCapture(t, clone, "config", "--null", "--get-all", "remote.origin.url")
+	if !out.Status.Success() {
+		t.Fatalf("read origin URLs: %s", out.Stderr)
+	}
+	if got, want := string(out.Stdout), strings.Join(urls, "\x00")+"\x00"; got != want {
+		t.Fatalf("origin URLs = %q, want %q", got, want)
+	}
+}
+
+func TestManagedClonePreservesTildeOrigin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, url := range []string{"~/mirror.git", "~user/mirror.git"} {
+		t.Run(url, func(t *testing.T) {
+			source := CommittedRepository(t)
+			store.TestGit(source, []string{"remote", "add", "origin", url})
+			clone := cloneWithConfiguredOrigin(t, source)
+			checkManagedOriginURLs(t, clone, url)
+			if url == "~/mirror.git" {
+				mirror := filepath.Join(home, "mirror.git")
+				store.TestGit(home, []string{"clone", "--bare", source, mirror})
+				store.TestGit(clone, []string{"fetch", "origin", "HEAD"})
+				store.TestGit(clone, []string{"push", "origin", "HEAD:refs/heads/pushed"})
+				if got, want := store.TestGit(mirror, []string{"rev-parse", "refs/heads/pushed"}), store.TestGit(source, []string{"rev-parse", "HEAD"}); got != want {
+					t.Fatalf("pushed %q, want %q", got, want)
+				}
+			}
+		})
+	}
+}
+
 func runSSHOnThisComputer(t *testing.T) {
 	t.Helper()
 	programs := t.TempDir()
@@ -466,4 +538,9 @@ func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCanno
 			}
 		})
 	}
+}
+
+func TestManagedCloneRelativeOriginOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedCloneRelativeOrigin(t, SSHWorktreeTarget())
 }
