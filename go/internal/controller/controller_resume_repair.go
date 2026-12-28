@@ -380,10 +380,7 @@ func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor cor
 	if session == nil {
 		return false, errors.New("Move session missing")
 	}
-	session.StagedAwsProfile = nil
-	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-		session.StagedAwsProfile = &profile
-	}
+	workerAWSFromLaunch(&launch, session.HostOS(&c.Config)).Apply(session)
 	if err := store.SaveResumedSession(session, nil); err != nil {
 		c.State.Sessions.Insert(sessionID, previous)
 		return false, err

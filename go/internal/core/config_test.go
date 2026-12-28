@@ -3839,6 +3839,25 @@ func TestAProfileModelsAllowListRoundTripsAndIsOmittedWhenEmpty(t *testing.T) {
 	}
 }
 
+func TestLaunchedAWSProviderUsesTheLaunchEnvironment(t *testing.T) {
+	env := map[string]string{"claude_code_use_anthropic_aws": "1", "CLAUDE_CODE_USE_MANTLE": "1"}
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsWindows); got != "CLAUDE_CODE_USE_ANTHROPIC_AWS" {
+		t.Fatalf("Windows launch selected %q", got)
+	}
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsPosix); got != "CLAUDE_CODE_USE_MANTLE" {
+		t.Fatalf("POSIX launch selected %q", got)
+	}
+	if got := LaunchedAwsProvider(HarnessKindCodex, env, SshHostOsWindows); got != "" {
+		t.Fatalf("Codex launch recorded Claude provider %q", got)
+	}
+	env["CLAUDE_CODE_USE_GATEWAY"] = "1"
+	env["ANTHROPIC_BASE_URL"] = "https://gateway.example"
+	env["ANTHROPIC_AUTH_TOKEN"] = "token"
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsWindows); got != "" {
+		t.Fatalf("gateway launch recorded AWS provider %q", got)
+	}
+}
+
 // Both providers use Messages, but their IAM actions are disjoint.
 func TestClaudeAWSInferencePolicies(t *testing.T) {
 	for _, test := range []struct{ switchName, prefix string }{

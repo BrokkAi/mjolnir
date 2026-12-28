@@ -128,6 +128,28 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 	return nil
 }
 
+func workerAWSFromLaunch(launch *core.WorkerLaunchConfig, targetOS core.SshHostOs) core.WorkerAWS {
+	provider := core.LaunchedAwsProvider(launch.Harness, launch.Environment, targetOS)
+	aws := core.WorkerAWS{LaunchedAwsProvider: &provider}
+	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
+		aws.StagedAwsProfile = &profile
+	}
+	return aws
+}
+
+func (c *Controller) settleRecoveredReloadFailure(operation *core.MoveOperation, executor core.CommandExecutor, message string) error {
+	launch, found, err := c.committedInPlaceLaunch(operation, executor)
+	if err != nil {
+		return err
+	}
+	failure := committedReloadFailure{message: message}
+	if found {
+		session := c.State.Sessions.Index(operation.Selection.SessionID)
+		failure.aws = workerAWSFromLaunch(&launch, session.HostOS(&c.Config))
+	}
+	return c.settleInPlaceReloadFailure(operation, failure)
+}
+
 func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, failure committedReloadFailure) error {
 	sessionID := operation.Selection.SessionID
 	current := c.State.Sessions.GetShared(sessionID)
@@ -145,7 +167,7 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 	session.State = core.SessionStateError
 	lastError := failure.message
 	session.LastError = &lastError
-	session.StagedAwsProfile = failure.awsProfile
+	failure.aws.Apply(session)
 	if err := store.SaveResumedSession(session, nil); err != nil {
 		c.State.Sessions.Insert(sessionID, previous)
 		return err
@@ -270,11 +292,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if !found {
 		return committedReloadFailure{}, false, nil
 	}
-	var awsProfile *string
-	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-		awsProfile = &profile
-	}
-	return committedReloadFailure{message: failure.Message, awsProfile: awsProfile}, true, nil
+	return committedReloadFailure{message: failure.Message, aws: workerAWSFromLaunch(&launch, backend.HostOS())}, true, nil
 }
 
 // Close takes over only after the Move owner has actually stopped. A

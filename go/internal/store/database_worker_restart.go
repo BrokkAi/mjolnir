@@ -99,19 +99,11 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 	if _, err := Require(ctx, sessionID); err != nil {
 		return err
 	}
-	if stagedAwsProfile != nil && *stagedAwsProfile != nil && !core.AwsCredentialsValidProfileName(**stagedAwsProfile) {
-		return errors.New("invalid staged AWS profile name")
+	staged, err := restartProfileValue(stagedAwsProfile)
+	if err != nil {
+		return err
 	}
-	// NULL means no restaging; an empty name clears a previous selection.
-	var staged *string
-	if stagedAwsProfile != nil {
-		name := ""
-		if *stagedAwsProfile != nil {
-			name = **stagedAwsProfile
-		}
-		staged = &name
-	}
-	_, err := submitDatabaseWrite("begin_worker_restart", func(connection *Connection) (struct{}, error) {
+	_, err = submitDatabaseWrite("begin_worker_restart", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
@@ -389,10 +381,24 @@ func RecordWorkerRestartBuild(ctx context.Context, sessionID, operationID, build
 	return err
 }
 
-// RecordWorkerRestartAwsProfile binds staged files to the existing boot
-// owner before sending the start command. profile nil records that the boot
-// clears the pin.
-func RecordWorkerRestartAwsProfile(ctx context.Context, sessionID, operationID string, profile *string) error {
+// NULL leaves staging unchanged. An empty name clears a previous selection.
+func restartProfileValue(profile **string) (*string, error) {
+	if profile == nil {
+		return nil, nil
+	}
+	if *profile == nil {
+		return new(string), nil
+	}
+	name := **profile
+	if !core.AwsCredentialsValidProfileName(name) {
+		return nil, errors.New("invalid staged AWS profile name")
+	}
+	return &name, nil
+}
+
+// RecordWorkerRestartAWS binds the launch provider and any restaged files
+// to the current boot before sending the start command.
+func RecordWorkerRestartAWS(ctx context.Context, sessionID, operationID string, stagedAwsProfile **string, launchedAwsProvider string) error {
 	owner, err := Require(ctx, sessionID)
 	if err != nil {
 		return err
@@ -400,17 +406,18 @@ func RecordWorkerRestartAwsProfile(ctx context.Context, sessionID, operationID s
 	if !owner.OwnsBoot(operationID) {
 		return errors.New("worker boot ownership changed")
 	}
-	if profile != nil && !core.AwsCredentialsValidProfileName(*profile) {
-		return errors.New("invalid staged AWS profile name")
+	staged, err := restartProfileValue(stagedAwsProfile)
+	if err != nil {
+		return err
 	}
-	name := ""
-	if profile != nil {
-		name = *profile
+	if !core.ValidLaunchedAwsProvider(&launchedAwsProvider) {
+		return errors.New("invalid launched AWS provider")
 	}
-	_, err = submitDatabaseWrite("record_worker_restart_aws_profile", func(connection *Connection) (struct{}, error) {
-		result, err := connection.Exec(`UPDATE worker_restart_intents SET staged_aws_profile=?3
+	_, err = submitDatabaseWrite("record_worker_restart_aws", func(connection *Connection) (struct{}, error) {
+		result, err := connection.Exec(`UPDATE worker_restart_intents
+             SET staged_aws_profile=coalesce(?3, staged_aws_profile), launched_aws_provider=?4
              WHERE session_id=?1 AND operation_id=?2 AND phase='swapping'`,
-			sessionID, operationID, name)
+			sessionID, operationID, staged, launchedAwsProvider)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -424,40 +431,47 @@ func RecordWorkerRestartAwsProfile(ctx context.Context, sessionID, operationID s
 	return err
 }
 
-// ActivateWorkerRestart: the worker has reached readiness. Publish the
-// staged AWS profile and retire its intent in the same transaction. NULL
-// means no restaging, while an empty name means the activation clears a
-// previous selection.
-func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string) error {
+// ActivateWorkerRestart publishes the ready worker's AWS settings and
+// retires its intent in the same transaction.
+func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string) (core.WorkerAWS, error) {
 	if _, err := Require(ctx, sessionID); err != nil {
-		return err
+		return core.WorkerAWS{}, err
 	}
-	_, err := submitDatabaseWrite("activate_worker_restart", func(connection *Connection) (struct{}, error) {
+	return submitDatabaseWrite("activate_worker_restart", func(connection *Connection) (core.WorkerAWS, error) {
 		tx, err := connection.Begin()
 		if err != nil {
-			return struct{}{}, err
+			return core.WorkerAWS{}, err
 		}
 		defer tx.Rollback()
-		if err := publishWorkerRestartAwsProfile(tx, sessionID, operationID); err != nil {
-			return struct{}{}, err
+		aws, err := publishWorkerRestartAWS(tx, sessionID, &operationID)
+		if err != nil {
+			return core.WorkerAWS{}, err
 		}
 		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
-			return struct{}{}, err
+			return core.WorkerAWS{}, err
 		}
-		return struct{}{}, tx.Commit()
+		return aws, tx.Commit()
 	})
-	return err
 }
 
-func publishWorkerRestartAwsProfile(tx Queryer, sessionID, operationID string) error {
-	_, err := tx.Exec(`UPDATE sessions
-         SET staged_aws_profile=(SELECT NULLIF(staged_aws_profile, '') FROM worker_restart_intents
-                                 WHERE session_id=?1 AND operation_id=?2)
-         WHERE session_id=?1 AND EXISTS (
-             SELECT 1 FROM worker_restart_intents
-             WHERE session_id=?1 AND operation_id=?2 AND staged_aws_profile IS NOT NULL)`,
-		sessionID, operationID)
-	return err
+func publishWorkerRestartAWS(tx Queryer, sessionID string, operationID *string) (core.WorkerAWS, error) {
+	var aws core.WorkerAWS
+	if operationID != nil {
+		_, err := tx.Exec(`UPDATE sessions
+             SET staged_aws_profile=NULLIF(coalesce(i.staged_aws_profile, sessions.staged_aws_profile), ''),
+                 launched_aws_provider=coalesce(i.launched_aws_provider, sessions.launched_aws_provider)
+             FROM worker_restart_intents AS i
+             WHERE sessions.session_id=?1 AND i.session_id=?1 AND i.operation_id=?2`,
+			sessionID, *operationID)
+		if err != nil {
+			return aws, err
+		}
+	}
+	err := tx.QueryRow("SELECT staged_aws_profile, launched_aws_provider FROM sessions WHERE session_id=?1", sessionID).Scan(&aws.StagedAwsProfile, &aws.LaunchedAwsProvider)
+	if err == nil && !core.ValidLaunchedAwsProvider(aws.LaunchedAwsProvider) {
+		return core.WorkerAWS{}, errors.New("invalid launched AWS provider")
+	}
+	return aws, err
 }
 
 func FinishWorkerRestart(ctx context.Context, sessionID, operationID string) error {

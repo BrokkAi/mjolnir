@@ -1319,7 +1319,7 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 		return fmt.Errorf("session %s has no provisioned target", sessionID)
 	}
 	updatedAt := now()
-	stagedAwsProfile, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID)
+	aws, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID)
 	if err != nil {
 		return err
 	}
@@ -1330,7 +1330,7 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 	session.State = core.SessionStateRunning
 	// The store's clear_placement_loss trigger cleared it with the state.
 	session.PlacementLoss = ""
-	session.StagedAwsProfile = stagedAwsProfile
+	aws.Apply(session)
 	if nativeSessionID != nil {
 		native := *nativeSessionID
 		session.NativeSessionID = &native

@@ -795,10 +795,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if err != nil {
 			return false, err
 		}
-		var awsProfile *string
-		if value, ok := launch.Environment["AWS_PROFILE"]; ok {
-			awsProfile = &value
-		}
+		awsProfile := workerAWSFromLaunch(&launch, backend.HostOS()).StagedAwsProfile
 		if workerProvedDead(liveness) {
 			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
 				return false, err
@@ -817,10 +814,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 				return false, err
 			}
-			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.BootID(), awsProfile); err != nil {
-				return false, err
-			}
-			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
+			if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, &awsProfile, settings); err != nil {
 				return false, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
 			boot.ID = owner.BootID()
@@ -855,7 +849,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if held != nil {
 			return false, held
 		}
-		if err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID); err != nil {
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID); err != nil {
 			return false, err
 		}
 		return false, c.reloadSession(sessionID)
@@ -1435,7 +1429,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		}
 		// Rust keeps the observing connection until the closure ends.
 		defer observed.Close()
-		if err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, c.reloadSession(sessionID)

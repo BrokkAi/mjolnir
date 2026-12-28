@@ -35,6 +35,50 @@ type AuthSchemeAws struct {
 
 const bedrockAPIKey = "AWS_BEARER_TOKEN_BEDROCK"
 
+// WorkerAWS records the staged AWS identity and the provider selected by
+// the running harness. A restart can change one without changing the other.
+type WorkerAWS struct {
+	StagedAwsProfile    *string
+	LaunchedAwsProvider *string
+}
+
+func (s *SessionRecord) WorkerAWS() WorkerAWS {
+	return WorkerAWS{StagedAwsProfile: s.StagedAwsProfile, LaunchedAwsProvider: s.LaunchedAwsProvider}
+}
+
+func (w WorkerAWS) Apply(s *SessionRecord) {
+	s.StagedAwsProfile = w.StagedAwsProfile
+	s.LaunchedAwsProvider = w.LaunchedAwsProvider
+}
+
+// LaunchedAwsProvider projects the actual launch environment onto the
+// canonical Claude switch. Codex always uses Bedrock's default policy.
+func LaunchedAwsProvider(harness HarnessKind, environment map[string]string, targetOS SshHostOs) string {
+	if harness == HarnessKindClaude {
+		if auth, ok := ClaudeEnvironmentAuthFromForTarget(environment, targetOS); ok && auth.Kind == ClaudeEnvironmentAuthAWS {
+			return auth.Switch
+		}
+	}
+	return ""
+}
+
+func ClaudeAWSProvider(switchName string) (AuthSchemeAws, bool) {
+	for _, provider := range claudeCloudProviders {
+		if provider.Kind == ClaudeEnvironmentAuthAWS && provider.Switch == switchName {
+			return provider.AWS, true
+		}
+	}
+	return AuthSchemeAws{}, false
+}
+
+func ValidLaunchedAwsProvider(provider *string) bool {
+	if provider == nil || *provider == "" {
+		return true
+	}
+	_, ok := ClaudeAWSProvider(*provider)
+	return ok
+}
+
 var (
 	bedrock = AuthSchemeAws{
 		Provider: "Amazon Bedrock", APIKey: bedrockAPIKey, SkipAuth: "CLAUDE_CODE_SKIP_BEDROCK_AUTH",

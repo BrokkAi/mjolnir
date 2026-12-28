@@ -430,23 +430,29 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 				forward(name, value)
 			}
 		}
-		if !claudeUsesHostAWS(profile, auth.AWS) {
-			break
+		// Custom AWS files can reference SSO sessions but replace the host's
+		// default files and environment credentials.
+		files := [][2]string{
+			{"AWS_SHARED_CREDENTIALS_FILE", "credentials"},
+			{"AWS_CONFIG_FILE", "config"},
 		}
-		if !slices.ContainsFunc(claudeAWSSelectors, func(name string) bool {
+		profileSets := func(name string) bool {
 			_, set := core.LookupEnvironmentForTarget(profile, name, core.ThisMachineOS())
 			return set
+		}
+		if !claudeUsesHostAWS(profile, auth.AWS) || slices.ContainsFunc(files, func(entry [2]string) bool {
+			return profileSets(entry[0])
 		}) {
+			break
+		}
+		if !slices.ContainsFunc(claudeAWSSelectors, profileSets) {
 			for _, name := range slices.Concat(claudeAWSSelectors, claudeStaticAWSCredentials, []string{auth.AWS.APIKey}) {
 				if value, set := host[name]; set {
 					forward(name, value)
 				}
 			}
 		}
-		for _, entry := range [][2]string{
-			{"AWS_SHARED_CREDENTIALS_FILE", "credentials"},
-			{"AWS_CONFIG_FILE", "config"},
-		} {
+		for _, entry := range files {
 			name, file := entry[0], entry[1]
 			path, set := host[name]
 			if !set {
@@ -480,13 +486,12 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 	return forwarded
 }
 
-// Use one decision for host environment credentials, AWS files and SSO.
 func claudeUsesHostAWS(profile map[string]string, aws core.AuthSchemeAws) bool {
 	target := core.ThisMachineOS()
 	if aws.SkipsAuth(profile, target) || aws.MissingWorkspace(profile, target) {
 		return false
 	}
-	for _, name := range slices.Concat(claudeStaticAWSCredentials, []string{aws.APIKey, "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}) {
+	for _, name := range slices.Concat(claudeStaticAWSCredentials, []string{aws.APIKey}) {
 		if _, set := core.LookupEnvironmentForTarget(profile, name, target); set {
 			return false
 		}

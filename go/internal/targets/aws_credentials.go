@@ -231,7 +231,7 @@ func SourceForStagedProfile(profile *core.HarnessProfile, backend *core.TargetsT
 }
 
 func SourceForStagedProfileWithResolver(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string, resolver *core.CodexProviderResolver) (*core.AwsCredentialSource, error) {
-	source, err := sessionSource(profile, backend, targetEnvironment, stagedAwsProfile, resolver)
+	source, err := sessionSource(profile, backend, targetEnvironment, stagedAwsProfile, resolver, "")
 	if source != nil && !source.Mints {
 		return nil, err
 	}
@@ -239,8 +239,17 @@ func SourceForStagedProfileWithResolver(profile *core.HarnessProfile, backend *c
 }
 
 // SyncSource keeps configured roles managed for withdrawal when minting stops.
-func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string) (*core.AwsCredentialSource, error) {
-	source, err := sessionSource(profile, backend, targetEnvironment, stagedAwsProfile, nil)
+func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, worker core.WorkerAWS) (*core.AwsCredentialSource, error) {
+	var defaultPolicy string
+	if worker.LaunchedAwsProvider != nil {
+		if launched, ok := core.ClaudeAWSProvider(*worker.LaunchedAwsProvider); ok {
+			defaultPolicy = launched.DefaultPolicy
+		}
+	} else if worker.StagedAwsProfile != nil {
+		// Sessions staged before we recorded the provider used Bedrock.
+		defaultPolicy = core.BedrockAWS().DefaultPolicy
+	}
+	source, err := sessionSource(profile, backend, targetEnvironment, worker.StagedAwsProfile, nil, defaultPolicy)
 	// Selection failed, but the configured role still governs withdrawal.
 	if err != nil && source != nil {
 		return source, nil
@@ -248,7 +257,7 @@ func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator
 	return source, err
 }
 
-func sessionSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string, resolver *core.CodexProviderResolver) (*core.AwsCredentialSource, error) {
+func sessionSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string, resolver *core.CodexProviderResolver, defaultPolicy string) (*core.AwsCredentialSource, error) {
 	host := SessionHostFromTargetLocator(backend)
 	if host != SessionHostIsolated {
 		return nil, nil
@@ -257,6 +266,11 @@ func sessionSource(profile *core.HarnessProfile, backend *core.TargetsTargetLoca
 	scheme, _, withheld := awsSelection(profile, host, targetOS, targetEnvironment, resolver, stagedAwsProfile != nil)
 	if withheld && profile.AWS == nil {
 		return nil, nil
+	}
+	// Eligibility follows the live profile. Only the implicit role policy
+	// follows the provider running on the worker.
+	if defaultPolicy != "" {
+		scheme.DefaultPolicy = defaultPolicy
 	}
 	controllerOS := core.ThisMachineOS()
 	if stagedAwsProfile != nil {

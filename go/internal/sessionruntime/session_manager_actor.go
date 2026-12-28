@@ -3982,7 +3982,8 @@ func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessi
 	observed := *snapshot
 	settling := core.SpawnBlocking(func() error {
 		defer owner.Release()
-		return store.ObserveWorkerRestartOutcome(owner, sourceTarget, &observed)
+		_, err := store.ObserveWorkerRestartOutcome(owner, sourceTarget, &observed)
+		return err
 	})
 	err, joinErr := settling.Join(ctx)
 	if joinErr != nil {

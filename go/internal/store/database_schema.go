@@ -6906,6 +6906,34 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Older daemons can replace a worker without updating its launch provider.
+	// A staged profile alone does not tell us which provider was launched.
+	if version < launchedAwsProviderRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, table := range []string{"sessions", "worker_restart_intents"} {
+			if has, err := tableHasColumn(tx, table, "launched_aws_provider"); err != nil {
+				return err
+			} else if !has {
+				if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN launched_aws_provider TEXT"); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;`, launchedAwsProviderRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

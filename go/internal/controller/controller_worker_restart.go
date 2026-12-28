@@ -690,12 +690,23 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 		return nil, err
 	}
-	if err := store.FinishWorkerRestart(ctx, sessionID, operationID); err != nil {
+	if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
 		return nil, err
 	}
 	handedOn = true
 	lease.finishReplacement(*connection)
 	return WorkerUpgradeOutcomeUpgraded{Build: installed}, nil
+}
+
+// Publish the ready boot before handing the replacement connection back.
+// A failed replacement only retires its intent and leaves the old pins intact.
+func (c *Controller) activateWorkerRestart(ctx context.Context, sessionID, operationID string) error {
+	aws, err := store.ActivateWorkerRestart(ctx, sessionID, operationID)
+	if err != nil {
+		return err
+	}
+	aws.Apply(c.State.Sessions.IndexMut(sessionID))
+	return nil
 }
 
 // Prepare the harness and pin the replacement while the old worker is available.
@@ -1020,7 +1031,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 			return err
 		}
-		if err := store.FinishWorkerRestart(ctx, sessionID, operationID); err != nil {
+		if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
 			return err
 		}
 		handedOn = true
@@ -1204,7 +1215,18 @@ func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, sessionID 
 	if session == nil {
 		return nil
 	}
-	return store.ObserveWorkerRestartOutcome(owner, session.Target, booted)
+	return c.settleWorkerRestart(owner, *booted)
+}
+
+// Recovery can observe a retired boot as well as a ready replacement.
+// Publish only the selection accepted by the restart state machine.
+func (c *Controller) settleWorkerRestart(owner *store.WorkerPermit, snapshot core.ManagedSessionSnapshot) error {
+	id := owner.SessionID()
+	aws, err := store.ObserveWorkerRestartOutcome(owner, c.State.Sessions.Index(id).Target, &snapshot)
+	if aws != nil {
+		aws.Apply(c.State.Sessions.IndexMut(id))
+	}
+	return err
 }
 
 // Stop the worker, install the binary this controller would provision,
@@ -1426,7 +1448,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// retires the intent once admitted again. A staged AWS profile is
 		// published, with the intent, by the caller.
 		if !swapped && restart.StagedAwsProfile == nil {
-			if err := owner.FinishRestart(ctx); err != nil {
+			if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
 				connection.Close()
 				return sessionruntime.StandaloneSession{}, err
 			}

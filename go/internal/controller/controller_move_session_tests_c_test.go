@@ -389,12 +389,17 @@ func stagedSubagentAdmissionOpen(t *testing.T, relayRoot string) bool {
 
 func stagedWriteCommittedLaunch(t *testing.T, workerRoot string, operationID string) {
 	t.Helper()
+	stagedWriteCommittedLaunchWithEnvironment(t, workerRoot, operationID, map[string]string{})
+}
+
+func stagedWriteCommittedLaunchWithEnvironment(t *testing.T, workerRoot string, operationID string, environment map[string]string) {
+	t.Helper()
 	encoded, err := json.Marshal(map[string]any{
 		"session_id":                   core.LatchRelaySession,
 		"harness":                      "claude",
 		"bridge_command":               "/usr/bin/false",
 		"bridge_args":                  []string{},
-		"environment":                  map[string]string{},
+		"environment":                  environment,
 		"cwd":                          "workspace",
 		"execution_policy":             true,
 		"accepted_reload_operation_id": operationID,
@@ -1211,7 +1216,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
 	operation.Phase = core.MovePhaseCapturing
 	operation.InPlaceState.FenceDispatch("store-that-was-replaced")
-	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, operation.OperationID)
+	stagedWriteCommittedLaunchWithEnvironment(t, fixture.WorkerRoot, operation.OperationID, map[string]string{"AWS_PROFILE": "accepted", "CLAUDE_CODE_USE_MANTLE": "1"})
 	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0o666))
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	admission := store.SessionAdmission(core.LatchRelaySession)
@@ -1231,7 +1236,11 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	if settled.InPlaceState.IsFenced() {
 		t.Fatal("the settled Move must not be fenced")
 	}
-	if record := tcLoadSession(t); record.LastProfile != InPlaceDestinationProfile {
+	record := tcLoadSession(t)
+	if record.StagedAwsProfile == nil || *record.StagedAwsProfile != "accepted" || record.LaunchedAwsProvider == nil || *record.LaunchedAwsProvider != "CLAUDE_CODE_USE_MANTLE" {
+		t.Fatalf("settlement lost the committed Mantle launch: %+v", record.WorkerAWS())
+	}
+	if record.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("the committed launch proves the destination was applied: last profile = %q, want %q", record.LastProfile, InPlaceDestinationProfile)
 	}
 	if calls := executor.MoveStopCalls(); calls != 0 {

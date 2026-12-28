@@ -516,7 +516,6 @@ func TestClaudeCompactionAWSForwarding(t *testing.T) {
 		{"ANTHROPIC_AWS", platform, bedrock, "", true},
 		{"ANTHROPIC_AWS", platform, bedrock, "missing workspace", false},
 		{"ANTHROPIC_AWS", platform, bedrock, platform, false},
-		{"ANTHROPIC_AWS", platform, bedrock, "AWS_CONFIG_FILE", false},
 		{"ANTHROPIC_AWS", platform, bedrock, "AWS_ACCESS_KEY_ID", false},
 	} {
 		t.Run(tc.name+"/"+tc.own, func(t *testing.T) {
@@ -553,5 +552,42 @@ func TestClaudeCompactionAWSRequiresWorkspace(t *testing.T) {
 		if _, err := claudePrepareAuth(t.Context(), &core.HarnessProfile{}, env); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func TestClaudeCompactionAWSOwnFilesKeepSSOCache(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".aws", "sso", "cache")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"config", "credentials", "sso/cache/token.json"} {
+		if err := os.WriteFile(filepath.Join(home, ".aws", file), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := map[string]string{"HOME": home, "AWS_ACCESS_KEY_ID": "host", "AWS_SECRET_ACCESS_KEY": "secret"}
+	for name, env := range map[string]map[string]string{
+		"config":      {"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace", "AWS_CONFIG_FILE": "custom"},
+		"credentials": {"CLAUDE_CODE_USE_MANTLE": "1", "AWS_SHARED_CREDENTIALS_FILE": "custom"},
+		"both":        {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_CONFIG_FILE": "custom", "AWS_SHARED_CREDENTIALS_FILE": "custom-creds"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := claudeCloudEnvironment(host, env); len(got) != 0 {
+				t.Errorf("unexpected inheritance %v", got)
+			}
+			source, ok := claudeSSOCacheSource(host, env)
+			if !ok || source != cache {
+				t.Fatalf("SSO source = %q, %v, want %q", source, ok, cache)
+			}
+			sandbox, err := claudeStageSandbox(claudeAuthEnvironment, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sandbox.remove()
+			if _, err := os.Stat(filepath.Join(sandbox.directory("home"), ".aws/sso/cache/token.json")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
