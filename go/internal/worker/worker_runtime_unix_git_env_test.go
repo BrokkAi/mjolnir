@@ -295,3 +295,77 @@ func TestSessionGitProbeWithoutGit(t *testing.T) {
 		}
 	}
 }
+
+// A shell can find Git before the launcher, and Git puts its own programs
+// first on PATH for hooks. Both must inherit the session's GitHub settings.
+func TestCredentialFreeGitWithoutLauncher(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	git, err := exec.LookPath("git")
+	runtimeRelayMust(t, err)
+	shell, err := core.POSIXShell()
+	runtimeRelayMust(t, err)
+	env := map[string]string{"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1"}
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
+	env["PATH"] = filepath.Dir(git) + string(os.PathListSeparator) + env["PATH"]
+
+	testSupportGit(repo, "init", "-q")
+	testSupportGit(repo, "config", "core.sshCommand", "repo-ssh")
+	testSupportGit(repo, "config", "credential.helper", "!echo generic >>calls")
+	testSupportGit(repo, "config", "credential.https://github.com/org/repo.helper", "!echo path >>calls")
+	for _, host := range []string{"github.com", "gist.github.com"} {
+		testSupportGit(repo, "config", "credential.https://"+host+".helper", "!echo "+host+" >>calls")
+	}
+	hooks := filepath.Join(repo, ".git", "hooks")
+	runtimeRelayMkdirAll(t, hooks)
+	runtimeRelayMust(t, writeExecutable(filepath.Join(hooks, "pre-commit"),
+		"#!/bin/sh\nexec git \"$@\" <request >result\n"))
+
+	for _, path := range []struct {
+		name    string
+		program string
+		args    []string
+	}{
+		{"absolute", git, nil},
+		{"shell", shell, []string{"-c", `exec git "$@"`, "sh"}},
+		{"hook", git, []string{"hook", "run", "pre-commit", "--"}},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			run := func(input string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command(path.program, append(path.args, args...)...)
+				cmd.Dir, cmd.Env = repo, runtimeRelayEnvironList(env)
+				if path.name == "hook" {
+					runtimeRelayWriteFile(t, filepath.Join(repo, "request"), []byte(input))
+				}
+				out := runtimeRelayRun(t, cmd, []byte(input))
+				if !out.Status.Success() {
+					t.Fatalf("%v: %s", cmd.Args, out.Stderr)
+				}
+				if path.name == "hook" {
+					data, err := os.ReadFile(filepath.Join(repo, "result"))
+					runtimeRelayMust(t, err)
+					return strings.TrimSpace(string(data))
+				}
+				return strings.TrimSpace(string(out.Stdout))
+			}
+			if got, want := run("", "config", "core.sshCommand"), sshCommandFor(filepath.Join(root, "bin")); got != want {
+				t.Errorf("core.sshCommand = %q, want %q", got, want)
+			}
+			// Reject calls every configured helper without prompting for a login.
+			calls := filepath.Join(repo, "calls")
+			for _, host := range []string{"github.com", "gist.github.com", "other.example"} {
+				runtimeRelayWriteFile(t, calls, nil)
+				run("protocol=https\nhost="+host+"\npath=org/repo\n\n", "credential", "reject")
+				data, err := os.ReadFile(calls)
+				runtimeRelayMust(t, err)
+				want := ""
+				if host == "other.example" {
+					want = "generic erase"
+				}
+				if got := strings.TrimSpace(string(data)); got != want {
+					t.Errorf("%s helper calls = %q, want %q", host, got, want)
+				}
+			}
+		})
+	}
+}

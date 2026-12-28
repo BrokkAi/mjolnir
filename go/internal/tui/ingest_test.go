@@ -876,3 +876,118 @@ func TestTheLastMessagePreviewWordsAReplyInTheReadersLanguage(t *testing.T) {
 		t.Fatalf("the typed prompt's preview = %q", got)
 	}
 }
+
+func TestMirrorVerdictsPreserveRawSnapshotAndLocalEdits(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	raw := *d.state.Get()
+	id := "session-1"
+	ms := int64(123)
+	verdict := d.verdict(id)
+	verdict.PublishedMirrorAtMs = &ms
+	visits := d.reconciliationVisits
+	derived := d.sessionFacts().derivations
+	d.setSessionVerdict(id, verdict)
+	row := d.state.Get().Sessions.GetShared(id)
+	if row.PublishedMirrorAtMs != &ms || row != d.presentedRecords.GetShared(id) || d.durableRecords.GetShared(id) != raw.Sessions.GetShared(id) {
+		t.Fatal("mirror overlay lost snapshot sharing")
+	}
+	rev := d.state.Revision()
+	verdict.NeedsPerson = !verdict.NeedsPerson
+	d.setSessionVerdict(id, verdict)
+	if d.state.Revision() != rev || d.sessionFactsField.derivations != derived {
+		t.Fatal("verdict eagerly rebuilt state or facts")
+	}
+	d.SetState(raw)
+	if d.reconciliationVisits != visits || d.state.Get().Sessions.GetShared(id) != row {
+		t.Fatal("unchanged mirror reconciled")
+	}
+	local := *row
+	local.Title = "optimistic"
+	d.state.Mut().Sessions.Insert(id, local)
+	d.SetSessionVerdicts(core.NewSnapshotMap[string, wiretypes.SessionVerdict]())
+	if d.state.Get().Sessions.GetShared(id).PublishedMirrorAtMs != nil {
+		t.Fatal("removed verdict retained mirror")
+	}
+	d.SetState(raw)
+	if d.state.Get().Sessions.GetShared(id).Title != row.Title {
+		t.Fatal("mirror patch hid optimistic edit")
+	}
+}
+
+func TestSummaryCandidatesAndSparseWorkspaceBadges(t *testing.T) {
+	d, parent := dashboardWithOneSubagent()
+	derived := d.sessionFacts().derivations
+	mutableSessionDetail(d, parent).lastAgentMessage = new(string)
+	d.ReviewerCountsFor(parent)
+	if d.SubagentCountFor(parent) != 1 || d.sessionFactsField.derivations != derived {
+		t.Fatal("child counts rebuilt session facts")
+	}
+	workspace := core.DefaultWorkspaceID
+	d.activeWorkspaceID.Set(&workspace)
+	d.childWorkspace.Set(&ChildWorkspace{ParentID: parent})
+	state := d.state.Mut()
+	child := *state.Sessions.GetShared("child-session")
+	child.State = stoppedSession().State
+	child.ViewedThroughEventOrdinal = 7
+	state.Sessions.Insert(child.ID, child)
+	failed := stoppedSession()
+	failed.ID = "failed"
+	state.Sessions.Insert(failed.ID, failed)
+	foreign := runningSession()
+	foreign.ID = "foreign"
+	foreign.WorkspaceID = "other"
+	foreign.ViewedThroughEventOrdinal = 9
+	state.Sessions.Insert(foreign.ID, foreign)
+	native := runningSession()
+	native.ID = "native"
+	state.Sessions.Insert(native.ID, native)
+	(*d.nativeAgents.Mut())[native.ID] = &NativeAgentPane{}
+	d.SetCurrentSession(&foreign.ID)
+	want := map[string]uint64{parent: state.Sessions.GetShared(parent).ViewedThroughEventOrdinal, child.ID: 7, foreign.ID: 9}
+	if got := d.WantedSummarySessions(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("wanted summaries %v, expected %v", got, want)
+	}
+	d.SetSessionAttentionFor(failed.ID, core.SessionAttentionFailed)
+	d.SetSessionAttentionFor(child.ID, core.SessionAttentionFailed)
+	if level, n, ok := d.workspaceAttentionSummary(workspace); !ok || level != AttentionLevelFailed || n != 1 {
+		t.Fatalf("failed badge %v %v %v", level, n, ok)
+	}
+	d.SetSessionAttentionFor(failed.ID, core.SessionAttentionNeedsInput)
+	d.SetNotificationCards(nil)
+	if level, n, ok := d.workspaceAttentionSummary(workspace); !ok || level != AttentionLevelWaiting || n != 1 {
+		t.Fatalf("waiting badge %v %v %v", level, n, ok)
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	d.SetNotificationCards(&cards)
+	if _, _, ok := d.workspaceAttentionSummary(workspace); ok {
+		t.Fatal("shared question remained after card removal")
+	}
+}
+
+func TestToolDiffstatCacheIncludesNegativeResults(t *testing.T) {
+	project := func(item *core.TranscriptItem, previous MaterializedProjectionCache) MaterializedProjectionCache {
+		return PreparedMaterializedSessionDetailFromMaterialized(materializedSessionFor("session-1", []*core.TranscriptItem{item}), 0, previous).projection
+	}
+	tool := &core.TranscriptItem{StableID: "tool:edit", Position: 1, CreatedAtMs: 1, LastChangedAtMs: 2, Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"edit","title":"Edit","status":"in_progress"}`))}}
+	first := project(tool, MaterializedProjectionCache{})
+	key := toolDiffstatKey{item: tool, stableID: tool.StableID, lastChangedAtMs: 2}
+	if stats, ok := first.toolDiffstats[key]; !ok || stats != nil {
+		t.Fatal("missing cached negative result")
+	}
+	// Mark the cached empty result so a second decode (which returns nil)
+	// would be observable.
+	first.toolDiffstats[key] = []string{}
+	if project(tool, first).toolDiffstats[key] == nil {
+		t.Fatal("unchanged non-diff tool decoded again")
+	}
+	completed := *tool
+	completed.Body = core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"edit","title":"Edit","status":"completed","content":[{"type":"diff","path":"/file","oldText":"a","newText":"b"}]}`))}
+	for _, ms := range []int64{2, 3} {
+		next := completed
+		next.LastChangedAtMs = ms
+		result := project(&next, first)
+		if len(result.toolDiffstats[toolDiffstatKey{item: &next, stableID: next.StableID, lastChangedAtMs: ms}]) == 0 {
+			t.Fatalf("completion at %d retained negative", ms)
+		}
+	}
+}

@@ -1149,20 +1149,20 @@ func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
 		t.Fatalf("stopped child contacted Windows: %v", err)
 	}
 	ctx := context.WithValue(t.Context(), suspendPreparationKey{}, prepared)
-	if err := checkSuspendPreparation(ctx, parent.ID, true); err != nil {
+	if err := checkSuspendPreparation(ctx, parent.ID, true, suspendInvocationStandalone); err != nil {
 		t.Fatalf("nonparticipant changed the recheck: %v", err)
 	}
 	// A newly eligible POSIX child needs no preparation entry.
 	posix := runtimeTestSession("posix-participant", workspace.ID, core.SessionStateProvisioning)
 	resumeRegisterSubagent(t, &posix, runtimeTestSubagent(posix.ID, parent.ID), true)
-	if err := checkSuspendPreparation(ctx, parent.ID, true); err != nil {
+	if err := checkSuspendPreparation(ctx, parent.ID, true, suspendInvocationStandalone); err != nil {
 		t.Fatalf("new POSIX participant was refused: %v", err)
 	}
 	child.State = core.SessionStateRunning
 	if err := store.SaveSession(&child); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkSuspendPreparation(ctx, parent.ID, true); !errors.Is(err, errWindowsCreateDestinationChanged) {
+	if err := checkSuspendPreparation(ctx, parent.ID, true, suspendInvocationStandalone); !errors.Is(err, errWindowsCreateDestinationChanged) {
 		t.Fatalf("new participant was not rechecked: %v", err)
 	}
 }
