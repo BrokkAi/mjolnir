@@ -256,6 +256,17 @@ func startupRefusalImageDraft(images int) string {
 	return fmt.Sprintf(`%s{"text":%q,"images":[%s]}`, core.ChatDraftPrefix, text.String(), strings.Join(entries, ","))
 }
 
+func startupDetachedTexts(sessionID string) []string {
+	var texts []string
+	for _, draft := range dtMust(ListAllDetachedDrafts()) {
+		if draft.SessionID != nil && *draft.SessionID == sessionID {
+			texts = append(texts, dtMust(ReadDetachedDraft(draft.ID)).Text)
+		}
+	}
+	slices.Sort(texts)
+	return texts
+}
+
 func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	const child = "MJ_TEST_STARTUP_REFUSAL"
 	if _, ok := os.LookupEnv(child); !ok {
@@ -287,17 +298,14 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	// Only the receipt list is damaged; the attached image is not.
 	oneImage := startupRefusalImageDraft(1)
 	damagedReceipts := core.ChatDraftPrefix + strings.Replace(strings.TrimPrefix(oneImage, core.ChatDraftPrefix), "{", `{"pending":5,`, 1)
-	mergedDrafts := map[string]string{
-		"merged":                    "typed since\n\nqueued",
-		"damaged-receipts":          dtMust(core.MergeDrafts("typed since", oneImage)),
-		"damaged-receipts-in-draft": dtMust(core.MergeDrafts(oneImage, "queued")),
-	}
+	cleanImage := dtMust(core.RemoveStartupReceipt(damagedReceipts, "unused"))
+	cleanQueued := dtMust(core.RemoveStartupReceipt(queuedBeside, "command-listed-as-queued"))
 	for _, tc := range []struct{ name, sessionDraft, stepJSON, saved string }{
-		{"merged", "typed since", promptJSON("queued", "queued"), ""},
-		{"damaged-receipts", "typed since", promptJSON("[image 1]", damagedReceipts), ""},
-		{"damaged-receipts-in-draft", damagedReceipts, promptJSON("queued", "queued"), ""},
+		{"unrelated-edit", "typed since", promptJSON("queued", "queued"), "queued"},
+		{"damaged-receipts", "typed since", promptJSON("[image 1]", damagedReceipts), cleanImage},
+		{"damaged-receipts-in-draft", damagedReceipts, promptJSON("queued", "queued"), "queued"},
 		{"too-many-images", sevenImages, promptJSON("seven more", sevenImages), sevenImages},
-		{"listed-as-queued", queuedBeside, promptJSON("seven more", sevenImages), sevenImages},
+		{"listed-as-queued", queuedBeside, promptJSON("seven more", queuedBeside), cleanQueued},
 		{"empty-encoded-draft", core.ChatDraftPrefix + "broken", promptJSON("plain words", ""), "plain words"},
 		{"unreadable-session-draft", core.ChatDraftPrefix + "broken", promptJSON("queued", "queued"), "queued"},
 		{"unreadable-both", core.ChatDraftPrefix + "broken", promptJSON("plain words", core.ChatDraftPrefix+"also broken"), "plain words\n\n" + core.ChatDraftPrefix + "also broken"},
@@ -321,30 +329,22 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			if step := dtMust(LoadStartupDelivery("command-" + tc.name)); step == nil || step.Phase != "pending" {
 				t.Fatalf("a failed refusal changed the step: %+v", step)
 			}
-			drafts := func() (saved []string) {
-				for _, draft := range dtMust(ListAllDetachedDrafts()) {
-					if draft.SessionID != nil && *draft.SessionID == tc.name {
-						saved = append(saved, dtMust(ReadDetachedDraft(draft.ID)).Text)
-					}
-				}
-				return saved
-			}
-			if saved := drafts(); len(saved) != 0 || len(dtMust(LoadSessionNotices(tc.name))) != 0 {
+			if saved := startupDetachedTexts(tc.name); len(saved) != 0 || len(dtMust(LoadSessionNotices(tc.name))) != 0 {
 				t.Fatalf("a failed refusal saved %q", saved)
 			}
 
 			refusal := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused", l10n.Msg("%s", "refused")))
 			wantDraft, wantSaved := tc.sessionDraft, []string{}
-			switch {
-			case tc.saved != "":
+			if tc.saved != "" {
 				wantSaved = []string{tc.saved}
-				if tc.name == "listed-as-queued" {
-					wantDraft = dtMust(core.RemoveStartupReceipt(tc.sessionDraft, "command-"+tc.name))
-				}
-			case mergedDrafts[tc.name] != "":
-				wantDraft = mergedDrafts[tc.name]
 			}
-			dtEqual(t, drafts(), wantSaved)
+			switch tc.name {
+			case "listed-as-queued":
+				wantDraft = cleanQueued
+			case "damaged-receipts-in-draft":
+				wantDraft = cleanImage
+			}
+			dtEqual(t, startupDetachedTexts(tc.name), wantSaved)
 			var draft string
 			dtOK(t, raw.QueryRow("SELECT draft_input FROM sessions WHERE session_id=?1", tc.name).Scan(&draft))
 			if draft != wantDraft {
@@ -357,12 +357,6 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			if told := tc.name != "empty-step"; refusal == nil || (refusal.Notice != nil) != told || (len(notices) == 1) != told {
 				t.Fatalf("refusal %+v with notices %+v, want a notice: %v", refusal, notices, told)
 			}
-			if inDraft := tc.saved == "" && tc.name != "empty-step"; inDraft {
-				want := l10n.For("fr").T("A queued prompt was refused and returned to your draft.")
-				if got := notices[0].Words.In(l10n.For("fr")); got != want || refusal.InDraft != inDraft {
-					t.Fatalf("notice %q in draft %v, want %q", got, refusal.InDraft, want)
-				}
-			}
 			if next := dtMust(NextStartupDelivery(tc.name)); next != nil {
 				t.Fatalf("the refused step is still queued: %+v", next)
 			}
@@ -370,9 +364,23 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			if again := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused", l10n.Msg("%s", "refused"))); again != nil {
 				t.Fatalf("a settled step was refused again: %+v", again)
 			}
-			dtEqual(t, drafts(), wantSaved)
+			dtEqual(t, startupDetachedTexts(tc.name), wantSaved)
 		})
 	}
+	t.Run("delayed first terminal save", func(t *testing.T) {
+		record := session("inherited", "project")
+		record.DraftInput = "queued"
+		dtOK(t, SaveSession(&record))
+		step := StartupStepPrompt{Text: record.DraftInput, InheritedDraft: &record.DraftInput}
+		enqueue(record.ID, "inherited-command", string(dtMust(json.Marshal(step))))
+		dtMust(RefuseStartupPrompt("inherited-command", "refused", l10n.Msg("%s", "refused")))
+		if seed := dtMust(LoadSessionRecord(record.ID)).DraftInput; seed != "" {
+			t.Fatalf("inherited draft still present after refusal: %q", seed)
+		}
+		// The terminal sent its first empty save when it queued the seed.
+		dtOK(t, SaveTerminalDraft(record.ID, "terminal", 1234, 1, core.DetachedSessionDraft{InheritedInput: &record.DraftInput}))
+		dtEqual(t, startupDetachedTexts(record.ID), []string{record.DraftInput})
+	})
 	// A step whose session is gone has nobody to return its input to.
 	enqueue("deleted-session", "orphan", promptJSON("queued", "queued"))
 	if refusal := dtMust(RefuseStartupPrompt("orphan", "refused", l10n.Msg("%s", "refused"))); refusal != nil {
@@ -383,9 +391,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	}
 }
 
-// Saving a failed or cancelled Move returns its prompts once and tells the
-// conversation once: a prompt that joined the draft gets the Move's notice, and
-// one saved as a detached draft gets only the detached draft's notice.
+// Saving a failed or cancelled Move saves each prompt and notice once.
 func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	const child = "MJ_TEST_STARTUP_MOVE_REFUSAL"
 	if _, ok := os.LookupEnv(child); !ok {
@@ -401,16 +407,13 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	}
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
+	noticeText := l10n.For("fr").T("A queued prompt was refused and saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")
 	for _, test := range []struct {
 		id, draft string
 		phase     core.MovePhase
-		// notice is the one sentence the conversation is told, in French.
-		notice string
 	}{
-		{"failed", core.ChatDraftPrefix + "broken", core.MovePhaseFailed,
-			l10n.For("fr").T("A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")},
-		{"cancelled", "", core.MovePhaseCancelled,
-			l10n.For("fr").T("A Move did not deliver your queued prompts; they were returned to your draft.")},
+		{"failed", core.ChatDraftPrefix + "broken", core.MovePhaseFailed},
+		{"cancelled", "", core.MovePhaseCancelled},
 	} {
 		record := session(test.id, "project")
 		record.DraftInput = test.draft
@@ -434,23 +437,14 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 			dtOK(t, SaveMoveOperation(&operation))
 			// Saving the failure already returned the prompt; nothing is left.
 			dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
-			var detached []string
-			for _, draft := range dtMust(ListAllDetachedDrafts()) {
-				if draft.SessionID != nil && *draft.SessionID == record.ID {
-					detached = append(detached, draft.Text)
-				}
-			}
 			saved := dtMust(LoadSessionRecord(record.ID))
-			if test.phase == core.MovePhaseFailed {
-				dtEqual(t, detached, []string{"for the destination"})
-			} else if len(detached) != 0 || !strings.Contains(saved.DraftInput, "for the destination") {
-				t.Fatalf("%s: detached drafts %q, draft %q, want the prompt in the draft", test.id, detached, saved.DraftInput)
-			}
+			dtEqual(t, startupDetachedTexts(record.ID), []string{"for the destination"})
+			dtEqual(t, saved.DraftInput, test.draft)
 			var told []string
 			for _, notice := range dtMust(LoadSessionNotices(record.ID)) {
 				told = append(told, notice.Words.In(l10n.For("fr")))
 			}
-			dtEqual(t, told, []string{test.notice})
+			dtEqual(t, told, []string{noticeText})
 		}
 		if test.phase == core.MovePhaseFailed {
 			// A notice stored before the sentence was fixed still names the
@@ -476,12 +470,10 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		// by its own line.
 		returnLate("late")
 		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
-		if saved := dtMust(LoadSessionRecord(record.ID)); !strings.Contains(saved.DraftInput, "late") {
-			t.Fatalf("draft %q, want the late prompt in it", saved.DraftInput)
-		}
+		dtEqual(t, startupDetachedTexts(record.ID), []string{"for the destination", "late"})
 		both := dtMust(LoadSessionNotices(record.ID))
-		if len(both) != 2 || both[0].CommandID != first[0].CommandID || both[1].CommandID == first[0].CommandID || both[1].Words.In(l10n.For("fr")) != test.notice {
-			t.Fatalf("notices after the late return = %+v, want the first and one new %q", both, test.notice)
+		if len(both) != 2 || both[0].CommandID != first[0].CommandID || both[1].CommandID == first[0].CommandID || both[1].Words.In(l10n.For("fr")) != noticeText {
+			t.Fatalf("notices after the late return = %+v, want the first and one new %q", both, noticeText)
 		}
 		// Once those lines are recorded, a retry of the same Move that fails
 		// again is told again, under a new identity.
@@ -491,8 +483,8 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		returnLate("retry")
 		dtOK(t, SaveMoveOperation(&operation))
 		retold := dtMust(LoadSessionNotices(record.ID))
-		if len(retold) != 1 || retold[0].CommandID == both[0].CommandID || retold[0].CommandID == both[1].CommandID || retold[0].Words.In(l10n.For("fr")) != test.notice {
-			t.Fatalf("notices after the retry = %+v, want one new %q", retold, test.notice)
+		if len(retold) != 1 || retold[0].CommandID == both[0].CommandID || retold[0].CommandID == both[1].CommandID || retold[0].Words.In(l10n.For("fr")) != noticeText {
+			t.Fatalf("notices after the retry = %+v, want one new %q", retold, noticeText)
 		}
 		// A return with nothing left to return tells nothing.
 		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
@@ -581,7 +573,7 @@ func TestRefusedStartupPromptWordsForwardMigration(t *testing.T) {
 		}
 		return refused
 	}
-	if old := refused("old", "old-refused"); old.Reason != oldReason || old.Words != nil || old.ReasonIn(french) != oldReason {
+	if old := refused("old", "old-refused"); old.EncodedDraft != "before the upgrade" || old.Reason != oldReason || old.Words != nil || old.ReasonIn(french) != oldReason {
 		t.Fatalf("a refusal stored before the migration = %#v", old)
 	}
 
@@ -600,15 +592,14 @@ func TestRefusedStartupPromptWordsForwardMigration(t *testing.T) {
 	}
 
 	failed := refused("failed", failedMove("failed", "", core.MovePhaseFailed, nil))
-	if failed.Reason != oldReason || failed.EncodedDraft == "" {
+	if failed.Reason != oldReason || failed.EncodedDraft != "" {
 		t.Fatalf("a failed Move's refusal = %#v", failed)
 	}
 	if want := french.F("Move failed: %s", french.T("the destination was not ready")); failed.ReasonIn(french) != want {
 		t.Fatalf("a failed Move's refusal reads %q in French, want %q", failed.ReasonIn(french), want)
 	}
 
-	// The input could not join the session's draft, so the receipt is
-	// dismissed and says where the input went.
+	// A damaged session seed still has a private diagnostic.
 	cause := "the destination profile was refused"
 	cancelled := refused("cancelled", failedMove("cancelled", core.ChatDraftPrefix+"broken", core.MovePhaseCancelled, &cause))
 	prefix := "Move was cancelled: " + cause + "; it was saved as a detached draft because "
