@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestGoldenAwsCapacityAggregatesRealProbeRowsAndRejectsOverflow(t *testing.T) {
@@ -1831,6 +1832,46 @@ func runFleetTest(t *testing.T, test func(t *testing.T, f *fleetFixture)) {
 	t.Helper()
 	isolateTestStore(t)
 	synctest.Test(t, func(t *testing.T) { test(t, newFleetFixture(t)) })
+}
+
+func TestFleetStorageTimeoutShowsOnlyPlannedConnections(t *testing.T) {
+	fleet := fleetTestTarget("one")
+	// Capacity succeeded but storage timed out. Only earlier readings remain.
+	state := core.TargetCapacityState{Usage: &core.DeploymentCapacityUsage{LogicalCores: 4}}
+	view := func(connection, mount string) core.TargetStorageView {
+		return core.TargetStorageView{Host: "one", Connection: connection,
+			Filesystems: []core.FilesystemView{{FilesystemSpace: core.FilesystemSpace{Mount: mount}}},
+		}
+	}
+	prior := view(fleetConnection("one"), "/prior")
+	other := view(core.StorageConnectionOf(&core.SshTarget{Destination: "other@one"}), "/unrelated")
+	check := func(board []core.TargetStorageView, want ...string) {
+		t.Helper()
+		row := core.NewHostCapacityRow(&fleet, &state, board)
+		metadata := wiretypes.RuntimeMetadata{
+			HostCapacities: core.NewSharedSnapshot([]wiretypes.RuntimeHostCapacity{{Reading: row}}),
+			Storage:        core.NewSharedSnapshot(board),
+		}
+		var mounts, viewerMounts []string
+		for _, fs := range row.Filesystems {
+			mounts = append(mounts, fs.Mount)
+		}
+		for _, fs := range viewerCapacity(&metadata, 0)[0].Storage {
+			viewerMounts = append(viewerMounts, fs.Mount)
+		}
+		slices.Sort(mounts)
+		slices.Sort(viewerMounts)
+		if !slices.Equal(mounts, want) || !slices.Equal(viewerMounts, want) {
+			t.Errorf("capacity mounts %v, viewer mounts %v, want %v", mounts, viewerMounts, want)
+		}
+	}
+	check([]core.TargetStorageView{other})
+	check([]core.TargetStorageView{other, prior}, "/prior")
+	check([]core.TargetStorageView{prior, other}, "/prior")
+
+	second := &core.SshTarget{Destination: "second@one"}
+	fleet.StorageProbes = append(fleet.StorageProbes, core.NewCommandSpec("storage", nil).WithSSHSession(second, core.SshTrafficClassControl))
+	check([]core.TargetStorageView{prior, other, view(core.StorageConnectionOf(second), "/second")}, "/prior", "/second")
 }
 
 func TestFleetStorageTimeoutLeavesCapacityOnSchedule(t *testing.T) {
