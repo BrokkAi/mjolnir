@@ -282,7 +282,11 @@ func (p *WorkspaceExportPlan) checkRelations(q Queryer) error {
  AND json_extract(c.value,'$.session_id') IN `+workspaceSessions); err != nil {
 		return err
 	}
-	if err := reject("environment still owned", "SELECT owner_session_id FROM environments WHERE phase!='reclaimed' AND owner_session_id IN "+workspaceSessions); err != nil {
+	// An active environment with no worker leases, managed worktree, or
+	// prepared move destination is an inert descriptor (for example from an
+	// import or legacy migration) rather than a live physical checkout.
+	const ownedEnvironment = `(e.phase!='reclaimed' AND (e.phase!='active' OR e.target_lease_id IS NOT NULL OR EXISTS(SELECT 1 FROM environment_workers ew WHERE ew.environment_id=e.environment_id) OR json_extract(e.placement_json,'$.managed_worktree') IS NOT NULL OR json_extract(e.placement_json,'$.prepared_destination') IS NOT NULL))`
+	if err := reject("environment still owned", "SELECT e.owner_session_id FROM environments e WHERE "+ownedEnvironment+" AND e.owner_session_id IN "+workspaceSessions); err != nil {
 		return err
 	}
 	edges := []string{
@@ -298,7 +302,7 @@ func (p *WorkspaceExportPlan) checkRelations(q Queryer) error {
 		{"environment_bindings", "session_id", "environment_id"}, {"environment_workers", "worker_session_id", "environment_id"}, {"environment_reports", "child_session_id", "environment_id"}, {"session_moves", "session_id", "source_environment_id"}, {"retained_move_sources", "session_id", "environment_id"},
 	} {
 		link := " FROM environments e JOIN " + edge.table + " t ON e.environment_id=t." + edge.env
-		if err := reject("environment still owned", "SELECT t."+edge.session+link+" WHERE e.phase!='reclaimed' AND t."+edge.session+" IN "+workspaceSessions); err != nil {
+		if err := reject("environment still owned", "SELECT t."+edge.session+link+" WHERE "+ownedEnvironment+" AND t."+edge.session+" IN "+workspaceSessions); err != nil {
 			return err
 		}
 		edges = append(edges, "SELECT e.owner_session_id,t."+edge.session+link)

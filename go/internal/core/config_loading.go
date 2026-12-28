@@ -991,13 +991,10 @@ func SameOrOverlappingStoreDirs(sourceRoot, destRoot string) error {
 	if IsWithin(src, dst) {
 		return fmt.Errorf("destination %s contains the source store", destRoot)
 	}
-	for _, name := range []string{"sessions", "tool-details", "session-mirrors", "workers", "profiles"} {
-		payload, err := canonicalStorePrefix(filepath.Join(src, name))
-		if err != nil {
-			return err
-		}
-		if IsWithin(dst, payload) {
-			return fmt.Errorf("destination %s overlaps source %s", destRoot, name)
+	if IsWithin(dst, src) {
+		instances := filepath.Join(src, instanceDir)
+		if !IsWithin(dst, instances) || dst == instances {
+			return fmt.Errorf("destination %s lies inside the source store %s", destRoot, sourceRoot)
 		}
 	}
 	return nil

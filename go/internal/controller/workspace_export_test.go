@@ -556,6 +556,8 @@ func TestExportWorkspaceSweepsAbandonedStageDir(t *testing.T) {
 		_, o := exportTestSetup(t)
 		dst := core.DataLayoutAt(*o.DestDataDir)
 		abandoned := filepath.Join(dst.Root(), exportStagePrefix+"crashed")
+		exportTestCheck(t, core.CreateOwnerOnlyDirectory(abandoned))
+		exportTestCheck(t, writeExportStageOwner(dst, abandoned))
 		exportTestCheck(t, core.AtomicWrite(filepath.Join(abandoned, "mj.sqlite3"), []byte("staged-db")))
 		exportTestCheck(t, core.AtomicWrite(filepath.Join(abandoned, "sessions", "archive.hel.zip"), []byte("archive")))
 
@@ -571,6 +573,8 @@ func TestExportWorkspaceSweepsAbandonedStageDir(t *testing.T) {
 		src, o := exportTestSetup(t)
 		dst := core.DataLayoutAt(*o.DestDataDir)
 		abandoned := filepath.Join(dst.Root(), exportStagePrefix+"crashed-startup")
+		exportTestCheck(t, core.CreateOwnerOnlyDirectory(abandoned))
+		exportTestCheck(t, writeExportStageOwner(dst, abandoned))
 		exportTestCheck(t, core.AtomicWrite(filepath.Join(abandoned, "mj.sqlite3"), []byte("staged-db")))
 
 		t.Setenv("MJ_DATA_DIR", dst.Root())
@@ -589,8 +593,10 @@ func TestExportWorkspaceSweepsAbandonedStageDir(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 
-		// A stray stage dir beside a completed DB is swept without failing startup.
+		// A stray exporter-owned stage dir beside a completed DB is swept without failing startup.
 		stray := filepath.Join(dst.Root(), exportStagePrefix+"post-publish")
+		exportTestCheck(t, core.CreateOwnerOnlyDirectory(stray))
+		exportTestCheck(t, writeExportStageOwner(dst, stray))
 		exportTestCheck(t, core.AtomicWrite(filepath.Join(stray, "leftover"), []byte("x")))
 		t.Setenv("MJ_DATA_DIR", dst.Root())
 		exportTestCheck(t, RecoverDestinationExportOnStartup())
@@ -599,4 +605,70 @@ func TestExportWorkspaceSweepsAbandonedStageDir(t *testing.T) {
 			t.Fatalf("published DB missing: %v", err)
 		}
 	})
+
+	t.Run("unowned stage-prefixed directories are never deleted", func(t *testing.T) {
+		_, o := exportTestSetup(t)
+		dst := core.DataLayoutAt(*o.DestDataDir)
+		unmarked := filepath.Join(dst.Root(), exportStagePrefix+"user-backup")
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(unmarked, "mj.sqlite3"), []byte("keep-me")))
+		wrongOwner := filepath.Join(dst.Root(), exportStagePrefix+"other-dest")
+		exportTestCheck(t, core.CreateOwnerOnlyDirectory(wrongOwner))
+		exportTestCheck(t, writeExportStageOwner(core.DataLayoutAt(t.TempDir()), wrongOwner))
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(wrongOwner, "mj.sqlite3"), []byte("keep-me-too")))
+		locked := filepath.Join(dst.Root(), exportStagePrefix+"live-store")
+		exportTestCheck(t, core.CreateOwnerOnlyDirectory(locked))
+		exportTestCheck(t, writeExportStageOwner(dst, locked))
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(locked, "controller.lock"), nil))
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(locked, "mj.sqlite3"), []byte("live-db")))
+
+		t.Setenv("MJ_DATA_DIR", dst.Root())
+		exportTestCheck(t, RecoverDestinationExportOnStartup())
+		for _, dir := range []string{unmarked, wrongOwner, locked} {
+			if _, err := os.Stat(filepath.Join(dir, "mj.sqlite3")); err != nil {
+				t.Fatalf("unowned directory %s was removed: %v", dir, err)
+			}
+		}
+	})
+}
+
+func TestExportWorkspaceMigratesLegacyV1Store(t *testing.T) {
+	root := t.TempDir()
+	src := core.DataLayoutAt(filepath.Join(root, "src"))
+	dstDir := filepath.Join(root, "dst")
+	dst := core.DataLayoutAt(dstDir)
+	exportTestCheck(t, core.CreateOwnerOnlyDirectory(src.Root()))
+
+	legacySQL, err := os.ReadFile(filepath.Join("..", "store", "testdata", "database", "legacy_v1.sql"))
+	exportTestCheck(t, err)
+	c, err := store.OpenConnection(src.Database())
+	exportTestCheck(t, err)
+	_, err = c.Exec(string(legacySQL))
+	exportTestCheck(t, err)
+	_, err = c.Exec(`INSERT INTO session_contexts(session_id, bundle_id, created_at)
+		VALUES ('legacy-s1', 'repo', '2026-01-01T00:00:00Z');
+		INSERT INTO sessions(
+		session_id, title, harness_kind, last_profile, target_template_id, state, updated_at
+	) VALUES (
+		'legacy-s1', 'Legacy session', 'codex', 'codex', 'local', 'archived', '2026-01-01T00:00:00Z'
+	)`)
+	exportTestCheck(t, err)
+	exportTestCheck(t, c.Close())
+
+	t.Setenv("MJ_DATA_DIR", src.Root())
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "cfg"))
+	r, err := ExportWorkspace(t.Context(), WorkspaceExportOptions{DestDataDir: &dstDir, Remove: true}, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	if r.WorkspaceID != core.DefaultWorkspaceID || r.OperationalSessions != 1 || !r.RemovedFromSource || r.WorkspaceRemoved {
+		t.Fatalf("unexpected result: %+v", r)
+	}
+	loaded, err := store.LoadStateFrom(dst.Database())
+	exportTestCheck(t, err)
+	if _, ok := loaded.Sessions.Get("legacy-s1"); !ok {
+		t.Fatal("legacy session missing from exported destination")
+	}
+	srcLoaded, err := store.LoadStateFrom(src.Database())
+	exportTestCheck(t, err)
+	if _, ok := srcLoaded.Sessions.Get("legacy-s1"); ok {
+		t.Fatal("legacy session not purged from source")
+	}
 }

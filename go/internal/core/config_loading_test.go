@@ -226,7 +226,14 @@ func TestSameOrOverlappingStoreDirs(t *testing.T) {
 	if err := SameOrOverlappingStoreDirs(src, filepath.Join(src, "instances", "other")); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{root, src, filepath.Join(src, "tool-details", "missing"), filepath.Join(src, "sessions")} {
+	for _, path := range []string{
+		root,
+		src,
+		filepath.Join(src, "instances"),
+		filepath.Join(src, ".mj-workspace-export-stage.backup"),
+		filepath.Join(src, "tool-details", "missing"),
+		filepath.Join(src, "sessions"),
+	} {
 		if SameOrOverlappingStoreDirs(src, path) == nil {
 			t.Error(path)
 		}

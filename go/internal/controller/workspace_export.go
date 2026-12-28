@@ -138,11 +138,12 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 	if err != nil {
 		return nil, err
 	}
-	ws, err := store.ResolveWorkspaceExportTarget(src.Database(), o.Workspace)
-	if err != nil {
-		return nil, err
-	}
+	var ws core.WorkspaceRecord
 	if rev == store.StoreSchemaVersion {
+		ws, err = store.ResolveWorkspaceExportTarget(src.Database(), o.Workspace)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := inspectExport(src, ws.ID, o.Remove); err != nil {
 			return nil, err
 		}
@@ -241,6 +242,14 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 	if err = store.VerifyWritableSchemaAt(src.Database()); err != nil {
 		return nil, err
 	}
+	if ws.ID == "" {
+		ws, err = store.ResolveWorkspaceExportTarget(src.Database(), o.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		r.WorkspaceID = ws.ID
+		r.WorkspaceName = ws.Name
+	}
 	if err = reconcileExportCleanup(src); err != nil {
 		return nil, err
 	}
@@ -260,6 +269,9 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 			err = errors.Join(err, os.RemoveAll(dir))
 		}
 	}()
+	if err = writeExportStageOwner(dst, dir); err != nil {
+		return nil, err
+	}
 	stage := core.DataLayoutAt(dir)
 	intent, err := stageWorkspace(ctx, src, stage, p, r, o.Remove)
 	if err != nil {
@@ -486,13 +498,71 @@ func stageExportMirror(src, stage core.DataLayout, m store.SessionMirrorRecord) 
 }
 
 const (
-	exportStagePrefix   = ".mj-workspace-export-stage."
-	exportPublishPrefix = ".mj-export-publish."
+	exportStagePrefix    = ".mj-workspace-export-stage."
+	exportStageOwnerFile = ".mj-export-stage-owner.json"
+	exportPublishPrefix  = ".mj-export-publish."
 )
+
+type exportStageOwner struct {
+	DestRoot string `json:"dest_root"`
+}
 
 type exportPublishManifest struct {
 	StageDir   string
 	OwnedPaths []string
+}
+
+func canonicalExportRoot(root string) (string, error) {
+	if resolved, err := core.Canonicalize(root); err == nil {
+		return resolved, nil
+	}
+	return filepath.Abs(core.ResolveParentSteps(root))
+}
+
+func writeExportStageOwner(dst core.DataLayout, stageDir string) error {
+	destRoot, err := canonicalExportRoot(dst.Root())
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(exportStageOwner{DestRoot: destRoot})
+	if err != nil {
+		return err
+	}
+	return core.AtomicWrite(filepath.Join(stageDir, exportStageOwnerFile), data)
+}
+
+func isOwnedExportStageDir(dst core.DataLayout, name string) (bool, error) {
+	if err := core.RejectSymlinks(dst.Root(), name, true); err != nil {
+		return false, err
+	}
+	stageDir := filepath.Join(dst.Root(), name)
+	stageLayout := core.DataLayoutAt(stageDir)
+	for _, live := range []string{stageLayout.ControllerLock(), stageLayout.DaemonJSON(), stageLayout.APIEndpoint(), stageLayout.DaemonContainer()} {
+		if _, err := os.Lstat(live); err == nil {
+			return false, nil
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	if err := core.RejectSymlinks(stageDir, exportStageOwnerFile, true); err != nil {
+		return false, err
+	}
+	data, err := os.ReadFile(filepath.Join(stageDir, exportStageOwnerFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var owner exportStageOwner
+	if err := json.Unmarshal(data, &owner); err != nil || owner.DestRoot == "" {
+		return false, nil
+	}
+	wantRoot, err := canonicalExportRoot(dst.Root())
+	if err != nil {
+		return false, err
+	}
+	return owner.DestRoot == wantRoot, nil
 }
 
 func exportRecoveryEntries(dst core.DataLayout) (markers, stages []string, err error) {
@@ -511,10 +581,7 @@ func exportRecoveryEntries(dst core.DataLayout) (markers, stages []string, err e
 				return nil, nil, fmt.Errorf("invalid publication manifest %s", name)
 			}
 			markers = append(markers, filepath.Join(dst.Root(), name))
-		case strings.HasPrefix(name, exportStagePrefix):
-			if !entry.Type().IsDir() {
-				return nil, nil, fmt.Errorf("invalid export stage %s", name)
-			}
+		case strings.HasPrefix(name, exportStagePrefix) && entry.Type().IsDir():
 			stages = append(stages, name)
 		}
 	}
@@ -614,8 +681,12 @@ func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncompl
 		} else if e != nil {
 			return false, e
 		}
-		if e := core.RejectSymlinks(dst.Root(), name, true); e != nil {
+		owned, e := isOwnedExportStageDir(dst, name)
+		if e != nil {
 			return false, e
+		}
+		if !owned {
+			continue
 		}
 		if e := os.RemoveAll(path); e != nil {
 			return false, e
@@ -627,7 +698,7 @@ func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncompl
 			return false, err
 		}
 	}
-	return !published, nil
+	return !published && (len(markers) > 0 || sweptStage), nil
 }
 
 func rollbackExportPaths(dst core.DataLayout, owned []string) error {
