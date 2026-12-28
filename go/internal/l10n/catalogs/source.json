@@ -7378,6 +7378,11 @@
         "internal/daemon/daemon_tree_removals.go"
       ]
     },
+    "Could not detect the image architecture for %s. Check that the runtime is installed on its host and start it if needed. Try again or choose another runtime.": {
+      "in": [
+        "internal/targets/targets_platform.go"
+      ]
+    },
     "Could not determine the Git version from %s; Git %s or newer is required.": {
       "in": [
         "internal/setup/doctor.go"
@@ -26463,6 +26468,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "no matching worker is available": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
     "no material findings": {
       "in": [
         "internal/review/driver.go"
@@ -29088,12 +29098,27 @@
     },
     "target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.": {
       "in": [
-        "internal/server/server_validation.go"
+        "internal/controller/controller_backend.go"
       ]
     },
     "target \"%s\" cannot run sessions: %s. Install it or choose another target.": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: MJ_WORKER_URL requires MJ_WORKER_SHA256 to be the worker's 64-character hexadecimal SHA-256 digest. Set the correct digest or unset MJ_WORKER_URL, then retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: the running mj binary was replaced or removed on disk. Restart the Mjolnir daemon so it runs the current build, then retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
       ]
     },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
@@ -29599,7 +29624,8 @@
     },
     "the controller could not start this action": {
       "in": [
-        "internal/server/server_actions.go"
+        "internal/server/server_actions.go",
+        "internal/server/server_validation.go"
       ]
     },
     "the controller could not write that file": {
