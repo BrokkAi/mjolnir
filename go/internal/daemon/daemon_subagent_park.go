@@ -320,7 +320,20 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			return core.ParkOutcomeNotRunning, nil
 		}
 	} else {
-		result, err = r.runFailedStartPark(ctx, childSessionID, work)
+		// The startup queue owns this retry and reports it, so the lifecycle
+		// does not report each attempt as a failure of its own.
+		result, err = r.runLifecycle(ctx, childSessionID, lifecycleKindPark, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+			// The stage-reporting executor is the one that gives up and
+			// retakes this lifecycle's handoff admission.
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			syncExclusion, err := takeFreeSyncSlot(ctx, &executor, state.sessionGate().ProjectMemorySyncSlot(sessionID))
+			if err != nil {
+				return nil, core.RetryScheduled(err)
+			}
+			defer syncExclusion.Release()
+			stopped, err := work(ctx, state, sessionID, control, admission)
+			return stopped, core.RetryScheduled(err)
+		})
 	}
 	if err != nil {
 		var deferred *parkDeferred
@@ -336,26 +349,6 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		panic("a park returns its worker's reservation outcome")
 	}
 	return parked.value, nil
-}
-
-func (r *RuntimeState) runFailedStartPark(ctx context.Context, childSessionID string, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (daemonLifecycleResult, error) {
-	if err := r.prepareParkLoginRead(ctx, childSessionID); err != nil {
-		return nil, err
-	}
-	// The startup queue owns this retry and reports it, so the lifecycle
-	// does not report each attempt as a failure of its own.
-	return r.runLifecycle(ctx, childSessionID, lifecycleKindPark, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
-		// The stage-reporting executor is the one that gives up and
-		// retakes this lifecycle's handoff admission.
-		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-		syncExclusion, err := takeFreeSyncSlot(ctx, &executor, state.sessionGate().ProjectMemorySyncSlot(sessionID))
-		if err != nil {
-			return nil, core.RetryScheduled(err)
-		}
-		defer syncExclusion.Release()
-		stopped, err := work(ctx, state, sessionID, control, admission)
-		return stopped, core.RetryScheduled(err)
-	})
 }
 
 // takeFreeSyncSlot takes the session's sync slot for a failed start, which

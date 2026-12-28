@@ -542,49 +542,6 @@ func waitForManagerToDrop(ctx context.Context, manager *sessionruntime.SessionMa
 	}
 }
 
-// PrepareParkLoginRead publishes the Windows helper before the stop takes admission.
-func (c *Controller) PrepareParkLoginRead(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil || session.State != core.SessionStateRunning {
-		return nil
-	}
-	if _, ok := session.Target.(core.TargetLocatorSshBare); !ok {
-		return nil
-	}
-	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
-	if err != nil {
-		return err
-	}
-	if w, ok := targets.WindowsTargetOf(&backend); !ok || w.Local() {
-		return nil
-	}
-	facts := c.parkLoginFacts(session, &backend, executor)
-	if core.HarvestSkipBeforeRead(&facts) != nil {
-		return nil
-	}
-	return workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &backend)
-}
-
-func (c *Controller) parkLoginFacts(session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) core.HarvestFacts {
-	kind := session.HarnessKind
-	profile, hasProfile := c.Config.Profiles[session.LastProfile]
-	custody := core.CustodyNotALogin
-	profileState := core.ProfileStateMissing
-	if hasProfile {
-		custody = core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS()))))
-		profileState = core.ProfileStatePresent
-	}
-	_, hostBare := session.Target.(core.TargetLocatorSshHostBare)
-	return core.HarvestFacts{
-		Kind:    kind,
-		Custody: custody,
-		StagedHomeOwned: !hostBare ||
-			workerlaunch.SessionHasAStagedHomeOnTarget(session, &c.Config, executor),
-		ExpectedProfile: session.LastProfile,
-		Profile:         profileState,
-	}
-}
-
 // Adopt a copied native login after its writer has stopped. Shared links
 // and push-only exports are excluded by the core login descriptor.
 func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (bool, error) {
@@ -605,13 +562,36 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 		}
 		return true
 	}
-	facts := c.parkLoginFacts(session, backend, executor)
-	facts.WriterGone = true
+	kind := session.HarnessKind
+	profile, hasProfile := c.Config.Profiles[session.LastProfile]
+	custody := core.CustodyNotALogin
+	profileState := core.ProfileStateMissing
+	if hasProfile {
+		custody = core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeAt(nil, core.ProfileOnlySite(backend.HostOS()))))
+		profileState = core.ProfileStatePresent
+	}
+	_, hostBare := session.Target.(core.TargetLocatorSshHostBare)
+	facts := core.HarvestFacts{
+		Kind:    kind,
+		Custody: custody,
+		StagedHomeOwned: !hostBare ||
+			workerlaunch.SessionHasAStagedHomeOnTarget(session, &c.Config, executor),
+		OwnershipProfile:    nil,
+		ExpectedProfile:     session.LastProfile,
+		Profile:             profileState,
+		StagedIsProfileFile: false,
+		// The caller stopped the worker before it asks.
+		WriterGone: true,
+		// The park holds the worker at its barrier: no reload is pending.
+		ReloadCommitPending: false,
+		Copy:                core.CopyReadingAbsent{},
+	}
 	if core.HarvestSkipBeforeRead(&facts) != nil {
 		return false, nil
 	}
-	kind := facts.Kind
-	profile := c.Config.Profiles[session.LastProfile]
+	if !hasProfile {
+		return false, nil
+	}
 	launch, err := c.currentWorkerLaunchConfig(sessionID, backend)
 	if err != nil {
 		return false, fmt.Errorf("resolve launch config to pull staged native login: %w", err)
@@ -630,7 +610,7 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 		}
 		ownership, err = core.ReadStagedOwnership(workerRoot)
 	} else {
-		ops := targets.OperationsFor(backend, workerstaging.ControlWorker{})
+		ops := targets.OperationsFor(backend, nil)
 		ownership, bytes, err = ops.ReadStagedLogin(executor, workerRoot, launch.HarnessHome, kind)
 	}
 	if err != nil {

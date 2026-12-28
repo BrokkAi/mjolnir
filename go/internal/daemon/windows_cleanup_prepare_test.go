@@ -237,20 +237,15 @@ func TestWindowsCleanupPreparationDoesNotHoldAdmission(t *testing.T) {
 	}
 }
 
-func runningWindowsSessionWithFailingSSH(t *testing.T) (*RuntimeState, core.SessionRecord, string) {
-	t.Helper()
-	workspace, err := store.CreateWorkspace("Windows preparation")
+func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows suspension")
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := runtimeTestSession("windows-before-probe", workspace.ID, core.SessionStateRunning)
-	session.LastProfile = "codex-a"
-	session.HarnessKind = core.HarnessKindCodex
-	config := core.DefaultConfig()
-	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, t.TempDir())
-	if err := config.Save(); err != nil {
-		t.Fatal(err)
-	}
+	session := runtimeTestSession("windows-suspend-before-probe", workspace.ID, core.SessionStateRunning)
 	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
 	session.TargetRuntime = &settings
@@ -268,45 +263,6 @@ func runningWindowsSessionWithFailingSSH(t *testing.T) (*RuntimeState, core.Sess
 	marker := filepath.Join(bin, "ssh-was-called")
 	installWindowsCleanupPreparationProbe(t, bin, marker)
 	state := testRuntimeStateLoadingTheStore(t)
-	return state, session, marker
-}
-
-func TestWindowsParkPreparesBeforeAdmission(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	state, session, marker := runningWindowsSessionWithFailingSSH(t)
-	stop := func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
-		return daemonLifecycleResultPark{value: core.ParkOutcomeParked}, nil
-	}
-	check := func(got daemonLifecycleResult, err error) {
-		t.Helper()
-		if err != nil || got != (daemonLifecycleResultPark{value: core.ParkOutcomeParked}) {
-			t.Errorf("park after failed preparation = %v, %v", got, err)
-		}
-		if err := os.Remove(marker); err != nil {
-			t.Fatalf("missing SSH attempt: %v", err)
-		}
-	}
-	check(state.runHousekeepingPark(t.Context(), session.ID, stop))
-	check(state.runFailedStartPark(t.Context(), session.ID, stop))
-
-	core.UpgradeGate().BeginDraining()
-	defer core.UpgradeGate().ExpireDrainForTest()
-	var deferred *parkDeferred
-	if _, err := state.runHousekeepingPark(t.Context(), session.ID, stop); !errors.As(err, &deferred) {
-		t.Fatalf("draining housekeeping park = %v", err)
-	}
-	if _, err := state.runFailedStartPark(t.Context(), session.ID, stop); !isUpgradeHandoffRefusal(err) {
-		t.Fatalf("draining failed start = %v", err)
-	}
-}
-
-func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	state, session, marker := runningWindowsSessionWithFailingSSH(t)
 	// Parent invocations carry preparation in context. Exercise the admitted
 	// path with none to ensure it cannot commit a Windows close.
 	started, err := state.startSuspendSessionOrigin(t.Context(), session.ID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationParent)

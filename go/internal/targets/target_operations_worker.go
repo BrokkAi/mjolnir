@@ -266,9 +266,9 @@ func keepS3RestoreHTTPStatus(stderr string) (string, bool) {
 
 // ReadStagedLogin reads a remote worker's ownership and copied login after it stops.
 func (o Operations) ReadStagedLogin(executor core.CommandExecutor, workerRoot, home string, kind core.HarnessKind) (ownership, login []byte, err error) {
-	var output core.CommandOutput
-	if _, windows := WindowsTargetOf(o.locator); windows {
-		output, err = o.stager.RunWindowsStoreOperation(executor, o.locator, []string{
+	var command core.CommandSpec
+	if windows, ok := WindowsTargetOf(o.locator); ok {
+		command = windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{
 			"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, workerRoot), "--mode", "staged-login",
 			"--home", core.TextForSSH(core.SshHostOsWindows, home), "--harness", string(kind),
 		})
@@ -283,7 +283,7 @@ func (o Operations) ReadStagedLogin(executor core.CommandExecutor, workerRoot, h
 		if !ok {
 			return nil, nil, errors.New("staged login parent")
 		}
-		command := core.LocatorCommand(core.SshTrafficClassControl, o.locator, []string{
+		command = core.LocatorCommand(core.SshTrafficClassControl, o.locator, []string{
 			"sh",
 			"-c",
 			"set -e; if [ -e \"$1\" ] || [ -L \"$1\" ]; then cat -- \"$1\"; fi; printf '\\0'; if [ ! -L \"$3\" ] && [ ! -L \"$4\" ] && [ ! -L \"$2\" ] && [ -f \"$2\" ]; then cat -- \"$2\"; fi",
@@ -292,9 +292,11 @@ func (o Operations) ReadStagedLogin(executor core.CommandExecutor, workerRoot, h
 			stagedPath,
 			home,
 			stagedParent,
-		}).WithPurpose("read staged native login")
-		output, err = executor.Execute(&command)
+		})
 	}
+	command.Purpose = "read staged native login"
+	command.SensitiveOutput = true
+	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, nil, fmt.Errorf("execute staged native login read: %w", err)
 	}

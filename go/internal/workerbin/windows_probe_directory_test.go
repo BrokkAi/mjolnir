@@ -22,18 +22,24 @@ func TestWindowsDirectoryProbeFailsForAFile(t *testing.T) {
 	}
 }
 
-type stagedLoginRunner struct {
-	targets.ControlWorkerStager
+type stagedLoginExecutor struct {
+	core.ProcessExecutor
 	executable string
 }
 
-func (r stagedLoginRunner) RunWindowsStoreOperation(executor core.CommandExecutor, _ *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
-	// The probe runs on this machine, so translate Windows separators back.
+func (e stagedLoginExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	// Run the installed worker argv from the SSH command on this host.
+	commands, err := core.FakeWindowsCommandLine(command.Args[len(command.Args)-1], nil)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	args := commands[len(commands)-1][1:]
 	for i, arg := range args {
 		args[i] = strings.ReplaceAll(arg, `\`, string(filepath.Separator))
 	}
-	command := core.NewCommandSpec(r.executable, append([]string{"worker"}, args...))
-	return executor.Execute(&command)
+	local := core.NewCommandSpec(e.executable, args)
+	local.SensitiveOutput = command.SensitiveOutput
+	return e.ProcessExecutor.Execute(&local)
 }
 
 func checkStagedLogin(t *testing.T, root, home, owner, login string) {
@@ -43,8 +49,8 @@ func checkStagedLogin(t *testing.T, root, home, owner, login string) {
 		t.Fatal(err)
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
-	ops := targets.OperationsFor(locator, stagedLoginRunner{executable: exe})
-	gotOwner, gotLogin, err := ops.ReadStagedLogin(core.ProcessExecutor{}, root, home, core.HarnessKindCodex)
+	ops := targets.OperationsFor(locator, nil)
+	gotOwner, gotLogin, err := ops.ReadStagedLogin(stagedLoginExecutor{executable: exe}, root, home, core.HarnessKindCodex)
 	if err != nil || string(gotOwner) != owner || string(gotLogin) != login || (login == "" && gotLogin != nil) {
 		t.Fatalf("ownership=%q login=%q err=%v", gotOwner, gotLogin, err)
 	}

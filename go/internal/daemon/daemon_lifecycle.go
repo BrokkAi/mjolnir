@@ -2054,12 +2054,6 @@ func (r *RuntimeState) runLifecycle(ctx context.Context, sessionID string, kind 
 }
 
 func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (daemonLifecycleResult, error) {
-	if err := r.prepareParkLoginRead(ctx, sessionID); err != nil {
-		if isUpgradeHandoffRefusal(err) || core.CancellationOnlyError(err) {
-			return nil, &parkDeferred{}
-		}
-		return nil, err
-	}
 	start := lifecycleStartRequest("", nil, nil)
 	start.requestKey = nil
 	start.origin = core.LifecycleOriginAutomatic

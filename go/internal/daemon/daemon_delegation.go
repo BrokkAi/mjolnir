@@ -1265,8 +1265,8 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 		}
 	}
 	// Reconciliation asks the review host about sibling children, which can
-	// wait on the startup sweep. The park lifecycle takes its own admission
-	// after preparing the login helper.
+	// wait on the startup sweep: it runs outside the handoff admission, which
+	// is taken again for the park.
 	work.Release()
 	// Park only once the parent has been told, or when this ending is not news.
 	// The report and the marker that covers this ending are written together,
@@ -1315,6 +1315,11 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 	default:
 		return nil, fmt.Errorf("unexpected child park decision: %v", effects)
 	}
+	parking, err := core.UpgradeActivityUnlessDraining("delegation child park")
+	if err != nil {
+		return childCompletionDraining{}, nil
+	}
+	defer parking.Release()
 	// The park checks, under the worker's idle reservation, that this is
 	// still the child's last completed turn: one that started and ended
 	// since is judged, and reported, on its own.
