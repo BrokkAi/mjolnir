@@ -601,20 +601,27 @@ func TestSuspendReportsStalledRelayFlushUntilProcessDrain(t *testing.T) {
 	relay.WriteDetached(func(*DurableRelay) { <-resume })
 	clients, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	clientDone := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- finishAcceptedSuspendOf(relay, cancel, clients.Done(), root, "test-flush", request)
+		done <- finishAcceptedSuspendOf(relay, cancel, clientDone, root, "test-flush", request)
 	}()
-	<-clients.Done()
-	time.Sleep(workerStopKillWait + time.Second)
-	progress, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
-	if err != nil || !found || progress.Operation != request.Operation || !progress.WaitingForWriters {
-		t.Errorf("missing relay flush progress: %+v, found=%v, err=%v", progress, found, err)
+	checkProgress := func(phase string) {
+		t.Helper()
+		time.Sleep(workerStopKillWait + time.Second)
+		progress, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+		if err != nil || !found || progress.Operation != request.Operation || !progress.WaitingForWriters {
+			t.Errorf("missing %s progress: %+v, found=%v, err=%v", phase, progress, found, err)
+		}
 	}
+	<-clients.Done()
+	checkProgress("client join")
+	close(clientDone)
+	checkProgress("relay flush")
 	close(resume)
 	select {
 	case call := <-next:
-		progress = relay.suspendProgress.latest.Borrow()
+		progress := relay.suspendProgress.latest.Borrow()
 		if progress.Operation != request.Operation || progress.WaitingForWriters {
 			t.Errorf("writer progress not cleared before drain: %+v", progress)
 		}

@@ -1696,11 +1696,11 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 	if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
 		request = *accepted
 	}
-	abortClients()
-	<-clientDone
 	stopWatch := relay.suspendProgress.watchWriters(func(context.Context) (core.SuspendProgress, error) {
 		return core.SuspendProgress{Operation: request.Operation}, nil
 	})
+	abortClients()
+	<-clientDone
 	// A failed flush does not stop the suspend: the receipt carries it,
 	// so the controller learns the relay state may not be durable.
 	var flushError *string
