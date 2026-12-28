@@ -2260,6 +2260,33 @@ func TestRawCaptureNeverPrunesUserRemoteTrackingRefs(t *testing.T) {
 	}
 }
 
+func TestPreparedCaptureKeepsInventoriedOriginForExclusions(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	origin := snapGit(r.checkout, "remote", "get-url", "origin")
+	r.commit("local change\n")
+	head := snapGit(r.checkout, "rev-parse", "HEAD")
+	other := filepath.Join(r.temp, "other.git")
+	snapGit(r.temp, "clone", "--bare", r.checkout, other)
+
+	repository := RawSnapshotInput("workspace", r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack"))
+	inventory := snapMust(repositoryInventory(fileGit{}, repository, false))
+	// Only the replacement remote has HEAD. Restore will clone the original.
+	snapGit(r.checkout, "remote", "set-url", "origin", other)
+	var packs []string
+	snapshot := snapMust(capturePreparedWorkspace(fileGit{}, repository, anyConsent(), nil, repositoryKey(repository.ID), &packs, inventory))
+	if got := snapshot.Metadata.OriginURL; got == nil || *got != origin {
+		t.Fatalf("snapshot did not record original remote %q", origin)
+	}
+	restored := r.provision("restored")
+	if _, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored); err != nil {
+		t.Fatalf("restore from original remote: %v", err)
+	}
+	if got := snapGit(restored, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("restored HEAD %s, want %s", got, head)
+	}
+}
+
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestRawReachableOriginDoesNotExcludeForcePushedTrackingTip(t *testing.T) {
 	t.Parallel()
@@ -3364,6 +3391,32 @@ func TestOriginDependenciesFollowBothSidesOfCredentialRedaction(t *testing.T) {
 			_, err := captureRecordedOrigin(r, false)
 			if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
 				t.Errorf("expected teardown refusal, got %T", err)
+			}
+		})
+	}
+}
+
+func TestUnavailableHomeOriginInventoryAndCapture(t *testing.T) {
+	const origin = "~nonexistent-mj-user-3309/mirror.git"
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "remote", "set-url", "origin", origin)
+	t.Run("managed inventory", func(t *testing.T) {
+		inventory, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inventory.ObservedOrigin == nil || *inventory.ObservedOrigin != origin {
+			t.Fatalf("expected inventory to retain %q", origin)
+		}
+	})
+	for name, ownership := range map[string]CheckoutOwnership{"managed": CheckoutOwnershipManaged(), "raw": CheckoutOwnershipRaw(nil)} {
+		t.Run(name+" capture", func(t *testing.T) {
+			snapshot, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, ownership, filepath.Join(r.temp, name), anyConsent(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !snapshot.Metadata.RemoteRefsStale {
+				t.Fatal("expected offline capture using cached origin refs")
 			}
 		})
 	}

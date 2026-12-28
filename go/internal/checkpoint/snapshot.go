@@ -2479,15 +2479,20 @@ type LocalRecordedOrigin struct {
 // Expand only the filesystem view of a home-relative URL. Git's path
 // lookup uses the same HOME and user database as its local transport,
 // including on an SSH target. Keep the original spelling for rewrites.
-func gitTransportPath(runner GitCommandRunner, directory, path string) (string, error) {
+func gitTransportPath(runner GitCommandRunner, directory, path string) (string, bool, error) {
 	if !core.HomeRelativeGitURL(path) {
-		return path, nil
+		return path, true, nil
 	}
-	output, err := gitBytes(runner, directory, []string{"-c", "mj.path=" + path, "config", "--type=path", "--get", "mj.path"}, nil, "resolve home-relative Git path")
+	output, err := runGit(runner, directory, []string{"-c", "mj.path=" + path, "config", "--type=path", "--get", "mj.path"}, nil)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return gitDecodeUTF8(bytes.TrimSuffix(output, []byte("\n")))
+	if output.Status != 0 {
+		// An unknown user makes this repository unavailable, as for a missing directory.
+		return "", false, nil
+	}
+	expanded, err := gitDecodeUTF8(bytes.TrimSuffix(output.Stdout, []byte("\n")))
+	return expanded, err == nil, err
 }
 
 // LocalTransportRepository is the Git directory, or the gitfile that names
@@ -2510,8 +2515,8 @@ func LocalTransportRepository(runner GitCommandRunner, regularFile func(string) 
 	if path == "" {
 		return "", nil
 	}
-	path, err := gitTransportPath(runner, directory, path)
-	if err != nil {
+	path, ok, err := gitTransportPath(runner, directory, path)
+	if err != nil || !ok {
 		return "", err
 	}
 	// Like enter_repo, only `/` is dropped: Git for Windows keeps a
@@ -3083,14 +3088,7 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	if remote == "" {
 		return none, nil
 	}
-	effective, err := runGit(runner, checkout, []string{"ls-remote", "--get-url", remote}, nil)
-	if err != nil {
-		return none, err
-	}
-	if effective.Status != 0 {
-		return none, nil
-	}
-	text, err := gitDecodeUTF8(bytes.TrimSuffix(effective.Stdout, []byte("\n")))
+	text, err := resolveSnapshotURL(runner, checkout, remote)
 	if err != nil {
 		return none, err
 	}
@@ -3169,7 +3167,13 @@ func originExclusionsFor(runner GitCommandRunner, checkout string, remote string
 }
 
 func remoteObjects(runner GitCommandRunner, checkout string, remote string, fallback []string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
-	advertised, advertisedErr := runGit(runner, checkout, []string{"ls-remote", remote}, nil)
+	command := func(args ...string) *GitCommand {
+		if remote == "origin" { // Submodules use their own named origin.
+			return &GitCommand{Arguments: append(args, remote)}
+		}
+		return snapshotURLCommand(remote, args...)
+	}
+	advertised, advertisedErr := runner.Run(checkout, command("ls-remote"))
 	objects := []string{}
 	stale := false
 	if advertisedErr == nil && advertised.Status == 0 {
@@ -3194,20 +3198,10 @@ func remoteObjects(runner GitCommandRunner, checkout string, remote string, fall
 			return originExclusions{}, err
 		}
 		if fetchMissing && len(missing) > 0 {
-			output, err := runner.Run(checkout, &GitCommand{
-				Arguments: []string{
-					"fetch",
-					"--no-write-fetch-head",
-					"--no-tags",
-					"--no-prune",
-					"--no-prune-tags",
-					"--refmap=",
-					"--no-recurse-submodules",
-					"--stdin",
-					remote,
-				},
-				Stdin: []byte(strings.Join(missing, "\n") + "\n"),
-			})
+			fetch := command("fetch", "--no-write-fetch-head", "--no-tags", "--no-prune",
+				"--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin")
+			fetch.Stdin = []byte(strings.Join(missing, "\n") + "\n")
+			output, err := runner.Run(checkout, fetch)
 			switch {
 			case err != nil:
 				slog.Warn("could not download advertised origin tips; packing locally missing history", "error", err.Error())
@@ -3371,19 +3365,10 @@ func captureOrigin(runner GitCommandRunner, checkout string, override *string, p
 		if err != nil {
 			return nil, "", err
 		}
-		if configured != nil {
-			current, err := absoluteConfigURL(checkout, *configured)
-			if err != nil {
-				return nil, "", err
-			}
-			if current == remote {
-				remote = "origin"
-			}
-		}
 		return &recorded, remote, nil
 	}
 
-	effective, err := resolveExclusionOrigin(runner, checkout, "origin")
+	effective, err := resolveSnapshotURL(runner, checkout, *configured)
 	if err != nil {
 		return nil, "", err
 	}
@@ -3400,45 +3385,44 @@ func captureOrigin(runner GitCommandRunner, checkout string, override *string, p
 		}
 		if config == *configured {
 			recorded, err := redactSnapshotURL(*configured)
-			return &recorded, "origin", err
+			return &recorded, *configured, err
 		}
 	}
 	recorded, err := redactSnapshotURL(destination)
 	if err != nil {
 		return nil, "", err
 	}
-	// Restore feeds the new spelling back to Git. A second rewrite can
-	// send it somewhere that lacks the objects excluded from the pack.
-	got, err := resolveSnapshotURL(runner, checkout, recorded)
-	if err != nil {
-		return nil, "", err
+	// Git applies rewrites again to each relocated input: the pack source
+	// during capture and its redacted spelling during restore.
+	for _, url := range slices.Compact([]string{destination, recorded}) {
+		got, err := resolveSnapshotURL(runner, checkout, url)
+		if err != nil {
+			return nil, "", err
+		}
+		if got != url {
+			return nil, "", core.RefusalUnusablef("Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.")
+		}
 	}
-	if got != recorded {
-		return nil, "", core.RefusalUnusablef("Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.")
-	}
-	return &recorded, "origin", nil
+	return &recorded, destination, nil
 }
 
-func resolveExclusionOrigin(runner GitCommandRunner, checkout, remote string) (string, error) {
-	if remote != "origin" {
-		return resolveSnapshotURL(runner, checkout, remote)
-	}
-	output, err := gitBytes(runner, checkout, []string{"ls-remote", "--get-url", "origin"}, nil, "resolve checkpoint origin")
-	return core.GitOutputLine(string(output)), err
-}
-
-// Even after userinfo redaction a URL can carry a sensitive query. Give
-// Git a private remote for this command only, keeping it off argv.
-func resolveSnapshotURL(runner GitCommandRunner, checkout, url string) (string, error) {
+// Give Git the selected URL through a command-local remote. The checkout's
+// origin can change after inventory, and a URL on argv can expose credentials.
+func snapshotURLCommand(url string, args ...string) *GitCommand {
 	name := "mj-checkpoint-" + rand.Text()
-	output, err := gitSuccess(runner, checkout, &GitCommand{
-		Arguments: []string{"--config-env=remote." + name + ".url=MJ_CHECKPOINT_ORIGIN", "ls-remote", "--get-url", "--", name},
+	arguments := append([]string{"--config-env=remote." + name + ".url=MJ_CHECKPOINT_ORIGIN"}, args...)
+	return &GitCommand{
+		Arguments: append(arguments, name),
 		Env:       [][2]string{{"MJ_CHECKPOINT_ORIGIN", url}},
-	}, "resolve recorded checkpoint origin")
+	}
+}
+
+func resolveSnapshotURL(runner GitCommandRunner, checkout, url string) (string, error) {
+	output, err := gitSuccess(runner, checkout, snapshotURLCommand(url, "ls-remote", "--get-url", "--"), "resolve checkpoint origin")
 	if err != nil {
 		return "", err
 	}
-	return core.GitOutputLine(string(output)), nil
+	return gitDecodeUTF8(bytes.TrimSuffix(output, []byte("\n")))
 }
 
 // LiveCheckoutHasOrigin reports whether the checkout has a configured fetch URL.
@@ -4201,6 +4185,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
+	acceptedOverride := acceptedOrigin && originOverride != nil
 	var exclusions originExclusions
 	if historyCutoff {
 		exclusions, err = snapshotExclusions(runner, checkout, remote, cut.Refs, refs,
@@ -4213,7 +4198,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		if acceptedOrigin && remote != "origin" {
+		if acceptedOverride {
 			// Tracking refs can belong to a repointed origin. An unreachable
 			// accepted URL needs a self-contained pack, not those stale refs.
 			exclusions, err = remoteObjects(runner, checkout, remote, nil, skip, false)
@@ -4229,7 +4214,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		notices = append(notices, *exclusions.notice)
 	}
 	if exclusions.stale {
-		if acceptedOrigin && remote != "origin" {
+		if acceptedOverride {
 			notices = append(notices, "Accepted origin was unreachable; the snapshot carries full history.")
 		} else {
 			notices = append(notices, "Origin was unreachable; exclusions use stale origin tracking refs.")
@@ -5452,7 +5437,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	if inventory.ObservedOrigin != nil {
 		// Redaction can change which insteadOf rule matches. Teardown must
 		// preserve both the pack's object source and the restore destination.
-		source, err := resolveExclusionOrigin(runner, checkout, inventory.originRemote)
+		source, err := resolveSnapshotURL(runner, checkout, inventory.originRemote)
 		if err != nil {
 			return err
 		}
@@ -5491,9 +5476,12 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	}
 	providerCache := map[string]localOriginProviders{}
 	for _, candidate := range candidates {
-		route, err := gitTransportPath(runner, checkout, candidate.route)
+		route, ok, err := gitTransportPath(runner, checkout, candidate.route)
 		if err != nil {
 			return err
+		}
+		if !ok {
+			continue
 		}
 		candidate.route = route
 		absolute, err := core.AbsolutePath(candidate.route)
