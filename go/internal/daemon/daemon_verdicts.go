@@ -460,9 +460,21 @@ func startReviewOffer(runtime *wiretypes.RuntimeProjection, record *core.Session
 	return wiretypes.SessionOfferReady
 }
 
-func pushBranchOffer(runtime *wiretypes.RuntimeProjection, id string, liveCheckout, transitioning bool) wiretypes.SessionOffer {
+// A Move retained for Destroy no longer shows progress, but its checkout
+// is still in an unfinished handoff. Other failed sessions can push work out.
+func pushLifecycleOffer(transitioning bool, move *core.MoveOperation, hold core.RecoveryHold) wiretypes.SessionOffer {
 	if transitioning {
 		return wiretypes.SessionOfferTransitioning
+	}
+	if hold.DestroyOnly() && move != nil && move.IsActive() {
+		return wiretypes.SessionOfferHidden
+	}
+	return wiretypes.SessionOfferReady
+}
+
+func pushBranchOffer(runtime *wiretypes.RuntimeProjection, id string, liveCheckout bool, lifecycle wiretypes.SessionOffer) wiretypes.SessionOffer {
+	if !lifecycle.Offered() {
+		return lifecycle
 	}
 	if !liveCheckout {
 		return wiretypes.SessionOfferNoLiveCheckout
@@ -616,7 +628,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	liveCheckout := record.HasLiveCheckout(runtimeArg.Metadata.Config.Get())
 	verdict := wiretypes.SessionVerdict{
 		StartReview:         startReviewOffer(runtimeArg, record, transition != nil || transitionFailure != nil || queueHeld, view),
-		PushBranch:          pushBranchOffer(runtimeArg, id, liveCheckout, transition != nil),
+		PushBranch:          pushBranchOffer(runtimeArg, id, liveCheckout, pushLifecycleOffer(transition != nil, moveOp, hold)),
 		Transition:          transition,
 		TransitionFailure:   transitionFailure,
 		RecoveryAvailable:   recoveryAvailable,
