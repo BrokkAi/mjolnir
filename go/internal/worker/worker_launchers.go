@@ -234,15 +234,30 @@ func (l *launcher) fail(err error) int {
 	return 1
 }
 
+// A branch push selects its own credential. Otherwise an empty selection
+// means gh reads the live session token and Git clears competing headers.
+func (s ghLauncherSettings) credential(env launcherEnvironment) core.BranchPushGithubCredential {
+	if s.CredentialFree {
+		return core.BranchPushGithubNone
+	}
+	marker, _ := env.get(core.BranchPushGithubCredentialEnv)
+	if slices.Contains(core.BranchPushGithubCredentials, marker) {
+		return core.BranchPushGithubCredential(marker)
+	}
+	if _, err := os.Stat(s.TokenFile); err == nil {
+		return ""
+	}
+	return core.BranchPushGithubTargetLogin
+}
+
 // runGh is the `gh` launcher.
 func (l *launcher) runGh(args []string) int {
 	var settings ghLauncherSettings
 	if err := readLauncherSettings(l.setup(), ghLauncherSettingsFile, &settings); err != nil {
 		return l.fail(fmt.Errorf("read its settings: %w", err))
 	}
-	marker, _ := l.env.get(core.BranchPushGithubCredentialEnv)
-	credential := core.BranchPushGithubCredential(marker)
-	if settings.CredentialFree || credential == core.BranchPushGithubNone {
+	credential := settings.credential(l.env)
+	if credential == core.BranchPushGithubNone {
 		// githubCLICredentialFreeWrapper says why this runs no gh.
 		l.say("%s\n", ghWithoutCredentialsRefusal)
 		return 1
@@ -262,8 +277,12 @@ func (l *launcher) runGh(args []string) int {
 	if err != nil {
 		return l.notFound("gh")
 	}
-	// The absolute gh runs directly. Its Git children need our launcher.
-	if err := l.setPath(append([]string{l.bin}, l.cleanPath()...)); err != nil {
+	return l.execWithLaunchers(real, args, l.cleanPath())
+}
+
+// Keep Git calls by gh, hooks and aliases under this session's policy.
+func (l *launcher) execWithLaunchers(real string, args, clean []string) int {
+	if err := l.setPath(append([]string{l.bin}, clean...)); err != nil {
 		return l.fail(err)
 	}
 	return l.exec(real, args)
@@ -349,8 +368,8 @@ const (
 	gitAuthenticationPattern = `^(http|credential)\..*\.(extraheader|helper)$`
 )
 
-// Both modes clear GitHub headers. Credential-free sessions also isolate
-// SSH and credential helpers from the host and repository.
+// Leave the target's own login intact. Clear competing GitHub headers when
+// we supply credentials, and also isolate SSH and helpers in credential-free sessions.
 func (l *launcher) runGit(args []string) int {
 	if value, _ := l.env.get(gitProbeEnv); value != "" {
 		l.say("mj: the git found on PATH runs the session git wrapper again; stopping\n")
@@ -359,6 +378,14 @@ func (l *launcher) runGit(args []string) int {
 	var settings ghLauncherSettings
 	if err := readLauncherSettings(l.setup(), ghLauncherSettingsFile, &settings); err != nil {
 		return l.fail(fmt.Errorf("read its settings: %w", err))
+	}
+	real, err := l.lookPath("git")
+	if err != nil {
+		return l.notFound("git")
+	}
+	clean := l.cleanPath()
+	if settings.credential(l.env) == core.BranchPushGithubTargetLogin {
+		return l.execWithLaunchers(real, args, clean)
 	}
 	pattern := gitHeaderPattern
 	var overrides []string
@@ -370,15 +397,10 @@ func (l *launcher) runGit(args []string) int {
 		l.env.set("GIT_TERMINAL_PROMPT", "0")
 		l.env.set("GIT_ASKPASS", "/bin/false")
 		overrides = []string{"-c", "core.sshCommand=" + sshCommandFor(l.bin)}
-		for _, entry := range githubAuthenticationSettings("") {
-			overrides = append(overrides, "-c", entry.key+"=")
-		}
 	}
-	real, err := l.lookPath("git")
-	if err != nil {
-		return l.notFound("git")
+	for _, entry := range githubAuthenticationResets(settings.CredentialFree) {
+		overrides = append(overrides, "-c", entry.key+"=")
 	}
-	clean := l.cleanPath()
 	if err := l.setPath(clean); err != nil {
 		return l.fail(err)
 	}
@@ -391,11 +413,7 @@ func (l *launcher) runGit(args []string) int {
 			overrides = append(overrides, "-c", key+"=")
 		}
 	}
-	// Hooks and aliases must route their own Git calls through this policy too.
-	if err := l.setPath(append([]string{l.bin}, clean...)); err != nil {
-		return l.fail(err)
-	}
-	return l.exec(real, append(overrides, args...))
+	return l.execWithLaunchers(real, append(overrides, args...), clean)
 }
 
 // gitConfigKeyHost is the lowercase host of the URL a `credential.<url>.helper`

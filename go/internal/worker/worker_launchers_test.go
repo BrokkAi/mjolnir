@@ -168,7 +168,8 @@ func TestAuthenticatedGitLauncherResetsOnlyGithubHeaders(t *testing.T) {
 	if err := installLaunchers(f.bin, launcherGit); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{}); err != nil {
+	token := filepath.Join(f.setup, "github-token")
+	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}); err != nil {
 		t.Fatal(err)
 	}
 	project := filepath.Join(f.setup, "project")
@@ -190,6 +191,8 @@ func TestAuthenticatedGitLauncherResetsOnlyGithubHeaders(t *testing.T) {
 			t.Fatalf("git %v = %q, want %q (status %d, %s)", args, out, want, status, stderr)
 		}
 	}
+	check("Authorization: stale", "config", "--get", header)
+	runtimeRelayWriteFile(t, token, []byte("token\n"))
 	check("", "config", "--get", header)
 	check("Authorization: explicit", "-c", header+"=Authorization: explicit", "config", "--get", header)
 	check("repo-helper", "config", "--get", helper)
@@ -306,9 +309,11 @@ exec "$@"
 		}
 
 		path := fakes + string(os.PathListSeparator) + os.Getenv("PATH")
+		token := filepath.Join(f.setup, "github-token")
+		runtimeRelayWriteFile(t, token, []byte("token\n"))
 		if program {
 			runtimeRelayMust(t, installLaunchers(f.bin, launcherGh, launcherGit))
-			runtimeRelayMust(t, writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{}))
+			runtimeRelayMust(t, writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}))
 		} else {
 			env := map[string]string{"PATH": path, "HOME": f.setup}
 			runtimeRelayMust(t, ConfigureGithubCLI(f.setup, env, &f.setup, nil, false))

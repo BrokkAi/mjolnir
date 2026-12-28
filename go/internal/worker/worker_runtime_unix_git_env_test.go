@@ -238,26 +238,43 @@ func TestSessionGitProbeUsesSessionPath(t *testing.T) {
 	root := t.TempDir()
 	git, err := exec.LookPath("git")
 	runtimeRelayMust(t, err)
-	const header = "http.https://github.com/org/repo.extraheader"
-	runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[http \"https://github.com/org/repo\"]\nextraheader = Authorization: stale\n"))
+	runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[user]\nname = Session Author\n"))
 	override := filepath.Join(root, "missing")
 	env := map[string]string{
 		"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_CONFIG": override,
 	}
 	t.Setenv("PATH", t.TempDir())
-	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, false))
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
 	if env["GIT_CONFIG"] != override {
 		t.Fatal("setup removed the session's git config override")
 	}
-	// Inspect from outside the launcher and without the config-only override,
-	// so only the reset written by the setup probe can clear this header.
 	delete(env, "GIT_CONFIG")
-	command := childCommand(git, []string{"config", "--get", header}, env)
+	command := childCommand(git, []string{"config", "--get", "user.name"}, env)
 	command.Dir = root
 	out := runtimeRelayRun(t, command, nil)
-	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != "" {
-		t.Fatalf("expected a static header reset, got %q, stderr %q", out.Stdout, out.Stderr)
+	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != "Session Author" {
+		t.Fatalf("expected the global identity, got %q, stderr %q", out.Stdout, out.Stderr)
+	}
+}
+
+func TestSessionGitProbeInvalidGlobalConfig(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "broken.gitconfig")
+	runtimeRelayWriteFile(t, config, []byte("[unterminated\n"))
+	for _, credentialFree := range []bool{false, true} {
+		env := map[string]string{
+			"HOME": root, "PATH": os.Getenv("PATH"), "LC_ALL": "C",
+			"GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_NOSYSTEM": "1",
+		}
+		err := ConfigureGithubCLI(t.TempDir(), env, &root, nil, credentialFree)
+		if credentialFree {
+			if err == nil || !strings.Contains(err.Error(), "broken.gitconfig") || !strings.Contains(err.Error(), "line 1") {
+				t.Errorf("expected Git to identify the invalid file and line, got %v", err)
+			}
+		} else if err != nil {
+			t.Errorf("authenticated setup with an invalid global config: %v", err)
+		}
 	}
 }
 

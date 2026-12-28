@@ -31,7 +31,8 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 		{"host", "http.https://github.com/.extraheader", nil, nil},
 		{"path", scoped, nil, nil},
 		{"include", "include.path", nil, nil},
-		{"global-path", "", nil, nil},
+		{"global-host", "https://github.com/", nil, nil},
+		{"global-path", repo, nil, nil},
 		{"relative-include", "", nil, nil},
 		{"gitdir", "", nil, nil},
 		{"onbranch", "", nil, nil},
@@ -47,6 +48,7 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 			dir := root
 			check := func(program, host string, want []string, later ...string) {
 				t.Helper()
+				mode := env[core.BranchPushGithubCredentialEnv]
 				proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method != http.MethodConnect || r.Host != host+":443" {
 						t.Errorf("unexpected proxy request %s %s", r.Method, r.Host)
@@ -71,7 +73,7 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 					}
 					defer req.Body.Close()
 					if got := req.Header.Values("Authorization"); !slices.Equal(got, want) {
-						t.Errorf("Authorization = %q, want %q", got, want)
+						t.Errorf("%s branch credential %q: Authorization = %q, want %q", program, mode, got, want)
 					}
 					if _, err := fmt.Fprint(secure, "HTTP/1.1 404 Local fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); err != nil {
 						t.Error(err)
@@ -113,21 +115,8 @@ extraHeader = Authorization: unrelated
 					}
 					runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte(fmt.Sprintf("[includeIf %q]\npath = included\n", condition)))
 				}
-				runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, false))
-				switch tc.name {
-				case "onbranch":
-					testSupportGit(dir, "switch", "-q", "-c", "feature")
-				case "hasconfig":
-					testSupportGit(dir, "remote", "add", "origin", repo)
-				}
-				launcher := launcherPath(paths.bin, launcherGit)
-				check("git", "github.com", []string{"included"})
-				check(launcher, "github.com", nil)
-				check(launcher, "github.com", []string{"explicit"}, "-c", scoped+"=Authorization: explicit")
-				check(launcher, "git.example.test", []string{"unrelated"})
-				return
-			case "global-path":
-				runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[http \""+repo+"\"]\nextraHeader = Authorization: global\n"))
+			case "global-host", "global-path":
+				runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[http \""+tc.key+"\"]\nextraHeader = Authorization: global\n"))
 			case "include", "relative-include":
 				file := filepath.Join(root, "included")
 				runtimeRelayWriteFile(t, file, []byte("[http \""+repo+"\"]\nextraHeader = Authorization: included\n"))
@@ -141,8 +130,42 @@ extraHeader = Authorization: unrelated
 				env["GIT_CONFIG_VALUE_0"] = "Authorization: count"
 				env["GIT_CONFIG_PARAMETERS"] = "'" + tc.key + "'='Authorization: parameters'"
 			}
-			runtimeRelayMust(t, configureGitConfigFile(t.Context(), root, env, &paths, nil, nil))
-			check("git", "github.com", tc.want, tc.later...)
+			token := filepath.Join(root, "github-token")
+			runtimeRelayWriteFile(t, token, []byte("session-token"))
+			runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, false))
+			launcher := launcherPath(paths.bin, launcherGit)
+			switch tc.name {
+			case "gitdir", "onbranch", "hasconfig":
+				switch tc.name {
+				case "onbranch":
+					testSupportGit(dir, "switch", "-q", "-c", "feature")
+				case "hasconfig":
+					testSupportGit(dir, "remote", "add", "origin", repo)
+				}
+				check("git", "github.com", []string{"included"})
+				check(launcher, "github.com", nil)
+				check(launcher, "github.com", []string{"explicit"}, "-c", scoped+"=Authorization: explicit")
+				check(launcher, "git.example.test", []string{"unrelated"})
+			case "global-host", "global-path":
+				// Changes to credentials must take effect without rebuilding the launcher.
+				inherited := []string{"global"}
+				check(launcher, "github.com", nil)
+				env[core.BranchPushGithubCredentialEnv] = string(core.BranchPushGithubTargetLogin)
+				check(launcher, "github.com", inherited)
+				delete(env, core.BranchPushGithubCredentialEnv)
+
+				runtimeRelayMust(t, core.RemoveGithubToken(token))
+				check(launcher, "github.com", inherited)
+				for _, mode := range []core.BranchPushGithubCredential{core.BranchPushGithubToken, core.BranchPushGithubNone} {
+					env[core.BranchPushGithubCredentialEnv] = string(mode)
+					check(launcher, "github.com", nil)
+				}
+				delete(env, core.BranchPushGithubCredentialEnv)
+				runtimeRelayWriteFile(t, token, []byte("replacement-token"))
+				check(launcher, "github.com", nil)
+			default:
+				check(launcher, "github.com", tc.want, tc.later...)
+			}
 		})
 	}
 }
