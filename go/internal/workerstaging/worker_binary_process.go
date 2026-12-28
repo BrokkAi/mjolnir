@@ -681,7 +681,7 @@ func launchCredentialSettings(settings []byte) (core.WorkerLaunchConfig, error) 
 // Only Move recovery can interpret the fenced journal of a parked Move.
 func SettleDeadWorkerForRepair(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) error {
 	id := owner.SessionID()
-	if err := store.RequireNoParkedMoveBoot(id); err != nil {
+	if err := store.RequireNoStartingParkedMove(id); err != nil {
 		return err
 	}
 	output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)

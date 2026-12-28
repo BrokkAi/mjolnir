@@ -934,3 +934,77 @@ func TestParentSuspendRecoveryLeavesPendingParkedMoveToRecovery(t *testing.T) {
 		t.Fatalf("child Move pending = %v, phase = %v, boot before %+v, after %+v", pending, operation.Phase, before, after)
 	}
 }
+
+func TestClaimedParkedMoveDestinationStarting(t *testing.T) {
+	for _, action := range []string{"restart", "suspend", "close-child", "move"} {
+		states := []string{"pending"}
+		if action != "restart" {
+			states = append(states, "retired")
+		}
+		for _, stage := range states {
+			t.Run(action+"/"+stage, func(t *testing.T) {
+				if !fencedIsolatedOnEachPlacement(t) {
+					return
+				}
+				installFencedWriter(t)
+				var state *RuntimeState
+				var move *pendingParkedMove
+				var parent core.SessionRecord
+				if action == "close-child" {
+					state, move, parent, _ = pendingParkedMoveChild(t, core.SessionStateRunning)
+				} else {
+					move = pendingParkedMoveWithTurn(t, action == "restart")
+					state = moveTestRuntime(t, move.loaded, move.manager)
+				}
+				ctx, id := t.Context(), move.source.ID
+				bootID := move.replaceWake(t, stage == "retired")
+				before := fencedMustLoadMove(t)
+				boot, err := store.LoadWorkerRestart(id)
+				fencedMustNoError(t, "read boot", err)
+				want := "destination worker is still starting"
+				switch action {
+				case "restart":
+					want = "another worker restart is already in progress"
+					handle, checkErr := move.manager.WaitForSession(ctx, id, closeTestTimeout)
+					fencedMustNoError(t, "find running turn", checkErr)
+					fencedMustNoError(t, "sync active prompt", handle.SyncNow(ctx))
+					prompt := handle.CurrentView().Snapshot.Operational.Get().ActivePrompt
+					if prompt == nil {
+						t.Fatal("no running prompt")
+					}
+					err = state.RestartSession(ctx, id, true)
+					intents, checkErr := store.LoadSessionRestarts()
+					fencedMustNoError(t, "read Restart intents", checkErr)
+					fencedMustNoError(t, "sync turn", handle.SyncNow(ctx))
+					if len(intents) != 0 || !reflect.DeepEqual(prompt, handle.CurrentView().Snapshot.Operational.Get().ActivePrompt) {
+						t.Errorf("Restart interrupted prompt or recorded intents %+v", intents)
+					}
+				case "suspend":
+					err = state.SuspendSessionWithConsent(ctx, id, core.SuspendConsent{Interrupt: true, HistoryOnly: true})
+				case "close-child":
+					err = state.CloseSubagentRequest(ctx, id, parent.ID, "close-child")
+				case "move":
+					_, err = state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id, ProfileID: &move.source.LastProfile})
+				}
+				if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), want) || strings.Contains(refusal.Message(), "move --cancel") {
+					t.Errorf("want refusal containing %q, got %v", want, err)
+				}
+				current, err := store.ReadDurableSessionRecord(id)
+				fencedMustNoError(t, "read destination", err)
+				closeRequested, err := store.MoveHasCloseRequest(id, before.OperationID)
+				fencedMustNoError(t, "read close request", err)
+				after, err := store.LoadWorkerRestart(id)
+				fencedMustNoError(t, "read replacement", err)
+				phase, err := store.WorkerRestartPhaseOf(id)
+				fencedMustNoError(t, "read replacement phase", err)
+				if stage == "pending" && (phase == nil || *phase != store.WorkerRestartPhaseAwaitingReadiness) {
+					t.Fatal("replacement no longer awaiting readiness")
+				}
+				if current == nil || current.State != core.SessionStateRunning || closeRequested || !reflect.DeepEqual(before, fencedMustLoadMove(t)) || !reflect.DeepEqual(boot, after) {
+					t.Fatalf("destination displaced: session %+v, close requested %t, boot %+v", current, closeRequested, after)
+				}
+				move.observeApplied(t, bootID)
+			})
+		}
+	}
+}

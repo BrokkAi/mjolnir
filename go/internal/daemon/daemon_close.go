@@ -836,7 +836,7 @@ func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned
 			if invocation == suspendInvocationRecovery && id != sessionID {
 				continue
 			}
-			if err := store.RequireNoParkedMoveBoot(id); err != nil {
+			if err := store.RequireNoStartingParkedMove(id); err != nil {
 				return nil, err
 			}
 		}

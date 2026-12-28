@@ -12965,6 +12965,11 @@
         "internal/store/database_startup.go"
       ]
     },
+    "Move's destination worker is still starting. Restore target access if needed and retry once the worker is ready.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Moved %s to %s; ready and idle (operation %s)": {
       "in": [
         "internal/cli/dashboard_io.go"

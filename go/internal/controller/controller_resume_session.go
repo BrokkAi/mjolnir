@@ -244,7 +244,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if err := ValidateResumeMove(storedMove); err != nil {
 			return none, err
 		}
-		if err := store.RequireNoParkedMoveBoot(sessionID); err != nil {
+		if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 			return none, err
 		}
 	}

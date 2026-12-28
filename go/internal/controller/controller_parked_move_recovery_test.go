@@ -1390,3 +1390,12 @@ func TestUnclaimedParkedMoveHistoryHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestRepairPreservesParkedMoveReplacement(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	m := interruptParkedMove(t, true, workerDied, failedBootMarkerStarted)
+	checkParkedMoveRepair(t, "replacement", &m.controller, m.executor)
+}

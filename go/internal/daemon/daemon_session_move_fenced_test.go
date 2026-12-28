@@ -735,10 +735,14 @@ type pendingParkedMove struct {
 // newPendingParkedMove records the Move. The journal, once it can be read, does
 // not show it.
 func newPendingParkedMove(t *testing.T) *pendingParkedMove {
+	return pendingParkedMoveWithTurn(t, false)
+}
+
+func pendingParkedMoveWithTurn(t *testing.T, running bool) *pendingParkedMove {
 	t.Helper()
 	id := core.LatchRelaySession
 	move := &pendingParkedMove{}
-	loaded, channels, _ := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateParked, false,
+	loaded, channels, _ := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateParked, running,
 		func(session *core.SessionRecord, config *core.Config) {
 			if currentFencedPlacement(t) == fencedInContainer {
 				move.root = placeInStandInContainer(t, config, session)
@@ -2135,5 +2139,45 @@ func testSecondMove(t *testing.T, sameID bool) {
 	boot := pendingBoot(t, id)
 	if current.OperationID != move.operation.OperationID || !current.IsParkedMoveStart() || boot.OperationID != bootID || !boot.HasParkedSource {
 		t.Fatalf("second Move changed pending Move %s or boot %s", move.operation.OperationID, bootID)
+	}
+}
+
+func (m *pendingParkedMove) replaceWake(t *testing.T, retire bool) string {
+	t.Helper()
+	id, target := m.source.ID, m.source.Target
+	owner, err := store.WorkerTestPermit(t.Context(), id, "replace claimed wake")
+	fencedMustNoError(t, "own worker", err)
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(t.Context())
+	fencedMustNoError(t, "retire wake", owner.SettleDeadRestart(ctx, target))
+	fencedMustNoError(t, "start replacement", owner.BeginRestart(ctx, target, core.WorkerBuildID()))
+	for _, phase := range []store.WorkerRestartPhase{store.WorkerRestartPhaseSwapping, store.WorkerRestartPhaseAwaitingReadiness} {
+		fencedMustNoError(t, "advance boot", store.AdvanceWorkerRestart(ctx, id, owner.BootID(), phase))
+	}
+	if boot := pendingBoot(t, id); boot.HasParkedSource || boot.OperationID != owner.BootID() {
+		t.Fatalf("unexpected replacement boot %+v", boot)
+	}
+	if retire {
+		fencedMustNoError(t, "retire replacement", owner.SettleDeadRestart(ctx, target))
+		return ""
+	}
+	return owner.BootID()
+}
+
+func (m *pendingParkedMove) observeApplied(t *testing.T, bootID string) {
+	t.Helper()
+	id := m.source.ID
+	owner, err := store.WorkerTestPermit(t.Context(), id, "observe destination")
+	fencedMustNoError(t, "own worker", err)
+	defer owner.Release()
+	_, err = store.ObserveWorkerRestartOutcome(owner, m.source.Target, &core.ManagedSessionSnapshot{
+		WorkerBuild: fencedString(core.WorkerBuildID()),
+		Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: new("destination-thread"), LatestDigest: core.RelayEventGenesisDigest}),
+	}, &store.ParkedMoveReceipt{MoveID: m.operation.OperationID, BootID: bootID, State: store.ParkedMoveApplied})
+	fencedMustNoError(t, "observe ready destination", err)
+	boot, err := store.LoadWorkerRestart(id)
+	fencedMustNoError(t, "read settled boot", err)
+	if op := fencedMustLoadMove(t); boot != nil || op.Phase != core.MovePhaseCompleted || !op.QueueAdmissionFinished {
+		t.Fatalf("destination did not settle: Move %+v, boot %+v", op, boot)
 	}
 }

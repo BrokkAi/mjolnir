@@ -2921,6 +2921,7 @@
     "Move was cancelled at destination %s / %s.": "El traslado al destino %s / %s se canceló.",
     "Move was cancelled before destination delivery": "Se canceló el traslado antes de la entrega en el destino",
     "Move was cancelled: %s": "Se canceló el traslado: %s",
+    "Move's destination worker is still starting. Restore target access if needed and retry once the worker is ready.": "El worker de destino del traslado todavía se está iniciando. Si es necesario, restablece el acceso al destino y vuelve a intentarlo cuando el worker esté listo.",
     "Moved %s to %s; ready and idle (operation %s)": "Traslado de %s a %s completado; sesión lista e inactiva (operación %s)",
     "Moved %s to %s; ready and idle. (operation %s)": "%s trasladada a %s; lista e inactiva. (operación %s)",
     "Moved %s to workspace \"%s\".": "Traslado de %s al espacio de trabajo \"%s\" completado.",

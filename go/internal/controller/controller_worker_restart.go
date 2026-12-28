@@ -320,7 +320,7 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
 func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
-	if err := store.RequireNoParkedMoveBoot(sessionID); err != nil {
+	if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	backend, root, err := c.workerPlacement(ctx, sessionID)

@@ -405,6 +405,28 @@ func RequireNoParkedMoveBoot(sessionID string) error {
 	return err
 }
 
+// RequireNoStartingParkedMove guards operations that would prevent receipt
+// settlement, even after the destination has taken over and released the source.
+func RequireNoStartingParkedMove(sessionID string) error {
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	operation, err := startingParkedMoveWith(conn, sessionID)
+	if err != nil || operation == nil {
+		return err
+	}
+	intent, err := loadWorkerRestartWith(conn, sessionID)
+	if err != nil {
+		return err
+	}
+	if intent != nil && intent.HasParkedSource {
+		return core.ParkedMoveBootRefusal(sessionID)
+	}
+	return core.ParkedMoveDestinationStartingRefusal()
+}
+
 func parkedMoveOwnsBootWith(conn Queryer, sessionID string) (bool, error) {
 	intent, err := loadWorkerRestartWith(conn, sessionID)
 	if err != nil || intent == nil || !intent.HasParkedSource {
