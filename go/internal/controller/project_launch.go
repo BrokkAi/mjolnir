@@ -134,37 +134,42 @@ func (p *LaunchProject) changed() error {
 	return core.RefusalPreconditionf("Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(p.BundleID))
 }
 
-// AdmittedBundleImages keeps the accepted assignments for provisioning if
-// the settings write that would publish them could not be confirmed.
-func (p *LaunchProject) AdmittedBundleImages(projectNotice *l10n.Message) map[string]string {
-	if p == nil || projectNotice == nil {
+// applyPendingProjectImages gives fresh and recovered creates the same image
+// while the catalog's canonical ID is still an alias in settings.
+func (c *Controller) applyPendingProjectImages(sessionID string) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.Project == nil || len(c.Config.Images.Bundles) == 0 || session.ProjectDirectory != nil {
 		return nil
 	}
-	return maps.Clone(p.Config.Images.Bundles[p.BundleID])
-}
-
-// ApplyAdmittedBundleImages fills gaps in the create controller's private
-// settings. A newer assignment for a platform still takes precedence.
-func (c *Controller) ApplyAdmittedBundleImages(sessionID string, images map[string]string) {
-	if len(images) == 0 {
-		return
+	// A refresh can finish consolidation after ControllerLoad. Read the
+	// assignments and pending aliases together under the settings lock.
+	// This read owns both maps, including each platform map.
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return err
 	}
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil || session.Project == nil {
-		return
+	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
+	aliases, err := store.PendingProjectAliases()
+	if err != nil {
+		return err
 	}
 	id := session.BundleID
-	// SessionImage ignores assignments for unknown projects. The canonical
-	// ID may still exist only in the catalog after an alias consolidation.
-	if _, known := c.Config.Bundles[id]; !known {
-		c.Config.ReplaceBundle(id, session.Project.Bundle)
+	for _, alias := range aliases {
+		if alias.CanonicalID != id {
+			continue
+		}
+		current, ok := fresh.Bundles[alias.BundleID]
+		if !ok || !current.SameRepositoryDefinition(alias.Project.Bundle) {
+			continue
+		}
+		// SessionImage ignores assignments for unknown projects.
+		if _, known := fresh.Bundles[id]; !known {
+			fresh.ReplaceBundle(id, session.Project.Bundle)
+		}
+		fresh.Images.ConsolidateBundle(alias.BundleID, id)
 	}
-	if c.Config.Images.Bundles == nil {
-		c.Config.Images.Bundles = make(map[string]map[string]string)
-	}
-	merged := maps.Clone(images)
-	maps.Copy(merged, c.Config.Images.Bundles[id])
-	c.Config.Images.Bundles[id] = merged
+	c.Config.Bundles, c.Config.Images.Bundles = fresh.Bundles, fresh.Images.Bundles
+	return nil
 }
 
 // Apply preserves unrelated settings saved while discovery was running.
@@ -232,7 +237,7 @@ func (p *LaunchProject) register(tx *store.Transaction, session *core.SessionRec
 }
 
 func (p *LaunchProject) storeProjects(tx *store.Transaction, launch *core.ProjectBundleSnapshot) error {
-	if p.previous != nil {
+	if p.previous != nil && p.sourceID == p.BundleID {
 		if _, err := tx.StoreCatalogProject(p.sourceID, p.previous, true); err != nil {
 			return err
 		}
@@ -248,7 +253,13 @@ func (p *LaunchProject) storeProjects(tx *store.Transaction, launch *core.Projec
 		return nil
 	}
 	if p.sourceID != p.BundleID {
-		if err := register(p.sourceID, &p.source); err != nil {
+		// The pending alias must match the settings still on disk, even
+		// when this launch selected a local checkout for a saved URL.
+		source := &p.source
+		if p.previous != nil {
+			source = p.previous
+		}
+		if err := register(p.sourceID, source); err != nil {
 			return err
 		}
 	}
@@ -291,19 +302,26 @@ func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func
 		return nil, err
 	}
 	created, err := save(p.register)
-	if err != nil || !created || !changed {
+	if err != nil || !created {
 		return nil, err
 	}
-	_, _, err = core.ConfigUpdateLocked(guard, func(config *core.Config) (struct{}, error) {
-		config.Bundles, config.Images = fresh.Bundles, fresh.Images
-		return struct{}{}, nil
-	})
-	if err != nil {
-		// The session and its accepted snapshot are already durable. A
-		// refusal here would invite a retry and create a duplicate session.
-		slog.Error("could not save the registered session's project to configuration", "session_id", session.ID, "bundle_id", session.BundleID, "error", err)
-		notice := l10n.Msg("Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.", session.BundleID)
-		return &notice, nil
+	if changed {
+		_, _, err = core.ConfigUpdateLocked(guard, func(config *core.Config) (struct{}, error) {
+			config.Bundles, config.Images = fresh.Bundles, fresh.Images
+			return struct{}{}, nil
+		})
+		if err != nil {
+			// The session and its accepted snapshot are already durable. A
+			// refusal here would invite a retry and create a duplicate session.
+			slog.Error("could not save the registered session's project to configuration", "session_id", session.ID, "bundle_id", session.BundleID, "error", err)
+			notice := l10n.Msg("Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.", session.BundleID)
+			return &notice, nil
+		}
+	}
+	if p.sourceID != p.BundleID {
+		if err := store.FinishProjectAlias(p.sourceID); err != nil {
+			slog.Warn("project settings saved, catalog refresh will retry alias completion", "alias", p.sourceID, "error", err)
+		}
 	}
 	return nil, nil
 }

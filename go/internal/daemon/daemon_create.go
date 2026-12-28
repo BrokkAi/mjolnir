@@ -203,7 +203,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		return controller.OrchestratorRegistration{}, err
 	}
 	if existing != nil {
-		return r.finishOrchestratorRegistration(ctx, controller.OrchestratorRegistration{Relation: *existing}, nil)
+		return r.finishOrchestratorRegistration(ctx, controller.OrchestratorRegistration{Relation: *existing})
 	}
 
 	projection, err := r.runtimePublication()
@@ -434,12 +434,12 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		reservation.CommitSession(&registered.Relation.ChildSessionID)
 	}
 	capacity.Drop()
-	return r.finishOrchestratorRegistration(ctx, registered, launchProject)
+	return r.finishOrchestratorRegistration(ctx, registered)
 }
 
 // The initial lookup and a concurrent winner at the writer are both replays.
 // Only the request that registered the child can fail it on a scheduling error.
-func (r *RuntimeState) finishOrchestratorRegistration(ctx context.Context, registered controller.OrchestratorRegistration, project *controller.LaunchProject) (controller.OrchestratorRegistration, error) {
+func (r *RuntimeState) finishOrchestratorRegistration(ctx context.Context, registered controller.OrchestratorRegistration) (controller.OrchestratorRegistration, error) {
 	needsProvisioning := registered.Created
 	if registered.Created {
 		runSuspendTestHook(ctx, &orchestratorRegisteredTestHook)
@@ -447,8 +447,7 @@ func (r *RuntimeState) finishOrchestratorRegistration(ctx context.Context, regis
 		session, found := r.SessionRecord(registered.Relation.ChildSessionID)
 		needsProvisioning = !found || session.State == core.SessionStateProvisioning
 	}
-	inputs := createInputs{child: &registered.Relation, admittedBundleImages: project.AdmittedBundleImages(registered.ProjectNoticeWords)}
-	if err := r.finishSubagentRegistration(ctx, inputs, needsProvisioning, registered.Created); err != nil {
+	if err := r.finishSubagentRegistration(ctx, &registered.Relation, needsProvisioning, registered.Created); err != nil {
 		return controller.OrchestratorRegistration{}, err
 	}
 	return registered, nil
@@ -698,15 +697,14 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 	if err != nil {
 		return nil, err
 	}
-	if err := r.finishSubagentRegistration(ctx, createInputs{child: &registered.relation}, registered.needsProvisioning, registered.registeredHere); err != nil {
+	if err := r.finishSubagentRegistration(ctx, &registered.relation, registered.needsProvisioning, registered.registeredHere); err != nil {
 		return nil, err
 	}
 	return &registered.relation, nil
 }
 
-func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, inputs createInputs, needsProvisioning bool, registeredHere bool) error {
-	if err := r.startRegisteredSubagent(ctx, inputs, needsProvisioning); err != nil {
-		relation := inputs.child
+func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, relation *core.SubagentRecord, needsProvisioning bool, registeredHere bool) error {
+	if err := r.startRegisteredSubagent(ctx, relation, needsProvisioning); err != nil {
 		if registeredHere {
 			r.failUnstartedSubagent(ctx, relation.ChildSessionID, err)
 		}
@@ -727,11 +725,10 @@ func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, inputs cr
 // publishing the registration, queueing its first delivery, and admitting
 // the lifecycle that provisions it. The lifecycle records its own
 // failures.
-func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, inputs createInputs, needsProvisioning bool) error {
+func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, relation *core.SubagentRecord, needsProvisioning bool) error {
 	if err := r.ReloadController(ctx); err != nil {
 		return err
 	}
-	relation := inputs.child
 	childID := relation.ChildSessionID
 	delivery, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(childID) })
 	if err != nil {
@@ -771,7 +768,11 @@ func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, inputs creat
 		}
 		return nil
 	}
-	return r.startCreateLifecycle(ctx, childID, NewLifecycleControl(), inputs, nil)
+	return r.startCreateLifecycle(ctx, childID, NewLifecycleControl(), createInputs{
+		child:                 relation,
+		publication:           nil,
+		rememberLaunchChoices: false,
+	}, nil)
 }
 
 // Record, through the ordinary lifecycle write, that a child registered by
@@ -1281,7 +1282,6 @@ prepareDestination:
 	owned = true
 	if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
 		preparedTarget:        preparedTarget,
-		admittedBundleImages:  launchProject.AdmittedBundleImages(registered.ProjectNoticeWords),
 		child:                 nil,
 		publication:           publication,
 		rememberLaunchChoices: request.RememberLaunchChoices,
@@ -1644,7 +1644,6 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		return nil, loaded.err
 	}
 	loadedState := loaded.controller
-	loadedState.ApplyAdmittedBundleImages(sessionID, inputs.admittedBundleImages)
 	release, admissionErr := r.acquireSessionCreateEc2AdmissionGuard(&loadedState, sessionID)
 	if admissionErr != nil {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
@@ -2024,7 +2023,6 @@ func preparedTargetForRecovery(loaded *controller.Controller, sessionID string, 
 }
 
 type createInputs struct {
-	admittedBundleImages  map[string]string
 	publication           publication
 	rememberLaunchChoices bool
 	child                 *core.SubagentRecord
