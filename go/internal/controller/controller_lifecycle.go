@@ -1128,7 +1128,7 @@ seal:
 			if !hasReceipt {
 				return nil, errors.New("final sync receipt is missing")
 			}
-			if err := c.verifySuspendGeneration(sessionID, receipt.Generation, freshSuspendMirror, executor); err != nil {
+			if err := c.verifyFreshSuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
 				failure = err
 				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageVerify, false)
 			} else {
@@ -2244,7 +2244,8 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		// After a person cancels, the stop's records and worker still need
 		// their cleanup, but daemon shutdown must still be able to end it.
 		cleanup := core.NewShutdownOnly(executor)
-		yieldOriginDeltaPreflight := moveIntent != nil
+		// History-only can still need Git to classify a legacy local directory.
+		yieldOriginDeltaPreflight := moveIntent != nil || consent.HistoryOnly
 		if yieldOriginDeltaPreflight {
 			if err := executor.BeginResumableWork(); err != nil {
 				return false, err
@@ -2291,7 +2292,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		}
 		captureConsent, preflightErr := preflight()
 		if yieldOriginDeltaPreflight {
-			if err := executor.EndResumableWork("persist Move source stop"); err != nil {
+			if err := executor.EndResumableWork("persist source stop"); err != nil {
 				return false, err
 			}
 		}
@@ -2780,7 +2781,14 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		if reattachOnly || executor.ShutdownInterrupted() {
 			return failure
 		}
-		if ValidateHistoryOnlySuspend(previous, &c.Config, executor) != nil {
+		var historyOnlyEligible bool
+		if err := suspendResumableWork(executor, "check history-only suspend eligibility", func() error {
+			historyOnlyEligible = ValidateHistoryOnlySuspend(previous, &c.Config, executor) == nil
+			return nil
+		}); err != nil || executor.ShutdownInterrupted() {
+			return failure
+		}
+		if !historyOnlyEligible {
 			// The retained target is a Resume source in Error.
 			return settle(core.RestartRefusal(sessionID, core.SessionStateError, false, true).Wrap(failure))
 		}
@@ -3737,6 +3745,14 @@ func (c *Controller) suspendTeardownResult(sessionID string, deferred bool, err 
 
 func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, settlement SuspendSettlement) (bool, error) {
 	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
+}
+
+// A fresh capture can probe a legacy checkout. The generation is pinned
+// before we yield, so handoff can resume the close from that publication.
+func (c *Controller) verifyFreshSuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) error {
+	return suspendResumableWork(executor, "verify suspend recovery copy", func() error {
+		return c.verifySuspendGeneration(sessionID, generation, freshSuspendMirror, executor)
+	})
 }
 
 func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, use suspendMirrorUse, executor core.CommandExecutor) error {

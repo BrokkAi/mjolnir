@@ -1232,3 +1232,109 @@ func TestHistoryOnlyPreflightAttachedOwnership(t *testing.T) {
 		})
 	}
 }
+
+func legacySuspendProbe(t *testing.T, readmit error) *checkpointTestsExecutor {
+	t.Helper()
+	yielded, probed, finished := false, false, false
+	t.Cleanup(func() {
+		if yielded || !probed || !finished {
+			t.Errorf("legacy checkout probe: yielded=%t probed=%t finished=%t", yielded, probed, finished)
+		}
+	})
+	return &checkpointTestsExecutor{
+		beginResumable: func() error {
+			if yielded {
+				t.Fatal("nested yield")
+			}
+			yielded = true
+			return nil
+		},
+		endResumable: func(string) error {
+			yielded = false
+			if probed && !finished {
+				finished = true
+				return readmit
+			}
+			return nil
+		},
+		execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Purpose == "resolve project checkout" {
+				probed = true
+				if !yielded {
+					t.Error("legacy checkout probe held upgrade admission")
+				}
+			}
+			return core.ProcessExecutor{}.Execute(cmd)
+		},
+	}
+}
+
+func TestHistoryOnlySuspendPreflightYieldsForLegacyDirectoryProbe(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "legacy-preflight"
+	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateRunning
+	session.ProjectDirectory = ctlStr(CommittedRepository(t))
+	session.Project = nil
+	PersistControllerFixture(&ctl)
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, err := ctl.SuspendSessionManagedControlled(t.Context(), &admission, id, legacySuspendProbe(t, nil), nil, &core.SuspendConsent{HistoryOnly: true}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
+	if !errors.Is(err, errHistoryOnlyOrigin) {
+		t.Fatalf("expected missing origin refusal, got %v", err)
+	}
+}
+
+func TestFreshSuspendVerificationYieldsForLegacyDirectoryProbe(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctl, id := pinnedHistoryFixture(t, "legacy-verify", t.TempDir(), nil)
+	requireNoError(t, ctl.verifyFreshSuspendGeneration(id, 1, legacySuspendProbe(t, nil)))
+	handoff := errors.New("handoff during verification")
+	if err := ctl.verifyFreshSuspendGeneration(id, 1, legacySuspendProbe(t, handoff)); !errors.Is(err, handoff) {
+		t.Fatalf("verification lost handoff: %v", err)
+	}
+}
+
+func TestSuspendFailedRestartLegacyAdviceHandoff(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "restart-advice-handoff"
+	ctl, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	// Legacy attached directory without a recorded origin or project shape.
+	session.ProjectDirectory = ctlStr(t.TempDir())
+	session.Project = nil
+	clear(ctl.Config.Profiles)
+	PersistControllerFixture(&ctl)
+	attempt, err := originDeltaSuspendLoad(&ctl, id, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, false, true))
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
+	admission := store.SessionAdmission(id)
+	failure := errors.New("capture failed")
+	executor := legacySuspendProbe(t, errors.New("handoff during restart advice"))
+	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
+	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
+		capture := &suspendCapture{manager: &manager}
+		defer capture.release()
+		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, capture, &attempt, session, failure)
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("lost original failure after handoff: %v", err)
+	}
+	requireErrorContains(t, err, "session profile is missing")
+	lifecycleCRequireDurableState(t, id, core.SessionStateClosing, err.Error())
+	restart, ok, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendRestart)
+	if err != nil || !ok || restart.Error == nil || *restart.Error != failure.Error() {
+		t.Fatalf("lost rollback: %v, %v", restart, err)
+	}
+}
