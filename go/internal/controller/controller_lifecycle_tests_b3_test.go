@@ -643,7 +643,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 }
 
 func TestInterruptedCloseTerminatedEc2(t *testing.T) {
-	for _, name := range []string{"live", "matching", "newer", "archive", "missing", "missing-intent", "corrupt", "partial", "without", "cancelled", "history", "mismatch", "before-failure"} {
+	for _, name := range []string{"live", "matching", "newer", "archive", "missing", "unpublished-intent", "corrupt", "partial", "without", "cancelled", "history", "mismatch", "before-failure", "conversation-only-over-legacy", "damaged-over-legacy", "broken-legacy"} {
 		t.Run(name, func(t *testing.T) {
 			if !inIsolatedStore(t) {
 				return
@@ -651,8 +651,13 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			installIsolatedWriter(t)
 			s := terminatedEc2ParkSession(t, core.SessionStateClosing)
 			id := s.ID
-			if name == "archive" {
+			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy"
+			if name == "archive" || fallback || name == "broken-legacy" {
 				archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+				archive.CreatedAt = "2020-01-01T00:00:00Z"
+				if name == "broken-legacy" {
+					requireNoError(t, os.Remove(archive.ArchivePath))
+				}
 				s.Checkpoint = &archive
 				requireNoError(t, store.SaveSession(&s))
 			}
@@ -683,7 +688,8 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			if mirror {
 				fields, file := lifecycleBFieldsFile(t)
 				repos := []string{"project"}
-				if name == "partial" || name == "history" {
+				historyMirror := name == "history" || name == "conversation-only-over-legacy"
+				if name == "partial" || historyMirror {
 					repos = []string{}
 				}
 				files := []checkpoint.ManifestFile{file}
@@ -694,18 +700,18 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				}
 				path := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), "fields.json")
 				requireNoError(t, os.WriteFile(path, fields, 0o600))
-				data, err := core.SerdeJSON(checkpoint.Manifest{HistoryOnly: name == "history", Files: files, RepositoriesCovered: repos, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}})
+				data, err := core.SerdeJSON(checkpoint.Manifest{HistoryOnly: historyMirror, Files: files, RepositoriesCovered: repos, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}})
 				requireNoError(t, err)
 				_, err = store.PublishTestGeneration(id, 1, 0, "first", string(data), false)
 				requireNoError(t, err)
-				if name == "corrupt" {
+				if name == "corrupt" || name == "damaged-over-legacy" {
 					requireNoError(t, os.Remove(path))
 				}
 			}
-			if name == "matching" || name == "newer" || name == "corrupt" || name == "missing-intent" {
+			if name == "matching" || name == "newer" || name == "corrupt" || name == "unpublished-intent" {
 				requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 			}
-			if name == "missing-intent" {
+			if name == "unpublished-intent" {
 				db, err := store.OpenConnection(store.DatabasePath())
 				requireNoError(t, err)
 				_, err = db.Exec("DELETE FROM session_mirrors WHERE session_id=?", id)
@@ -724,7 +730,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			executor := failingExecutor{}
 			pre, err := c.SuspendPreflight(id, false, true, false, executor)
 			requireNoError(t, err)
-			pending := name == "missing" || name == "missing-intent" || name == "corrupt" || name == "partial"
+			pending := name == "missing" || name == "unpublished-intent" || name == "corrupt" || name == "partial"
 			if pending || without {
 				if pre.ExistingCheckpoint != nil {
 					t.Fatalf("unexpected copy %+v", pre.ExistingCheckpoint)
@@ -732,7 +738,11 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			} else if mirror {
 				pub, err := store.LoadPublishedGeneration(id)
 				requireNoError(t, err)
-				if summary := pre.ExistingCheckpoint; summary == nil || !summary.Verified || summary.AgeSeconds == nil || *summary.CreatedAt != pub.PublishedAt {
+				wantTime := pub.PublishedAt
+				if name == "damaged-over-legacy" {
+					wantTime = s.Checkpoint.CreatedAt
+				}
+				if summary := pre.ExistingCheckpoint; summary == nil || !summary.Verified || summary.AgeSeconds == nil || *summary.CreatedAt != wantTime {
 					t.Fatalf("summary %+v", summary)
 				}
 				if name == "live" {
@@ -807,6 +817,9 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			if mirror {
 				pub, err := store.LoadPublishedGeneration(id)
 				requireNoError(t, err)
+				if fallback && (!reflect.DeepEqual(got.Checkpoint, s.Checkpoint) || pub == nil || pub.IsSealed) {
+					t.Fatalf("expected archive settlement, checkpoint %+v mirror %+v", got.Checkpoint, pub)
+				}
 				if pub == nil {
 					t.Fatal("lost mirror")
 				}

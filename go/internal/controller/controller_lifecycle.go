@@ -2866,42 +2866,40 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	// Keep the live-sync hold from source selection through teardown.
 	if terminated && state == core.SessionStateClosing {
 		historyOnly := consent != nil && consent.HistoryOnly
-		var generation int64
-		var archive *core.CheckpointMetadata
+		current, err := store.LoadPublishedGeneration(sessionID)
+		if err != nil {
+			return false, err
+		}
 		if intent != nil {
-			generation, historyOnly = intent.Generation, intent.HistoryOnly
-		} else {
-			selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
-			if err != nil {
-				return false, err
-			}
-			if len(selection.MissingRepositories) > 0 {
-				return false, terminatedSuspendPending(nil)
-			}
-			switch source := selection.Source.(type) {
-			case restoreSourceMirror:
-				generation = source.value.Generation
-			case restoreSourceLegacyArchive:
-				archive = &source.value
-				if err := verifyInstalledCheckpointGate(sessionID, archive); err != nil {
-					return false, terminatedSuspendPending(err)
-				}
-			case restoreSourceNone:
+			historyOnly = intent.HistoryOnly
+			if current == nil || current.Generation < intent.Generation {
 				return false, terminatedSuspendPending(nil)
 			}
 		}
-		if archive == nil {
-			current, err := store.LoadPublishedGeneration(sessionID)
-			if err != nil {
-				return false, err
+		// Suspend also requires the mirror to match the intent and projection.
+		// Rank only usable copies, preferring the mirror on a tie.
+		var mirrorErr error
+		var mirrorTime time.Time
+		if current != nil {
+			mirrorErr = verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, historyOnly, executor)
+			if mirrorErr == nil && intent == nil {
+				mirrorTime, mirrorErr = chronoRFC3339Error("invalid mirror publication time", current.PublishedAt)
 			}
-			if current == nil || current.Generation < generation || (intent == nil && current.Generation != generation) {
-				return false, terminatedSuspendPending(nil)
+		}
+		var archive *core.CheckpointMetadata
+		var archiveErr error
+		if intent == nil && session.Checkpoint != nil {
+			candidate, err := archiveRestoreCandidate(session, &c.Config, session.Checkpoint)
+			archiveErr = err
+			if archiveErr == nil && len(candidate.missing) == 0 {
+				archiveErr = verifyInstalledCheckpointGate(sessionID, session.Checkpoint)
+				if archiveErr == nil && (current == nil || mirrorErr != nil || mirrorTime.Before(candidate.time)) {
+					archive = session.Checkpoint
+				}
 			}
-			if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, historyOnly, executor); err != nil {
-				return false, terminatedSuspendPending(err)
-			}
-			generation = current.Generation
+		}
+		if archive == nil && (current == nil || mirrorErr != nil) {
+			return false, terminatedSuspendPending(errors.Join(mirrorErr, archiveErr))
 		}
 		if beforeClose != nil {
 			if err := beforeClose(ctx); err != nil {
@@ -2912,6 +2910,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		if archive != nil {
 			deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, archive, executor, settlement)
 		} else {
+			generation := current.Generation
 			if intent == nil || generation > intent.Generation {
 				if err := store.RecordSuspendGeneration(sessionID, generation, historyOnly); err != nil {
 					return false, err
