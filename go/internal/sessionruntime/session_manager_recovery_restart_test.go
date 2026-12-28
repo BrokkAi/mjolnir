@@ -11,11 +11,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,11 +25,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type fencedRestartExecutor struct {
 	ctExecutor
 	live     bool
+	startErr error
+	recheck  func(*worker.LaunchRecord)
 	commands []string
 	record   worker.LaunchRecord
 }
@@ -38,6 +43,9 @@ func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
 		switch {
 		case strings.Contains(strings.Join(c.Args, " "), "finish-cutover"):
 			e.commands = append(e.commands, "settle")
+			if e.startErr != nil && e.recheck == nil && slices.Contains(e.commands, "start") {
+				return core.CommandOutput{Stdout: []byte(worker.LaunchOccupied)}, nil
+			}
 			return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 		case c.Program == "probe":
 			e.commands = append(e.commands, "probe")
@@ -47,7 +55,11 @@ func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
 			return core.CommandOutput{Stdout: []byte("dead")}, nil
 		case strings.Contains(strings.Join(c.Args, " "), "read-launch"):
 			e.commands = append(e.commands, "read-launch")
-			b, _ := json.Marshal(e.record)
+			record := e.record
+			if e.recheck != nil && slices.Contains(e.commands, "start") {
+				e.recheck(&record)
+			}
+			b, _ := json.Marshal(record)
 			return core.CommandOutput{Stdout: b}, nil
 		case strings.Contains(strings.Join(c.Args, " "), "build-id"):
 			e.commands = append(e.commands, "build-id")
@@ -60,7 +72,7 @@ func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
 				return core.CommandOutput{}, fmt.Errorf("missing launch identity: %v", c.Args)
 			}
 			e.commands = append(e.commands, "start")
-			return core.CommandOutput{}, nil
+			return core.CommandOutput{}, e.startErr
 		default:
 			return core.CommandOutput{}, fmt.Errorf("unexpected command: %s %v", c.Program, c.Args)
 		}
@@ -99,6 +111,82 @@ func (e *fencedRestartExecutor) ExecuteWithStdin(c *core.CommandSpec, input io.R
 	e.record.BuildID = core.WorkerBuildID()
 	e.record.BootInputs = "/boot"
 	return core.CommandOutput{Stdout: []byte("published")}, nil
+}
+
+func TestRecoveryOccupiedAfterFailedStartPreservesIntent(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		read                              int
+		unrelated, sameRevision, accepted bool
+	}{
+		{name: "occupied"},
+		{name: "accepted", read: 1, accepted: true},
+		{name: "accepted after settle", read: 2, accepted: true},
+		{name: "unrelated operation", read: 1, unrelated: true},
+		{name: "same revision", read: 1, sameRevision: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !ownedRecoveryChild(t) {
+				return
+			}
+			id := core.LeasedRelaySession
+			plan := probeAndRestartPlan()
+			plan.SourceTarget = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
+			fixture := newOwnedRecoveryFixture(t, plan)
+			fixture.plan.LaunchRefresh.Settings = []byte("{}")
+			executor := newFencedRestartExecutor(false)
+			startErr := errors.New("lost start acknowledgement")
+			executor.startErr = startErr
+			reads := 0
+			if tc.read != 0 {
+				executor.recheck = func(record *worker.LaunchRecord) {
+					reads++
+					if reads < tc.read {
+						return
+					}
+					record.State = worker.LaunchAccepted
+					if tc.unrelated {
+						record.OperationID += "-other"
+					}
+					if !tc.sameRevision {
+						record.Revision++
+					}
+				}
+			}
+			outcome, err := RecoverWorkerControlled(context.Background(), fixture.plan, true, &id, executor)
+			failure := workerStartFailure(err)
+			if failure == nil || !errors.Is(err, startErr) || strings.Count(strings.Join(executor.commands, " "), "start") != 1 || reads != tc.read {
+				t.Fatalf("recovery = %+v, %v after %v", outcome, err, executor.commands)
+			}
+			if failure.Accepted != tc.accepted {
+				t.Errorf("Accepted = %v, want %v", failure.Accepted, tc.accepted)
+			}
+			if occupied := workerstaging.ErrWorkerLaunchOccupied; tc.read == 0 && (errors.Is(err, occupied) || !strings.Contains(err.Error(), occupied.Error())) {
+				t.Errorf("lost occupancy detail or wrapped occupancy: %v", err)
+			}
+			if intent, err := store.LoadWorkerRestart(id); err != nil || intent == nil || intent.OperationID != executor.record.OperationID {
+				t.Fatalf("restart intent = %+v, %v, want operation %s", intent, err, executor.record.OperationID)
+			}
+
+			var a sessionActor
+			wait := a.recordRecoveryFailure(err)
+			if a.launch.attempted.count != 1 || !strings.Contains(a.recoveryDetail, startErr.Error()) || wait != a.restartCooldown() {
+				t.Fatalf("failed dispatch: %+v, %v, %s", a.launch, wait, a.recoveryDetail)
+			}
+			var want backoffStreak
+			if tc.accepted {
+				want = a.launch.attempted
+			}
+			a.launch.changePlan()
+			if a.launch.attempted != want {
+				t.Errorf("after plan change: %+v, want streak %+v", a.launch, want)
+			}
+			a.launch.confirm()
+			if a.launch.confirmed != want || a.launch.attempted != want {
+				t.Errorf("after plan change and sync: %+v, want streak %+v", a.launch, want)
+			}
+		})
+	}
 }
 
 func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t *testing.T) {

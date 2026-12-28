@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -341,6 +342,13 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 	panic(fmt.Sprintf("unknown machine %T", machine))
 }
 
+// SameSshPlace reports whether two targets reach the same SSH destination
+// even when their access settings differ.
+func SameSshPlace(a, b *SshTarget) bool {
+	left, right := sshConnectionTo(a.Destination, a.SSHArgs), sshConnectionTo(b.Destination, b.SSHArgs)
+	return compareSSHPlaces(left, right) == sshPlaceSame || SameSshTarget(a, b)
+}
+
 // sameSSHPlace reports whether two SSH connections certainly reach the same
 // place (compareSSHPlaces) with the same EC2 provisioning operation, or none
 // for both, so recorded settings may take how to connect from now.
@@ -451,6 +459,23 @@ var sshAccessOptions = []string{
 	"preferredauthentications", "pubkeyauthentication", "serveraliveinterval",
 	"serveralivecountmax", "stricthostkeychecking", "tcpkeepalive", "updatehostkeys",
 	"userknownhostsfile",
+}
+
+// DestinationLabel shows the configured SSH destination with any explicit
+// user and port, without consulting SSH configuration or exposing other options.
+func (t SshTarget) DestinationLabel() string {
+	ssh := sshConnectionTo(t.Destination, t.SSHArgs)
+	place := readSSHPlace(ssh)
+	if !place.read {
+		return t.Destination
+	}
+	if place.user != "" {
+		ssh.User = &place.user
+	}
+	if place.port != "" {
+		ssh.Host = net.JoinHostPort(ssh.Host, place.port)
+	}
+	return sshDestination(&ssh)
 }
 
 // readSSHPlace reads a connection's arguments one at a time as ssh's getopt

@@ -876,6 +876,7 @@ func resumeInIsolatedLiveParentTest(t *testing.T) bool {
 		"TestAcceptedSuspendFailureIsPublishedWithoutAnObserver",
 		"TestDiscardingChangesSinceACheckpointStopsTheSubAgents",
 		"TestRepeatedErrorClosePreservesErrorAndResumeRepairs",
+		"TestMissingAttachedDirectoryResumesWhenRestored",
 		"TestCloseRefusesWorkerPromptWithoutHoldingBarrier":
 		isolated = isolated.Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
 	}

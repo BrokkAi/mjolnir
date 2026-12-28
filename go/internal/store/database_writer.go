@@ -523,7 +523,9 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 		defer func() { _ = connection.Close() }()
 		result := func() (result error) {
 			defer func() {
-				if panicked := recover(); panicked != nil {
+				panicked := recover()
+				if p := async.CapturePanic(panicked); p != nil {
+					slog.Error("database writer thread panicked", "panic", p.Error(), "stack", p.Stack)
 					detail := "unknown panic payload"
 					switch payload := panicked.(type) {
 					case string:

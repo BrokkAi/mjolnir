@@ -273,7 +273,7 @@ func pushDeliveryRunWith(ctx context.Context, state *RuntimeState, pushReady fun
 					if recovered := recover(); recovered != nil {
 						// Rust's "push task disappeared" names an empty join
 						// set; a panicked send is the bare join error.
-						completed <- fmt.Errorf("task panicked: %v", recovered)
+						completed <- async.PanicAsError(recovered)
 					}
 				}()
 				completed <- deliver(sendCtx, httpClient, vapid, delivery)

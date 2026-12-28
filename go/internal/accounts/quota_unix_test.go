@@ -704,7 +704,8 @@ func processIsGone(pid int) bool {
 	return syscall.Kill(pid, 0) != nil
 }
 
-func TestDroppingAProfileFromTheConfigurationStopsItsCodexQuotaClient(t *testing.T) {
+func probeManagedCodex(t *testing.T, quotas *QuotaManager) (*ProbeResult, int) {
+	t.Helper()
 	directory := t.TempDir()
 	pidFile := filepath.Join(directory, "codex.pid")
 	// A `codex app-server` stand-in: answer one quota refresh, then stay
@@ -736,10 +737,10 @@ while IFS= read -r line; do :; done
 	}
 
 	root := managedCodexCacheRoot(directory)
-	quotas := QuotaManager{cacheRoot: &root}
-	quotas.RefreshProfiles(t.Context(), []QuotaRefreshRequest{request}, func(QuotaRefreshOutcome) {})
-
-	if report := quotas.Reports()["codex-1"]; report.Error != nil {
+	quotas.cacheRoot = &root
+	result := quotas.StartProbe(request)(t.Context())
+	t.Cleanup(func() { result.Discard(t.Context()) })
+	if report := result.Outcome.Report; report.Error != nil {
 		t.Fatalf("the stand-in app-server must answer the quota query: %q", *report.Error)
 	}
 	text, err := os.ReadFile(pidFile)
@@ -751,7 +752,42 @@ while IFS= read -r line; do :; done
 		t.Fatal(err)
 	}
 	if processIsGone(pid) {
-		t.Fatal("the app-server child is cached between refreshes")
+		t.Fatal("the app-server exited before the probe result was applied")
+	}
+	return &result, pid
+}
+
+func TestDiscardStopsCodexClientOnPanicBeforeTransfer(t *testing.T) {
+	result, pid := probeManagedCodex(t, &QuotaManager{})
+	func() {
+		defer func() {
+			if got := recover(); got != "before transfer" {
+				t.Fatalf("unexpected panic: %v", got)
+			}
+		}()
+		defer result.Discard(t.Context())
+		panic("before transfer")
+	}()
+	if result.client != nil || !processIsGone(pid) {
+		t.Fatal("discard must release and stop the unclaimed app-server")
+	}
+	result.Discard(t.Context())
+	if result.Outcome.Report.ProfileID != "codex-1" {
+		t.Fatal("repeated discard lost the probe outcome")
+	}
+}
+
+func TestDroppingAProfileFromTheConfigurationStopsItsCodexQuotaClient(t *testing.T) {
+	var quotas QuotaManager
+	defer quotas.Shutdown(t.Context())
+	result, pid := probeManagedCodex(t, &quotas)
+	quotas.FinishProbe(result)
+	if result.client != nil {
+		t.Fatal("the result retained the transferred client")
+	}
+	result.Discard(t.Context())
+	if processIsGone(pid) {
+		t.Fatal("discard stopped the app-server after transfer to the manager")
 	}
 
 	// The profile leaves the configuration, so the next batch no longer
@@ -761,5 +797,4 @@ while IFS= read -r line; do :; done
 	if !processIsGone(pid) {
 		t.Fatal("a profile removed from the configuration must not leave its `codex app-server` child running")
 	}
-	quotas.Shutdown(t.Context())
 }

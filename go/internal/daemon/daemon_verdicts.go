@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -1374,8 +1375,9 @@ func (r *RuntimeState) interruptAllInCapture(ctx context.Context, runtimeArg *wi
 			// A panic while cancelling one target is that target's failure,
 			// reported with the others instead of ending the daemon.
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					results[index] = fmt.Errorf("interrupt panicked: %v", recovered)
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("interrupt panicked", "session_id", id, "panic", p.Error(), "stack", p.Stack)
+					results[index] = fmt.Errorf("interrupt panicked: %v", p.Value)
 				}
 			}()
 			if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
