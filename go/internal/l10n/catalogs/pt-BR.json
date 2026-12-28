@@ -5061,6 +5061,8 @@
     "all projects": "todos os projetos",
     "already bound by keys.%s": "já associado por keys.%s",
     "already queued event %s for session %s": "evento %s já na fila para a sessão %s",
+    "among the `from_env` entries in `environment` sorted by key, entries %s of %d name variables with no value where Mjolnir starts. Check the names, set the variables and run `%s`": "entre as entradas `from_env` de `environment` ordenadas por chave, as entradas %s de %d indicam variáveis sem valor no ambiente em que o Mjolnir é iniciado. Confira os nomes, defina as variáveis e execute `%s`",
+    "among the `from_env` entries in `environment` sorted by key, entry %d of %d names a variable with no value where Mjolnir starts. Check the name, set the variable and run `%s`": "entre as entradas `from_env` de `environment` ordenadas por chave, a entrada %d de %d indica uma variável sem valor no ambiente em que o Mjolnir é iniciado. Confira o nome, defina a variável e execute `%s`",
     "an EC2 resource allocation needs an instance type, a CPU count and a memory size": "uma alocação de recursos de EC2 precisa de um tipo de instância, de uma quantidade de CPUs e de um tamanho de memória",
     "an MCP server environment entry needs a name": "uma entrada de ambiente de servidor MCP precisa de um nome",
     "an MCP server named %s is already configured; remove it first with `mj mcp remove %s`": "já existe um servidor MCP chamado %s configurado; remova-o primeiro com `mj mcp remove %s`",

@@ -303,3 +303,85 @@ func TestTargetRefusalsKeepInvalidIDsPrivateAndUseCurrentInstance(t *testing.T) 
 		}
 	}
 }
+
+func TestFromEnvRefusalsLocateMissingEntries(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	const one = `PRIVATE_B = { from_env = "MJ_TEST_Z" }`
+	const several = `PRIVATE_E = { from_env = "MJ_TEST_C" }
+PRIVATE_D = { from_env = "MJ_TEST_A" }
+PRIVATE_0 = "hidden-literal"
+PRIVATE_C = { from_env = "MJ_TEST_B" }
+PRIVATE_1 = { from_secret = "MJ_TEST_SECRET" }
+PRIVATE_A = { from_env = "MJ_TEST_Y" }
+` + one
+	for _, tc := range []struct {
+		name, entries, positions string
+	}{
+		{"only", one, ""},
+		{"single", several, "2"},
+		{"multiple", several, "2, 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			process := map[string]string{"MJ_TEST_Y": "hidden-first", "MJ_TEST_C": "hidden-last"}
+			missing := []string{"PRIVATE_B", "MJ_TEST_Z"}
+			if tc.name == "multiple" {
+				missing = append(missing, "PRIVATE_D", "MJ_TEST_A")
+			} else {
+				process["MJ_TEST_A"] = "hidden-fourth"
+			}
+			resolver := SecretResolverFixed(process, map[string]string{"MJ_TEST_SECRET": "hidden-secret"})
+			e := WithSecretResolver(resolver, func() Environment {
+				env, err := readEnvironmentTOML(tc.entries)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return env
+			})
+			if tc.entries == several {
+				e.supply("PRIVATE_C", "hidden-supplied", ValueOriginSignIn)
+			}
+			profile := NewHarnessProfile(HarnessKindClaude, t.TempDir())
+			profile.Environment = e
+			target := TargetTemplateLocalPodman{ContainerTemplate: ContainerTemplate{Environment: e}}
+			for owner, err := range map[string]error{
+				"profile": profile.EnsureReadyAt("p", ProfileOnlySite(SshHostOsPosix)),
+				"target":  target.EnsureReady("box"),
+			} {
+				refusal, ok := RefusalOf(err)
+				if !ok {
+					t.Fatalf("%s: expected refusal, got %v", owner, err)
+				}
+				chain := strings.Join(ErrorChain(err), ": ")
+				for _, detail := range missing {
+					if !strings.Contains(chain, detail) {
+						t.Errorf("%s: cause lost %s: %s", owner, detail, chain)
+					}
+				}
+				for _, locale := range []struct {
+					language     l10n.Language
+					total, order string
+				}{
+					{"en", " of 5", "sorted by key"},
+					{"fr", " sur 5", "par clé"},
+					{"es", " de 5", "por clave"},
+					{"pt-BR", " de 5", "por chave"},
+				} {
+					words := refusal.Words().In(l10n.For(locale.language))
+					if strings.Contains(words, "PRIVATE_") || strings.Contains(words, "MJ_TEST_") || strings.Contains(words, "hidden-") {
+						t.Errorf("%s: leaked environment detail: %s", owner, words)
+					}
+					if !strings.Contains(words, "from_env") || !strings.Contains(words, "environment") || strings.Count(words, MjCommand("daemon restart")) != 1 {
+						t.Errorf("%s: expected one restart remedy: %s", owner, words)
+					}
+					if tc.positions == "" {
+						if strings.Contains(words, locale.order) || strings.Contains(words, "1") {
+							t.Errorf("%s: unnecessary locator: %s", owner, words)
+						}
+					} else if !strings.Contains(words, tc.positions+locale.total) || !strings.Contains(words, locale.order) {
+						t.Errorf("%s (%s): want %q and %q in %s", owner, locale.language, tc.positions+locale.total, locale.order, words)
+					}
+				}
+			}
+		})
+	}
+}

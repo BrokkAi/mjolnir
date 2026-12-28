@@ -23448,6 +23448,16 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "among the `from_env` entries in `environment` sorted by key, entries %s of %d name variables with no value where Mjolnir starts. Check the names, set the variables and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "among the `from_env` entries in `environment` sorted by key, entry %d of %d names a variable with no value where Mjolnir starts. Check the name, set the variable and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "an EC2 resource allocation needs an instance type, a CPU count and a memory size": {
       "in": [
         "internal/targets/targets_resources.go"
