@@ -833,7 +833,8 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	activate(unpinned)
 }
 
-// A late missing-container observation must not fail another Move or an upgrade.
+// A pending upgrade still needs its source. Only a committed replacement
+// can explain the container's disappearance.
 func TestMissingContainerFailsOnlyCurrentParkedMove(t *testing.T) {
 	const childEnv = "MJ_TEST_MOVE_CONTAINER_GONE"
 	if _, ok := os.LookupEnv(childEnv); !ok {
@@ -849,11 +850,11 @@ func TestMissingContainerFailsOnlyCurrentParkedMove(t *testing.T) {
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 
-	for _, name := range []string{"current", "upgrade"} {
+	for _, name := range []string{"current", "pending", "committed"} {
 		t.Run(name, func(t *testing.T) {
 			record := session(name+"-session", "project")
 			record.Checkpoint = nil
-			owner, operation, woken, _ := startParkedMoveForTest(t, record)
+			owner, operation, woken, boot := startParkedMoveForTest(t, record)
 			ctx := owner.ScopeBlocking(context.Background())
 			check := func(target core.TargetLocator, revision string, want bool) {
 				t.Helper()
@@ -866,20 +867,29 @@ func TestMissingContainerFailsOnlyCurrentParkedMove(t *testing.T) {
 			wrong := record.Target.(core.TargetLocatorLocalPodman)
 			wrong.ContainerID = "other"
 			check(wrong, woken.UpdatedAt, false)
-			if name == "upgrade" {
-				if _, err := BeginContainerUpgrade(record.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(record.ID), nil); err != nil {
-					t.Fatal(err)
-				}
-				current, err := LoadSessionRecord(record.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				check(current.Target, current.UpdatedAt, false)
-			}
 			if owned, err := ParkedMoveOwnsBoot(record.ID); err != nil || !owned {
 				t.Fatalf("ownership = %t, %v", owned, err)
 			}
-			if name == "upgrade" {
+			if name != "current" {
+				dtMust(BeginContainerUpgrade(record.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(record.ID), nil))
+			}
+			if name == "committed" {
+				// Replacement waits for the Move to settle before it can commit.
+				if dtMust(TryCommitContainerUpgrade(record.ID, "upgrade", nil)).IsCommitted() {
+					t.Fatal("upgrade committed across the pending Move")
+				}
+				ready := core.RelayOperationalState{NativeSessionID: new("destination-thread")}
+				receipt := ParkedMoveReceipt{MoveID: operation.OperationID, BootID: boot.OperationID, State: ParkedMoveApplied}
+				dtMust(ActivateWorkerRestart(ctx, record.ID, boot.OperationID, &ready, &receipt))
+				if !dtMust(TryCommitContainerUpgrade(record.ID, "upgrade", nil)).IsCommitted() {
+					t.Fatal("upgrade did not commit after Move completion")
+				}
+				current := dtMust(LoadSessionRecord(record.ID))
+				check(current.Target, current.UpdatedAt, false)
+				// The general loss writer must also ignore this observation.
+				if _, changed, err := MarkSessionTargetMissingIfCurrent(record.ID, "missing", "later", current.UpdatedAt); err != nil || changed {
+					t.Fatalf("missing container during replacement: changed=%t, %v", changed, err)
+				}
 				return
 			}
 			check(record.Target, woken.UpdatedAt, true)
