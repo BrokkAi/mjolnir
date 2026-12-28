@@ -2611,18 +2611,18 @@ func workspaceRefreshFailureNotice(after tui.WorkspaceMutation) string {
 	}
 }
 
-// showSuspensionFailure shows a failed suspend: a refusal whose code says
-// interrupt consent clears it offers the interrupt confirmation with the
-// consent the operation was submitted with, and any other failure the
-// close-failure choices.
+// A refusal can arrive either at admission or after the worker stops.
 func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err string, code string, operation *activeLifecycleOperation) {
 	var consent core.SuspendConsent
 	if operation != nil && operation.suspendConsent != nil {
 		consent = *operation.suspendConsent
 	}
-	if !consent.Interrupt && code == core.InterruptSuspendRefusalCode {
+	switch {
+	case !consent.Interrupt && code == core.InterruptSuspendRefusalCode:
 		dashboard.ShowSuspendInterruptConfirmation(sessionID, err, consent)
-	} else {
+	case !consent.HistoryOnly && code == core.SuspendBlockerMissingManagedCheckout:
+		dashboard.ShowSuspendBlocker(sessionID, core.SuspendBlocker{Kind: code, Remedy: err}, consent.Interrupt)
+	default:
 		dashboard.ShowCloseFailure(sessionID, err)
 	}
 }

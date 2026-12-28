@@ -938,7 +938,7 @@ func resolveSuspendBlockers(ctx context.Context, state *serverState, r *http.Req
 	if err != nil {
 		return nil, err
 	}
-	resolved.Preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	resolved.Preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, resolved), nil
 }
 
@@ -960,7 +960,7 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 	if err != nil {
 		return nil, err
 	}
-	preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, preflight), nil
 }
 
