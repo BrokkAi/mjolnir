@@ -18,7 +18,6 @@ type RepositoriesOperations interface {
 	RepairRepositoryRemotes(ctx context.Context, request client.RepairRepositoryRemotesRequest) error
 	SessionProjectSource(ctx context.Context, request client.SessionProjectSourceRequest) (core.ProjectSourceIdentity, error)
 	ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (controller.OrphanScan, error)
-	PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error
 	DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error)
 	ResumeRepositoryPreflight(ctx context.Context, request client.ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error)
 	ReplaceResumeRepositoryOrigin(ctx context.Context, request client.ReplaceResumeRepositoryOriginRequest, shutdown context.Context) (core.ResumeRepositorySourcePreflight, error)
@@ -129,16 +128,15 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	if err := backend.PrepareDestroyRecovery(ctx, request); err != nil {
-		return nil, ApiFailureFromError(ctx, err)
-	}
-	admission, err := state.upgradeGate.EnterDestroyUnlessDraining(request.SessionID)
-	if err != nil {
-		return nil, ApiFailureHandoff()
-	}
-	outcome, err := runDetached(ctx, "destroy recovered environment", func(ctx context.Context) (core.RecoveryDestroyOutcome, error) {
-		defer admission.Release()
-		return backend.DestroyRecovery(ctx, request)
+	// A disconnect cancels preparation. The daemon detaches after admission.
+	outcome, err := runDetached(ctx, "destroy recovered environment", func(context.Context) (core.RecoveryDestroyOutcome, error) {
+		result, err := backend.DestroyRecovery(ctx, request)
+		if refusal, ok := core.RefusalOf(err); ok {
+			if code, _ := refusal.Code(); code == DaemonHandoffCode {
+				return result, ApiFailureHandoff()
+			}
+		}
+		return result, err
 	})
 	if err != nil {
 		return nil, err

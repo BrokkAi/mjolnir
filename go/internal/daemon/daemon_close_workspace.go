@@ -69,15 +69,6 @@ func (r *RuntimeState) workspaceResumeGate(workspaceID string) *async.RwLock[str
 }
 
 func (r *RuntimeState) CloseWorkspace(ctx context.Context, workspaceID string) error {
-	work, err := core.UpgradeActivity("workspace close")
-	if err != nil {
-		return err
-	}
-	return r.CloseWorkspaceWithAdmission(ctx, workspaceID, work)
-}
-
-func (r *RuntimeState) CloseWorkspaceWithAdmission(ctx context.Context, workspaceID string, work *core.UpgradeWork) error {
-	defer work.Release()
 	gate := r.workspaceResumeGate(workspaceID)
 	if _, ok := gate.TryLock(); !ok {
 		return core.RefusalPreconditionf("Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.")

@@ -254,7 +254,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	RefreshWorkspaces(ctx context.Context) error
 	// (Rust provides a default body.)
-	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
+	CloseWorkspace(ctx context.Context, id string) error
 	// (Rust provides a default body.)
 	// (Rust provides a default body.)
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
@@ -645,11 +645,6 @@ func (r *RuntimeState) ParkSubagent2(ctx context.Context, sessionID string, comp
 // Rust: `ExportRuntime::refresh_workspaces`.
 func (r *RuntimeState) RefreshWorkspaces(ctx context.Context) error {
 	return r.refreshWorkspaces(ctx)
-}
-
-// Rust: `ExportRuntime::close_workspace`.
-func (r *RuntimeState) CloseWorkspace2(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	return r.CloseWorkspaceWithAdmission(ctx, id, admission)
 }
 
 // Rust: `ExportRuntime::list_workspace_drafts`.
@@ -6192,8 +6187,8 @@ func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
 }
 
 // Rust: `SubagentBackend::close_workspace`.
-func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	if err := a.exports.CloseWorkspace(ctx, id, admission); err != nil {
+func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string) error {
+	if err := a.exports.CloseWorkspace(ctx, id); err != nil {
 		return err
 	}
 	return nil
