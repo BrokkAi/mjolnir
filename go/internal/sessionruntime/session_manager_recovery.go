@@ -418,6 +418,11 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 				return outcome, err
 			}
 			if preparationError != nil {
+				// The admitted probe can explain how to fix a missing worker
+				// pin even when preparation returned only a diagnostic.
+				if _, ok := core.RefusalOf(err); ok {
+					preparationError = errors.Join(preparationError, err)
+				}
 				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", preparationError)
 			}
 			cancelled := new(atomic.Bool)

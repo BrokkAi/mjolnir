@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -619,5 +620,58 @@ func pinTestWindowsRecoverySource(t *testing.T, source string) {
 	})
 	if !workerstaging.PinnedWorkerBinarySources.Set(snapshot) {
 		t.Fatal("worker source already pinned")
+	}
+}
+
+func TestWindowsRecoveryUnavailablePinGuidance(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_RECOVERY_UNAVAILABLE_PIN"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	const diagnostic = "private worker source diagnostic"
+	key := workerstaging.WorkerBinarySourceKey{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}
+	if !workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{
+		Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{key: {Error: diagnostic}},
+	}) {
+		t.Fatal("worker source already pinned")
+	}
+
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+	var fixture fullMissingControlExecutor
+	_, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return &fixture
+	})
+	if err == nil {
+		t.Fatal("expected recovery failure")
+	}
+	if _, ok := core.RefusalOf(err); !ok {
+		t.Errorf("missing refusal: %v", err)
+	}
+	if !errors.Is(err, workerstaging.ErrWindowsWorkerLivenessUnknown) ||
+		!errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || !strings.Contains(err.Error(), diagnostic) {
+		t.Errorf("missing liveness, preparation signal or private cause: %v", err)
+	}
+
+	var actor sessionActor
+	wait := restartWaitText(actor.recordRecoveryFailure(err))
+	for _, tc := range []struct{ lang, install, restart, retry string }{
+		{"en", "Install the matching worker", "restart the Mjolnir daemon", "Mjolnir will try again "},
+		{"fr", "Installez le worker correspondant", "redémarrez le démon Mjolnir", "Mjolnir réessaiera "},
+	} {
+		locale := l10n.For(l10n.Language(tc.lang))
+		got := actor.recoveryDetail.In(locale)
+		for _, want := range []string{tc.install, tc.restart, tc.retry + wait.In(locale)} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in %q", want, got)
+			}
+		}
+		for _, bad := range []string{diagnostic, "destroy", "détrui", ".."} {
+			if strings.Contains(strings.ToLower(got), bad) {
+				t.Errorf("unexpected %q in %q", bad, got)
+			}
+		}
 	}
 }

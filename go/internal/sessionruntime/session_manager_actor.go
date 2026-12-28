@@ -2037,7 +2037,11 @@ func (a *sessionActor) recordRecoveryFailure(err error) time.Duration {
 		a.lastRecoveryProbe = time.Now()
 		wait = restartCooldownFor(a.probeErrorStreak)
 		if errors.Is(err, workerstaging.ErrWindowsWorkerLivenessUnknown) {
-			a.recoveryDetail = l10n.Msg("%s Mjolnir will try again %s after the last attempt.", workerstaging.ErrWindowsWorkerLivenessUnknown, restartWaitText(wait))
+			guidance := l10n.Msg("%s", workerstaging.ErrWindowsWorkerLivenessUnknown)
+			if refusal, ok := core.RefusalOf(err); ok {
+				guidance = refusal.Sentence()
+			}
+			a.recoveryDetail = l10n.Msg("%s Mjolnir will try again %s after the last attempt.", guidance, restartWaitText(wait))
 			return wait
 		}
 	}
