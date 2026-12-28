@@ -1385,7 +1385,13 @@ func TestDeadInPlaceMoveWithoutAProfileSwitchLeavesNoNotice(t *testing.T) {
 			fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
 			defer fixture.Drop()
 			operation := InPlaceOperation(&fixture.Controller, tc.destination)
-			if tc.released {
+			if !tc.released {
+				operation.InPlaceState.FenceDispatch("relay-store")
+				// Only Resume chose the destination profile.
+				session := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+				session.LastProfile = InPlaceDestinationProfile
+				requireNoError(t, store.SaveResumedSession(session, nil))
+			} else {
 				operation.InPlaceState.MarkHandoffComplete()
 				core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
 			}
@@ -1451,6 +1457,79 @@ func TestAnEarlierReleasesInPlaceMoveSaysThatItSwitched(t *testing.T) {
 			requireSwitchedInPlaceNotice(t, operation.OperationID, fmt.Sprintf(
 				"Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
 				InPlaceSourceProfile, record.TargetTemplateID, InPlaceDestinationProfile, record.TargetTemplateID))
+		})
+	}
+}
+
+// A dead worker's launch proves the switch. A failed Move write must also
+// roll back the session that settleRepairFailure will persist.
+func TestCommittedReloadRepairIsAtomic(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source core.HarnessKind
+		stage  core.InPlaceMoveStateKind
+		native string
+	}{
+		{"native", core.HarnessKindClaude, core.InPlaceMoveStateHandoffComplete, "native-session"},
+		{"cross", core.HarnessKindCodex, core.InPlaceMoveStateDestinationCommitted, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !stagedIsolated(t) {
+				return
+			}
+			installIsolatedWriter(t)
+			fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, tc.source)
+			defer fixture.Drop()
+			c := &fixture.Controller
+			const id = core.LatchRelaySession
+			session := c.State.Sessions.GetMut(id)
+			session.NativeSessionID = ctlStr("native-session")
+			requireNoError(t, store.SaveResumedSession(session, nil))
+			op := InPlaceOperation(c, InPlaceDestinationProfile)
+			op.Phase = core.MovePhaseFailed
+			op.InPlaceState.FenceDispatch("relay-store")
+			requireNoError(t, store.SaveMoveOperation(&op))
+			stagedWriteCommittedLaunch(t, fixture.WorkerRoot, op.OperationID)
+			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0600))
+			db, err := sql.Open("sqlite", store.DatabasePath())
+			requireNoError(t, err)
+			defer db.Close()
+			_, err = db.Exec(`CREATE TRIGGER reject_switch BEFORE UPDATE ON session_moves
+				WHEN json_extract(NEW.operation_json,'$.in_place_destination_committed')
+				  OR json_extract(NEW.operation_json,'$.in_place_harness_restarted')
+				BEGIN SELECT RAISE(ABORT,'injected Move failure'); END;`)
+			requireNoError(t, err)
+			changed, err := c.settleCommittedInPlaceReload(id, stagedMoveExecutor())
+			if changed || err == nil || !strings.Contains(err.Error(), "injected Move failure") {
+				t.Fatalf("changed=%v, err=%v", changed, err)
+			}
+			persisted, live := tcLoadSession(t), c.State.Sessions.Index(id)
+			for _, row := range []*core.SessionRecord{&persisted, live} {
+				if row.LastProfile != InPlaceSourceProfile || stringOrEmpty(row.NativeSessionID) != "native-session" {
+					t.Fatalf("after %v: profile=%q native=%q, want the source", err, row.LastProfile, stringOrEmpty(row.NativeSessionID))
+				}
+			}
+			if fence := tcLoadMove(t).InPlaceState; !reflect.DeepEqual(fence, op.InPlaceState) {
+				t.Fatalf("after %v: fence=%+v, want %+v", err, fence, op.InPlaceState)
+			}
+			requireNoSwitchedInPlaceNotice(t)
+
+			_, err = db.Exec("DROP TRIGGER reject_switch")
+			requireNoError(t, err)
+			changed, err = c.settleCommittedInPlaceReload(id, stagedMoveExecutor())
+			requireNoError(t, err)
+			persisted, fence := tcLoadSession(t), tcLoadMove(t).InPlaceState
+			if !changed || persisted.LastProfile != InPlaceDestinationProfile || fence.Kind != tc.stage ||
+				stringOrEmpty(persisted.NativeSessionID) != tc.native || (tc.native == "" && persisted.NativeSessionID != nil) {
+				t.Fatalf("retry changed=%v profile=%q native=%q fence=%+v", changed, persisted.LastProfile, stringOrEmpty(persisted.NativeSessionID), fence)
+			}
+			requireNoSwitchedInPlaceNotice(t)
+			// Resume restores onto a third profile before dispatch release.
+			session = c.State.Sessions.GetMut(id)
+			session.LastProfile = "claude-third"
+			requireNoError(t, store.SaveResumedSession(session, nil))
+			requireNoError(t, c.retireDeadInPlaceMove(id, "the environment was rebuilt"))
+			requireInterruptedSwitchNotice(t, op, "The environment was lost before the Move finished.")
 		})
 	}
 }

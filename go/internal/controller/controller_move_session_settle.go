@@ -128,6 +128,41 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 	return nil
 }
 
+// Publish the new profile and the worker's commitment together. Recovery
+// must know the switch happened even if the worker disappears immediately.
+func (c *Controller) adoptInPlaceDestination(operation *core.MoveOperation, previous *core.SessionRecord, nativeContinuity bool) error {
+	adopted := *operation
+	event := core.MoveMachineEventKindReloadCommitted
+	if nativeContinuity {
+		event = core.MoveMachineEventKindHandoffInstalled
+	}
+	core.MoveMachineStep(&adopted, core.MoveMachineEvent{Kind: event})
+	adopted.UpdatedAt = now()
+	id := operation.Selection.SessionID
+	if err := store.AdoptMoveDestination(&adopted, c.State.Sessions.Index(id)); err != nil {
+		// Repair can save this session again when it reports the failure.
+		c.State.Sessions.Insert(id, *previous)
+		return err
+	}
+	*operation = adopted
+	return nil
+}
+
+// Keep the cross-harness handoff pending until the relay accepts the context.
+func installInPlaceHandoff(ctx context.Context, operation *core.MoveOperation, conn *sessionruntime.StandaloneSession, handoff string) error {
+	if err := conn.Client.InstallPromptContext(ctx, handoff); err != nil {
+		return err
+	}
+	installed := *operation
+	core.MoveMachineStep(&installed, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
+	installed.UpdatedAt = now()
+	if err := store.SaveMoveOperation(&installed); err != nil {
+		return err
+	}
+	*operation = installed
+	return nil
+}
+
 func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, failure committedReloadFailure) error {
 	sessionID := operation.Selection.SessionID
 	current := c.State.Sessions.GetShared(sessionID)

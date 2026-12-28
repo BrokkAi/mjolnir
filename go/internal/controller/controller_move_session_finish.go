@@ -927,44 +927,29 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 	}
 	reopenAdmission := core.ReconciliationReopensChildAdmission(c.SourceHasRequestQueue(id), status.CheckpointOnly)
 	if started {
-		destinationID := operation.SourceProfileID
-		if operation.Selection.ProfileID != nil {
-			destinationID = *operation.Selection.ProfileID
-		}
 		nativeContinuity, err := c.moveNativeContinuity(operation)
 		if err != nil {
-			return nil, err
-		}
-		if err := c.applyInPlaceDestination(operation); err != nil {
 			return nil, err
 		}
 		launch, found, err := c.committedInPlaceLaunch(operation, executor)
 		if err != nil {
 			return nil, err
 		}
+		previous := *c.State.Sessions.Index(id)
+		if err := c.applyInPlaceDestination(operation); err != nil {
+			return nil, err
+		}
 		if found {
-			session := c.State.Sessions.GetMut(id)
-			if session == nil {
-				return nil, errors.New("Move session missing from controller")
-			}
+			session := c.State.Sessions.IndexMut(id)
 			session.StagedAwsProfile = nil
 			if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
 				session.StagedAwsProfile = &profile
 			}
 		}
-		if err := store.SaveResumedSession(c.State.Sessions.Index(id), nil); err != nil {
+		if err := c.adoptInPlaceDestination(operation, &previous, nativeContinuity); err != nil {
 			return nil, err
 		}
-		if !nativeContinuity && !operation.InPlaceState.DestinationCommitted() {
-			// The destination launch is applied; persist that fact before
-			// installing the cross-harness handoff so a crash cannot lose it.
-			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadCommitted})
-			operation.UpdatedAt = now()
-			if err := store.SaveMoveOperation(operation); err != nil {
-				return nil, err
-			}
-		}
-		if !nativeContinuity && !operation.InPlaceState.HandoffComplete() {
+		if !operation.InPlaceState.HandoffComplete() {
 			materialized, err := store.LoadMaterializedSession(id)
 			if err != nil {
 				return nil, err
@@ -976,20 +961,15 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 			if err != nil {
 				return nil, err
 			}
-			profile, err := c.Config.NamedProfile(destinationID)
+			profile, err := c.Config.NamedProfile(moveDestinationProfile(operation))
 			if err != nil {
 				return nil, err
 			}
 			budget := mjimport.ProfileHandoffBytes(&profile)
 			handoff := mjimport.RenderRecentSnapshot(&snapshot, budget)
-			if err := conn.Client.InstallPromptContext(ctx, handoff); err != nil {
+			if err := installInPlaceHandoff(ctx, operation, conn, handoff); err != nil {
 				return nil, err
 			}
-		}
-		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
-		operation.UpdatedAt = now()
-		if err := store.SaveMoveOperation(operation); err != nil {
-			return nil, err
 		}
 	}
 	// Cancellation preserves existing queued work. No new continuation is

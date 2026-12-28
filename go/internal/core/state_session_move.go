@@ -1517,7 +1517,7 @@ const (
 
 // SwitchedInPlaceNotice uses whole sentences so a translation can reorder them.
 func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Message {
-	if !o.InPlace || notice == NoInPlaceMoveNotice {
+	if !o.InPlace {
 		return nil
 	}
 	profile, target := o.SourceProfileID, o.SourceTargetTemplateID
@@ -1531,31 +1531,36 @@ func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Me
 		return nil
 	}
 	var words l10n.Message
-	switch {
-	case notice == InPlaceMoveCancelledAfterSwitch:
+	switch notice {
+	case NoInPlaceMoveNotice:
+		return nil
+	case InPlaceMoveCancelledAfterSwitch:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move was cancelled, but the session kept the new profile.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
-	case notice == InPlaceMoveFailedAfterSwitch:
+	case InPlaceMoveFailedAfterSwitch:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move failed, but the session kept the new profile.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
-	case notice == InPlaceMoveReloadFailed:
+	case InPlaceMoveReloadFailed:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The reload failed, but the session kept the new profile.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
-	case notice == InPlaceMoveEnvironmentLost:
+	case InPlaceMoveEnvironmentLost:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The environment was lost before the Move finished.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
-	case o.Queue == ResumeQueueDispositionDiscard:
-		// Discarding the queue also drops a quota switch's continuation.
-		words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
-			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
-	case o.QuotaStopReason != nil:
-		// It does not say that the interrupted work continues: a child that
-		// handed back has its continuation refused or withdrawn.
-		words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
-			o.SourceProfileID, profile, *o.QuotaStopReason)
-	default:
-		words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
-			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveFinished:
+		switch {
+		case o.Queue == ResumeQueueDispositionDiscard:
+			// Discarding the queue also drops a quota switch's continuation.
+			words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+				o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+		case o.QuotaStopReason != nil:
+			// It does not say that the interrupted work continues: a child that
+			// handed back has its continuation refused or withdrawn.
+			words = l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
+				o.SourceProfileID, profile, *o.QuotaStopReason)
+		default:
+			words = l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",
+				o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+		}
 	}
 	return &words
 }

@@ -289,22 +289,12 @@ func updateMoveRequests(tx *Transaction, operationID string, selection *core.Mov
 	return updateContainerRequests(tx, selection.SessionID, allocation, selection.AdditionalMounts)
 }
 
-// AdoptMoveDestination publishes destination adoption and ownership
-// together, without changing client fields.
+// AdoptMoveDestination publishes the resumed session and the in-place Move's
+// commitment together, including any change of native session ID.
 func AdoptMoveDestination(operation *core.MoveOperation, session *core.SessionRecord) error {
-	_, err := submitDatabaseWrite("adopt_move_destination", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
-		if err != nil {
-			return struct{}{}, err
-		}
-		defer tx.Rollback()
-		if err := updateLifecycleFields(tx, session); err != nil {
-			return struct{}{}, err
-		}
-		if err := saveMoveOperationWith(tx, operation); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, tx.Commit()
+	sessionCopy, moveCopy := *session, *operation
+	_, err := submitDatabaseWrite("adopt_move_destination", func(*Connection) (unitResult, error) {
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, nil, nil, nil, &moveCopy)
 	})
 	return err
 }
