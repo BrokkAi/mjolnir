@@ -938,7 +938,7 @@ func (d *DashboardState) reconcileWizardConfig(before wizardChoices) {
 	d.observeMoveWizardReturn()
 	d.underConfirmations(func() {
 		d.reconcileResumeWizard()
-		d.reconcileNewWizard(before.projects)
+		d.reconcileNewWizard(before)
 		d.returnToRedefinedTarget(before)
 		// The step left behind may have been editing a directory.
 		if wizard := d.openWizard(); wizard != nil && wizard.Step() != before.step {

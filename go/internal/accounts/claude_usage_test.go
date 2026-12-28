@@ -27,33 +27,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// claudeCLIUsage is captured verbatim from
-// `claude -p /usage --no-session-persistence`.
-const claudeCLIUsage = `You are currently using your subscription to power your Claude Code usage
-
-Current session: 6% used · resets Sep 18 at 6:20pm (Europe/Paris)
-Current week (all models): 30% used · resets Sep 20 at 1:59pm (Europe/Paris)
-Current week (Fable): 40% used · resets Sep 20 at 2pm (Europe/Paris)
-
-What's contributing to your limits usage?
-Approximate, based on local sessions on this machine — does not include other devices or claude.ai. Behaviors are independent characteristics, not a breakdown.
-
-Last 24h · 2108 requests · 13 sessions
-  57% of your usage was at >150k context
-  41% of your usage was while 4+ sessions ran in parallel
-  31% of your usage came from subagent-heavy sessions
-  Top skills: /code-review 3%
-  Top MCP servers: claude-in-chrome 1%
-
-Last 7d · 5966 requests · 78 sessions
-  52% of your usage was at >150k context
-  28% of your usage came from subagent-heavy sessions
-  28% of your usage was while 4+ sessions ran in parallel
-  Top skills: /code-review 2%
-  Top subagents: Explore 2%, Plan 1%
-  Top MCP servers: claude-in-chrome 2%
-`
-
 func claudeParse(t *testing.T, text string) any {
 	t.Helper()
 	value, err := jsonvalue.Parse([]byte(text))
@@ -103,33 +76,6 @@ func TestUnknownResetMetadataDoesNotDiscardClaudeUsage(t *testing.T) {
 	}
 }
 
-func TestCliUsageReportsBothWindowsAndTheBindingWeeklyLimit(t *testing.T) {
-	report := parseCLIUsage(claudeCLIUsage)
-	if report == nil {
-		t.Fatal("the captured output parses")
-	}
-
-	fiveHour := report.FiveHour
-	if fiveHour == nil || fiveHour.RemainingPercent != 94 || fiveHour.ResetContext == nil ||
-		*fiveHour.ResetContext != "Sep 18 at 6:20pm (Europe/Paris)" {
-		t.Fatalf("session window = %#v", fiveHour)
-	}
-	// The all-models limit remains distinct from the Fable limit.
-	week := report.Week
-	if week == nil || week.RemainingPercent != 70 || week.ResetContext == nil ||
-		*week.ResetContext != "Sep 20 at 1:59pm (Europe/Paris)" {
-		t.Fatalf("weekly window = %#v", week)
-	}
-	if len(report.ScopedWeeks) != 1 {
-		t.Fatalf("scoped weeks = %#v", report.ScopedWeeks)
-	}
-	scoped := report.ScopedWeeks[0]
-	if scoped.Scope != "fable" || scoped.Window.RemainingPercent != 60 ||
-		scoped.Window.DurationSeconds == nil || *scoped.Window.DurationSeconds != 604_800 {
-		t.Fatalf("scoped week = %#v", scoped)
-	}
-}
-
 func TestAPIUsageKeepsAllAndScopedWeeklyWindowsSeparate(t *testing.T) {
 	report := parseAPIUsage(slog.Default(), claudeParse(t, `{
 		"limits": [
@@ -155,32 +101,6 @@ func TestAPIUsageKeepsAllAndScopedWeeklyWindowsSeparate(t *testing.T) {
 	}
 	if legacy.ScopedWeeks[0].Scope != "fable" || legacy.ScopedWeeks[0].Window.RemainingPercent != 0 {
 		t.Fatalf("legacy scoped weeks = %#v", legacy.ScopedWeeks)
-	}
-}
-
-// The later sections are full of percentages that are not quota.
-func TestCliUsageIgnoresPercentagesThatAreNotAWindow(t *testing.T) {
-	report := parseCLIUsage("Last 24h · 2108 requests · 13 sessions\n  " +
-		"57% of your usage was at >150k context\n  " +
-		"Top skills: /code-review 3%\n")
-	if report != nil {
-		t.Fatalf("report = %#v", report)
-	}
-}
-
-func TestCliUsageSurvivesTerminalColouring(t *testing.T) {
-	coloured := "\x1b[1mCurrent session:\x1b[0m \x1b[32m6% used\x1b[0m · resets Sep 18 at 6:20pm\n"
-	report := parseCLIUsage(coloured)
-	if report == nil || report.FiveHour.RemainingPercent != 94 {
-		t.Fatalf("coloured output parses: %#v", report)
-	}
-}
-
-// A window whose number stops meaning "used" must read as unparsed rather
-// than as its own complement.
-func TestCliUsageRefusesAPercentageItCannotInterpret(t *testing.T) {
-	if report := parseCLIUsage("Current session: 6% left · resets Sep 18 at 6:20pm\n"); report != nil {
-		t.Fatalf("report = %#v", report)
 	}
 }
 
@@ -419,7 +339,7 @@ func claudeSetOAuth(credentials jsonvalue.Object, key string, value any) {
 // claudeQueryWith is Rust's test-only `query_with`: the runtime query with
 // the `claude` on PATH as its launcher.
 func claudeQueryWith(ctx context.Context, home string, environment map[string]string, usageEndpoint string, executor core.CommandExecutor) (ClaudeUsageReport, error) {
-	return queryWithRuntime(ctx, slog.Default(), home, environment, usageEndpoint, executor, ClaudeLauncherProgram{Value: "claude"})
+	return queryWithRuntime(ctx, slog.Default(), LoginSourceFile{Home: home}, environment, usageEndpoint, executor, ClaudeLauncherProgram{Value: "claude"})
 }
 
 func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T) {
@@ -440,7 +360,7 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		{5000, quotaI64(2000), 500, false, http.StatusOK, nil},
 		{5000, quotaI64(2000), 500, true, http.StatusForbidden, nil},
 	} {
-		var walletReads atomic.Int64
+		var profileReads, walletReads atomic.Int64
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /usage", func(response http.ResponseWriter, request *http.Request) {
 			var monthlyLimit any
@@ -460,6 +380,7 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 			_, _ = response.Write(body)
 		})
 		mux.HandleFunc("GET /api/oauth/profile", func(response http.ResponseWriter, request *http.Request) {
+			profileReads.Add(1)
 			if got := request.Header.Get("Authorization"); got != "Bearer test-token" {
 				t.Errorf("authorization = %q", got)
 			}
@@ -494,14 +415,11 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		if !reflect.DeepEqual(report.PaidCredits, expected) {
 			t.Fatalf("%+v: paid credits = %#v", paid, report.PaidCredits)
 		}
-		// The profile answer carries the organization, so the identity hash
-		// is present exactly when the wallet read happened.
-		var expectedHash *string
-		if paid.enabled {
-			hash := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "test-org")
-			expectedHash = &hash
+		if got := profileReads.Load(); got != 1 {
+			t.Fatalf("%+v: profile reads = %d", paid, got)
 		}
-		if !reflect.DeepEqual(report.AccountIdentityHash, expectedHash) {
+		expectedHash := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "test-org")
+		if report.AccountIdentityHash == nil || *report.AccountIdentityHash != expectedHash {
 			t.Fatalf("%+v: account identity hash = %v", paid, report.AccountIdentityHash)
 		}
 		reads := int64(0)
@@ -511,6 +429,62 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		if got := walletReads.Load(); got != reads {
 			t.Fatalf("%+v: wallet reads = %d", paid, got)
 		}
+	}
+}
+
+func TestClaudeSubscriptionIdentityFollowsLoginWithoutExtraUsage(t *testing.T) {
+	home := t.TempDir()
+	for _, login := range []struct {
+		token   string
+		account string
+	}{
+		{"first", "account-a"},
+		{"second", "account-b"},
+		{"profile-refused", ""},
+	} {
+		t.Run(login.token, func(t *testing.T) {
+			claudeWriteCredentials(t, home, claudeCredentials(login.token, quotaStr("refresh"), core.EpochMillis()+3_600_000))
+			refresh := &claudeRefreshExecutor{t: t, home: home}
+			var profiles atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Authorization"); got != "Bearer "+login.token {
+					t.Errorf("authorization = %q", got)
+				}
+				switch r.URL.Path {
+				case "/usage":
+					_, _ = io.WriteString(w, `{"five_hour":{"utilization":25},"extra_usage":{"is_enabled":false}}`)
+				case "/api/oauth/profile":
+					profiles.Add(1)
+					if login.account == "" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"account":{"uuid":%q},"organization":{"uuid":"shared"}}`, login.account)
+				default:
+					t.Errorf("unexpected request to %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			report, err := claudeQueryWith(t.Context(), home, map[string]string{}, server.URL+"/usage", refresh.executor())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.FiveHour == nil || report.FiveHour.RemainingPercent != 75 || report.PaidCredits != nil {
+				t.Fatalf("subscription quota = %+v", report)
+			}
+			var want *string
+			if login.account != "" {
+				want = quotaStr(wiretypes.HashAccountIdentity(core.HarnessKindClaude, login.account))
+			}
+			if !reflect.DeepEqual(report.AccountIdentityHash, want) {
+				t.Errorf("wrong account identity for %q", login.token)
+			}
+			if got := profiles.Load(); got != 1 || len(refresh.recorded()) != 0 {
+				t.Errorf("profile reads = %d, refreshes = %d", got, len(refresh.recorded()))
+			}
+		})
 	}
 }
 
@@ -1333,7 +1307,7 @@ func TestARefusedRefreshTokenStopsEveryRenewalPathUntilTheLoginChanges(t *testin
 		return claudeScheduledCheck(t.Context(), home, executor)
 	}
 	usage := func(home string) error {
-		_, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, "http://127.0.0.1:1/usage", home,
+		_, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, "http://127.0.0.1:1/usage", LoginSourceFile{Home: home},
 			map[string]string{}, executor, quotaStr("access-1"), ClaudeLauncherProgram{Value: "claude"})
 		return err
 	}
@@ -1437,7 +1411,7 @@ func TestAUsageRequestJudgesTheLoginByTheClockAfterWaitingForTheSlot(t *testing.
 	usageURL, server := spawnClaudeUsageServer(t, false)
 	request := make(chan error, 1)
 	go func() {
-		_, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, usageURL, home, map[string]string{},
+		_, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, usageURL, LoginSourceFile{Home: home}, map[string]string{},
 			login.executor(), quotaStr("second"), ClaudeLauncherProgram{Value: "claude"})
 		request <- err
 	}()
@@ -1833,7 +1807,7 @@ func TestAUsageRequestUsesAValidReplacementOnItsFirstRead(t *testing.T) {
 		usageURL, server := spawnClaudeUsageServer(t, false)
 		refresh := &claudeRefreshExecutor{t: t, home: home}
 		// The token the API refused, before the replacement.
-		if _, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, usageURL, home, map[string]string{},
+		if _, err := refreshAndRetry(t.Context(), slog.Default(), &http.Client{}, usageURL, LoginSourceFile{Home: home}, map[string]string{},
 			refresh.executor(), quotaStr("old"), ClaudeLauncherProgram{Value: "claude"}); err != nil {
 			t.Fatal(err)
 		}

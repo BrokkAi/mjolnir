@@ -27,8 +27,8 @@
 │                │  Restart                                                                           │  ──────────────╯
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │  ──────────────╮
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │                │
-│                │attention state still renders.                                                      │  ──────────────╯
+│                │Mute Activity updates, answers, work completions, and terminal alerts. Decisions and│                │
+│                │input prompts still show in Notifications.                                          │  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯

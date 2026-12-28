@@ -166,14 +166,11 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	}
 	// Checked before the store is locked so a bad value fails fast and leaves
 	// no daemon state behind.
-	ownerPID, hasOwner, err := ownerPIDToWatch()
+	owner, stopWatching, err := core.ContextUntilFixtureOwnerExits(nil)
 	if err != nil {
 		return err
 	}
-	var owner *uint32
-	if hasOwner {
-		owner = &ownerPID
-	}
+	defer stopWatching()
 	cancellation := newCancellationToken(targets.CoordinatorInstall(nil, nil).Token())
 	opening := time.Now()
 	layout := core.CurrentDataLayout()
@@ -331,7 +328,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
 	logStartupPhase("open the store", opening)
 	var epilogue epilogueClock
-	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogue, owner, cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
+	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogue, owner.Done(), cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
 	cancelToken(cancellation)
 	if epilogue.began.IsZero() {
 		// Initialization failed before the runtime-owned epilogue existed.
@@ -425,7 +422,7 @@ type startupOwnership struct {
 	moveCloses     map[string]struct{}
 }
 
-func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *uint32, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
+func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited <-chan struct{}, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
 	if configErr != nil {
 		return configErr
 	}
@@ -1123,8 +1120,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	_, exitWhenIdle := core.EnvOverrideOS("DAEMON_EXIT_WHEN_IDLE")
 	idleTick, stopIdleTick := startInterval(100 * time.Millisecond)
 	defer stopIdleTick()
-	ownerTick, stopOwnerTick := startInterval(500 * time.Millisecond)
-	defer stopOwnerTick()
 	recoveryTick, stopRecoveryTick := startInterval(250 * time.Millisecond)
 	defer stopRecoveryTick()
 	backgroundPolicyTick, stopBackgroundPolicyTick := startInterval(time.Second)
@@ -1295,6 +1290,9 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
 	// Never join at shutdown. A partly removed tree remains recorded for startup.
 	treeRemovals := resultTask(func() error { return state.runTreeRemovals(cancellation, inheritedTreeRemovals, removeRetiredTree) })
+	// Dormant worker cleanup is restartable. Like tree removal, it never
+	// holds up shutdown for filesystem work.
+	dormantWorkers, dormantDone := startDormantWorkerSweeps(cancellation)
 	activityTask := resultTask(func() error { return runActivityFeedTracker(ctx, state, cancellation) })
 	var activityOutcome async.Result[struct{}]
 	activityCollected := false
@@ -1437,10 +1435,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			if exitWhenIdle && state.everAttached.Load() {
 				idle = idleTick
 			}
-			var owner <-chan struct{}
-			if ownerPID != nil {
-				owner = ownerTick
-			}
 			select {
 			case <-cancellation.Done():
 				return nil
@@ -1452,6 +1446,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			case <-treeRemovals.Done():
 				var result async.Result[struct{}]
 				err := superviseService(ctx, treeRemovals, &result, cancellation, "tree removal service")
+				return errors.Join(err, result.Err)
+			case <-dormantDone:
+				var result async.Result[struct{}]
+				err := superviseService(ctx, dormantWorkers, &result, cancellation, "dormant worker cleanup")
 				return errors.Join(err, result.Err)
 			case <-activityTask.Done():
 				return supervise("Activity service", activityTask, &activityOutcome, &activityCollected)
@@ -1476,12 +1474,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 				if empty {
 					return nil
 				}
-			case <-owner:
-				progress.phase(servingPhaseOwnerCheck)
-				if !client.ProcessIsAlive(*ownerPID) {
-					slog.Info("daemon owner process exited; shutting down", "owner_pid", *ownerPID)
-					return nil
-				}
+			case <-ownerExited:
+				return nil
 			case <-recoveryTick:
 				progress.phase(servingPhaseRecovery)
 				publishBackgroundResults(state, func(yield func(WorkerUpgradeResult) bool) {

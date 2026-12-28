@@ -120,14 +120,23 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 		t.Fatalf("legacy termination import: %v", err)
 	}
 	for _, id := range []string{"row", "tombstone", "paused", "failed"} {
-		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil {
+		early := checkEc2Launch(t.Context(), cfg.Ec2TargetOperation(id), id)
+		if id == "row" {
+			var permanent *ec2AdmissionError
+			if early == nil || errors.As(early, &permanent) || !strings.Contains(early.Error(), "in progress") {
+				t.Fatalf("fencing: %v", early)
+			}
+		} else if early != nil {
+			t.Fatalf("%s: %v", id, early)
+		}
+		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil || !strings.Contains(err.Error(), "terminated or replaced") {
 			t.Errorf("%s admitted", id)
 		}
 	}
 }
 
 func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
-	for _, kind := range []string{"row", "tombstone", "unreadable"} {
+	for _, kind := range []string{"row", "tombstone", "unreadable", "preprovision"} {
 		t.Run(kind, func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
 				return
@@ -154,7 +163,7 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("bad json"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			} else if kind == "tombstone" {
 				record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true}
 				if err := os.MkdirAll(filepath.Join(core.Ec2RecordsDir(), operation), 0700); err != nil {
 					t.Fatal(err)
@@ -176,6 +185,12 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 			if err != nil || len(intents) != 1 {
 				t.Fatalf("intents %v: %v", intents, err)
 			}
+			if kind == "preprovision" {
+				row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: operation, Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+				if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+					t.Fatalf("claim %v %v", ok, err)
+				}
+			}
 			state := testRuntimeStateLoadingTheStore(t)
 			startup, err := core.UpgradeStartupRecovery()
 			if err != nil {
@@ -184,6 +199,26 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 			defer startup.Release()
 			if err := state.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			if kind == "preprovision" {
+				loaded := withOwner(state, func(o *runtimeStateOwner) controller.Controller { return *o.controller() })
+				if withOwner(state, func(o *runtimeStateOwner) bool { return o.sessionOnDeadEc2Host(session.ID) }) {
+					t.Fatal("preprovision marked host dead")
+				}
+				release, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, session.ID)
+				resumeMust(t, err)
+				release()
+				// Stop after recovery preparation, before dispatching a real SSH launch.
+				control := NewLifecycleControl()
+				control.Cancelled.Store(true)
+				inputs := createInputs{releasePreparation: func() { t.Fatal("unexpected admission") }}
+				if err := state.startCreateLifecycle(t.Context(), session.ID, control, inputs, &intents[0].OperationID); !errors.Is(err, context.Canceled) {
+					t.Fatalf("recovery: %v", err)
+				}
+				if present, err := store.HasSessionCreateIntent(session.ID); err != nil || !present {
+					t.Fatalf("accepted intent lost %v", err)
+				}
+				return
 			}
 			if _, err := state.recoverCreates(t.Context(), t.Context(), intents); err != nil {
 				t.Fatalf("startup failed: %v", err)
@@ -202,6 +237,8 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 }
 
 func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
 	isolateTestStore(t)
 	installIsolatedWriter(t)
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
@@ -213,6 +250,12 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 		ssh := core.SshConnection{IdentityFile: &identity}
 		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
 		cfg.Targets[name] = core.TargetTemplateSshBare{SSH: ssh}
+	}
+	for name, op := range map[string]string{"broken": brokenOp, "healthy": healthyOp} {
+		row := core.Ec2HostReplacementRecord{TargetName: name, ReplacementID: name, OldOperation: op, Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+			t.Fatalf("claim %v %v", ok, err)
+		}
 	}
 	dir := filepath.Join(core.Ec2RecordsDir(), brokenOp)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -230,7 +273,7 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.acquireEc2AdmissionGuard(&cfg, "broken"); err == nil {
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "broken"); err == nil || !strings.Contains(err.Error(), "could not be read") {
 		t.Fatal("broken target admitted")
 	}
 	release, err := r.acquireEc2AdmissionGuard(&cfg, "healthy")
@@ -238,17 +281,30 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 		t.Fatalf("healthy target blocked: %v", err)
 	}
 	release()
+	release, err = r.acquireEc2PreviewGuard(&cfg, "healthy")
+	resumeMust(t, err)
+	release()
+	release, err = r.acquireRecordedEc2AdmissionGuard(filepath.Join(core.Ec2RecordsDir(), healthyOp, "id_ed25519"), "healthy")
+	resumeMust(t, err)
+	release()
+	path := filepath.Join(brokenOp, "resources.json")
 	notices := r.notices.Lock()
-	found := false
+	defer r.notices.Unlock()
 	for _, n := range *notices {
-		if strings.Contains(n.notice.Text, "broken") && strings.Contains(n.notice.Text, brokenOp) {
-			found = true
+		if !strings.Contains(n.notice.Text, brokenOp) {
+			continue
 		}
+		for lang, want := range map[l10n.Language]string{
+			"en": "EC2 host broken record " + brokenOp + " could not be read: read " + path,
+			"fr": "Impossible de lire le registre " + brokenOp + " de l’hôte EC2 broken : lecture de " + path,
+		} {
+			if got := n.notice.In(l10n.For(lang)).Text; !strings.HasPrefix(got, want) {
+				t.Errorf("%s startup notice = %q, want prefix %q", lang, got, want)
+			}
+		}
+		return
 	}
-	r.notices.Unlock()
-	if !found {
-		t.Fatal("missing broken-target notice")
-	}
+	t.Fatal("missing broken-target notice")
 }
 
 func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {

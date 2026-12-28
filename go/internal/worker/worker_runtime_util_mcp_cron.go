@@ -56,6 +56,10 @@ func utilMCPFormatLocalRFC3339(t time.Time) string {
 	return t.Format(layout + "-07:00")
 }
 
+func (j *utilMCPJob) wakeText() string {
+	return fmt.Sprintf("[mj-util cron %s (%s)]\n%s", j.ID, j.Cron, j.Prompt)
+}
+
 func (j *utilMCPJob) view() any {
 	var expires any
 	if j.ExpiresAtMs != nil {
@@ -96,6 +100,7 @@ func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
 	go func() {
 		defer release()
 		defer cancel()
+		delivery := scheduledWakeRetry{interval: 5 * time.Second}
 		for {
 			s.jobsMu.Lock()
 			job, ok := s.jobs[id]
@@ -129,8 +134,8 @@ func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
 					return true, false
 				}
 				expired := job.ExpiresAtMs != nil && now >= *job.ExpiresAtMs
-				if !expired && !s.deliverWakeWithKey(fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
-					fmt.Sprintf("[mj-util cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt)) {
+				if !expired && !delivery.deliver(s, fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
+					job.wakeText()) {
 					return false, true
 				}
 				if !expired && job.Recurring {
@@ -148,7 +153,7 @@ func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
 				return
 			}
 			if retry {
-				backoff := time.NewTimer(5 * time.Second)
+				backoff := time.NewTimer(delivery.interval)
 				select {
 				case <-ctx.Done():
 					backoff.Stop()
@@ -183,24 +188,26 @@ func utilMCPCronCreate(s *utilMCPService, arguments any) (any, error) {
 		return nil, err
 	}
 	id := utilMCPID()
+	job := &utilMCPJob{
+		ID: id, Cron: cron, Prompt: prompt, Recurring: recurring,
+		NextFireAtMs: next.UnixMilli(),
+	}
+	if err := validateUtilityWake(job.wakeText()); err != nil {
+		return nil, fmt.Errorf("shorten the cron expression or prompt: %w", err)
+	}
 	// The map lock publishes the job and its task together before the task
 	// can read it.
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
-	var expires *int64
 	if recurring {
 		at := time.Now().UnixMilli() + 7*86_400_000
-		expires = &at
+		job.ExpiresAtMs = &at
 	}
 	task, err := utilMCPCronArm(s, id)
 	if err != nil {
 		return nil, err
 	}
-	job := &utilMCPJob{
-		ID: id, Cron: cron, Prompt: prompt, Recurring: recurring,
-		NextFireAtMs: next.UnixMilli(), ExpiresAtMs: expires,
-		task: task,
-	}
+	job.task = task
 	s.jobs[id] = job
 	return job.view(), nil
 }

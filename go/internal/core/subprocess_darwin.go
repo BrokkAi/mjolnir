@@ -7,6 +7,26 @@ package core
 
 import "golang.org/x/sys/unix"
 
+// ProcessIsZombie reports whether a non-child process has exited but not yet
+// been reaped (see the Linux version for why this matters). On macOS this
+// asks the kernel for the one process's state. The Rust build's process
+// table library cannot be used: its lookups skip zombies, so it reports an
+// exited, unreaped process as absent rather than as a zombie, and
+// `kill(pid, 0)` then calls it alive forever.
+//
+// The kernel's process table, read by `kern.proc.pid`, includes zombies;
+// Rust reads the same state through proc_pidinfo's PROC_PIDTBSDINFO.
+func ProcessIsZombie(pid uint32) bool {
+	if pid > 1<<31-1 {
+		return false
+	}
+	info, err := unix.SysctlKinfoProc("kern.proc.pid", int(pid))
+	if err != nil || info == nil || info.Proc.P_pid != int32(pid) {
+		return false
+	}
+	return info.Proc.P_stat == darwinSZOMB
+}
+
 // markRangeCloexec has no macOS equivalent of Linux's close_range.
 func markRangeCloexec() bool { return false }
 

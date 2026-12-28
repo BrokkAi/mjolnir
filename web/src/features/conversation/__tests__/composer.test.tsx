@@ -260,9 +260,57 @@ describe('Composer', () => {
     const newline = createEvent.keyDown(message, { key: 'Enter', repeat: true });
     fireEvent(message, newline);
     expect(newline.defaultPrevented).toBe(false);
-    const send = createEvent.keyDown(message, { key: 'Enter', ctrlKey: true, repeat: true });
+    const ctrlNewline = createEvent.keyDown(message, { key: 'Enter', ctrlKey: true, repeat: true });
+    fireEvent(message, ctrlNewline);
+    expect(ctrlNewline.defaultPrevented).toBe(true);
+    expect(message).toHaveValue('Draft\n');
+    const send = createEvent.keyDown(message, { key: 'Enter', metaKey: true, repeat: true });
     fireEvent(message, send);
     expect(send.defaultPrevented).toBe(true);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('inserts newlines on Shift+Enter, Ctrl+Enter, and Alt+Enter without submitting', () => {
+    const fetchMock = installRoutes();
+    const next = vi.fn();
+    render(<Composer session={session({ available_commands: [{ name: 'help', description: 'Help', source: 'agent' }] })} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message') as HTMLTextAreaElement;
+
+    fireEvent.change(message, { target: { value: 'ab' } });
+    message.setSelectionRange(1, 1);
+    const shiftEnter = createEvent.keyDown(message, { key: 'Enter', shiftKey: true });
+    fireEvent(message, shiftEnter);
+    expect(shiftEnter.defaultPrevented).toBe(false);
+
+    const ctrlEnter = createEvent.keyDown(message, { key: 'Enter', ctrlKey: true });
+    fireEvent(message, ctrlEnter);
+    expect(ctrlEnter.defaultPrevented).toBe(true);
+    expect(message).toHaveValue('a\nb');
+    expect(message.selectionStart).toBe(2);
+    expect(message.selectionEnd).toBe(2);
+
+    // Repeating Ctrl+Enter keeps inserting at the updated caret rather than submitting.
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, repeat: true });
+    expect(message).toHaveValue('a\n\nb');
+    expect(message.selectionStart).toBe(3);
+
+    // Replacing a selection and Alt+Enter also insert newlines.
+    message.setSelectionRange(1, 3);
+    fireEvent.keyDown(message, { key: 'Enter', altKey: true });
+    expect(message).toHaveValue('a\nb');
+    expect(message.selectionStart).toBe(2);
+
+    // Slash-command palette does not intercept Ctrl+Enter or Alt+Enter.
+    fireEvent.change(message, { target: { value: '/he' } });
+    message.setSelectionRange(3, 3);
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true });
+    expect(message).toHaveValue('/he\n');
+    fireEvent.change(message, { target: { value: '/he' } });
+    message.setSelectionRange(3, 3);
+    fireEvent.keyDown(message, { key: 'Enter', altKey: true });
+    expect(message).toHaveValue('/he\n');
+
+    expect(actionBodies(fetchMock.calls)).toHaveLength(0);
     expect(next).not.toHaveBeenCalled();
   });
 
@@ -442,7 +490,7 @@ describe('Composer', () => {
     const message = screen.getByLabelText('Message');
     message.focus();
     fireEvent.change(message, { target: { value: 'Answer' } });
-    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true });
+    fireEvent.keyDown(message, { key: 'Enter' });
     await waitFor(() => expect(accept).toBeDefined());
     fireEvent.keyDown(message, { key: 'F6' });
     const other = screen.getByRole('button', { name: 'Other pane' });

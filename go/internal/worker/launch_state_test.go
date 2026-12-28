@@ -755,3 +755,189 @@ func TestPublicationSweepsInterruptedBootSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClaudeOnlyClearsOwnedCloudLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		kind        string
+		clear       bool
+	}{
+		{"target cloud", nil, "owned", true},
+		{"bare profile resolved from cwd", nil, "relative", false},
+		{"linked common ancestor", nil, "ancestor", true},
+		{"owned bare profile through linked common ancestor", nil, "bare-ancestor", true},
+		{"profile linked within worker root", nil, "internal-link", false},
+		{"absolute container", nil, "container", true},
+		{"relative remote", nil, "remote", true},
+		{"linked profiles parent", nil, "parent", false},
+		{"linked sibling home", nil, "sibling", false},
+		{"wrong ID", nil, "wrong", false},
+		{"invalid layout", nil, "layout", false},
+		{"invalid ID", nil, "invalid", false},
+		{"traversal", nil, "traversal", false},
+		{"profile overrides target", map[string]string{"CLAUDE_CODE_USE_VERTEX": "0"}, "owned", false},
+		{"token", map[string]string{"CLAUDE_CODE_USE_VERTEX": "0", "ANTHROPIC_AUTH_TOKEN": "token"}, "owned", false},
+		{"linked home", nil, "linked", false},
+		{"personal home", nil, "personal", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "0123456789abcdef0123456789abcdef"
+			root := t.TempDir()
+			home := filepath.Join(root, "profile")
+			personal := filepath.Join(t.TempDir(), "profile")
+			t.Chdir(filepath.Dir(personal))
+			writeLogin := func(dir string) string {
+				t.Helper()
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				login := filepath.Join(dir, ".credentials.json")
+				if err := os.WriteFile(login, []byte("native"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return login
+			}
+			personalLogin := writeLogin(personal)
+			var login string
+			switch tc.kind {
+			case "ancestor", "bare-ancestor", "container", "remote", "parent", "sibling", "wrong", "layout", "invalid", "traversal":
+				base := filepath.Join(filepath.Dir(personal), "var", "lib", "hel")
+				if tc.kind == "ancestor" || tc.kind == "bare-ancestor" {
+					dir := filepath.Dir(personal)
+					runtimeRelayMust(t, core.InstallDirectoryLink(t.TempDir(), filepath.Join(dir, "var")))
+				}
+				if tc.kind == "remote" || tc.kind == "traversal" {
+					base = filepath.Join(".local", "share", "hel")
+				}
+				workerID, profileID := id, id
+				if tc.kind == "wrong" {
+					profileID = "abcdef0123456789abcdef0123456789"
+				}
+				if tc.kind == "invalid" {
+					workerID, profileID = "short", "short"
+				}
+				root = filepath.Join(base, "workers", workerID)
+				if tc.kind == "layout" {
+					root = filepath.Join(base, "sessions", workerID)
+				}
+				if err := os.MkdirAll(root, 0700); err != nil {
+					t.Fatal(err)
+				}
+				profiles := filepath.Join(base, "profiles")
+				home = filepath.Join(profiles, profileID)
+				switch tc.kind {
+				case "parent":
+					login = writeLogin(filepath.Join(personal, profileID))
+					if err := core.InstallDirectoryLink(personal, profiles); err != nil {
+						t.Fatal(err)
+					}
+				case "sibling":
+					if err := os.MkdirAll(profiles, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := core.InstallDirectoryLink(personal, home); err != nil {
+						t.Fatal(err)
+					}
+				case "bare-ancestor":
+					home = filepath.Join(root, "profile")
+					login = writeLogin(home)
+				case "traversal":
+					login = writeLogin(home)
+					home = profiles + filepath.FromSlash("/"+id+"/../"+id)
+				default:
+					login = writeLogin(home)
+				}
+			case "internal-link":
+				other := filepath.Join(root, "other")
+				login = writeLogin(other)
+				if err := core.InstallDirectoryLink(other, home); err != nil {
+					t.Fatal(err)
+				}
+			case "personal":
+				home = personal
+			case "linked":
+				if err := core.InstallDirectoryLink(personal, home); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				login = writeLogin(home)
+				if tc.kind == "relative" {
+					home = "profile"
+				}
+			}
+			unrelated := filepath.Join(home, "unrelated.txt")
+			if err := os.WriteFile(unrelated, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			owner, err := WorkerRootOwnerAcquire(root)
+			runtimeRelayMust(t, err)
+			defer owner.Release()
+			launch := launchConfig(home)
+			launch.Harness = core.HarnessKindClaude
+			launch.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
+			launch.Environment = tc.environment
+			runtimeRelayMust(t, clearUnusedClaudeLogin(owner.Root(), &launch))
+			if data, err := os.ReadFile(personalLogin); err != nil || string(data) != "native" {
+				t.Errorf("personal login = %q, %v", data, err)
+			}
+			if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep" {
+				t.Errorf("unrelated file = %q, %v", data, err)
+			}
+			if login == "" {
+				return
+			}
+			data, err := os.ReadFile(login)
+			if tc.clear {
+				if !os.IsNotExist(err) {
+					t.Fatalf("cloud login remains: %v", err)
+				}
+			} else if err != nil || string(data) != "native" {
+				t.Fatalf("expected native login to survive, got %q, %v", data, err)
+			}
+		})
+	}
+}
+
+func TestClaudePublicationPreservesLogin(t *testing.T) {
+	const op = "worker-owner-claude"
+	for _, name := range []string{"failed", "pending and revoked"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "profile")
+			runtimeRelayMkdirAll(t, home)
+			login := filepath.Join(home, ".credentials.json")
+			runtimeRelayWriteFile(t, login, []byte("native"))
+			launch := launchConfig(home)
+			launch.Harness = core.HarnessKindClaude
+			launch.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
+			input, err := json.Marshal(launch)
+			runtimeRelayMust(t, err)
+			if name == "failed" {
+				runtimeRelayMkdirAll(t, filepath.Join(root, "worker-boot-"+op+".json"))
+			}
+			check := func(stage string) {
+				t.Helper()
+				if data, err := os.ReadFile(login); err != nil || string(data) != "native" {
+					t.Errorf("%s login = %q, %v", stage, data, err)
+				}
+			}
+			result, err := publishFixture(root, 0, "", op, "build", input)
+			if name == "failed" {
+				if err == nil || !strings.Contains(err.Error(), "snapshot worker settings") {
+					t.Fatalf("publish = %s, %v", result, err)
+				}
+				check("failed")
+				return
+			}
+			if err != nil || result != LaunchPublished {
+				t.Fatalf("publish = %s, %v", result, err)
+			}
+			check("pending")
+			if result, err := RevokeLaunch(root, 2, LaunchPending, op); err != nil || result != LaunchDidRevoke {
+				t.Fatalf("revoke = %s, %v", result, err)
+			}
+			check("revoked")
+		})
+	}
+}

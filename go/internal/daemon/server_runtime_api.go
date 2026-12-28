@@ -142,7 +142,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	PrepareMove(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error)
 	// (Rust provides a default body.)
-	CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error)
+	CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error)
 	// (Rust provides a default body.)
 	PushNotice(sessionID string, message l10n.Message)
 	// PushNoticef is PushNotice for a notice each client's language words:
@@ -222,7 +222,7 @@ type ExportRuntime interface {
 	SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
 	ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error)
 	// (Rust provides a default body.)
-	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error)
+	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error)
 	// (Rust provides a default body.)
 	CloseOrchestrator(ctx context.Context, sessionID string) (any, error)
 	// (Rust provides a default body.)
@@ -417,18 +417,6 @@ func (r *RuntimeState) PrepareMove(ctx context.Context, selection core.MoveSelec
 	return r.PrepareMoveSession(ctx, selection)
 }
 
-// Rust: `ExportRuntime::create_viewer_bundle`.
-func (r *RuntimeState) CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error) {
-	switch {
-	case exactSources != nil:
-		return r.CreateBundleFromSources(ctx, *exactSources, false)
-	case discovered:
-		return r.CreateBundleFromSources(ctx, []string{source}, true)
-	default:
-		return r.CreateQuickBundle(ctx, source)
-	}
-}
-
 // Rust: `ExportRuntime::push_notice`.
 func (r *RuntimeState) PushNotice(sessionID string, message l10n.Message) {
 	r.pushNoticeMsg(sessionID, message)
@@ -618,7 +606,7 @@ func (r *RuntimeState) SpawnSubagent(ctx context.Context, request sessiontypes.R
 }
 
 // Rust: `ExportRuntime::spawn_orchestrator`.
-func (r *RuntimeState) SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error) {
+func (r *RuntimeState) SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
 	return r.startOrchestratorSession(ctx, parent, request, prepared)
 }
 
@@ -1820,18 +1808,23 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 	case core.SubagentToolActionSpawn:
 		return a.executeSpawn(ctx, parentSessionID, request, prepared, &action)
 	case core.SubagentToolActionSpawnOrchestrator:
-		relation, err := a.exports.SpawnOrchestrator(ctx, parentSessionID, *request, prepared)
+		registered, err := a.exports.SpawnOrchestrator(ctx, parentSessionID, *request, prepared)
 		if err != nil {
-			return nil, err
+			return nil, retryDelegationAfterHandoff(err)
 		}
-		return jsonvalue.Object{
+		relation := registered.Relation
+		reply := jsonvalue.Object{
 			{Key: "child_session_id", Value: relation.ChildSessionID},
 			{Key: "task_name", Value: relation.TaskName},
 			{Key: "name", Value: relation.TaskName},
 			{Key: "profile_id", Value: relation.ProfileID},
 			{Key: "model", Value: optionalValue(relation.Model)},
 			{Key: "effort", Value: optionalValue(relation.Effort)},
-		}, nil
+		}
+		if notice := registered.ProjectNoticeWords; notice != nil {
+			reply.Set("notice", notice.English())
+		}
+		return reply, nil
 	case core.SubagentToolActionListTargets:
 		projection, found, err := a.exports.RuntimeProjection()
 		if err != nil {
@@ -5454,7 +5447,7 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 
 // Rust: `SubagentBackend::create_bundle`.
 // Rust: `SubagentBackend::create_bundle`.
-func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered bool, includeProject bool, admission *core.UpgradeWork) (server.InnerResult[server.CreateBundleResponse, server.BundleFailure], error) {
+func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (server.InnerResult[server.CreateBundleResponse, server.BundleFailure], error) {
 	exports := a.exports
 	slots := a.bundleSlots
 	// Once accepted, publication finishes even if the HTTP client disconnects.
@@ -5466,7 +5459,11 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 			panic(fmt.Sprintf("bundle semaphore stays open: %v", err))
 		}
 		defer slot.Release()
-		created, err := exports.CreateViewerBundle(detached, source, exactSources, discovered)
+		sources := []string{source}
+		if exactSources != nil {
+			sources = *exactSources
+		}
+		created, err := exports.CreateBundleFromSources(detached, sources, false)
 		if err != nil {
 			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err))
 		}
@@ -5522,7 +5519,7 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	}
 	// As a URL, because a folder on this computer can have the same
 	// relative path as `owner/name`.
-	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
+	bundle, err := a.exports.CreateBundleFromSources(ctx, []string{"https://github.com/" + created.Repository}, true)
 	if err != nil {
 		// bundleFailure logs the save's own error, which can name host paths.
 		var words l10n.Message
@@ -6093,18 +6090,6 @@ func (a *ApiBackend) WaitRevision(sessionID string) (*uint64, error) {
 		revision = found
 	}
 	return &revision, nil
-}
-
-// Rust: `SubagentBackend::validate_github_bundle`.
-func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) error {
-	// Rust names only a failed task "configuration load task failed"; the
-	// load's own error is the provider failure as it is.
-	loaded, err := blockingTask(ctx, "configuration load task failed", core.ConfigLoad)
-	if err != nil {
-		return &sessionruntime.GithubBundleSelectionError{Kind: sessionruntime.GithubBundleSelectionErrorKindProvider, Err: err}
-	}
-	configOnly := controller.ConfigOnlyController(loaded)
-	return configOnly.ValidateGithubBundleInstallations(ctx, bundleID)
 }
 
 // Rust: `SubagentBackend::github_token`.

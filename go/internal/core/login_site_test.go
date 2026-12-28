@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestRefusalAtReadsKeyNamesByTheLaunchSitesRules(t *testing.T) {
@@ -37,14 +39,44 @@ func TestRefusalAtReadsKeyNamesByTheLaunchSitesRules(t *testing.T) {
 	}
 }
 
+func checkPrivateProviderKeys(t *testing.T, reason Refusal, keys ...string) {
+	t.Helper()
+	cause := strings.Join(ErrorChain(reason.Unwrap()), ": ")
+	for _, key := range keys {
+		if !strings.Contains(cause, key) {
+			t.Errorf("private cause lacks %q: %s", key, cause)
+		}
+	}
+	for _, language := range []l10n.Language{"en", "fr", "es", "pt-BR"} {
+		words := reason.Words().In(l10n.For(language))
+		if !strings.Contains(words, "env_key") {
+			t.Errorf("%s advice lacks env_key: %s", language, words)
+		}
+		for _, key := range keys {
+			if strings.Contains(words, key) {
+				t.Errorf("%s advice names %q: %s", language, key, words)
+			}
+		}
+	}
+}
+
 func TestReadyAsksAPosixSiteToRenameAKeySpelledOnlyForWindows(t *testing.T) {
 	t.Setenv("MY_KEY", "")
 	p := NewHarnessProfile(HarnessKindCodex, t.TempDir())
 	configTestWrite(t, filepath.Join(p.Home, "config.toml"), "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n")
-	p.Environment = EnvironmentFromMap(map[string]string{"my_key": "key"})
-	if reason, refused := p.ready("agent", ProfileOnlySite(SshHostOsPosix)); !refused || !strings.Contains(reason.Message(), "rename my_key to MY_KEY") {
-		t.Errorf("rename refusal: %v", reason)
+	reason, refused := p.ready("agent", ProfileOnlySite(SshHostOsPosix))
+	if !refused {
+		t.Fatal("missing provider key accepted")
 	}
+	checkPrivateProviderKeys(t, reason, "MY_KEY")
+	configTestContains(t, reason.Message(), "[profiles.agent.environment]")
+	p.Environment = EnvironmentFromMap(map[string]string{"my_key": "key"})
+	reason, refused = p.ready("agent", ProfileOnlySite(SshHostOsPosix))
+	if !refused {
+		t.Fatal("wrong provider key capitalization accepted")
+	}
+	checkPrivateProviderKeys(t, reason, "my_key", "MY_KEY")
+	configTestContains(t, reason.Message(), "capitalization")
 	if reason, refused := p.ready("agent", ProfileOnlySite(SshHostOsWindows)); refused {
 		t.Fatal(reason)
 	}
@@ -113,8 +145,10 @@ func TestReadyRefusesAProviderKeyTheHarnessNeverReceives(t *testing.T) {
 		if enterprise := strings.Contains(strings.ToUpper(tc.envKey), "ENTERPRISE"); enterprise != strings.Contains(reason.Message(), "withholds GitHub credentials") {
 			t.Errorf("env_key %s: the refusal must say the session withholds GitHub credentials exactly for an Enterprise variable: %s", tc.envKey, reason.Message())
 		}
-		if !strings.Contains(reason.Message(), tc.envKey) || strings.Contains(reason.Message(), "ghp_secret") || strings.Contains(reason.Message(), profile.Home) {
-			t.Errorf("env_key %s: the refusal names the variable and neither the value nor the home: %s", tc.envKey, reason.Message())
+		checkPrivateProviderKeys(t, reason, tc.envKey)
+		configTestContains(t, reason.Message(), "[profiles.agent.environment]")
+		if strings.Contains(reason.Message(), "ghp_secret") || strings.Contains(reason.Message(), profile.Home) {
+			t.Errorf("env_key %s: the refusal exposes the value or home: %s", tc.envKey, reason.Message())
 		}
 		// Copying the withheld variable into another name would hand the
 		// harness the GitHub credential after all.

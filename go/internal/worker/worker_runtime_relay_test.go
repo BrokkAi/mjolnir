@@ -6271,6 +6271,11 @@ func TestAWorkerLaunchAppliesClaudeSettingsAndManagedSubagentOverrides(t *testin
 			if managed {
 				config.Environment[core.SessionManagedSubagentEnv] = "1"
 			}
+			login := filepath.Join(home, ".credentials.json")
+			if harness == core.HarnessKindClaude {
+				config.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
+				runtimeRelayWriteFile(t, login, []byte("native"))
+			}
 			expectDaemonLaunchFailure(t, root, config)
 
 			spec, err := AcpSupervisorSpecRead(filepath.Join(root, "acp-supervisor.json"))
@@ -6293,6 +6298,9 @@ func TestAWorkerLaunchAppliesClaudeSettingsAndManagedSubagentOverrides(t *testin
 					}
 				}
 			} else {
+				if _, err := os.Lstat(login); !os.IsNotExist(err) {
+					t.Errorf("cloud worker left native login (stat error %v)", err)
+				}
 				var settings map[string]any
 				runtimeRelayMust(t, json.Unmarshal(runtimeRelayReadFile(t, claudeSettings), &settings))
 				if value, ok := settings["remoteControlAtStartup"].(bool); !ok || value {
@@ -8171,7 +8179,13 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	shellMarker := filepath.Join(temp, "shell-ran")
 	runtimeRelayTestsSubmit(t, durable, "queued-shell", core.RelayCommandRunUserShell{Command: "touch " + shellMarker})
 	durable.Shutdown()
-	config := launchConfig("profile-that-must-not-be-used")
+	home := filepath.Join(root, "profile")
+	runtimeRelayMkdirAll(t, home)
+	login := filepath.Join(home, ".credentials.json")
+	runtimeRelayWriteFile(t, login, []byte("native"))
+	config := launchConfig(home)
+	config.Harness = core.HarnessKindClaude
+	config.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
 	config.RunMode = core.WorkerRunModeCheckpointOnly
 	config.HarnessRuntime = core.HarnessRuntimePolicyManaged
 	config.BridgeCommand = filepath.Join(temp, "nonexistent-harness")
@@ -8186,6 +8200,9 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	state := runtimeRelayStatusOf(t, runtimeRelayRequestBody(t, reader, stream, core.RelayRequestStatus{}))
 	if !state.CheckpointOnly {
 		t.Fatal("the daemon is not checkpoint-only")
+	}
+	if got := string(runtimeRelayReadFile(t, login)); got != "native" {
+		t.Errorf("checkpoint-only login = %q", got)
 	}
 	if state.ACPReady == nil || *state.ACPReady {
 		t.Fatalf("acp ready = %v", state.ACPReady)

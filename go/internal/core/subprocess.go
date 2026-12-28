@@ -636,13 +636,17 @@ func (o *limitedOutput) Write(chunk []byte) (int, error) {
 // reports true, which it is asked every 25 ms until stop is called. It takes
 // a cancellation flag to work that wants a context.
 func ContextCancelledWhen(parent context.Context, cancelled func() bool) (context.Context, context.CancelFunc) {
+	return contextCancelledWhen(parent, 25*time.Millisecond, cancelled, nil)
+}
+
+func contextCancelledWhen(parent context.Context, interval time.Duration, cancelled func() bool, beforeCancel func()) (context.Context, context.CancelFunc) {
 	derived, stop := context.WithCancel(parent)
 	if cancelled() {
 		stop()
 		return derived, stop
 	}
 	go func() {
-		ticker := time.NewTicker(25 * time.Millisecond)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -650,6 +654,9 @@ func ContextCancelledWhen(parent context.Context, cancelled func() bool) (contex
 				return
 			case <-ticker.C:
 				if cancelled() {
+					if beforeCancel != nil {
+						beforeCancel()
+					}
 					stop()
 					return
 				}
@@ -657,6 +664,51 @@ func ContextCancelledWhen(parent context.Context, cancelled func() bool) (contex
 		}
 	}()
 	return derived, stop
+}
+
+// FixtureOwnerEnv names the test process responsible for a local fixture.
+// It is never set to the daemon PID. Workers outlive daemon replacement.
+const FixtureOwnerEnv = "MJ_DAEMON_OWNER_PID"
+
+// ContextUntilFixtureOwnerExits rejects launches whose test has already
+// exited and cancels live ones when it exits without running cleanup.
+// beforeCancel runs only on observed owner death after the initial check.
+// It lets a worker snapshot descendants before shutdown orphans them.
+func ContextUntilFixtureOwnerExits(beforeCancel func()) (context.Context, context.CancelFunc, error) {
+	value, ok := os.LookupEnv(FixtureOwnerEnv)
+	if !ok {
+		return context.Background(), func() {}, nil
+	}
+	pid, ok := parseRustU32(value)
+	if !ok {
+		return nil, nil, fmt.Errorf("MJ_DAEMON_OWNER_PID must be a process id, but it is %s", RustDebugString(value))
+	}
+	ctx, cancel := contextCancelledWhen(context.Background(), 500*time.Millisecond, func() bool {
+		if ProcessIsAlive(pid) {
+			return false
+		}
+		slog.Info("fixture owner process exited; shutting down", "owner_pid", pid)
+		return true
+	}, beforeCancel)
+	if ctx.Err() != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("MJ_DAEMON_OWNER_PID names process %d, which is not running", pid)
+	}
+	return ctx, cancel, nil
+}
+
+// parseRustU32 is `value.trim().parse::<u32>()`: decimal digits with an
+// optional leading plus sign.
+func parseRustU32(value string) (uint32, bool) {
+	digits := strings.TrimPrefix(strings.TrimSpace(value), "+")
+	if digits == "" || digits[0] == '-' || digits[0] == '+' {
+		return 0, false
+	}
+	parsed, err := strconv.ParseUint(digits, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(parsed), true
 }
 
 // ContextUntilInputCloses is a context that ends with parent, or once input

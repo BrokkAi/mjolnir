@@ -97,6 +97,23 @@ func RemoveRevokedMoveGrantedKeys(sessionID string, revoked []core.GrantedMoveKe
 	return err
 }
 
+// MarkPreparedMoveDestinationReleased records retirement without restoring
+// grants revoked by the background sweeper since the caller loaded the Move.
+func MarkPreparedMoveDestinationReleased(sessionID, operationID string, destination *core.PreparedMoveDestination, updatedAt string) error {
+	encoded, err := databaseMarshalJSON(destination)
+	if err != nil {
+		return err
+	}
+	_, err = submitDatabaseWrite("mark_prepared_move_destination_released", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec(`UPDATE session_moves
+                 SET operation_json=json_set(operation_json, '$.prepared_destination', json(?2), '$.updated_at', ?3)
+                 WHERE session_id=?1 AND operation_id=?4`,
+			sessionID, string(encoded), updatedAt, operationID)
+		return struct{}{}, err
+	})
+	return err
+}
+
 func SaveMoveOperation(operation *core.MoveOperation) error {
 	_, err := submitDatabaseWrite("save_move_operation", func(connection *Connection) (struct{}, error) {
 		return struct{}{}, saveMoveOperationWith(connection, operation)

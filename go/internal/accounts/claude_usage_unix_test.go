@@ -28,11 +28,6 @@ func TestOnlyTheClaudeLoginExchangeOutlivesAKilledDaemon(t *testing.T) {
 		survives bool
 		run      func(root string) error
 	}{
-		"claude /usage": {run: func(root string) error {
-			_, err := runClaudeUsage(context.Background(), nil, core.CancellableProcessExecutorWithTimeout(cliUsageTimeout),
-				"read Claude usage", claudeProgram{command: filepath.Join(root, "claude")})
-			return err
-		}},
 		"security": {run: func(root string) error {
 			_, err := ReadClaudeKeychainLogin(core.NewBoundedProcessExecutor(KeychainReadTimeout))
 			return err

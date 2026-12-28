@@ -110,8 +110,8 @@ func StagedCredentialSessionsWithCache(ctx context.Context, config *core.Config,
 
 // CredentialSyncTargetsFromSources is the sync target of each staged session.
 // schemes says, per Codex profile, whether the login file sync skips it: that
-// answer comes from files the caller has parsed. Any other profile's comes
-// from its environment. Claude also sees the target's provider selection.
+// answer comes from files the caller has parsed. Environment-based logins
+// follow the accepted launch whenever it recorded the selection.
 func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateState, schemes map[string]bool, staged StagedCredentialSessions) []core.CredentialSyncTarget {
 	targets := []core.CredentialSyncTarget{}
 	resolver := core.NewCodexProviderResolver()
@@ -132,23 +132,25 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 		awsCredentials, launchSite, err := workerlaunch.AwsCredentialSyncSource(config, state, session.ID)
 		if err != nil {
 			slog.Warn("could not select AWS credential sync source", "error", err, "session_id", session.ID)
-			continue
 		}
 		if session.Target == nil {
 			continue
 		}
 		hostOS := session.HostOS(config)
-		var skipsLogin bool
+		skipsLogin, known := session.WorkerAWS().LoginChoice(profile.Kind)
 		if profile.Kind == core.HarnessKindCodex {
 			if skipsLogin, ok = schemes[session.LastProfile]; !ok {
 				continue
 			}
-		} else {
+		} else if !known {
 			site := core.ProfileOnlySite(hostOS)
 			if profile.Kind == core.HarnessKindClaude {
 				site = launchSite
 			}
-			skipsLogin = !profile.AuthSchemeAt(resolver, site).SyncsLogin()
+			// A failed legacy provider lookup must not deliver a login to
+			// a cloud worker. An AWS-only failure still returns the login site.
+			skipsLogin = profile.Kind == core.HarnessKindClaude && err != nil && site.Environment == nil ||
+				!profile.AuthSchemeAt(resolver, site).SyncsLogin()
 		}
 		skipsLogin = syncSkipsLoginFileWithResolver(&profile, session, skipsLogin, ownership, resolver)
 		targets = append(targets, core.CredentialSyncTarget{

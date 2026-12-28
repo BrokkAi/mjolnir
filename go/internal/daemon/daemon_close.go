@@ -1934,8 +1934,8 @@ func (r *RuntimeState) settleWithoutCheckpoint(ctx context.Context, sessionID st
 		return false, err
 	}
 	for _, warning := range outcome.Warnings {
-		slog.Warn("suspend without checkpoint warning", "session_id", sessionID, "warning", warning)
-		r.pushPublicNotice(sessionID, warning)
+		slog.Warn("suspend without checkpoint warning", "session_id", sessionID, "warning", warning.English())
+		r.pushSurfaceNoticeWords(sessionID, warning, &warning)
 	}
 	return outcome.Deferred, nil
 }
@@ -2088,7 +2088,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 			// The durable record remains until cleanup succeeds and is retried.
 			// Nothing here may take upgrade admission: a command can hang, and
 			// a handoff must not wait for it.
-			archived, err := func() (bool, error) {
+			archived, err := func() (_ bool, err error) {
 				loaded, err := controller.ControllerLoad()
 				if err != nil {
 					return false, err
@@ -2099,7 +2099,9 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 					return false, nil
 				}
 				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, core.NewShutdownOnly(&executor), failures); err != nil {
+				ctx, finish := core.CommandExecutorCancellationContext(ctx, &executor, "failed startup cleanup")
+				defer func() { finish(&err) }()
+				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, &executor, failures); err != nil {
 					reported.Store(errors.Is(err, core.ErrRetryScheduled))
 					return false, err
 				}

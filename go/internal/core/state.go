@@ -1368,34 +1368,37 @@ func (s SessionState) GoString() string {
 // DisplayLabel is the state as the dashboard names it, in the interface's
 // language. Its English is GoString's, which the dashboard showed before it
 // was translated; GoString stays the debug form.
-func (s SessionState) DisplayLabel() string {
+func (s SessionState) DisplayLabel() string { return s.LabelMessage().In(l10n.Current()) }
+
+// LabelMessage keeps the dashboard label in pieces for per-client notices.
+func (s SessionState) LabelMessage() l10n.Message {
 	switch s {
 	case SessionStateProvisioning:
-		return l10n.T("Provisioning")
+		return l10n.Msg("Provisioning")
 	case SessionStateStartupCleanup:
-		return l10n.T("StartupCleanup")
+		return l10n.Msg("StartupCleanup")
 	case SessionStateRunning:
-		return l10n.T("Running")
+		return l10n.Msg("Running")
 	case SessionStateDisconnected:
-		return l10n.T("Disconnected")
+		return l10n.Msg("Disconnected")
 	case SessionStateCheckpointing:
-		return l10n.T("Checkpointing")
+		return l10n.Msg("Checkpointing")
 	case SessionStateClosing:
-		return l10n.T("Closing")
+		return l10n.Msg("Closing")
 	case SessionStateDestroying:
-		return l10n.T("Destroying")
+		return l10n.Msg("Destroying")
 	case SessionStateStopped:
-		return l10n.T("Stopped")
+		return l10n.Msg("Stopped")
 	case SessionStateParked:
-		return l10n.T("Parked")
+		return l10n.Msg("Parked")
 	case SessionStateLost:
-		return l10n.T("Lost")
+		return l10n.Msg("Lost")
 	case SessionStateError:
-		return l10n.T("Error")
+		return l10n.Msg("Error")
 	case SessionStateDestroyedWithDataLoss:
-		return l10n.T("DestroyedWithDataLoss")
+		return l10n.Msg("DestroyedWithDataLoss")
 	}
-	return string(s)
+	return l10n.Msg("%s", s.AsStr())
 }
 
 // EndWords is the state a session ended in, for a sentence each reader words.
@@ -1545,7 +1548,7 @@ func (s SessionState) AdmitsRestart() bool {
 // teardown began under a kept container upgrade (store.SessionRecoveryHold):
 // only Destroy can go on.
 func HeldContainerUpgradeRefusal(sessionID string) Refusal {
-	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
+	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 }
 
 // ContainerUpgradeInProgressRefusal is the answer while a committed container
@@ -1558,7 +1561,7 @@ func ContainerUpgradeInProgressRefusal() Refusal {
 // the upgrade's retry and Destroy on a session whose container upgrade
 // committed and stopped and that no teardown holds.
 func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
-	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
+	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 }
 
 // RecoveryHold determines which actions remain after a container upgrade
@@ -1580,7 +1583,7 @@ func (d RecoveryHold) DestroyOnly() bool {
 func (d RecoveryHold) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
 	switch d {
 	case RecoveryHoldFailedDestroy:
-		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", id).Final(), true
+		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `%s`.", MjCommand("destroy --session "+id)).Final(), true
 	case RecoveryHoldNone:
 	case RecoveryHoldHeldUpgrade:
 		return HeldContainerUpgradeRefusal(id), true
@@ -1607,15 +1610,27 @@ func RestartRefusal(sessionID string, state SessionState, failedLaunch, hasResum
 	case state == SessionStateStartupCleanup && !failedLaunch:
 		return RefusalPreconditionf("This session failed to start, and Mjolnir is still cleaning up after it, so it has no agent to restart. Wait for the cleanup to finish, then try again.")
 	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
-		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	case canResume && state == SessionStateStopped:
-		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	case canResume && state == SessionStateLost:
-		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	default:
-		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 	}
 }
+
+// Older session failures and notices store the recovery command inside the
+// format. Keep their translations when the reader opens that history.
+var (
+	_ = l10n.Msg("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", "")
+)
 
 // CanReceiveChildWork reports whether a managed child in this state can
 // still be given work: not failed, lost, stopped or on its way out. A
@@ -2728,13 +2743,16 @@ func (v SessionResourceAllocationAwsEc2) Validate() error {
 }
 
 func (v SessionResourceAllocationContainer) ValidateMinimumUsefulContainer() error {
-	if v.Cpus < MinimumContainerCpus {
-		return fmt.Errorf("container sessions need at least %d CPUs", MinimumContainerCpus)
+	var refusal Refusal
+	switch {
+	case v.Cpus < MinimumContainerCpus:
+		refusal = RefusalUnusablef("container sessions need at least %d CPUs", MinimumContainerCpus)
+	case v.MemoryBytes < MinimumContainerMemoryBytes:
+		refusal = RefusalUnusablef("container sessions need at least %d GiB of RAM", MinimumContainerMemoryBytes/gibBytes)
+	default:
+		return nil
 	}
-	if v.MemoryBytes < MinimumContainerMemoryBytes {
-		return fmt.Errorf("container sessions need at least %d GiB of RAM", MinimumContainerMemoryBytes/(1024*1024*1024))
-	}
-	return nil
+	return refusal.WithCode("container-size-too-small")
 }
 
 func (SessionResourceAllocationAwsEc2) ValidateMinimumUsefulContainer() error { return nil }
@@ -3221,8 +3239,9 @@ type SessionRecord struct {
 	// StagedAwsProfile is the AWS profile selected when this worker's AWS
 	// configuration was staged.
 	StagedAwsProfile *string `json:"staged_aws_profile,omitempty"`
-	// LaunchedAwsProvider is the accepted Claude launch's canonical AWS
-	// switch. Empty means no Claude AWS provider, nil predates tracking.
+	// LaunchedAwsProvider holds the accepted launch's credential selection
+	// (WorkerLaunchConfig.LaunchCredentials). Legacy rows hold a Claude AWS
+	// switch, an empty string for other launches, or nil before tracking.
 	LaunchedAwsProvider *string `json:"launched_aws_provider,omitempty"`
 	BundleID            string  `json:"bundle_id"`
 	// Project is the accepted bundle for every target, including a raw
@@ -3302,9 +3321,11 @@ type SessionRecord struct {
 	// Archived is a legacy visibility preference, retained for record
 	// compatibility. Current surfaces do not hide sessions based on this flag.
 	Archived bool `json:"archived,omitempty"`
-	// NotificationsIgnored: the session raises no notifications: no bell,
-	// desktop, or push episode. Its attention and unread state still render
-	// normally.
+	// NotificationsIgnored hides Activity updates, answers, work completions and
+	// failures and silences terminal alerts. Decision Cards remain visible in
+	// Notifications and Activity and eligible for desktop alerts and Web Push;
+	// blocking input prompts remain visible in Notifications and Activity and
+	// trigger desktop alerts (Web Push stays muted for prompts).
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
 	// WorkCompleteIgnored hides answers and work completions only in Decisions.
 	WorkCompleteIgnored              bool          `json:"work_complete_ignored,omitempty"`

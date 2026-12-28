@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -776,5 +777,52 @@ func TestCommittedLifecycleInterruptWakesShutdownStopped(t *testing.T) {
 	defer cancelJoin()
 	if _, err := waiter.Join(joinCtx); err != nil {
 		t.Fatalf("interrupt() must wake shutdown_stopped() for committed lifecycles: %v", err)
+	}
+}
+
+func TestMoveDefaultClampsToAdmissionSample(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "docker", `echo '{"ServerVersion":"27.0","OSType":"linux"}'`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Targets["docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Image: "test", MemoryHardLimit: ptrTo(true)}}
+	bundle := store.LocalBundle(controller.CommittedRepository(t))
+	bundle.CPUs, bundle.Memory = ptrTo("20"), ptrTo("64g")
+	config.Bundles["project"] = bundle
+	resumeMust(t, config.Save())
+	session := runtimeTestSession("0123456789abcdef0123456789abcdef", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeMust(t, store.SaveSession(&session))
+	state := testRuntimeStateFollowingStore(t)
+	if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(ctx)) {
+		t.Fatal("profile catalog already installed")
+	}
+	_, states := async.NewWatch(capacityReadings{})
+	if !state.capacity.Set(capacityFeed{
+		states: states,
+		collect: func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+			// A synthetic pool has no host reserve, so the entire sample fits.
+			return core.DeploymentCapacityUsage{MemoryTotalBytes: 40 << 30, MemoryPool: true, LogicalCores: 4}, true, nil
+		},
+	}) {
+		t.Fatal("the capacity feed was already set")
+	}
+	prepared, err := state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: session.ID, TargetTemplateID: ptrTo("docker"), ClearResourceAllocation: true})
+	resumeMust(t, err)
+	want := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 40 << 30}
+	if got := prepared.Selection.ResourceAllocation; got != want || !prepared.SizedByDestinationDefault {
+		t.Errorf("prepared size = %#v (destination default = %t), want %#v", got, prepared.SizedByDestinationDefault, want)
+	}
+	capacity, admitted, err := state.reserveContainerCapacityForMove(ctx, &core.MoveSessionRequest{Preparation: prepared})
+	resumeMust(t, err)
+	defer capacity.Drop()
+	if !admitted || capacity.allocation != want {
+		t.Fatalf("admitted = %t, size = %#v, want %#v", admitted, capacity.allocation, want)
 	}
 }

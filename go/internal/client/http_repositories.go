@@ -10,8 +10,9 @@ import (
 )
 
 type NewSessionRemoteRepairsRequest struct {
-	BundleID string `json:"bundle_id"`
-	TargetID string `json:"target_id"`
+	ProjectDirectory *string `json:"project_directory,omitempty" serde:"default"`
+	BundleID         string  `json:"bundle_id"`
+	TargetID         string  `json:"target_id"`
 }
 
 func (v NewSessionRemoteRepairsRequest) MarshalJSON() ([]byte, error) {
@@ -25,8 +26,9 @@ func (v *NewSessionRemoteRepairsRequest) UnmarshalJSON(data []byte) error {
 }
 
 type RepairRepositoryRemotesRequest struct {
-	BundleID string                   `json:"bundle_id"`
-	Repairs  []core.LocalRemoteRepair `json:"repairs"`
+	ProjectDirectory *string                  `json:"project_directory,omitempty" serde:"default"`
+	BundleID         string                   `json:"bundle_id"`
+	Repairs          []core.LocalRemoteRepair `json:"repairs"`
 }
 
 func (v RepairRepositoryRemotesRequest) MarshalJSON() ([]byte, error) {
@@ -132,15 +134,15 @@ func (v *ArchiveSpacePreviewRequest) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
-func (c *HttpDaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string) ([]core.LocalRemoteRepair, error) {
+func (c *HttpDaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string, directory *string) ([]core.LocalRemoteRepair, error) {
 	body, err := HttpPostJSON[daemonBody[[]core.LocalRemoteRepair]](ctx, c, "/api/v1/projects/remotes/preflight",
-		NewSessionRemoteRepairsRequest{BundleID: bundleID, TargetID: targetID})
+		NewSessionRemoteRepairsRequest{BundleID: bundleID, TargetID: targetID, ProjectDirectory: directory})
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) RepairRepositoryRemotes(ctx context.Context, bundleID string, repairs []core.LocalRemoteRepair) error {
+func (c *HttpDaemonClient) RepairRepositoryRemotes(ctx context.Context, bundleID string, repairs []core.LocalRemoteRepair, directory *string) error {
 	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/projects/remotes/repair",
-		RepairRepositoryRemotesRequest{BundleID: bundleID, Repairs: repairs})
+		RepairRepositoryRemotesRequest{BundleID: bundleID, Repairs: repairs, ProjectDirectory: directory})
 	return err
 }
 

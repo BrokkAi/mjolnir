@@ -120,7 +120,13 @@ const (
 	SubagentPreferenceWriteReplace
 )
 
+// RegisterProject records the launch project and sets the session's canonical
+// BundleID inside the session transaction. It must use the supplied transaction.
+type RegisterProject func(*Transaction, *core.SessionRecord) error
+
 type NewSessionPreferences struct {
+	Startup               []StartupDelivery
+	RegisterProject       RegisterProject
 	RememberLaunchChoices bool
 	RememberContainerSize bool
 	SubagentPolicy        SubagentPreferenceWrite
@@ -136,9 +142,13 @@ type SavedLaunchPreferences struct {
 
 func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
 	sessionCopy := *session
-	return submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
+	saved, err := submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
 		return saveNewSessionWithPreferencesTo(DatabasePath(), &sessionCopy, containerSize, preferences)
 	})
+	if err == nil && preferences.RegisterProject != nil {
+		session.BundleID = sessionCopy.BundleID
+	}
+	return saved, err
 }
 
 // saveNewSessionTo is test-only in Rust.
@@ -169,6 +179,11 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 		return saved, err
 	}
 	defer tx.Rollback()
+	if preferences.RegisterProject != nil {
+		if err := preferences.RegisterProject(tx, session); err != nil {
+			return saved, err
+		}
+	}
 	if err := validateSessionRecord(session); err != nil {
 		return saved, err
 	}
@@ -178,7 +193,11 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
 		return saved, err
 	}
-	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
+	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices, ""); err != nil {
+		return saved, err
+	}
+	// Publish initial work with the session so no later prompt can precede it.
+	if _, err := enqueueStartupDeliveriesWith(tx, preferences.Startup); err != nil {
 		return saved, err
 	}
 	// Seed a dismissed ordinal-0 baseline in the top-level registration
@@ -329,6 +348,10 @@ func RegisterSubagentWithStartup(session *core.SessionRecord, subagent *core.Sub
 // liveWorkerCap is the most live workers the parent's workspace may have; nil
 // means no cap. A replay returns the original relation with created=false.
 func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string) (core.SubagentRecord, bool, error) {
+	return RegisterSubagentWithProject(session, subagent, startup, reportDir, category, ownEnvironment, liveWorkerCap, replacesOracle, nil)
+}
+
+func RegisterSubagentWithProject(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string, registerProject RegisterProject) (core.SubagentRecord, bool, error) {
 	var existing *core.SubagentRecord
 	sessionCopy := *session
 	subagentCopy := *subagent
@@ -420,10 +443,29 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 			parentID := subagentCopy.ParentSessionID
 			parent = &parentID
 		}
+		if registerProject != nil {
+			if err := registerProject(tx, &sessionCopy); err != nil {
+				return unitResult{}, err
+			}
+		}
 		if err := insertSessionWithParent(tx, &sessionCopy, parent, configuredSessionsRoot()); err != nil {
 			return unitResult{}, err
 		}
-		if _, err := insertCreateIntent(tx, &sessionCopy, false); err != nil {
+		var fallbackEc2Op string
+		if parent != nil && core.Ec2RuntimeOperation(sessionCopy.TargetRuntime) == "" {
+			var raw *string
+			if err := tx.QueryRow("SELECT target_runtime_json FROM sessions WHERE session_id=?1", *parent).Scan(&raw); err != nil {
+				return unitResult{}, err
+			}
+			if raw != nil {
+				var runtime core.TargetRuntimeSettings
+				if err := json.Unmarshal([]byte(*raw), &runtime); err != nil {
+					return unitResult{}, err
+				}
+				fallbackEc2Op = core.Ec2RuntimeOperation(&runtime)
+			}
+		}
+		if _, err := insertCreateIntent(tx, &sessionCopy, false, fallbackEc2Op); err != nil {
 			return unitResult{}, err
 		}
 		if err := recordChildAccounting(tx, &subagentCopy, category); err != nil {
@@ -457,6 +499,9 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 	}
 	if existing != nil {
 		return *existing, false, nil
+	}
+	if registerProject != nil {
+		session.BundleID = sessionCopy.BundleID
 	}
 	return subagentCopy, true, nil
 }
@@ -2144,27 +2189,29 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 	})
 }
 
-// closingConsentRecord is what sessions.closing_consent stores: the consent
-// and the origins the capture accepted.
+// closingConsentRecord keeps the consent, accepted origins and cancellation
+// decision for one Closing intent. A consent-less close can still be cancelled.
 type closingConsentRecord struct {
-	Consent         core.SuspendConsent            `json:"consent"`
+	CancelRequested bool                           `json:"cancel_requested,omitempty"`
+	Consent         *core.SuspendConsent           `json:"consent"`
 	AcceptedOrigins map[string]core.AcceptedOrigin `json:"accepted_origins,omitempty"`
 }
 
 // decodeClosingConsent reads a stored value: the current record, or the bare
 // consent older builds wrote (serde's untagged `Stored`).
 func decodeClosingConsent(text string) (closingConsentRecord, error) {
-	var syntax json.RawMessage
+	var syntax map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(text), &syntax); err != nil {
 		return closingConsentRecord{}, err
 	}
 	var current closingConsentRecord
-	if err := core.SerdeDecodeStruct([]byte(text), &current, false); err == nil {
-		return current, nil
+	if syntax["consent"] != nil {
+		err := core.SerdeDecodeStruct([]byte(text), &current, false)
+		return current, err
 	}
 	var legacy core.SuspendConsent
 	if err := json.Unmarshal([]byte(text), &legacy); err == nil {
-		return closingConsentRecord{Consent: legacy}, nil
+		return closingConsentRecord{Consent: &legacy}, nil
 	}
 	return closingConsentRecord{}, errors.New("data did not match any variant of untagged enum Stored")
 }
@@ -2456,28 +2503,23 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				return SuspensionIntent{}, err
 			}
 		}
-		var consentJSON any
-		if consent != nil {
-			// The acceptance that moved the session to Closing decided its
-			// origins; a repeated Suspend keeps them whatever it passes.
-			origins := acceptedOrigins
-			if previous.State == core.SessionStateClosing {
-				stored, err := loadClosingConsentRecordWith(tx, record.ID)
-				if err != nil {
-					return SuspensionIntent{}, err
-				}
-				origins = nil
-				if stored != nil {
-					origins = stored.AcceptedOrigins
-				}
-			}
-			encoded, err := databaseMarshalJSON(closingConsentRecord{Consent: *consent, AcceptedOrigins: origins})
+		var stored *closingConsentRecord
+		if previous.State == core.SessionStateClosing && record.State == core.SessionStateClosing {
+			// The first acceptance owns the origins and cancellation decision.
+			stored, err = loadClosingConsentRecordWith(tx, record.ID)
 			if err != nil {
 				return SuspensionIntent{}, err
 			}
-			consentJSON = string(encoded)
+		} else if consent != nil {
+			stored = &closingConsentRecord{AcceptedOrigins: acceptedOrigins}
 		}
-		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", record.ID, consentJSON); err != nil {
+		if consent != nil {
+			if stored == nil {
+				stored = &closingConsentRecord{}
+			}
+			stored.Consent = consent
+		}
+		if err := saveClosingConsentRecord(tx, record.ID, stored); err != nil {
 			return SuspensionIntent{}, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -2592,6 +2634,63 @@ func RecordPermanentChildCloseIntentWithCommit(sessionID string, commit func() e
 	})
 }
 
+func saveClosingConsentRecord(q Queryer, id string, stored *closingConsentRecord) error {
+	var value any
+	if stored != nil {
+		encoded, err := databaseMarshalJSON(stored)
+		if err != nil {
+			return err
+		}
+		value = string(encoded)
+	}
+	_, err := q.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", id, value)
+	return err
+}
+
+// RecordClosingCancelRequested persists a rollback request while the caller
+// still owns this close. Ownership excludes a later close on the same target
+// and checkpoint, which the session row alone cannot distinguish.
+func RecordClosingCancelRequested(accepted *core.SessionRecord) error {
+	_, err := submitDatabaseWrite("record closing cancellation", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		current, err := loadSessionWith(tx, accepted.ID, configuredSessionsRoot())
+		if err != nil || current == nil || current.State != core.SessionStateClosing {
+			return unitResult{}, err
+		}
+		if !reflect.DeepEqual(current.Target, accepted.Target) || !reflect.DeepEqual(current.Checkpoint, accepted.Checkpoint) {
+			return unitResult{}, nil
+		}
+		stored, err := loadClosingConsentRecordWith(tx, accepted.ID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if stored == nil {
+			stored = &closingConsentRecord{}
+		}
+		stored.CancelRequested = true
+		if err := saveClosingConsentRecord(tx, accepted.ID, stored); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
+// LoadClosingCancelRequested reports whether recovery must roll back the close.
+func LoadClosingCancelRequested(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	record, err := loadClosingConsentRecordWith(connection, sessionID)
+	return record != nil && record.CancelRequested, err
+}
+
 // loadClosingConsentRecordWith reads sessions.closing_consent; nil when the
 // session or its consent is absent.
 func loadClosingConsentRecordWith(q Queryer, sessionID string) (*closingConsentRecord, error) {
@@ -2622,7 +2721,7 @@ func LoadClosingConsent(sessionID string) (*core.SuspendConsent, error) {
 	if err != nil || record == nil {
 		return nil, err
 	}
-	return &record.Consent, nil
+	return record.Consent, nil
 }
 
 // LoadClosingAcceptedOrigins reads the origins the capture accepted for a
@@ -2667,18 +2766,14 @@ func RecordClosingAcceptedOriginsIfUnset(sessionID string, observed map[string]c
 		if err != nil {
 			return nil, err
 		}
-		if stored == nil || state != core.SessionStateClosing.AsStr() {
+		if stored == nil || stored.Consent == nil || state != core.SessionStateClosing.AsStr() {
 			return map[string]core.AcceptedOrigin{}, nil
 		}
 		if len(stored.AcceptedOrigins) != 0 {
 			return stored.AcceptedOrigins, nil
 		}
 		stored.AcceptedOrigins = observed
-		encoded, err := databaseMarshalJSON(stored)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", sessionID, string(encoded)); err != nil {
+		if err := saveClosingConsentRecord(tx, sessionID, stored); err != nil {
 			return nil, err
 		}
 		if err := tx.Commit(); err != nil {

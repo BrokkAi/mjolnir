@@ -37,7 +37,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
 )
+
+func TestMain(m *testing.M) {
+	// Fixtures install this test binary as a session's worker, so it runs
+	// worker commands as the worker does and never runs its suite for one.
+	if len(os.Args) >= 2 && os.Args[1] == "worker" {
+		os.Exit(workerbin.Main())
+	}
+	os.Exit(sessionruntime.RunWithAWSHelperFixture(m.Run))
+}
 
 // preemptActiveLifecycle is `RuntimeState::preempt_active_lifecycle`, a
 // `cfg(test)` item of resume.rs: cancel any in-flight lifecycle for the
@@ -2295,8 +2305,8 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 	resumeSaveSession(t, &session)
 	state := testRuntimeStateFollowingStore(t)
 
-	if limits := state.containerHostLimits(&config, "podman"); limits != nil {
-		t.Fatalf("published limits = %+v, want none before the feed is set", limits)
+	if _, usage, _ := state.containerHost(&config, "podman"); usage != nil {
+		t.Fatalf("published usage = %+v, want none before the feed is set", usage)
 	}
 	target := core.DeploymentCapacityTarget{
 		ID:        "local",
@@ -3134,13 +3144,8 @@ func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *te
 	}
 }
 
-// Hard-won: #1709: repeated close of an Error session cycled through Closing.
-func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
-	skipLocalBareOnWindows(t)
-	if !inIsolatedLiveParentTest(t, "repeated_error_close_preserves_error_and_resume_repairs") {
-		return
-	}
-	installIsolatedWriter(t)
+func restartableQuiescedClone(t *testing.T) *liveClone {
+	t.Helper()
 	clone := quiescedCloneWithAnUnpushedCommit(t)
 	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
@@ -3149,6 +3154,42 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	})
 	resumeMust(t, err)
 	resumeMust(t, clone.channels.Shutdown.Shutdown(t.Context()))
+	root := filepath.Join(clone.directory, core.LatchRelaySession)
+	enableFencedWorkerFixture(t)
+	// The current worker prepares the harness before replacing the live
+	// checkpoint worker. Keep its script beside the resolved binary.
+	source := filepath.Join(t.TempDir(), "hel")
+	resumeMust(t, os.Link(core.FakeWorkerDispatcher(), source))
+	t.Setenv("MJ_WORKER_BINARY", source)
+	resumeMust(t, os.Link(filepath.Join(root, "hel.script"), source+".script"))
+	resumeMust(t, os.WriteFile(filepath.Join(root, "hel.script"), []byte(
+		"[ \"$2\" = prepare-harness ] && exit 0\n"+
+			"[ \"$2\" = liveness ] && { echo alive; exit 0; }\n"+
+			"[ \"$2\" = stop ] && exit 0\n"+
+			"[ \"$2\" = run ] && exit 0\n"+
+			restartableLatchProxy(clone.relayRoot)+
+			"echo unexpected command \"$@\" >&2; exit 1\n"), 0600))
+	return clone
+}
+
+func (clone *liveClone) requireHarnessLaunch(t *testing.T) {
+	t.Helper()
+	root := filepath.Join(clone.directory, core.LatchRelaySession)
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, core.FencedWorkerSettingsFile))
+	resumeMust(t, err)
+	if launch.RunMode != core.WorkerRunModeHarness {
+		t.Fatalf("resumed worker mode = %v, want harness", launch.RunMode)
+	}
+}
+
+// Hard-won: #1709: repeated close of an Error session cycled through Closing.
+func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedLiveParentTest(t, "repeated_error_close_preserves_error_and_resume_repairs") {
+		return
+	}
+	installIsolatedWriter(t)
+	clone := restartableQuiescedClone(t)
 	channels, state := serveLiveSession(t, clone.relayRoot, false)
 	loaded, err := store.LoadSessionRecord(core.LatchRelaySession)
 	resumeMust(t, err)
@@ -3241,6 +3282,7 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	if err := state.ResumeSession(resumeContext, request); err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
+	clone.requireHarnessLaunch(t)
 	resolved, err := store.LoadMoveOperation(core.LatchRelaySession)
 	resumeMust(t, err)
 	if resolved == nil || !resolved.IsResolved() {
@@ -3511,6 +3553,20 @@ func TestEc2TerminatedResumeDespiteConnectedWorkers(t *testing.T) {
 	if got := resumeDurableRecord(t, legacyChild.ID); got == nil || got.State != core.SessionStateLost {
 		t.Fatalf("legacy borrower after commit: %+v", got)
 	}
+}
+
+func requirePrivateCacheWarning(t *testing.T, state *RuntimeState, sessionID, diagnostic string) {
+	t.Helper()
+	state.notices.With(func(entries *[]surfaceNotice) {
+		if len(*entries) != 1 {
+			t.Errorf("want one private cache warning, got %+v", *entries)
+			return
+		}
+		entry := (*entries)[0]
+		if entry.notice.SessionID != sessionID || !strings.Contains(entry.notice.Text, diagnostic) || entry.publicText != nil {
+			t.Errorf("want a private warning for %s containing %q, got %+v", sessionID, diagnostic, entry)
+		}
+	})
 }
 
 func TestDiscardLostSessionPreservesInterruptedDestroy(t *testing.T) {

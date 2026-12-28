@@ -115,7 +115,7 @@ func TestSwitchingWorkspacesChangesNewAndContextWithoutRebindingTheLaunchDirecto
 	preparedBundle := "prepared-a"
 	prepared.BundleID = &preparedBundle
 	prepared.Subagents = nil
-	action := dashboard.GoLaunchAction(firstID, prepared, false)
+	action := dashboard.GoLaunchAction(DashboardActionGoLaunch{WorkspaceID: firstID, Directory: first.Directory, Recipe: prepared})
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok || create.Subagents != nil {
 		t.Fatalf("action = %#v, want a launch with no sub-agent policy", action)
@@ -206,7 +206,7 @@ func TestSimpleModeLaunchesTheFixedLocalRecipeWithReviewOffAndNoWizard(t *testin
 		t.Fatalf("action = %#v, want the simple recipe's launch", action)
 	}
 
-	action := dashboard.GoLaunchAction(*simple.WorkspaceID, expected, true)
+	action := dashboard.GoLaunchAction(DashboardActionGoLaunch{WorkspaceID: *simple.WorkspaceID, Directory: simple.Directory, Recipe: expected, Simple: true})
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok {
 		t.Fatalf("simple mode should create a session directly: %#v", action)
@@ -330,7 +330,7 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 		launches = append(launches, launch)
 	}
 	// The simple launch is prepared while a saved workspace is selected.
-	create := dashboard.GoLaunchAction(began.WorkspaceID, began.Recipe, began.Simple).(DashboardActionCreateSession)
+	create := dashboard.GoLaunchAction(began).(DashboardActionCreateSession)
 	if !create.ManagedWorktreeWhenAvailable || create.CreateManagedWorktree != nil || create.WorkspaceID != simpleID {
 		t.Fatalf("create = %#v, want a worktree when available in %q", create, simpleID)
 	}
@@ -345,7 +345,7 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 	dashboard.SetActiveWorkspace(&simpleID)
 	for i, launch := range launches {
 		mode := saved[i]
-		create := dashboard.GoLaunchAction(launch.WorkspaceID, launch.Recipe, launch.Simple).(DashboardActionCreateSession)
+		create := dashboard.GoLaunchAction(launch).(DashboardActionCreateSession)
 		if create.ManagedWorktreeWhenAvailable || !reflect.DeepEqual(create.CreateManagedWorktree, mode.Recipe.CreateManagedWorktree) {
 			t.Fatalf("%s: create = %#v, want the saved worktree choice", *mode.WorkspaceID, create)
 		}
@@ -356,5 +356,122 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 		if remembered == nil || remembered.Directory != mode.Directory || !reflect.DeepEqual(remembered.Recipe, *mode.Recipe) {
 			t.Fatalf("%s: remembered = %#v, want the launch remembered for %q", *mode.WorkspaceID, remembered, mode.Directory)
 		}
+	}
+}
+
+func TestGoFolderLaunchUsesResolvedProjectOnlyForReviewSizing(t *testing.T) {
+	fallback := core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30}
+	large := core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30}
+	small := core.HostContainerSize{Cpus: 3, MemoryBytes: 6 << 30}
+	for _, tc := range []struct {
+		name      string
+		project   *core.HostContainerSize
+		remaining uint64
+		refused   bool
+	}{
+		{"only fallback fits", &large, 10 << 30, true},
+		{"only project fits", &small, 7 << 30, false},
+		{"no project default", nil, 7 << 30, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := goTestMode()
+			mode.Recipe.BundleID = nil
+			// Only the daemon knows which alias supplies the default.
+			configuration := func(memory string) core.Config {
+				cfg := config()
+				target := cfg.Targets["podman"].(core.TargetTemplateLocalPodman)
+				target.ContainerTemplate.MemoryHardLimit = wzPtr(true)
+				cfg.Targets["podman"] = target
+				bundle := goTestFolderProject(false).Bundle
+				bundle.CPUs, bundle.Memory = wzPtr("6"), wzPtr(memory)
+				cfg.Bundles["alias"] = bundle
+				return cfg
+			}
+			dashboard := wzNewDashboard(configuration("12g"), core.NewStateState())
+			dashboard.goMode = &mode
+			dashboard.changeGoSetup()
+			wizard := newWizard(dashboard)
+			wizard.step = WizardStepTarget
+			if action := dashboard.advanceNewWizardStep(wizard); !wizardActionIsNone(action) || wizard.step != WizardStepReview {
+				t.Fatalf("expected review without saving a project, got %T at %v", action, wizard.step)
+			}
+			setLocalContainerCapacity(dashboard, core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30}, core.HostContainerSize{}, core.HostContainerSize{Cpus: 12, MemoryBytes: tc.remaining}, true)
+			warning := func() string { return dashboard.wizardSizeWarning(wizard, dashboard.wizardSize(wizard)) }
+			generation := dashboard.SessionPreflightGeneration()
+			wzDefaultSizeIs(t, dashboard, fallback)
+			if !dashboard.projectMayChangeSize(wizard) || warning() != "" {
+				t.Fatalf("provisional warning = %q", warning())
+			}
+			wizard.resourceAllocation = core.SessionResourceAllocationContainer(large)
+			if warning() == "" {
+				t.Fatal("explicit size needs a warning")
+			}
+			wizard.resourceAllocation = nil
+			dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, wzPtr("offline"))
+			if _, known := wizard.ProjectDefaultSize(dashboard); known {
+				t.Fatal("failed check resolved a project")
+			}
+			dashboard.BeginRemoteSessionPreflight(generation)
+			dashboard.ApplyRemoteSessionPreflight(generation, nil, tc.project, nil)
+			if size, known := wizard.ProjectDefaultSize(dashboard); !known || !wizardOptionalEqual(size, tc.project) {
+				t.Fatalf("resolved size = %+v, known = %v", size, known)
+			}
+			want := fallback
+			if tc.project != nil {
+				want = *tc.project
+			}
+			wzDefaultSizeIs(t, dashboard, want)
+			if msg := warning(); (msg != "") != tc.refused || tc.refused && !strings.Contains(msg, "This launch would be refused") {
+				t.Fatalf("warning = %q, want refused = %v", msg, tc.refused)
+			}
+			setup := dashboard.createSessionActionWithoutClosing(wizard)
+			wizard.resourceAllocation = core.SessionResourceAllocationContainer(fallback)
+			if dashboard.wizardSize(wizard) != wizard.resourceAllocation {
+				t.Fatal("resolved default replaced an explicit size")
+			}
+			wizard.resourceAllocation = nil
+			dashboard.SetConfig(configuration("14g"))
+			wizard = newWizard(dashboard)
+			dashboard.ApplyRemoteSessionPreflight(generation, nil, tc.project, nil)
+			if wizard.checkedPlan != nil || dashboard.SessionPreflightGeneration() == generation {
+				t.Fatal("stale plan survived a size-only config edit")
+			}
+			dashboard.CancelModal()
+			fast := dashboard.GoLaunchAction(DashboardActionGoLaunch{WorkspaceID: *mode.WorkspaceID, Directory: mode.Directory, Recipe: *mode.Recipe})
+			for _, action := range []DashboardAction{setup, fast} {
+				create := action.(DashboardActionCreateSession)
+				if create.BundleID != "" || create.ProjectDirectory == nil || *create.ProjectDirectory != mode.Directory || create.ResourceAllocation != nil {
+					t.Fatalf("folder launch = %+v", create)
+				}
+				saved := dashboard.RememberGoLaunch(action)
+				if saved == nil || saved.Recipe.BundleID != nil || saved.Recipe.ProjectDirectory != nil || saved.Recipe.ResourceAllocation != nil {
+					t.Fatalf("saved implicit folder recipe = %+v", saved)
+				}
+			}
+		})
+	}
+}
+
+func TestGoFolderReviewKeepsConfirmedProviderAfterProjectResolution(t *testing.T) {
+	mode := goTestMode()
+	mode.Recipe.BundleID = nil
+	cfg := config()
+	cfg.Bundles["saved"] = goTestFolderProject(false).Bundle
+	dashboard := wzNewDashboard(cfg, core.NewStateState())
+	dashboard.goMode = &mode
+	dashboard.changeGoSetup()
+	wizard := newWizard(dashboard)
+	wizard.step = WizardStepTarget
+	dashboard.advanceNewWizardStep(wizard)
+	wizard.Mounts().mounts = []core.AdditionalMount{{}}
+	wizard.resolvedProfile = &newWizardResolvedProfile{id: mode.Recipe.ProfileID, provider: core.QuotaProviderOther{Value: "provider"}}
+	request := wizard.providerSelectionRequest(dashboard)
+	if request == nil || request.BundleID != "" || !request.HasAdditionalMounts {
+		t.Fatalf("unbound provider request = %+v", request)
+	}
+	wizard.resolvedProfile.confirmed = providerDraw{*request, dashboard.config.Revision()}
+	dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, &core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30}, nil)
+	if request := wizard.providerSelectionRequest(dashboard); request != nil {
+		t.Fatalf("sizing project triggered another provider draw: %+v", request)
 	}
 }

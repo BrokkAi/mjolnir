@@ -376,7 +376,10 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
-	r.waitForPark(ctx, request.SessionID)
+	r.waitForPark(ctx, request.SessionID, &control)
+	if control.Cancelled.Load() {
+		return startedLifecycle{}, core.OperationCancelled("Resume cancelled before admission")
+	}
 	if err := ctx.Err(); err != nil {
 		return startedLifecycle{}, err
 	}
@@ -815,7 +818,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			// The held EC2 admission belongs to the config checked before preparation.
 			// Do not provision a different identity if the configuration changed.
 			if state.ec2IdentityForTargetInConfig(&checked.Config, effectiveTarget) != state.ec2IdentityForTargetInConfig(&loaded.Config, effectiveTarget) {
-				return nil, &ec2AdmissionError{target: effectiveTarget}
+				return nil, ec2TerminatedRefusal(effectiveTarget)
 			}
 			if replacement == nil && (!sameWindowsResumeDestination(preparedDestination, &checked, sessionID, request.TargetTemplateID) ||
 				!sameWindowsResumeDestination(preparedDestination, &loaded, sessionID, request.TargetTemplateID)) {
@@ -854,7 +857,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			prep := controller.LifecycleWorker{Prepared: prepared}
 			if prepared == nil {
 				prep.Request = &lifecyclePreparation{prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
-					return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+					return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 						executor := newDaemonStageReportingExecutor(inner, state, sessionID)
 						return loaded.PrepareResumeWorker(ctx, sessionID, &executor), nil
 					})
@@ -1246,7 +1249,7 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 	// conditional write needs to hold daemon upgrade admission.
 	refreshed, err := runPublicationChecks(ctx, len(candidates), func(ctx context.Context, i int) (bool, error) {
 		candidate := candidates[i]
-		assessment, err := controller.AssessPublication(candidate.session, candidate.checkout, candidate.config)
+		assessment, err := controller.AssessPublication(ctx, candidate.session, candidate.checkout, candidate.config)
 		if err != nil || ctx.Err() != nil {
 			return false, err
 		}
@@ -1459,7 +1462,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err
 				}
-				if err := loaded.CleanupStoppedTargetResumable(ctx, sessionID, &executor, liveSync); err != nil {
+				if err := loaded.CleanupStoppedTargetBeforeDestroy(ctx, sessionID, &executor, liveSync); err != nil {
 					return nil, err
 				}
 			}
@@ -1470,7 +1473,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				// Tags covered only by a separate source checkout can move
 				// while this archive is waiting. Do one last read before deletion.
 				current := loaded.State.Sessions.GetShared(sessionID)
-				if evidence := current.CurrentPublication(); evidence != nil && evidence.SourceTags != nil && !controller.RevalidateSourceTags(current) {
+				if evidence := current.CurrentPublication(); evidence != nil && evidence.SourceTags != nil && !controller.RevalidateSourceTags(ctx, current) {
 					invalid := *evidence
 					invalid.SourceTags = nil
 					invalid.State = core.PublicationStateUnknown
@@ -1802,6 +1805,7 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				return nil, err
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			executor.requestedSessionID = requestedSessionID
 			var outcome controller.DestroyOutcome
 			if kind == lifecycleKindStopSubagent {
 				outcome, err = loaded.StopSubagent(teardownCtx, sessionID, &executor)
@@ -1812,10 +1816,9 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				return nil, err
 			}
 			for _, warning := range outcome.Warnings {
-				if requestedSessionID != sessionID {
-					state.pushPublicNotice(requestedSessionID, warning)
+				for _, id := range executor.cleanupNoticeSessions() {
+					state.pushPublicNotice(id, warning)
 				}
-				state.pushPublicNotice(sessionID, warning)
 			}
 			sessionruntime.ReleaseMoveQueueHold(sessionID)
 			return daemonLifecycleResultDone{}, nil

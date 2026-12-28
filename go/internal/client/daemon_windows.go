@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
-
-// windowsStillActive is STILL_ACTIVE, the exit code of a running process.
-const windowsStillActive = 259
 
 // daemonConnectionRefused is io::ErrorKind::ConnectionRefused: nothing
 // listens at the address dialed.
@@ -39,17 +37,5 @@ func DaemonProcessIsAlive(pid uint32) bool {
 // ProcessIsAlive reports whether pid names a running process. A process this
 // user may not query still exists.
 func ProcessIsAlive(pid uint32) bool {
-	if pid == 0 {
-		return false
-	}
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-	if err != nil {
-		return err == windows.ERROR_ACCESS_DENIED
-	}
-	defer windows.CloseHandle(handle)
-	var code uint32
-	if err := windows.GetExitCodeProcess(handle, &code); err != nil {
-		return false
-	}
-	return code == windowsStillActive
+	return core.ProcessIsAlive(pid)
 }

@@ -282,7 +282,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		// This request holds handoff admission until it answers, so a handoff
 		// stops all of it that comes before acceptance. A wake it leaves behind
 		// goes on by itself.
-		if _, err := prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+		if _, err := prepareBeforeAdmission(ctx, nil, nil, 0, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
 			if _, waking, err := r.settleBeforeWake(ctx, sessionID); err != nil || !waking {
 				return struct{}{}, err
 			}

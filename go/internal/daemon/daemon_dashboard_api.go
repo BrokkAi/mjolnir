@@ -112,13 +112,16 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			ResourceAllocation:      request.ResourceAllocation,
 			ClearResourceAllocation: request.ClearResourceAllocation,
 		}
-		snapshot := controller.Controller{Config: config, State: current.state}
-		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.containerHostLimits(&config, current.targetID))
-		if err != nil {
-			return "", core.RefusalPrecondition(err.Error())
-		}
 		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
 			return "", err
+		}
+		snapshot := controller.Controller{Config: config, State: current.state}
+		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.moveHostLimits(ctx, &config))
+		if err != nil {
+			if _, refused := core.RefusalOf(err); refused || ctx.Err() != nil {
+				return "", err
+			}
+			return "", core.RefusalPrecondition(err.Error())
 		}
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
 		defer executor.CancelOnDrop().Cancel()

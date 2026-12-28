@@ -386,7 +386,7 @@ func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor cor
 	if session == nil {
 		return false, errors.New("Move session missing")
 	}
-	workerAWSFromLaunch(&launch, session.HostOS(&c.Config)).Apply(session)
+	launch.WorkerAWS(session.HostOS(&c.Config)).Apply(session)
 	if err := c.adoptInPlaceDestination(operation, &previous, continuity); err != nil {
 		return false, err
 	}
@@ -408,7 +408,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 	// does nothing.
 	reservation := swapAdmission
 	defer reservation.Release()
-	executor.NotifyNotice("Resuming in the existing environment; current files and sub-agents are kept.")
+	executor.NotifyNotice(l10n.Msg("Resuming in the existing environment; current files and sub-agents are kept."))
 	result, err := func() (core.MaterializedSession, error) {
 		// Preparation and journal replay can resume from this retained
 		// placement after daemon handoff; they must not hold admission.
@@ -439,9 +439,8 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		}
 		var attached *sessionruntime.StandaloneSession
 		if _, live := workerState.(retainedWorkerLive); live {
-			// A lost handshake cannot prove death. Only the worker's terminal
-			// preparation failure permits replacing an otherwise live worker:
-			// that boot has no coordinator and can never dispatch ACP work.
+			// A lost handshake cannot prove death. Replace a live worker
+			// only if it confirms that this boot cannot run a harness.
 			discard, err := discardQueuedPrompts()
 			if err != nil {
 				return core.MaterializedSession{}, err
@@ -458,16 +457,26 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				Messages:             &repair,
 			})
 			var preparationFailure sessiontypes.HarnessPreparationFailure
+			var restartNotice l10n.Message
 			switch {
+			case err == nil && observed.OperationalState().CheckpointOnly:
+				// A cancelled close can hand off before its worker exits.
+				observed.Close()
+				restartNotice = l10n.Msg("The existing worker only serves checkpoints. Restarting it with the harness.")
 			case err == nil:
 				attached = &observed
 			case errors.As(err, &preparationFailure):
+				restartNotice = l10n.Msg(
+					"The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.",
+					workerstaging.FailureLine(err))
+			default:
+				return core.MaterializedSession{}, err
+			}
+			if attached == nil {
 				if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 					return core.MaterializedSession{}, err
 				}
-				executor.NotifyNotice(fmt.Sprintf(
-					"The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.",
-					workerstaging.FailureLine(err)))
+				executor.NotifyNotice(restartNotice)
 				intent, err := store.LoadWorkerRestart(sessionID)
 				if err != nil {
 					return core.MaterializedSession{}, err
@@ -477,8 +486,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 						return core.MaterializedSession{}, err
 					}
 				}
-			default:
-				return core.MaterializedSession{}, err
 			}
 		}
 		if attached == nil && c.State.Sessions.Index(sessionID).NativeSessionID != nil {
@@ -1195,7 +1202,7 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			}
 			noticeID = "resume-parent-store-" + seed.EventFrontierDigest
 		}
-		executor.NotifyNotice(words.English())
+		executor.NotifyNotice(words)
 		if _, err := relay.Submit(ctx, noticeID, core.RecordNoticeOf(words)); err != nil {
 			return false, err
 		}
@@ -1419,7 +1426,7 @@ func (g parentAttachmentGroup) reportMissing(ctx context.Context, sessionID stri
 		digest := sha256.Sum256([]byte(g.promptID))
 		id = fmt.Sprintf("resume-missing-%s-%s", attachmentKind, core.LowerHex(digest[:]))
 	}
-	executor.NotifyNotice(words.English())
+	executor.NotifyNotice(words)
 	_, err = relay.Submit(ctx, id, core.RecordNoticeOf(words))
 	return err
 }
@@ -1993,7 +2000,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 				if err != nil {
 					return core.MaterializedSession{}, err
 				}
-				executor.NotifyNotice(fmt.Sprintf("The retained branch tip is kept at %s while the missing checkout is recovered.", recoveryRef))
+				executor.NotifyNotice(l10n.Msg("The retained branch tip is kept at %s while the missing checkout is recovered.", recoveryRef))
 				if err := unregisterMissingWorktree(executor, sessionID, &original); err != nil {
 					return core.MaterializedSession{}, err
 				}
@@ -2334,7 +2341,7 @@ func reportLostWakes(executor core.CommandExecutor, sessionID string, lost []str
 	}
 	slog.Warn("queued mailbox wakes left with their worker; they are not in the recovered queue",
 		"session_id", sessionID, "lost", "["+strings.Join(debug, ", ")+"]")
-	executor.NotifyNotice(lostWakesNotice(len(lost), "recovered", "only the stopped worker held their prompts"))
+	executor.NotifyNotice(lostWakesNotice(len(lost)))
 }
 
 // Repeated interruptions can leave only the recovery note in the queue.
@@ -2555,12 +2562,12 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	}
 	reportLostWakes(executor, sessionID, lostWakes)
 	for _, id := range missing {
-		executor.NotifyNotice(l10n.Msg("Queued prompt %s is missing its interrupted task. Please send the task again.", id).English())
+		executor.NotifyNotice(l10n.Msg("Queued prompt %s is missing its interrupted task. Please send the task again.", id))
 	}
 	if unverified != "" {
 		slog.Warn("no recovery copy verifies; rebuilt a parent that names no native conversation without one",
 			"session_id", sessionID, "error", unverified)
-		executor.NotifyNotice(l10n.Msg("No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.").English())
+		executor.NotifyNotice(l10n.Msg("No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed."))
 	}
 	if err := executor.EndResumableWork("start reconstructed parent runtime"); err != nil {
 		return core.MaterializedSession{}, err

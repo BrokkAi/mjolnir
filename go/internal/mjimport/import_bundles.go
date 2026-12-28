@@ -33,11 +33,15 @@ func rootIdentity(root string) (core.RepositoryIdentity, error) {
 // ConfiguredRepositoryIdentity is a configured repository's identity; nil
 // when it names no usable source.
 func ConfiguredRepositoryIdentity(repository *core.ProjectRepository) (core.RepositoryIdentity, error) {
+	return configuredRepositoryIdentity(repository, &core.ProcessExecutor{})
+}
+
+func configuredRepositoryIdentity(repository *core.ProjectRepository, executor core.CommandExecutor) (core.RepositoryIdentity, error) {
 	if repository.Github != nil {
 		return core.RepositoryIdentityFromRemote(*repository.Github), nil
 	}
 	if repository.Local != nil {
-		return rootIdentity(*repository.Local)
+		return core.LocalIdentity(*repository.Local, executor)
 	}
 	return nil, nil
 }
@@ -45,10 +49,10 @@ func ConfiguredRepositoryIdentity(repository *core.ProjectRepository) (core.Repo
 // ConfiguredRepositoryIdentityForLookup reads an identity while searching
 // configured bundles. A stale local source makes its bundle ineligible for
 // reuse, but must not prevent unrelated bundles from being considered.
-func ConfiguredRepositoryIdentityForLookup(bundleID string, repository *core.ProjectRepository) core.RepositoryIdentity {
-	identity, err := ConfiguredRepositoryIdentity(repository)
-	if err == nil {
-		return identity
+func ConfiguredRepositoryIdentityForLookup(bundleID string, repository *core.ProjectRepository, executor core.CommandExecutor) (core.RepositoryIdentity, error) {
+	identity, err := configuredRepositoryIdentity(repository, executor)
+	if err == nil || executor.CancellationRequested() || errors.Is(err, core.ErrOperationCancelled) {
+		return identity, err
 	}
 	path := "<not configured>"
 	if repository.Local != nil {
@@ -56,7 +60,7 @@ func ConfiguredRepositoryIdentityForLookup(bundleID string, repository *core.Pro
 	}
 	slog.Warn("skipping configured repository whose identity cannot be read",
 		"bundle_id", bundleID, "repository_id", repository.ID, "path", path, "error", err.Error())
-	return nil
+	return nil, nil
 }
 
 // ResolveBundle reuses an exact configured bundle or synthesizes one from all
@@ -206,7 +210,10 @@ func BundleMatches(
 ) (bool, error) {
 	identities := make([]core.RepositoryIdentity, 0, len(bundle.Repositories))
 	for index := range bundle.Repositories {
-		identity := ConfiguredRepositoryIdentityForLookup(bundleID, &bundle.Repositories[index])
+		identity, err := ConfiguredRepositoryIdentityForLookup(bundleID, &bundle.Repositories[index], &core.ProcessExecutor{})
+		if err != nil {
+			return false, err
+		}
 		if identity == nil {
 			return false, nil
 		}

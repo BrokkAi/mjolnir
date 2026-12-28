@@ -270,17 +270,28 @@ func (s *ChatState) HandleKey(key tea.KeyMsg) ChatAction {
 		}
 	}
 	if !s.standby && modifiers == tea.ModCtrl|tea.ModAlt {
-		if repeat && (code == 'r' || code == 'd') {
+		if repeat && (code == 'r' || code == 'd' || code == 'e') {
 			return ChatActionNone{}
 		}
-		if id, ok := s.recoverableSubmissionID(); ok {
-			switch code {
-			case 'r':
-				return ChatActionResendSubmission{CommandID: id}
-			case 'd':
-				return ChatActionDismissSubmission{CommandID: id}
+		if pending := s.recoverableSubmission(); pending != nil {
+			switch {
+			case code == 'r':
+				return ChatActionResendSubmission{CommandID: pending.id}
+			case code == 'd':
+				return ChatActionDismissSubmission{CommandID: pending.id}
+			case code == 'e' && pending.canEdit():
+				s.editSubmission(pending)
+				return ChatActionNone{}
 			}
 		}
+	}
+
+	// Any modified Enter (Shift, Ctrl, Alt, or combinations, including
+	// keypad Enter normalized above) inserts a newline instead of
+	// submitting; legacy LF (Ctrl+J) and Ctrl+M also stay below.
+	if code == tea.KeyEnter && modifiers&(tea.ModShift|tea.ModCtrl|tea.ModAlt) != 0 {
+		s.insertCharacter('\n')
+		return ChatActionNone{}
 	}
 
 	if modifiers.Contains(tea.ModCtrl) {
@@ -383,17 +394,12 @@ func (s *ChatState) HandleKey(key tea.KeyMsg) ChatAction {
 		case code == tea.KeyBackspace:
 			start := PreviousWordStart(s.input, s.inputCursor)
 			s.killRange(ByteRange{Start: start, End: s.inputCursor})
-		case code == tea.KeyEnter:
-			s.insertCharacter('\n')
 		case code == tea.KeyUp && len(s.queuedPrompts) > 0:
 			return s.editLatestQueuedPrompt()
 		}
 		return ChatActionNone{}
 	}
 	switch {
-	case code == tea.KeyEnter && modifiers.Contains(tea.ModShift):
-		s.insertCharacter('\n')
-		return ChatActionNone{}
 	case code == tea.KeyEnter:
 		if s.acceptAutocomplete() {
 			return ChatActionNone{}

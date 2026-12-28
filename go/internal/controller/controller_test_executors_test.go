@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ctlTestExecutor is a core.CommandExecutor whose behaviour is the functions a
@@ -58,9 +59,9 @@ func (e *ctlTestExecutor) CancellationRequestedWithoutDeadline() bool {
 	return e.cancelled != nil && e.cancelled()
 }
 
-func (e *ctlTestExecutor) NotifyNotice(notice string) {
+func (e *ctlTestExecutor) NotifyNotice(notice l10n.Message) {
 	if e.notice != nil {
-		e.notice(notice)
+		e.notice(notice.English())
 	}
 }
 

@@ -119,7 +119,7 @@ func (r *RuntimeState) cancelAPIFollowup(ctx context.Context, sessionID string) 
 		return err
 	}
 	if delivery != nil {
-		r.startPersistedStartupDelivery(*delivery)
+		r.startPersistedStartupDelivery(delivery.SessionID)
 	}
 	return nil
 }

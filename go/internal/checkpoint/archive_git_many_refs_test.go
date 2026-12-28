@@ -209,7 +209,7 @@ func TestLinkedWorktreePinsThatDoNotFitOnACommandLineAreBundled(t *testing.T) {
 	createRefs(t, source, pins)
 	worktrees := make([]preparedWorktree[[]byte], len(pins))
 	for index := range worktrees {
-		worktrees[index].headCommit = work
+		worktrees[index].frozen = &frozenCheckout{head: SnapshotHead{Commit: work}}
 	}
 	for _, mode := range []GitHistoryMode{GitHistoryModeSessionDelta{}, GitHistoryModeCloneFrom(base)} {
 		history := gitHistorySelection{baseCommit: base}

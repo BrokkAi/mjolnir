@@ -17,10 +17,9 @@ import (
 // supply a token or select a cloud provider (those Claude Code 2.1.354
 // reports a login for), so a key or switch in this process's environment
 // must not reach a command about a profile's saved login: `claude auth
-// status` would vouch for a login the profile does not have (#2805), `claude
-// -p /usage` would report another account's usage, and `claude auth login`
-// would renew something other than the saved login (#2824). The renewal's
-// own refresh token still arrives.
+// status` would vouch for a login the profile does not have (#2805), and
+// `claude auth login` would renew something other than the saved login
+// (#2824). The renewal's own refresh token still arrives.
 func TestClaudeCommandsAboutASavedLoginRunWithoutTheDaemonsTokensAndProviderSwitches(t *testing.T) {
 	names := []string{
 		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -41,10 +40,6 @@ func TestClaudeCommandsAboutASavedLoginRunWithoutTheDaemonsTokensAndProviderSwit
 			if ClaudeCLIReportsAuthenticated(t.TempDir(), core.ProcessExecutor{}) {
 				t.Error("the probe reported a login the profile does not have")
 			}
-		}},
-		{name: "claude -p /usage", refresh: "unset", run: func(t *testing.T, claude string) {
-			_, _ = runClaudeUsage(context.Background(), map[string]string{"CLAUDE_CONFIG_DIR": t.TempDir()},
-				core.ProcessExecutor{}, "read Claude usage", claudeProgram{command: claude})
 		}},
 		{name: "claude auth login", refresh: "r", run: func(t *testing.T, claude string) {
 			home := t.TempDir()
