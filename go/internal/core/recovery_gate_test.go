@@ -334,6 +334,7 @@ func TestReservingWhenIdleWaitsForRunningWorkThenBlocksNewWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkRelayBlockers(t, gate, "session-1", true, "Move")
 		reservation.Release()
 		refusal := recoveryRefused(t, gate, "session-1", BackgroundWorkDelegationDelivery)
 		if !reflect.DeepEqual(refusal.EnglishHolders(), []string{"Move"}) {
@@ -560,10 +561,13 @@ func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
 			t.Fatal("preparation never takes the relay")
 		}
 
+		checkRelayBlockers(t, gate, "session", false, "delegation delivery")
+
 		// The swap waits for the work beside it and cancels nothing. Once it
 		// waits, refusals name the swap it claims.
 		widening := recoveryWidenAsync(upgrade)
 		refusal = recoverySwapClaimed(t, gate)
+		checkRelayBlockers(t, gate, "session", false, "worker upgrade", "delegation delivery")
 		if !reflect.DeepEqual(refusal.EnglishHolders(), []string{"worker upgrade", "delegation delivery"}) {
 			t.Fatalf("holders = %q", refusal.Holders)
 		}
@@ -635,4 +639,16 @@ func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
 		}
 		entered.admission.Release()
 	})
+}
+
+func checkRelayBlockers(t *testing.T, gate *RecoveryGate, session string, owned bool, want ...string) {
+	t.Helper()
+	for api, refusal := range map[string]*RecoveryRefusal{
+		"TryStart":          recoveryRefused(t, gate, session, BackgroundWorkRelayRecovery),
+		"BackgroundRefusal": gate.BackgroundRefusal(session, BackgroundWorkRelayRecovery),
+	} {
+		if refusal == nil || !reflect.DeepEqual(refusal.EnglishHolders(), want) || refusal.WorkerOwned != owned {
+			t.Errorf("%s relay refusal = %+v, want holders %q and WorkerOwned=%v", api, refusal, want, owned)
+		}
+	}
 }

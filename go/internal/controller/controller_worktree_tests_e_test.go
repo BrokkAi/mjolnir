@@ -419,7 +419,11 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 			return output, err
 		}
 		scripts := host.scriptsSnapshot()
-		switch script := scripts[len(scripts)-1]; {
+		script := scripts[len(scripts)-1]
+		if !strings.Contains(script, "LC_ALL:C") {
+			t.Errorf("checkout probe needs C locale diagnostics: %s", script)
+		}
+		switch {
 		case strings.Contains(script, `"symbolic-ref" "--quiet" "HEAD"`):
 			output.Stdout = []byte("refs/heads/main\n")
 		case strings.Contains(script, `"status"`):

@@ -44,15 +44,17 @@ func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTarg
 
 // checkoutGit runs one git command in a session's checkout. A Windows host has
 // no POSIX shell or `env`: this one runs git directly, and one reached over SSH
-// runs it through the session's worker. Elsewhere the C locale keeps git's messages the ones checkoutGitFailure reads.
+// runs it through the session's worker. The C locale keeps Git's diagnostics
+// readable by the checkout classifier on every host.
 func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string, args []string, purpose string) (core.CommandOutput, error) {
 	args = append([]string{"-C", cwd}, args...)
 	if windows, ok := targets.WindowsTargetOf(backend); ok {
+		command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+		command.Env["LC_ALL"] = "C"
 		if windows.Local() {
-			command := core.NewCommandSpec("git", args).WithPurpose(purpose)
 			return executor.Execute(&command)
 		}
-		return workerstaging.RunWindowsSessionGit(executor, backend, sessionID, args, purpose)
+		return workerstaging.RunWindowsSessionGit(executor, backend, sessionID, &command)
 	}
 	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, append([]string{"env", "LC_ALL=C", "git"}, args...), purpose)
 	if err != nil {
@@ -64,10 +66,8 @@ func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocat
 func checkoutGitFailure(sessionID string, output *core.CommandOutput) (core.GitStatusProblem, bool) {
 	slog.Debug("session checkout probe failed", "session_id", sessionID, "stderr", core.LossyUTF8(output.Stderr))
 	// Older sessions may not record a plain folder.
-	if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) == core.GitRepositoryNone {
-		return core.GitStatusPlainFolder, false
-	}
-	return core.GitStatusUnreadable, true
+	problem := core.ReadGitStatusProblem(output.Status, output.Stderr)
+	return problem, problem != core.GitStatusPlainFolder
 }
 
 // Inspect the actual execution checkout in a background worker. unread is

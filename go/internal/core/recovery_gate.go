@@ -895,53 +895,51 @@ func (g *RecoveryGate) ForegroundReservationLabels(sessionID string) []string {
 }
 
 // sessionRefusal is why kind cannot hold sessionID now. except is an
-// admission that already holds the session and is being widened; it never
-// refuses itself.
+// admission that already holds the session and is being widened. It never
+// refuses itself. Only name holders that actually block the requested work.
 func (s *recoveryGateState) sessionRefusal(sessionID string, kind BackgroundWork, except *atomic.Bool) *RecoveryRefusal {
-	others := make([]*backgroundHolder, 0, len(s.busy[sessionID]))
-	for index := range s.busy[sessionID] {
-		if holder := &s.busy[sessionID][index]; except == nil || holder.cancelled != except {
-			others = append(others, holder)
+	var holders []l10n.Text
+	workerOwned := false
+	for _, holder := range s.busy[sessionID] {
+		if except != nil && holder.cancelled == except {
+			continue
 		}
-	}
-	// Replies finish the work a review accepted and the work a foreground
-	// Move explicitly yields to while draining. Neither reservation can
-	// defer these completions for the lifetime of the review/drain.
-	// Preparation never takes the relay, so another holder's lease does not
-	// keep it out.
-	_, leased := s.leases[sessionID]
-	leased = leased && kind.ActsOnWorker()
-	reserved := slices.ContainsFunc(s.reservations[sessionID], func(holder *reservation) bool {
-		switch holder.kind {
-		case reservationForeground:
-			return true
-		case reservationReview:
-			return kind != BackgroundWorkDelegationDelivery && kind != BackgroundWorkRelayRecovery &&
-				kind != BackgroundWorkWorkerObservation && kind != BackgroundWorkWakePreparation
-		case reservationForegroundDelegationDrain:
-			return kind != BackgroundWorkDelegationDelivery
+		claim := holder.claim()
+		if !kind.runsBeside(claim) {
+			holders = append(holders, claim.labelText())
+			// A pending swap blocks newcomers before it owns the worker.
+			workerOwned = workerOwned || holder.work == BackgroundWorkWorkerReplacement
 		}
-		return false
-	})
-	excluded := slices.ContainsFunc(others, func(holder *backgroundHolder) bool {
-		return !kind.runsBeside(holder.claim())
-	})
-	if !(s.closed || leased || reserved || excluded) {
-		return nil
-	}
-	holders := []l10n.Text{}
-	for _, holder := range others {
-		holders = append(holders, holder.claim().labelText())
 	}
 	for _, holder := range s.reservations[sessionID] {
+		switch holder.kind {
+		case reservationForeground:
+			workerOwned = true
+		case reservationReview:
+			// A review needs its replies and a working relay to finish.
+			if kind == BackgroundWorkDelegationDelivery || kind == BackgroundWorkRelayRecovery ||
+				kind == BackgroundWorkWorkerObservation || kind == BackgroundWorkWakePreparation {
+				continue
+			}
+		case reservationForegroundDelegationDrain:
+			// Move yields to the deliveries it is draining.
+			if kind == BackgroundWorkDelegationDelivery {
+				continue
+			}
+		default:
+			continue
+		}
 		holders = append(holders, holder.identity.label)
+	}
+	if lease, leased := s.leases[sessionID]; leased && kind.ActsOnWorker() && !slices.Contains(holders, lease) {
+		holders = append(holders, lease)
 	}
 	if s.closed {
 		holders = append(holders, "daemon shutdown")
 	}
-	workerOwned := s.foregroundReserved(sessionID) || slices.ContainsFunc(others, func(holder *backgroundHolder) bool {
-		return holder.work == BackgroundWorkWorkerReplacement
-	})
+	if len(holders) == 0 {
+		return nil
+	}
 	return &RecoveryRefusal{Cause: s.refusalCause(), Holders: holders, WorkerOwned: workerOwned}
 }
 
