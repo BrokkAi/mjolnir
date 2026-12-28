@@ -427,6 +427,8 @@ type FakeBackend struct {
 	messageRequest recorder[capturedSessionMessageRequest]
 	submissions    recorder[fakeSubmission]
 	summary        *core.TurnSummary
+	spawnKeys      recorder[string]
+
 	// followups are the follow-ups the start handler asked for.
 	followups recorder[fakeFollowup]
 	// Candidate sets stay distinct to model session and sub-agent scope.
@@ -929,6 +931,7 @@ func (b *FakeBackend) TurnSummary(ctx context.Context, sessionID string, turn se
 }
 
 func (b *FakeBackend) StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
+	b.spawnKeys.Add(request.RequestKey)
 	return core.SubagentRecord{
 		TaskType:         nil,
 		SpawnWorktree:    nil,

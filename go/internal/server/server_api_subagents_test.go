@@ -1316,6 +1316,49 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 }
 
+func TestSpawnSubagentRetryKey(t *testing.T) {
+	backend := &FakeBackend{}
+	app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+		parent := firstSession(snapshot)
+		parent.HarnessKind = "codex"
+		parent.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+		child := *parent
+		child.ID = spawnedChild
+		snapshot.Sessions.Push(child)
+	})
+	snapshot := server.snapshotTx.Borrow()
+	path := fmt.Sprintf("/api/v1/sessions/%s/subagents", firstSession(&snapshot).ID)
+	spawn := func(extra string, want int) {
+		t.Helper()
+		response := postJSON(app, path, apiBearer, `{"task_name":"probe","instructions":"say ready"`+extra+`}`)
+		if response.Code != want {
+			t.Fatalf("spawn with %q returned %d, want %d: %s", extra, response.Code, want, response.Body.String())
+		}
+	}
+
+	// Retry as if the first response was lost. Only the daemon decides replay.
+	spawn(`,"request_key":"retry.123"`, http.StatusCreated)
+	spawn(`,"request_key":"retry.123"`, http.StatusCreated)
+	spawn(`,"request_key":"`+strings.Repeat("x", 64)+`"`, http.StatusCreated)
+	spawn("", http.StatusCreated)
+	spawn("", http.StatusCreated)
+	for _, invalid := range []string{"", "   ", ".", "..", "a/b", strings.Repeat("x", 65)} {
+		spawn(fmt.Sprintf(`,"request_key":%q`, invalid), http.StatusBadRequest)
+	}
+
+	keys := backend.spawnKeys.All()
+	if len(keys) != 5 || keys[0] == "" || keys[0] != keys[1] || keys[0] == keys[2] ||
+		keys[3] == "" || keys[4] == "" || keys[3] == keys[4] {
+		t.Fatalf("unexpected registration keys for retry, distinct key and two unkeyed spawns: %q", keys)
+	}
+	for _, key := range keys[:3] {
+		child := core.SubagentRecord{Kind: core.SubagentKindWorker, RequestKey: key}
+		if !core.ValidCommandID(store.StartupStepID(child.StartupGroupID(), "fast-mode")) {
+			t.Fatalf("registration key %q produces an invalid startup command", key)
+		}
+	}
+}
+
 func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)

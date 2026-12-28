@@ -489,6 +489,9 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		}
 		return core.SubagentRecord{}, err
 	}
+	if request.Placement != nil {
+		request.Placement.Commit(childID)
+	}
 	if registration != nil {
 		if err := registration.Publish(); err != nil {
 			return core.SubagentRecord{}, err

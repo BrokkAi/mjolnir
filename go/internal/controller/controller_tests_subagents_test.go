@@ -861,6 +861,40 @@ func skipLocalBareOnWindows(t *testing.T) {
 	}
 }
 
+type recordedPlacement []string
+
+func (p *recordedPlacement) Commit(id string) { *p = append(*p, id) }
+func (p *recordedPlacement) Release()         {}
+
+func TestSubagentReplayCommitsOnlyTheRegisteredPlacement(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inRegistrationChild(t, "MJ_TEST_SUBAGENT_REPLAY_PLACEMENT") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := launchRegistrationConfig(t)
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Profiles["other"] = config.Profiles["codex"]
+	controller := registrationController(config)
+	parentID := "0123456789abcdef0123456789abcdef"
+	isolatedParent(t, controller, t.TempDir(), parentID)
+
+	var first, retry recordedPlacement
+	request := workerRequest(parentID, "original", "same-request", "work")
+	request.Placement = &first
+	child, err := controller.RegisterSubagent(request)
+	requireNoError(t, err)
+
+	request.Placement = &retry
+	request.ProfileID = "other"
+	request.TaskName = "changed"
+	again, err := controller.RegisterSubagent(request)
+	requireNoError(t, err)
+	if !sameJSON(t, again, child) || len(first) != 1 || first[0] != child.ChildSessionID || len(retry) != 0 {
+		t.Fatalf("registered %+v with placements %v, replayed %+v with placements %v", child, first, again, retry)
+	}
+}
+
 func TestPreparedSubagentRejectsChangedHarness(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_EXPECTED_HARNESS_CHILD") {

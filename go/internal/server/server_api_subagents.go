@@ -14,6 +14,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -45,6 +46,20 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	request, err := ExtractJSON[SpawnSubagentRequest](r, true)
 	if err != nil {
 		return nil, err
+	}
+	var requestKey string
+	if request.RequestKey != nil {
+		if err := validatePublicIDField("request_key", *request.RequestKey); err != nil {
+			return nil, err
+		}
+		// Separate caller keys from generated IDs. Public IDs allow dots,
+		// but the worker uses this key in relay command IDs, which do not.
+		requestKey = "http-" + base64.RawURLEncoding.EncodeToString([]byte(*request.RequestKey))
+	} else {
+		requestKey, err = core.NewSessionID()
+		if err != nil {
+			return nil, ApiFailureFromError(ctx, err)
+		}
 	}
 	backend, err := backend(state)
 	if err != nil {
@@ -88,18 +103,13 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	// A reservation the child did not take is released.
 	defer selection.Reservation.Release()
 
-	// Every request is its own spawn; the key only lets Mjolnir recognise one
-	// request it is asked to run twice.
-	requestKey, err := core.NewSessionID()
-	if err != nil {
-		return nil, ApiFailureFromError(ctx, err)
-	}
 	model := selection.Model
 	var workingDirectory string
 	if request.WorkingDirectory != nil {
 		workingDirectory = *request.WorkingDirectory
 	}
 	relation, err := backend.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
+		Placement:           selection.Reservation,
 		SpawnWorktree:       nil,
 		NoGithubCredentials: request.NoGithubCredentials,
 		Kind:                core.SubagentKindWorker,
@@ -121,7 +131,6 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if err != nil {
 		return nil, ApiFailureConflictf("sub-agent creation failed: %v", err)
 	}
-	selection.Reservation.CommitSession(&relation.ChildSessionID)
 	session, err := awaitSessionRecord(ctx, state, relation.ChildSessionID)
 	if err != nil {
 		return nil, err

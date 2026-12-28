@@ -542,6 +542,13 @@ selects an enabled profile by quota. Spawn no longer accepts `profile_id`, `mode
 `effort` overrides. Without a session override, if global choices become unconfigured, spawn fails
 with a message naming the missing configuration section and matching CLI flag.
 
+To retry a spawn after a timeout or lost response, send the same `request_key`
+on the first POST and every retry. Use 1–64 ASCII letters, digits, dots,
+hyphens or underscores, excluding `.` and `..`. While the child remains
+registered under that parent, the key identifies the original child even if
+the instructions change. Use a new key for a new task. Omitting the key
+makes each POST a separate spawn.
+
 `review` sets the session's review mode, overriding `[review]` for this session:
 
 ```json
