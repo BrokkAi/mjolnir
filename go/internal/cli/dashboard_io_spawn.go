@@ -2094,6 +2094,7 @@ func dashboardCreateRequest(create tui.DashboardActionCreateSession) client.Crea
 		Provider:              provider,
 		BundleID:              create.BundleID,
 		ProjectDirectory:      create.ProjectDirectory,
+		DirectoryLaunch:       create.BundleID == "" && create.ProjectDirectory != nil,
 		TargetTemplateID:      create.TargetTemplateID,
 		AdditionalMounts:      create.AdditionalMounts,
 		// Local changes are never part of isolated creation;

@@ -3,8 +3,10 @@
 package cli
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -101,5 +103,47 @@ func TestGoFolderRepairUsesTheSubmittedDirectory(t *testing.T) {
 		if got := repairProjectDirectory(retry); got == nil || *got != directory {
 			t.Fatalf("repair for %T lost the folder", retry)
 		}
+	}
+}
+
+func TestDashboardCreateRequestDirectoryLaunch(t *testing.T) {
+	directory := "/projects/demo "
+	var dashboard tui.DashboardState
+	for _, tc := range []struct {
+		target  string
+		project *string
+		want    bool
+	}{
+		{"podman", nil, true},
+		{"bare", &directory, false},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			action := dashboard.GoLaunchAction(tui.DashboardActionGoLaunch{
+				Directory: directory,
+				Recipe:    core.GoRecipe{TargetID: tc.target, ProjectDirectory: tc.project},
+			})
+			create, ok := action.(tui.DashboardActionCreateSession)
+			if !ok {
+				t.Fatalf("launch returned %T", action)
+			}
+			data, err := json.Marshal(dashboardCreateRequest(create))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, present := fields["directory_launch"]; present != tc.want {
+				t.Fatalf("want directory_launch present=%t, got %s", tc.want, data)
+			}
+			var request client.CreateSessionRequest
+			if err := json.Unmarshal(data, &request); err != nil {
+				t.Fatal(err)
+			}
+			if request.DirectoryLaunch != tc.want || request.ProjectDirectory == nil || *request.ProjectDirectory != directory {
+				t.Fatalf("want directory_launch=%t and folder %q, got %s", tc.want, directory, data)
+			}
+		})
 	}
 }

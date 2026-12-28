@@ -153,6 +153,51 @@ func admitRestore(t *testing.T, state *RuntimeState, request client.CreateSessio
 	return registered, err
 }
 
+func TestTerminalDirectoryLaunchRefusedBeforeSSHOnTargetChange(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	project, workspaceID, state := restoreFixture(t, func(config *core.Config, _ string) {
+		config.Targets["box"] = core.TargetTemplateSshBare{
+			SSH:             core.SshConnection{Host: "box.invalid", Os: core.SshHostOsPosix},
+			Permissions:     core.PermissionModeGuardian,
+			WorkspacePrefix: ".local/share/hel/workspaces",
+		}
+	})
+	before := restoreConfigContents(t)
+	// The wizard chose a container folder. Admission now sees a bare SSH
+	// target and must refuse even when no SSH executable is available.
+	t.Setenv("PATH", t.TempDir())
+	_, err := state.TerminalStartCreateSession(t.Context(), client.CreateSessionRequest{
+		WorkspaceID: workspaceID, ProfileID: "codex", TargetTemplateID: "box",
+		ProjectDirectory: &project, DirectoryLaunch: true, Title: "Pomegranate work",
+	})
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "Target box configuration changed during launch admission") {
+		t.Fatalf("expected target change refusal before SSH, got %v", err)
+	}
+	assertNoRestoreRegistration(t, before)
+}
+
+func TestRawLocalBareDirectoryLaunchRegisters(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	project, workspaceID, state := restoreFixture(t, func(config *core.Config, _ string) {
+		config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	})
+	raw := core.RawProjectContextID(project)
+	registered, err := admitRestore(t, state, client.CreateSessionRequest{
+		WorkspaceID: workspaceID, ProfileID: "codex", TargetTemplateID: "bare",
+		BundleID: raw, ProjectDirectory: &project, Title: "Pomegranate work",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session := registered.Session; session.BundleID == "" || session.ProjectDirectory == nil || *session.ProjectDirectory != project {
+		t.Fatalf("registered bundle %q and directory %v, want a project in %q", session.BundleID, session.ProjectDirectory, project)
+	}
+}
+
 func TestFailedDirectoryRegistrationLeavesNoProject(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return

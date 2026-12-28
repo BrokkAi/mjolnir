@@ -123,3 +123,37 @@ func TestLocalProjectStartForwardsTheExactDirectoryWithoutDiscovery(t *testing.T
 		t.Fatalf("start: %d %s", got.Code, got.Body)
 	}
 }
+
+func TestLocalProjectStartRejectsUnknownWorkspaceBeforeDispatch(t *testing.T) {
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	id, err := core.NewWorkspaceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := core.SerdeJSON(map[string]any{
+		"profile_id": "codex-1", "target_id": "podman", "workspace_id": id,
+		"project_directory": t.TempDir(), "local_project": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, string(body)) })
+	deadline := time.Now().Add(within)
+	for !response.Finished() {
+		if bundle, ok, _ := server.bundles.TryRecv(); ok {
+			t.Error("dispatched project creation for unknown workspace")
+			bundle.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "hel"}))
+		}
+		if action, ok, _ := server.actions.TryRecv(); ok {
+			t.Error("dispatched action for unknown workspace")
+			action.Reply.Send(acceptedSession("s1"))
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("start did not answer")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := response.value; got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "unknown workspace") {
+		t.Fatalf("want 400 unknown workspace, got %d %s", got.Code, got.Body)
+	}
+}

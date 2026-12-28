@@ -446,10 +446,10 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		if request.CreateManagedWorktree != nil && *request.CreateManagedWorktree {
 			return nil, ApiFailureBadRequestf("managed worktree creation requires a bare Git project")
 		}
+		if err := requireListedWorkspace(ctx, state, workspaceID); err != nil {
+			return nil, err
+		}
 		if !request.LocalProject {
-			if err := requireListedWorkspace(ctx, state, workspaceID); err != nil {
-				return nil, err
-			}
 			source, stripped, err = discoverProject(ctx, *request.ProjectDirectory, targetID)
 			if err != nil {
 				return nil, err
