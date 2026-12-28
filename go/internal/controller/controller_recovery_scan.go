@@ -37,13 +37,21 @@ import (
 
 type AdoptionControl struct {
 	Cancelled     context.Context
-	Progress      *async.WatchSender[*[]l10n.Message]
+	Progress      *async.WatchSender[sessionruntime.AdoptionWait]
 	Installed     *async.OneshotSender[AdoptionPublication]
 	LifecycleGate *core.RecoveryGate
 	// Chosen receives the adviceResource of the worker being adopted. It is
 	// stored before Progress can report, so advice given during the wait names
 	// that worker even when the request named none.
 	Chosen *atomic.Pointer[string]
+}
+
+func (control *AdoptionControl) enterForeground(ctx context.Context, sessionID string, label l10n.Text, executor core.CommandExecutor) (*core.ForegroundAdmission, error) {
+	return control.LifecycleGate.EnterForegroundWithProgress(ctx, sessionID, label, executor.CancellationRequested, func(blocker l10n.Message) {
+		if control.Progress != nil {
+			control.Progress.SendReplace(sessionruntime.AdoptionWait{Blockers: []l10n.Message{blocker}})
+		}
+	})
 }
 
 type AdoptionPublication struct {
@@ -742,9 +750,8 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 	stopped := control.Cancelled != nil && control.Cancelled.Err() != nil
 	if result != nil && admission == nil && !stopped && !core.UpgradeIsDraining() && failureOwner != nil {
 		expected := failureOwner
-		var cancelled atomic.Bool
 		owner, stop, enterErr := raceAdoptionStops(ctx, &control, func(ctx context.Context) (*core.ForegroundAdmission, error) {
-			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption failure", core.LifecycleOriginPerson, &cancelled, executor)
+			return control.enterForeground(ctx, sessionID, "adoption failure", executor)
 		})
 		if stop == adoptionNotStopped {
 			var work *core.UpgradeWork
@@ -972,7 +979,6 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	}
 	control.Chosen.Store(adviceResource(locator))
 	relay.SetAdoptionWaitProgress(control.Progress)
-	var cancelled atomic.Bool
 	needsCut, stop, cutErr := raceAdoptionStops(ctx, control, func(ctx context.Context) (bool, error) {
 		return sessionruntime.AdoptionNeedsCut(ctx, relay, sessionID)
 	})
@@ -1020,7 +1026,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if !newlyAdopted {
 			owner, err := adoptionRace(ctx, control, "adoption cancelled", "adoption cancelled for daemon handoff",
 				func(ctx context.Context) (*core.ForegroundAdmission, error) {
-					return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption refusal", core.LifecycleOriginPerson, &cancelled, executor)
+					return control.enterForeground(ctx, sessionID, "adoption refusal", executor)
 				})
 			if err != nil {
 				return err
@@ -1065,7 +1071,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	// or another lifecycle won before this single install decision.
 	installOwner, err := adoptionRace(ctx, control, "adoption cancelled before install; cut discarded", "daemon handoff began before adoption install; cut discarded; rerun recover adopt",
 		func(ctx context.Context) (*core.ForegroundAdmission, error) {
-			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption install", core.LifecycleOriginPerson, &cancelled, executor)
+			return control.enterForeground(ctx, sessionID, "adoption install", executor)
 		})
 	if err != nil {
 		return err
@@ -1347,10 +1353,9 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 	if err := connection.Detach(ctx); err != nil {
 		return l10n.NewError("worker adopted; detaching attachment probe failed: %s", err)
 	}
-	var cancelled atomic.Bool
 	owner, err := adoptionRace(ctx, control, "worker adopted; reattaching interrupted before publication", "worker adopted; reattaching interrupted for daemon handoff",
 		func(ctx context.Context) (*core.ForegroundAdmission, error) {
-			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption connected publication", core.LifecycleOriginPerson, &cancelled, executor)
+			return control.enterForeground(ctx, sessionID, "adoption connected publication", executor)
 		})
 	if err != nil {
 		return err

@@ -3769,6 +3769,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "%s to stop": {
+      "in": [
+        "internal/core/recovery_gate.go"
+      ]
+    },
     "%s tok": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -22019,7 +22024,9 @@
     },
     "Waiting for %s": {
       "in": [
-        "internal/daemon/daemon_lifecycle.go"
+        "internal/core/recovery_gate.go",
+        "internal/daemon/daemon_lifecycle.go",
+        "internal/daemon/daemon_views.go"
       ]
     },
     "Waiting for %s.": {

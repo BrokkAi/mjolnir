@@ -456,7 +456,7 @@ func (r *RuntimeState) PushNoticef(sessionID string, format l10n.Text, args ...a
 
 // Rust: `ExportRuntime::workspace_admission`.
 func (r *RuntimeState) WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error) {
-	admission, err := r.sessionGate().EnterForeground(ctx, sessionID, "workspace file upload", core.LifecycleOriginPerson, cancelled, core.ProcessExecutor{})
+	admission, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "workspace file upload", cancelled.Load, r.sessionWait(sessionID))
 	if err != nil {
 		return core.SessionAdmission{}, err
 	}

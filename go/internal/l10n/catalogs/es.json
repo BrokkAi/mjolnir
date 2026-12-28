@@ -1054,6 +1054,7 @@
     "%s then ": "%s y luego ",
     "%s then Delete session removes it for good.": "%s y luego «Destruir la sesión» la elimina definitivamente.",
     "%s to cancel %s": "%s para cancelar: %s",
+    "%s to stop": "la finalización de %s",
     "%s tok": "%s tok",
     "%s unknown": "%s desconocido",
     "%s usage billing": "facturación por uso de %s",

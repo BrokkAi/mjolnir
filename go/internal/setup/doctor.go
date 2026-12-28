@@ -174,18 +174,6 @@ const (
 	InstructionsPlatformMacos
 )
 
-func RunCurrent(options DoctorOptions) []DoctorCheck {
-	if options.Smoke {
-		// A smoke test may legitimately pull a multi-gigabyte image, which no
-		// probe deadline could tell apart from a hung runtime, so an opt-in
-		// `--smoke` run keeps waiting for its commands.
-		executor := core.ProcessExecutor{}
-		return RunWith(executor, targets.CurrentApplePlatform(executor), options)
-	}
-	executor := ProbeExecutor()
-	return RunWith(executor, targets.CurrentApplePlatform(executor), options)
-}
-
 func RunWith(executor core.CommandExecutor, applePlatform targets.ApplePlatform, options DoctorOptions) []DoctorCheck {
 	return RunWithConfigPath(core.ConfigPath(), executor, applePlatform, options)
 }
