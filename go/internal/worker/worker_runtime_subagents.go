@@ -1491,17 +1491,24 @@ func defaultSocketAdmission() *socketAdmission {
 	}
 }
 
-// workerReplyMargin is how much sooner than the MCP server gives up this
-// worker answers a request. The MCP server waits workermcp.ReplyTimeout;
-// answering first lets it tell the model what this worker knows (whether the
-// daemon has picked the request up) instead of only that nothing came back
-// (#1197).
-const workerReplyMargin = 10 * time.Second
+func subagentReplyDeadline(request *core.SubagentToolRequest) time.Time {
+	// A caller can shorten the worker's existing wait, never extend it.
+	// The in-process utility has no socket deadline.
+	latest := time.Now().Add(workermcp.ReplyTimeout)
+	if request.ReplyDeadlineMs != nil {
+		latest = time.UnixMilli(min(latest.UnixMilli(), *request.ReplyDeadlineMs))
+	}
+	return latest.Add(-workermcp.WorkerReplyMargin)
+}
 
-// subagentsReplyBudget is how long a socket call waits for its result:
-// workermcp.ReplyTimeout less workerReplyMargin. A variable only so the test
-// that Rust runs on tokio's paused clock can shorten it.
-var subagentsReplyBudget = workermcp.ReplyTimeout - workerReplyMargin
+func subagentAdmissionExpired(request *core.SubagentToolRequest) bool {
+	return request.ReplyDeadlineMs != nil && !time.Now().Before(subagentReplyDeadline(request))
+}
+
+func expiredSubagentRequest(id string) *core.SubagentToolResult {
+	return &core.SubagentToolResult{RequestID: id, CompletedAtMs: core.EpochMillis(), IsError: true,
+		Message: "Sub-agent request was not accepted: too little time remains to answer it. Retry the request."}
+}
 
 // queueState is the durable sub-agent queue (serde deny_unknown_fields; its
 // wire form is queueStateWire).
@@ -2543,7 +2550,9 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 			defer releaseRecordGuard()
 			queue.mu.Lock()
 			defer queue.mu.Unlock()
-			return len(queue.state.pendingLocalReviewRequests) != 0
+			// An expired local submission falls through to the same
+			// serialized refusal as a daemon-bound handback.
+			return len(queue.state.pendingLocalReviewRequests) != 0 || subagentAdmissionExpired(request)
 		},
 	)
 	if err != nil {
@@ -2983,6 +2992,12 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 				Message:       "Sub-agent request was not accepted: this session is replacing its harness (Move). Retry after the Move finishes.",
 			}, mark: mark}}, nil
 		}
+		// Recheck at the serialized admission decision after any relay,
+		// handback or queue wait. Already admitted work never expires.
+		if subagentAdmissionExpired(&request) {
+			return enqueueInnerOutcome{done: &enqueueDone{result: expiredSubagentRequest(requestID), mark: mark}}, nil
+		}
+		request.ReplyDeadlineMs = nil
 		if relay != nil {
 			// A report is harness work, like output or an autonomous spawn.
 			// The MCP socket can deliver it before the adapter's tool-call
@@ -3967,8 +3982,9 @@ func (e *SubagentEndpoint) takeResultAtDeadline(requestID string) (*core.Subagen
 // socketReply is the worker's answer on the sub-agent socket (serde
 // deny_unknown_fields).
 type socketReply struct {
-	Accepted bool                     `json:"accepted"`
-	Result   *core.SubagentToolResult `json:"result,omitempty"`
+	ControlLaneFull bool                     `json:"control_lane_full,omitempty"`
+	Accepted        bool                     `json:"accepted"`
+	Result          *core.SubagentToolResult `json:"result,omitempty"`
 	// Daemon is set only when Result is absent.
 	Daemon *workermcp.DaemonContact `json:"daemon,omitempty"`
 }
@@ -4148,6 +4164,13 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	if err := json.Unmarshal([]byte(line), &request); err != nil {
 		return fmt.Errorf("parse sub-agent request: %w", err)
 	}
+	// The first frame retains the old strict wire shape. All MCP calls start
+	// with ReplyTimeout at creation, so even time in the accept backlog counts.
+	// The client and worker share the local socket's host clock.
+	if request.ReplyDeadlineMs == nil {
+		ms := time.UnixMilli(request.CreatedAtMs).Add(workermcp.ReplyTimeout).UnixMilli()
+		request.ReplyDeadlineMs = &ms
+	}
 	reply, err := subagentsExecuteRequest(ctx, request, endpoint)
 	if err != nil {
 		return err
@@ -4174,6 +4197,9 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	defer func() { releaseRequestMutation(mutationGuard) }()
 	// Origin attribution belongs to this worker, never to the socket caller.
 	request.OriginatingCommandID = nil
+	if subagentAdmissionExpired(&request) && !endpoint.requestKnown(request.RequestID) {
+		return socketReply{Result: expiredSubagentRequest(request.RequestID)}, nil
+	}
 	lane := endpoint.admission.control
 	switch request.Action.(type) {
 	case core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator:
@@ -4185,7 +4211,8 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 		defer func() { <-lane }()
 	default:
 		return socketReply{
-			Accepted: false,
+			ControlLaneFull: lane == endpoint.admission.control,
+			Accepted:        false,
 			Result: &core.SubagentToolResult{
 				RequestID:     request.RequestID,
 				CompletedAtMs: core.EpochMillis(),
@@ -4195,7 +4222,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 		}, nil
 	}
 	requestID := request.RequestID
-	deadlineBudget := subagentsReplyBudget
+	deadline := subagentReplyDeadline(&request)
 	var queuedInput *core.SubagentToolResult
 	if input, ok := request.Action.(core.SubagentToolActionSendInput); ok {
 		message, err := jsonvalue.Marshal(jsonvalue.Object{
@@ -4214,7 +4241,6 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 			Message:       string(message),
 		}
 	}
-	started := time.Now()
 	// The gate makes an in-flight check the only decision for the child's
 	// assignment, so concurrent handbacks wait until that check completes.
 	var releaseGate func()
@@ -4301,14 +4327,14 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 		// The peer send owns the admission from here.
 		peerGuard := mutationGuard
 		mutationGuard = nil
-		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, peerGuard, toolName, started.Add(deadlineBudget))
+		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, peerGuard, toolName, deadline)
 		if err != nil {
 			return socketReply{}, err
 		}
 	default:
 		releaseRequestMutation(mutationGuard)
 		mutationGuard = nil
-		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, started.Add(deadlineBudget))
+		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, deadline)
 		if err != nil {
 			return socketReply{}, err
 		}

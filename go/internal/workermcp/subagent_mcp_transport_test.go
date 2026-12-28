@@ -1137,3 +1137,87 @@ func TestACloseAnswersOnlyOnceMjolnirConfirmsTheChildIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Hard-won: #1917: only an explicit control-lane refusal makes replay safe.
+func TestSubagentRetryRequiresExplicitControlLaneRefusal(t *testing.T) {
+	const refusal = `"result":{"is_error":true,"message":"Sub-agent request was not accepted: this operation's queue is full; retry later."}`
+	for _, tc := range []struct {
+		name  string
+		reply string
+		retry bool
+	}{
+		{"full", `{"accepted":false,"control_lane_full":true,` + refusal + `}`, true},
+		{"margin exhausted", `{"accepted":false,"control_lane_full":true,` + refusal + `}`, false},
+		{"same message", `{"accepted":false,` + refusal + `}`, false},
+		{"other refusal", `{"accepted":false,"control_lane_full":false}`, false},
+		{"nested", `{"accepted":false,"result":{"control_lane_full":true}}`, false},
+		{"string marker", `{"accepted":false,"control_lane_full":"true"}`, false},
+		{"missing acceptance", `{"control_lane_full":true}`, false},
+		{"string acceptance", `{"accepted":"false","control_lane_full":true}`, false},
+		{"accepted", `{"accepted":true,"control_lane_full":true}`, false},
+		{"lost answer", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := subagentSocket(t)
+			listener := subagentListen(t, socket)
+			var first, second core.SubagentToolRequest
+			var retry <-chan error
+			worker := subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
+				if err := json.Unmarshal(line, &first); err != nil {
+					return err
+				}
+				// Answer even an unexpected replay so the test never waits out ReplyTimeout.
+				retry = subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
+					if err := json.Unmarshal(line, &second); err != nil {
+						return err
+					}
+					_, err := io.WriteString(conn, `{"accepted":true,"result":"retried"}`+"\n")
+					return err
+				})
+				if tc.reply == "" {
+					return nil
+				}
+				_, err := io.WriteString(conn, tc.reply+"\n")
+				return err
+			})
+			created := core.EpochMillis()
+			request := core.SubagentToolRequest{
+				RequestID:   "original",
+				CreatedAtMs: created,
+				Action:      core.SubagentToolActionSetReviewBaseline{Commit: "abc1234"},
+			}
+			timeout := ReplyTimeout
+			if tc.name == "margin exhausted" {
+				timeout = WorkerReplyMargin
+			}
+			deadline := created + timeout.Milliseconds()
+			reply, answered, err := send(socket, &request, timeout, ProgressSilent(time.Second))
+			if workerErr := <-worker; workerErr != nil {
+				t.Fatal(workerErr)
+			}
+			_ = listener.listener.Close()
+			retryErr := <-retry
+			if !tc.retry {
+				if retryErr == nil || second.RequestID != "" {
+					t.Fatalf("unexpected replay: %+v", second)
+				}
+				if tc.reply == "" {
+					if err == nil || answered {
+						t.Fatalf("lost answer: reply=%v err=%v", reply, err)
+					}
+				} else if err != nil || !answered {
+					t.Fatalf("reply=%v answered=%v err=%v", reply, answered, err)
+				}
+				return
+			}
+			if retryErr != nil || err != nil || !answered || subagentText(reply, "result") != "retried" {
+				t.Fatalf("retry=%v reply=%v answered=%v err=%v", retryErr, reply, answered, err)
+			}
+			if first.RequestID != "original" || first.CreatedAtMs != created || first.ReplyDeadlineMs != nil ||
+				second.RequestID != first.RequestID || second.CreatedAtMs != first.CreatedAtMs ||
+				second.ReplyDeadlineMs == nil || *second.ReplyDeadlineMs != deadline {
+				t.Fatalf("first=%+v retry=%+v want deadline=%d", first, second, deadline)
+			}
+		})
+	}
+}

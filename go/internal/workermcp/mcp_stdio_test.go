@@ -236,3 +236,22 @@ func TestOnlyAnObjectIsSentAsStructuredContent(t *testing.T) {
 		}
 	}
 }
+
+func TestSubagentCancellationReachesTheRightCall(t *testing.T) {
+	const input = `{"id":1,"method":"tools/call"}
+{"method":"notifications/cancelled","params":{"requestId":1}}
+`
+	err := Serve(strings.NewReader(input), io.Discard, MCPServer{
+		Call: func(_ any, _ bool, progress *Progress) (any, bool, error) {
+			select {
+			case <-progress.ctx.Done():
+			case <-time.After(5 * time.Second):
+				t.Error("call did not receive cancellation")
+			}
+			return nil, false, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

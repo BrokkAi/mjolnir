@@ -36,7 +36,7 @@ func handbackCall(t *testing.T, endpoint *SubagentEndpoint, request core.Subagen
 	handler := subagentsServeOnce(server, endpoint)
 	go func() {
 		defer client.Close()
-		body, _ := json.Marshal(request)
+		body, _ := json.Marshal(subagentsLiveRequest(request))
 		if _, err := client.Write(append(body, '\n')); err != nil {
 			t.Error(err)
 		}

@@ -91,7 +91,7 @@ func localReportStartCall(t *testing.T, endpoint *SubagentEndpoint, request core
 		abort()
 		client.Close()
 	})
-	body, err := json.Marshal(request)
+	body, err := json.Marshal(subagentsLiveRequest(request))
 	if err != nil {
 		t.Fatal(err)
 	}

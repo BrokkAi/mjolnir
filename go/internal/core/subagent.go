@@ -684,10 +684,13 @@ const LegacyWholeVerdictFinding = "Every finding in the reviewed verdict"
 type SubagentToolRequest struct {
 	// OriginatingCommandID is stamped by the worker owner at durable
 	// admission, never trusted from MCP.
-	OriginatingCommandID *string            `json:"originating_command_id,omitempty"`
-	RequestID            string             `json:"request_id"`
-	CreatedAtMs          int64              `json:"created_at_ms"`
-	Action               SubagentToolAction `json:"action"`
+	OriginatingCommandID *string `json:"originating_command_id,omitempty"`
+	RequestID            string  `json:"request_id"`
+	CreatedAtMs          int64   `json:"created_at_ms"`
+	// ReplyDeadlineMs bounds admission on the local socket only. The
+	// worker removes it before publishing a request to the durable queue.
+	ReplyDeadlineMs *int64             `json:"reply_deadline_ms,omitempty"`
+	Action          SubagentToolAction `json:"action"`
 }
 
 func (r *SubagentToolRequest) UnmarshalJSON(data []byte) error {
@@ -695,6 +698,7 @@ func (r *SubagentToolRequest) UnmarshalJSON(data []byte) error {
 		OriginatingCommandID *string         `json:"originating_command_id,omitempty"`
 		RequestID            string          `json:"request_id"`
 		CreatedAtMs          int64           `json:"created_at_ms"`
+		ReplyDeadlineMs      *int64          `json:"reply_deadline_ms,omitempty"`
 		Action               json.RawMessage `json:"action"`
 	}
 	if err := transcriptStrictDecode(data, &v, true); err != nil {
@@ -704,7 +708,7 @@ func (r *SubagentToolRequest) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*r = SubagentToolRequest{v.OriginatingCommandID, v.RequestID, v.CreatedAtMs, action}
+	*r = SubagentToolRequest{v.OriginatingCommandID, v.RequestID, v.CreatedAtMs, v.ReplyDeadlineMs, action}
 	return nil
 }
 
