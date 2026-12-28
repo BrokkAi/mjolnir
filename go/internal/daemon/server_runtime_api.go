@@ -2564,12 +2564,7 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 		delete(byID, id)
 		obs := lifecycle[id]
 		record := obs.record
-		state, output, finished := subagentStatus(record, child.summary, starts[id], nil, obs.closeRequested, &child.progress, obs.isAutoSuspended())
-		state, output, finished = inputs.Status(id, record, struct {
-			V0 string
-			V1 *string
-			V2 bool
-		}{state, output, finished}, obs.isAutoSuspended())
+		state, output, finished := inputs.childStatus(id, obs, child.summary, starts[id], &child.progress, deliveries[id], a.accountRefusal)
 		var identity *core.SubagentFinishIdentity
 		if finished {
 			held := finishIdentity(state, output, &child.progress)
@@ -3788,7 +3783,7 @@ func statusProgress(progress *childProgress) core.Progress {
 		Answer:               progress.Answer,
 		WaitingForWorker:     waitingForWorker,
 		Failure:              failure,
-		WakeError:            progress.wakeError != nil,
+		WakeError:            progress.wakeError != nil || progress.accountHeld(),
 		ReportView:           reportView,
 	}
 }
@@ -3800,6 +3795,29 @@ func statusProgress(progress *childProgress) core.Progress {
 func finishIdentity(state string, output *string, progress *childProgress) core.SubagentFinishIdentity {
 	status := statusProgress(progress)
 	return core.FinishIdentity(state, output, &status)
+}
+
+// Queued input predicts a running child only if its wake can proceed.
+// Account holds can change without a write to the child's record or mail.
+func (i *inputProgress) childStatus(id string, obs childLifecycleObservation, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, progress *childProgress, deliveries []store.ProjectedMailboxDelivery, holds controller.AccountHolds) (string, *string, bool) {
+	auto := obs.isAutoSuspended()
+	_, pending := start.(sessionruntime.StartStatusPending)
+	_, failed := start.(sessionruntime.StartStatusFailed)
+	if !obs.closeRequested && !pending && !failed && obs.record != nil && obs.life != nil &&
+		(*obs.life == core.ChildLifeParked || *obs.life == core.ChildLifeAutoSuspended) &&
+		slices.ContainsFunc(deliveries, func(d store.ProjectedMailboxDelivery) bool { return d.WakesRecipient }) {
+		progress.memoryDependent = true
+		if reason, held := holds(obs.record.LastProfile); held {
+			progress.state = childStateFailed{state: "failed", reason: reason.English(), accountHeld: true}
+			return subagentStatus(obs.record, summary, start, nil, false, progress, auto)
+		}
+	}
+	state, output, finished := subagentStatus(obs.record, summary, start, nil, obs.closeRequested, progress, auto)
+	return i.Status(id, obs.record, struct {
+		V0 string
+		V1 *string
+		V2 bool
+	}{state, output, finished}, auto)
 }
 
 // subagentStatus classifies a child session and chooses the output its parent
@@ -3989,6 +4007,7 @@ type childStateFailed struct {
 	state           string
 	reason          string
 	providerFailure bool
+	accountHeld     bool
 }
 
 func (childStateNoFailure) isChildState()        {}
@@ -4553,6 +4572,11 @@ func markParkedObserved(entry any, observation childLifecycleObservation) {
 	}
 }
 
+func (c *childProgress) accountHeld() bool {
+	failure, ok := c.state.(childStateFailed)
+	return ok && failure.accountHeld
+}
+
 // Say in a notification or `list_agents` entry that a child whose last turn
 // failed or was interrupted can still be given work: `send_message` runs it
 // again. [`SessionState::can_receive_child_work`] decides this for every
@@ -4560,7 +4584,7 @@ func markParkedObserved(entry any, observation childLifecycleObservation) {
 // child whose login the provider refused is repaired first, so it is not
 // marked.
 func markPromptable(entry any, state string, progress *childProgress, record *core.SessionRecord, auto ...bool) {
-	if state != "failed" && state != "interrupted" {
+	if (state != "failed" && state != "interrupted") || progress.accountHeld() {
 		return
 	}
 	switch progress.state.(type) {

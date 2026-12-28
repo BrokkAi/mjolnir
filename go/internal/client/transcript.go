@@ -727,7 +727,7 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 		entry = core.ChatEntryTool(item.Position, title, &stableID, status)
 		entry.Words = words
 		if call != nil {
-			presentation := transcript.MaterializedToolCallPresentation(body.Presentation, call)
+			presentation := transcript.MaterializedToolCallPresentationWithTerminals(body.Presentation, call, terminalOutputs)
 			// Inline chat still shows the full command while the raw call is
 			// available. The materialized row stores only its label.
 			if presentation.Source.IsEmpty() {

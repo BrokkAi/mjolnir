@@ -136,6 +136,9 @@ func ReadCheckoutSource(executor CommandExecutor, path, fetchURL, dir string) (C
 	if root == "" {
 		return source, nil
 	}
+	if _, err := checkedRemoteNames(remotes); err != nil {
+		return CheckoutSource{}, err
+	}
 	source, _, err = checkoutSourceIn(executor, source, remotes, branch)
 	return source, err
 }
@@ -487,18 +490,14 @@ func checkoutSourceIn(executor CommandExecutor, source CheckoutSource, remotes [
 	if len(remotes) == 0 {
 		return source, false, nil
 	}
-	read := func(args ...string) (string, error) {
-		output, err := runCheckoutGit(executor, readCheckoutConfig, source.Git(args...))
-		return strings.TrimSpace(string(output)), err
+	read := func(args ...string) ([]byte, error) {
+		return runCheckoutGit(executor, readCheckoutConfig, source.Git(args...))
 	}
-	preferred := []string{"origin"}
-	if branch != "" {
-		tracked, err := read("config", "--default=", "--get", "branch."+branch+".remote")
-		if err != nil {
-			return CheckoutSource{}, false, err
-		}
-		preferred = []string{tracked, "origin"}
+	tracked, err := ReadTrackingRemote(branch, read)
+	if err != nil {
+		return CheckoutSource{}, false, err
 	}
+	preferred := []string{tracked, "origin"}
 	remotes = slices.Clone(remotes)
 	slices.SortStableFunc(remotes, func(a, b string) int {
 		rank := func(remote string) int {
@@ -514,7 +513,7 @@ func checkoutSourceIn(executor CommandExecutor, source CheckoutSource, remotes [
 		if err != nil {
 			return CheckoutSource{}, false, err
 		}
-		if RedactOriginCredentials(url) == source.Address {
+		if RedactOriginCredentials(GitOutputLine(string(url))) == source.Address {
 			source.Address = remote
 			return source, true, nil
 		}
@@ -524,24 +523,18 @@ func checkoutSourceIn(executor CommandExecutor, source CheckoutSource, remotes [
 
 // listedRemotes is the remotes `git remote` lists with args.
 func listedRemotes(executor CommandExecutor, args []string) ([]string, error) {
-	listed, err := checkoutGitOutput(executor, slices.Concat(args, []string{"remote"}))
+	listed, err := checkoutGit(executor, readCheckoutConfig, slices.Concat(args, []string{"remote"}))
 	if err != nil {
 		return nil, err
 	}
-	var remotes []string
-	for _, remote := range strings.Split(listed, "\n") {
-		if remote = strings.TrimRight(remote, "\r"); remote != "" {
-			remotes = append(remotes, remote)
-		}
-	}
-	return remotes, nil
+	return ParseRemoteNames(string(listed))
 }
 
-// checkoutGitOutput runs `git args` and returns its trimmed output, which
+// checkoutGitOutput runs `git args` and returns its one output line, which
 // can hold credentials; an error when Git fails.
 func checkoutGitOutput(executor CommandExecutor, args []string) (string, error) {
 	output, err := checkoutGit(executor, readCheckoutConfig, args)
-	return strings.TrimSpace(string(output)), err
+	return GitOutputLine(string(output)), err
 }
 
 const (

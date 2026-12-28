@@ -544,23 +544,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				case server.ControllerActionCancel:
-					var outcome server.ActionOutcome
-					cancelled, err := daemonRuntime.cancelLifecycleOrDormantMove(ctx, action.SessionID)
-					switch {
-					case err != nil:
-						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(errorChainText(err))}
-					case cancelled == cancelLifecycleOutcomeCancelledActive ||
-						cancelled == cancelLifecycleOutcomeStartedDormantCancel ||
-						cancelled == cancelLifecycleOutcomeCompletingDispatchReleased:
-						outcome = server.AcceptedOutcome()
-					case requestPhoneActionCancellation(action.SessionID, actionSessions, actionCancellations):
-						outcome = server.AcceptedOutcome()
-					default:
-						outcome = server.ActionOutcomeNotCancellable{}
-					}
-					if !request.Reply.Send(outcome) {
-						slog.Debug("phone cancellation reply dropped after client disconnect", "session_id", action.SessionID)
-					}
+					daemonRuntime.cancelPhoneAction(ctx, action.SessionID, request.Reply, actionSessions, actionCancellations)
 					runtime.Gosched()
 					continue
 				case server.ControllerActionSuspend:

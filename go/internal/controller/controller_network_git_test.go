@@ -80,6 +80,23 @@ func networkGitChecked(t *testing.T, executor core.CommandExecutor, directory st
 	return strings.TrimSpace(string(output.Stdout))
 }
 
+func TestHistoryCutoffRejectsRemoteWhitespaceBeforeRemovingOrigin(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "session1")
+	executor := core.ProcessExecutor{}
+	networkGitChecked(t, executor, filepath.Dir(dir), "init", "-q", dir)
+	networkGitChecked(t, executor, dir, "remote", "add", "origin", "origin.git")
+	networkGitChecked(t, executor, dir, "remote", "add", "origin\u00a0", "other.git")
+
+	_, checked, _ := networkGitRunners(executor, networkGitLocalBare(dir), "session1", dir, core.SshTrafficClassControl, "verify workspace history cutoff")
+	if err := configureWorkspaceWithoutOrigin(checked, nil, "HEAD"); err == nil {
+		t.Fatal("expected refusal for remote with trailing whitespace")
+	}
+	if got, err := checked([]string{"remote", "get-url", "origin"}); err != nil || got != "origin.git" {
+		t.Fatalf("expected unchanged origin, got %q, %v", got, err)
+	}
+}
+
 func TestResumeCloneUsesArchivedDestinationsAndRejectsLegacyProvenance(t *testing.T) {
 	root := t.TempDir()
 	sessionID := "11111111-1111-4111-8111-111111111111"
@@ -1625,5 +1642,25 @@ func TestNetworkGitRedactsOriginDiagnostics(t *testing.T) {
 	_, err := network([]string{"fetch", "origin"})
 	if err == nil || strings.Contains(err.Error(), "access_token") || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("fetch error = %v", err)
+	}
+}
+
+func TestCheckoutHistoryRemoteRedactsConfigFailure(t *testing.T) {
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch args := strings.Join(command.Args, " "); {
+		case strings.HasSuffix(args, " remote"):
+			return core.CommandOutput{Stdout: []byte("origin\n")}, nil
+		case strings.HasSuffix(args, " branch --show-current"):
+			return core.CommandOutput{Stdout: []byte("main\n")}, nil
+		case strings.HasSuffix(args, " config --default= --get branch.main.remote"):
+			return core.CommandOutput{Status: 128, Stderr: []byte("fatal: bad config for https://user:fake-secret@example.test/repo.git\n")}, nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command: %s", args)
+		}
+	}}
+	checkout := core.ManagedWorktree{SourceRepository: t.TempDir(), Target: core.ManagedWorktreeTargetLocal{}}
+	_, _, err := checkoutHistoryRemote(executor, &checkout, "")
+	if err == nil || !strings.Contains(err.Error(), "bad config") || strings.Contains(err.Error(), "fake-secret") {
+		t.Fatalf("expected redacted config diagnostic, got %v", err)
 	}
 }

@@ -1446,6 +1446,18 @@ func stashHasUntracked(runner GitCommandRunner, checkout string, oid string) (bo
 	return len(strings.Fields(parents)) > 3, nil
 }
 
+func trackedStashes(runner GitCommandRunner, checkout string, originalStash []SnapshotStashEntry) ([]SnapshotStashEntry, error) {
+	stash := make([]SnapshotStashEntry, 0, len(originalStash))
+	for _, entry := range originalStash {
+		tracked, err := trackedStash(runner, checkout, entry)
+		if err != nil {
+			return nil, err
+		}
+		stash = append(stash, tracked)
+	}
+	return stash, nil
+}
+
 // trackedStash rebuilds a stash whose third parent contains untracked files
 // from only its tracked tree and index parents, using the shared internal
 // identity and original message.
@@ -2137,6 +2149,15 @@ func conflictNotice(paths []string) string {
 type savedOperations struct {
 	operations  []GitOperation
 	autostashes []SnapshotStashEntry
+}
+
+// detectAndAdd is for readers without an operation from the inventory.
+func (s *savedOperations) detectAndAdd(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
+	op, err := operation(runner, checkout, key)
+	if err != nil {
+		return nil, err
+	}
+	return op, s.add(runner, checkout, op)
 }
 
 // add records the operation in progress in checkout, if any, and the edits Git
@@ -3438,6 +3459,72 @@ func revisionInput(tips []string, exclusions []string) []byte {
 	return input.Bytes()
 }
 
+// snapshotTips supplies the roots for both the snapshot pack and its previews.
+func snapshotTips(head SnapshotHead, refs map[string]string, stash []SnapshotStashEntry, working *string, worktrees []SnapshotWorktree) []string {
+	tips := append(slices.Collect(maps.Values(refs)), head.Commit)
+	for _, entry := range stash {
+		tips = append(tips, entry.Commit)
+	}
+	if working != nil {
+		tips = append(tips, *working)
+	}
+	for _, tree := range worktrees {
+		tips = append(tips, tree.Head.Commit)
+		if tree.WorkingState != nil {
+			tips = append(tips, *tree.WorkingState)
+		}
+	}
+	return tips
+}
+
+// committedTips includes the saved stash stack but no synthetic working
+// state. An operation can hold an autostash outside that stack.
+func (cut PinnedWorkspaceCut) committedTips(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, refs map[string]string) ([]string, bool, error) {
+	original, err := selectedStash(runner, checkout, ownership)
+	if err != nil {
+		return nil, false, err
+	}
+	stash, err := trackedStashes(runner, checkout, original)
+	if err != nil {
+		return nil, false, err
+	}
+	var operations savedOperations
+	if _, err := operations.detectAndAdd(runner, checkout, CheckoutKey{}); err != nil {
+		return nil, false, err
+	}
+	worktrees := make([]SnapshotWorktree, len(cut.Worktrees))
+	if err := cut.eachWorktree(func(i int, tree PinnedWorktree) error {
+		worktrees[i].Head = tree.Head
+		_, err := operations.detectAndAdd(runner, tree.sourceDirectory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		return err
+	}); err != nil {
+		return nil, false, err
+	}
+	stash = operations.addTo(stash)
+	return savedTips(snapshotTips(cut.Head, refs, stash, nil, worktrees)), len(operations.operations) > 0, nil
+}
+
+// PreviewSnapshotHistory reads the displayed HEAD and the commits outside
+// origin's branches from one cut. Without known origin branches the count
+// is unreported. Like EstimateDelta, it may write unreferenced stash objects.
+func PreviewSnapshotHistory(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, origin []string) (SnapshotHead, uint64, error) {
+	cut, err := PinWorkspaceCut(runner, checkout, ownership)
+	if err != nil || len(origin) == 0 {
+		return cut.Head, 0, err
+	}
+	refs, err := selectedRefs(runner, checkout, cut, ownership)
+	if err != nil {
+		return SnapshotHead{}, 0, err
+	}
+	tips, _, err := cut.committedTips(runner, checkout, ownership, refs)
+	if err != nil || len(tips) == 0 {
+		return cut.Head, 0, err
+	}
+	revisions := gitRevisions{tips: tips, exclusions: origin}
+	count, err := revisions.count(runner, checkout, "count commits outside origin")
+	return cut.Head, count, err
+}
+
 // savedTips are tips in order, each once, without the one an unborn HEAD lacks.
 func savedTips(tips []string) []string {
 	tips = slices.Compact(slices.Sorted(slices.Values(tips)))
@@ -3601,23 +3688,10 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	committed := slices.Collect(maps.Values(refs))
-	committed = append(committed, cut.Head.Commit)
-	for _, tree := range cut.Worktrees {
-		committed = append(committed, tree.Head.Commit)
-	}
-	stash, err := selectedStash(runner, checkout, ownership)
+	committed, operationInProgress, err := cut.committedTips(runner, checkout, ownership, refs)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	for _, entry := range stash {
-		tracked, err := trackedStash(runner, checkout, entry)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		committed = append(committed, tracked.Commit)
-	}
-	committed = savedTips(committed)
 	temp, err := os.MkdirTemp("", ".tmp")
 	if err != nil {
 		return DeltaEstimate{}, fmt.Errorf("create Git delta estimate directory: %w", err)
@@ -3640,10 +3714,8 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		return DeltaEstimate{}, err
 	}
 	stale := exclusions.stale || inventory.RemoteRefsStale
-	operationInProgress := inventory.Operation != nil
 	for _, nested := range inventory.Worktrees {
 		stale = stale || nested.Inventory.RemoteRefsStale
-		operationInProgress = operationInProgress || nested.Inventory.Operation != nil
 	}
 	if operationInProgress {
 		return DeltaEstimate{CommittedBytes: committedBytes, RemoteRefsStale: stale}, nil
@@ -4073,13 +4145,9 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	stash := make([]SnapshotStashEntry, 0, len(originalStash))
-	for _, entry := range originalStash {
-		tracked, err := trackedStash(runner, checkout, entry)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		stash = append(stash, tracked)
+	stash, err := trackedStashes(runner, checkout, originalStash)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
 	}
 	var exclusions originExclusions
 	if historyCutoff {
@@ -4166,11 +4234,8 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	var operations savedOperations
-	inProgress, err := operation(runner, checkout, CheckoutKey{})
+	inProgress, err := operations.detectAndAdd(runner, checkout, CheckoutKey{})
 	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	if err := operations.add(runner, checkout, inProgress); err != nil {
 		return WorkspaceSnapshot{}, err
 	}
 	working, conflicts, err := workingState(runner, checkout)
@@ -4181,11 +4246,8 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	worktrees := []SnapshotWorktree{}
 	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		directory := tree.sourceDirectory
-		treeOperation, err := operation(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
+		treeOperation, err := operations.detectAndAdd(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
 		if err != nil {
-			return err
-		}
-		if err := operations.add(runner, directory, treeOperation); err != nil {
 			return err
 		}
 		state, treeConflicts, err := workingState(runner, directory)
@@ -4247,22 +4309,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	}
 	stash = operations.addTo(stash)
 	notices = append(notices, operations.notices(skipped)...)
-	tips := []string{cut.Head.Commit}
-	for _, name := range slices.Sorted(maps.Keys(refs)) {
-		tips = append(tips, refs[name])
-	}
-	for _, entry := range stash {
-		tips = append(tips, entry.Commit)
-	}
-	if working != nil {
-		tips = append(tips, *working)
-	}
-	for _, tree := range worktrees {
-		tips = append(tips, tree.Head.Commit)
-		if tree.WorkingState != nil {
-			tips = append(tips, *tree.WorkingState)
-		}
-	}
+	tips := snapshotTips(cut.Head, refs, stash, working, worktrees)
 	prerequisites, err := packPrerequisites(runner, checkout, tips, exclusions.objects)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
@@ -4557,13 +4604,9 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			return WorkspaceSnapshot{}, err
 		}
 	}
-	stash := make([]SnapshotStashEntry, 0, len(originalStash))
-	for _, entry := range originalStash {
-		tracked, err := trackedStash(runner, checkout, entry)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		stash = append(stash, tracked)
+	stash, err := trackedStashes(runner, checkout, originalStash)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
 	}
 	var operations savedOperations
 	if err := operations.add(runner, checkout, inventory.Operation); err != nil {
@@ -4577,13 +4620,6 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	head, err := headForWorkingState(runner, checkout, cut.Head, working)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
-	}
-	tips := []string{head.Commit}
-	for _, name := range slices.Sorted(maps.Keys(refs)) {
-		tips = append(tips, refs[name])
-	}
-	if working != nil {
-		tips = append(tips, *working)
 	}
 	worktrees := []SnapshotWorktree{}
 	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
@@ -4608,10 +4644,6 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		treeHead, err := headForWorkingState(runner, directory, tree.Head, state)
 		if err != nil {
 			return err
-		}
-		tips = append(tips, treeHead.Commit)
-		if state != nil {
-			tips = append(tips, *state)
 		}
 		uncommitted := state != nil || own.Operation != nil || len(treeConflicts) > 0
 		if !uncommitted {
@@ -4641,9 +4673,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	}
 	stash = operations.addTo(stash)
 	notices = append(notices, operations.notices(false)...)
-	for _, entry := range stash {
-		tips = append(tips, entry.Commit)
-	}
+	tips := snapshotTips(head, refs, stash, working, worktrees)
 	prerequisites, err := packPrerequisites(runner, checkout, tips, exclusions.objects)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
@@ -6173,8 +6203,8 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 // SettleRecordedOrigin gives the clone at destination the origin a snapshot
 // recorded, and reports whether it replaced the clone's own. Capture saves
 // the origin with credentials redacted; the seed keeps its URL as
-// configured. Both are compared redacted, so an unchanged origin keeps the
-// seed's credentialed URL and its push settings. A seed that fetches origin
+// configured. Keep an exact match or a seed whose redacted URL matches the
+// recording, including its push settings. A seed that fetches origin
 // settles it first, so it fetches the session's origin (#3335).
 func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded RecordedOrigin) (bool, error) {
 	origin := recorded.URL()
@@ -6183,6 +6213,9 @@ func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded 
 		return false, err
 	}
 	if seeded != nil {
+		if *seeded == origin {
+			return false, nil
+		}
 		redacted, err := redactSnapshotURL(*seeded)
 		if err != nil {
 			return false, err

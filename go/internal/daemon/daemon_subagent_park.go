@@ -389,8 +389,23 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 		if err != nil {
 			return nil, err
 		}
-		if session := loaded.State.Sessions.GetShared(t.sessionID); session == nil || session.State != core.SessionStateParked {
+		session := loaded.State.Sessions.GetShared(t.sessionID)
+		if session == nil || session.State != core.SessionStateParked {
 			return nil, nil
+		}
+		// Registration now excludes a competing Move. Check the current
+		// profile before even starting a parked container.
+		holds := t.state.accountHolds()
+		if t.parkedResume != nil {
+			move, err := store.LoadMoveOperation(t.sessionID)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateParkedResumeRequest(*t.parkedResume, session, move, holds); err != nil {
+				return nil, controller.WakeRefusal{Err: err}
+			}
+		} else if err := holds.Refusal(session.LastProfile); err != nil {
+			return nil, controller.WakeRefusal{Err: err}
 		}
 		// Start the command deadline after the wait. Transfers remain untimed (#1571).
 		return prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, cancelled, timeout, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
@@ -571,7 +586,7 @@ func unparkWork(ctx context.Context, state *RuntimeState, sessionID string, cont
 		return nil, err
 	}
 	accept := func() { state.acceptWake(sessionID) }
-	if err := loaded.UnparkSession(ctx, &sessionAdmission, sessionID, nil, accept, &executor, prepared); err != nil {
+	if err := loaded.UnparkSession(ctx, &sessionAdmission, sessionID, nil, accept, &executor, prepared, state.accountHolds()); err != nil {
 		return nil, err
 	}
 	// A session that something else has started needs no launch.

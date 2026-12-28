@@ -380,32 +380,21 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 	if err := ctx.Err(); err != nil {
 		return startedLifecycle{}, err
 	}
-	parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
-		return owner.parkedForResume(request.SessionID)
-	})
+	parked, err := r.parkedForResume(request.SessionID, func(*core.SessionRecord) client.ResumeSessionRequest { return request })
+	if err != nil {
+		return startedLifecycle{}, err
+	}
 	if parked != nil {
-		// Everything a resume would restore is still in place, and a parked
-		// worker had nothing queued, so starting the worker is the whole resume.
-		if err := validateParkedResumeRequest(request, parked); err != nil {
-			return startedLifecycle{}, err
-		}
-		// The wake starts the parked target before it holds the session, so
-		// a held account is refused here, before anything starts.
-		if err := r.refuseHeldAccount(ctx, parked.LastProfile); err != nil {
-			return startedLifecycle{}, err
-		}
 		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, lifecycleStart{
-			origin:  core.LifecycleOriginAutomatic,
-			control: &control,
-			phase:   lifecyclePhaseExecuting{},
+			origin:       core.LifecycleOriginAutomatic,
+			control:      &control,
+			phase:        lifecyclePhaseExecuting{},
+			parkedResume: &request,
 		}, nil, admissionModeReplay, false, unparkWork)
 	}
 	return r.startResumeSessionWithParent(ctx, request, control, false)
 }
 
-// refuseHeldAccount refuses a request that would launch profileID while its
-// account is held (controller.AccountHolds). Only a request a person makes
-// asks: recovery of accepted work and automatic wakes do not come here.
 func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) error {
 	_, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, r.accountHolds().Refusal(profileID)
@@ -413,24 +402,43 @@ func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) 
 	return err
 }
 
-// parkedForResume is the record of a top-level session that Resume wakes
-// where it is instead of restoring it, or nil. A parked sub-agent, or a parked
-// session whose close is in flight, takes the ordinary Resume.
-func (r *runtimeStateOwner) parkedForResume(sessionID string) *core.SessionRecord {
-	record, _, waking := r.unparkable(sessionID)
-	if !waking || r.controller().State.Subagents.ContainsKey(sessionID) {
-		return nil
+// parkedForResume takes the top-level wake and Move from one publication.
+// A close or a parked sub-agent takes ordinary Resume. Joining an existing
+// wake does not decide whether to launch again.
+func (r *RuntimeState) parkedForResume(sessionID string, asked func(*core.SessionRecord) client.ResumeSessionRequest) (*core.SessionRecord, error) {
+	var move *core.MoveOperation
+	var joining bool
+	record := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
+		record, _, waking := owner.unparkable(sessionID)
+		if !waking || owner.controller().State.Subagents.ContainsKey(sessionID) {
+			return nil
+		}
+		if current := owner.committed(); current != nil {
+			move = current.Moves.GetShared(sessionID)
+		}
+		active := owner.lifecycle[sessionID]
+		joining = active != nil && active.kind == lifecycleKindUnpark && active.isJoinable()
+		return &record
+	})
+	if record == nil {
+		return nil, nil
 	}
-	return &record
+	if joining {
+		return record, validateParkedResumeRequest(asked(record), record, nil, nil)
+	}
+	return record, validateParkedResumeRequest(asked(record), record, move, r.accountHolds())
 }
 
-// validateParkedResumeRequest refuses a request that would move a session
-// Resume only wakes (parkedForResume).
-func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
+// A new parked Resume preserves a failed Move's source for retry. Input
+// can still put it back into service and release the old capture (#2353).
+func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord, move *core.MoveOperation, holds controller.AccountHolds) error {
 	if !keepsPlacement(request, record) {
 		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
 	}
-	return nil
+	if err := controller.ValidateResumeMove(move); err != nil {
+		return err
+	}
+	return holds.Refusal(record.LastProfile)
 }
 
 // keepsPlacement is whether the request leaves the session where record has it.

@@ -769,7 +769,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	// with the same rules, so Git rewrites it once, as a fetch does. Both
 	// run in `/`, so no repository around the working directory adds rules
 	// of its own; the URL is absolute.
-	rules, seeds, err := restoreOriginRewriteRules(executor, destination, worktree.SourceRepository, configured.objectFormat, local.Origin.URL)
+	rules, err := restoreOriginRewriteRules(executor, destination, worktree.SourceRepository, configured.objectFormat, local.Origin.URL)
 	if err != nil {
 		return err
 	}
@@ -795,7 +795,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	}
 	objects := local.Origin.Path
 	if effective != local.Origin.URL {
-		if err := checkRewrittenOrigin(executor, worktree, destination, local.Origin.URL, configured.value, effective, seeds); err != nil {
+		if err := checkRewrittenOrigin(executor, worktree, destination, local.Origin.URL, configured.value, effective); err != nil {
 			return err
 		}
 		objects = effective
@@ -886,18 +886,17 @@ func (g managedTargetGit) Run(repository string, command *checkpoint.GitCommand)
 
 // restoreOriginRewriteRules are the `-c` arguments that give a Git command on
 // target the url.*.insteadOf rules for url that a clone restored from a
-// snapshot of objectFormat copies from source, the project's checkout, and
-// whether the checkout seeds that clone at all (snapshotCloneSeedsFromSource).
+// snapshot of objectFormat copies from the project checkout.
 // The arguments follow the user's and the system's rules, as the clone's own
 // configuration file does, so Git reads all of them in the clone's order.
-func restoreOriginRewriteRules(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string, url string) ([]string, bool, error) {
+func restoreOriginRewriteRules(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string, url string) ([]string, error) {
 	seeds, err := snapshotCloneSeedsFromSource(executor, target, source, objectFormat)
 	if err != nil || !seeds {
-		return nil, false, err
+		return nil, err
 	}
 	preferences, err := cloneLocalPreferences(executor, target, source)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	// Git groups insteadOf values by the URL they stand for, in the order
 	// each URL first appears, and takes the first group with the longest
@@ -933,31 +932,25 @@ func restoreOriginRewriteRules(executor core.CommandExecutor, target core.Manage
 		// is kept off the command line, which other users of the host can
 		// read. Neither is printed.
 		if strings.Contains(base, "=") {
-			return nil, false, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with '=', which this check cannot pass to Git; use --without-checkpoint or destroy")
+			return nil, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with '=', which this check cannot pass to Git; use --without-checkpoint or destroy")
 		}
 		if core.OriginContainsCredentials(base) {
-			return nil, false, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with credentials, which this check does not pass to Git; use --without-checkpoint or destroy")
+			return nil, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with credentials, which this check does not pass to Git; use --without-checkpoint or destroy")
 		}
 		for _, value := range values[base] {
 			rules = append(rules, "-c", "url."+base+".insteadof="+value)
 		}
 	}
-	return rules, true, nil
+	return rules, nil
 }
 
 // checkRewrittenOrigin refuses a rewrite of a local checkpoint origin that
 // this check cannot follow the way the restore will. url is the recorded
 // origin as Git receives it, recorded as written, and effective what Git
-// rewrites url to; seeds is whether the project's checkout seeds the
-// restored clone. The rewritten URL is never named: it can hold credentials.
-func checkRewrittenOrigin(executor core.CommandExecutor, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, url string, recorded string, effective string, seeds bool) error {
+// rewrites url to. The rewritten URL is never named because it can hold credentials.
+func checkRewrittenOrigin(executor core.CommandExecutor, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, url string, recorded string, effective string) error {
 	notChecked := func(why string) error {
 		return fmt.Errorf("a url.*.insteadOf rule rewrites checkpoint source %s, and %s; use --without-checkpoint or destroy", url, why)
-	}
-	// Without a seed the restore runs `git clone` on the recorded path,
-	// which Git reads as written, before any rewrite, when it has no `:`.
-	if !seeds {
-		return notChecked("the restore clones it without the project's checkout")
 	}
 	// A relative legacy origin is anchored at the checkout, which a
 	// legacy worktree's restore moves, so a rule may match only one of
