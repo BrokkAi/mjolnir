@@ -377,7 +377,7 @@ func inlineToolRows(entry *core.ChatEntry, width int, outputLines int, copies *[
 	presentation := entry.ToolPresentation
 	var source string
 	if presentation == nil {
-		source = transcript.ToolDisplayTitle(entry.Text)
+		source = entryDisplayText(entry, client.TranscriptRenderModeRaw)
 	} else {
 		source = presentation.Source.Text()
 	}
@@ -592,7 +592,10 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 // entryDisclosures are the entry's disclosures as this terminal's reader is
 // shown them.
 func entryDisclosures(entry *core.ChatEntry) []client.TranscriptDisclosure {
-	disclosures := client.TranscriptDisclosures(entry.Role, rustStrLines(entry.Text), entry.Words)
+	if entry.Role != core.ChatRoleSystem {
+		return nil
+	}
+	disclosures := client.TranscriptDisclosures(entry.Role, rustStrLines(entryDisplayText(entry, client.TranscriptRenderModeRich)), entry.Words)
 	for i, disclosure := range disclosures {
 		disclosures[i] = disclosure.In(l10n.Current())
 	}
@@ -838,7 +841,7 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 	}
 
 	if expandedTool && mode == client.TranscriptRenderModeRich && entry.Role == core.ChatRoleTool {
-		title := transcript.ToolDisplayTitle(entry.Text)
+		title := entryDisplayText(entry, client.TranscriptRenderModeRaw)
 		// A shell command the title already shows, once the terminal sanitizer
 		// has treated both alike (CRLF and LF compare equal), is not repeated
 		// as an input argument.
@@ -991,6 +994,14 @@ func toolInputPretty(input json.RawMessage) string {
 	return pretty.String()
 }
 
+func entryDisplayText(entry *core.ChatEntry, mode client.TranscriptRenderMode) string {
+	text := client.EntryTextIn(entry, mode, l10n.Current())
+	if entry.Role == core.ChatRoleTool && (mode == client.TranscriptRenderModeRaw || entry.ToolSummary == nil) {
+		return transcript.ToolDisplayTitle(text)
+	}
+	return text
+}
+
 // entryBodySource is the text an entry's body is drawn from. Plans and
 // opened tool calls draw their own bodies and do not use it.
 func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode) string {
@@ -1002,27 +1013,12 @@ func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode) st
 	if mode == client.TranscriptRenderModeRaw && entry.ToolError != nil {
 		details = append(details, l10n.T("Error")+"\n"+core.SanitizeTerminalText(*entry.ToolError))
 	}
-	text := entry.Text
-	if entry.Role == core.ChatRoleTool {
-		text = transcript.ToolDisplayTitle(entry.Text)
-	}
-	var source string
+	source := entryDisplayText(entry, mode)
 	switch {
 	case mode == client.TranscriptRenderModeRaw && len(details) > 0:
-		source = text + "\n" + strings.Join(details, "\n")
+		source += "\n" + strings.Join(details, "\n")
 	case mode == client.TranscriptRenderModeRich && len(entry.ToolDiffstats) > 0:
-		summary := text
-		if entry.ToolSummary != nil {
-			summary = *entry.ToolSummary
-		}
-		source = summary + "\n" + strings.Join(entry.ToolDiffstats, "\n")
-	case mode == client.TranscriptRenderModeRich && entry.Role == core.ChatRoleTool:
-		source = text
-		if entry.ToolSummary != nil {
-			source = *entry.ToolSummary
-		}
-	default:
-		source = text
+		source += "\n" + strings.Join(entry.ToolDiffstats, "\n")
 	}
 	if entry.LeadingOmitted {
 		source = l10n.T("[… earlier content omitted …]") + "\n" + source

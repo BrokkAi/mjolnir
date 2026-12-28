@@ -1510,10 +1510,10 @@ type ChatEntry struct {
 	// (ToolSummary when set, otherwise Text). For a failed command it holds
 	// only the start the browser's clipped line shows. It is never sent.
 	Words *l10n.Message `json:"-"`
-	// LastLineWords is the words of Text's last line when Mjolnir wrote that
-	// line (how a terminal ended), so a reader of another language has that
-	// line worded without the output above it being kept twice. Never sent.
-	LastLineWords *l10n.Message `json:"-"`
+	// TerminalWords is the final status line of standalone output, or the
+	// output to append to a failed command's title (Raw) or summary (Rich).
+	// The latter is kept once, separate from the clipped browser words.
+	TerminalWords *l10n.Message `json:"-"`
 	// ToolPresentation is the selected bounded source retained so partial
 	// ACP updates can preserve a raw-command-derived summary without
 	// retaining arbitrary raw JSON.
@@ -1620,12 +1620,18 @@ func ChatEntryReceivedMessage(seq uint64, event *MailboxEvent) ChatEntry {
 }
 
 // ChatEntryDecisionResponse builds the expanded transcript receipt for a
-// decision response: a user entry carrying the readable text in this process's
-// language, with the message identity and the incoming event preserved, so
+// decision response: a user entry carrying the receipt's words,
+// with the message identity and the incoming event preserved, so
 // reuse matching and the browser's stable id keep working exactly as they do
 // for received messages.
 func ChatEntryDecisionResponse(seq uint64, event *MailboxEvent) ChatEntry {
-	entry := ChatEntryPlain(seq, ChatRoleUser, FormatDecisionResponseTranscriptText(event, l10n.Current()))
+	var entry ChatEntry
+	if words := DecisionResponseWords(event); words != nil {
+		entry = ChatEntryWorded(seq, ChatRoleUser, *words)
+	} else {
+		text, _ := event.MessageText()
+		entry = ChatEntryPlain(seq, ChatRoleUser, text)
+	}
 	id := MessageItemID(event.Key)
 	entry.MessageID = &id
 	incoming := *event
@@ -1760,6 +1766,14 @@ func ChatEntryPlain(seq uint64, role ChatRole, text string) ChatEntry {
 		ToolLocations: []string{},
 		Plan:          []PlanLine{},
 	}
+}
+
+// ChatEntryWorded keeps Mjolnir's words for the reader alongside the
+// English text used for storage and by readers without a localizer.
+func ChatEntryWorded(seq uint64, role ChatRole, words l10n.Message) ChatEntry {
+	entry := ChatEntryPlain(seq, role, words.English())
+	entry.Words = &words
+	return entry
 }
 
 // ChatEntryTool builds a tool entry, sanitizing its title.

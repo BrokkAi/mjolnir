@@ -24,6 +24,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -269,6 +270,65 @@ func TestACleanlyExitedStandaloneTerminalItemRendersOnlyInRawMode(t *testing.T) 
 	}
 	if !shows(raw, "exited 0") {
 		t.Fatalf("raw rows keep how the terminal ended: %#v", raw)
+	}
+}
+
+func TestConversationRowsFollowLanguageChanges(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
+	session := fallbackTerminalSession(t, terminalRecord(transcriptPtr(uint32(3)), nil))
+	notice := l10n.Msg("Settings")
+	event := core.DecisionResponseMailboxEvent(core.DecisionCard{DecisionID: "ship", Headline: "Publish?"}, core.DecisionResponseKindDismiss, "", "", 900)
+	session.Transcript = append(session.Transcript,
+		terminalOutputItem(2, terminalRecord(transcriptPtr(uint32(7)), nil)),
+		&core.TranscriptItem{Position: 3, StableID: "system:3", Body: core.TranscriptBodySystem{Text: notice.English(), Words: &notice}},
+		&core.TranscriptItem{Position: 4, StableID: "user:4", Body: core.TranscriptBodyUser{
+			Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"Settings"}`)}, Words: &notice,
+		}},
+		&core.TranscriptItem{Position: 5, StableID: core.MessageItemID(event.Key), Body: core.TranscriptBodyMessage{Event: &event}},
+	)
+	chat := ChatStateFromMaterialized(session, nil, nil)
+	for _, mode := range []client.TranscriptRenderMode{client.TranscriptRenderModeRich, client.TranscriptRenderModeRaw} {
+		chat.renderMode = mode
+		for _, lang := range []string{"en", "fr", "en"} {
+			l10n.Configure(lang)
+			rows := strings.Join(transcriptText(chat, 100), "\n")
+			for _, want := range []string{l10n.F("exited %d", 3), l10n.F("exited %d", 7), strings.SplitN(core.FormatDecisionResponseTranscriptText(&event, l10n.Current()), "\n", 2)[0]} {
+				if !strings.Contains(rows, want) {
+					t.Errorf("%v in %s missing %q in %q", mode, lang, want, rows)
+				}
+			}
+			if strings.Count(rows, notice.In(l10n.Current())) != 2 {
+				t.Errorf("%v in %s should word both the reply and notice in %q", mode, lang, rows)
+			}
+		}
+	}
+}
+
+func TestConversationHelpAndInvalidCallFollowLanguageChanges(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
+	session := core.MaterializedSessionEmpty("invalid")
+	session.Transcript = []*core.TranscriptItem{{
+		StableID: "tool:bad", Position: 1,
+		Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"title":123}`))},
+	}}
+	chat := ChatStateFromMaterialized(&session, nil, nil)
+	chat.showHelp()
+	for _, layout := range []core.ToolOutput{core.ToolOutputGrouped, core.ToolOutputInline} {
+		chat.toolDisplay.Layout = layout
+		for _, test := range []struct{ language, title, heading string }{
+			{"fr", "[appel d'outil invalide]", "Commandes disponibles"},
+			{"en", "[invalid tool call]", "Available commands"},
+		} {
+			l10n.Configure(test.language)
+			rows := strings.Join(transcriptText(chat, 120), "\n")
+			for _, want := range []string{test.title, test.heading, l10n.T("show available Mjolnir and agent commands")} {
+				if !strings.Contains(rows, want) {
+					t.Errorf("%s in %s missing %q in %q", layout, test.language, want, rows)
+				}
+			}
+		}
 	}
 }
 
