@@ -377,3 +377,127 @@ func TestSubmittedResumeOrigin(t *testing.T) {
 		})
 	}
 }
+
+func resumeOriginWithConfig(t *testing.T, session core.SessionRecord, cfg core.Config, replacement string, submit bool) *DashboardState {
+	t.Helper()
+	d := dashboardWithSession(session)
+	d.SetConfig(cfg)
+	launch := resumeLaunch(t, pressResume(t, d))
+	d.ShowRepositoryOriginDialog(session.ID, "hel", "b41dc78", "old", "configured", launch)
+	d.HandlePaste(replacement)
+	if submit {
+		if _, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionReplaceResumeRepositoryOrigin); !ok {
+			t.Fatal("replacement not submitted")
+		}
+	}
+	return d
+}
+
+func TestResumeOriginUnrelatedProjectChanges(t *testing.T) {
+	for _, state := range []string{"editable", "submitted"} {
+		for _, change := range []string{"edit", "add", "delete", "pinned", "pinned merged ID"} {
+			t.Run(state+"/"+change, func(t *testing.T) {
+				session := stoppedSession()
+				before, after := config(), config()
+				other := func() core.ProjectBundle {
+					return core.ProjectBundle{PrimaryRepo: "other", Repositories: []core.ProjectRepository{
+						{ID: "other", Destination: "other", Github: new("owner/other")},
+					}}
+				}
+				switch change {
+				case "edit":
+					before.Bundles["other"], after.Bundles["other"] = other(), other()
+					after.Bundles["other"].Repositories[0].Github = new("someone/other")
+				case "add":
+					after.Bundles["other"] = other()
+				case "delete":
+					before.Bundles["other"] = other()
+				case "pinned", "pinned merged ID":
+					session.Project = &core.ProjectBundleSnapshot{
+						Bundle:     before.Bundles["hel"],
+						Identities: map[string]core.RepositoryIdentity{"hel": core.RepositoryIdentityGithub{Owner: "BrokkAi", Repository: "hel"}},
+					}
+					if change == "pinned merged ID" {
+						session.BundleID = "merged"
+						before.Bundles["merged"], after.Bundles["merged"] = other(), other()
+						after.Bundles["merged"].Repositories[0].Github = new("someone/other")
+					}
+					after.Bundles["hel"].Repositories[0].Github = new("someone/hel")
+				}
+				submit := state == "submitted"
+				d := resumeOriginWithConfig(t, session, before, "owner/repo", submit)
+				generation := d.SessionPreflightGeneration()
+				d.SetConfig(after)
+				origin := dialogsRepositoryOrigin(t, d)
+				if origin.replacement.Value() != "owner/repo" || origin.submitting != submit || !d.LaunchCheckCurrent(generation) {
+					t.Fatal("unrelated project change disturbed the Resume origin prompt or check")
+				}
+			})
+		}
+	}
+}
+
+func TestSubmittedResumeOriginBundleChanges(t *testing.T) {
+	bundleConfig := func() core.Config {
+		cfg := config()
+		b := cfg.Bundles["hel"]
+		b.Repositories = append(b.Repositories, core.ProjectRepository{ID: "other", Destination: "other", Github: new("owner/other")})
+		cfg.Bundles["pair"] = b
+		delete(cfg.Bundles, "hel")
+		return cfg
+	}
+	for _, change := range []string{"github", "local", "other", "both", "primary", "remove", "add", "git ref", "destination", "namespace", "delete bundle", "restore bundle"} {
+		t.Run(change, func(t *testing.T) {
+			session := stoppedSession()
+			session.BundleID = "pair"
+			replacement := "owner/repo"
+			if change == "local" {
+				replacement = "/srv/repo"
+			}
+			before := bundleConfig()
+			if change == "restore bundle" {
+				delete(before.Bundles, session.BundleID)
+			}
+			d := resumeOriginWithConfig(t, session, before, replacement, true)
+			generation := d.SessionPreflightGeneration()
+			after := bundleConfig()
+			b := after.Bundles[session.BundleID]
+			a := &b.Repositories[0]
+			switch change {
+			case "github":
+				a.Github = &replacement
+			case "local":
+				a.Github, a.Local = nil, &replacement
+			case "other", "both":
+				if change == "both" {
+					a.Github = &replacement
+				}
+				b.Repositories[1].Github = new("someone/other")
+			case "primary":
+				b.PrimaryRepo = "other"
+			case "remove":
+				b.Repositories = b.Repositories[:1]
+			case "add":
+				b.Repositories = append(b.Repositories, core.ProjectRepository{ID: "third", Destination: "third", Github: new("owner/third")})
+			case "git ref":
+				a.GitRef = new("feature")
+			case "destination":
+				a.Destination = "elsewhere"
+			case "namespace":
+				a.MbxNamespace = new("owner/cache")
+			}
+			after.Bundles[session.BundleID] = b
+			if change == "delete bundle" {
+				delete(after.Bundles, session.BundleID)
+			}
+			d.SetConfig(after)
+			if change == "github" || change == "local" {
+				if !d.LaunchCheckCurrent(generation) || !dialogsRepositoryOrigin(t, d).submitting {
+					t.Fatal("own origin change retired the submission")
+				}
+			} else if d.LaunchCheckCurrent(generation) || !isMode[ModeResume](d.mode) || resumeWizard(d).step != WizardStepReview {
+				t.Fatal("bundle change should retire the submission and return to Resume review")
+			}
+		})
+	}
+}

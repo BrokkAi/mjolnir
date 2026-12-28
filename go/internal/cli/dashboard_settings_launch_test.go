@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -26,6 +27,12 @@ func TestResumeAcrossSettingsSave(t *testing.T) {
 	}
 	t.Run("replacement/own write", func(t *testing.T) { testResumeSaveOrder(t, "replacement", "feed first", "own write") })
 	for _, order := range []string{"save first", "feed first"} {
+		for _, edit := range []string{"second origin", "both origins", "first origin only"} {
+			t.Run("replacement/"+order+"/"+edit, func(t *testing.T) { testResumeSaveOrder(t, "replacement", order, edit) })
+		}
+		for _, answer := range []string{"editable", "ready", "replacement"} {
+			t.Run(answer+"/"+order+"/added project", func(t *testing.T) { testResumeSaveOrder(t, answer, order, "added project") })
+		}
 		for _, answer := range []string{"moved", "editable"} {
 			t.Run(answer+"/"+order+"/origin", func(t *testing.T) { testResumeSaveOrder(t, answer, order, "origin") })
 		}
@@ -90,11 +97,28 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	c.criticalOperations = tracker
 	c.autoAfk = &autoAfkReporter{}
 	d := c.dashboard
+	const id = "session-1"
+	record := d.SessionRecord(id)
+	if record == nil || record.Project != nil {
+		t.Fatal("expected a legacy session without a project snapshot")
+	}
+	withOrigins := func(config core.Config, first, second string) core.Config {
+		config.Bundles = maps.Clone(config.Bundles)
+		config.Bundles[record.BundleID] = core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{
+			{ID: "project", Github: &first, Destination: "project"},
+			{ID: "lib", Github: &second, Destination: "lib"},
+		}}
+		return config
+	}
+	secondChanged := edit == "second origin" || edit == "both origins"
+	heldReplacement := secondChanged || edit == "first origin only" || (edit == "added project" && answer == "replacement")
+	if heldReplacement {
+		d.SetConfig(withOrigins(*d.Config(), "owner/project", "owner/lib"))
+	}
 	c.controller.Config = *d.Config()
 	feed := settingsLaunchFeed(c)
 	initial := c.runtimeConfig.Latest()
 
-	const id = "session-1"
 	pre := startResumeCheck(t, d)
 	held := dashboardIoUpdateResumeRepositoryPreflight{generation: d.SessionPreflightGeneration(), launch: pre.Launch}
 	held.apply.preflight = core.ResumeRepositorySourcePreflightReady{}
@@ -112,6 +136,11 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 		}
 		submit := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}).(tui.DashboardActionReplaceResumeRepositoryOrigin)
 		held.submittedRepositoryID = &submit.RepositoryID
+		if secondChanged {
+			held.apply.preflight = core.ResumeRepositorySourcePreflightRepositoryMoved{Value: core.ResumeRepositorySourceMismatch{
+				SessionID: id, RepositoryID: "lib", MissingCommit: "def", ArchivedOrigin: "old", ConfiguredOrigin: "owner/lib",
+			}}
+		}
 	case "raw":
 		held.apply.preflight = core.ResumeRepositorySourcePreflightConvertingRawCheckout{Receipt: core.ResumeRepositorySourceReceipt{CheckpointSha256: "sha"}, Preview: &core.RawConversionPreview{}}
 		c.applyDashboardIoUpdate(held)
@@ -134,7 +163,13 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	switch edit {
 	case "origin":
 		ack.config = settingsProject(initial.Config, "owner/changed")
-	case "unrelated", "own write":
+	case "second origin", "both origins":
+		ack.config = withOrigins(initial.Config, "owner/project", "owner/new-lib")
+	case "added project":
+		ack.config = initial.Config
+		ack.config.Bundles = maps.Clone(initial.Config.Bundles)
+		ack.config.Bundles["extra"] = settingsProject(initial.Config, "other/project").Bundles["hel"]
+	case "unrelated", "own write", "first origin only":
 		ack.config = initial.Config
 		ack.config.Advanced.AutoAfkMinutes++
 	case "missing receipt":
@@ -163,6 +198,14 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	publish := func() {
 		next := daemonfeed.RuntimeLaunchConfig{Config: ack.config, Incarnation: initial.Incarnation, Revision: 2}
 		switch edit {
+		case "both origins", "first origin only":
+			// The watch coalesced Settings and the replacement's own write.
+			second := "owner/lib"
+			if secondChanged {
+				second = "owner/new-lib"
+			}
+			next.Config = withOrigins(ack.config, "owner/repo", second)
+			next.Revision = 3
 		case "superseded":
 			next.Config = machine("C")
 			next.Revision = 3
@@ -187,7 +230,7 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	if answer == "mount" {
 		result = dashboardIoUpdateSessionMountValidation{generation: held.generation, launch: pre.Launch}
 	}
-	if answer == "ready" || answer == "mount" || answer == "moved" {
+	if answer == "ready" || answer == "mount" || answer == "moved" || heldReplacement {
 		check(t, c.dashboardIoTx.Send(result))
 		c.drainDashboardIo()
 		if len(c.heldLaunchChecks) != 1 {
@@ -208,7 +251,7 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 		c.drainRuntimeConfig()
 		c.drainDashboardIo()
 	}
-	if answer == "replacement" {
+	if answer == "replacement" && !heldReplacement {
 		check(t, c.dashboardIoTx.Send(held))
 		c.drainDashboardIo()
 	}
@@ -230,27 +273,31 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	if _, saving := d.SavingOverWizard(); saving || len(c.pendingRuntimeUpdates) != 0 || len(c.heldLaunchChecks) != 0 {
 		t.Fatal("save or launch check still pending")
 	}
-	if answer == "editable" || answer == "moved" {
+	if secondChanged || answer == "editable" || answer == "moved" {
 		if changes.Borrow() != 0 || c.lifecycleOperations[id] != nil {
 			t.Fatal("unexpected resume")
 		}
-		if edit == "origin" {
-			if d.LaunchCheckCurrent(held.generation) || !d.LaunchCheckCurrent(d.SessionPreflightGeneration()) {
-				t.Error("expected Resume with a fresh generation")
+		if edit == "unrelated" || edit == "added project" {
+			action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if submit, ok := action.(tui.DashboardActionReplaceResumeRepositoryOrigin); !ok || submit.Replacement != "owner/repo" {
+				t.Fatalf("lost editable origin after unrelated save: %#v", action)
 			}
-			d.HandlePaste("owner/stale")
+			return
+		}
+		if d.LaunchCheckCurrent(held.generation) || !d.LaunchCheckCurrent(d.SessionPreflightGeneration()) {
+			t.Fatal("expected Resume with a fresh generation")
 		}
 		action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-		submit, ok := action.(tui.DashboardActionReplaceResumeRepositoryOrigin)
-		if edit == "origin" && ok {
-			t.Error("stale origin prompt survived Settings")
+		retry, ok := action.(tui.DashboardActionPreflightResumeRepositories)
+		if !ok {
+			t.Fatalf("expected Resume review instead of a stale origin prompt, got %T", action)
 		}
-		if edit == "unrelated" && (!ok || submit.Replacement != "owner/repo") {
-			t.Errorf("lost editable origin after unrelated save: %#v", action)
+		if launch, ok := retry.Launch.(tui.DashboardActionResumeSession); !ok || launch.SessionID != id {
+			t.Fatalf("lost original Resume: %#v", retry.Launch)
 		}
 		return
 	}
-	valid := edit == "own write" || edit == "unrelated" || edit == "reverted" || edit == "rejected" || edit == "handoff"
+	valid := edit == "added project" || edit == "first origin only" || edit == "own write" || edit == "unrelated" || edit == "reverted" || edit == "rejected" || edit == "handoff"
 	if answer == "raw" {
 		acceptRaw()
 	} else {

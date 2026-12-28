@@ -264,11 +264,50 @@ func (d *DashboardState) missingProfileLines() []string {
 
 func (d *DashboardState) reconcileResumeWizard(before wizardChoices) {
 	d.reconcileResumeDestination()
-	// A merged project can be saved under a different ID from the session's.
-	// Only repository definitions matter here, not container sizing.
-	if before.checkingRepositories && !maps.EqualFunc(before.bundles, d.config.Get().Bundles, core.ProjectBundle.SameRepositoryDefinition) {
+	mode, ok := d.mode.(ModeResume)
+	if !before.checkingRepositories || !ok || !mode.usesRepositoryPreflight() {
+		return
+	}
+	after := d.resumeProjectBundle(mode.sessionID)
+	if !sameResumeProjectBundle(before.resumeBundle, after, before.submittingOriginRepositoryID) {
 		d.RetireWizardLaunchChecks()
 	}
+}
+
+func (w *ResumeWizard) usesRepositoryPreflight() bool {
+	return !w.moving && w.source == ResumeSourceSession
+}
+
+// Use the same accepted project or legacy config entry as the daemon's
+// repository check, including after a saved project has been merged.
+func (d *DashboardState) resumeProjectBundle(sessionID string) *core.ProjectBundle {
+	if session := d.SessionRecord(sessionID); session != nil {
+		return session.ProjectBundle(d.config.Get())
+	}
+	return nil
+}
+
+func sameResumeProjectBundle(before, after *core.ProjectBundle, submittingRepositoryID string) bool {
+	if before == nil || after == nil {
+		return before == after
+	}
+	if submittingRepositoryID == "" {
+		return before.SameRepositoryDefinition(*after)
+	}
+	// The replacement publishes its own origin before CheckRemaining
+	// returns. Changes to the other sources still invalidate that result.
+	return withoutRepositoryOrigin(*before, submittingRepositoryID).SameRepositoryDefinition(
+		withoutRepositoryOrigin(*after, submittingRepositoryID))
+}
+
+func withoutRepositoryOrigin(bundle core.ProjectBundle, repositoryID string) core.ProjectBundle {
+	bundle.Repositories = slices.Clone(bundle.Repositories)
+	for i := range bundle.Repositories {
+		if repo := &bundle.Repositories[i]; repo.ID == repositoryID {
+			repo.Github, repo.Local = nil, nil
+		}
+	}
+	return bundle
 }
 
 // reconcileResumeDestination keeps an open resume wizard on the profile and
@@ -484,8 +523,8 @@ func (d *DashboardState) reconcileNewWizard(before wizardChoices) {
 		projectGone = d.reseatMissingProject(wizard, before.projects)
 		// A project can point at a different checkout under the same ID.
 		projectChanged = !core.IsBareProjectTarget(config.Targets[wizard.target]) &&
-			!reflect.DeepEqual(before.bundles[projectID], config.Bundles[projectID])
-	} else if !reflect.DeepEqual(before.bundles, config.Bundles) {
+			!reflect.DeepEqual(before.newBundles[projectID], config.Bundles[projectID])
+	} else if !reflect.DeepEqual(before.newBundles, config.Bundles) {
 		d.invalidateNewRemotePreflight(wizard)
 	}
 	changed := profileGone || resolvedStale || targetGone || projectGone || projectChanged
@@ -542,10 +581,13 @@ type wizardChoices struct {
 	// nil when no wizard is open or the target is not configured.
 	targetID string
 	target   core.TargetTemplate
-	// projects is the project list, in the order shown.
-	projects             []string
-	bundles              map[string]core.ProjectBundle
-	checkingRepositories bool
+	// New offers all projects in recency order.
+	projects   []string
+	newBundles map[string]core.ProjectBundle
+	// Resume checks one project, which can be missing from the config.
+	resumeBundle                 *core.ProjectBundle
+	checkingRepositories         bool
+	submittingOriginRepositoryID string
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
@@ -560,13 +602,26 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 			step:     wizard.Step(),
 			targetID: targetID,
 			target:   d.config.Get().Targets[targetID],
-			projects: bundleIDsByRecentCreation(d.config.Get(), d.launchRecency),
-			bundles:  d.config.Get().Bundles,
 		}
-		// A submitted replacement publishes its own origin before the
-		// remaining repositories have been checked.
-		if resume, ok := d.mode.(ModeResume); ok && !resume.moving && resume.source == ResumeSourceSession {
-			choices.checkingRepositories = d.resumePreflightInFlight() || hasOrigin && !origin.submitting
+		switch mode := d.mode.(type) {
+		case ModeNew:
+			choices.projects = bundleIDsByRecentCreation(d.config.Get(), d.launchRecency)
+			choices.newBundles = d.config.Get().Bundles
+		case ModeResume:
+			if !mode.usesRepositoryPreflight() {
+				return
+			}
+			choices.checkingRepositories = d.resumePreflightInFlight() || hasOrigin
+			if !choices.checkingRepositories {
+				return
+			}
+			if bundle := d.resumeProjectBundle(mode.sessionID); bundle != nil {
+				choices.resumeBundle = new(*bundle)
+			}
+			if hasOrigin && origin.submitting {
+				choices.submittingOriginRepositoryID = origin.repositoryID
+			}
+		default:
 		}
 	})
 	return choices
