@@ -1613,7 +1613,13 @@ func sessionTailEqual(a, b *SessionTail) bool {
 	return QuotaOptionalEqual(a.LatestUserPosition, b.LatestUserPosition) &&
 		materializedEqual(&a.Header, &b.Header) &&
 		projectionWindowEqual(&a.Window, &b.Window) &&
-		a.Items.Equal(b.Items, transcriptItemPointerEqual)
+		SessionTailItemsEqual(*a, *b)
+}
+
+// SessionTailItemsEqual compares the displayed rows independently of the
+// queue, projection window and other session metadata.
+func SessionTailItemsEqual(a, b SessionTail) bool {
+	return a.Items.Equal(b.Items, transcriptItemPointerEqual)
 }
 
 func tailKey(item *core.TranscriptItem) TailKey {

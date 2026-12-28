@@ -31,6 +31,9 @@ type ManagedSessionView struct {
 	// worker's working directory is missing. The daemon then records the
 	// session's error worded from its recovery copy. It stays in this process.
 	WorkspaceMissing bool `json:"-"`
+	// TailRevision tracks transcript row changes in the terminal feed,
+	// including presentation changes with no new relay event.
+	TailRevision uint64 `json:"-"`
 }
 
 // RelayConnectivity distinguishes a pending first report from a lost worker.

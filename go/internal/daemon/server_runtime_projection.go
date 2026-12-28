@@ -213,7 +213,7 @@ func (c *conversationProjectionDispatcher) setDisplay(display client.BrowserTool
 // A recipient rename can change an existing row without advancing the
 // sender's journal. Retire the old projector and any outstanding render.
 func (c *conversationProjectionDispatcher) enqueuePublication(old, tail *wiretypes.SessionTail) {
-	if old != nil && conversationProjectionKeyOf(&old.Header) == conversationProjectionKeyOf(&tail.Header) && !wiretypes.SessionTailEqual(old, tail) {
+	if old != nil && conversationProjectionKeyOf(&old.Header) == conversationProjectionKeyOf(&tail.Header) && !wiretypes.SessionTailItemsEqual(*old, *tail) {
 		c.forget(tail.Header.SessionID)
 	}
 	c.enqueue(tail)

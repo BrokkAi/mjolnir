@@ -205,7 +205,18 @@ func TestBrowserSendPresentationKey(t *testing.T) {
 		t.Errorf("ordinary send and result changed presentation key: %q -> %q -> %q", before, send, result)
 	}
 
-	if project(3, "completed", "Fix CI") == result {
+	renamed := project(3, "completed", "Fix CI")
+	if renamed == result {
 		t.Error("same-ordinal rename retained presentation key")
+	}
+	queued := *previous
+	queued.Header.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "follow-up", Kind: core.QueuedCommandKindPrompt{}, Content: []any{}}}
+	dispatcher.enqueuePublication(previous, &queued)
+	if _, started := dispatcher.inFlight[id]; started {
+		t.Fatal("queue-only update restarted the browser projection")
+	}
+	got, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+	if err != nil || got == nil || got.PresentationKey != renamed {
+		t.Fatalf("queue-only update did not preserve the renamed presentation: %v %v", got, err)
 	}
 }

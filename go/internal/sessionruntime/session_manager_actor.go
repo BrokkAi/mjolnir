@@ -3993,13 +3993,11 @@ func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessi
 
 // ViewIsUnchanged is cheap equivalence for published views.
 //
-// The materialized projection is a function of the relay event chain, so its
-// transcript can only differ when the applied event frontier differs. Every
-// sync tick would otherwise walk the whole conversation to prove nothing
-// changed. The remaining scalars are compared directly because they are small
-// and bound the projection's non-transcript state.
+// Relay actors use the event frontier. The terminal feed also tracks changes
+// to published rows independent of that frontier, such as recipient renames.
+// Neither path needs to walk the transcript on each sync tick.
 func ViewIsUnchanged(current *client.ManagedSessionView, next *client.ManagedSessionView) bool {
-	if current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
+	if current.TailRevision != next.TailRevision || current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
 		return false
 	}
 	switch {
