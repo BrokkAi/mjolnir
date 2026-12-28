@@ -384,15 +384,10 @@ func TestARenewedExportTokenLandsInARetainedRootWithoutALiveActor(t *testing.T) 
 // an export runtime that knows one session record and takes no checkpoint.
 type stoppedExports struct {
 	ExportRuntime
-	record     core.SessionRecord
-	transition *core.SessionTransitionKind
+	record core.SessionRecord
 }
 
-func (s stoppedExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
-	var projection wiretypes.RuntimeProjection
-	projection.Verdicts.Insert(s.record.ID, wiretypes.SessionVerdict{Transition: s.transition})
-	return projection, true, nil
-}
+func (stoppedExports) SessionTransitioning(string) (bool, error) { return false, nil }
 
 func (stoppedExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
 

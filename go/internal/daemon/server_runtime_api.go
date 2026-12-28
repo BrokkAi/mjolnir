@@ -196,6 +196,7 @@ type ExportRuntime interface {
 	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
 	// configuration held in the same snapshot.
 	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
+	SessionTransitioning(sessionID string) (bool, error)
 	// ObserveFailedCheckoutRead looks for a failed session's managed target
 	// after a read of its checkout failed, and reports whether it recorded the
 	// target as missing, so the session no longer has a live checkout.
@@ -3570,14 +3571,12 @@ func pushTurnActive(session *core.MaterializedSession) bool {
 // Check the daemon's transition decision even before the worker or record
 // reflects it. The worker snapshot still owns the latest turn state.
 func (a *ApiBackend) requirePushReady(ctx context.Context, sessionID string) error {
-	projection, found, err := a.exports.RuntimeProjection()
+	transitioning, err := a.exports.SessionTransitioning(sessionID)
 	if err != nil {
 		return err
 	}
-	if found {
-		if verdict := projection.Verdicts.GetShared(sessionID); verdict != nil && verdict.Transition != nil {
-			return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
-		}
+	if transitioning {
+		return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
 	}
 	handle, err := a.sessions.Session(ctx, sessionID)
 	if err != nil {

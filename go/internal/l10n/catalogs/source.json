@@ -30817,6 +30817,7 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/daemon/daemon_purge.go",
+        "internal/daemon/daemon_views.go",
         "internal/daemon/server_runtime_api.go"
       ]
     },
