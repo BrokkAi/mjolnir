@@ -269,11 +269,11 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 	for _, c := range []struct {
 		parentMuted, childMuted bool
 		owner                   string
-		expected                *string
+		expectAlert             bool
 	}{
-		{false, true, "parent", pushTestPointer("parent")},
-		{true, true, "parent", nil},
-		{false, false, "child", pushTestPointer("child")},
+		{false, true, "parent", true},
+		{true, true, "parent", false},
+		{false, false, "child", true},
 	} {
 		db := pushTestOpen(t, filepath.Join(t.TempDir(), "push.sqlite3"))
 		if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
@@ -302,33 +302,29 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 			Message:    "Approve?",
 		}
 		due := pushTestClaim(t, db, &runtime, 1)
-		expectedDue := 0
-		if c.expected != nil {
-			expectedDue = 1
+		if len(due) != 1 {
+			t.Fatalf("%+v: due = %d, want 1", c, len(due))
 		}
-		if len(due) != expectedDue {
-			t.Fatalf("%+v: due = %d", c, len(due))
+		notice := pushTestNotice(t, &due[0])
+		if notice.SessionID == nil || *notice.SessionID != c.owner {
+			t.Fatalf("%+v: notice session = %v, want %s", c, notice.SessionID, c.owner)
+		}
+		if notice.URL != "/#conversation/child" {
+			t.Fatalf("%+v: url = %s", c, notice.URL)
 		}
 		_, events := pushTestAlerts(t, db, pushTestZero())
-		if len(events) != len(due) {
-			t.Fatalf("%+v: alerts = %d", c, len(events))
+		expectedAlerts := 0
+		if c.expectAlert {
+			expectedAlerts = 1
 		}
-		if c.expected != nil {
-			notice := pushTestNotice(t, &due[0])
-			if notice.SessionID == nil || *notice.SessionID != *c.expected {
-				t.Fatalf("%+v: notice session = %v", c, notice.SessionID)
-			}
-			if events[0].Destination != "child" {
-				t.Fatalf("%+v: alert destination = %s", c, events[0].Destination)
-			}
-			if notice.URL != "/#conversation/child" {
-				t.Fatalf("%+v: url = %s", c, notice.URL)
-			}
+		if len(events) != expectedAlerts {
+			t.Fatalf("%+v: alerts = %d, want %d", c, len(events), expectedAlerts)
+		}
+		if c.expectAlert && events[0].Destination != "child" {
+			t.Fatalf("%+v: alert destination = %s", c, events[0].Destination)
 		}
 	}
 }
-
-func pushTestPointer[T any](value T) *T { return &value }
 
 func TestAlertDecisionIsIndependentOfPresenceDevicesAndReusedFormIDs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alerts.sqlite3")
@@ -1009,5 +1005,147 @@ func TestPushesAndAlertsAreWordedForEachReader(t *testing.T) {
 			t.Fatalf("%s: the test push is %+v", language, tested)
 		}
 		pushTestResult(t, db, &tested[0], pushTestStatus(201), 0)
+	}
+}
+
+func TestMutedInputFormKeepsPushAndRetryAcrossMuteToggle(t *testing.T) {
+	db := pushTestOpen(t, filepath.Join(t.TempDir(), "push.sqlite3"))
+	if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
+		t.Fatal(err)
+	}
+	runtime := pushTestRuntime(true)
+	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
+		t.Fatalf("cutover admitted %d", len(due))
+	}
+
+	sRec := session("s", "project")
+	sRec.State = core.SessionStateRunning
+	runtime.Records.Insert("s", sRec)
+	nativeRec := session("native-muted", "project")
+	nativeRec.State = core.SessionStateRunning
+	nativeRec.NotificationsIgnored = true
+	runtime.Records.Insert("native-muted", nativeRec)
+
+	holderS := "s"
+	formQ2 := wiretypes.CardForm{
+		Source:     wiretypes.CardFormSourceElicitation,
+		RaisedAtMs: 200,
+		RequestID:  "q2",
+		Message:    "Approve deploy?",
+	}
+	cardS := wiretypes.NotificationCard{
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{pushTestCompletion(3, core.EntryMessageNone{})},
+		Holder:  &holderS,
+		Form:    &formQ2,
+	}
+	runtime.Metadata.NotificationCards.Insert("s", cardS)
+	nativeForm := wiretypes.CardFormNative("agent", 1, "n1", 300, "Native prompt")
+	runtime.ActivityMutedCards.Insert("native-muted", wiretypes.NotificationCard{
+		Badge: core.NotificationKindNeedsInput,
+		Form:  &nativeForm,
+	})
+	runtime.LiveFormSessions.Insert("s", struct{}{})
+	runtime.LiveFormSessions.Insert("native-muted", struct{}{})
+	runtime.ActivityForms = []core.ActivityFeedEntry{
+		{Kind: core.ActivityForm, SessionID: "s", Holder: "s", RequestID: "q1", CreatedAtMs: 100},
+		{Kind: core.ActivityForm, SessionID: "s", Holder: "s", RequestID: "q2", CreatedAtMs: 200},
+		{Kind: core.ActivityForm, SessionID: "native-muted", Holder: "native-muted", RequestID: "n1", CreatedAtMs: 300, Native: true},
+	}
+
+	// Unmuted: q2 sends once; completion + q2 both alert on terminal; muted native stays silent.
+	due := pushTestClaim(t, db, &runtime, 1)
+	if len(due) != 1 || due[0].Identity != `["form","s","q2",200]` {
+		t.Fatalf("unmuted due = %+v", due)
+	}
+	_, alerts := pushTestAlerts(t, db, pushTestZero())
+	if len(alerts) != 2 {
+		t.Fatalf("unmuted alerts = %+v, want 2", alerts)
+	}
+	// Force a retry at t=20, then mute "s" (withholding its card into ActivityMutedCards).
+	pushTestResult(t, db, &due[0], pushTestStatus(503), 20)
+	sRec.NotificationsIgnored = true
+	runtime.Records.Insert("s", sRec)
+	runtime.Metadata.NotificationCards.Remove("s")
+	runtime.ActivityMutedCards.Insert("s", cardS)
+
+	due, next, err := pushReconcileWith(db, &runtime, 5, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 0 || next == nil || *next != 20 {
+		t.Fatalf("muted retry before deadline: due=%+v next=%v, want retry at 20", due, next)
+	}
+	due, next, err = pushReconcileWith(db, &runtime, 20, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].Identity != `["form","s","q2",200]` || next != nil {
+		t.Fatalf("muted retry at deadline: due=%+v next=%v", due, next)
+	}
+	pushTestResult(t, db, &due[0], pushTestStatus(201), 0)
+	if _, alerts := pushTestAlerts(t, db, pushTestZero()); len(alerts) != 2 {
+		t.Fatalf("muting added terminal alerts: %+v", alerts)
+	}
+
+	// Unmuting again must not duplicate either delivery or alert.
+	sRec.NotificationsIgnored = false
+	runtime.Records.Insert("s", sRec)
+	runtime.ActivityMutedCards.Remove("s")
+	runtime.Metadata.NotificationCards.Insert("s", cardS)
+	if due := pushTestClaim(t, db, &runtime, 25); len(due) != 0 {
+		t.Fatalf("unmuting re-queued delivered form: %+v", due)
+	}
+	if _, alerts := pushTestAlerts(t, db, pushTestZero()); len(alerts) != 2 {
+		t.Fatalf("unmuting duplicated terminal alert: %+v", alerts)
+	}
+
+	// A brand-new muted child form sends Web Push with no terminal alert;
+	// unmuting the parent moves the display session without re-pushing.
+	parentRec := session("p", "project")
+	parentRec.State = core.SessionStateRunning
+	parentRec.NotificationsIgnored = true
+	childRec := session("c", "project")
+	childRec.State = core.SessionStateRunning
+	childRec.NotificationsIgnored = true
+	runtime.Records.Insert("p", parentRec)
+	runtime.Records.Insert("c", childRec)
+	holderC := "c"
+	formC := wiretypes.CardForm{
+		Source:     wiretypes.CardFormSourceElicitation,
+		RaisedAtMs: 400,
+		RequestID:  "perm",
+		Message:    "Allow write?",
+	}
+	cardC := wiretypes.NotificationCard{Badge: core.NotificationKindNeedsInput, Holder: &holderC, Form: &formC}
+	runtime.ActivityMutedCards.Insert("c", cardC)
+	runtime.LiveFormSessions.Insert("p", struct{}{})
+	runtime.LiveFormSessions.Insert("c", struct{}{})
+	runtime.ActivityForms = append(runtime.ActivityForms, core.ActivityFeedEntry{
+		Kind: core.ActivityForm, SessionID: "c", Holder: "c", RequestID: "perm", CreatedAtMs: 400,
+	})
+
+	due = pushTestClaim(t, db, &runtime, 30)
+	if len(due) != 1 || due[0].Identity != `["form","c","perm",400]` {
+		t.Fatalf("muted child due = %+v", due)
+	}
+	notice := pushTestNotice(t, &due[0])
+	if notice.SessionID == nil || *notice.SessionID != "c" || notice.URL != "/#conversation/c" {
+		t.Fatalf("muted child notice = %+v", notice)
+	}
+	if _, alerts := pushTestAlerts(t, db, pushTestZero()); len(alerts) != 2 {
+		t.Fatalf("muted child wrote terminal alert: %+v", alerts)
+	}
+	pushTestResult(t, db, &due[0], pushTestStatus(201), 0)
+
+	parentRec.NotificationsIgnored = false
+	runtime.Records.Insert("p", parentRec)
+	runtime.Metadata.NotificationCards.Insert("p", cardC)
+	runtime.ActivityForms[len(runtime.ActivityForms)-1].SessionID = "p"
+	if due := pushTestClaim(t, db, &runtime, 35); len(due) != 0 {
+		t.Fatalf("unmuting parent duplicated child push: %+v", due)
+	}
+	if _, alerts := pushTestAlerts(t, db, pushTestZero()); len(alerts) != 3 || alerts[2].Destination != "c" {
+		t.Fatalf("unmuting parent alerts = %+v, want 3 with destination c", alerts)
 	}
 }

@@ -1674,3 +1674,196 @@ func TestAttentionSuppressesDiscardedCompletions(t *testing.T) {
 		t.Fatalf("activity entries: %+v", got)
 	}
 }
+
+func TestMutedInputFormsKeepStablePushIdentityWithoutExpandingAlerts(t *testing.T) {
+	publish := func(prev, next *wiretypes.RuntimeProjection, committed *store.CommittedState) {
+		projectActivity(next, prev, nil, nil)
+		update(prev, next, committed)
+	}
+	phoneIDs := func(entries map[string]store.PushEntry) map[string]store.PushEntry {
+		got := map[string]store.PushEntry{}
+		for id, entry := range entries {
+			if entry.PhoneEligible {
+				got[id] = entry
+			}
+		}
+		return got
+	}
+	alertCount := func(entries map[string]store.PushEntry) int {
+		count := 0
+		for _, entry := range entries {
+			if !entry.Paused && !entry.SuppressAlert {
+				count++
+			}
+		}
+		return count
+	}
+
+	// Single session with two pending elicitations, an unread completion, and a
+	// discarded completion (which populates ActivityMutedCards while unmuted).
+	runtime := attnRuntime()
+	runtime.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 5
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	live.NotificationStack = core.NotificationStack{
+		Revision: 10,
+		Entries: []core.NotificationStackEntry{
+			{CompletedOrdinal: 4, PublishedOrdinal: 4, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+			{CompletedOrdinal: 10, PublishedOrdinal: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+		},
+	}
+	attnSetOperational(&runtime, "parent", &live)
+	mat := core.MaterializedSessionEmpty("parent")
+	mat.PendingElicitations = []core.ElicitationRequest{
+		attnRequest("q1", "First?"),
+		attnRequest("q2", "Second?"),
+	}
+	runtime.Transcripts.Insert("parent", attnTail(&mat, 0))
+	committed := &store.CommittedState{}
+	committed.Turns.Insert("parent", store.CommittedTurn{
+		PendingFormTimes: map[string]int64{"q1": 100, "q2": 200},
+	})
+
+	var prev wiretypes.RuntimeProjection
+	publish(&prev, &runtime, committed)
+	if !runtime.ActivityMutedCards.ContainsKey("parent") {
+		t.Fatal("precondition: discarded completion should populate ActivityMutedCards while unmuted")
+	}
+	entries, ok := store.CardEntries(&runtime)
+	if !ok {
+		t.Fatal("CardEntries returned ok=false")
+	}
+	const wantQ2 = `["form","parent","q2",200]`
+	const wantComp10 = `["completion","parent",10]`
+	if len(entries) != 2 {
+		t.Fatalf("unmuted entries = %+v, want q2 and completion 10 only", entries)
+	}
+	if got := entries[wantQ2]; !got.PhoneEligible || got.SuppressAlert || got.Session != "parent" || got.Holder != "parent" {
+		t.Fatalf("unmuted q2 = %+v", got)
+	}
+	if got := entries[wantComp10]; got.PhoneEligible || got.SuppressAlert {
+		t.Fatalf("unmuted completion 10 = %+v", got)
+	}
+
+	// Muting suppresses the completion and terminal alert while keeping the
+	// exact same single representative elicitation phone-eligible.
+	prev = runtime
+	runtime.Records.GetMut("parent").NotificationsIgnored = true
+	publish(&prev, &runtime, committed)
+	if runtime.Metadata.NotificationCards.ContainsKey("parent") {
+		t.Fatal("muted parent remained in NotificationCards")
+	}
+	entries, ok = store.CardEntries(&runtime)
+	if !ok || len(entries) != 1 {
+		t.Fatalf("muted entries = %+v, want only q2", entries)
+	}
+	if got := entries[wantQ2]; !got.PhoneEligible || !got.SuppressAlert || got.Session != "parent" || got.Holder != "parent" {
+		t.Fatalf("muted q2 = %+v", got)
+	}
+
+	// Unmuting restores the exact same representative identity and alertability.
+	prev = runtime
+	runtime.Records.GetMut("parent").NotificationsIgnored = false
+	publish(&prev, &runtime, committed)
+	entries, _ = store.CardEntries(&runtime)
+	if len(entries) != 2 || entries[wantQ2].SuppressAlert || !entries[wantQ2].PhoneEligible {
+		t.Fatalf("re-unmuted entries = %+v", entries)
+	}
+
+	// Parent with two muted sub-agents (person-owned permissions) plus one
+	// agent-addressed elicitation (GoesToParent) that must never surface.
+	tree := attnRuntime()
+	for _, child := range []string{"c1", "c2"} {
+		rec := runtimeTestSession(child, "workspace", core.SessionStateRunning)
+		rec.NotificationsIgnored = true
+		tree.Records.Insert(child, rec)
+		tree.Sessions.Insert(child, client.RuntimeSessionViewFromManaged(child, client.ManagedSessionView{Connected: true}))
+		tree.Subagents.Insert(child, attnSubagent(child, "parent"))
+	}
+	perm1 := attnRequest("p1", "Allow c1?")
+	perm1.ToolPermission = &core.ToolPermissionForm{}
+	perm2 := attnRequest("p2", "Allow c2?")
+	perm2.ToolPermission = &core.ToolPermissionForm{}
+	agentOnly := attnRequest("a2", "Internal child question")
+	m1 := core.MaterializedSessionEmpty("c1")
+	m1.PendingElicitations = []core.ElicitationRequest{perm1}
+	m2 := core.MaterializedSessionEmpty("c2")
+	m2.PendingElicitations = []core.ElicitationRequest{perm2, agentOnly}
+	tree.Transcripts.Insert("c1", attnTail(&m1, 0))
+	tree.Transcripts.Insert("c2", attnTail(&m2, 0))
+	treeCommitted := &store.CommittedState{}
+	treeCommitted.Turns.Insert("c1", store.CommittedTurn{PendingFormTimes: map[string]int64{"p1": 300}})
+	treeCommitted.Turns.Insert("c2", store.CommittedTurn{PendingFormTimes: map[string]int64{"p2": 400, "a2": 450}})
+
+	const wantP1 = `["form","c1","p1",300]`
+	const wantP2 = `["form","c2","p2",400]`
+
+	var prevTree wiretypes.RuntimeProjection
+	publish(&prevTree, &tree, treeCommitted)
+	entries, ok = store.CardEntries(&tree)
+	if !ok {
+		t.Fatal("tree CardEntries returned ok=false")
+	}
+	phone := phoneIDs(entries)
+	if len(phone) != 2 || len(entries) != 2 {
+		t.Fatalf("unmuted tree entries = %+v, want p1 and p2 only", entries)
+	}
+	if alertCount(entries) != 1 {
+		t.Fatalf("unmuted tree terminal alerts = %d, want 1 representative: %+v", alertCount(entries), entries)
+	}
+	for id, wantHolder := range map[string]string{wantP1: "c1", wantP2: "c2"} {
+		got, exists := phone[id]
+		if !exists || got.Session != "parent" || got.Holder != wantHolder {
+			t.Fatalf("unmuted tree %s = %+v", id, got)
+		}
+		if url := got.Notice(&tree, id, got.Text).URL; url != "/#conversation/"+wantHolder {
+			t.Fatalf("unmuted tree %s url = %s", id, url)
+		}
+	}
+
+	// Muting only the parent exercises incremental updateAttention: the exact
+	// same two phone identities remain, now routed to each child with alerts off.
+	prevTree = tree
+	tree.Records.GetMut("parent").NotificationsIgnored = true
+	publish(&prevTree, &tree, treeCommitted)
+	entries, _ = store.CardEntries(&tree)
+	phone = phoneIDs(entries)
+	if len(phone) != 2 || alertCount(entries) != 0 {
+		t.Fatalf("muted tree entries = %+v, want 2 phone-eligible and 0 alerts", entries)
+	}
+	for id, wantHolder := range map[string]string{wantP1: "c1", wantP2: "c2"} {
+		got, exists := phone[id]
+		if !exists || got.Session != wantHolder || got.Holder != wantHolder || !got.SuppressAlert {
+			t.Fatalf("muted tree %s = %+v", id, got)
+		}
+		if url := got.Notice(&tree, id, got.Text).URL; url != "/#conversation/"+wantHolder {
+			t.Fatalf("muted tree %s url = %s", id, url)
+		}
+	}
+
+	// Disconnecting a muted child drops its form while leaving its sibling live.
+	prevTree = tree
+	c1View := tree.Sessions.GetMut("c1")
+	c1View.Connected = false
+	c1View.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
+	publish(&prevTree, &tree, treeCommitted)
+	entries, _ = store.CardEntries(&tree)
+	phone = phoneIDs(entries)
+	if len(phone) != 1 || phone[wantP2].Holder != "c2" {
+		t.Fatalf("disconnected c1 entries = %+v, want only p2", entries)
+	}
+
+	// Reconnecting c1 and unmuting the parent restores both under parent with 1 alert.
+	prevTree = tree
+	c1View = tree.Sessions.GetMut("c1")
+	c1View.Connected = true
+	c1View.Error = nil
+	tree.Records.GetMut("parent").NotificationsIgnored = false
+	publish(&prevTree, &tree, treeCommitted)
+	entries, _ = store.CardEntries(&tree)
+	phone = phoneIDs(entries)
+	if len(phone) != 2 || alertCount(entries) != 1 {
+		t.Fatalf("re-unmuted tree entries = %+v, want 2 phone-eligible and 1 alert", entries)
+	}
+}
