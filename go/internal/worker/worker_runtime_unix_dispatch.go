@@ -2893,17 +2893,7 @@ func (r *DurableRelay) savedPlan(harness core.HarnessKind) core.PlanRequirement 
 		return plan
 	}
 	key := harness.PlanSelectorKey()
-	selection := state.Config[key]
-	// collaboration_mode has no channel outside the catalogue, and a journal
-	// from a build whose fold mirrored only `mode` can hold a stale value. A
-	// seeded restore has no catalogue before its first open.
-	if key == "collaboration_mode" && len(state.ConfigOptions) > 0 {
-		selection = ""
-		if value := core.ConfigCurrentValue(state.ConfigOptions, key); value != nil {
-			selection = *value
-		}
-	}
-	if harness.IsPlanSelection(key, selection) {
+	if selection, ok := state.ConfigInUse(key); ok && harness.IsPlanSelection(key, selection) {
 		return core.RestorePlan
 	}
 	return ""
