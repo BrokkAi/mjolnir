@@ -2004,6 +2004,11 @@
       ],
       "other": "%d attached clients"
     },
+    "%d automatic restarts in a row": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
     "%d build cache release failed or could not be confirmed in the last %d days. Latest status, on %s: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -2136,6 +2141,12 @@
         "internal/tui/resume.go"
       ],
       "other": "%d matches"
+    },
+    "%d minute": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ],
+      "other": "%d minutes"
     },
     "%d minute ago": {
       "in": [
@@ -2572,6 +2583,8 @@
         "internal/server/server_api_failure.go",
         "internal/server/server_api_subagents.go",
         "internal/server/server_viewer_types.go",
+        "internal/sessionruntime/session_manager_actor.go",
+        "internal/sessionruntime/session_manager_recovery.go",
         "internal/sessionruntime/worker_client_exchange.go",
         "internal/sessiontypes/lib.go",
         "internal/store/database_startup.go",
@@ -2910,6 +2923,11 @@
     "%s Settings": {
       "in": [
         "internal/cli/go.go"
+      ]
+    },
+    "%s This was %s (%s). If it stops again, the next automatic restart comes %s after this one.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "%s Those credentials last until %s.": {
@@ -5575,6 +5593,11 @@
     "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "Automatic recovery will retry %s after the last attempt (%s).": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "Automatic replacement of %s paused in %s with profile %s: %s": {
@@ -10120,6 +10143,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Git could not read this checkout.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "Git identity checked; start the new session again.": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
@@ -12126,6 +12154,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Mjolnir confirmed the relay worker had stopped and restarted it.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -12518,6 +12551,11 @@
     "Move is not yet supported on Windows targets": {
       "in": [
         "internal/controller/controller.go"
+      ]
+    },
+    "Move is starting the worker. Waiting for it to finish.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "Move is unavailable now: %s.": {
@@ -13342,6 +13380,11 @@
     "None — config.toml only": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Not a Git checkout": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "Not available for this machine": {
@@ -20157,6 +20200,46 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "The relay worker is still alive. Retrying the connection without restarting it.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The relay worker is still restoring its state. Waiting for it to finish.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The relay worker is unreachable (%s). Mjolnir will try again %s after the last attempt.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The relay worker is unreachable after %s (%s). The next automatic restart is due %s after the last one.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The relay worker is unreachable. Checking whether it is still running.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The relay worker is unreachable. Retrying the connection.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The relay worker is unreachable. Waiting for the current operation to finish before recovery.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The relay worker was running but unresponsive, so Mjolnir restarted it.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
     "The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -20255,6 +20338,11 @@
     "The session could not start. This message stays until you dismiss it.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The session ended as %s.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "The session id again, to confirm the destruction": {
@@ -20419,6 +20507,11 @@
     "The unsent text is in the session composer; open the session to retry.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The worker had not accepted its launch, so Mjolnir started it again.": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "The worker is closing; the goal command was not sent": {
@@ -23221,6 +23314,11 @@
         "internal/core/config_mcp.go"
       ]
     },
+    "an automatic restart": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
     "an available effort": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -23366,6 +23464,21 @@
     "automatic budget": {
       "in": [
         "internal/client/settings_page.go"
+      ]
+    },
+    "automatic recovery attempt %d": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "automatic relay worker recovery failed": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "automatic restart %d in a row": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "availability check cancelled": {
@@ -25440,6 +25553,11 @@
         "internal/daemon/server_runtime_api.go"
       ]
     },
+    "it left no exit record": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
     "its Codex config.toml could not be read (%s)": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -25500,6 +25618,11 @@
     "last 24 clock hours": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "last cause: %s": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "last turn %s": {
@@ -29888,6 +30011,21 @@
     "the provider requires account verification; run `mj quota --profile %s` for the link": {
       "in": [
         "internal/accounts/quota.go"
+      ]
+    },
+    "the relay worker had not accepted its launch": {
+      "in": [
+        "internal/sessionruntime/session_manager_recovery.go"
+      ]
+    },
+    "the relay worker start command failed": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "the relay worker stopped serving handshakes": {
+      "in": [
+        "internal/sessionruntime/session_manager_recovery.go"
       ]
     },
     "the release's update manifest has no checksum for %s": {

@@ -483,7 +483,7 @@ func TestRecoveryErrorsBackOff(t *testing.T) {
 			attempts := filepath.Join(dir, "attempts")
 			t.Setenv("MJ_ATTEMPTS", attempts)
 			if stage == "probe" {
-				a.target.WorkerRecovery.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo probe >> "$MJ_ATTEMPTS"; exit 1`}))
+				a.target.WorkerRecovery.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo probe >> "$MJ_ATTEMPTS"; echo /private/probe >&2; exit 1`}))
 			} else {
 				const wrapper = `#!/bin/sh
 case "$*" in
@@ -531,13 +531,16 @@ esac
 			}
 			check(0, 1)
 			check(time.Minute, 2)
-			step := "automatic relay worker recovery failed:"
+			step := "automatic relay worker recovery failed"
 			if stage == "launch" {
-				step = "the relay worker start command failed:"
+				step = "the relay worker start command failed"
 			}
-			prior := a.viewTx.Borrow().Error.Message
-			if !strings.Contains(prior, step) || !strings.Contains(prior, "next automatic recovery retry 2 minutes after the last attempt") {
-				t.Fatalf("missing failed step or retry interval: %q", prior)
+			prior := a.viewTx.Borrow().Error.Detail()
+			for source, detail := range map[string]string{"view": prior, "cached retry": a.recoveryDetail.English()} {
+				if strings.Contains(detail, "relay proxy exited") || strings.Contains(detail, "/private/probe") ||
+					!strings.Contains(detail, step) || !strings.Contains(detail, "Mjolnir will try again 2 minutes after the last attempt") {
+					t.Errorf("%s should explain recovery and timing without raw causes: %q", source, detail)
+				}
 			}
 			check(30*time.Second, 2)
 			if got := a.viewTx.Borrow().Error.Message; got != prior {
@@ -546,7 +549,7 @@ esac
 			check(time.Minute, 2)
 			if stage == "launch" {
 				message := a.viewTx.Borrow().Error.Message
-				if !strings.Contains(message, pendingLaunchCause) || strings.Contains(message, "it stopped after") {
+				if !strings.Contains(message, pendingLaunchCause.English()) || strings.Contains(message, "unreachable after") {
 					t.Fatalf("expected a probe of the pending launch during the wait, got %q", message)
 				}
 			}
@@ -690,8 +693,8 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 		}
 		text := message()
 		t.Logf("%s: %s", what, text)
-		if strings.Contains(text, "SECRET-TAIL") {
-			t.Errorf("%s: the message leaks the bridge's stderr tail: %q", what, text)
+		if text == "" || strings.Contains(text, "relay proxy exited") || strings.Contains(text, "SECRET-TAIL") {
+			t.Errorf("%s: missing or unsanitized message: %q", what, text)
 		}
 		if a.launch.attempted.at.Equal(before) {
 			return text, false
@@ -722,24 +725,24 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 
 	// The first restart reads as it always did.
 	stops("cause-0")
-	if text, restarted := crash("restart 1"); !restarted || text != "relay proxy exited; confirmed the relay worker was dead and restarted it" {
+	if text, restarted := crash("restart 1"); !restarted || !strings.Contains(text, "confirmed the relay worker had stopped and restarted it") {
 		t.Errorf("the first restart changed: restarted = %v, %q", restarted, text)
 	}
 	// Until a probe finds the replacement stopped, a failed connect is only
 	// that: the view claims no stop and names no cause.
 	stops("cause-1")
 	clock(30*time.Second, 30*time.Second)
-	expect("before the probe", false, []string{"relay proxy exited"}, "it stopped", "cause-0", "exit record")
+	expect("before the probe", false, nil, "relay proxy exited", "unreachable after", "cause-0", "exit record")
 	// The probe runs on its own cadence and reads the replacement's exit
 	// even though its restart is not due yet.
 	clock(59*time.Second, workerRestartCooldown)
-	expect("probe before the restart is due", false, []string{"(last cause: worker exited: cause-1), so the next automatic restart comes 1 minute"}, "cause-0")
+	expect("probe before the restart is due", false, []string{"(last cause: worker exited: cause-1). The next automatic restart is due 1 minute"}, "cause-0")
 	// The restart becomes due between probes, and runs then.
 	clock(workerRestartCooldown, time.Second)
-	expect("restart 2", true, []string{"automatic restart 2 in a row (last cause: worker exited: cause-1); if it stops again, the next automatic restart comes 2 minutes after this one"})
+	expect("restart 2", true, []string{"automatic restart 2 in a row (last cause: worker exited: cause-1). If it stops again, the next automatic restart comes 2 minutes after this one"})
 	stops("cause-2")
 	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
-	expect("probe in the second wait", false, []string{"it stopped after 2 automatic restarts in a row without staying up (last cause: worker exited: cause-2), so the next automatic restart comes 2 minutes"}, "cause-1")
+	expect("probe in the second wait", false, []string{"unreachable after 2 automatic restarts in a row (last cause: worker exited: cause-2). The next automatic restart is due 2 minutes"}, "cause-1")
 	// Probe errors back off independently, even past the restart deadline.
 	dead := plan.LivenessProbe
 	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"unknown"}))
@@ -754,13 +757,13 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	probeError := func(elapsed time.Duration, wait string) {
 		t.Helper()
 		a.lastRecoveryProbe = time.Now().Add(-elapsed)
-		expect("probe error between restarts", false, []string{"next automatic recovery retry " + wait + " after the last attempt"}, "it stopped")
+		expect("probe error between restarts", false, []string{"Mjolnir will try again " + wait + " after the last attempt"}, "unreachable after")
 		checkDeadline()
 	}
 	probeError(time.Minute, "1 minute")
 	probeError(time.Minute, "2 minutes")
 	a.lastRecoveryProbe = time.Now().Add(-time.Minute)
-	expect("probe skipped during backoff", false, []string{"next automatic recovery retry 2 minutes after the last attempt"}, "it stopped")
+	expect("probe skipped during backoff", false, []string{"Mjolnir will try again 2 minutes after the last attempt"}, "unreachable after")
 	checkDeadline()
 	probeError(2*time.Minute, "4 minutes")
 	connect()
@@ -772,23 +775,23 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	// A probe that finds the worker alive withdraws the claim that it stopped.
 	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
 	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
-	expect("probe finds the worker alive", false, []string{"still alive"}, "it stopped")
+	expect("probe finds the worker alive", false, []string{"still alive"}, "unreachable after")
 	clock(2*workerRestartCooldown-time.Second, time.Second)
-	expect("failed connect after an alive probe", false, []string{"relay proxy exited"}, "it stopped", "cause-2")
+	expect("failed connect after an alive probe", false, nil, "relay proxy exited", "unreachable after", "cause-2")
 	// The restart of a worker that is alive but serves no handshake waits as
 	// well, and says why. Once the worker answers again that cause is out of
 	// date, though the streak waits for uptime.
 	handshake = true
 	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
-	expect("probe finds the worker not serving handshakes", false, []string{"it stopped after 2 automatic restarts in a row without staying up (last cause: the relay worker stopped serving handshakes)"})
+	expect("probe finds the worker not serving handshakes", false, []string{"unreachable after 2 automatic restarts in a row (last cause: the relay worker stopped serving handshakes)"})
 	handshake = false
 	connect()
 	a.tickSucceeded(tickSync{})
-	if a.recoveryDetail != "" || a.launch.attempted.count != 2 {
+	if !a.recoveryDetail.IsZero() || a.launch.attempted.count != 2 {
 		t.Fatalf("after the worker answered: cause %v, streak %d", a.recoveryDetail, a.launch.attempted.count)
 	}
 	clock(2*workerRestartCooldown-time.Second, time.Second)
-	expect("failed connect after the worker answered", false, []string{"relay proxy exited"}, "it stopped", "handshakes")
+	expect("failed connect after the worker answered", false, nil, "relay proxy exited", "unreachable after", "handshakes")
 	plan.LivenessProbe = dead
 	// A projection integrity failure is not one recovery acts on, and the
 	// worker answered the sync that found it: the view neither tells the
@@ -799,11 +802,11 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	if a.tickFailed(fmt.Errorf("sync: %w", core.ProjectionIntegrityError("projection row out of order"))) {
 		t.Fatal("the actor stopped")
 	}
-	if text := message(); !strings.Contains(text, "projection row out of order") || strings.Contains(text, "it stopped") || strings.Contains(text, "cause-2") {
+	if text := message(); !strings.Contains(text, "projection row out of order") || strings.Contains(text, "unreachable after") || strings.Contains(text, "cause-2") {
 		t.Errorf("integrity failure after a deferred restart: %q", text)
 	}
 	clock(2*workerRestartCooldown-time.Second, time.Second)
-	expect("failed connect after the integrity failure", false, []string{"relay proxy exited"}, "it stopped", "cause-2")
+	expect("failed connect after the integrity failure", false, nil, "relay proxy exited", "unreachable after", "cause-2")
 	clock(2*workerRestartCooldown, time.Second)
 	expect("restart 3", true, []string{"automatic restart 3 in a row (last cause: worker exited: cause-2)", "comes 4 minutes after this one"})
 
@@ -835,12 +838,12 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	keeps("a new connection reachable for less than its wait")
 	a.reachableSince = a.reachableSince.Add(-time.Second)
 	a.tickSucceeded(tickSync{})
-	if a.launch.attempted.count != 0 || a.recoveryDetail != "" {
+	if a.launch.attempted.count != 0 || !a.recoveryDetail.IsZero() {
 		t.Fatalf("a worker that stayed up kept its streak: %d, %v", a.launch.attempted.count, a.recoveryDetail)
 	}
 	stops("cause-3")
 	clock(0, workerRestartCooldown)
-	if text, restarted := crash("restart after the streak ended"); !restarted || text != "relay proxy exited; confirmed the relay worker was dead and restarted it" {
+	if text, restarted := crash("restart after the streak ended"); !restarted || !strings.Contains(text, "confirmed the relay worker had stopped and restarted it") {
 		t.Errorf("the streak did not start again: restarted = %v, %q", restarted, text)
 	}
 	if err := os.Remove(exitPath); err != nil {

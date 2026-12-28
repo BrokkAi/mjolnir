@@ -700,11 +700,11 @@ func (r *RuntimeState) SessionWorkingContext(ctx context.Context, sessionID stri
 			return probed{}, nil
 		}
 		executor := core.CancellableProcessExecutorWithTimeout(workingContextTimeout)
-		cwd, branch, unread, err := current.SessionWorkingContext(sessionID, executor)
+		working, unread, err := current.SessionWorkingContext(sessionID, executor)
 		if err != nil {
 			return probed{}, err
 		}
-		return probed{client.SessionWorkingContext{Cwd: cwd, Branch: branch}, true, unread}, nil
+		return probed{working, true, unread}, nil
 	})
 	if checkoutReadFailed(ctx, err, result.unread) {
 		r.observeFailedCheckoutRead(ctx, sessionID, workingContextTimeout)

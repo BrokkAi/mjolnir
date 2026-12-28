@@ -1113,7 +1113,7 @@ func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
 			return core.CommandOutput{}, nil
 		}}
 		_, _, statusErr := controller.SessionGitStatus(session.ID, executor)
-		_, _, _, workingErr := controller.SessionWorkingContext(session.ID, executor)
+		_, _, workingErr := controller.SessionWorkingContext(session.ID, executor)
 		_, layoutErr := controller.SessionExportLayout(session.ID, executor)
 		for name, err := range map[string]error{"git status": statusErr, "working context": workingErr, "export layout": layoutErr} {
 			if err == nil || !strings.Contains(err.Error(), "has no live target") {
@@ -1199,4 +1199,23 @@ func TestRuntimeRefusals(t *testing.T) {
 	session.TargetRuntime = nil
 	_, err = c.prepareProvisioningPlan(session.ID, &session, executor, core.FixedGithubToken(nil))
 	check("provision", err, missing)
+}
+
+func TestSessionGitStatusOmitsHostPath(t *testing.T) {
+	session := RawSessionOn("localhost", "/home/dev/project")
+	session.State = core.SessionStateRunning
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/workers/" + session.ID}
+	config := worktreeTestsLocalBareConfig()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+	controller := worktreeTestsController(config, session)
+	const path = "/private/host/config"
+	status, unread, err := controller.SessionGitStatus(session.ID, &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 128, Stderr: []byte("fatal: bad config line 1 in file " + path)}, nil
+	}})
+	requireNoError(t, err)
+	data, err := json.Marshal(status)
+	requireNoError(t, err)
+	if !unread || status.Problem != core.GitStatusUnreadable || strings.Contains(string(data), path) {
+		t.Errorf("unread = %t, status = %s", unread, data)
+	}
 }

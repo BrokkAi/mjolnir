@@ -905,7 +905,7 @@ func TestGitStatusParsingJoinsPorcelainNamesWithNumstatCounts(t *testing.T) {
 	if got := clean.RowText(); got != "⎇ main" {
 		t.Fatalf("clean row = %q", got)
 	}
-	none := SessionGitStatus{Checkout: "/work", Branch: "not a git checkout"}
+	none := SessionGitStatus{Checkout: "/work", Problem: GitStatusPlainFolder, Branch: "Not a Git checkout"}
 	if got := none.RowText(); got != "" {
 		t.Fatalf("no repository row = %q", got)
 	}
@@ -1162,5 +1162,12 @@ func TestLocalGitRepositoryAbsenceStopsWaitingForAStalledSearch(t *testing.T) {
 	case <-started:
 		t.Fatal("a canceled caller started the search")
 	default:
+	}
+}
+
+func TestRowTextShowsUnavailableFixBranch(t *testing.T) {
+	status := ParseGitStatus("/work", "## unavailable-fix\x00", "")
+	if got := status.RowText(); got != "⎇ unavailable-fix" {
+		t.Errorf("row = %q", got)
 	}
 }

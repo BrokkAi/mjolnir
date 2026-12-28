@@ -345,7 +345,7 @@ func TestWindowsDeferredRecoveryReadsExitWithoutStaging(t *testing.T) {
 	deferred := func(what string) {
 		t.Helper()
 		outcome, err := owned.run(false)
-		if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || outcome.ExitCause != "worker exited: out of memory" || fixture.restarted || fixture.promoted {
+		if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || outcome.ExitCause.English() != "worker exited: out of memory" || fixture.restarted || fixture.promoted {
 			t.Fatalf("%s: outcome=%+v fixture=%+v err=%v", what, outcome, fixture, err)
 		}
 	}

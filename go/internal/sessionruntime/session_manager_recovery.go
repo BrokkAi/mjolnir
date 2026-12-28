@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -69,10 +70,10 @@ const (
 
 // unresponsiveWorkerCause is the ExitCause of a worker that was alive but not
 // serving handshakes.
-const unresponsiveWorkerCause = "the relay worker stopped serving handshakes"
+var unresponsiveWorkerCause = l10n.Msg("the relay worker stopped serving handshakes")
 
 // pendingLaunchCause is the ExitCause of a launch the worker never accepted.
-const pendingLaunchCause = "the relay worker had not accepted its launch"
+var pendingLaunchCause = l10n.Msg("the relay worker had not accepted its launch")
 
 // DeadWorkerPark returns a park to attempt after recovery releases its
 // admission, or nil to continue launching the replacement. The park answers
@@ -101,8 +102,8 @@ type WorkerRecoveryOutcome struct {
 	Problem string
 	// ExitCause is why the RestartedDead, RestartedUnresponsive and
 	// RestartDeferred kinds needed a restart, worded for a client: for a dead
-	// launch the cause its exit record gives ("" when it left none).
-	ExitCause string
+	// launch the cause its exit record gives (zero when it left none).
+	ExitCause l10n.Message
 }
 
 // deadWorkerExit reads the dead launch's exit record before restarting would
@@ -629,8 +630,12 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindOfferPark, park: park}, nil
 			}
 		}
+		var cause l10n.Message
+		if detail := exit.ClientCause(); detail != "" {
+			cause = l10n.Msg("%s", detail)
+		}
 		if !allowRestart {
-			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartDeferred, ExitCause: exit.ClientCause()}, nil
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartDeferred, ExitCause: cause}, nil
 		}
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, true, state, staged); err != nil {
 			if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
@@ -638,7 +643,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			}
 			return WorkerRecoveryOutcome{}, err
 		}
-		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead, ExitCause: exit.ClientCause()}, nil
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead, ExitCause: cause}, nil
 	case core.WorkerRestartMachineRecoveryUnknown:
 		return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 	}

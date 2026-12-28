@@ -40,7 +40,11 @@ func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Requ
 	if working == nil {
 		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
-	return JSONResponse(http.StatusOK, working), nil
+	reply := *working
+	if reply.Problem != "" {
+		reply.Branch = reply.Problem.MessageIn(requestLocalizer(ctx))
+	}
+	return JSONResponse(http.StatusOK, reply), nil
 }
 
 // sessionGitStatus is `GET /api/v1/sessions/{session_id}/git-status`: a
@@ -61,7 +65,11 @@ func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) 
 	if status == nil {
 		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
-	return JSONResponse(http.StatusOK, status), nil
+	reply := *status
+	if reply.Problem != "" {
+		reply.Branch = reply.Problem.MessageIn(requestLocalizer(ctx))
+	}
+	return JSONResponse(http.StatusOK, reply), nil
 }
 
 // stopBackgroundTask asks the live session actor to stop one task the current

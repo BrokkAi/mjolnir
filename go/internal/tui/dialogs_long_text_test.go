@@ -474,6 +474,15 @@ func launchFailure(t *testing.T, failure string) *DashboardState {
 	return dashboard
 }
 
+func TestChangedFilesShowsTheCheckoutProblemInsteadOfBranchText(t *testing.T) {
+	dashboard := changedFilesFailure(t, "")
+	dashboard.SetGitStatus("session-1", client.DaemonOk(core.SessionGitStatus{Problem: core.GitStatusUnreadable, Branch: "other-language"}))
+	lines := drawn(dashboard, 100, 30)
+	if !anyLineContains(lines, "Git could not read this checkout.") || anyLineContains(lines, "other-language") {
+		t.Fatalf("changed files: %q", lines)
+	}
+}
+
 // changedFilesFailure has Changed files open on a checkout that failure kept
 // from being read.
 func changedFilesFailure(t *testing.T, failure string) *DashboardState {

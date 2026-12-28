@@ -24,6 +24,25 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
+// GitStatusProblem is empty when Git read the checkout.
+type GitStatusProblem string
+
+const (
+	GitStatusPlainFolder GitStatusProblem = "plain_folder"
+	GitStatusUnreadable  GitStatusProblem = "unreadable"
+)
+
+func (p GitStatusProblem) MessageIn(l l10n.Localizer) string {
+	switch p {
+	case "":
+		return ""
+	case GitStatusPlainFolder:
+		return l.T("Not a Git checkout")
+	default:
+		return l.T("Git could not read this checkout.")
+	}
+}
+
 // SessionGitStatus is what a session's checkout looks like right now: the
 // branch, how far it is from its upstream, and the files that differ from
 // HEAD. Produced by the controller from the target's own `git`, consumed by
@@ -31,7 +50,8 @@ import (
 type SessionGitStatus struct {
 	Checkout string `json:"checkout"`
 	// The branch name, `detached HEAD`, or a short reason there is none.
-	Branch string `json:"branch"`
+	Branch  string           `json:"branch"`
+	Problem GitStatusProblem `json:"problem,omitempty"`
 	// Commits ahead of and behind the upstream, when there is one.
 	Ahead   *uint32       `json:"ahead"`
 	Behind  *uint32       `json:"behind"`
@@ -63,7 +83,7 @@ func (s *SessionGitStatus) RowText() string { return s.RowTextWith(false) }
 // RowTextWith is RowText with plain ASCII markers when `ascii` is set:
 // `br main +1 -2 ~4`.
 func (s *SessionGitStatus) RowTextWith(ascii bool) string {
-	if s.Branch == "" || strings.HasPrefix(s.Branch, "not a git") || strings.HasPrefix(s.Branch, "unavailable") {
+	if s.Branch == "" || s.Problem != "" {
 		return ""
 	}
 	branch, ahead, behind, changed := "⎇", "↑", "↓", "±"

@@ -92,7 +92,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 		}
 		view := viewRx.BorrowAndUpdate()
 		if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable &&
-			strings.Contains(view.Error.Detail(), "waiting for test reconnect lifecycle before worker recovery") {
+			strings.Contains(view.Error.Detail(), "Waiting for the current operation to finish before recovery") {
 			break
 		}
 	}

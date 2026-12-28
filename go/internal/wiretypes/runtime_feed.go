@@ -2412,7 +2412,17 @@ func serializeClientProjection(projection any) ([]byte, error) {
 	return jsonvalue.Marshal(object)
 }
 
-// In is the frame with the notices and the questions it carries worded
+func (v *RuntimeSessionView) withErrorIn(l l10n.Localizer) *RuntimeSessionView {
+	if v == nil || v.Error == nil || v.Error.Words == nil {
+		return v
+	}
+	view := *v
+	detail := v.Error.In(l)
+	view.Error = &detail
+	return &view
+}
+
+// In is the frame with notices, errors and questions worded
 // in l's language: the daemon serves terminals of several languages from one
 // publication, so each response words them for the client it answers. The frame
 // itself is not changed; what was made as a plain sentence stays English.
@@ -2420,6 +2430,11 @@ func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 	if f.Projection != nil {
 		projection := *f.Projection
 		projection.Metadata = projection.Metadata.in(l)
+		for id, view := range f.Projection.Sessions.All() {
+			if in := view.withErrorIn(l); in != view {
+				projection.Sessions.Insert(id, *in)
+			}
+		}
 		projection.PriorityNotifications = projection.PriorityNotifications.In(l)
 		projection.PriorityActivity = projection.PriorityActivity.In(l)
 		f.Projection = &projection
@@ -2433,6 +2448,16 @@ func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 		changes.PriorityNotifications = changes.PriorityNotifications.In(l)
 		changes.PriorityActivity = changes.PriorityActivity.In(l)
 		changes.Transcripts = transcriptsIn(changes.Transcripts, l)
+		copied := false
+		for i, change := range f.Changes.Sessions {
+			if in := change.Value.withErrorIn(l); in != change.Value {
+				if !copied {
+					changes.Sessions = slices.Clone(changes.Sessions)
+					copied = true
+				}
+				changes.Sessions[i].Value = in
+			}
+		}
 		f.Changes = &changes
 	}
 	return f
