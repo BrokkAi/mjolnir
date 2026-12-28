@@ -130,9 +130,10 @@ func TestCollectGitSnapshotRefusesChangedSkipWorktreeFiles(t *testing.T) {
 				git(checkout, "update-index", "--skip-worktree", "--", "a.txt")
 				archiveWriteFile(t, path, []byte("different disk contents\n"))
 			}
-			_, err := CollectGitSnapshot(SystemGit{}, lab.source, &GitCollectionSpec{
+			spec := &GitCollectionSpec{
 				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
-			})
+			}
+			_, err := CollectGitSnapshot(SystemGit{}, lab.source, spec)
 			for _, want := range []string{"a.txt", "skip-worktree"} {
 				archiveAssertErrorContains(t, err, want)
 			}
@@ -142,15 +143,35 @@ func TestCollectGitSnapshotRefusesChangedSkipWorktreeFiles(t *testing.T) {
 			if got := string(git(checkout, "show", ":a.txt")); got != staged {
 				t.Errorf("staged contents = %q, want %q", got, staged)
 			}
+			if got := gitLine(checkout, "ls-files", "-v", "--", "a.txt"); got != "S a.txt" {
+				t.Errorf("skip-worktree flag after refusal = %q", got)
+			}
 			if test.sparse {
+				archiveAssertErrorContains(t, err, "sparse-checkout disable")
+				if strings.Contains(err.Error(), "--no-skip-worktree") {
+					t.Errorf("sparse refusal recommends clearing skip-worktree directly: %q", err)
+				}
 				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 					t.Errorf("sparse file stat error after refusal = %v, want missing", statErr)
 				}
+				git(checkout, "sparse-checkout", "disable")
+				sourceBytes := archiveReadFile(t, path)
+				snapshot, captureErr := CollectGitSnapshot(SystemGit{}, lab.source, spec)
+				if captureErr != nil {
+					t.Fatalf("collect after disabling sparse checkout: %v", captureErr)
+				}
+				destination := cloneRepository(t, t.TempDir(), lab.origin, "restored")
+				if restoreErr := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); restoreErr != nil {
+					t.Fatalf("restore after disabling sparse checkout: %v", restoreErr)
+				}
+				if got := archiveReadFile(t, filepath.Join(destination, "a.txt")); !bytes.Equal(got, sourceBytes) {
+					t.Errorf("restored working contents = %q, want post-disable source contents %q", got, sourceBytes)
+				}
+				if got := string(git(destination, "show", ":a.txt")); got != staged {
+					t.Errorf("restored staged contents = %q, want %q", got, staged)
+				}
 			} else if got := string(archiveReadFile(t, path)); got != "different disk contents\n" {
 				t.Errorf("working contents = %q", got)
-			}
-			if got := gitLine(checkout, "ls-files", "-v", "--", "a.txt"); got != "S a.txt" {
-				t.Errorf("skip-worktree flag after refusal = %q", got)
 			}
 		})
 	}

@@ -2050,7 +2050,18 @@ func unstagedTrees(runner GitCommandRunner, repository string, head string, unme
 	}
 	if len(hidden) > 0 {
 		key := CheckoutKey{CheckoutPath: filepath.ToSlash(repository)}
-		return "", "", SnapshotRefusedHiddenTrackedEdits(scopePaths(key, hidden))
+		paths := scopePaths(key, hidden)
+		sparse, err := sparseCheckoutEnabled(runner, repository)
+		if err != nil {
+			return "", "", err
+		}
+		if sparse {
+			// Clearing skip-worktree alone would turn omitted files into deletions.
+			return "", "", errors.New(snapshotGroupedPathsError(paths, func(names, directory, _ string) string {
+				return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags. Run `git%s sparse-checkout disable` to restore omitted files before retrying", names, directory)
+			}))
+		}
+		return "", "", SnapshotRefusedHiddenTrackedEdits(paths)
 	}
 	if len(unmergedPaths) > 0 {
 		var paths []byte
