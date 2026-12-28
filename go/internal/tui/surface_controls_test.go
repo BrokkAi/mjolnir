@@ -459,6 +459,29 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		}
 	}
 
+	checkTitle := func(height int, wantSync, wantHeading bool) {
+		t.Helper()
+		lines := surfaceControlsDraw(dashboard, 60, height)
+		if _, active := dashboard.sessionsSyncLine(58); active != wantSync {
+			t.Fatalf("60x%d: sync active = %t, want %t", height, active, wantSync)
+		}
+		if !surfaceControlsAnyLineContains(lines, "first") || !point(lines, "first").In(surfaceControlsRowArea(t, dashboard, "a")) {
+			t.Fatalf("60x%d should keep the title visible and clickable:\n%s", height, strings.Join(lines, "\n"))
+		}
+		headings := dashboard.projectHeadingAreas
+		if !wantHeading {
+			if len(headings) != 0 {
+				t.Fatalf("60x%d: unexpected heading hitboxes %v", height, headings)
+			}
+			return
+		}
+		label := dashboard.ProjectSource(dashboard.orderedSessions()[0]).Short
+		if len(headings) != 1 || !surfaceControlsAnyLineContains(lines, label) || !point(lines, label).In(headings[0].Second) || headings[0].Second.Overlaps(surfaceControlsRowArea(t, dashboard, "a")) {
+			t.Fatalf("60x%d: expected a separate clickable heading %q, got %v:\n%s", height, label, headings, strings.Join(lines, "\n"))
+		}
+	}
+
+	checkTitle(21, false, false)
 	dashboard.HandleKey(key('/'))
 	dashboard.HandleKey(key('z'))
 	request, query, ok := dashboard.NextSessionsTextSearch()
@@ -471,13 +494,7 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		surfaceControlsFound("c", client.SessionTextMatchKindAgent),
 	}, nil)
 	check(2)
-	lines := surfaceControlsDraw(dashboard, 60, 21)
-	if _, active := dashboard.sessionsSyncLine(58); !active {
-		t.Fatal("expected an active sync while searching")
-	}
-	if !surfaceControlsAnyLineContains(lines, "first") || !point(lines, "first").In(surfaceControlsRowArea(t, dashboard, "a")) {
-		t.Fatalf("60x21 should keep the matched title visible and clickable during sync:\n%s", strings.Join(lines, "\n"))
-	}
+	checkTitle(21, true, false)
 	dashboard.HandleKey(key('x'))
 	if query, _ := surfaceControlsFilterState(t, dashboard); query != "zx" {
 		t.Fatalf("query = %q, want zx", query)
@@ -488,6 +505,10 @@ func TestStackedSessionsFilterKeepsFittingAsMatchesChange(t *testing.T) {
 		t.Fatal("Escape did not clear the filter")
 	}
 	check(6)
+	checkTitle(21, true, false)
+	checkTitle(22, true, false)
+	dashboard.NextSessionsTextSearch()
+	checkTitle(22, false, true)
 }
 
 // User request 2026-09-29: the Filter searches user and agent messages as

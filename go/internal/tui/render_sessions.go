@@ -145,36 +145,35 @@ type DrawnSessionRow struct {
 	// opens a group.
 	heading *string
 	lines   []chat.Line
-	height  int
 	// spacing is the blank rows drawn under this one, to separate groups.
 	spacing int
 }
 
 // SessionRowsRenderOptions says which form of the Sessions rows to draw.
 type SessionRowsRenderOptions struct {
-	summaryOnly        bool
-	showProjectNumbers bool
-	showSelection      bool
+	summaryOnly         bool
+	showProjectHeadings bool
+	showSelection       bool
 }
 
 // sessionRowsRenderOptionsDashboard is SessionRowsRenderOptions::DASHBOARD,
 // the full pane.
 var sessionRowsRenderOptionsDashboard = SessionRowsRenderOptions{
-	summaryOnly:        false,
-	showProjectNumbers: true,
-	showSelection:      true,
+	summaryOnly:         false,
+	showProjectHeadings: true,
+	showSelection:       true,
 }
 
 // sessionRowsRenderOptionsMinimized is SessionRowsRenderOptions::MINIMIZED,
 // one terse row per session.
 var sessionRowsRenderOptionsMinimized = SessionRowsRenderOptions{
-	summaryOnly:        true,
-	showProjectNumbers: true,
-	showSelection:      true,
+	summaryOnly:         true,
+	showProjectHeadings: true,
+	showSelection:       true,
 }
 
 func (r *DrawnSessionRow) contentHeight() int {
-	return r.height
+	return len(r.lines)
 }
 
 // drawnSessionRows lays the pane out without drawing it, so the layout can
@@ -214,16 +213,12 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 		case SessionsRowPriority:
 			// Drawn pinned above the table, not as one of its rows.
 		case SessionsRowProjectHeading:
-			if !inRange(position) {
+			if !options.showProjectHeadings || !inRange(position) {
 				continue
 			}
-			var number *int
-			if options.showProjectNumbers {
-				number = row.Number
-			}
 			hotkey := ""
-			if number != nil {
-				hotkey = fmt.Sprintf("[%d] ", *number)
+			if row.Number != nil {
+				hotkey = fmt.Sprintf("[%d] ", *row.Number)
 			}
 			// A heading is drawn inside the row beneath it, so the table's
 			// selection index keeps counting sessions and nothing else.
@@ -399,7 +394,6 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				sessionID: session.ID,
 				heading:   headingKey,
 				lines:     lines,
-				height:    presentation.height(),
 				spacing:   presentation.spacing,
 			})
 		}
@@ -1709,6 +1703,8 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if minimized {
 		options = sessionRowsRenderOptionsMinimized
 	}
+	// A lone line belongs to the clickable session title.
+	options.showProjectHeadings = viewport > 1
 	drawn := drawnSessionRowsInRange(dashboard, layout, options, offset, end)
 	tableRows := make([]TableRow, len(drawn))
 	for i := range drawn {
