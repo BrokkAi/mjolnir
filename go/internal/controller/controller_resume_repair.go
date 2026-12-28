@@ -2135,6 +2135,34 @@ const (
 	parentRestartHandoff
 )
 
+// The projection omits worker-owned quota input. An older copy could replay
+// input already consumed or cleared. Mirrors record only the event ordinal.
+func (r parentRecoveryCopy) restoreQuotaInput(canonical *core.CanonicalSessionSnapshot) {
+	if canonical.Mailbox != nil {
+		return // The archive itself supplied the canonical session.
+	}
+	var quota core.CanonicalQuotaInput
+	switch {
+	case r.archived != nil:
+		if r.archived.Mailbox == nil || r.archived.EventFrontier != canonical.EventFrontier ||
+			r.archived.EventFrontierDigest != canonical.EventFrontierDigest {
+			return
+		}
+		quota = r.archived.Mailbox.QuotaInput
+	case r.fields != nil && r.fields.Ordinal == canonical.EventFrontier:
+		quota = r.fields.Mailbox.Mailbox.QuotaInput
+	}
+	if quota.IsEmpty() {
+		return
+	}
+	mailbox := cloneCanonicalMailbox(core.CanonicalMailbox{QuotaInput: quota})
+	// Only exact queued IDs own claims. No active turn is being settled.
+	reconcileMirrorMailbox(&mailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, "")
+	if !mailbox.IsEmpty() {
+		canonical.Mailbox = &mailbox
+	}
+}
+
 // Another interruption may have advanced the queued ID since capture.
 // Prefer an exact match, and only borrow the payload from a prior generation.
 func capturedParentPrompt(prompts []core.CanonicalQueuedPrompt, queuedID string, matches func(*core.CanonicalQueuedPrompt) bool) *core.CanonicalQueuedPrompt {
@@ -2482,6 +2510,9 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, restart, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
+	}
+	if restart == parentRestartHandoff {
+		recovery.restoreQuotaInput(&canonical)
 	}
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {

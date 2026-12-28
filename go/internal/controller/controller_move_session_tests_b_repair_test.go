@@ -885,6 +885,89 @@ func TestRecoveryOfFailedCrossHarnessMirrorCheckpointImage(t *testing.T) {
 	if strings.Contains(strings.Join(notices, "\n"), "could not recover its image attachments") {
 		t.Fatalf("unexpected missing image notice: %v", notices)
 	}
+	requireParentImageDispatch(t, spec, seed, "inspect-image")
+}
+
+func TestRecoveryOfFailedCrossHarnessQuotaMirror(t *testing.T) {
+	recoverParentQuotaImage(t, true)
+}
+
+func TestRecoveryOfFailedCrossHarnessQuotaArchive(t *testing.T) {
+	recoverParentQuotaImage(t, false)
+}
+
+func recoverParentQuotaImage(t *testing.T, mirror bool) {
+	t.Helper()
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	ref, image := parentMirrorImage(t)
+	block, err := json.Marshal(ref.ContentBlock())
+	requireNoError(t, err)
+	restart := core.RestartContinuationID("inspect-image")
+	input := CheckpointArchiveInput(id, 7, nil, nil)
+	capture := &input.CanonicalSession
+	capture.QueuedPrompts = []core.CanonicalQueuedPrompt{{CommandID: restart, QueuedAtMs: 2, Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"inspect this"}`)}}}
+	projection, err := transcript.MaterializedSessionFromCanonical(id, capture)
+	requireNoError(t, err)
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	// The projection has the task text. Only the worker's claim names the image.
+	capture.Mailbox = &core.CanonicalMailbox{QuotaInput: core.CanonicalQuotaInput{Claimed: map[string][]json.RawMessage{restart: {block}}}}
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	var selection restoreSelection
+	if mirror {
+		active := "another-active-command"
+		capture.Mailbox.QuotaInput.Claimed[active] = []json.RawMessage{json.RawMessage(`{"type":"text","text":"unrelated active input"}`)}
+		fields := core.SyncWorkerFields{
+			Ordinal: capture.EventFrontier, QueuedPrompts: &capture.QueuedPrompts, ActivePromptID: &active,
+			Mailbox:           core.CheckpointMailboxRead{Mailbox: *capture.Mailbox},
+			NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown},
+		}
+		selection = publishVerifiedMirror(t, fixture, fields, "projects/claude-history.jsonl", image)
+	} else {
+		source := core.AttachmentStoreWorker(t.TempDir())
+		requireNoError(t, source.Install(&ref, image))
+		input.NativeArtifacts, err = source.ArchiveArtifacts()
+		requireNoError(t, err)
+		input.Session.HarnessKind = core.HarnessKindClaude
+		input.Session.ProfileID = InPlaceSourceProfile
+		archive := WriteCheckpointArchiveInput(t.TempDir(), id, input)
+		record.Checkpoint = &archive
+		requireNoError(t, store.SaveSession(record))
+	}
+	seed, notices := recoverCrossHarnessParent(t, fixture)
+	if seed.Mailbox == nil {
+		t.Fatalf("lost quota mailbox for %s, notices = %v", restart, notices)
+	}
+	quota := seed.Mailbox.QuotaInput
+	if len(quota.Pending) != 0 || len(quota.Claimed) != 1 || len(quota.Claimed[restart]) != 1 {
+		t.Fatalf("want only restart image claim for %s, got %+v", restart, quota)
+	}
+	spec := parentAttachmentRestoreSpec(t, fixture)
+	if !spec.RestoreAttachments {
+		t.Fatalf("quota image restore disabled: %+v", spec)
+	}
+	if mirror {
+		// Repair removed its transient archive. Rebuild it from the same verified mirror.
+		groups, err := parentAttachments(&seed)
+		requireNoError(t, err)
+		transient, archive, err := fixture.Controller.parentMirrorAttachments(record, &selection, groups)
+		requireNoError(t, err)
+		if transient == nil {
+			t.Fatal("missing mirror image archive")
+		}
+		defer func() { requireNoError(t, transient.Close()) }()
+		spec.ArchivePath = archive.ArchivePath
+	}
+	requireParentImageDispatch(t, spec, seed, restart)
+}
+
+func requireParentImageDispatch(t *testing.T, spec checkpoint.CheckpointRestoreSpec, seed core.RestoredRelaySeed, commandID string) {
+	t.Helper()
+	const id = core.LatchRelaySession
 	// Replay the recorded worker request into a fresh relay.
 	spec.WorkspaceRoot, spec.RelayRoot = t.TempDir(), t.TempDir()
 	_, err := checkpoint.RestoreMissingParentCheckpoint(&spec, nil, &seed)
@@ -896,7 +979,7 @@ func TestRecoveryOfFailedCrossHarnessMirrorCheckpointImage(t *testing.T) {
 	requireNoError(t, err)
 	claimed, err := relay.ClaimPendingCommands(true)
 	requireNoError(t, err)
-	if len(claimed) != 1 || claimed[0].CommandID != "inspect-image" {
+	if len(claimed) != 1 || claimed[0].CommandID != commandID {
 		t.Fatalf("claimed %+v", claimed)
 	}
 	prompt, err := worker.StandInDispatchedPrompt(relay.Root(), claimed[0])
@@ -1003,8 +1086,9 @@ func publishVerifiedMirror(t *testing.T, fixture *InPlaceFixture, fields core.Sy
 		requireNoError(t, os.WriteFile(filepath.Join(root, ref.Sha256), image, 0600))
 		files = append(files, wholeFileManifestEntry("native/"+core.ArchiveAttachmentDir+"/"+ref.Sha256, ref.Sha256, image))
 	}
-	manifest := checkpoint.Manifest{Files: files, RepositoriesCovered: []string{HostCheckoutRepository}, Trigger: "test", Git: core.GitCaptureBorrowed{}}
-	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
+	manifest := checkpoint.Manifest{WorkerFieldsOrdinal: fields.Ordinal, Files: files, RepositoriesCovered: []string{HostCheckoutRepository}, Trigger: "test", Git: core.GitCaptureBorrowed{}}
+	_, err = store.PublishTestGeneration(id, 1, int64(fields.Ordinal), "one", mustMarshalManifest(t, &manifest), false)
+	requireNoError(t, err)
 	return setMirrorCheckpoint(t, fixture, nil)
 }
 

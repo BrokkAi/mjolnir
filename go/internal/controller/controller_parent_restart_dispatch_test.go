@@ -89,12 +89,14 @@ func TestParentRestartDispatch(t *testing.T) {
 					q.Content = []json.RawMessage{note}
 				}
 			}
-			if !tc.quota.IsEmpty() {
-				prior.Mailbox = &core.CanonicalMailbox{QuotaInput: tc.quota}
-			}
 			if tc.drop != "empty" {
 				prior.QueuedPrompts = []core.CanonicalQueuedPrompt{q}
 			}
+			capture := parentRecoveryCopy{fields: &core.SyncWorkerFields{
+				Ordinal: prior.EventFrontier,
+				Mailbox: core.CheckpointMailboxRead{Mailbox: core.CanonicalMailbox{QuotaInput: tc.quota}},
+			}}
+			capture.restoreQuotaInput(&prior)
 			seed, err := checkpoint.RelaySeedForRestore(&prior, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			missing, err := seedParentRestarts(&seed, &prior, 8192)
@@ -263,5 +265,46 @@ func TestParentAttachmentsIncludeRetainedTurns(t *testing.T) {
 	requireNoError(t, err)
 	if len(groups) != 1 || groups[0].promptID != "" || len(groups[0].images) != core.MaxImages+2 {
 		t.Fatalf("retained attachments = %+v", groups)
+	}
+}
+
+// A stale capture can predate consumption or /clear. A matching capture
+// can still have pending input even when the projection's queue is empty.
+func TestParentQuotaInputRequiresMatchingFrontier(t *testing.T) {
+	projected := resumeOriginClaudePriorSnapshot()
+	archived := projected
+	quota := core.CanonicalQuotaInput{Pending: []json.RawMessage{json.RawMessage(`{"type":"text","text":"prior input"}`)}}
+	archived.Mailbox = &core.CanonicalMailbox{
+		QuotaInput:         quota,
+		DeliveredEventKeys: map[string]uint64{"unrelated": 1},
+	}
+	archive := parentRecoveryCopy{archived: &archived}
+	mirror := parentRecoveryCopy{fields: &core.SyncWorkerFields{
+		Ordinal: archived.EventFrontier,
+		Mailbox: core.CheckpointMailboxRead{Mailbox: *archived.Mailbox},
+	}}
+	for _, recovery := range []parentRecoveryCopy{archive, mirror} {
+		advanced := projected
+		advanced.EventFrontier++
+		recovery.restoreQuotaInput(&advanced)
+		if advanced.Mailbox != nil {
+			t.Fatal("restored quota input from an earlier event")
+		}
+		current := projected
+		recovery.restoreQuotaInput(&current)
+		if !reflect.DeepEqual(current.Mailbox, &core.CanonicalMailbox{QuotaInput: quota}) {
+			t.Fatalf("expected only pending quota input, got %+v", current.Mailbox)
+		}
+	}
+	diverged := projected
+	diverged.EventFrontierDigest = strings.Repeat("b", 64)
+	archive.restoreQuotaInput(&diverged)
+	if diverged.Mailbox != nil {
+		t.Fatal("restored quota input from a different event at the same ordinal")
+	}
+	fallback := archived
+	archive.restoreQuotaInput(&fallback)
+	if fallback.Mailbox != archived.Mailbox {
+		t.Fatal("replaced the archive fallback mailbox")
 	}
 }
