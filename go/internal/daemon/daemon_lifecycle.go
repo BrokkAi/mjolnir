@@ -1369,7 +1369,7 @@ func (t *lifecycleTask) run() {
 	// stopped the work's commands.
 	var cancelCause any
 	var recordSuspendCancel func() error
-	var cancelled, cancelledForFailure, shutdownCancel, stopped bool
+	var cancelled, cancelledForFailure, shutdownCancel, stopped, deadHostInterrupted bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
 			if kind == lifecycleKindSuspend {
@@ -1383,6 +1383,7 @@ func (t *lifecycleTask) run() {
 				recordSuspendCancel = active.suspendCancellation(owner.controller().State.Sessions.GetShared(sessionID))
 			}
 			stopped = active.control.StoppedForShutdown()
+			deadHostInterrupted = active.control.interruptedForDeadHost()
 			if shutdownCancel {
 				cancelled = false
 			}
@@ -1419,7 +1420,7 @@ func (t *lifecycleTask) run() {
 		handedOff = failed && failure.replacementResumeHandedOff
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
-		handedOff = result.Err != nil && stoppedForShutdown()
+		handedOff = result.Err != nil && stopped
 	case lifecycleKindMove:
 		// A Move that failed once shutdown stopped it left its durable row
 		// unsettled, and the next daemon's recovery resumes it. One that a
@@ -1575,6 +1576,8 @@ func (t *lifecycleTask) run() {
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelledForFailure || suspendCancelErr != nil:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
+		case deadHostInterrupted && outcomeFailure.cancellationOnly:
+			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case outcomeFailure.retryScheduled:
 			slog.Debug("lifecycle cleanup will retry", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
 		case outcomeFailure.reason != nil && *outcomeFailure.reason == sessiontypes.LifecycleFailureReasonSuspendPending:
@@ -1630,7 +1633,8 @@ func (t *lifecycleTask) run() {
 	}
 	// The retry owner reports the failure once across attempts.
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
+	deadHostCancelled := failed && deadHostInterrupted && failure.cancellationOnly
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !deadHostCancelled && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove {
@@ -2046,7 +2050,14 @@ func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string
 	start := lifecycleStartRequest("", nil, nil)
 	start.requestKey = nil
 	start.origin = core.LifecycleOriginAutomatic
-	started, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindPark, start, nil, admissionModeHousekeepingPark, false, boxedLifecycleWork(work))
+	wrapped := func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+		outcome, err := work(ctx, state, sessionID, control, sessionAdmission)
+		if err != nil && control.interruptedForDeadHost() && core.CancellationOnlyError(err) {
+			return daemonLifecycleResultPark{value: core.ParkOutcomeNotRunning, refused: idleParkNotRunning}, nil
+		}
+		return outcome, err
+	}
+	started, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindPark, start, nil, admissionModeHousekeepingPark, false, boxedLifecycleWork(wrapped))
 	if err != nil {
 		return nil, err
 	}
