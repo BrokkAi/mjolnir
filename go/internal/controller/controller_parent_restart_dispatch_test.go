@@ -128,7 +128,7 @@ func TestParentRestartDispatch(t *testing.T) {
 			if tc.wantImages+tc.wantFiles > 0 || tc.drop == "remove" || tc.drop == "cancel" {
 				wantPath = archivePath
 			}
-			recovery := parentRecoveryCopy{openArchive: func() (verifiedResumeArchive, error) {
+			recovery := parentRecoveryCopy{openArchive: func([]parentAttachmentGroup) (verifiedResumeArchive, error) {
 				if wantPath == "" {
 					t.Fatal("opened archive without surviving attachments")
 				}

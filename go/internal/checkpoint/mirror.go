@@ -569,9 +569,10 @@ func SynthesizeVerifiedMirrorArchive(
 	repositoryTemplates []core.RepositoryMetadata,
 	repositoryIDMapping *RepositoryIDMapping,
 	outDir string,
+	supplemental ...core.NativeArtifact,
 ) (*TransientArchive, error) {
 	return synthesizeMirrorArchiveInner(verified.directory, &verified.manifest, canonical, session, target, bundle,
-		repositoryTemplates, repositoryIDMapping, outDir)
+		repositoryTemplates, repositoryIDMapping, outDir, supplemental...)
 }
 
 // SynthesizeMirrorArchive synthesizes the existing archive format
@@ -608,6 +609,7 @@ func synthesizeMirrorArchiveInner(
 	repositoryTemplates []core.RepositoryMetadata,
 	repositoryIDMapping *RepositoryIDMapping,
 	outDir string,
+	supplemental ...core.NativeArtifact,
 ) (*TransientArchive, error) {
 	if err := os.MkdirAll(outDir, 0o777); err != nil {
 		return nil, err
@@ -622,7 +624,7 @@ func synthesizeMirrorArchiveInner(
 			core.RemoveAllLeftover(directory, core.LeftoverScratch)
 		}
 	}()
-	native := []core.NativeArtifact{}
+	native := supplemental
 	type gitFiles struct{ metadata, checkout, pack *string }
 	git := map[string]*gitFiles{}
 	for index := range manifest.Files {

@@ -299,8 +299,8 @@ func (c *Controller) mirrorRepairContents(record *core.SessionRecord, repository
 
 // openMirrorRepairArchive builds and verifies a repair archive of the selected
 // mirror. The caller closes the returned temporary archive.
-func (c *Controller) openMirrorRepairArchive(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
-	generated, err := c.mirrorRepairArchiveSelected(record, generation, repositoryOnly, selection)
+func (c *Controller) openMirrorRepairArchive(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection, supplemental ...core.NativeArtifact) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
+	generated, err := c.mirrorRepairArchiveSelected(record, generation, repositoryOnly, selection, supplemental...)
 	if err != nil {
 		return nil, verifiedResumeArchive{}, err
 	}
@@ -313,7 +313,7 @@ func (c *Controller) openMirrorRepairArchive(record *core.SessionRecord, generat
 	return &generated, archive, err
 }
 
-func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
+func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection, supplemental ...core.NativeArtifact) (checkpoint.TransientArchive, error) {
 	layout := core.CurrentDataLayout()
 	primary, repositories, err := c.mirrorRepairContents(record, repositoryOnly, selection)
 	if err != nil {
@@ -362,7 +362,7 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 		templates = repositories
 	}
 	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, canonical, session, target, bundle,
-		templates, nil, layout.MirrorArchiveTempDir())
+		templates, nil, layout.MirrorArchiveTempDir(), supplemental...)
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
 	}

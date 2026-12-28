@@ -9,6 +9,7 @@ package controller
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -853,19 +854,138 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	if len(groups) != 1 || groups[0].promptID != id || len(groups[0].images) != 1 {
 		t.Fatalf("expected one interrupted image, got %v", groups)
 	}
-	path := attachmentRecoveryPath(t, fixture)
-	if !core.PathStartsWith(path, core.CurrentDataLayout().MirrorArchiveTempDir()) {
-		t.Fatalf("expected transient mirror archive, got %q", path)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("transient archive was not removed: %v", err)
+	spec := parentAttachmentRestoreSpec(t, fixture)
+	if spec.RestoreAttachments {
+		t.Fatalf("mirror alone supplied an attachment archive: %+v", spec)
 	}
 }
 
-// publishVerifiedMirror makes a mirror holding fields and one native file,
-// at nativeFile under the harness home, the session's only recovery copy, and
-// requires that it verifies.
-func publishVerifiedMirror(t *testing.T, fixture *InPlaceFixture, fields core.SyncWorkerFields, nativeFile string) {
+func TestRecoveryOfFailedCrossHarnessMirrorCheckpointImage(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	ref, image := parentMirrorImage(t)
+	source := core.AttachmentStoreWorker(t.TempDir())
+	requireNoError(t, source.Install(&ref, image))
+	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
+	publishVerifiedMirror(t, fixture, fields, "projects/claude-history.jsonl")
+	archive := olderParentCheckpoint(t, &source)
+	setMirrorCheckpoint(t, fixture, &archive)
+	projection := core.MaterializedSessionEmpty(id)
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "inspect-image", QueuedAtMs: 2, Content: []any{ref.ContentBlock()}}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	seed, notices := recoverCrossHarnessParent(t, fixture)
+	spec := parentAttachmentRestoreSpec(t, fixture)
+	if !spec.RestoreAttachments || spec.ArchivePath != archive.ArchivePath {
+		t.Fatalf("attachment restore = %t from %q, want checkpoint %q", spec.RestoreAttachments, spec.ArchivePath, archive.ArchivePath)
+	}
+	if strings.Contains(strings.Join(notices, "\n"), "could not recover its image attachments") {
+		t.Fatalf("unexpected missing image notice: %v", notices)
+	}
+	// Replay the recorded worker request into a fresh relay.
+	spec.WorkspaceRoot, spec.RelayRoot = t.TempDir(), t.TempDir()
+	_, err := checkpoint.RestoreMissingParentCheckpoint(&spec, nil, &seed)
+	requireNoError(t, err)
+	relay, err := worker.DurableRelayOpenForHarness(spec.RelayRoot, id, "1.0.0", core.HarnessKindCodex, nil)
+	requireNoError(t, err)
+	defer relay.Shutdown()
+	_, err = relay.RecordObservation(core.RelayObservationSessionConfigured{})
+	requireNoError(t, err)
+	claimed, err := relay.ClaimPendingCommands(true)
+	requireNoError(t, err)
+	if len(claimed) != 1 || claimed[0].CommandID != "inspect-image" {
+		t.Fatalf("claimed %+v", claimed)
+	}
+	prompt, err := worker.StandInDispatchedPrompt(relay.Root(), claimed[0])
+	requireNoError(t, err)
+	for _, block := range prompt {
+		if block.Image != nil && block.Image.Data == parentMirrorPNG && block.Image.URI == nil {
+			return
+		}
+	}
+	t.Fatalf("dispatched prompt lacks checkpoint image: %+v", prompt)
+}
+
+const parentMirrorPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFgAI/yZmaPdoAAAAASUVORK5CYII="
+
+func parentMirrorImage(t *testing.T) (core.AttachmentRef, []byte) {
+	t.Helper()
+	image, err := base64.StdEncoding.DecodeString(parentMirrorPNG)
+	requireNoError(t, err)
+	ref, err := core.NewAttachmentRef(image, "image/png", 1, 1)
+	requireNoError(t, err)
+	return ref, image
+}
+
+func olderParentCheckpoint(t *testing.T, source *core.AttachmentStore) core.CheckpointMetadata {
+	t.Helper()
+	const id = core.LatchRelaySession
+	artifacts, err := source.ArchiveArtifacts()
+	requireNoError(t, err)
+	input := CheckpointArchiveInput(id, 0, nil, artifacts)
+	input.Session.HarnessKind = core.HarnessKindClaude
+	input.Session.ProfileID = InPlaceSourceProfile
+	archive := WriteCheckpointArchiveInput(t.TempDir(), id, input)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	return archive
+}
+
+func TestRecoveryOfFailedCrossHarnessMirrorAttachments(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	ref, image := parentMirrorImage(t)
+	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
+	selection := publishVerifiedMirror(t, fixture, fields, "projects/claude-history.jsonl", image)
+	group := parentAttachmentGroup{promptID: "inspect-image", images: []core.AttachmentRef{ref}}
+	want := map[string]string{core.ArchiveAttachmentDir + "/" + ref.Sha256: ref.Sha256}
+	check := func(selection restoreSelection) {
+		t.Helper()
+		record := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+		transient, archive, err := fixture.Controller.parentMirrorAttachments(record, &selection, []parentAttachmentGroup{group})
+		requireNoError(t, err)
+		if transient == nil {
+			t.Fatal("expected transient archive for mirror image")
+		}
+		defer func() { requireNoError(t, transient.Close()) }()
+		verified, err := checkpoint.VerifyArchiveStreaming(archive.ArchivePath)
+		requireNoError(t, err)
+		got := map[string]string{}
+		for _, payload := range verified.Manifest.Payloads {
+			if payload.Role.Kind == core.PayloadRoleNativeArtifact {
+				got[filepath.ToSlash(payload.Role.RelativePath)] = payload.Sha256
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("native payloads = %v, want only requested attachments %v", got, want)
+		}
+	}
+	check(selection)
+
+	// Only the older checkpoint has the file named alongside the mirror image.
+	data := []byte("check this file")
+	file, err := core.NewFileAttachmentRef(data, "task.txt", "text/plain")
+	requireNoError(t, err)
+	source := core.AttachmentStoreWorker(t.TempDir())
+	requireNoError(t, source.InstallFile(&file, data))
+	archive := olderParentCheckpoint(t, &source)
+	group.files = []core.FileAttachmentRef{file}
+	want[core.ArchiveAttachmentDir+"/"+file.Sha256] = file.Sha256
+	check(setMirrorCheckpoint(t, fixture, &archive))
+
+	// A rejected checkpoint must not take the mirror's own image with it.
+	archive.Sha256 = strings.Repeat("0", 64)
+	delete(want, core.ArchiveAttachmentDir+"/"+file.Sha256)
+	check(setMirrorCheckpoint(t, fixture, &archive))
+}
+
+// publishVerifiedMirror publishes native history and optional image blobs.
+func publishVerifiedMirror(t *testing.T, fixture *InPlaceFixture, fields core.SyncWorkerFields, nativeFile string, images ...[]byte) restoreSelection {
 	t.Helper()
 	const id = core.LatchRelaySession
 	files := MirrorGitParts(id, []string{HostCheckoutRepository})
@@ -877,14 +997,27 @@ func publishVerifiedMirror(t *testing.T, fixture *InPlaceFixture, fields core.Sy
 	history := []byte("{}\n")
 	requireNoError(t, os.WriteFile(filepath.Join(root, "history"), history, 0600))
 	files = append(files, wholeFileManifestEntry("native/"+nativeFile, "history", history))
+	for _, image := range images {
+		ref, err := core.NewAttachmentRef(image, "image/png", 1, 1)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(root, ref.Sha256), image, 0600))
+		files = append(files, wholeFileManifestEntry("native/"+core.ArchiveAttachmentDir+"/"+ref.Sha256, ref.Sha256, image))
+	}
 	manifest := checkpoint.Manifest{Files: files, RepositoriesCovered: []string{HostCheckoutRepository}, Trigger: "test", Git: core.GitCaptureBorrowed{}}
 	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
+	return setMirrorCheckpoint(t, fixture, nil)
+}
+
+func setMirrorCheckpoint(t *testing.T, fixture *InPlaceFixture, archive *core.CheckpointMetadata) restoreSelection {
+	t.Helper()
+	const id = core.LatchRelaySession
 	record := fixture.Controller.State.Sessions.GetMut(id)
-	record.Checkpoint = nil
+	record.Checkpoint = archive
 	requireNoError(t, store.SaveSession(record))
 	selection, err := selectRestoreSource(record, &fixture.Controller.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireMirrorSource(t, selection)
+	return selection
 }
 
 func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
@@ -987,8 +1120,8 @@ func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
 	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: wake, QueuedAtMs: 1}, projectedImagePrompt()}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
 	seed, _ := recoverCrossHarnessParent(t, fixture)
-	if path := attachmentRecoveryPath(t, fixture); path != archive.ArchivePath {
-		t.Fatalf("archive = %q, want %q", path, archive.ArchivePath)
+	if spec := parentAttachmentRestoreSpec(t, fixture); !spec.RestoreAttachments || spec.ArchivePath != archive.ArchivePath {
+		t.Fatalf("restore = %+v, want archive %q", spec, archive.ArchivePath)
 	}
 	if len(seed.QueuedPrompts) != 2 || !reflect.DeepEqual(seed.QueuedPrompts[0], prompt) || seed.QueuedPrompts[1].CommandID != "inspect-image" {
 		t.Fatalf("restored queue = %+v", seed.QueuedPrompts)
@@ -1000,16 +1133,14 @@ func projectedImagePrompt() core.MaterializedQueuedPrompt {
 	return core.MaterializedQueuedPrompt{CommandID: "inspect-image", QueuedAtMs: 2, Content: []any{ref.ContentBlock()}}
 }
 
-// The stand-in worker records the controller request. The checkpoint test
-// exercises extraction and resolution of the actual blob.
-func attachmentRecoveryPath(t *testing.T, fixture *InPlaceFixture) string {
+func parentAttachmentRestoreSpec(t *testing.T, fixture *InPlaceFixture) checkpoint.CheckpointRestoreSpec {
 	t.Helper()
 	var spec checkpoint.CheckpointRestoreSpec
 	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
-	if !spec.RestoreAttachments || spec.RestoreNative {
-		t.Fatalf("expected attachment-only restore, got %+v", spec)
+	if spec.RestoreNative {
+		t.Fatal("attempted native restore after failed cross-harness reload")
 	}
-	return spec.ArchivePath
+	return spec
 }
 
 // A wake whose prompt only the verified mirror holds: the mirror's worker
@@ -1194,13 +1325,8 @@ func failedCrossHarnessParent(t *testing.T) *InPlaceFixture {
 
 func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) (core.RestoredRelaySeed, []string) {
 	t.Helper()
-	specPath := filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")
 	recorder, executor := driveParentRecovery(t, fixture)
-	var spec checkpoint.CheckpointRestoreSpec
-	requireNoError(t, json.Unmarshal(tbReadFile(t, specPath), &spec))
-	if spec.RestoreNative {
-		t.Fatal("attempted native restore after failed cross-harness reload")
-	}
+	parentAttachmentRestoreSpec(t, fixture)
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(executor.settings, &launch))
 	data := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-current-seed.json"))

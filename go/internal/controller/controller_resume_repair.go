@@ -810,22 +810,20 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	case restoreSourceNone:
 		panic("unreachable: the recovery source was checked above")
 	}
-	// Only materialize a mirror on the installing pass, when the worker
-	// needs native history or attachments for the surviving queue.
-	recovery.openArchive = func() (verifiedResumeArchive, error) {
-		if mirror, ok := source.(restoreSourceMirror); ok {
-			var generated verifiedResumeArchive
-			var err error
-			transient, generated, err = c.openMirrorRepairArchive(&record, &mirror.value, false, &selection)
-			return generated, err
-		}
-		return archive, nil
-	}
 	foreign, err := c.foreignNativeHistory(&record, movedWithoutHistory, capturedHarness, capturedProfile)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
 	if foreign {
+		recovery.openArchive = func(groups []parentAttachmentGroup) (verifiedResumeArchive, error) {
+			if selection.Mirror == nil {
+				return archive, nil
+			}
+			var attachments verifiedResumeArchive
+			var err error
+			transient, attachments, err = c.parentMirrorAttachments(&record, &selection, groups)
+			return attachments, err
+		}
 		return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, recovery, parentRestartHandoff, "")
 	}
 	if _, mirror := source.(restoreSourceMirror); mirror {
@@ -881,9 +879,11 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
 	}
-	archive, err = recovery.openArchive()
-	if err != nil {
-		return core.MaterializedSession{}, err
+	if mirror, ok := source.(restoreSourceMirror); ok {
+		transient, archive, err = c.openMirrorRepairArchive(&record, &mirror.value, false, &selection)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
 	}
 	// Publish the retry input before installing any parent state. The
 	// environment probe recognizes it until a worker is ready again.
@@ -1326,8 +1326,73 @@ func (r parentRecoveryCopy) attachmentArchive(seed *core.RestoredRelaySeed) (str
 	if err != nil || len(groups) == 0 {
 		return "", err
 	}
-	archive, err := r.openArchive()
+	archive, err := r.openArchive(groups)
 	return archive.ArchivePath, err
+}
+
+// Mirrors store relay blobs alongside native artifacts. Keep just the
+// referenced blobs, filling gaps from the session's verified checkpoint.
+// Neither source gets to change the queue or import foreign history.
+func (c *Controller) parentMirrorAttachments(record *core.SessionRecord, selection *restoreSelection, groups []parentAttachmentGroup) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
+	wanted := make(map[string]bool)
+	for _, group := range groups {
+		for _, image := range group.images {
+			wanted[core.ArchiveAttachmentDir+"/"+image.Sha256] = true
+		}
+		for _, file := range group.files {
+			wanted[core.ArchiveAttachmentDir+"/"+file.Sha256] = true
+		}
+	}
+	blobs := *selection
+	blobs.Mirror = selection.Mirror.Clone()
+	blobs.Mirror.RetainFiles(func(file *checkpoint.ManifestFile) bool {
+		path, native := strings.CutPrefix(file.Path, core.LiveSyncNativePrefix)
+		if !native || !wanted[path] {
+			return false
+		}
+		delete(wanted, path)
+		return true
+	})
+	var supplemental []core.NativeArtifact
+	if len(wanted) != 0 {
+		archive := c.parentAttachmentCheckpoint(record)
+		if len(blobs.Mirror.Manifest().Files) == 0 {
+			return nil, archive, nil
+		}
+		// Split coverage needs one archive for the worker. Only read the
+		// blobs the mirror lacks, never the checkpoint's conversation.
+		for i := range archive.Manifest.Payloads {
+			payload := &archive.Manifest.Payloads[i]
+			path := payload.Role.RelativePath
+			if payload.Role.Kind != core.PayloadRoleNativeArtifact || !wanted[path] {
+				continue
+			}
+			data, err := checkpoint.ReadVerifiedCheckpointPayload(archive.ArchivePath, payload, core.MaxFileBytes)
+			if err != nil {
+				slog.Warn("could not read parent attachment from checkpoint", "session_id", record.ID, "error", err)
+				continue
+			}
+			supplemental = append(supplemental, core.NativeArtifact{RelativePath: path, Data: core.NativeArtifactDataBytes(data), Mode: 0600})
+		}
+	}
+	mirror := selection.Source.(restoreSourceMirror)
+	return c.openMirrorRepairArchive(record, &mirror.value, false, &blobs, supplemental...)
+}
+
+func (c *Controller) parentAttachmentCheckpoint(record *core.SessionRecord) verifiedResumeArchive {
+	if record.Checkpoint == nil {
+		slog.Warn("parent mirror lacks requested attachments and no checkpoint is available", "session_id", record.ID)
+		return verifiedResumeArchive{}
+	}
+	var archive verifiedResumeArchive
+	err := c.ensureRecoveryCopyOwned(restoreSourceLegacyArchive{value: *record.Checkpoint}, record.ID)
+	if err == nil {
+		archive, err = verifyResumeCheckpoint(record.ID, record.Checkpoint)
+	}
+	if err != nil {
+		slog.Warn("could not verify parent attachment checkpoint", "session_id", record.ID, "error", err)
+	}
+	return archive
 }
 
 // Report missing images and files after trying the controller’s file store.
@@ -2056,7 +2121,7 @@ func stagesAtReadyMarker(recovery *checkpoint.CheckoutRecoverySpec) bool {
 type parentRecoveryCopy struct {
 	archived    *core.CanonicalSessionSnapshot
 	fields      *core.SyncWorkerFields
-	openArchive func() (verifiedResumeArchive, error)
+	openArchive func([]parentAttachmentGroup) (verifiedResumeArchive, error)
 }
 
 // The worker renders restarts as a note. A native restore needs evidence
@@ -2069,6 +2134,25 @@ const (
 	parentRestartNative
 	parentRestartHandoff
 )
+
+// Another interruption may have advanced the queued ID since capture.
+// Prefer an exact match, and only borrow the payload from a prior generation.
+func capturedParentPrompt(prompts []core.CanonicalQueuedPrompt, queuedID string, matches func(*core.CanonicalQueuedPrompt) bool) *core.CanonicalQueuedPrompt {
+	var prior *core.CanonicalQueuedPrompt
+	for i := range prompts {
+		q := &prompts[i]
+		if len(q.Content) == 0 || !matches(q) {
+			continue
+		}
+		if q.CommandID == queuedID {
+			return q
+		}
+		if prior == nil {
+			prior = q
+		}
+	}
+	return prior
+}
 
 // A capture can supply prepared input, but only the projection decides
 // which commands remain queued and in what order.
@@ -2091,12 +2175,12 @@ func (r parentRecoveryCopy) restorePreparedRestart(q *core.CanonicalQueuedPrompt
 	} else if r.fields != nil && r.fields.QueuedPrompts != nil {
 		saved = *r.fields.QueuedPrompts
 	}
-	for _, candidate := range saved {
-		if candidate.CommandID == q.CommandID && candidate.Kind.IsPrompt() && candidate.PreparedRestart && len(candidate.Content) > 0 {
-			q.Content = slices.Clone(candidate.Content)
-			q.PreparedRestart = true
-			break
-		}
+	prepared := capturedParentPrompt(saved, q.CommandID, func(candidate *core.CanonicalQueuedPrompt) bool {
+		return candidate.Kind.IsPrompt() && candidate.PreparedRestart && isMirrorReplayAlias(candidate.CommandID, q.CommandID)
+	})
+	if prepared != nil {
+		q.Content = slices.Clone(prepared.Content)
+		q.PreparedRestart = true
 	}
 	return nil
 }
@@ -2110,14 +2194,18 @@ func (r parentRecoveryCopy) wakePrompt(queuedID string, restart parentRestartCon
 			(restart == parentRestartNative && core.IsRestartContinuation(savedID))
 	}
 	if r.archived != nil {
-		for _, candidate := range r.archived.QueuedPrompts {
-			if len(candidate.Content) != 0 && matches(candidate.CommandID) {
-				return slices.Clone(candidate.Content), candidate.PreparedRestart && core.IsRestartContinuation(queuedID)
-			}
+		saved := capturedParentPrompt(r.archived.QueuedPrompts, queuedID, func(candidate *core.CanonicalQueuedPrompt) bool {
+			return matches(candidate.CommandID)
+		})
+		if saved != nil {
+			return slices.Clone(saved.Content), saved.PreparedRestart && core.IsRestartContinuation(queuedID)
 		}
 	}
 	if r.fields != nil {
 		prompts := r.fields.Mailbox.WakePrompts
+		if len(prompts[queuedID]) != 0 && matches(queuedID) {
+			return slices.Clone(prompts[queuedID]), false
+		}
 		for _, id := range slices.Sorted(maps.Keys(prompts)) {
 			if len(prompts[id]) != 0 && matches(id) {
 				return slices.Clone(prompts[id]), false
