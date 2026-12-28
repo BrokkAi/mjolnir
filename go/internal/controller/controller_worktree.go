@@ -178,9 +178,9 @@ func (c *Controller) GuardStoppedArchiveRecovery(sessionID string, executor core
 
 // Inspect in a supervised worker, never on a UI event loop.
 func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, executor core.CommandExecutor) (core.ManagedWorktreeOptions, error) {
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
-		return core.ManagedWorktreeOptions{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	template, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return core.ManagedWorktreeOptions{}, err
 	}
 	if !core.IsBareProjectTarget(template) {
 		return core.ManagedWorktreeOptions{}, nil
@@ -311,9 +311,9 @@ func explainLocalRemoteRepair(err error) error {
 // Verify a bare project, and say whether it is a plain folder. Only a
 // local target accepts one; a remote bare project must be a repository.
 func (c *Controller) classifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (core.PlainDirectoryReason, error) {
-	target, ok := c.Config.Targets[targetID]
-	if !ok {
-		return "", fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	target, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return "", err
 	}
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
@@ -367,9 +367,9 @@ func (c *Controller) ResolveSessionProjectSource(sessionID string, executor core
 		target = effective.Worktree.Target
 		originDirectory = effective.Worktree.SourceRepository
 	case core.CheckoutAttached:
-		template, ok := c.Config.Targets[session.TargetTemplateID]
-		if !ok {
-			return core.ProjectSourceIdentity{}, fmt.Errorf("session %s target %s is no longer configured", sessionID, core.RustDebugString(session.TargetTemplateID))
+		template, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+		if err != nil {
+			return core.ProjectSourceIdentity{}, err
 		}
 		target, err = client.ManagedWorktreeTarget(template)
 		if err != nil {
@@ -423,9 +423,9 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 	if err := c.ValidateProjectDirectory(targetID, source, executor); err != nil {
 		return workspaceToRawConversion{}, fmt.Errorf("this session's repository is unavailable: %w", err)
 	}
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
-		return workspaceToRawConversion{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+	template, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return workspaceToRawConversion{}, err
 	}
 	target, err := client.ManagedWorktreeTarget(template)
 	if err != nil {
@@ -508,9 +508,9 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		return preparedManagedCheckout{}, false, nil
 	}
 	selected := attached.Path
-	template, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
+	template, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+	if err != nil {
+		return preparedManagedCheckout{}, false, err
 	}
 	if !core.ManagedCloneSupported(template) {
 		// A Windows host reached over SSH has only the selected checkout.

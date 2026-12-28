@@ -3144,7 +3144,7 @@ func TestAVersionTenConfigBecomesMachinesAndRuntimesOnTheNextSave(t *testing.T) 
 	if err == nil {
 		t.Fatal("an EC2 target is refused")
 	}
-	configTestContains(t, err.Error(), LegacyEC2TargetNotice)
+	configTestContains(t, err.Error(), LegacyEC2TargetRefusal().Message())
 	if config.Version != ConfigVersion {
 		t.Fatal(config.Version)
 	}

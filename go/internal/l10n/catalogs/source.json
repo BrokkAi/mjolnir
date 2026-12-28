@@ -11175,6 +11175,11 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "Invalid runtime ID. Choose a runtime in Settings › Runtimes.": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence": {
       "in": [
         "internal/cli/root.go"
@@ -14170,7 +14175,7 @@
         "internal/cli/history_commands.go"
       ]
     },
-    "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`.": {
+    "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `%s`.": {
       "in": [
         "internal/core/config_targets.go"
       ]
@@ -30839,8 +30844,7 @@
     },
     "unknown target template %q": {
       "in": [
-        "internal/cli/dashboard_actions.go",
-        "internal/controller/controller.go"
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "unknown transcript item": {
