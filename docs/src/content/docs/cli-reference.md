@@ -76,7 +76,7 @@ mj image status [--path <path>] [--bundle <id>] [--target <id>]
 ```text
 mj ec2 create <instance-type> --cpus <n> --memory-gib <gib> --region <region>
 mj ec2 list [--region <region>] [--aws-profile <profile>] [--json]
-mj ec2 destroy <host> [--region <region>] [--aws-profile <profile>]
+mj ec2 destroy <host> [--region <region>] [--aws-profile <profile>] [--force]
 mj ec2 tune <host>
 mj migrate <destination> [--dry-run]
 ```

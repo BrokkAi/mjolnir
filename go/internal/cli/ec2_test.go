@@ -2023,3 +2023,79 @@ func TestEc2KeepBucketValidationBeforeProvision(t *testing.T) {
 		}
 	}
 }
+
+func TestEc2DestroySessionGuard(t *testing.T) {
+	for _, name := range []string{"force", "detached", "replacement", "record-terminated", "store-terminated", "missing-db", "forget", "preparing", "cleaned"} {
+		t.Run(name, func(t *testing.T) {
+			if ec2FixtureChild(t, "") {
+				return
+			}
+			root := core.Ec2RecordsDir()
+			check(t, ec2Create(ec2TestCreateArgs(), root))
+			record := ec2TestLatest(t, root)
+			args := ec2CommandDestroy{host: record.Operation}
+			if name == "missing-db" {
+				if _, err := os.Stat(store.DatabasePath()); !os.IsNotExist(err) {
+					t.Fatalf("expected missing database: %v", err)
+				}
+				check(t, ec2Destroy(args, root))
+				return
+			}
+			operation := record.Operation
+			if name == "replacement" {
+				operation = strings.Repeat("b", 32)
+			}
+			identity := filepath.Join(root, operation, "id_ed25519")
+			states := []core.SessionState{"running", "parked", "closing"}
+			if name == "detached" {
+				states = []core.SessionState{"lost", "stopped"}
+			}
+			for _, state := range states {
+				s := store.TestSession(string(state)+"-session", "project")
+				s.State = state
+				s.AdditionalMounts = nil
+				s.TargetTemplateID = record.Target
+				s.Target = core.TargetLocatorSshPodman{Host: record.Target, ContainerID: s.ID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				if state == core.SessionStateStopped {
+					s.Target = nil
+				}
+				rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+				rt.Kind = "ssh-podman"
+				rt.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: record.Target, IdentityFile: &identity}}
+				s.TargetRuntime = &rt
+				check(t, store.SaveSessionTo(store.DatabasePath(), &s))
+			}
+			switch name {
+			case "force":
+				bin := filepath.Join(ec2FixtureDirectory(t), "bin")
+				err := ec2TestMustFail(t, ec2Destroy(args, root))
+				for _, part := range []string{record.Operation, record.Target, "running-  running", "parked-s  parked", "closing-  suspending", "test session", "--force"} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("missing %q in %v", part, err)
+					}
+				}
+				if ec2TestLatest(t, root).DestroyRequested {
+					t.Fatal("refusal disarmed replacement")
+				}
+				ec2TestExpectInstanceState(t, bin, "running")
+				args.force = true
+				check(t, ec2Destroy(args, root))
+				ec2TestExpectInstanceState(t, bin, "terminated")
+				return
+			case "record-terminated":
+				record.InstanceTerminated = true
+			case "store-terminated":
+				check(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: record.Operation}))
+			case "forget":
+				record.EipAllocationPending = true
+				args.forgetUncertain = true
+			case "preparing":
+				record.State = ec2RecordStatePreparing
+			case "cleaned":
+				record.State = ec2RecordStateCleanedUp
+			}
+			check(t, record.Save(root))
+			check(t, ec2Destroy(args, root))
+		})
+	}
+}

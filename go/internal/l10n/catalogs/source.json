@@ -6064,6 +6064,16 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "Cannot check sessions on %s (%s). Pass --force to destroy anyway. Error: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Cannot destroy %s (%s). Sessions still on this host: %d\n%s\nSuspend or move these sessions first, or pass --force to destroy anyway.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Cannot destroy retired-harness session %s while supported-harness child %s depends on it.": {
       "in": [
         "internal/store/database_retired_harnesses.go"
@@ -19676,6 +19686,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Terminate the host even if sessions are still active, parked, or suspending on it": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Test": {
       "in": [
         "internal/client/settings_view.go",
@@ -29916,6 +29931,11 @@
     "suspend requested before the upgrade needs consent: %s": {
       "in": [
         "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "suspending": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "suspension accepted for %s": {

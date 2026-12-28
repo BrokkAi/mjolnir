@@ -3,10 +3,13 @@ package store
 import (
 	"cmp"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // ErrEc2TerminationConflict reports conflicting instance metadata for an
@@ -129,4 +132,85 @@ func LoadEc2TerminatedOperation(operation string) (Ec2TerminatedOperationRecord,
 func IsEc2OperationTerminated(operation string) (bool, error) {
 	_, found, err := LoadEc2TerminatedOperation(operation)
 	return found, err
+}
+
+type Ec2BlockingSession struct {
+	SessionID string
+	Title     string
+	State     core.SessionState
+}
+
+// ListBlockingSessionsForEc2Operation checks recorded placements, since a
+// replacement can share the target name while using a different managed key.
+func ListBlockingSessionsForEc2Operation(operation string, instanceID *string) ([]Ec2BlockingSession, error) {
+	if operation == "" && (instanceID == nil || *instanceID == "") {
+		return nil, nil
+	}
+	path := DatabasePath()
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	c, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	// Provisioning can precede a target row. Older borrowers inherit the
+	// environment runtime. Check outstanding worker leases independently.
+	rows, err := c.Query(`SELECT s.session_id, s.title, s.state, t.session_id IS NOT NULL,
+        coalesce(s.target_runtime_json, json_extract(e.placement_json, '$.runtime')),
+        coalesce(w.runtime_json, json_extract(we.placement_json, '$.runtime')), (t.kind='aws-ec2' AND t.resource_id=?1) OR (w.kind='aws-ec2' AND w.resource_id=?1)
+    FROM sessions s
+    LEFT JOIN session_targets t USING(session_id)
+    LEFT JOIN environment_bindings b USING(session_id)
+    LEFT JOIN environments e ON e.environment_id=b.environment_id AND e.phase!='reclaimed'
+    LEFT JOIN (environment_workers w JOIN environments we
+        ON we.environment_id=w.environment_id AND we.phase!='reclaimed')
+        ON w.worker_session_id=s.session_id
+    ORDER BY s.session_id`, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []Ec2BlockingSession
+	for rows.Next() {
+		var session Ec2BlockingSession
+		var hasTarget bool
+		var matchesInstance sql.NullBool
+		var placement, worker *string
+		if err := rows.Scan(&session.SessionID, &session.Title, &session.State, &hasTarget, &placement, &worker, &matchesInstance); err != nil {
+			return nil, err
+		}
+		if len(result) > 0 && result[len(result)-1].SessionID == session.SessionID {
+			continue
+		}
+		blocks := session.State.IsActive()
+		if session.State == core.SessionStateStopped || session.State == core.SessionStateError {
+			blocks = hasTarget
+		}
+		if !blocks {
+			continue
+		}
+		if instanceID != nil && *instanceID != "" && matchesInstance.Bool {
+			result = append(result, session)
+			continue
+		}
+		for _, raw := range []*string{placement, worker} {
+			if raw == nil || operation == "" {
+				continue
+			}
+			var runtime core.TargetRuntimeSettings
+			if err := json.Unmarshal([]byte(*raw), &runtime); err != nil {
+				return nil, err
+			}
+			if core.Ec2RuntimeOperation(&runtime) == operation {
+				result = append(result, session)
+				break
+			}
+		}
+	}
+	return result, rows.Err()
 }

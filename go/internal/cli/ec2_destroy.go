@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // ec2PrettyJSON is serde_json::to_string_pretty of a Value.
@@ -552,6 +553,11 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		record.InstanceID = instance.InstanceId
 		record.SpotRequestID = instance.SpotInstanceRequestId
 	}
+	if !args.force && !record.InstanceTerminated && !(saved == nil && ec2InstanceTerminated(*location.instance)) {
+		if err := ec2CheckDestroySessions(record); err != nil {
+			return err
+		}
+	}
 	record.DestroyRequested = true
 	if err := record.Save(root); err != nil {
 		return err
@@ -661,4 +667,30 @@ func ec2InstanceZone(instance types.Instance) any {
 }
 func ec2InstanceTerminated(instance types.Instance) bool {
 	return instance.State != nil && instance.State.Name == types.InstanceStateNameTerminated
+}
+
+func ec2CheckDestroySessions(record ec2Record) error {
+	terminated, err := store.IsEc2OperationTerminated(record.Operation)
+	if terminated {
+		return nil
+	}
+	var blocking []store.Ec2BlockingSession
+	if err == nil {
+		blocking, err = store.ListBlockingSessionsForEc2Operation(record.Operation, record.InstanceID)
+	}
+	if err != nil {
+		return l10n.Errorf("Cannot check sessions on %s (%s). Pass --force to destroy anyway. Error: %w", record.Target, record.Operation, err)
+	}
+	if len(blocking) == 0 {
+		return nil
+	}
+	var lines []string
+	for _, s := range blocking {
+		state := s.State.Words().In(l10n.Current())
+		if s.State == core.SessionStateClosing {
+			state = l10n.T("suspending")
+		}
+		lines = append(lines, fmt.Sprintf("  %s  %s  %s", core.ShortID(s.SessionID), state, s.Title))
+	}
+	return l10n.Errorf("Cannot destroy %s (%s). Sessions still on this host: %d\n%s\nSuspend or move these sessions first, or pass --force to destroy anyway.", record.Target, record.Operation, len(lines), strings.Join(lines, "\n"))
 }
