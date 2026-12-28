@@ -2222,8 +2222,8 @@ func (e *SubagentEndpoint) tryEnterQuiesceMutation() (*requestMutationGuard, err
 	return guard, nil
 }
 
-// A reservation excludes a quiesce cut while the socket tries a lane.
-// If the lane is full, dropping it leaves the existing checkpoint intact.
+// A reservation excludes quiescence through the serialized admission decision.
+// Dropping it before any mutation leaves the existing checkpoint intact.
 func (e *SubagentEndpoint) reserveQuiesceMutation() (*requestMutationGuard, error) {
 	if e.relay == nil {
 		return nil, nil
@@ -2351,6 +2351,7 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		if err := owner.spoilCheckpointCut(); err != nil {
 			return preparation{}, err
 		}
+		held.spoilOnRelease(e.relay)
 		if owner.usesClaudeHarnessTurns() {
 			if err := owner.openHarnessTurnIfAllowed(); err != nil {
 				return preparation{}, err
@@ -2477,6 +2478,7 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 		return localHandbackOutcome{}, err
 	}
 	if cached != nil {
+		mutationGuard.spoilOnRelease(e.relay)
 		return localHandbackOutcome{handled: cached}, nil
 	}
 	// A request that already fell through to the daemon queue stays bound to
@@ -2511,6 +2513,7 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 		if err := owner.spoilCheckpointCut(); err != nil {
 			return originatingTurn{}, err
 		}
+		held.spoilOnRelease(e.relay)
 		if owner.usesClaudeHarnessTurns() {
 			if err := owner.openHarnessTurnIfAllowed(); err != nil {
 				return originatingTurn{}, err
@@ -2842,7 +2845,7 @@ func (e *SubagentEndpoint) daemonContact(mark uint64) workermcp.DaemonContact {
 // request and its ordering entry land under one lock and one subagents.json
 // write, so a sender crash can neither lose the queued request nor leave an
 // accelerated send without its ordering record.
-func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(ctx context.Context, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
+func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(ctx context.Context, mutationGuard *requestMutationGuard, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
 	requestID := request.RequestID
 	// Read-only reply and sibling peer file reads stay off the relay writer.
 	var earlyReply *core.SubagentToolResult
@@ -2867,6 +2870,7 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(ctx context.Context, reques
 		return false, nil, 0, nil, err
 	}
 	if earlyReply != nil {
+		mutationGuard.spoilOnRelease(e.relay)
 		return true, earlyReply, earlyMark, nil, nil
 	}
 	var existingPeerSend *existingPeerSendOf
@@ -2883,10 +2887,10 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(ctx context.Context, reques
 				if relay.isQuiesced() {
 					return enqueueInnerOutcome{}, errors.New("relay session is quiescing")
 				}
-				return e.enqueueMarkedAtOriginInner(ctx, relay, request, capturedOrigin, incomingPeerSend, existingPeerSend)
+				return e.enqueueMarkedAtOriginInner(ctx, mutationGuard, relay, request, capturedOrigin, incomingPeerSend, existingPeerSend)
 			})
 		} else {
-			outcome, err = e.enqueueMarkedAtOriginInner(ctx, nil, request, capturedOrigin, incomingPeerSend, existingPeerSend)
+			outcome, err = e.enqueueMarkedAtOriginInner(ctx, mutationGuard, nil, request, capturedOrigin, incomingPeerSend, existingPeerSend)
 		}
 		if err != nil {
 			return false, nil, 0, nil, err
@@ -2953,12 +2957,13 @@ type existingPeerSendOf struct {
 // hand (nil for an endpoint without one): the relay writer owns admission
 // before the queue lock, and the relay commit precedes the durable
 // subagents.json write.
-func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(ctx context.Context, relay *DurableRelay, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend, existingPeerSend *existingPeerSendOf) (enqueueInnerOutcome, error) {
+func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(ctx context.Context, mutationGuard *requestMutationGuard, relay *DurableRelay, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend, existingPeerSend *existingPeerSendOf) (enqueueInnerOutcome, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
 	mark := state.collections.count
 	if receipt, completed := state.completions[request.RequestID]; completed {
+		mutationGuard.spoilOnRelease(e.relay)
 		return enqueueInnerOutcome{completed: true, mark: mark, completedAtMs: receipt.CompletedAtMs}, nil
 	}
 	requestID := request.RequestID
@@ -2981,7 +2986,7 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(ctx context.Context, relay
 	changed := false
 	// A retry of a request already accepted before the gate closed is not a
 	// new admission. Keep it attached to the original queued operation.
-	if _, queued := state.requests[requestID]; !queued {
+	if !existed {
 		acknowledged := 0
 		for id := range next.callerAcknowledged {
 			if _, ok := next.daemonAcknowledged[id]; ok {
@@ -3011,6 +3016,11 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(ctx context.Context, relay
 		} else if refused != nil {
 			return enqueueInnerOutcome{done: &enqueueDone{result: refused, mark: mark}}, nil
 		}
+	}
+	// Admission is now final. A new request changes the queue, and a
+	// caller rejoining an existing request can change its peer claim or receipt.
+	mutationGuard.spoilOnRelease(e.relay)
+	if !existed {
 		request.ReplyDeadlineMs = nil
 		if relay != nil {
 			// A report is harness work, like output or an autonomous spawn.
@@ -4264,9 +4274,6 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 			},
 		}, nil
 	}
-	// A refusal before taking a lane changes no queue or receipt state.
-	mutationGuard.spoilOnRelease(endpoint.relay)
-	defer endpoint.callerLeft(request.RequestID)
 	requestID := request.RequestID
 	deadline := subagentReplyDeadline(&request)
 	var queuedInput *core.SubagentToolResult
@@ -4313,6 +4320,7 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 			return socketReply{}, err
 		}
 		if outcome.handled != nil {
+			defer endpoint.callerLeft(requestID)
 			if err := endpoint.completeLocal(*outcome.handled); err != nil {
 				return socketReply{}, err
 			}
@@ -4347,7 +4355,7 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 	}
 	capturedOrigin := request.OriginatingCommandID
 	request.OriginatingCommandID = nil
-	accepted, queued, mark, peerPlan, err := endpoint.enqueueMarkedAtOriginWith(ctx, request, capturedOrigin, peerSend)
+	accepted, queued, mark, peerPlan, err := endpoint.enqueueMarkedAtOriginWith(ctx, mutationGuard, request, capturedOrigin, peerSend)
 	if err != nil {
 		return socketReply{}, err
 	}
@@ -4359,6 +4367,7 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 	if !accepted {
 		return socketReply{Accepted: false, Result: queued}, nil
 	}
+	defer endpoint.callerLeft(requestID)
 	var answer subagentAnswer
 	switch {
 	case queued != nil:

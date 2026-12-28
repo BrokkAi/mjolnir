@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -410,12 +411,46 @@ func (e requestNotSentError) Unwrap() error { return e.err }
 // and a nil reply with no error reports that it did not, so a worker that
 // never answers turns into a bounded failure instead of an indefinite hang.
 func SocketRequest[A any](socket string, request any, what string, replyTimeout time.Duration) (*A, error) {
-	return socketRequestUntil[A](context.Background(), socket, request, what, time.Now().Add(replyTimeout))
+	return socketRequestUntil[A](context.Background(), socket, request, what, time.Now().Add(replyTimeout), core.ConnectLocalStreamDeadline)
+}
+
+type socketConnector func(string, time.Time) (net.Conn, error)
+
+// The dial deadline cannot interrupt setup such as reading a Windows socket
+// descriptor. Only an unbuffered handoff transfers ownership to the caller.
+func (connect socketConnector) until(ctx context.Context, socket string, connectBy time.Time) (net.Conn, error) {
+	type result struct {
+		stream net.Conn
+		err    error
+	}
+	ready := make(chan result)
+	done := make(chan struct{})
+	defer close(done)
+	timer := time.NewTimer(time.Until(connectBy))
+	defer timer.Stop()
+	go func() {
+		stream, err := connect(socket, connectBy)
+		select {
+		case ready <- result{stream, err}:
+		case <-done:
+			if stream != nil {
+				stream.Close()
+			}
+		}
+	}()
+	select {
+	case r := <-ready:
+		return r.stream, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, context.DeadlineExceeded
+	}
 }
 
 // One deadline covers connection, write and all reads, including a reply
 // that arrives in pieces. A retry never restarts the caller's clock.
-func socketRequestUntil[A any](ctx context.Context, socket string, request any, what string, deadline time.Time) (*A, error) {
+func socketRequestUntil[A any](ctx context.Context, socket string, request any, what string, deadline time.Time, connect socketConnector) (*A, error) {
 	body, err := jsonvalue.Marshal(request)
 	if err != nil {
 		return nil, requestNotSentError{err}
@@ -424,11 +459,15 @@ func socketRequestUntil[A any](ctx context.Context, socket string, request any, 
 	if deadline.Before(connectBy) {
 		connectBy = deadline
 	}
-	stream, err := core.ConnectLocalStreamDeadline(socket, connectBy)
+	stream, err := connect.until(ctx, socket, connectBy)
 	if err != nil {
 		return nil, requestNotSentError{fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)}
 	}
 	defer stream.Close()
+	// The stream and timer can become ready together.
+	if !time.Now().Before(connectBy) {
+		return nil, requestNotSentError{context.DeadlineExceeded}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, requestNotSentError{err}
 	}

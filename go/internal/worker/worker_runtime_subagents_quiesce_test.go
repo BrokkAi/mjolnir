@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -360,5 +361,65 @@ func TestSubagentLaneRefusalPreservesCheckpoint(t *testing.T) {
 	defer gate.mu.Unlock()
 	if gate.inFlight != 0 {
 		t.Errorf("%d mutations still in flight", gate.inFlight)
+	}
+}
+
+func TestSubagentRefusalWhileWaitingForWriterPreservesCheckpoint(t *testing.T) {
+	for _, reason := range []string{"deadline", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				root := t.TempDir()
+				endpoint, err := SubagentEndpointOpen(root)
+				subagentsMust(t, err)
+				relay := newTestRelayCell(t, rtMust(openRelay(t, root, peerTestParentID, "test")))
+				endpoint.relay = relay
+				cut := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayCursor {
+					return readyCheckpoint(guard, "barrier-1")
+				})
+				block := make(chan struct{})
+				relay.WriteDetached(func(*DurableRelay) { <-block })
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				ms := time.Now().Add(time.Minute).UnixMilli()
+				request := core.SubagentToolRequest{
+					RequestID: "retry", CreatedAtMs: core.EpochMillis(), ReplyDeadlineMs: &ms,
+					Action: core.SubagentToolActionListAgents{},
+				}
+				done := make(chan struct{})
+				var reply socketReply
+				var callErr error
+				go func() {
+					defer close(done)
+					reply, callErr = subagentsExecuteRequest(ctx, request, endpoint)
+				}()
+				synctest.Wait()
+				if len(endpoint.admission.control) != 1 {
+					t.Error("retry did not hold a control slot while waiting for the writer")
+				}
+				if reason == "deadline" {
+					time.Sleep(time.Minute)
+				} else {
+					cancel()
+				}
+				close(block)
+				<-done
+				if reason == "deadline" {
+					subagentsMust(t, callErr)
+					if reply.Accepted || reply.ControlLaneFull || reply.Result == nil || !reply.Result.IsError {
+						t.Fatalf("expired retry: %+v", reply)
+					}
+				} else if !errors.Is(callErr, context.Canceled) {
+					t.Fatalf("canceled retry returned %v", callErr)
+				}
+				if endpoint.requestKnown(request.RequestID) {
+					t.Fatal("enqueued a refused retry")
+				}
+				relay.Write(func(guard *DurableRelay) {
+					if !guard.hasLiveCheckpointCut() || !guard.atCheckpointCut("barrier-1", &cut) {
+						t.Error("refused retry spoiled the ready checkpoint")
+					}
+				})
+			})
+		})
 	}
 }

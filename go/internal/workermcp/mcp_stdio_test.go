@@ -4,6 +4,7 @@ package workermcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -259,5 +261,54 @@ func TestSubagentCancellationReachesTheRightCall(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSocketRequestUntilStalledSetup(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				stream, peer := net.Pipe()
+				defer peer.Close()
+				release := make(chan struct{})
+				started := make(chan struct{})
+				deadline := time.Now().Add(time.Second)
+				result := make(chan error, 1)
+				go func() {
+					_, err := socketRequestUntil[any](ctx, "socket", nil, "test", deadline, func(string, time.Time) (net.Conn, error) {
+						close(started)
+						<-release
+						return stream, nil
+					})
+					result <- err
+				}()
+				<-started
+				if want == context.Canceled {
+					cancel()
+				} else {
+					time.Sleep(time.Until(deadline))
+				}
+				synctest.Wait()
+				select {
+				case err := <-result:
+					var unsent requestNotSentError
+					if !errors.As(err, &unsent) || !errors.Is(err, want) {
+						t.Errorf("got %T %v, want requestNotSentError wrapping %v", err, err, want)
+					}
+				default:
+					t.Error("still waiting for setup")
+				}
+				close(release)
+				synctest.Wait()
+				if err := peer.SetReadDeadline(time.Now()); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatal(err)
+				}
+				if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+					t.Errorf("late connection left open: read returned %v", err)
+				}
+			})
+		})
 	}
 }

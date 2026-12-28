@@ -1046,7 +1046,7 @@ func exchangeUntilAdmitted(ctx, retryCtx context.Context, socket string, request
 
 // subagentExchangeRequest is one request to the worker.
 func subagentExchangeRequest(ctx context.Context, socket string, request *core.SubagentToolRequest, deadline time.Time) (result subagentExchange) {
-	raw, err := socketRequestUntil[json.RawMessage](ctx, socket, request, "sub-agent", deadline)
+	raw, err := socketRequestUntil[json.RawMessage](ctx, socket, request, "sub-agent", deadline, core.ConnectLocalStreamDeadline)
 	if err != nil {
 		result.err = err
 		return result
