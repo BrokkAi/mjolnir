@@ -763,7 +763,7 @@ func ViewerSnapshotFromConfigRecords(
 		for _, repository := range bundle.Repositories {
 			viewerBundle.Repositories = append(viewerBundle.Repositories, ViewerRepository{
 				ID:          repository.ID,
-				Github:      cloneStringPointer(repository.Github),
+				Github:      repository.DisplayGithub(),
 				Destination: repository.Destination,
 			})
 		}

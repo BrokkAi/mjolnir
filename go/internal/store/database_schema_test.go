@@ -6332,7 +6332,7 @@ func TestAcceptedCommandKindForwardMigration(t *testing.T) {
 	}
 	cut, err := LoadMaterializedCut("kept", nil)
 	schemaTestMust(t, err)
-	wantUnfinished := []UnfinishedCommand{
+	wantUnfinished := []CutCommand{
 		{CommandID: "open-shell", Kind: core.RelayCommandKindRunUserShell},
 		{CommandID: "open-clear", Kind: core.RelayCommandKindClearContext},
 	}
@@ -6520,7 +6520,7 @@ func TestHarnessTouchFollowsTheFrontierItWasRecordedAt(t *testing.T) {
 	rolledBack, err := LoadMaterializedSession("kept")
 	schemaTestMust(t, err)
 	rolledBack.AppliedEventOrdinal, rolledBack.AppliedEventDigest = 13, EventDigest(13)
-	schemaTestMust(t, SaveRestoredMaterializedSession(rolledBack, false, nil))
+	schemaTestMust(t, SaveRestoredMaterializedSession(rolledBack, false, nil, nil))
 	expect("a rollback to the install's frontier", 12)
 	// An older daemon names its columns and leaves the touch behind.
 	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=14, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(14))

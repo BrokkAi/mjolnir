@@ -888,6 +888,14 @@ type CanonicalUncertainSteering struct {
 	Message        *string `json:"message"`
 }
 
+// Operation restores the worker's delivery hold at the archived frontier.
+func (s *CanonicalUncertainSteering) Operation() *SteeringOperation {
+	if s == nil {
+		return nil
+	}
+	return &SteeringOperation{CommandID: s.CommandID, ActivePromptID: s.ActivePromptID, QueuedPromptID: s.QueuedPromptID, Status: SteeringStatusUnconfirmed, Message: s.Message}
+}
+
 // UnmarshalJSON requires the fields serde requires and refuses unknown ones.
 func (s *CanonicalUncertainSteering) UnmarshalJSON(data []byte) error {
 	type plain CanonicalUncertainSteering
