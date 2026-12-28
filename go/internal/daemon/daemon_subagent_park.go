@@ -239,14 +239,19 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	work := func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
 		// A park is short and no person can cancel it: a close that asks
 		// for the child waits for it instead, so it never finds a worker
-		// stopped under a record that still says running. Only the
-		// daemon's shutdown stops one, in its commands and its waits. The
+		// stopped under a record that still says running. Host loss or
+		// daemon shutdown can stop its commands and waits. The
 		// record then still says running, so the next daemon reconnects
 		// the child, restarting its worker if the stop got that far, and
 		// parks it again.
 		executor := control.executor()
 		ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "sub-agent park")
-		defer func() { finish(&err) }()
+		defer func() {
+			finish(&err)
+			if err != nil && housekeeping && control.interruptedForDeadHost() {
+				err = &parkDeadEc2Host{}
+			}
+		}()
 		// The parent may have answered the child while its turn was
 		// ending; the message is in the outbox before the worker has
 		// it, so the park decision, serialized here, sees it. A

@@ -72,6 +72,7 @@ const forceDestroyPreemptTimeout time.Duration = 8 * time.Second
 // Rust derives: Clone, Default
 type LifecycleControl struct {
 	state            *atomic.Uint32
+	hostLost         *atomic.Bool
 	Cancelled        *atomic.Bool
 	cancelCauseField *async.Mutex[*string]
 	// Cancelled once, and never reset, when daemon shutdown stops the
@@ -92,6 +93,7 @@ func NewLifecycleControl() LifecycleControl {
 	shutdown, cancel := context.WithCancel(context.Background())
 	return LifecycleControl{
 		state:            new(atomic.Uint32),
+		hostLost:         new(atomic.Bool),
 		Cancelled:        new(atomic.Bool),
 		cancelCauseField: async.NewMutex[*string](nil),
 		shutdown:         shutdown,
@@ -109,6 +111,25 @@ const lifecycleCommitted uint8 = 2
 const lifecycleCancelledForShutdown uint8 = 3
 
 const lifecycleCancelledForFailure uint8 = 4
+
+// A confirmed host loss stops commands without changing commit admission
+// or transferring cleanup to a replacement daemon.
+func (l *LifecycleControl) interruptForDeadHost(cause string) bool {
+	causeSlot := l.cancelCauseField.Lock()
+	defer l.cancelCauseField.Unlock()
+	if l.hostLost == nil || !l.hostLost.CompareAndSwap(false, true) {
+		return false
+	}
+	if *causeSlot == nil {
+		*causeSlot = &cause
+	}
+	l.Cancelled.Store(true)
+	return true
+}
+
+func (l *LifecycleControl) interruptedForDeadHost() bool {
+	return l.hostLost != nil && l.hostLost.Load()
+}
 
 func (l *LifecycleControl) RequestCancel(cause string) bool {
 	return l.cancelAs(lifecycleCancelled, cause)
@@ -906,6 +927,14 @@ func (a *activeLifecycle) isVisible() bool {
 	return deferred
 }
 
+func (a *activeLifecycle) interruptForDeadHost(sessionID, cause string) bool {
+	if !a.isRunning() || !a.control.interruptForDeadHost(cause) {
+		return false
+	}
+	slog.Info("lifecycle interrupted by dead host", "session_id", sessionID, "kind", a.kind.logLabel(), "reference", a.operationID, "cause", cause)
+	return true
+}
+
 func (a *activeLifecycle) requestCancel(sessionID string, cause string) bool {
 	return a.requestCancelWith(sessionID, cause, func(control *LifecycleControl) bool { return control.RequestCancel(cause) })
 }
@@ -1032,6 +1061,7 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // text is what lets a reason written for the caller survive the crossing; a
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
+	deadHostPark               *parkDeadEc2Host
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
@@ -1112,7 +1142,9 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		relayRefusal = &refusal
 	}
 	_, wakeRefused := errors.AsType[controller.WakeRefusal](errorArg)
+	deadHostPark, _ := errors.AsType[*parkDeadEc2Host](errorArg)
 	failure := lifecycleFailure{
+		deadHostPark:               deadHostPark,
 		wakeRefused:                wakeRefused,
 		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
@@ -1145,6 +1177,9 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 // Rebuild the error a waiter sees, with the refusal and reason still
 // attached.
 func (l *lifecycleFailure) intoError() error {
+	if l.deadHostPark != nil {
+		return l.deadHostPark
+	}
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}

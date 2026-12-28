@@ -610,9 +610,8 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		} else {
 			outcome = stopBorrower(ctx, sessionID, &c.Config, executor)
 		}
-		if outcome != nil && executor.ShutdownInterrupted() {
-			// The cleanup did not fail; the daemon stopped it. The record
-			// still asks for it, so the next daemon runs it at once.
+		if outcome != nil && executor.CancellationRequestedWithoutDeadline() {
+			// Leave the pending record for host fencing or daemon recovery.
 			return struct{}{}, core.RetryScheduled(outcome)
 		}
 		record := c.State.Sessions.GetMut(sessionID)

@@ -612,3 +612,7 @@ func TestEc2LostSessionOnReusedHost(t *testing.T) {
 		t.Fatalf("explicit destroy contacted non-EC2 replacement host: %s %v", calls, err)
 	}
 }
+
+func TestEc2ReplacementSwapRevisitsGroupReleasedDuringPrestage(t *testing.T) {
+	testEc2QueuedSuspendAtSwap(t, true)
+}

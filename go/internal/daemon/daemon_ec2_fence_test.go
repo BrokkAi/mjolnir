@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -630,6 +632,109 @@ func TestEc2ReplacementFencingDrainsUnparkAndBorrowedCreate(t *testing.T) {
 	}
 }
 
+func TestEc2ReplacementFencingInterruptsCommittedBorrowers(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	row := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, _, err := store.ClaimEc2HostReplacement(row); err != nil {
+		t.Fatal(err)
+	}
+	identity := "/ec2/old/id_ed25519"
+	parent := ec2PodmanTestSession(identity, "parent-owner", strings.Repeat("a", 64), core.SessionStateRunning, nil)
+
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration(parent.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+		t.Fatal(err)
+	}
+	for id, status := range map[string]core.SessionState{"parking-child": core.SessionStateRunning, "cleaning-child": core.SessionStateStartupCleanup} {
+		child := ec2PodmanTestSession(identity, id, strings.Repeat("a", 64), status, &parent.ID)
+		relation := runtimeTestSubagent(id, parent.ID)
+		if err := store.SaveSubagentSession(&child, &relation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	bin := t.TempDir()
+	stopping := filepath.Join(bin, "stopping")
+	core.InstallScriptOnlyFake(bin, "ssh", "#!/bin/sh\ntouch "+core.PosixQuote(filepath.ToSlash(stopping))+"\nexec sleep 600\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := state.startStartupCleanup(ctx, "cleaning-child", &cleanupRetry{}); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, parkTestTimeout, "cleanup stop", func() bool { _, err := os.Stat(stopping); return err == nil })
+	started := make(chan struct{})
+	work, err := state.startOrJoinLifecycle(ctx, "parking-child", lifecycleKindPark, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		wait, finish := core.CommandExecutorCancellationContext(ctx, control.executor(), "park")
+		close(started)
+		<-wait.Done()
+		err := wait.Err()
+		finish(&err)
+		if control.interruptedForDeadHost() {
+			return nil, &parkDeadEc2Host{}
+		}
+		return nil, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer work.Close()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for _, id := range []string{"parking-child", "cleaning-child"} {
+		control := withOwner(state, func(owner *runtimeStateOwner) LifecycleControl {
+			active := owner.lifecycle[id]
+			if active.requestCancel(id, "person") {
+				t.Errorf("%s accepted person cancellation", id)
+			}
+			return active.control
+		})
+		if !control.isCommitted() || control.Cancelled.Load() {
+			t.Fatalf("%s allowed person cancellation", id)
+		}
+		defer func() {
+			if !control.interruptedForDeadHost() {
+				t.Errorf("%s not interrupted", id)
+			}
+		}()
+	}
+	summary, err := state.fenceConfirmedDeadEc2Host(ctx, row, identity)
+	if err != nil || len(summary.FencedSessions) != 3 || len(summary.SkippedSessions) != 0 {
+		t.Fatalf("summary: %#v %v", summary, err)
+	}
+	_, parkErr := runtimeStateWaitLifecycleResult(ctx, work)
+	if _, ok := errors.AsType[*parkDeadEc2Host](parkErr); !ok {
+		t.Fatalf("housekeeping cannot recognize dead host: %v", parkErr)
+	}
+	replacement, err := store.LoadEc2HostReplacement(row.TargetName)
+	if err != nil || len(replacement.SessionsToResume) != 1 || replacement.SessionsToResume[0].SessionID != parent.ID {
+		t.Fatalf("resume: %#v %v", replacement, err)
+	}
+	for id, want := range map[string]core.SessionState{parent.ID: core.SessionStateError, "parking-child": core.SessionStateLost, "cleaning-child": core.SessionStateLost} {
+		s, err := store.ReadDurableSessionRecord(id)
+		if err != nil || s == nil || s.State != want || s.Target != nil || (s.LastError != nil && strings.Contains(*s.LastError, "startup cleanup failed")) {
+			t.Fatalf("%s: %#v %v", id, s, err)
+		}
+		notices, err := store.LoadSessionNotices(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range notices {
+			if strings.Contains(n.Text, "park failed") || strings.Contains(n.Text, "Cleanup after the failed launch did not finish") {
+				t.Errorf("unexpected notice: %s", n.Text)
+			}
+		}
+	}
+}
+
 func ec2PodmanTestSession(identity, id, container string, state core.SessionState, owner *string) core.SessionRecord {
 	s := runtimeTestSession(id, core.DefaultWorkspaceID, state)
 	s.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}, BorrowedFrom: owner}
@@ -697,6 +802,10 @@ func TestEc2ReplacementFencingHistoricalWorkers(t *testing.T) {
 }
 
 func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
+	testEc2QueuedSuspendAtSwap(t, false)
+}
+
+func testEc2QueuedSuspendAtSwap(t *testing.T, duringPrestage bool) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -757,9 +866,14 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	// Suspend finishes without changing the parked placement.
-	close(release)
-	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
-		t.Fatal(err)
+	finishSuspend := func() {
+		close(release)
+		if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !duringPrestage {
+		finishSuspend()
 	}
 	// Roll forward after the configuration was swapped to the new identity.
 	config := filepath.Join(root, "config.toml")
@@ -785,7 +899,11 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("advance to swap: %v %v", changed, err)
 	}
-	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, ec2SwapCleanDeps{recordsRoot: root, configPath: config})
+	deps := ec2SwapCleanDeps{recordsRoot: root, configPath: config}
+	if duringPrestage {
+		deps.prestageFunc = func(context.Context, core.Ec2HostReplacementRecord) { finishSuspend() }
+	}
+	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, deps)
 	if err != nil || !cont || resuming.Phase != core.Ec2ReplacementPhaseResumingSessions || len(resuming.SessionsToResume) != 1 || resuming.SessionsToResume[0].SessionID != owner.ID {
 		t.Fatalf("resume after swap: %#v %v", resuming, err)
 	}

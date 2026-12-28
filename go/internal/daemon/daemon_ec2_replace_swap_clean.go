@@ -153,6 +153,10 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	r.clearEc2OperationDeadAfterReload(oldKey)
 	if d.prestageFunc != nil {
 		d.prestageFunc(ctx, row)
+		// A contested group may have become available during prestaging.
+		if _, err := r.fenceConfirmedDeadEc2Host(ctx, row, oldKey); err != nil {
+			return row, false, err
+		}
 	}
 	return ec2SwapCleanCAS(row, core.Ec2ReplacementPhaseResumingSessions, nil, d)
 }
