@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Rust: `#[cfg(test)] mj_core::enable_test_fixtures_on_startup!();`, and
@@ -75,9 +76,9 @@ func (e *funcExecutor) CancellationRequested() bool {
 
 func (e *funcExecutor) CancellationRequestedWithoutDeadline() bool { return e.CancellationRequested() }
 
-func (e *funcExecutor) NotifyNotice(notice string) {
+func (e *funcExecutor) NotifyNotice(notice l10n.Message) {
 	if e.notice != nil {
-		e.notice(notice)
+		e.notice(notice.English())
 	}
 }
 

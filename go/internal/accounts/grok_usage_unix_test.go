@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func fakeGrok(directory, script string) string {
@@ -179,4 +180,87 @@ func TestQuotaCLISelectionSurvivesChildCwdAndInheritedHome(t *testing.T) {
 		Env("PATH", filepath.Join(root, "empty")).
 		IsolatedStore(filepath.Join(root, "child-instance")).
 		Run(t)
+}
+
+func TestGrokWeeklyUsageAcrossLogins(t *testing.T) {
+	home := t.TempDir()
+	request := QuotaRefreshRequest{
+		ProfileID: "p", Harness: core.HarnessKindGrok, AuthScheme: core.AuthSchemeNativeLogin{},
+		SourceHome: home, Cwd: home, Environment: map[string]string{"PATH": home, "GROK_HOME": home},
+		CodexSource: core.CodexQuotaSourceChatGptLogin{},
+	}
+	probe := func(used uint8, auth, identity string) wiretypes.ProfileQuota {
+		t.Helper()
+		fakeGrok(home, fmt.Sprintf(`#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *initialize*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *_x.ai/billing*) echo '{"jsonrpc":"2.0","id":2,"result":{"config":{"creditUsagePercent":%d,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2030-01-01T00:00:00Z"}}}}' ;;
+    *_x.ai/auth/info*) echo '{"jsonrpc":"2.0","id":3,%s}' ;;
+  esac
+done
+`, used, auth))
+		outcome, _ := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
+		q := outcome.Report
+		if q.Error != nil {
+			t.Fatal(*q.Error)
+		}
+		if w := q.WeeklyWindow(); w == nil || w.RemainingPercent == nil || *w.RemainingPercent != 100-used {
+			t.Fatalf("want %d%% used, got %+v", used, q.Windows)
+		}
+		data, err := json.Marshal(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "login-principal") || strings.Contains(string(data), "@example.invalid") {
+			t.Error("quota JSON exposed Grok login")
+		}
+		if identity == "" {
+			if q.AccountIdentityHash != nil {
+				t.Error("failed identity lookup attributed usage")
+			}
+		} else if q.AccountIdentityHash == nil || *q.AccountIdentityHash != wiretypes.HashAccountIdentity(core.HarnessKindGrok, identity) {
+			t.Errorf("wrong or missing account hash for %s", identity)
+		}
+		return q
+	}
+
+	const first = `"result":{"principalId":"login-principal","email":"user@example.invalid"}`
+	const second = `"result":{"principalId":null,"email":"other@example.invalid"}`
+	history := []wiretypes.ProfileQuota{
+		probe(17, first, "login-principal"),
+		probe(19, first, "login-principal"),
+		probe(70, second, "other@example.invalid"),
+		probe(71, second, "other@example.invalid"),
+	}
+	probe(72, `"error":{"code":-32601,"message":"method unavailable"}`, "")
+	for i := range history {
+		history[i].RefreshedAtEpochSeconds = uint64(1000 + i*300)
+	}
+	cache := request.CacheIdentity()
+	profile := QuotaUsageProfile{ProfileID: request.ProfileID, CacheIdentities: []string{cache}, Current: &QuotaReportPublication{CacheIdentity: cache, Report: &history[3]}}
+	load := func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) { return history, nil }
+	spans := [][2]int64{{1000000, 1899999}}
+	rows, live := weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, spans, load)
+	if len(rows) != 1 {
+		t.Fatalf("want one profile, got %+v", rows)
+	}
+	check := func(label string, row core.ProfileQuotaUsage, points, seconds uint64) {
+		t.Helper()
+		if row.ConsumedBasisPoints == nil || row.CoveredSeconds == nil {
+			t.Errorf("%s missing measured usage", label)
+		} else if *row.ConsumedBasisPoints != points || *row.CoveredSeconds != seconds {
+			t.Errorf("%s measured %d basis points in %ds, want %d in %ds", label, *row.ConsumedBasisPoints, *row.CoveredSeconds, points, seconds)
+		}
+	}
+	check("history", rows[0], 300, 600)
+	check("live", live[request.ProfileID], 100, 300)
+
+	// The first reading after a switch has no rate of its own yet.
+	history = history[:3]
+	profile.Current.Report = &history[2]
+	_, live = weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, spans, load)
+	if row, ok := live[request.ProfileID]; !ok || row.ConsumedBasisPoints != nil {
+		t.Error("first reading inherited a rate from the previous account")
+	}
 }

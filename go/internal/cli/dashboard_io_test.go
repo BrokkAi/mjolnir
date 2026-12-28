@@ -533,7 +533,7 @@ func TestSetupSaveResolvesAPIKeyReferencesAndRejectsMissingKeysBeforeWriting(t *
 
 		value["profiles"].(map[string]any)["deepseek"].(map[string]any)["environment"] = map[string]any{}
 		_, err = client.SaveAt(path, originalJSON, setupTestText(t, value), &state)
-		if err == nil || !strings.Contains(err.Error(), "authenticates with MJ_TEST_SETUP_PROVIDER_KEY") {
+		if err == nil || !strings.Contains(err.Error(), "The variable named by `env_key`") || strings.Contains(err.Error(), "MJ_TEST_SETUP_PROVIDER_KEY") {
 			t.Fatalf("missing key error %v", err)
 		}
 		if after := setupTestRead(t, path); after != before {

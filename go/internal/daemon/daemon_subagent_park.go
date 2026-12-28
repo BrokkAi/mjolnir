@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -238,8 +239,8 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	work := func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
 		// A park is short and no person can cancel it: a close that asks
 		// for the child waits for it instead, so it never finds a worker
-		// stopped under a record that still says running. Only the
-		// daemon's shutdown stops one, in its commands and its waits. The
+		// stopped under a record that still says running. Host loss or
+		// daemon shutdown can stop its commands and waits. The
 		// record then still says running, so the next daemon reconnects
 		// the child, restarting its worker if the stop got that far, and
 		// parks it again.
@@ -509,7 +510,7 @@ func (r *RuntimeState) settleBeforeWake(ctx context.Context, sessionID string) (
 	// A park still finishing would otherwise refuse this as a second
 	// lifecycle operation; waiting for it keeps input that raced the park from
 	// failing.
-	r.waitForPark(ctx, sessionID)
+	r.waitForPark(ctx, sessionID, nil)
 	r.CancelOrWaitIdleAutoSuspend(ctx, sessionID)
 	if err := ctx.Err(); err != nil {
 		return life, false, err
@@ -670,7 +671,7 @@ func (r *RuntimeState) ParkIdleSession(ctx context.Context, sessionID string, te
 func (r *RuntimeState) parkIdleSession(ctx context.Context, sessionID string, park controller.IdlePark, target core.TargetLocator) (string, error) {
 	started := time.Now()
 	result, err := r.runHousekeepingPark(ctx, sessionID, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
-		// Only the daemon's shutdown stops this park, as in stopIdleSubagent.
+		// Host loss or daemon shutdown can stop this park, as in stopIdleSubagent.
 		executor := control.executor()
 		ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "idle session park")
 		defer func() { finish(&err) }()
@@ -813,8 +814,8 @@ func (r *runtimeStateOwner) unparkable(sessionID string) (core.SessionRecord, co
 }
 
 // Wait for a park of this session, or a fence of its host, that is still
-// running, if there is one.
-func (r *RuntimeState) waitForPark(ctx context.Context, sessionID string) {
+// running, if there is one. Cancelling the waiter leaves the holder alone.
+func (r *RuntimeState) waitForPark(ctx context.Context, sessionID string, control *LifecycleControl) {
 	pending := withOwner(r, func(owner *runtimeStateOwner) lifecycleWatch {
 		if active, ok := owner.lifecycle[sessionID]; ok && (active.kind == lifecycleKindPark || active.kind == lifecycleKindFence) {
 			return active.result.Clone()
@@ -825,6 +826,19 @@ func (r *RuntimeState) waitForPark(ctx context.Context, sessionID string) {
 		return
 	}
 	defer pending.Close()
+	cancelled, stopCancelled := watchCancelled(ctx, control)
+	defer stopCancelled()
+	waitStarted := time.Now()
+	select {
+	case <-cancelled:
+		server.RecordRequestWait(ctx, time.Since(waitStarted))
+		return
+	case <-ctx.Done():
+		server.RecordRequestWait(ctx, time.Since(waitStarted))
+		return
+	case <-lifecycleResultReady(pending):
+	}
+	server.RecordRequestWait(ctx, time.Since(waitStarted))
 	if _, err := runtimeStateWaitLifecycleResult(ctx, pending); err != nil {
 		if ctx.Err() != nil {
 			return

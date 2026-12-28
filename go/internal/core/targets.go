@@ -1299,7 +1299,7 @@ func (m *AdditionalMount) UnmarshalJSON(data []byte) error {
 //
 // The names are those Linux `stat -f -c %T` and macOS `mount` report,
 // matched case-insensitively.
-func OverlayUnsupportedFilesystem(filesystem string) (string, bool) {
+func OverlayUnsupportedFilesystem(filesystem string) (l10n.Text, bool) {
 	name := strings.ToLower(strings.TrimSpace(filesystem))
 	// FUSE reports the backing driver as `fuse.sshfs`, `fuse.s3fs`, and so
 	// on; macFUSE reports itself.
@@ -1523,7 +1523,7 @@ type CommandExecutor interface {
 	// NotifyNotice reports a decision an operation made on the user's
 	// behalf. This is not a failure: the work continues, and the user is
 	// told what changed.
-	NotifyNotice(notice string)
+	NotifyNotice(notice l10n.Message)
 
 	// StopBorrowedWorkersBeforeQuiesce stops workers sharing the environment
 	// before its owner quiesces.
@@ -1584,19 +1584,29 @@ type CommandExecutor interface {
 	PauseDeadline() *DeadlinePause
 }
 
-// SessionNoticeReporter keeps notices available after an operation finishes.
+// SessionNotice survives the operation. Only public words may reach the
+// browser and the cleanup notices API. Diagnostics are private by default.
+type SessionNotice struct {
+	Words  l10n.Message
+	Public bool
+}
+
 type SessionNoticeReporter interface {
-	NotifySessionNotice(notice string)
+	ReportSessionNotice(notice SessionNotice)
 }
 
 // NotifySessionNotice reports a lasting warning. Executors without a session
 // feed use their ordinary notice output.
-func NotifySessionNotice(executor CommandExecutor, notice string) {
+func NotifySessionNotice(executor CommandExecutor, notice l10n.Message) {
+	SessionNotice{Words: notice}.ReportTo(executor)
+}
+
+func (notice SessionNotice) ReportTo(executor CommandExecutor) {
 	if reporter, ok := executor.(SessionNoticeReporter); ok {
-		reporter.NotifySessionNotice(notice)
+		reporter.ReportSessionNotice(notice)
 		return
 	}
-	executor.NotifyNotice(notice)
+	executor.NotifyNotice(notice.Words)
 }
 
 // CommandExecutorContext shares the executor cancellation and deadline with context-based work.
@@ -1707,10 +1717,10 @@ func ExecuteCommandToFile(executor CommandExecutor, command *CommandSpec, output
 // not call back into the implementer. Embed it in an executor.
 type CommandExecutorDefaults struct {
 	// OnNotice forwards decisions to the operation that owns this executor.
-	OnNotice func(string)
+	OnNotice func(l10n.Message)
 }
 
-func (d CommandExecutorDefaults) NotifyNotice(notice string) {
+func (d CommandExecutorDefaults) NotifyNotice(notice l10n.Message) {
 	if d.OnNotice != nil {
 		d.OnNotice(notice)
 	}
@@ -1849,10 +1859,10 @@ func (w *WithoutDeadline) CancellationRequested() bool {
 
 func (w *WithoutDeadline) StageStarted(stage ProvisionStage)  { w.executor.StageStarted(stage) }
 func (w *WithoutDeadline) StageFinished(stage ProvisionStage) { w.executor.StageFinished(stage) }
-func (w *WithoutDeadline) NotifyNotice(notice string)         { w.executor.NotifyNotice(notice) }
+func (w *WithoutDeadline) NotifyNotice(notice l10n.Message)   { w.executor.NotifyNotice(notice) }
 
-func (w *WithoutDeadline) NotifySessionNotice(notice string) {
-	NotifySessionNotice(w.executor, notice)
+func (w *WithoutDeadline) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(w.executor)
 }
 
 func (w *WithoutDeadline) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
@@ -1942,10 +1952,10 @@ func (v *ShutdownOnly) PauseDeadline() *DeadlinePause { return DeadlinePauseNone
 
 func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *ShutdownOnly) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *ShutdownOnly) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
 
-func (v *ShutdownOnly) NotifySessionNotice(notice string) {
-	NotifySessionNotice(v.executor, notice)
+func (v *ShutdownOnly) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(v.executor)
 }
 
 func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
@@ -2021,10 +2031,10 @@ func (v *CleanupTimeout) PauseDeadline() *DeadlinePause { return v.executor.Paus
 
 func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *CleanupTimeout) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *CleanupTimeout) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
 
-func (v *CleanupTimeout) NotifySessionNotice(notice string) {
-	NotifySessionNotice(v.executor, notice)
+func (v *CleanupTimeout) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(v.executor)
 }
 
 func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
@@ -2937,6 +2947,32 @@ func targetsSeconds(duration time.Duration) string {
 
 // ErrOperationCancelled identifies an operation stopped by cancellation.
 var ErrOperationCancelled = errors.New("operation cancelled")
+
+// CancellationOnlyError reports whether err consists solely of cancellation
+// errors (context.Canceled or ErrOperationCancelled). A joined error is
+// cancellation-only only if every constituent is cancellation.
+func CancellationOnlyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) != 0 {
+			for _, child := range children {
+				if !CancellationOnlyError(child) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		if child := wrapped.Unwrap(); child != nil {
+			return CancellationOnlyError(child)
+		}
+	}
+	return errors.Is(err, ErrOperationCancelled) || errors.Is(err, context.Canceled)
+}
 
 // OperationCancelled retains an existing cancellation message and its identity.
 func OperationCancelled(message string) error {

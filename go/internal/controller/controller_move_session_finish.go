@@ -928,7 +928,7 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 		}
 		if found {
 			session := c.State.Sessions.IndexMut(id)
-			workerAWSFromLaunch(&launch, session.HostOS(&c.Config)).Apply(session)
+			launch.WorkerAWS(session.HostOS(&c.Config)).Apply(session)
 		}
 		if err := c.adoptInPlaceDestination(operation, &previous, nativeContinuity); err != nil {
 			return nil, err

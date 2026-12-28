@@ -157,7 +157,7 @@ func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, identity
 		for _, group := range groups {
 			for _, id := range group.ids {
 				active := owner.lifecycle[id]
-				if active == nil || !active.isRunning() || active.restartIntent != nil || active.control.isCommitted() || !isDeadEc2HostDoomedLifecycle(active.kind, id != group.owner) {
+				if active == nil || !active.isRunning() || active.restartIntent != nil || !isDeadEc2HostDoomedLifecycle(active.kind, id != group.owner) {
 					continue
 				}
 				// A move or resume may have replaced the placement since the
@@ -174,7 +174,14 @@ func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, identity
 				if current == nil || !ec2FenceMatches(current, identity) {
 					continue
 				}
-				active.requestCancel(id, "EC2 Spot host was terminated")
+				const cause = "EC2 Spot host was terminated"
+				if !active.control.isCommitted() {
+					active.requestCancel(id, cause)
+				} else if active.kind == lifecycleKindPark || (active.kind == lifecycleKindStartupCleanup && id != group.owner) {
+					active.interruptForDeadHost(id, cause)
+				} else {
+					continue
+				}
 				pending = append(pending, active.result.Clone())
 			}
 		}

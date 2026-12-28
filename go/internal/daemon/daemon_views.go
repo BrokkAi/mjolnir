@@ -101,9 +101,10 @@ func (r *RuntimeState) sessionGate() *core.RecoveryGate {
 
 // acceptedLifecycleCancel is a cancel that the lifecycle registry took.
 type acceptedLifecycleCancel struct {
-	restart bool
-	intent  *string
-	hold    *core.UpgradeWork
+	recordSuspendCancel func() error
+	restart             bool
+	intent              *string
+	hold                *core.UpgradeWork
 	// pending is the result of the operation that ends the work: the cancelled
 	// one, or the retirement of an upgrade that had already failed.
 	pending lifecycleWatch
@@ -170,6 +171,10 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			}
 			return nil, errors.New("lifecycle operation is no longer cancellable")
 		}
+		if active.kind == lifecycleKindSuspend {
+			record := owner.controller().State.Sessions.GetShared(sessionID)
+			return &acceptedLifecycleCancel{recordSuspendCancel: active.suspendCancellation(record)}, nil
+		}
 		if restart {
 			active.phase = lifecyclePhaseCancellingRestart{}
 		}
@@ -182,8 +187,17 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 	return result, nil
 }
 
-func (r *RuntimeState) persistRestartCancellation(ctx context.Context, sessionID string, cancel *acceptedLifecycleCancel) error {
+func (r *RuntimeState) persistLifecycleCancellation(ctx context.Context, sessionID string, cancel *acceptedLifecycleCancel) error {
 	defer cancel.hold.Release()
+	if cancel.recordSuspendCancel != nil {
+		_, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, cancel.recordSuspendCancel()
+		})
+		return err
+	}
+	if !cancel.restart {
+		return nil
+	}
 	if cancel.retires {
 		defer cancel.pending.Close()
 		_, err := runtimeStateWaitLifecycleResult(ctx, cancel.pending)
@@ -225,10 +239,7 @@ func (r *RuntimeState) cancelSelectedLifecycle(ctx context.Context, sessionID st
 	if cancel == nil {
 		return fmt.Errorf("no lifecycle operation is running for session %s", sessionID)
 	}
-	if cancel.restart {
-		return r.persistRestartCancellation(ctx, sessionID, cancel)
-	}
-	return nil
+	return r.persistLifecycleCancellation(ctx, sessionID, cancel)
 }
 
 func (r *RuntimeState) CancelLifecycleIfActive(ctx context.Context, sessionID string) (bool, error) {
@@ -239,10 +250,8 @@ func (r *RuntimeState) CancelLifecycleIfActive(ctx context.Context, sessionID st
 	if cancel == nil {
 		return false, nil
 	}
-	if cancel.restart {
-		if err := r.persistRestartCancellation(ctx, sessionID, cancel); err != nil {
-			return false, err
-		}
+	if err := r.persistLifecycleCancellation(ctx, sessionID, cancel); err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -358,7 +367,7 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 		for _, stage := range stages {
 			activeStages = append(activeStages, wiretypes.DaemonPair[core.ProvisionStage, uint64]{First: stage, Second: active.activeStages[stage].V1})
 		}
-		views = append(views, wiretypes.RuntimeLifecycleView{
+		view := wiretypes.RuntimeLifecycleView{
 			OperationID:           active.operationID,
 			MoveOperationID:       active.moveOperationID,
 			Cancellable:           active.cancellableByPerson(durablePtr),
@@ -367,8 +376,12 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 			StartedAtEpochSeconds: active.startedAtEpochSeconds,
 			ActiveStages:          activeStages,
 			ResumeDestination:     active.resumeDestination,
-			Notice:                active.notice,
-		})
+			Words:                 active.notice,
+		}
+		if active.notice != nil {
+			view.Notice = new(active.notice.English())
+		}
+		views = append(views, view)
 	}
 	return views, waking
 }
@@ -898,8 +911,8 @@ func (r *RuntimeState) pushNotice(sessionID string, text string) {
 }
 
 // Command diagnostics can include private paths and stderr.
-func (r *RuntimeState) sessionNotices(sessionID string) func(string) {
-	return func(text string) { r.pushNotice(sessionID, text) }
+func (r *RuntimeState) sessionNotices(sessionID string) func(l10n.Message) {
+	return func(words l10n.Message) { r.pushNoticeMsg(sessionID, words) }
 }
 
 func (r *RuntimeState) cleanupExecutor(sessionID string) *core.ProcessExecutor {
@@ -1169,7 +1182,7 @@ func (r *RuntimeState) reserveMoveDestination(sessionID string, operationID stri
 	})
 }
 
-func (r *RuntimeState) setLifecycleNotice(sessionID string, operationID string, notice string) {
+func (r *RuntimeState) setLifecycleNotice(sessionID string, operationID string, notice l10n.Message) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok && active.operationID == operationID && active.isRunning() {
 			active.notice = &notice

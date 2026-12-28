@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -37,11 +38,13 @@ type WorkerFilePreparation struct {
 	// BinaryInstalled means this operation already installed its current
 	// worker. Otherwise staging installs it before changing any live file.
 	BinaryInstalled bool
-	Kind            WorkerFilePreparationKind
-	OperationID     string
-	ExpectedStoreID string
-	CandidateID     string
-	WorkerProtocol  uint32
+	// Only an unpark retaining its profile may reuse verified project memory.
+	CheckMemoryReplica bool
+	Kind               WorkerFilePreparationKind
+	OperationID        string
+	ExpectedStoreID    string
+	CandidateID        string
+	WorkerProtocol     uint32
 	// WindowsMemorySeedRunner is prepared before the session permit for refresh or candidate staging.
 	WindowsMemorySeedRunner *WindowsStoreRunner
 }
@@ -96,20 +99,18 @@ func PromptStarted(sessionID string, history LaunchHistory, commandID string) (b
 
 func DisableMbxCacheShims(sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, reason string) {
 	cleanup := RemoveGeneratedMbxShims(executor, backend, workerRoot)
-	cleanupNote := ""
 	switch {
 	case errors.Is(cleanup, core.ErrOperationCancelled):
 		slog.Debug("removing marked shared-mbx launchers was cancelled", "error", cleanup, "session_id", sessionID)
 	case cleanup != nil:
 		slog.Warn("could not remove marked shared-mbx launchers", "error", cleanup, "session_id", sessionID)
 	}
-	if cleanup != nil {
-		cleanupNote = fmt.Sprintf(" Mjolnir could not remove its marked launchers: %s.", cleanup)
-	}
 	slog.Warn("shared mbx is unavailable in this container", "reason", reason, "session_id", sessionID)
-	executor.NotifyNotice(fmt.Sprintf(
-		"The Rust build cache is unavailable in this container: %s.%s The session will start without it.",
-		reason, cleanupNote))
+	if cleanup != nil {
+		executor.NotifyNotice(l10n.Msg("The Rust build cache is unavailable in this container: %s. Mjolnir could not remove its marked launchers: %s. The session will start without it.", reason, cleanup))
+		return
+	}
+	executor.NotifyNotice(l10n.Msg("The Rust build cache is unavailable in this container: %s. The session will start without it.", reason))
 }
 
 // BuildCacheConfigRoots is the distinct `XDG_CONFIG_HOME` values of the
@@ -261,11 +262,8 @@ func LaunchWorkspacePaths(checkout core.Checkout, bundle *core.ProjectBundle, ba
 func ApplyAwsLaunchEnvironment(environment map[string]string, targetProfileHome string, source *core.AwsCredentialSource, targetOS core.SshHostOs) {
 	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", targetOS)
 	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", source.Environment["AWS_PROFILE"], targetOS)
-	for _, file := range [][2]string{
-		{"AWS_SHARED_CREDENTIALS_FILE", core.AwsCredentialsEmptyCredentialsFile},
-		{"AWS_CONFIG_FILE", core.AwsCredentialsConfigFile},
-	} {
-		core.SetEnvironmentForTarget(environment, file[0], core.Text(core.Join(targetProfileHome, file[1])), targetOS)
+	for key, path := range core.AwsLaunchFiles(targetProfileHome, targetOS) {
+		core.SetEnvironmentForTarget(environment, key, path, targetOS)
 	}
 }
 
@@ -444,6 +442,12 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	}
 	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment, NoGithubCredentials: session.NoGithubCredentials}
 	environment := profile.EnvironmentAt(site)
+	// The worker chooses a mise directory after applying the target. Keep
+	// only the profile's override in the layer above that choice, including
+	// an explicit clear even when the target also set an empty value.
+	if profile.OriginAt("MISE_CONFIG_DIR", site).Origin == core.ValueOriginTarget {
+		core.RemoveEnvironmentForTarget(environment, "MISE_CONFIG_DIR", site.OS)
+	}
 	// Only the placement may set the Nitro mbx launch directive.
 	nitroMbxDirective := core.SessionNitroMbxEnv
 	core.RemoveEnvironmentForTarget(targetEnvironment, nitroMbxDirective, backend.HostOS())

@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -346,10 +347,10 @@ func (r *pullStageRecorder) StageFinished(stage core.ProvisionStage) {
 	r.finished = append(r.finished, stage)
 }
 
-func (r *pullStageRecorder) NotifyNotice(notice string) {
+func (r *pullStageRecorder) NotifyNotice(notice l10n.Message) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.notices = append(r.notices, notice)
+	r.notices = append(r.notices, notice.English())
 }
 
 func (r *pullStageRecorder) startedStages() []core.ProvisionStage {

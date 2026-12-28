@@ -17,6 +17,7 @@ import (
 // MigrationPreconditions is what blocks a host migration, and what it
 // carries.
 type MigrationPreconditions struct {
+	LocalBareWorkerIDs          map[string]struct{}
 	Blockers                    []string
 	CarriedMoves                int
 	WaitingWorkerRestartIntents int
@@ -642,6 +643,7 @@ func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string, ext
 		return result, err
 	}
 	layout := core.DataLayoutAt(oldDataRoot)
+	result.LocalBareWorkerIDs = make(map[string]struct{})
 	for _, entry := range [][2]string{{"session_targets", "session_id"}, {"environment_workers", "worker_session_id"}} {
 		table, idColumn := entry[0], entry[1]
 		if err := migrateQueryRows(connection, fmt.Sprintf("SELECT %s,workspace FROM %s WHERE kind='local-bare'", idColumn, table), nil, func(scan func(...any) error) error {
@@ -652,6 +654,8 @@ func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string, ext
 			}
 			if workspace == nil || !core.PathEqual(blobToPath(workspace), layout.WorkerRoot(id)) {
 				result.Blockers = append(result.Blockers, fmt.Sprintf("%s local-bare worker root for %s does not match the source layout", table, id))
+			} else {
+				result.LocalBareWorkerIDs[id] = struct{}{}
 			}
 			return nil
 		}); err != nil {

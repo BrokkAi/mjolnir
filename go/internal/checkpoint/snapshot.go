@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -980,7 +981,8 @@ type WorkspaceInventory struct {
 	OriginMissing        bool               `json:"origin_missing"`
 	// ObservedOrigin is the origin resolved by the same inventory used for
 	// acceptance, not serialized (serde skip).
-	ObservedOrigin        *string `json:"-"`
+	ObservedOrigin        *string         `json:"-"`
+	originRemote          exclusionRemote // Selected with ObservedOrigin, never serialized.
 	unreadable            *unreadableCheckoutError
 	HiddenTrackedEdits    []Scoped[string]            `json:"hidden_tracked_edits"`
 	IntentToAdd           []Scoped[string]            `json:"intent_to_add"`
@@ -2270,20 +2272,6 @@ func applyWorkingState(runner GitCommandRunner, checkout string, state string) e
 	return writeRawWorktreeFiles(runner, checkout, nil, state+"^1", state+"^2", state)
 }
 
-func relativeLocalRemote(remote string) bool {
-	// A colon before the first slash denotes Git's scp or transport syntax.
-	// Native drive letters are handled first by Path::is_absolute.
-	if snapshotIsAbsolute(remote) {
-		return false
-	}
-	colon := strings.IndexByte(remote, ':')
-	if colon < 0 {
-		return true
-	}
-	slash := strings.IndexByte(remote, '/')
-	return !(slash < 0 || colon < slash)
-}
-
 // transportURL splits Git's explicit helper syntax, which wraps an
 // underlying URL (https::https://...), into the helper prefix and address.
 func transportURL(value string) (string, string) {
@@ -2353,7 +2341,7 @@ func redactSnapshotURL(value string) (string, error) {
 }
 
 func resolveRemotePath(checkout string, remote string) (string, error) {
-	if !snapshotIsAbsolute(remote) && !relativeLocalRemote(remote) {
+	if !snapshotIsAbsolute(remote) && !core.RelativeGitURL(core.ThisMachineOS(), remote) {
 		return remote, nil
 	}
 	absolute, err := core.AbsolutePath(gitJoin(checkout, remote))
@@ -2375,7 +2363,7 @@ func resolveRemotePath(checkout string, remote string) (string, error) {
 }
 
 func absoluteConfigURL(checkout string, value string) (string, error) {
-	if value == "" || !relativeLocalRemote(value) {
+	if !core.RelativeGitURL(core.ThisMachineOS(), value) {
 		return value, nil
 	}
 	// Preserve URL text for prefix rewrites; filesystem canonicalization can
@@ -2403,11 +2391,21 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 // configured spelling, redacted, except that a local path with `..` resolves
 // as Git resolves it.
 func recordedOrigin(checkout string, value string) (string, error) {
+	relocated, err := relocateOrigin(checkout, value)
+	if err != nil {
+		return "", err
+	}
+	return redactSnapshotURL(relocated)
+}
+
+// Compare spellings before redaction so removing credentials is never
+// mistaken for moving a local path.
+func relocateOrigin(checkout string, value string) (string, error) {
 	resolved, err := absoluteConfigURL(checkout, value)
 	if err != nil {
 		return "", err
 	}
-	if value != "" && (snapshotIsAbsolute(value) || relativeLocalRemote(value)) &&
+	if (snapshotIsAbsolute(value) || core.RelativeGitURL(core.ThisMachineOS(), value)) &&
 		slices.ContainsFunc(checkpointComponents(resolved), func(component checkpointComponent) bool {
 			return component.kind == checkpointComponentParentDir
 		}) {
@@ -2415,8 +2413,6 @@ func recordedOrigin(checkout string, value string) (string, error) {
 		// route through the checkout that teardown removes. A spelling outside
 		// the checkout stays as configured so Git's transport and any
 		// insteadOf/pushInsteadOf prefix resolve the same repository at restore.
-		// A path that doesn't exist here is not a local repository (Git may
-		// rewrite it with insteadOf), so it keeps its configured spelling.
 		anchor := checkout
 		if !snapshotIsAbsolute(checkout) {
 			var err error
@@ -2425,15 +2421,26 @@ func recordedOrigin(checkout string, value string) (string, error) {
 			}
 		}
 		if checkpointPathStartsWith(resolved, anchor) {
-			if canonical, err := core.Canonicalize(resolved); err == nil {
+			// Resolve only through the last parent. Git appends suffixes
+			// to the remaining text: mirror/. and mirror need not open
+			// the same repository.
+			prefix, tail := resolved, ""
+			if i := strings.LastIndex(filepath.ToSlash(resolved)+"/", "/../"); i >= 0 {
+				prefix, tail = resolved[:i+3], resolved[i+3:]
+			}
+			if canonical, err := core.Canonicalize(prefix); err == nil {
+				if tail != "" && checkpointIsSeparator(canonical[len(canonical)-1]) {
+					tail = tail[1:]
+				}
+				canonical += tail
 				if !snapshotValidUTF8(canonical) {
 					return "", errors.New("Git origin is not UTF-8")
 				}
-				return redactSnapshotURL(canonical)
+				return canonical, nil
 			}
 		}
 	}
-	return redactSnapshotURL(resolved)
+	return resolved, nil
 }
 
 // RecordedOrigin is a recorded snapshot origin after resolving which kind of
@@ -2469,11 +2476,30 @@ type LocalRecordedOrigin struct {
 	Path string
 }
 
+// Expand only the filesystem view of a home-relative URL. Git's path
+// lookup uses the same HOME and user database as its local transport,
+// including on an SSH target. Keep the original spelling for rewrites.
+func gitTransportPath(runner GitCommandRunner, directory, path string) (string, bool, error) {
+	if !core.HomeRelativeGitURL(path) {
+		return path, true, nil
+	}
+	output, err := runGit(runner, directory, []string{"-c", "mj.path=" + path, "config", "--type=path", "--get", "mj.path"}, nil)
+	if err != nil {
+		return "", false, err
+	}
+	if output.Status != 0 {
+		// An unknown user makes this repository unavailable, as for a missing directory.
+		return "", false, nil
+	}
+	expanded, err := gitDecodeUTF8(bytes.TrimSuffix(output.Stdout, []byte("\n")))
+	return expanded, err == nil, err
+}
+
 // LocalTransportRepository is the Git directory, or the gitfile that names
 // one, that Git's local transport opens for the repository at path, or ""
-// when it opens none. path is absolute; runner runs Git in directory, and
-// regularFile asks whether a path is a regular file, both on the machine that
-// holds path.
+// when it opens none. The path is absolute or home-relative. The runner
+// runs Git in directory and regularFile checks for a regular file, both
+// on the machine that holds path.
 //
 // Upload-pack's enter_repo (path.c) drops trailing slashes and takes the
 // first of path/.git, path, path.git/.git and path.git that is a regular file
@@ -2488,6 +2514,10 @@ type LocalRecordedOrigin struct {
 func LocalTransportRepository(runner GitCommandRunner, regularFile func(string) (bool, error), directory string, path string) (string, error) {
 	if path == "" {
 		return "", nil
+	}
+	path, ok, err := gitTransportPath(runner, directory, path)
+	if err != nil || !ok {
+		return "", err
 	}
 	// Like enter_repo, only `/` is dropped: Git for Windows keeps a
 	// trailing backslash too.
@@ -2555,10 +2585,10 @@ func ResolveRecordedOrigin(origin string, checkout string) (RecordedOrigin, erro
 		}
 		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: path}}, nil
 	}
-	if core.IsAbsoluteOnHostOrTarget(origin) {
+	if core.IsAbsoluteOnHostOrTarget(origin) || core.HomeRelativeGitURL(origin) {
 		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: origin}}, nil
 	}
-	if relativeLocalRemote(origin) {
+	if core.RelativeGitURL(core.ThisMachineOS(), origin) {
 		// Generations published before absolute recording stored a path
 		// relative to the checkout. The checkout does not exist yet while a
 		// staging clone is restored, so anchor it lexically at the final
@@ -3053,19 +3083,12 @@ type sharedSourceSkip struct {
 // origin_override). Otherwise ls-remote would advertise the session's own
 // mutable branch back to capture and drop the session's commits from the
 // pack.
-func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote string, selectedRefs map[string]string) (sharedSourceSkip, error) {
+func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote exclusionRemote, selectedRefs map[string]string) (sharedSourceSkip, error) {
 	none := sharedSourceSkip{}
-	if remote == "" {
+	if remote.url == "" {
 		return none, nil
 	}
-	effective, err := runGit(runner, checkout, []string{"ls-remote", "--get-url", remote}, nil)
-	if err != nil {
-		return none, err
-	}
-	if effective.Status != 0 {
-		return none, nil
-	}
-	text, err := gitDecodeUTF8(bytes.TrimSuffix(effective.Stdout, []byte("\n")))
+	text, err := remote.resolve(runner, checkout)
 	if err != nil {
 		return none, err
 	}
@@ -3121,7 +3144,7 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 // between capture and dry-run (Rust's origin_exclusions). A live capture
 // passes fetchMissing false: it only reads the advertisement and downloads
 // nothing, so a result built from stale tracking refs stays stale.
-func originExclusionsFor(runner GitCommandRunner, checkout string, remote string, refs map[string]string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
+func originExclusionsFor(runner GitCommandRunner, checkout string, remote exclusionRemote, refs map[string]string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
 	fallback, err := originTrackingObjects(runner, checkout, refs)
 	if err != nil {
 		return originExclusions{}, err
@@ -3143,8 +3166,8 @@ func originExclusionsFor(runner GitCommandRunner, checkout string, remote string
 	return result, nil
 }
 
-func remoteObjects(runner GitCommandRunner, checkout string, remote string, fallback []string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
-	advertised, advertisedErr := runGit(runner, checkout, []string{"ls-remote", remote}, nil)
+func remoteObjects(runner GitCommandRunner, checkout string, remote exclusionRemote, fallback []string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
+	advertised, advertisedErr := runner.Run(checkout, remote.command("ls-remote"))
 	objects := []string{}
 	stale := false
 	if advertisedErr == nil && advertised.Status == 0 {
@@ -3169,20 +3192,10 @@ func remoteObjects(runner GitCommandRunner, checkout string, remote string, fall
 			return originExclusions{}, err
 		}
 		if fetchMissing && len(missing) > 0 {
-			output, err := runner.Run(checkout, &GitCommand{
-				Arguments: []string{
-					"fetch",
-					"--no-write-fetch-head",
-					"--no-tags",
-					"--no-prune",
-					"--no-prune-tags",
-					"--refmap=",
-					"--no-recurse-submodules",
-					"--stdin",
-					remote,
-				},
-				Stdin: []byte(strings.Join(missing, "\n") + "\n"),
-			})
+			fetch := remote.command("fetch", "--no-write-fetch-head", "--no-tags", "--no-prune",
+				"--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin")
+			fetch.Stdin = []byte(strings.Join(missing, "\n") + "\n")
+			output, err := runner.Run(checkout, fetch)
 			switch {
 			case err != nil:
 				slog.Warn("could not download advertised origin tips; packing locally missing history", "error", err.Error())
@@ -3233,7 +3246,7 @@ func submoduleSelectionHasDelta(runner GitCommandRunner, checkout string, tips [
 	for _, entry := range stash {
 		tips = append(tips, entry.entry.Commit)
 	}
-	exclusions, err := originExclusionsFor(runner, checkout, "origin", refs, sharedSourceSkip{}, true)
+	exclusions, err := originExclusionsFor(runner, checkout, exclusionRemote{namedOrigin: true}, refs, sharedSourceSkip{}, true)
 	if err != nil {
 		return false, false, err
 	}
@@ -3253,7 +3266,7 @@ func submoduleSelectionHasDelta(runner GitCommandRunner, checkout string, tips [
 	return len(objects) != 0, exclusions.stale, nil
 }
 
-func snapshotExclusions(runner GitCommandRunner, checkout string, remote string, refs map[string]string, selectedRefs map[string]string, source ExclusionSource) (originExclusions, error) {
+func snapshotExclusions(runner GitCommandRunner, checkout string, remote exclusionRemote, refs map[string]string, selectedRefs map[string]string, source ExclusionSource) (originExclusions, error) {
 	switch source.Kind {
 	case ExclusionSourceRemote:
 		skip, err := sharedSourceSkipRefs(runner, checkout, remote, selectedRefs)
@@ -3326,17 +3339,207 @@ func configuredOrigin(runner GitCommandRunner, checkout string) (*string, error)
 	return urls.FetchURL(), err
 }
 
+// Only submodules use the live named origin. The primary checkout's
+// URL and transport settings stay together from inventory through capture.
+type exclusionRemote struct {
+	namedOrigin     bool
+	url             string
+	transportConfig []remoteConfigEntry
+}
+
+type remoteConfigEntry struct {
+	key, value string
+	hasValue   bool
+}
+
+// Read the URL and settings in one Git invocation so a repoint cannot
+// pair one remote's credentials or upload-pack with another remote's URL.
+func readExclusionOrigin(runner GitCommandRunner, checkout string) (exclusionRemote, error) {
+	output, err := runGit(runner, checkout, []string{"config", "--null", "--get-regexp", `^remote\.origin\.`}, nil)
+	if err != nil || output.Status == 1 {
+		return exclusionRemote{}, err
+	}
+	if output.Status != 0 {
+		return exclusionRemote{}, gitFailure("read origin configuration", &output)
+	}
+	var values core.CommandOutput
+	var settings []remoteConfigEntry
+	for entry := range strings.SplitSeq(string(output.Stdout), "\x00") {
+		key, value, hasValue := strings.Cut(entry, "\n")
+		key, ok := strings.CutPrefix(key, "remote.origin.")
+		if !ok || strings.Contains(key, ".") {
+			continue
+		}
+		switch key {
+		case "url":
+			values.Stdout = append(values.Stdout, value...)
+			values.Stdout = append(values.Stdout, 0)
+		case "pushurl", "fetch", "push", "mirror":
+			// The private remote only reads objects. It never updates refs.
+		default:
+			settings = append(settings, remoteConfigEntry{key, value, hasValue})
+		}
+	}
+	urls, err := core.ParseRemoteURLs(&values)
+	if err != nil || urls.FetchURL() == nil {
+		return exclusionRemote{}, err
+	}
+	return exclusionRemote{url: *urls.FetchURL(), transportConfig: settings}, nil
+}
+
+// captureOrigin keeps the accepted spelling for restore. Only a matching
+// configured origin may supply credentials and transport settings for capture.
+func captureOrigin(runner GitCommandRunner, checkout string, override *string, preferOverride bool) (*string, exclusionRemote, error) {
+	remote, err := readExclusionOrigin(runner, checkout)
+	if err != nil {
+		return nil, exclusionRemote{}, err
+	}
+	var accepted *string
+	var standalone exclusionRemote
+	if override != nil && (preferOverride || remote.url == "") {
+		recorded, err := recordedOrigin(checkout, *override)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+		accepted = &recorded
+		standalone.url, err = absoluteConfigURL(checkout, *override)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+	}
+	if remote.url == "" {
+		return accepted, standalone, nil
+	}
+
+	configured, destination, resolved, err := resolveConfiguredOrigin(runner, checkout, remote)
+	if err != nil {
+		// A rewrite collision in a discarded origin cannot block the accepted one.
+		if _, refused := core.RefusalOf(err); refused && accepted != nil {
+			return accepted, standalone, nil
+		}
+		return nil, exclusionRemote{}, err
+	}
+	if accepted == nil {
+		return &configured, resolved, nil
+	}
+	if *accepted == configured || *accepted == destination {
+		ok, err := sameResolvedDestination(runner, checkout, *accepted, destination)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+		if ok {
+			return accepted, resolved, nil
+		}
+	}
+	return accepted, standalone, nil
+}
+
+// Restore gives Git the recorded URL as a fresh input. Removing credentials
+// or replacing an alias can change which insteadOf rule applies.
+func sameResolvedDestination(runner GitCommandRunner, checkout, rawURL, destination string) (bool, error) {
+	got, err := (exclusionRemote{url: rawURL}).resolve(runner, checkout)
+	if err != nil {
+		return false, err
+	}
+	redactedGot, err := recordedOrigin(checkout, got)
+	if err != nil {
+		return false, err
+	}
+	return redactedGot == destination, nil
+}
+
+// A portable alias and its destination can both identify the accepted
+// origin. Compare their redacted spellings, but keep the URL Git needs.
+func resolveConfiguredOrigin(runner GitCommandRunner, checkout string, remote exclusionRemote) (recorded, redactedDestination string, resolved exclusionRemote, err error) {
+	effective, err := remote.resolve(runner, checkout)
+	if err != nil {
+		return "", "", exclusionRemote{}, err
+	}
+	destination, err := relocateOrigin(checkout, effective)
+	if err != nil {
+		return "", "", exclusionRemote{}, err
+	}
+	redacted, err := redactSnapshotURL(destination)
+	if err != nil {
+		return "", "", exclusionRemote{}, err
+	}
+	// Keep portable aliases. Even an absolute path can change spelling
+	// when it traverses the checkout through a parent directory.
+	if destination == effective {
+		config, err := relocateOrigin(checkout, remote.url)
+		if err != nil {
+			return "", "", exclusionRemote{}, err
+		}
+		if config == remote.url {
+			recorded, err := redactSnapshotURL(remote.url)
+			if err != nil {
+				return "", "", exclusionRemote{}, err
+			}
+			if recorded == remote.url {
+				return recorded, redacted, remote, nil
+			}
+			ok, err := sameResolvedDestination(runner, checkout, recorded, redacted)
+			if err != nil {
+				return "", "", exclusionRemote{}, err
+			}
+			if ok {
+				return recorded, redacted, remote, nil
+			}
+		}
+	}
+	// Git applies rewrites again to each relocated input: the pack source
+	// during capture and its redacted spelling during restore.
+	for _, url := range slices.Compact([]string{destination, redacted}) {
+		got, err := (exclusionRemote{url: url}).resolve(runner, checkout)
+		if err != nil {
+			return "", "", exclusionRemote{}, err
+		}
+		if got != url {
+			return "", "", exclusionRemote{}, core.RefusalUnusablef("Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.")
+		}
+	}
+	remote.url = destination
+	return redacted, redacted, remote, nil
+}
+
+// Give Git the selected URL through a command-local remote. The checkout's
+// origin can change after inventory, and a URL on argv can expose credentials.
+func (remote exclusionRemote) command(args ...string) *GitCommand {
+	if remote.namedOrigin {
+		return &GitCommand{Arguments: append(args, "origin")}
+	}
+	name := "mj-checkpoint-" + rand.Text()
+	prefix := "remote." + name + "."
+	cmd := &GitCommand{}
+	bind := func(key, variable, value string) {
+		cmd.Arguments = append(cmd.Arguments, "--config-env="+prefix+key+"="+variable)
+		cmd.Env = append(cmd.Env, [2]string{variable, value})
+	}
+	bind("url", "MJ_CHECKPOINT_ORIGIN", remote.url)
+	for i, entry := range remote.transportConfig {
+		if entry.hasValue {
+			bind(entry.key, "MJ_CHECKPOINT_CFG_"+strconv.Itoa(i), entry.value)
+		} else {
+			cmd.Arguments = append(cmd.Arguments, "-c", prefix+entry.key)
+		}
+	}
+	cmd.Arguments = append(cmd.Arguments, args...)
+	cmd.Arguments = append(cmd.Arguments, name)
+	return cmd
+}
+
+func (remote exclusionRemote) resolve(runner GitCommandRunner, checkout string) (string, error) {
+	output, err := gitSuccess(runner, checkout, remote.command("ls-remote", "--get-url", "--"), "resolve checkpoint origin")
+	if err != nil {
+		return "", err
+	}
+	return gitDecodeUTF8(bytes.TrimSuffix(output, []byte("\n")))
+}
+
 // LiveCheckoutHasOrigin reports whether the checkout has a configured fetch URL.
 func LiveCheckoutHasOrigin(runner GitCommandRunner, checkout string) (bool, error) {
 	origin, err := configuredOrigin(runner, checkout)
 	return origin != nil, err
-}
-
-func snapshotOrigin(configured, override *string, preferOverride bool) *string {
-	if configured == nil || (preferOverride && override != nil) {
-		return override
-	}
-	return configured
 }
 
 func branchTracking(runner GitCommandRunner, checkout string, refs map[string]string, cut PinnedWorkspaceCut) (map[string]BranchTracking, error) {
@@ -3629,49 +3832,15 @@ func EstimateRepositoryDelta(runner GitCommandRunner, repository RepositoryInput
 
 func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership CheckoutOwnership, originOverride *string, source ExclusionSource) (DeltaEstimate, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
-	historyCutoff := source.Kind == ExclusionSourceCommits
-	var remote string
-	var inventoryOrigin *string
-	switch source.Kind {
-	case ExclusionSourceCommits:
-	case ExclusionSourceRemote:
-		absolute, err := absoluteConfigURL(checkout, source.Remote)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		url := source.Remote
-		remote, inventoryOrigin = absolute, &url
-	default:
-		configured, err := runGit(runner, checkout, []string{"remote", "get-url", "origin"}, nil)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		var selected *string
-		if configured.Status == 0 {
-			origin := "origin"
-			selected = &origin
-		} else {
-			selected = originOverride
-		}
-		if selected == nil {
-			if !ownership.Raw {
-				return DeltaEstimate{}, errors.New("managed snapshot requires an origin remote or source override")
-			}
-			return DeltaEstimate{}, nil
-		}
-		resolved := *selected
-		if configured.Status != 0 {
-			absolute, err := absoluteConfigURL(checkout, *selected)
-			if err != nil {
-				return DeltaEstimate{}, err
-			}
-			resolved = absolute
-		}
-		remote, inventoryOrigin = resolved, selected
-	}
-	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), inventoryOrigin, historyCutoff, false)
+	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), originOverride, source, false)
 	if err != nil {
 		return DeltaEstimate{}, err
+	}
+	if inventory.InPlaceOnly {
+		return DeltaEstimate{}, nil
+	}
+	if source.Kind != ExclusionSourceCommits && inventory.ObservedOrigin == nil {
+		return DeltaEstimate{}, errors.New("managed snapshot requires an origin remote or source override")
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
@@ -3684,7 +3853,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	exclusions, err := snapshotExclusions(runner, checkout, remote, cut.Refs, refs, source)
+	exclusions, err := snapshotExclusions(runner, checkout, inventory.originRemote, cut.Refs, refs, source)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
@@ -3918,9 +4087,8 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 	}
 	inventories := map[string]*captureMode{}
 	if err := eachRepository(repositories, func(repository RepositoryInput) error {
-		historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
 		inPlace := false
-		if !historyCutoff {
+		if repository.Exclusions.Kind == ExclusionSourceOrigin {
 			mode, err := inPlaceOnlyMode(runner, repository.Checkout, repository.Ownership, repository.OriginOverride)
 			if err != nil {
 				return err
@@ -4092,37 +4260,16 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	ownership := CheckoutOwnershipRaw(launch)
-	configured, err := configuredOrigin(runner, checkout)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
 	historyCutoff := cutoff != nil
-	var origin *string
+	var originURL *string
+	var remote exclusionRemote
 	if !historyCutoff {
-		origin = snapshotOrigin(configured, originOverride, acceptedOrigin)
-		if origin == nil {
+		originURL, remote, err = captureOrigin(runner, checkout, originOverride, acceptedOrigin)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		if originURL == nil {
 			return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
-		}
-	}
-	configuredMatches := false
-	if configured != nil && origin != nil {
-		current, err := absoluteConfigURL(checkout, *configured)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		accepted, err := absoluteConfigURL(checkout, *origin)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		configuredMatches = current == accepted
-	}
-	var remote string
-	switch {
-	case origin != nil && configured != nil && (!acceptedOrigin || originOverride == nil || configuredMatches):
-		remote = "origin"
-	case origin != nil:
-		if remote, err = absoluteConfigURL(checkout, *origin); err != nil {
-			return WorkspaceSnapshot{}, err
 		}
 	}
 	scopeOwnership := ownership
@@ -4149,6 +4296,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
+	acceptedOverride := acceptedOrigin && originOverride != nil
 	var exclusions originExclusions
 	if historyCutoff {
 		exclusions, err = snapshotExclusions(runner, checkout, remote, cut.Refs, refs,
@@ -4161,7 +4309,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		if acceptedOrigin && remote != "origin" {
+		if acceptedOverride {
 			// Tracking refs can belong to a repointed origin. An unreachable
 			// accepted URL needs a self-contained pack, not those stale refs.
 			exclusions, err = remoteObjects(runner, checkout, remote, nil, skip, false)
@@ -4177,7 +4325,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		notices = append(notices, *exclusions.notice)
 	}
 	if exclusions.stale {
-		if acceptedOrigin && remote != "origin" {
+		if acceptedOverride {
 			notices = append(notices, "Accepted origin was unreachable; the snapshot carries full history.")
 		} else {
 			notices = append(notices, "Origin was unreachable; exclusions use stale origin tracking refs.")
@@ -4332,14 +4480,6 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	objectFormat, err := gitText(runner, checkout, []string{"rev-parse", "--show-object-format"})
 	if err != nil {
 		return WorkspaceSnapshot{}, err
-	}
-	var originURL *string
-	if origin != nil {
-		recorded, err := recordedOrigin(checkout, *origin)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		originURL = &recorded
 	}
 	tracking := map[string]BranchTracking{}
 	if !historyCutoff {
@@ -4520,41 +4660,9 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	checkout := repository.Checkout
 	ownership := repository.Ownership
 	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
-	var originURL *string
-	var remote string
-	switch repository.Exclusions.Kind {
-	case ExclusionSourceCommits:
-	case ExclusionSourceRemote:
-		absolute, err := absoluteConfigURL(checkout, repository.Exclusions.Remote)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		redacted, err := redactSnapshotURL(repository.Exclusions.Remote)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		originURL, remote = &redacted, absolute
-	default:
-		origin, err := configuredOrigin(runner, checkout)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		remote = "origin"
-		if origin == nil {
-			origin = repository.OriginOverride
-			if origin == nil {
-				return captureInPlaceMetadata(runner, repository)
-			}
-			remote, err = absoluteConfigURL(checkout, *origin)
-			if err != nil {
-				return WorkspaceSnapshot{}, err
-			}
-		}
-		recorded, err := recordedOrigin(checkout, *origin)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		originURL = &recorded
+	originURL := inventory.ObservedOrigin
+	if !historyCutoff && originURL == nil {
+		return captureInPlaceMetadata(runner, repository)
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
@@ -4567,7 +4675,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	exclusions, err := snapshotExclusions(runner, checkout, remote, cut.Refs, refs, repository.Exclusions)
+	exclusions, err := snapshotExclusions(runner, checkout, inventory.originRemote, cut.Refs, refs, repository.Exclusions)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4879,12 +4987,7 @@ func sortScopedPaths(paths []Scoped[string]) []Scoped[string] {
 }
 
 func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, preferOverride bool) (WorkspaceInventory, error) {
-	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
-	originOverride := repository.OriginOverride
-	if historyCutoff {
-		originOverride = nil
-	}
-	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), originOverride, historyCutoff, preferOverride)
+	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), repository.OriginOverride, repository.Exclusions, preferOverride)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -4935,7 +5038,7 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 }
 
 func WorkspaceInventoryOf(inner GitCommandRunner, checkout string, ownership CheckoutOwnership) (WorkspaceInventory, error) {
-	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, false, false)
+	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, ExclusionSource{}, false)
 }
 
 func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (map[string]WorkspaceInventory, error) {
@@ -5010,7 +5113,7 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 // deletionRoots, removes, and the blockers.
 func finishSessionInventory(runner GitCommandRunner, repository RepositoryInput, inventory *WorkspaceInventory, deletionRoots []string) error {
 	if repository.Exclusions.Kind != ExclusionSourceCommits {
-		if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, repository.OriginOverride, deletionRoots); err != nil {
+		if err := inventoryOriginDependencies(runner, repository.Checkout, inventory, deletionRoots); err != nil {
 			return err
 		}
 	}
@@ -5179,7 +5282,10 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 		}
 		return route, true, nil
 	}
-	if snapshotIsAbsolute(address) || relativeLocalRemote(address) {
+	if core.HomeRelativeGitURL(address) {
+		return address, true, nil
+	}
+	if snapshotIsAbsolute(address) || core.RelativeGitURL(core.ThisMachineOS(), address) {
 		// The route keeps the URL's spelling: Git adds suffixes to the
 		// text, so `source/.` must not become `source`.
 		anchor := repository
@@ -5394,12 +5500,6 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 	return localOriginProviders{locations: locations, providers: providers, shallow: shallow}, nil
 }
 
-type originRepository struct {
-	path           string
-	key            CheckoutKey
-	originOverride *string
-}
-
 type originCandidate struct {
 	key          CheckoutKey
 	moduleURLKey *string
@@ -5421,20 +5521,14 @@ func snapshotTreesWithPaths(inventory *WorkspaceInventory) []snapshotTreeEntry {
 	return entries
 }
 
-func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory, originOverride *string, roots []string) error {
+func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory, roots []string) error {
 	inventory.OriginsRemovedByTeardown = nil
 	if inventory.Raw {
 		return nil
 	}
-	repositories := []originRepository{{checkout, inventory.Checkout, originOverride}}
-	for _, entry := range snapshotTreesWithPaths(inventory) {
-		for _, module := range entry.tree.InitializedSubmodules {
-			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
-			repositories = append(repositories, originRepository{gitJoin(entry.tree.sourceDirectory, module.Value.Path), key, nil})
-		}
-	}
+	trees := snapshotTreesWithPaths(inventory)
 	var candidates []originCandidate
-	for _, entry := range snapshotTreesWithPaths(inventory) {
+	for _, entry := range trees {
 		for _, origin := range entry.tree.uninitializedOrigins {
 			configKey := origin.configKey
 			candidates = append(candidates, originCandidate{
@@ -5444,37 +5538,63 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			})
 		}
 	}
-	for _, repository := range repositories {
-		output, err := runGit(runner, repository.path, []string{"remote", "get-url", "origin"}, nil)
+	addOrigin := func(path string, key CheckoutKey, effective string) error {
+		local, ok, err := localOriginRoute(path, effective)
+		if ok {
+			candidates = append(candidates, originCandidate{key: key, route: local})
+		}
+		return err
+	}
+	if inventory.ObservedOrigin != nil {
+		// Redaction can change which insteadOf rule matches. Teardown must
+		// preserve both the pack's object source and the restore destination.
+		source, err := inventory.originRemote.resolve(runner, checkout)
 		if err != nil {
 			return err
 		}
-		if output.Status != 0 {
-			if repository.originOverride == nil {
+		source, err = relocateOrigin(checkout, source)
+		if err != nil {
+			return err
+		}
+		if err := addOrigin(checkout, inventory.Checkout, source); err != nil {
+			return err
+		}
+		restore, err := (exclusionRemote{url: *inventory.ObservedOrigin}).resolve(runner, checkout)
+		if err != nil {
+			return err
+		}
+		if restore != source {
+			if err := addOrigin(checkout, inventory.Checkout, restore); err != nil {
+				return err
+			}
+		}
+	}
+	for _, entry := range trees {
+		for _, module := range entry.tree.InitializedSubmodules {
+			path := gitJoin(entry.tree.sourceDirectory, module.Value.Path)
+			output, err := runGit(runner, path, []string{"remote", "get-url", "origin"}, nil)
+			if err != nil {
+				return err
+			}
+			if output.Status != 0 {
 				continue
 			}
-			literalOverride, err := absoluteConfigURL(repository.path, *repository.originOverride)
-			if err != nil {
+			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
+			if err := addOrigin(path, key, core.GitOutputLine(string(output.Stdout))); err != nil {
 				return err
 			}
-			output, err = runGit(runner, repository.path, []string{"ls-remote", "--get-url", literalOverride}, nil)
-			if err != nil {
-				return err
-			}
-		}
-		if output.Status != 0 {
-			return gitFailure("resolve effective origin", &output)
-		}
-		local, ok, err := localOriginRoute(repository.path, string(bytes.TrimSuffix(output.Stdout, []byte("\n"))))
-		if err != nil {
-			return err
-		}
-		if ok {
-			candidates = append(candidates, originCandidate{key: repository.key, route: local})
 		}
 	}
 	providerCache := map[string]localOriginProviders{}
 	for _, candidate := range candidates {
+		route, ok, err := gitTransportPath(runner, checkout, candidate.route)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		candidate.route = route
 		absolute, err := core.AbsolutePath(candidate.route)
 		if err != nil {
 			return err
@@ -5750,14 +5870,6 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		originMissing = output.Status != 0
 	}
-	var observedOrigin *string
-	if originOverride != nil {
-		recorded, err := recordedOrigin(checkout, *originOverride)
-		if err != nil {
-			return WorkspaceInventory{}, err
-		}
-		observedOrigin = &recorded
-	}
 	operation, err := operation(runner, checkout, key)
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -5776,7 +5888,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		uninitializedOrigins:           submodules.uninitializedOrigins,
 		submoduleUninspected:           submodules.submoduleUninspected,
 		OriginMissing:                  originMissing,
-		ObservedOrigin:                 observedOrigin,
+		ObservedOrigin:                 originOverride,
 		IntentToAdd:                    intent,
 		HiddenTrackedEdits:             scopePaths(key, hidden),
 		Operation:                      operation,
@@ -5785,8 +5897,24 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 	}, nil
 }
 
-func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, historyCutoff bool, preferOverride bool) (WorkspaceInventory, error) {
-	if !historyCutoff {
+func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, source ExclusionSource, preferOverride bool) (WorkspaceInventory, error) {
+	// Select the pack source and the origin shared by all worktrees together.
+	// An explicit source never depends on the checkout's configured origin.
+	var remote exclusionRemote
+	switch source.Kind {
+	case ExclusionSourceCommits:
+		originOverride = nil
+	case ExclusionSourceRemote:
+		absolute, err := absoluteConfigURL(checkout, source.Remote)
+		if err != nil {
+			return WorkspaceInventory{}, err
+		}
+		redacted, err := redactSnapshotURL(source.Remote)
+		if err != nil {
+			return WorkspaceInventory{}, err
+		}
+		originOverride, remote.url = &redacted, absolute
+	case ExclusionSourceOrigin:
 		inPlace, err := inPlaceOnlyMode(runner, checkout, ownership, originOverride)
 		if err != nil {
 			return WorkspaceInventory{}, err
@@ -5794,25 +5922,12 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		if inPlace {
 			return inPlaceOnlyInventory(runner, checkout, key)
 		}
-	}
-	// Restore shares the primary checkout's anchored origin with its linked
-	// worktrees, even when their source config contains a relative URL.
-	var restoreOrigin *string
-	if !historyCutoff {
-		configured, err := configuredOrigin(runner, checkout)
+		originOverride, remote, err = captureOrigin(runner, checkout, originOverride, preferOverride)
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
-		origin := snapshotOrigin(configured, originOverride, preferOverride)
-		if origin != nil {
-			absolute, err := absoluteConfigURL(checkout, *origin)
-			if err != nil {
-				return WorkspaceInventory{}, err
-			}
-			restoreOrigin = &absolute
-		}
 	}
-	originOverride = restoreOrigin
+	historyCutoff := source.Kind == ExclusionSourceCommits
 	raw := ownership.Raw
 	scope, err := worktreeScopeFor(runner, checkout, ownership)
 	if err != nil {
@@ -5840,6 +5955,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
+	result.originRemote = remote
 	if result.unreadable, err = unreadableTogether(checkout, result.unreadable, hidden); err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -5895,7 +6011,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
-		if err := inventoryOriginDependencies(runner, checkout, &result, originOverride, teardown); err != nil {
+		if err := inventoryOriginDependencies(runner, checkout, &result, teardown); err != nil {
 			return WorkspaceInventory{}, err
 		}
 	}
