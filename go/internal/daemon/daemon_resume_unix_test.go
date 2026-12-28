@@ -152,14 +152,7 @@ func TestMissingAttachedDirectoryResumesWhenRestored(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	clone := quiescedCloneWithAnUnpushedCommit(t)
-	resumeMust(t, clone.channels.Shutdown.Shutdown(t.Context()))
-	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-		config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
-		config.Bundles["remote-project-abcdef"] = store.LocalBundle(clone.checkout)
-		return struct{}{}, nil
-	})
-	resumeMust(t, err)
+	clone := restartableQuiescedClone(t)
 	session := resumeDurableRecord(t, core.LatchRelaySession)
 	session.State = core.SessionStateRunning
 	session.ManagedWorktree = nil
@@ -187,6 +180,7 @@ func TestMissingAttachedDirectoryResumesWhenRestored(t *testing.T) {
 	}
 	resumeMust(t, os.Rename(moved, clone.checkout))
 	resumeMust(t, state.ResumeSession(t.Context(), request))
+	clone.requireHarnessLaunch(t)
 	if got := resumeDurableRecord(t, session.ID).State; got != core.SessionStateRunning {
 		t.Fatalf("Resume left session %v, want Running", got)
 	}
