@@ -780,7 +780,12 @@ func (r SnapshotRefusedIntentToAdd) Error() string {
 
 func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
 	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
-		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s`", names, directory, args, directory, args)
+		return fmt.Sprintf("Git flags (skip-worktree or assume-unchanged) can hide changes to %[1]s. "+
+			"If using sparse checkout, first run `git%[2]s sparse-checkout disable` to populate omitted files. "+
+			"For each listed file still missing that you want to keep, run `git%[2]s checkout-index --ignore-skip-worktree-bits -- FILE` to restore it from the index. "+
+			"Stop if a wanted file is still missing. Remaining missing files will count as deletions. "+
+			"Run `git%[2]s update-index --no-skip-worktree -- %[3]s` then `git%[2]s update-index --no-assume-unchanged -- %[3]s`. "+
+			"Check `git%[2]s status --short` before retrying.", names, directory, args)
 	})
 }
 

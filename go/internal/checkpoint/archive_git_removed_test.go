@@ -106,12 +106,13 @@ func TestFilesRemovedOnlyFromTheIndexAreRestored(t *testing.T) {
 func TestCollectGitSnapshotRefusesChangedSkipWorktreeFiles(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, relative string
-		sparse         bool
+		name, relative  string
+		sparse, missing bool
 	}{
 		{name: "root"},
 		{name: "linked", relative: "linked"},
-		{name: "sparse missing", sparse: true},
+		{name: "sparse mixed", sparse: true, missing: true},
+		{name: "manual missing", missing: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,11 +125,30 @@ func TestCollectGitSnapshotRefusesChangedSkipWorktreeFiles(t *testing.T) {
 			const staged = "staged contents\n"
 			archiveWriteFile(t, path, []byte(staged))
 			git(checkout, "add", "a.txt")
+			names := []string{"a.txt"}
+			flags := "S a.txt"
+			diskA := "different disk contents\n"
+			const diskB = "edited b\n"
+			if test.missing {
+				diskA = checkedOut(t, checkout, "a.txt", []byte(staged))
+			}
 			if test.sparse {
 				git(checkout, "sparse-checkout", "set", "--no-cone", "/*", "!/a.txt")
+				git(checkout, "update-index", "--assume-unchanged", "--", "b.txt")
+				archiveWriteFile(t, filepath.Join(checkout, "b.txt"), []byte(diskB))
+				names = append(names, "b.txt")
+				flags += "\nh b.txt"
 			} else {
 				git(checkout, "update-index", "--skip-worktree", "--", "a.txt")
-				archiveWriteFile(t, path, []byte("different disk contents\n"))
+				if test.missing {
+					git(checkout, "update-index", "--assume-unchanged", "--", "a.txt")
+					flags = "s a.txt"
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					archiveWriteFile(t, path, []byte(diskA))
+				}
 			}
 			spec := &GitCollectionSpec{
 				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
@@ -140,39 +160,68 @@ func TestCollectGitSnapshotRefusesChangedSkipWorktreeFiles(t *testing.T) {
 			if test.relative != "" {
 				archiveAssertErrorContains(t, err, "linked worktree linked")
 			}
-			if got := string(git(checkout, "show", ":a.txt")); got != staged {
-				t.Errorf("staged contents = %q, want %q", got, staged)
+			advice := err.Error()
+			args := "'" + strings.Join(names, "' '") + "'"
+			for _, step := range []string{
+				"sparse-checkout disable",
+				"checkout-index --ignore-skip-worktree-bits -- FILE",
+				"Stop if a wanted file is still missing",
+				"Remaining missing files will count as deletions",
+				"update-index --no-skip-worktree -- " + args,
+				"update-index --no-assume-unchanged -- " + args,
+				"status --short",
+			} {
+				_, rest, ok := strings.Cut(advice, step)
+				if !ok {
+					t.Fatalf("missing or out-of-order %q in %q", step, err)
+				}
+				advice = rest
 			}
-			if got := gitLine(checkout, "ls-files", "-v", "--", "a.txt"); got != "S a.txt" {
-				t.Errorf("skip-worktree flag after refusal = %q", got)
+			verify := func(dir string, missing bool) {
+				t.Helper()
+				for _, name := range names {
+					index, disk := staged, diskA
+					if name == "b.txt" {
+						index, disk = "b\n", diskB
+					}
+					if got := string(git(dir, "show", ":"+name)); got != index {
+						t.Errorf("%s staged %q, want %q", name, got, index)
+					}
+					file := filepath.Join(dir, name)
+					if missing && name == "a.txt" {
+						if _, err := os.Stat(file); !os.IsNotExist(err) {
+							t.Errorf("expected missing %s, stat error %v", file, err)
+						}
+					} else if got := string(archiveReadFile(t, file)); got != disk {
+						t.Errorf("%s disk %q, want %q", file, got, disk)
+					}
+				}
+			}
+			verify(checkout, test.missing)
+			if got := gitLine(checkout, append([]string{"ls-files", "-v", "--"}, names...)...); got != flags {
+				t.Fatalf("flags after refusal %q, want %q", got, flags)
 			}
 			if test.sparse {
-				archiveAssertErrorContains(t, err, "sparse-checkout disable")
-				if strings.Contains(err.Error(), "--no-skip-worktree") {
-					t.Errorf("sparse refusal recommends clearing skip-worktree directly: %q", err)
-				}
-				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-					t.Errorf("sparse file stat error after refusal = %v, want missing", statErr)
-				}
 				git(checkout, "sparse-checkout", "disable")
-				sourceBytes := archiveReadFile(t, path)
-				snapshot, captureErr := CollectGitSnapshot(SystemGit{}, lab.source, spec)
-				if captureErr != nil {
-					t.Fatalf("collect after disabling sparse checkout: %v", captureErr)
-				}
-				destination := cloneRepository(t, t.TempDir(), lab.origin, "restored")
-				if restoreErr := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); restoreErr != nil {
-					t.Fatalf("restore after disabling sparse checkout: %v", restoreErr)
-				}
-				if got := archiveReadFile(t, filepath.Join(destination, "a.txt")); !bytes.Equal(got, sourceBytes) {
-					t.Errorf("restored working contents = %q, want post-disable source contents %q", got, sourceBytes)
-				}
-				if got := string(git(destination, "show", ":a.txt")); got != staged {
-					t.Errorf("restored staged contents = %q, want %q", got, staged)
-				}
-			} else if got := string(archiveReadFile(t, path)); got != "different disk contents\n" {
-				t.Errorf("working contents = %q", got)
+			} else if test.missing {
+				git(checkout, "checkout-index", "--ignore-skip-worktree-bits", "--", "a.txt")
 			}
+			for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
+				git(checkout, append([]string{"update-index", flag, "--"}, names...)...)
+			}
+			if status := gitLine(checkout, "status", "--short"); strings.Contains(status, "MD ") {
+				t.Fatalf("unexpected deletion: %s", status)
+			}
+			verify(checkout, false)
+			snapshot, err := CollectGitSnapshot(SystemGit{}, lab.source, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored := cloneRepository(t, lab.directory, lab.origin, "restored")
+			if err := RestoreGitSnapshot(SystemGit{}, restored, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			verify(filepath.Join(restored, test.relative), false)
 		})
 	}
 }
