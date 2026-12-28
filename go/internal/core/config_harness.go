@@ -2871,16 +2871,7 @@ func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site Launc
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
 	if h.Kind == HarnessKindClaude {
-		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.EnvironmentAt(site), site.OS); ok {
-			switch auth.Kind {
-			case ClaudeEnvironmentAuthAWS:
-				return auth.AWS
-			case ClaudeEnvironmentAuthExternalProvider:
-				return AuthSchemeCloudProvider{Provider: auth.Provider}
-			case ClaudeEnvironmentAuthToken:
-				// A token stands in for the login (accounts.ClaudeTokenSupplied).
-			}
-		}
+		return claudeLaunchAuth(h.EnvironmentAt(site), site.OS)
 	}
 	provider, err := h.CodexProviderWithResolver(resolver)
 	// An unreadable or malformed home is reported where it is read
@@ -2910,6 +2901,26 @@ func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site Launc
 		return AuthSchemeInlineApiKey{}
 	}
 	return AuthSchemeNativeLogin{}
+}
+
+func claudeLaunchAuth(environment map[string]string, targetOS SshHostOs) AuthScheme {
+	if auth, ok := ClaudeEnvironmentAuthFromForTarget(environment, targetOS); ok {
+		switch auth.Kind {
+		case ClaudeEnvironmentAuthAWS:
+			return auth.AWS
+		case ClaudeEnvironmentAuthExternalProvider:
+			return AuthSchemeCloudProvider{Provider: auth.Provider}
+		case ClaudeEnvironmentAuthToken:
+			// A token stands in for the login (accounts.ClaudeTokenSupplied).
+		}
+	}
+	return AuthSchemeNativeLogin{}
+}
+
+// ClaudeLaunchSkipsLogin uses the final launch environment, including the
+// profile's overrides of any target provider switches.
+func ClaudeLaunchSkipsLogin(environment map[string]string, targetOS SshHostOs) bool {
+	return !claudeLaunchAuth(environment, targetOS).SyncsLogin()
 }
 
 // harnessKey is the harness-defined variable used at this site. An explicit

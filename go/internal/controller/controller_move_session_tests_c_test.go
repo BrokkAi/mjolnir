@@ -398,11 +398,16 @@ func stagedWriteCommittedLaunch(t *testing.T, workerRoot string, operationID str
 
 func stagedWriteCommittedLaunchWithEnvironment(t *testing.T, workerRoot string, operationID string, environment map[string]string) {
 	t.Helper()
+	home := filepath.Join(workerRoot, "profile")
+	if environment["AWS_PROFILE"] != "" {
+		workerstaging.ApplyAwsLaunchEnvironment(environment, home, &core.AwsCredentialSource{Environment: environment}, core.SshHostOsPosix)
+	}
 	encoded, err := json.Marshal(map[string]any{
 		"session_id":                   core.LatchRelaySession,
 		"harness":                      "claude",
 		"bridge_command":               "/usr/bin/false",
 		"bridge_args":                  []string{},
+		"harness_home":                 home,
 		"environment":                  environment,
 		"cwd":                          "workspace",
 		"execution_policy":             true,
@@ -1315,7 +1320,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 		t.Fatal("the settled Move must not be fenced")
 	}
 	record := tcLoadSession(t)
-	requireMoveAWS(t, &fixture.Controller, &record, "accepted", "CLAUDE_CODE_USE_MANTLE")
+	requireMoveAWS(t, &fixture.Controller, &record, "accepted", "managed:CLAUDE_CODE_USE_MANTLE")
 	if record.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("the committed launch proves the destination was applied: last profile = %q, want %q", record.LastProfile, InPlaceDestinationProfile)
 	}
@@ -1538,7 +1543,7 @@ func TestCommittedReloadRepairIsAtomic(t *testing.T) {
 			changed, err = c.settleCommittedInPlaceReload(id, stagedMoveExecutor())
 			requireNoError(t, err)
 			persisted, fence := tcLoadSession(t), tcLoadMove(t).InPlaceState
-			requireMoveAWS(t, c, &persisted, "accepted", "CLAUDE_CODE_USE_MANTLE")
+			requireMoveAWS(t, c, &persisted, "accepted", "managed:CLAUDE_CODE_USE_MANTLE")
 			if !changed || persisted.LastProfile != InPlaceDestinationProfile || fence.Kind != tc.stage ||
 				stringOrEmpty(persisted.NativeSessionID) != tc.native || (tc.native == "" && persisted.NativeSessionID != nil) {
 				t.Fatalf("retry changed=%v profile=%q native=%q fence=%+v", changed, persisted.LastProfile, stringOrEmpty(persisted.NativeSessionID), fence)
