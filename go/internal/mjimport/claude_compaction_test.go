@@ -225,7 +225,11 @@ func TestBedrockTakesTheHostsAWSIdentityOnlyWhenTheProfileNamesNone(t *testing.T
 	// Static keys in the profile outrank the host's profile as well.
 	keyed := claudeTestBedrock()
 	keyed["AWS_BEARER_TOKEN_BEDROCK"] = "profile-token"
-	if _, ok := claudeInheritedEnvironment(host, keyed)["AWS_PROFILE"]; ok {
+	inherited = claudeInheritedEnvironment(host, keyed)
+	if inherited["AWS_REGION"] != "us-west-2" {
+		t.Fatal("keyed profile lost its region")
+	}
+	if _, ok := inherited["AWS_PROFILE"]; ok {
 		t.Fatal("AWS_PROFILE was mixed into a keyed profile")
 	}
 
@@ -484,5 +488,70 @@ func TestAProfileCannotReplaceThePinnedCLIOrDropItsNodeFromPath(t *testing.T) {
 	}
 	if environment["ANTHROPIC_API_KEY"] != "profile-key" {
 		t.Fatalf("ANTHROPIC_API_KEY %q", environment["ANTHROPIC_API_KEY"])
+	}
+}
+
+func TestClaudeCompactionAWSForwarding(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".aws", "sso", "cache")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, ".aws", "credentials")
+	if err := os.WriteFile(file, []byte("[default]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const bedrock = "AWS_BEARER_TOKEN_BEDROCK"
+	const platform = "ANTHROPIC_AWS_API_KEY"
+	host := map[string]string{"HOME": home, bedrock: "bedrock", platform: "platform", "AWS_ACCESS_KEY_ID": "host"}
+	backend := newClaudePrintCompactionBackend(context.Background(), "", host, nil, nil, nil, "")
+	for _, tc := range []struct {
+		name, key, other string
+		own              string
+		want             bool
+	}{
+		{"BEDROCK", bedrock, platform, "", true},
+		{"MANTLE", bedrock, platform, "", true},
+		{"MANTLE", bedrock, platform, "CLAUDE_CODE_SKIP_MANTLE_AUTH", false},
+		{"ANTHROPIC_AWS", platform, bedrock, "", true},
+		{"ANTHROPIC_AWS", platform, bedrock, "missing workspace", false},
+		{"ANTHROPIC_AWS", platform, bedrock, platform, false},
+		{"ANTHROPIC_AWS", platform, bedrock, "AWS_CONFIG_FILE", false},
+		{"ANTHROPIC_AWS", platform, bedrock, "AWS_ACCESS_KEY_ID", false},
+	} {
+		t.Run(tc.name+"/"+tc.own, func(t *testing.T) {
+			env := map[string]string{"CLAUDE_CODE_USE_" + tc.name: "1"}
+			if tc.name == "ANTHROPIC_AWS" && tc.own != "missing workspace" {
+				env["ANTHROPIC_AWS_WORKSPACE_ID"] = "workspace"
+			}
+			if tc.own != "" && tc.own != "missing workspace" {
+				env[tc.own] = "1"
+			}
+			inherited := claudeInheritedEnvironment(backend.host, env)
+			_, sso := claudeSSOCacheSource(backend.host, env)
+			if sso != tc.want {
+				t.Errorf("SSO = %v", sso)
+			}
+			if tc.want {
+				if inherited[tc.key] != host[tc.key] || inherited[tc.other] != "" || inherited["AWS_SHARED_CREDENTIALS_FILE"] != file {
+					t.Errorf("unexpected inheritance %v", inherited)
+				}
+			} else if len(inherited) != 0 {
+				t.Errorf("unexpected inheritance %v", inherited)
+			}
+		})
+	}
+}
+
+func TestClaudeCompactionAWSRequiresWorkspace(t *testing.T) {
+	for _, key := range []string{"ANTHROPIC_AWS_API_KEY", "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH"} {
+		env := map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", key: "1"}
+		if _, err := claudePrepareAuth(t.Context(), &core.HarnessProfile{}, env); err == nil || !strings.Contains(err.Error(), "ANTHROPIC_AWS_WORKSPACE_ID") {
+			t.Errorf("%s without workspace: %v", key, err)
+		}
+		env["ANTHROPIC_AWS_WORKSPACE_ID"] = "workspace"
+		if _, err := claudePrepareAuth(t.Context(), &core.HarnessProfile{}, env); err != nil {
+			t.Error(err)
+		}
 	}
 }

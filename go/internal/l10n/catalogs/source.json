@@ -3654,6 +3654,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "%s requires a workspace.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "%s review": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -3698,6 +3703,11 @@
     "%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"": {
       "in": [
         "internal/core/codex_provider.go"
+      ]
+    },
+    "%s skips AWS authentication.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "%s staged %s. Review and press Save to keep, or Esc to discard.": {
@@ -5137,22 +5147,12 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
-    "Amazon Bedrock": {
-      "in": [
-        "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Amazon Bedrock usage billing": {
-      "in": [
-        "internal/setup/doctor_harness.go"
-      ]
-    },
     "Amazon EC2": {
       "in": [
         "internal/client/settings_schema.go"
       ]
     },
-    "An Amazon Bedrock API key is available.": {
+    "An API key for %s is available.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -6215,6 +6215,11 @@
     "Check that the host is reachable and `df` runs on it.": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Check the AWS settings for profile %s and target %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
@@ -7972,7 +7977,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.%s.aws] role_arn = \"arn:aws:iam::<account>:role/<name>\"`. Sessions then receive short-lived credentials limited to that role and to a Bedrock-only session policy.": {
+    "Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.%s.aws] role_arn = \"arn:aws:iam::<account>:role/<name>\"`. Sessions then receive short-lived credentials limited to that role.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -15629,7 +15634,7 @@
         "internal/core/profile_capabilities.go"
       ]
     },
-    "Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.": {
+    "Remove `[profiles.%s.aws]`, or configure the AWS credential chain for this profile.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -16737,11 +16742,6 @@
         "internal/cli/daemon.go"
       ]
     },
-    "Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
-      ]
-    },
     "Running": {
       "in": [
         "internal/core/state.go"
@@ -17764,6 +17764,11 @@
     "Sessions: %d (%d destroyed or archived)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Set %s in the profile or target environment.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Set (hidden)": {
@@ -22548,7 +22553,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s. Those sessions run with that target's own AWS identity, not role-scoped credentials.": {
+    "[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]

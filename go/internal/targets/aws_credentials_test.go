@@ -192,7 +192,7 @@ func TestAnUnreadableLegacyCodexConfigurationFailsLaunchButKeepsWithdrawal(t *te
 // A role configured for a profile that no longer authenticates with the AWS
 // credential chain still manages its sessions, so the sync withdraws the
 // credentials they hold; it only does not mint.
-func TestARoleOnAProfileThatIsNotBedrockManagesItsSessionsWithoutMinting(t *testing.T) {
+func TestARoleOnAProfileThatIsNotAWSManagesItsSessionsWithoutMinting(t *testing.T) {
 	home := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 	profile.AWS = awsTestRole()
@@ -384,7 +384,7 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 	if !strings.Contains(notice, "[profiles.work.aws] has no effect") {
 		t.Fatal(notice)
 	}
-	if !strings.Contains(notice, "Amazon Bedrock") {
+	if !strings.Contains(notice, "AWS credential chain") {
 		t.Fatal(notice)
 	}
 
@@ -456,13 +456,13 @@ func TestAwsProfileIsChosenByTheSessionsHostAndReadByTheControllersHelper(t *tes
 		{windows, posix, "ambient"},
 		{windows, windows, "edited"},
 	} {
-		source, err := selectedSource(&profile, test.target, test.controller)
+		source, err := selectedSource(&profile, test.target, test.controller, core.BedrockAWS())
 		if err != nil {
 			t.Fatal(err)
 		}
 		for name, got := range map[string]core.AwsCredentialSource{
 			test.selected: source,
-			"staged":      pinnedSource(&profile, nil, "staged", test.target, test.controller),
+			"staged":      {Environment: awsHelperEnvironment(&profile, "staged", test.controller)},
 		} {
 			want := []string{"AWS_PROFILE=" + name}
 			if test.controller == posix {
@@ -483,7 +483,7 @@ func TestAwsCredentialsAreWithheldByTheSessionHostsNameRules(t *testing.T) {
 		harness := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 		harness.Environment = core.EnvironmentFromMap(profile)
 		reason, ok := CredentialsWithheldFor(&harness, SessionHostIsolated, targetOS, target)
-		if pinned := pinnedSource(&harness, target, "staged", targetOS, core.ThisMachineOS()); ok && reason != CredentialsWithheldNotBedrock && pinned.Mints {
+		if _, _, denied := awsSelection(&harness, SessionHostIsolated, targetOS, target, nil, true); ok && !denied {
 			t.Errorf("a pinned source mints on %v although credentials are withheld: %v", targetOS, reason)
 		}
 		if !ok {
@@ -501,17 +501,93 @@ func TestAwsCredentialsAreWithheldByTheSessionHostsNameRules(t *testing.T) {
 		{"profile keys", keys, nil, CredentialsWithheldProfileEnvironment.WhyARoleCannotApply(), "receives"},
 		{"target profile", bedrock, map[string]string{"Aws_Profile": "team"}, CredentialsWithheldTargetEnvironment.WhyARoleCannotApply(), "receives"},
 		{"target metadata", bedrock, map[string]string{"aws_ec2_metadata_disabled": "false"}, CredentialsWithheldTargetEnvironment.WhyARoleCannotApply(), "receives"},
-		{"Bedrock switch", map[string]string{"Claude_Code_Use_Bedrock": "1"}, nil, "receives", CredentialsWithheldNotBedrock.WhyARoleCannotApply()},
+		{"Bedrock switch", map[string]string{"Claude_Code_Use_Bedrock": "1"}, nil, "receives", CredentialsWithheldNotAWS.WhyARoleCannotApply()},
 		// A target that only selects Bedrock is no request for credentials:
 		// the profile decides, and the target's environment is not read for it
 		// (#2649).
-		{"target Bedrock switch", nil, bedrock, CredentialsWithheldNotBedrock.WhyARoleCannotApply(), CredentialsWithheldNotBedrock.WhyARoleCannotApply()},
+		{"target Bedrock switch", nil, bedrock, CredentialsWithheldNotAWS.WhyARoleCannotApply(), CredentialsWithheldNotAWS.WhyARoleCannotApply()},
 	} {
 		if got := withheld(test.profile, test.target, core.SshHostOsWindows); got != test.windows {
 			t.Errorf("%s on Windows: %s, want %s", test.name, got, test.windows)
 		}
 		if got := withheld(test.profile, test.target, core.SshHostOsPosix); got != test.posix {
 			t.Errorf("%s on POSIX: %s, want %s", test.name, got, test.posix)
+		}
+	}
+}
+
+func TestAWSForwardingAcrossStageRebuildAndRefresh(t *testing.T) {
+	container := awsTestContainer()
+	for _, tc := range []struct {
+		name, provider  string
+		profile, target map[string]string
+		mint            bool
+	}{
+		{"dual switches", "MANTLE", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, nil, true},
+		{"Bedrock", "BEDROCK", nil, nil, true},
+		{"Mantle", "MANTLE", nil, nil, true},
+		{"missing workspace", "ANTHROPIC_AWS", nil, nil, false},
+		{"target workspace", "ANTHROPIC_AWS", nil, map[string]string{"ANTHROPIC_AWS_WORKSPACE_ID": "workspace"}, true},
+		{"own key", "ANTHROPIC_AWS", map[string]string{"ANTHROPIC_AWS_WORKSPACE_ID": "workspace", "ANTHROPIC_AWS_API_KEY": "key"}, nil, false},
+		{"target key", "ANTHROPIC_AWS", map[string]string{"ANTHROPIC_AWS_WORKSPACE_ID": "workspace"}, map[string]string{"ANTHROPIC_AWS_API_KEY": "key"}, false},
+		{"target only", "", nil, map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, false},
+		{"platform skip", "ANTHROPIC_AWS", map[string]string{"ANTHROPIC_AWS_WORKSPACE_ID": "workspace", "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH": "1"}, nil, false},
+		{"Mantle key", "MANTLE", map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "key"}, nil, false},
+		{"gateway", "MANTLE", nil, map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_AUTH_TOKEN": "token", "ANTHROPIC_BASE_URL": "https://example.com"}, false},
+		{"target provider", "MANTLE", nil, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, false},
+		{"skip", "MANTLE", nil, map[string]string{"CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}, false},
+		{"override skip", "MANTLE", map[string]string{"CLAUDE_CODE_SKIP_MANTLE_AUTH": "0"}, map[string]string{"CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+			if tc.provider != "" {
+				profile.Environment.Insert("CLAUDE_CODE_USE_"+tc.provider, "1")
+			}
+			for k, v := range tc.profile {
+				profile.Environment.Insert(k, v)
+			}
+			scheme, aws := profile.AuthSchemeAt(nil, core.ProfileOnlySite(container.HostOS())).(core.AuthSchemeAws)
+			for _, role := range []*core.AwsRoleConfig{nil, awsTestRole()} {
+				profile.AWS = role
+				for _, pin := range []*string{nil, new("pinned")} {
+					launch, err := SourceForStagedProfile(&profile, container, tc.target, pin)
+					if err != nil || (launch != nil) != tc.mint {
+						t.Fatalf("launch = %v, %v", launch, err)
+					}
+					sync, err := SyncSource(&profile, container, tc.target, pin)
+					managed := tc.mint || role != nil
+					if err != nil || (sync != nil) != managed || sync != nil && sync.Mints != tc.mint {
+						t.Fatalf("sync = %v, %v", sync, err)
+					}
+					if launch != nil && !launch.Equal(sync) {
+						t.Fatal("launch and sync disagree")
+					}
+					if aws && role != nil {
+						policy, ok := sync.Role.EffectiveSessionPolicy()
+						if !ok || policy != scheme.DefaultPolicy || role.SessionPolicy != nil {
+							t.Fatalf("wrong policy %s or changed configuration", policy)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAWSProviderDefaultLeavesConfiguredPoliciesAlone(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	profile.Environment.Insert("CLAUDE_CODE_USE_MANTLE", "1")
+	for _, managed := range []bool{false, true} {
+		profile.AWS = awsTestRole()
+		if managed {
+			profile.AWS.SessionPolicyARNs = []string{"arn:aws:iam::123456789012:policy/inference"}
+		} else {
+			profile.AWS.SessionPolicy = new(`{"Version":"2012-10-17","Statement":[]}`)
+		}
+		want := profile.AWS.SessionPolicyFingerprint()
+		source, err := Source(&profile, awsTestContainer(), nil)
+		if err != nil || source == nil || source.Role == nil || source.Role == profile.AWS || source.Role.SessionPolicyFingerprint() != want {
+			t.Fatalf("changed user policy (managed=%t): %v, %v", managed, source, err)
 		}
 	}
 }

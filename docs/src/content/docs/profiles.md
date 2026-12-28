@@ -406,11 +406,23 @@ in `config.toml` remains the profile's default.
 
 ### Limiting the AWS credentials sessions receive
 
-By default a Bedrock profile's container and SSH sessions receive a copy of the
-controller host's AWS credentials, so code in a session can do whatever that
-identity can. To give each session credentials limited to one IAM role instead,
-add a table to the profile. It works for Claude Code and Codex Bedrock
-profiles alike:
+By default, container and SSH sessions receive the controller host's AWS
+credentials for Codex Bedrock and Claude Code profiles using
+`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_MANTLE` or
+`CLAUDE_CODE_USE_ANTHROPIC_AWS`. This includes existing sessions on their
+next sync after upgrade. Anything running in those sessions can use the
+host's AWS permissions.
+
+Claude Platform on AWS requires `ANTHROPIC_AWS_WORKSPACE_ID`, even with
+`ANTHROPIC_AWS_API_KEY` or a signing gateway. Bedrock Invoke and Mantle use
+`AWS_BEARER_TOKEN_BEDROCK`. Supplying the provider's key or enabling its
+skip-auth switch (`CLAUDE_CODE_SKIP_BEDROCK_AUTH`, `CLAUDE_CODE_SKIP_MANTLE_AUTH`
+or `CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH`) stops forwarding for Claude Code.
+
+To limit the credentials each session receives, add an IAM role to the
+profile. If you allow internal compaction, Claude print mode runs locally
+with access to host AWS credentials and the SSO cache. The session role
+does not limit that local process.
 
 ```toml
 [profiles.bedrock-luna.aws]
@@ -430,7 +442,11 @@ credentials stay on the controller.
 `session_policy` (inline JSON) and `session_policy_arns` (managed policies)
 narrow the role further for the session; they can only remove permissions,
 never add them. With neither set, Mjolnir uses a built-in policy that allows
-invoking and listing Bedrock models and nothing else. `duration_seconds`
+invoking and listing Bedrock models for Bedrock Invoke and Codex. Mantle and
+Claude Platform on AWS get `CreateInference` and `CountTokens` under
+`bedrock-mantle:` and `aws-external-anthropic:`, respectively. With both
+Bedrock and Mantle switches set, Bedrock defaults apply. Supply a custom
+session policy if the session needs both endpoints. `duration_seconds`
 defaults to AWS's own default of 3600 and may be 900 up to the role's maximum
 session duration; AWS rejects other values. `source_identity = true` also sets
 AWS `SourceIdentity`, which the role's trust policy must allow with
@@ -444,14 +460,12 @@ scoped credentials Mjolnir issued until they expire, and has any other AWS
 credentials it holds (the host's own, from before you added the role) withdrawn;
 the session's other synchronization continues and the failure is reported. You can also remove the table to return to
 copying the host's credentials. A table that cannot apply to a session
-has no effect there: sessions start without it, with a notice that names the
-reason, and `mj doctor` warns, per target. The reasons are a profile that does
-not authenticate with the AWS credential chain, a raw local target (it reads the
-host's own AWS files), an EC2 machine (it uses its instance role), and a target
-or profile whose environment sets its own AWS profile or credentials. This applies only to container and SSH
-sessions that receive synced credentials: raw local sessions read the host's
-AWS files directly, EC2 sessions use their instance role, and a Bedrock API key
-(`AWS_BEARER_TOKEN_BEDROCK`) is not covered. The table is edited in
+has no effect there. The session starts with a notice explaining why, and
+`mj doctor` warns per target. Raw local sessions read the host's own AWS files
+and EC2 sessions use the instance role. A target that selects the provider
+on its own, sets an AWS profile or supplies credentials gets no forwarded
+credentials. A profile that supplies credentials also keeps its own identity.
+The table is edited in
 `config.toml`; Settings preserves it but does not yet offer a form for it.
 
 ## Codex with a custom provider
