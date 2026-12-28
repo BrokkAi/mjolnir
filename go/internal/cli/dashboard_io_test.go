@@ -1196,6 +1196,36 @@ func TestQuitReportsInterruptedMbxInstall(t *testing.T) {
 	}
 }
 
+func TestQuitRetainsMbxInstallFailureUntilDrawn(t *testing.T) {
+	const failure = "mbx installation interrupted — run Install again"
+	for _, test := range []struct {
+		name           string
+		drawBeforeQuit bool
+	}{
+		{name: "quit before deferred frame"},
+		{name: "quit after notice drawn", drawBeforeQuit: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := newTooSmallDashboard(t, nil, actionsPopulatedDashboard())
+			c.criticalOperations, _ = client.NewCriticalOperationTracker()
+			c.applyDashboardIoUpdate(dashboardIoUpdateMbxInstalled{
+				report: c.retainSaveReport(failure), machineID: "local", err: errors.New(failure),
+			})
+			if test.drawBeforeQuit && !strings.Contains(c.screen(160, 40), failure) {
+				t.Fatal("frame did not show the install failure")
+			}
+			c.requestShutdown()
+			got := capture(t, &os.Stderr, func() error {
+				c.printSaveFailures()
+				return nil
+			})
+			if strings.Contains(got, failure) == test.drawBeforeQuit {
+				t.Fatalf("exit after draw=%t printed %q", test.drawBeforeQuit, got)
+			}
+		})
+	}
+}
+
 func TestQuitDuringMbxPreviewDoesNotWarnAboutAConfirmedInstall(t *testing.T) {
 	c := idleDrainContext(actionsPopulatedDashboard())
 	report := c.retainSaveReport("unconfirmed")

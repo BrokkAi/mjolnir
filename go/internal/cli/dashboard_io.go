@@ -1868,8 +1868,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateBuildCachePreviewed:
 		c.dashboard.BuildCachePreviewed(update.generation, update.key, update.preview, update.err, update.installMbxAvailable)
 	case dashboardIoUpdateMbxInstalled:
-		if c.shutdownRequestedAt == nil {
-			c.saveReports = slices.DeleteFunc(c.saveReports, func(report *atomic.Pointer[string]) bool { return report == update.report })
+		if update.err == nil {
+			c.clearSaveReport(update.report)
+		} else if c.shutdownRequestedAt == nil {
+			// The frame pacer can defer the notice past the next quit input.
+			c.clearSaveReportsAfterDraw = append(c.clearSaveReportsAfterDraw, update.report)
 		}
 		c.dashboard.MbxInstallFinished(
 			update.generation,
