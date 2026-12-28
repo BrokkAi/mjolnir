@@ -75,8 +75,12 @@ func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) 
 		return nil, ApiFailureNotFoundf("no session %s", sessionID)
 	}
 	reply := *status
-	if reply.Problem != "" {
-		reply.Branch = reply.Problem.MessageIn(requestLocalizer(ctx))
+	// Older dashboards hide the branch indicator only for these prefixes.
+	// Current dashboards render Problem directly.
+	if reply.Problem == core.GitStatusPlainFolder {
+		reply.Branch = "not a git checkout"
+	} else if reply.Problem != "" {
+		reply.Branch = "unavailable: " + reply.Problem.MessageIn(requestLocalizer(ctx))
 	}
 	return JSONResponse(http.StatusOK, reply), nil
 }

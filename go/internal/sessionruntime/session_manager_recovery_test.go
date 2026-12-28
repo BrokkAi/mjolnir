@@ -22,9 +22,11 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Rust's `cfg!(test)` in recover_worker_admitted holds for this package's
@@ -686,6 +688,7 @@ func TestWindowsRecoveryUnknownLivenessOnFullStorage(t *testing.T) {
 				if err == nil || outcome.Kind == WorkerRecoveryOutcomeKindStorageFull {
 					t.Fatalf("outcome=%+v err=%v", outcome, err)
 				}
+				checkWindowsRecoveryGuidance(t, err)
 			case "dead":
 				if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
 					t.Fatalf("outcome=%+v err=%v", outcome, err)
@@ -730,11 +733,17 @@ func TestWindowsRecoveryReportsUnavailableExitEvidence(t *testing.T) {
 
 type missingWindowsRecoverySource struct {
 	core.CancellableProcessExecutor
+	probes int
 }
 
-func (missingWindowsRecoverySource) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+func (e *missingWindowsRecoverySource) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
+		e.probes++
 		return core.CommandOutput{Status: 1}, nil
+	}
+	// The admitted probe needs the binary the preliminary probe failed to stage.
+	if e.probes == 2 {
+		return core.CommandOutput{}, workerstaging.ErrWindowsWorkerNeedsPreparation
 	}
 	return core.CommandOutput{}, errors.New("worker source unavailable")
 }
@@ -742,11 +751,36 @@ func (missingWindowsRecoverySource) Execute(command *core.CommandSpec) (core.Com
 func TestWindowsRecoveryMissingSourceReportsActions(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	plan := sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	var fixture missingWindowsRecoverySource
 	_, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
-		return missingWindowsRecoverySource{executor}
+		fixture.CancellableProcessExecutor = executor
+		return &fixture
 	})
-	if err == nil || !strings.Contains(err.Error(), "restart the daemon or destroy the session") || !strings.Contains(err.Error(), "unknown") {
+	if err == nil || !strings.HasPrefix(err.Error(), "prepare Windows recovery worker:") || !strings.Contains(err.Error(), "worker source unavailable") {
 		t.Fatalf("guidance: %v", err)
+	}
+	checkWindowsRecoveryGuidance(t, err)
+}
+
+func checkWindowsRecoveryGuidance(t *testing.T, err error) {
+	t.Helper()
+	var actor sessionActor
+	wait := actor.recordRecoveryFailure(fmt.Errorf("private diagnostic: %w", err))
+	want := "Windows worker liveness is unknown. If the worker executable is missing, restart the daemon or destroy the session. Mjolnir will try again " + restartWaitText(wait).English() + " after the last attempt."
+	if got := actor.recoveryDetail.English(); got != want {
+		t.Fatalf("detail %q for %v", got, err)
+	}
+	if got := actor.recoveryDetail.In(l10n.For("fr")); !strings.Contains(got, "redémarrez le démon") || !strings.Contains(got, "Mjolnir réessaiera") {
+		t.Errorf("missing French guidance or retry timing: %q", got)
+	}
+}
+
+func TestRecoveryFailureKeepsDiagnosticsPrivate(t *testing.T) {
+	var actor sessionActor
+	wait := actor.recordRecoveryFailure(errors.New("Windows worker liveness is unknown. Private details"))
+	want := "The relay worker is unreachable (automatic relay worker recovery failed). Mjolnir will try again " + restartWaitText(wait).English() + " after the last attempt."
+	if got := actor.recoveryDetail.English(); got != want {
+		t.Fatalf("detail %q", got)
 	}
 }
 

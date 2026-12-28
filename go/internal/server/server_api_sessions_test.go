@@ -1060,17 +1060,59 @@ func TestMoveInventoryDetailOnlyForLoopback(t *testing.T) {
 	}
 }
 
-type failedCheckoutBackend struct {
+type checkoutProbeBackend struct {
 	*FakeBackend
-	err error
+	status *core.SessionGitStatus
+	err    error
 }
 
-func (b failedCheckoutBackend) SessionWorkingContext(context.Context, string) (*client.SessionWorkingContext, error) {
-	return nil, b.err
+func (b checkoutProbeBackend) SessionWorkingContext(context.Context, string) (*client.SessionWorkingContext, error) {
+	if b.status == nil {
+		return nil, b.err
+	}
+	return &client.SessionWorkingContext{Cwd: b.status.Checkout, Branch: b.status.Branch, Problem: b.status.Problem}, nil
 }
 
-func (b failedCheckoutBackend) SessionGitStatus(context.Context, string) (*core.SessionGitStatus, error) {
-	return nil, b.err
+func (b checkoutProbeBackend) SessionGitStatus(context.Context, string) (*core.SessionGitStatus, error) {
+	return b.status, b.err
+}
+
+func TestGitStatusKeepsLegacyPlaceholdersOnlyOnTheWire(t *testing.T) {
+	french := l10n.For("fr")
+	headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+	for _, tc := range []struct {
+		problem core.GitStatusProblem
+		branch  string
+		legacy  string
+	}{
+		{core.GitStatusPlainFolder, "", "not a git checkout"},
+		{core.GitStatusUnreadable, "", "unavailable: " + core.GitStatusUnreadable.MessageIn(french)},
+		{core.GitStatusDubiousOwnership, "", "unavailable: " + core.GitStatusDubiousOwnership.MessageIn(french)},
+		{"", "unavailable-fix", "unavailable-fix"},
+	} {
+		status := core.SessionGitStatus{Checkout: "/repo", Branch: tc.branch, Problem: tc.problem}
+		server := newTestServer(t, sampleSnapshot())
+		server.options.SetSubagentBackend(checkoutProbeBackend{FakeBackend: &FakeBackend{}, status: &status})
+		app := serve(server.options)
+		get := func(route string) map[string]any {
+			t.Helper()
+			response := getWith(app, "/api/v1/sessions/session-1/"+route, headers)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", route, response.Code, response.Body)
+			}
+			return jsonBody(t, response)
+		}
+		git := get("git-status")
+		problem, _ := git["problem"].(string)
+		if git["branch"] != tc.legacy || problem != string(tc.problem) || status.Branch != tc.branch {
+			t.Errorf("problem %q: reply %v, original branch %q", tc.problem, git, status.Branch)
+		}
+		if tc.problem != "" {
+			if got := get("working-context")["branch"]; got != tc.problem.MessageIn(french) {
+				t.Errorf("working-context for %q: %v", tc.problem, got)
+			}
+		}
+	}
 }
 
 func TestCheckoutProbeFailures(t *testing.T) {
@@ -1086,7 +1128,7 @@ func TestCheckoutProbeFailures(t *testing.T) {
 			check := func(err error, status int, want map[string]any) {
 				t.Helper()
 				server := newTestServer(t, sampleSnapshot())
-				server.options.SetSubagentBackend(failedCheckoutBackend{&FakeBackend{}, err})
+				server.options.SetSubagentBackend(checkoutProbeBackend{FakeBackend: &FakeBackend{}, err: err})
 				headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
 				response := request(serve(server.options), http.MethodGet, "/api/v1/sessions/session-1/"+route, headers, "")
 				if response.Code != status || !reflect.DeepEqual(jsonBody(t, response), want) {

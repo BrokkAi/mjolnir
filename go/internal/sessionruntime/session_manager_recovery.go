@@ -86,10 +86,8 @@ type DeadWorkerPark func(context.Context, string, core.TargetLocator, core.Comma
 type WorkerRecoveryOutcome struct {
 	Kind WorkerRecoveryOutcomeKind
 	park func(context.Context) bool
-	// AdmissionRefused is the gate's refusal of the AdmissionRefused kind
-	// (Rust's recovery_gate::Refusal, which the actor reads the cause and the
-	// holders of).
-	AdmissionRefused *core.RecoveryRefusal
+	// AdmissionRefused pairs the refusal with the work to retry.
+	AdmissionRefused *recoveryWait
 	// TargetMissing says what happened to the target of the TargetMissing kind.
 	TargetMissing string
 	// WorkspaceMissing is the missing directory of the WorkspaceMissing kind.
@@ -254,6 +252,19 @@ func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 	return recoverWithPark(ctx, gate, plan, restartUnresponsive, allowRestart, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor }, offer)
 }
 
+type recoveryWait struct {
+	kind    core.BackgroundWork
+	refusal *core.RecoveryRefusal
+}
+
+func tryRecovery(gate *core.RecoveryGate, id string, kind core.BackgroundWork) (*core.RecoveryAttempt, *recoveryWait) {
+	attempt, refusal := gate.TryStart(id, kind)
+	if refusal != nil {
+		return nil, &recoveryWait{kind: kind, refusal: refusal}
+	}
+	return attempt, nil
+}
+
 func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor) (WorkerRecoveryOutcome, error) {
 	return recoverWithPark(ctx, gate, plan, restartUnresponsive, true, sessionID, wrap, nil)
 }
@@ -296,10 +307,10 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			state = windowsRecoveryBinaryNotPrepared
 			var attempt *core.RecoveryAttempt
 			if sessionID != nil {
-				var refusal *core.RecoveryRefusal
-				attempt, refusal = gate.TryStart(*sessionID, core.BackgroundWorkWorkerPreparation)
-				if refusal != nil {
-					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, true, nil
+				var wait *recoveryWait
+				attempt, wait = tryRecovery(gate, *sessionID, core.BackgroundWorkWorkerPreparation)
+				if wait != nil {
+					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: wait}, true, nil
 				}
 				defer attempt.Release()
 				stop := context.AfterFunc(ctx, func() { attempt.Cancellation().Store(true) })
@@ -370,7 +381,7 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			}
 			if err != nil {
 				if probeFailed {
-					preparationError = fmt.Errorf("Windows worker liveness is unknown; if the worker executable is missing, restart the daemon or destroy the session: %w", err)
+					preparationError = fmt.Errorf("%w %w", workerstaging.ErrWindowsWorkerLivenessUnknown, err)
 				} else {
 					preparationError = err
 				}
@@ -381,10 +392,10 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			outcome, err := func() (WorkerRecoveryOutcome, error) {
 				var attempt *core.RecoveryAttempt
 				if sessionID != nil {
-					started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
-					if refusal != nil {
-						slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
-						return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
+					started, wait := tryRecovery(gate, *sessionID, core.BackgroundWorkRelayRecovery)
+					if wait != nil {
+						slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", wait.refusal.Holders)
+						return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: wait}, nil
 					}
 					attempt = started
 				}

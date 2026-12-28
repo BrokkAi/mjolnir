@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 const deferredSubmitCapacity = 32
@@ -380,8 +381,11 @@ type (
 		activity   ConnectionActivity
 		connection *StandaloneSession
 	}
-	evPolicy        struct{}
-	evOwnerChanged  struct{ ready bool }
+	evPolicy       struct{}
+	evOwnerChanged struct {
+		ready bool
+		wait  *recoveryWait
+	}
 	evRepairGate    struct{ ready bool }
 	evCommand       struct{ command ActorCommand }
 	evCommandClosed struct{}
@@ -487,7 +491,7 @@ type sessionActor struct {
 	stopStorage       func()
 	recoveryWatchOpen bool
 	ownerChanges      *core.RecoveryBusyReceiver
-	recoveryWaiting   *core.RefusalCause
+	recoveryWaiting   *recoveryWait
 	// repairWaiting is set while a repair of the worker's Move-owned
 	// sub-agent admission is owed, and holds the cause that last deferred it:
 	// a lifecycle or the upgrade gate owned the session. Only a complete sync
@@ -655,7 +659,8 @@ func (a *sessionActor) applyRecoveryUpdate() bool {
 		return false
 	}
 	a.target.WorkerRecovery = next
-	hadProbe := !a.lastRecoveryProbe.IsZero()
+	hadProbe := !a.lastRecoveryProbe.IsZero() || a.recoveryWaiting != nil
+	a.recoveryWaiting = nil
 	a.lastRecoveryProbe = time.Time{}
 	a.probeErrorStreak = 0
 	a.recoveryDetail = l10n.Message{}
@@ -941,9 +946,9 @@ func (a *sessionActor) nextEvent() actorEvent {
 		})
 	}
 	if a.recoveryWaiting != nil {
-		cause := *a.recoveryWaiting
+		wait := a.recoveryWaiting
 		ownerDone = startBlockingWait(waits, func(ctx context.Context) (bool, bool) {
-			ready, ok := a.waitForGate(ctx, cause, core.BackgroundWorkRelayRecovery, a.ownerChanges)
+			ready, ok := a.waitForGate(ctx, wait.refusal.Cause, wait.kind, a.ownerChanges)
 			return ready, ok
 		})
 	}
@@ -983,7 +988,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 		storageReady = a.storageChanged
 	}
 	var recoveryReady <-chan struct{}
-	if a.recoveryWatchOpen && (a.storageWait != nil || !a.lastRecoveryProbe.IsZero() || a.targetMissing()) {
+	if a.recoveryWatchOpen && (a.recoveryWaiting != nil || a.storageWait != nil || !a.lastRecoveryProbe.IsZero() || a.targetMissing()) {
 		recoveryReady = a.workerRecovery.ChangedReady()
 	}
 
@@ -1020,7 +1025,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 		_ = a.policies.Changed(a.ctx)
 		event = evPolicy{}
 	case ready := <-ownerDone:
-		event = evOwnerChanged{ready: ready}
+		event = evOwnerChanged{ready: ready, wait: a.recoveryWaiting}
 	case ready := <-repairDone:
 		event = evRepairGate{ready: ready}
 	case <-a.commands.Receiver().Ready():
@@ -1053,7 +1058,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 		a.late = append(a.late, evActivity{activity: observed, connection: activitySource})
 	}
 	if ready, ok := takeLate(ownerDone); ok {
-		a.late = append(a.late, evOwnerChanged{ready: ready})
+		a.late = append(a.late, evOwnerChanged{ready: ready, wait: a.recoveryWaiting})
 	}
 	if ready, ok := takeLate(repairDone); ok {
 		a.late = append(a.late, evRepairGate{ready: ready})
@@ -1076,7 +1081,7 @@ func (a *sessionActor) stillWanted(event actorEvent) bool {
 	case evActivity:
 		return a.connection != nil && a.connection == event.connection
 	case evOwnerChanged:
-		return a.recoveryWaiting != nil
+		return a.recoveryWaiting == event.wait
 	case evRepairGate:
 		return a.repairWakeArmed()
 	default:
@@ -1809,10 +1814,11 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		a.integrityWarned = a.integrityWarned || deterministic
 	}
 	recoveryEligible := !deterministic &&
-		a.recoveryWaiting == nil &&
 		a.failures >= unreachableFailureThreshold &&
 		WorkerConnectNeedsRestart(err)
-	recoveryDue := recoveryEligible && a.target.WorkerRecovery != nil && a.recoveryProbeCooledDown()
+	recoveryDue := func() bool {
+		return recoveryEligible && a.recoveryWaiting == nil && a.target.WorkerRecovery != nil && a.recoveryProbeCooledDown()
+	}
 	// A restart writes to the worker root, workspace and profile home. While
 	// the storage owner says one of those filesystems is full, recovery waits
 	// for that to change instead of retrying into the same failure.
@@ -1829,7 +1835,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		// display; the gate wake still decides when recovery can try again.
 		var waiting *core.RecoveryRefusal
 		if a.recoveryWaiting != nil && a.target.WorkerRecovery != nil && !storageFull {
-			waiting = a.updates.SessionGate.BackgroundRefusal(id, core.BackgroundWorkRelayRecovery)
+			waiting = a.updates.SessionGate.BackgroundRefusal(id, a.recoveryWaiting.kind)
 		}
 		switch {
 		case storageFull:
@@ -1838,7 +1844,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 			a.publishRecoveryWait(waiting)
 		case recoveryEligible && a.target.WorkerRecovery != nil && !a.recoveryDetail.IsZero():
 			a.publishUnreachable(a.recoveryDetail)
-		case recoveryDue:
+		case recoveryDue():
 			a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Checking whether it is still running."))
 		default:
 			a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Retrying the connection."))
@@ -1871,7 +1877,6 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	// The durable outcome lookup above can yield while the manager publishes
 	// a newer recovery plan.
 	a.applyRecoveryUpdate()
-	recoveryDue = recoveryEligible && a.target.WorkerRecovery != nil && a.recoveryProbeCooledDown()
 	host, problem, storageFull := a.storageProblem(deterministic)
 	switch {
 	case storageFull:
@@ -1884,7 +1889,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		}
 		a.storageWait = &host
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
-	case recoveryDue:
+	case recoveryDue():
 		a.recoverWorker(err)
 	default:
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
@@ -2031,6 +2036,10 @@ func (a *sessionActor) recordRecoveryFailure(err error) time.Duration {
 		a.probeErrorStreak = saturatingAddU32(a.probeErrorStreak, 1)
 		a.lastRecoveryProbe = time.Now()
 		wait = restartCooldownFor(a.probeErrorStreak)
+		if errors.Is(err, workerstaging.ErrWindowsWorkerLivenessUnknown) {
+			a.recoveryDetail = l10n.Msg("%s Mjolnir will try again %s after the last attempt.", workerstaging.ErrWindowsWorkerLivenessUnknown, restartWaitText(wait))
+			return wait
+		}
 	}
 	a.recoveryDetail = l10n.Msg("The relay worker is unreachable (%s). Mjolnir will try again %s after the last attempt.", step, restartWaitText(wait))
 	return wait
@@ -2125,9 +2134,8 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.publishUnreachable(l10n.Msg("Move is starting the worker. Waiting for it to finish."))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindAdmissionRefused:
-		refusal := outcome.AdmissionRefused
-		waiting := refusal.Cause
-		a.recoveryWaiting = &waiting
+		a.recoveryWaiting = outcome.AdmissionRefused
+		refusal := a.recoveryWaiting.refusal
 		slog.Debug("worker recovery waiting for admission", "session_id", id, "holders", refusal.Holders)
 		a.publishRecoveryWait(refusal)
 		a.lastRecoveryProbe = time.Time{}
