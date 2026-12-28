@@ -134,7 +134,14 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 			return err
 		}
 		update, err = prepareWindowsBeforeAdmission(ctx, r.shutdown, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (*targets.ContainerResize, error) {
-			return targets.PrepareContainerResize(&resize.Backend, sessionID, resize.Size, executor)
+			plan, err := targets.PrepareContainerResize(&resize.Backend, sessionID, resize.Size, executor)
+			if err != nil {
+				return nil, err
+			}
+			if err := targets.CheckContainerResizeMemory(plan, executor); err != nil {
+				return nil, err
+			}
+			return plan, nil
 		})
 		if err != nil && !errors.Is(err, targets.ErrRetainedContainerMissing) {
 			return err
@@ -173,12 +180,6 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 		if err := capacity.validateDestination(&loaded.Config, save.Baseline.TargetTemplateID); err != nil {
 			return err
 		}
-	}
-	_, err = prepareWindowsBeforeAdmission(ctx, r.shutdown, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
-		return struct{}{}, targets.CheckContainerResizeMemory(update, executor)
-	})
-	if err != nil {
-		return err
 	}
 	pending := core.PendingContainerResize{ContainerID: update.ContainerID(), Change: save.Change}
 	admission, err := core.UpgradeActivityUnlessDraining("record container resize")

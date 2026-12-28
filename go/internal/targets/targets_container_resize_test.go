@@ -88,6 +88,9 @@ func TestResizeRunningContainerChecksBeforeShrinking(t *testing.T) {
 		executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 			switch cmd.Args[0] {
 			case "container":
+				if checked && tc.usage != "123" {
+					t.Fatal("inspected after a successful sample command")
+				}
 				return core.CommandOutput{Stdout: []byte(retainedInspection(nil))}, nil
 			case "info":
 				return core.CommandOutput{Stdout: []byte(`{"ServerVersion":"27","OSType":"linux"}`)}, nil
@@ -185,52 +188,65 @@ func TestResizeUpdateFailure(t *testing.T) {
 	}
 }
 
-func TestResizeUpdateLosesContainer(t *testing.T) {
+func TestResizeCommandLosesContainer(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container-name"}
-	for _, tc := range []struct {
-		name       string
-		updateErr  error
-		inspectErr error
-		want       error
+	present := core.CommandOutput{Stdout: []byte(retainedInspection(nil))}
+	missing := core.CommandOutput{Status: 1, Stderr: []byte("no such container")}
+	prepare := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Args[0] == "info" {
+			return core.CommandOutput{Stdout: []byte(`{"ServerVersion":"27","OSType":"linux"}`)}, nil
+		}
+		return present, nil
+	}}
+	plan, err := PrepareContainerResize(locator, "session-fixture", core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}, prepare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []struct {
+		name string
+		run  func(*ContainerResize, core.CommandExecutor) error
 	}{
-		{"missing", nil, nil, ErrRetainedContainerMissing},
-		{"inspect failed", nil, errors.New("transport failure"), nil},
-		{"cancelled", core.ErrOperationCancelled, nil, core.ErrOperationCancelled},
+		{"exec", CheckContainerResizeMemory},
+		{"update", ApplyContainerResize},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			updated := false
-			executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-				switch cmd.Args[0] {
-				case "container":
-					if !updated {
-						return core.CommandOutput{Stdout: []byte(retainedInspection(nil))}, nil
+		for _, tc := range []struct {
+			name       string
+			commandErr error
+			inspection core.CommandOutput
+			inspectErr error
+			want       error
+		}{
+			{"missing", nil, missing, nil, ErrRetainedContainerMissing},
+			{"still present", nil, present, nil, nil},
+			{"inspect failed", nil, missing, errors.New("transport failure"), nil},
+			{"cancelled", core.ErrOperationCancelled, missing, nil, core.ErrOperationCancelled},
+		} {
+			t.Run(command.name+"/"+tc.name, func(t *testing.T) {
+				ran, inspected := false, false
+				executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+					if !ran && cmd.Args[0] == command.name {
+						ran = true
+						return core.CommandOutput{Status: 1, Stderr: []byte("command failed")}, tc.commandErr
 					}
-					if tc.updateErr != nil || !slices.Equal(cmd.Args, []string{"container", "inspect", "source-id"}) {
+					if !ran || inspected || !slices.Equal(cmd.Args, []string{"container", "inspect", "source-id"}) {
 						t.Fatalf("unexpected inspection %v", cmd.Args)
 					}
-					return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, tc.inspectErr
-				case "info":
-					return core.CommandOutput{Stdout: []byte(`{"ServerVersion":"27","OSType":"linux"}`)}, nil
-				case "update":
-					updated = true
-					return core.CommandOutput{Status: 1, Stderr: []byte("update failed")}, tc.updateErr
+					inspected = true
+					return tc.inspection, tc.inspectErr
+				}}
+				err := command.run(plan, executor)
+				if !ran || inspected != (tc.commandErr == nil) {
+					t.Errorf("ran %v, inspected after failure %v", ran, inspected)
 				}
-				t.Fatalf("unexpected command %v", cmd)
-				return core.CommandOutput{}, nil
-			}}
-			plan, err := PrepareContainerResize(locator, "session-fixture", core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}, executor)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = ApplyContainerResize(plan, executor)
-			if tc.want != nil {
-				if !errors.Is(err, tc.want) {
-					t.Fatalf("got %v, want %v", err, tc.want)
+				if tc.want != nil {
+					if !errors.Is(err, tc.want) {
+						t.Fatalf("got %v, want %v", err, tc.want)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "command failed") {
+					t.Fatalf("lost original command failure: %v", err)
 				}
-			} else if err == nil || err.Error() != "update failed" {
-				t.Fatalf("lost original update failure: %v", err)
-			}
-		})
+			})
+		}
 	}
 }
 

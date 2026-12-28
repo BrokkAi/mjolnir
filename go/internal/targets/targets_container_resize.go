@@ -124,7 +124,7 @@ func CheckContainerResizeMemory(plan *ContainerResize, executor core.CommandExec
 		return nil
 	}
 	command := plan.host.Command([]string{plan.host.Engine(), "exec", plan.id, "sh", "-c", containerMemorySample}, "read container memory usage")
-	output, err := ExecuteChecked(executor, command)
+	output, err := plan.execute(command, executor)
 	if err != nil {
 		return fmt.Errorf("check container memory usage: %w", err)
 	}
@@ -138,18 +138,23 @@ func CheckContainerResizeMemory(plan *ContainerResize, executor core.CommandExec
 	return nil
 }
 
-// ApplyContainerResize can confirm loss of the original container, but a
-// surviving container's limits cannot distinguish refusal from a lost reply.
 func ApplyContainerResize(plan *ContainerResize, executor core.CommandExecutor) error {
-	_, err := ExecuteChecked(executor, plan.update)
+	_, err := plan.execute(plan.update, executor)
+	return err
+}
+
+// Both exec and update can race removal after inspection. Only absence
+// of the immutable ID proves the edit can be deferred to the next creation.
+func (plan *ContainerResize) execute(command core.CommandSpec, executor core.CommandExecutor) (core.CommandOutput, error) {
+	output, err := ExecuteChecked(executor, command)
 	if err == nil || executor.CancellationRequested() || errors.Is(err, core.ErrOperationCancelled) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
+		return output, err
 	}
 	if record, inspectErr := inspect(&plan.host, plan.id, executor); inspectErr == nil && record == nil {
-		return ErrRetainedContainerMissing
+		return output, ErrRetainedContainerMissing
 	}
-	return err
+	return output, err
 }
 
 // With the host cgroup namespace the mount can expose the whole hierarchy.
