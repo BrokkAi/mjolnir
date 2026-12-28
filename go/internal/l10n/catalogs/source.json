@@ -4687,6 +4687,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "A submodule path in `.gitmodules` is empty. Set the path, stage the file and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
     "A turn is currently running; suspend will ask before interrupting.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -10357,6 +10362,11 @@
     "Git could not read this checkout.": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "Git found a syntax error on line %d of `.gitmodules`. Fix the error, stage the file and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
       ]
     },
     "Git identity checked; start the new session again.": {
@@ -21786,6 +21796,11 @@
     "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "This session's project bundle %s is missing. Restore its original definition in `config.toml` and try again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {

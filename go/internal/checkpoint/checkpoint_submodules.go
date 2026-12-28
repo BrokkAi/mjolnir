@@ -16,6 +16,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -415,11 +416,21 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string) 
 	// --get-regexp succeeds with only the entries before the first line that
 	// Git cannot parse in a blob, and in some locales it leaves out names that
 	// are not UTF-8. --list does neither.
-	settings, err := submoduleGit(runner, checkout, slices.Concat([]string{"config"}, version, []string{"--null", "--list"}))
+	command := GitCommand{
+		Arguments: slices.Concat([]string{"config"}, version, []string{"--null", "--list"}),
+		Env:       [][2]string{{"LC_ALL", "C"}},
+	}
+	output, err := runner.Run(checkout, &command)
 	if err != nil {
+		return registeredSubmodules{}, err
+	}
+	if err := ensureInspected(&output); err != nil {
+		if line, ok := gitmodulesSyntaxLine(output, version); ok {
+			return registeredSubmodules{}, core.RefusalPreconditionf("Git found a syntax error on line %d of `.gitmodules`. Fix the error, stage the file and try again.", line).Wrap(err)
+		}
 		return registeredSubmodules{}, fmt.Errorf("%w; stage a .gitmodules that Git can read, then try again", err)
 	}
-	for _, setting := range snapshotNonEmptyFields(settings, 0) {
+	for _, setting := range snapshotNonEmptyFields(output.Stdout, 0) {
 		// Each setting is the key, a newline and the value, or only the key
 		// when it has no value.
 		key, value, valued := bytes.Cut(setting, []byte("\n"))
@@ -434,8 +445,9 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string) 
 		if !found {
 			continue
 		}
-		if !valued {
-			return registeredSubmodules{}, fmt.Errorf("submodule %s has a path with no value in .gitmodules; set the path and stage the file, then try again", checkpointLossy(name))
+		if len(value) == 0 {
+			cause := fmt.Errorf("submodule %s has a path with no value in .gitmodules", checkpointLossy(name))
+			return registeredSubmodules{}, core.RefusalPreconditionf("A submodule path in `.gitmodules` is empty. Set the path, stage the file and try again.").Wrap(cause)
 		}
 		path, err := core.FromGitBytes(value)
 		if err != nil {
@@ -444,6 +456,23 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string) 
 		registered.names[checkpointNormalize(path)] = string(name)
 	}
 	return registered, nil
+}
+
+// Git also exits 128 for I/O failures and syntax errors in the repository
+// config. Only attribute a parse failure to the exact file or blob requested.
+func gitmodulesSyntaxLine(output GitOutput, version []string) (int, bool) {
+	if output.Status != 128 {
+		return 0, false
+	}
+	first, _, _ := strings.Cut(string(output.Stderr), "\n")
+	level, detail, ok := strings.Cut(first, ": bad config line ")
+	if !ok || (level != "fatal" && level != "error") {
+		return 0, false
+	}
+	number, source, _ := strings.Cut(detail, " in ")
+	want := strings.TrimPrefix(strings.Join(version, " "), "--")
+	line, err := strconv.Atoi(number)
+	return line, err == nil && line > 0 && strings.TrimSuffix(source, "\r") == want
 }
 
 // currentGitmodules names, as `git config` arguments, the `.gitmodules` that

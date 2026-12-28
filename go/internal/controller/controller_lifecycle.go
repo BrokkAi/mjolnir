@@ -1334,7 +1334,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, exportPolicy check
 		case core.CheckoutManagedWorkspace:
 			bundle := session.ProjectBundle(&c.Config)
 			if bundle == nil {
-				return nil, errors.New("session bundle is missing")
+				return nil, core.RefusalPreconditionf("This session's project bundle %s is missing. Restore its original definition in `config.toml` and try again.", core.RustDebugString(session.BundleID))
 			}
 			backend, _, err := c.workerPlacement(context.Background(), sessionID)
 			if err != nil {

@@ -4,6 +4,8 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // scriptedGitKey is the directory a command runs in and its subcommand.
@@ -320,6 +325,7 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 		"name that is not UTF-8":                {onDisk: strings.ReplaceAll(good, "\"module\"", "\"\xff\""), archiveCheck: registered, liveCut: registered},
 		"URL with no value":                     {onDisk: strings.ReplaceAll(good, "url = /library", "url"), archiveCheck: registered, liveCut: registered},
 		"another submodule's path has no value": {onDisk: good + "[submodule \"unset\"]\n\tpath\n", archiveCheck: refused, liveCut: refused},
+		"empty path":                            {onDisk: good + "[submodule \"unset\"]\n\tpath =\n", archiveCheck: refused, liveCut: refused},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -350,7 +356,34 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 				checkpointWriteFile(t, filepath.Join(top, ".gitmodules"), []byte(test.onDisk))
 			}
 
+			checkRefusal := func(err error) {
+				t.Helper()
+				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+					t.Errorf("expected a repairable .gitmodules problem, got %v", err)
+					return
+				}
+				private, remedy := "bad config line", "syntax"
+				if strings.Contains(test.onDisk, "unset") {
+					private, remedy = "unset", "path"
+				}
+				if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), private) {
+					t.Errorf("lost diagnostic %q: %v", private, cause)
+				}
+				if !strings.Contains(refusal.Message(), remedy) || !strings.Contains(refusal.Message(), "stage") {
+					t.Errorf("missing repair instructions: %s", refusal.Message())
+				}
+				for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+					message := refusal.MessageIn(l10n.For(language))
+					if !strings.Contains(message, ".gitmodules") || strings.Contains(message, private) || strings.Contains(message, top) || (language != "en" && message == refusal.Message()) {
+						t.Errorf("unsafe or untranslated %s message: %q", language, message)
+					}
+				}
+			}
 			inspection, err := InspectSubmodules(SystemGit{}, top)
+			if test.archiveCheck == refused {
+				checkRefusal(err)
+			}
 			got := registered
 			switch {
 			case err != nil:
@@ -364,6 +397,9 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 				t.Errorf("archive check: %s, want %s (error %v)", got, test.archiveCheck, err)
 			}
 			live, err := inspectSnapshotSubmodules(SystemGit{}, top, CheckoutKey{}, nil, false)
+			if test.liveCut == refused {
+				checkRefusal(err)
+			}
 			got = registered
 			switch {
 			case err != nil:
@@ -378,6 +414,46 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSuspendPreflightIdentifiesTheBrokenGitmodulesLine(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	addSubmodule(root, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+	checkpointWriteFile(t, filepath.Join(root.checkout, ".gitmodules"), []byte("[submodule \"private\"]\n=======\n"))
+	_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+		Repositories: []core.WorkerPreflightRepo{{ID: "project", Path: root.checkout}},
+	}, SystemGit{})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !strings.Contains(refusal.MessageIn(l10n.For("fr")), "ligne 2") {
+		t.Fatalf("expected a localized .gitmodules syntax error on line 2, got %v", err)
+	}
+}
+
+func TestGitmodulesProbeErrorsStayPrivate(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	initRepository(t, repo)
+	file := []string{"--file", ".gitmodules"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := readGitmodules(SystemGit{Context: ctx}, repo, file)
+	if _, refused := core.RefusalOf(err); refused || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled probe: %v", err)
+	}
+	check := func(version []string) {
+		t.Helper()
+		_, err := readGitmodules(SystemGit{}, repo, version)
+		if _, refused := core.RefusalOf(err); refused || err == nil {
+			t.Errorf("misclassified %v probe: %v", version, err)
+		}
+	}
+	check(file)
+	check([]string{"--blob", ":.gitmodules"})
+	// Git's syntax diagnostic for the repository config differs only in the source.
+	checkpointWriteFile(t, filepath.Join(repo, ".gitmodules"), nil)
+	checkpointWriteFile(t, filepath.Join(repo, ".git", "config"), []byte("[broken\n"))
+	check(file)
 }
 
 func submoduleGitArgs(args ...string) []string {
