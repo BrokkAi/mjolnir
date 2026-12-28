@@ -1512,10 +1512,12 @@ func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutChec
 		return core.SuspendPreflight{}, err
 	}
 	if operation != nil && closeRefusedByUnsealedMove(operation) {
+		msg := sessiontypes.UnsealedMoveSourceRemedy()
 		preflight.Blockers = append(preflight.Blockers, core.SuspendBlocker{
-			Kind:   core.SuspendBlockerUnsealedMoveSource,
-			Paths:  []string{},
-			Remedy: sessiontypes.UnsealedMoveSourceRemedy().English(),
+			Kind:          core.SuspendBlockerUnsealedMoveSource,
+			Paths:         []string{},
+			Remedy:        msg.English(),
+			RemedyMessage: &msg,
 		})
 	}
 	return preflight, nil
