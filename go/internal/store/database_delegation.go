@@ -826,30 +826,32 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				childID, parent).Scan(&stored, &parkedSuppressed); err != nil {
 				return false, err
 			}
-			current, err := loadSessionWith(transaction, childID, configuredSessionsRoot())
+			var state, updatedAt string
+			err := transaction.QueryRow("SELECT state, updated_at FROM sessions WHERE session_id=?1", childID).Scan(&state, &updatedAt)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			if err != nil {
 				return false, err
 			}
-			if current == nil {
-				continue
-			}
+			currentState := storedSessionState(state)
 			observedState, observedVersion := finished.ObservedState, finished.ObservedUpdatedAt
 			hasObservation := observedState != "" || observedVersion != ""
 			if observedState == "" && observedVersion == "" {
-				observedState, observedVersion = current.State, current.UpdatedAt
+				observedState, observedVersion = currentState, updatedAt
 			}
 			needsEc2Gate := (hasObservation && finished.Identity.Kind == core.SubagentFinishIdentityTerminal) || observedState == core.SessionStateError || observedState == core.SessionStateLost || observedState == core.SessionStateStopped || observedState == core.SessionStateDestroyedWithDataLoss
 			pending := false
-			if needsEc2Gate && current.State == core.SessionStateError {
-				pending, err = pendingEc2AutoResume(transaction, childID, current.UpdatedAt)
+			if needsEc2Gate && currentState == core.SessionStateError {
+				pending, err = pendingEc2AutoResume(transaction, childID, updatedAt)
 				if err != nil {
 					return false, err
 				}
 			}
 			if needsEc2Gate && !core.Ec2ShouldDeliverChildFinish(core.Ec2ChildFinishDeliveryInput{
-				ObservedState: observedState, CurrentState: current.State,
-				ObservedVersion: observedVersion, CurrentVersion: current.UpdatedAt,
-				ParkedSuppressed: parkedSuppressed && current.State == core.SessionStateLost, PendingAutoResumeMatch: pending,
+				ObservedState: observedState, CurrentState: currentState,
+				ObservedVersion: observedVersion, CurrentVersion: updatedAt,
+				ParkedSuppressed: parkedSuppressed && currentState == core.SessionStateLost, PendingAutoResumeMatch: pending,
 			}) {
 				continue
 			}
@@ -913,6 +915,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				}
 			}
 			preliminary := core.ChildFinishImage{
+				Newer:          core.NewerFinish(relation.ReportedFinish, &identity),
 				Reviewer:       relation.Kind == core.SubagentKindReviewer,
 				ReportedFinish: relation.ReportedFinish,
 			}
@@ -929,13 +932,30 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if _, skip := core.SettlementPlanOf(&preliminary, &identity).(core.SettlementPlanSkip); skip {
 				continue
 			}
+			// A child's delivery list is cumulative, so without this an old
+			// failure would be listed again in every later finish (#1924).
+			deliveries := make([]map[string]any, len(finished.Report.MessageDeliveries))
+			var failed []string
+			var hasUnanswered bool
+			for i, delivery := range finished.Report.MessageDeliveries {
+				_ = json.Unmarshal(delivery, &deliveries[i])
+				status, _ := deliveries[i]["status"].(string)
+				request, isRequest := deliveries[i]["request_id"].(string)
+				hasUnanswered = hasUnanswered || status == "unanswered"
+				if status == "failed" && isRequest && !slices.Contains(failed, request) {
+					failed = append(failed, request)
+				}
+			}
 			// A report only counts as advice if the parent could have read
 			// it, and this filtering decides whether a locally delivered
 			// finish still needs a correction at all, so it runs before the
 			// event key is chosen.
-			previouslyAdvised, err := unansweredKeysListedInReports(transaction, parent, childID)
-			if err != nil {
-				return false, err
+			var previouslyAdvised map[string]struct{}
+			if len(finished.Report.UnansweredEventKeys) != 0 || hasUnanswered {
+				previouslyAdvised, err = unansweredKeysListedInReports(transaction, parent, childID)
+				if err != nil {
+					return false, err
+				}
 			}
 			report := finished.Report
 			// Fresh slices: the caller's report keeps its own.
@@ -943,18 +963,6 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			for _, key := range finished.Report.UnansweredEventKeys {
 				if _, advised := previouslyAdvised[key]; !advised {
 					report.UnansweredEventKeys = append(report.UnansweredEventKeys, key)
-				}
-			}
-			// A child's delivery list is cumulative, so without this an old
-			// failure would be listed again in every later finish (#1924).
-			deliveries := make([]map[string]any, len(finished.Report.MessageDeliveries))
-			var failed []string
-			for i, delivery := range finished.Report.MessageDeliveries {
-				_ = json.Unmarshal(delivery, &deliveries[i])
-				status, _ := deliveries[i]["status"].(string)
-				request, isRequest := deliveries[i]["request_id"].(string)
-				if status == "failed" && isRequest && !slices.Contains(failed, request) {
-					failed = append(failed, request)
 				}
 			}
 			toldFailures, err := failuresToldByAcceptedRows(transaction, parent, childID, failed)

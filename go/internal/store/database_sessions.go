@@ -576,19 +576,24 @@ func LoadSubagent(childSessionID string) (*core.SubagentRecord, error) {
 }
 
 func loadSubagentWith(connection Queryer, childSessionID string) (*core.SubagentRecord, error) {
+	record, _, err := loadSubagentWithSuppression(connection, childSessionID)
+	return record, err
+}
+func loadSubagentWithSuppression(connection Queryer, childSessionID string) (*core.SubagentRecord, bool, error) {
+	var suppressed bool
 	var stored string
-	err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id = ?1", childSessionID).Scan(&stored)
+	err := connection.QueryRow("SELECT record_json,parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id = ?1", childSessionID).Scan(&stored, &suppressed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	record, err := decodeSubagentRecord(stored)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &record, nil
+	return &record, suppressed, nil
 }
 
 func SetSubagentResumeWithParent(childSessionID string, resumeWithParent bool) error {
