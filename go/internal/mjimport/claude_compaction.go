@@ -492,12 +492,19 @@ func claudeHostAWSAccess(profile map[string]string, aws core.AuthSchemeAws) (fil
 	if aws.SkipsAuth(profile, target) || aws.MissingWorkspace(profile, target) {
 		return false, false
 	}
+	_, ownIdentity := core.LookupEnvironmentForTarget(profile, "AWS_ROLE_ARN", target)
 	for _, name := range slices.Concat(claudeStaticAWSCredentials, []string{aws.APIKey}) {
-		if _, set := core.LookupEnvironmentForTarget(profile, name, target); set {
-			return false, false
+		if name == "" {
+			continue
+		}
+		if value, set := core.LookupEnvironmentForTarget(profile, name, target); set {
+			if strings.TrimSpace(value) != "" {
+				return false, false
+			}
+			// A cleared credential rules out mixing in host keys but leaves file-based login available.
+			ownIdentity = true
 		}
 	}
-	_, ownIdentity := core.LookupEnvironmentForTarget(profile, "AWS_ROLE_ARN", target)
 	for _, name := range []string{"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"} {
 		if value, set := core.LookupEnvironmentForTarget(profile, name, target); set {
 			if strings.TrimSpace(value) != "" {
