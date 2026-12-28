@@ -638,6 +638,30 @@ func (o *originDeltaSuspend) captureScope() core.SuspendCapture {
 	}
 }
 
+func (o *originDeltaSuspend) cancellationReason() string {
+	if o.alreadyQuiescent() {
+		return "operation cancelled before parked capture"
+	}
+	return "suspend was cancelled"
+}
+
+// Handoff can interrupt the target write. The local Closing intent then
+// carries the same veto, without replacing an earlier restart reason.
+func (o *originDeltaSuspend) loadClosingCancellation() error {
+	if o.restart != nil {
+		return nil
+	}
+	cancelled, err := store.LoadClosingCancelRequested(o.sessionID)
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		reason := o.cancellationReason()
+		o.restart = &reason
+	}
+	return nil
+}
+
 func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
 	// The first rollback decision belongs to the operation, even across handoff.
 	if o.restart != nil {
@@ -1045,8 +1069,10 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		}
 		launch.RunMode = runMode
 		launch.SuspendCapture = nil
-		scope := o.captureScope()
-		if runMode == core.WorkerRunModeCheckpointOnly {
+		// Inspecting a possible seal during rollback must not drain the
+		// checkout or its borrowers. Only a new capture needs a scope.
+		if runMode == core.WorkerRunModeCheckpointOnly && o.restart == nil {
+			scope := o.captureScope()
 			launch.SuspendCapture = &scope
 		}
 		restart := installedWorkerRestart{
@@ -1113,13 +1139,12 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				connection.Close()
 				return nil, err
 			}
-			// A worker checks its launch scope once, before it serves. One
-			// started without this scope proves nothing about the checkout, so
-			// it may only finish an accepted close; replace it for a capture.
+			// A worker checks its scope only at launch. An unscoped worker
+			// can report a seal, but cannot prove a checkout safe for capture.
 			execution := connection.OperationalState().Execution
 			sealed := execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed
-			reattached = runMode != core.WorkerRunModeCheckpointOnly || sealed ||
-				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(scope))
+			reattached = launch.SuspendCapture == nil || sealed ||
+				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(*launch.SuspendCapture))
 			if !reattached {
 				connection.Close()
 			}

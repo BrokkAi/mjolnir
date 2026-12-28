@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -178,7 +179,7 @@ func testReplacementResumeRollback(t *testing.T, shutdown bool) {
 						control.cancelForShutdown()
 					}
 					executor := newDaemonStageReportingExecutor(control.executor(), state, id)
-					failure, err := c.RollbackFailedResume(ctx, id, &previous, source, false, errors.New("upload interrupted"), executor.ShutdownInterrupted(), executor.NotifySessionNotice)
+					failure, err := c.RollbackFailedResume(ctx, id, &previous, source, false, errors.New("upload interrupted"), executor.ShutdownInterrupted(), func(words l10n.Message) { core.NotifySessionNotice(&executor, words) })
 					return nil, errors.Join(failure, err)
 				}
 				current.State = core.SessionStateRunning

@@ -290,11 +290,15 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			}
 			defer guard.Release()
 			done := make(chan struct{})
-			var choice sessionruntime.FinalSyncSelection
+			capture := &suspendCapture{manager: &manager}
+			choice := &capture.selection
 			var selectErr error
 			go func() {
 				defer close(done)
-				choice, selectErr = ctl.selectSuspendGit(t.Context(), &manager, id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
+				selectErr = capture.hold(t.Context(), core.ProcessExecutor{}, id)
+				if selectErr == nil {
+					choice.Prior, selectErr = ctl.loadSuspendPriorGit(id, &missingDirectory{path: source}, repos, core.ProcessExecutor{})
+				}
 			}()
 			select {
 			case <-turn.Done():
@@ -308,7 +312,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			publishTestGeneration(t, id, int64(index+1), name, mustMarshalManifest(t, &next))
 			guard.Release()
 			<-done
-			defer choice.Exclusion.Release()
+			defer capture.release()
 			requireNoError(t, selectErr)
 			if choice.Prior == nil || choice.Prior.Oldest.IsZero() != (index == 0) {
 				t.Fatal("did not select the completed publication")
@@ -335,8 +339,9 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}()
-		choice, err := ctl.selectSuspendGit(ctx, &manager, id, &missingDirectory{path: source}, repos, core.NewCancellableProcessExecutor(&cancel))
-		defer choice.Exclusion.Release()
+		capture := &suspendCapture{manager: &manager}
+		err := capture.hold(ctx, core.NewCancellableProcessExecutor(&cancel), id)
+		defer capture.release()
 		if !errors.Is(err, core.ErrOperationCancelled) {
 			t.Fatalf("expected cancellation while waiting, got %v", err)
 		}
@@ -444,7 +449,7 @@ func TestSuspendRollbackKeepsSavedGitRefusal(t *testing.T) {
 	logs := captureSessionLog(t)
 	admission := store.SessionAdmission(id)
 	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, nil, &attempt, session, saved)
+		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, &suspendCapture{}, &attempt, session, saved)
 	})
 	refusal, ok := core.RefusalOf(err)
 	if code, _ := refusal.Code(); !ok || code != savedGitRefusal {
@@ -554,7 +559,7 @@ func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {
 		},
 	}
 	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, nil, &attempt, session, errors.New("capture failed"))
+		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, &suspendCapture{}, &attempt, session, errors.New("capture failed"))
 	})
 	if !errors.Is(err, handoff) || !probed || !settled || yielded {
 		t.Fatalf("rollback did not yield and hand off: %v", err)

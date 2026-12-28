@@ -364,3 +364,16 @@ func TestOnlyAShutdownCancelReportsThatTheDaemonStopped(t *testing.T) {
 		}
 	}
 }
+
+func TestLifecycleControlDeadHostInterrupt(t *testing.T) {
+	c := NewLifecycleControl()
+	if !c.GrantCommit() || !c.interruptForDeadHost("terminated") || c.interruptForDeadHost("again") {
+		t.Fatal("expected one dead host interrupt")
+	}
+	if !c.Cancelled.Load() || !c.interruptedForDeadHost() || !c.isCommitted() || c.StoppedForShutdown() {
+		t.Fatal("interrupt must stop commands while preserving commit and shutdown state")
+	}
+	if cause, ok := c.cancelCause(); !ok || cause != "terminated" {
+		t.Fatalf("cause: %q", cause)
+	}
+}

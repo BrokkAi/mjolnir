@@ -3099,3 +3099,50 @@ func TestInitializeLaunchEnvironmentSessionOverridesTarget(t *testing.T) {
 		t.Fatalf("PATH entries = %v", paths)
 	}
 }
+
+func TestInitializeLaunchEnvironmentDecodesLegacySettings(t *testing.T) {
+	tests := []struct {
+		name  string
+		json  string
+		value string
+	}{
+		{
+			name:  "environment only",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"environment":{"MISE_CONFIG_DIR":"/profile/config"},"cwd":".","execution_policy":true}`,
+			value: "/profile/config",
+		},
+		{
+			name:  "older merged target and environment",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"target_environment":{"MISE_CONFIG_DIR":"/target/config"},"environment":{"MISE_CONFIG_DIR":"/profile/config"},"cwd":".","execution_policy":true}`,
+			value: "/profile/config",
+		},
+		{
+			name:  "old profile clears target",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"target_environment":{"MISE_CONFIG_DIR":"/target/config"},"environment":{"MISE_CONFIG_DIR":""},"cwd":".","execution_policy":true}`,
+			value: "",
+		},
+		{
+			name:  "legacy merged empty values preserve explicit empty",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"target_environment":{"MISE_CONFIG_DIR":""},"environment":{"MISE_CONFIG_DIR":""},"cwd":".","execution_policy":true}`,
+			value: "",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "launch.json")
+			if err := os.WriteFile(path, []byte(test.json), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config, err := core.WorkerLaunchConfigRead(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initializeLaunchEnvironment(&config, t.TempDir())
+			value, ok := core.LookupEnvironment(config.Environment, "MISE_CONFIG_DIR")
+			if !ok || value != test.value {
+				t.Fatalf("MISE_CONFIG_DIR = %q, present %t; want %q", value, ok, test.value)
+			}
+		})
+	}
+}

@@ -809,7 +809,9 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 	requireNoError(t, err)
 	fake.workerAlive.Store(true)
 	_, err = store.RunAdmitted(ctx, &admission, sessionID, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, controller.restartAfterRefusedOriginDelta(ctx, &admission, sessionID, fake, &manager.Control, &attempt, closing, core.RefusalPrecondition(refusal))
+		capture := &suspendCapture{manager: &manager.Control}
+		defer capture.release()
+		return struct{}{}, controller.restartAfterRefusedOriginDelta(ctx, &admission, sessionID, fake, capture, &attempt, closing, core.RefusalPrecondition(refusal))
 	})
 	if !fake.workerAlive.Load() || !fake.files.has(core.WorkerSuspendRestart) {
 		t.Fatal("failed observation stopped the live harness or cleared the restart")
