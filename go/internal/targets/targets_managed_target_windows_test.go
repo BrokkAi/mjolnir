@@ -3,8 +3,11 @@
 package targets
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,5 +64,58 @@ func TestRemovingAClonePrunesReadOnlyGitObjectsAndWaitsForAHeldFile(t *testing.T
 	}
 	if _, err := os.Lstat(root); !os.IsNotExist(err) {
 		t.Fatalf("tree still exists: %v", err)
+	}
+}
+
+func TestRemoveWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testing.T) {
+	parent := t.TempDir()
+	root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
+	readOnly := filepath.Join(root, "read-only")
+	for _, dir := range []string{readOnly, checkout} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := filepath.Join(checkout, "source.go")
+	for _, file := range []string{source, filepath.Join(readOnly, "file")} {
+		if err := os.WriteFile(file, []byte("package checkout\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output, err := core.RunCapturingStdout(exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(root, "checkout"), checkout))
+	if err != nil || !output.Status.Success() {
+		t.Fatalf("mklink: %v %s %s", err, output.Stdout, output.Stderr)
+	}
+	heldPath := filepath.Join(root, "held")
+	if err := os.WriteFile(heldPath, []byte("held"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// FILE_ATTRIBUTE_READONLY on a nested directory and on the root itself.
+	for _, dir := range []string{readOnly, root} {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := windows.CreateFile(windows.StringToUTF16Ptr(heldPath), windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One pass stops at the held file and names it; the rest stays for the
+	// next one.
+	err = core.RemoveTreeUnless(root, nil)
+	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !strings.Contains(err.Error(), heldPath) {
+		t.Fatalf("held file: %v", err)
+	}
+	if err := windows.CloseHandle(held); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveWindowsTree(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("tree still exists: %v", err)
+	}
+	if got, err := os.ReadFile(source); err != nil || string(got) != "package checkout\n" {
+		t.Fatalf("removal entered the junction: %q %v", got, err)
 	}
 }

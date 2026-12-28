@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -291,7 +293,7 @@ func TestLocalWindowsDestroyCancellationKeepsFiles(t *testing.T) {
 			}
 			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, failure }}
 			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
-			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			_, err := cleanup.run(context.Background(), executor, &windowsFallbackFixture{})
 			if !errors.Is(err, failure) {
 				t.Fatalf("cancellation: %v", err)
 			}
@@ -361,7 +363,7 @@ func TestLocalWindowsDestroyUnexpectedStopFailureKeepsFiles(t *testing.T) {
 			}
 			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
 			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
-			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			_, err := cleanup.run(context.Background(), executor, &windowsFallbackFixture{})
 			if err == nil {
 				t.Fatal("unexpectedly succeeded")
 			}
@@ -379,10 +381,17 @@ type localDrainFixture struct {
 	windowsFallbackFixture
 	stops   int
 	stopErr error
+	onStop  func()
 }
 
-func (*localDrainFixture) CheckLocalWindowsOwner(string) error  { return nil }
-func (s *localDrainFixture) StopLocalWindowsOwner(string) error { s.stops++; return s.stopErr }
+func (*localDrainFixture) CheckLocalWindowsOwner(string) error { return nil }
+func (s *localDrainFixture) StopLocalWindowsOwner(string) error {
+	s.stops++
+	if s.onStop != nil {
+		s.onStop()
+	}
+	return s.stopErr
+}
 
 func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
 	for _, state := range []string{"missing", "running-control", "non-regular"} {
@@ -402,12 +411,157 @@ func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
 			fixture := &localDrainFixture{stopErr: errors.New("drain failed")}
 			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }}
 			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
-			_, err := cleanup.run(executor, fixture)
+			_, err := cleanup.run(context.Background(), executor, fixture)
 			if fixture.stops != 1 || !errors.Is(err, fixture.stopErr) {
 				t.Fatalf("stops=%d error=%v", fixture.stops, err)
 			}
 			if _, err := os.Stat(root); err != nil {
 				t.Fatalf("destroy removed root after failed drain: %v", err)
+			}
+		})
+	}
+}
+
+// cancelAfterContext reports cancellation from Err once it has been asked
+// more than limit times, so a test can cancel partway through a walk.
+type cancelAfterContext struct {
+	context.Context
+	checks *int
+	limit  int
+}
+
+func (c cancelAfterContext) Err() error {
+	*c.checks++
+	if *c.checks > c.limit {
+		return context.Canceled
+	}
+	return nil
+}
+
+// linkTo makes path a link to the directory target: a junction on Windows,
+// which needs no privilege, and a symlink elsewhere.
+func linkTo(t *testing.T, target, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", path, target).CombinedOutput(); err != nil {
+			t.Fatalf("make a junction: %v: %s", err, output)
+		}
+	} else if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeWorkerTree fills root with a worker binary, many nested files, a
+// read-only file, a read-only directory and links to an attached checkout
+// beside it, and returns how many entries are below root.
+func writeWorkerTree(t *testing.T, root, checkout string) int {
+	t.Helper()
+	if err := os.MkdirAll(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "source.go"), []byte("package checkout\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries := 0
+	for d := range 32 {
+		dir := filepath.Join(root, fmt.Sprintf("dir-%02d", d), "nested")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		entries += 2
+		for f := range 64 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%02d", f)), []byte("state"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			entries++
+		}
+	}
+	for name, mode := range map[string]os.FileMode{"hel.exe": 0o700, "read-only": 0o400} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("owned"), mode); err != nil {
+			t.Fatal(err)
+		}
+		entries++
+	}
+	readOnly := filepath.Join(root, "dir-01", "read-only")
+	if err := os.Mkdir(readOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(readOnly, "file"), []byte("owned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readOnly, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	entries += 2
+	for _, link := range []string{filepath.Join(root, "checkout"), filepath.Join(root, "dir-00", "nested", "checkout")} {
+		linkTo(t, checkout, link)
+		entries++
+	}
+	return entries
+}
+
+func countTreeEntries(t *testing.T, root string) int {
+	t.Helper()
+	count := -1
+	err := filepath.WalkDir(root, func(_ string, _ os.DirEntry, err error) error {
+		count++
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func TestLocalWindowsCleanupObservesCancellationInsideALargeTreeAndRetryFinishes(t *testing.T) {
+	for _, source := range []string{"executor", "context"} {
+		t.Run(source, func(t *testing.T) {
+			parent := t.TempDir()
+			root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
+			total := writeWorkerTree(t, root, checkout)
+			// The session's profile root is a link here; removing it must
+			// unlink it without entering the checkout.
+			profile := filepath.Join(parent, "profile")
+			linkTo(t, checkout, profile)
+			stopped := func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }
+			checks := 0
+			ctx, executor := context.Context(context.Background()), &testExecutor{execute: stopped}
+			if source == "executor" {
+				executor.cancelled = func() bool { checks++; return checks > total/4 }
+			} else {
+				ctx = cancelAfterContext{Context: ctx, checks: &checks, limit: total / 4}
+			}
+			fixture := &localDrainFixture{}
+			fixture.onStop = func() {
+				if left := countTreeEntries(t, root); left != total {
+					t.Errorf("removal began before the worker stopped: %d of %d entries left", left, total)
+				}
+			}
+			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root, profile}, purpose: "destroy"}
+			plan := localWindowsCleanupPlan("stop and remove a worker", &cleanup)
+			if _, err := plan.ExecuteContext(ctx, executor, fixture); !errors.Is(err, core.ErrOperationCancelled) {
+				t.Fatalf("cleanup of %d entries ignored cancellation: %v", total, err)
+			}
+			if left := countTreeEntries(t, root); left == 0 || left >= total {
+				t.Fatalf("cancelled cleanup left %d of %d entries", left, total)
+			}
+			if fixture.stops != 1 {
+				t.Fatalf("stops = %d", fixture.stops)
+			}
+			for range 2 {
+				// The retry stops the worker again and removes what is left;
+				// a second one finds nothing and creates nothing.
+				if _, err := plan.Execute(&testExecutor{execute: stopped}, &localDrainFixture{}); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{root, profile} {
+					if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("retry left %s: %v", path, err)
+					}
+				}
+			}
+			if got, err := os.ReadFile(filepath.Join(checkout, "source.go")); err != nil || string(got) != "package checkout\n" {
+				t.Fatalf("cleanup touched the attached checkout: %q %v", got, err)
 			}
 		})
 	}

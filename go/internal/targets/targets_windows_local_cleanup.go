@@ -41,14 +41,18 @@ type localWindowsCleanup struct {
 	purpose string
 	// remove is every path removed after the stop, with what is under it.
 	remove []string
-	// recreate is a directory created again afterwards, or "".
-	recreate string
 }
 
-// run stops the worker, when the root has one, then removes the paths.
-func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
+// run stops the worker, when the root has one, then removes the paths. A
+// cancelled run stops between filesystem operations and leaves the rest in
+// place; running the cleanup again removes what is left.
+func (c *localWindowsCleanup) run(ctx context.Context, executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
+	cancelled := func() bool { return ctx.Err() != nil || executor.CancellationRequested() }
 	var outputs []core.CommandOutput
 	if c.stop != localStopNone {
+		if cancelled() {
+			return nil, core.ErrOperationCancelled
+		}
 		control := ControlCommand{
 			command:     WindowsTarget{}.ControlCommand(c.root, "stop", c.stop == localStopKill).WithPurpose(c.purpose),
 			localWorker: &localWorkerControl{root: c.root},
@@ -68,7 +72,7 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 			}
 		}
 		if err != nil {
-			if errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || executor.CancellationRequested() {
+			if errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || cancelled() {
 				return nil, err
 			}
 			if !fallback || c.stop != localStopKill || stager == nil {
@@ -76,7 +80,7 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 			}
 			output = core.CommandOutput{}
 		}
-		if executor.CancellationRequested() {
+		if cancelled() {
 			return nil, core.ErrOperationCancelled
 		}
 		if c.stop == localStopKill {
@@ -86,7 +90,7 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 			if stopErr := stager.StopLocalWindowsOwner(c.root); stopErr != nil {
 				return nil, fmt.Errorf("%s: %w", c.purpose, stopErr)
 			}
-			if executor.CancellationRequested() {
+			if cancelled() {
 				return nil, core.ErrOperationCancelled
 			}
 		}
@@ -94,16 +98,8 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 		outputs = append(outputs, output)
 	}
 	for _, path := range c.remove {
-		if executor.CancellationRequested() {
-			return nil, core.ErrOperationCancelled
-		}
-		if err := removeLocalWindowsTree(path); err != nil {
+		if err := RemoveWindowsTree(path, cancelled); err != nil {
 			return nil, fmt.Errorf("%s: %w", c.purpose, err)
-		}
-	}
-	if c.recreate != "" {
-		if err := os.MkdirAll(c.recreate, 0o700); err != nil {
-			return nil, fmt.Errorf("%s: recreate %s: %w", c.purpose, c.recreate, err)
 		}
 	}
 	return outputs, nil
@@ -121,28 +117,33 @@ func isUnstartableLocalWindowsWorker(executable string, err error) bool {
 	return errors.Is(pathErr, os.ErrNotExist) || errors.Is(pathErr, os.ErrPermission) || errors.Is(pathErr, syscall.Errno(193)) || errors.Is(pathErr, syscall.Errno(216))
 }
 
-// removeLocalWindowsTree removes path and everything under it; a path that
-// is already gone is removed.
+// RemoveWindowsTree removes path and everything under it on this machine,
+// asking cancelled (nil: never) before each filesystem operation
+// (core.RemoveTreeUnless); a path that is already gone is removed.
 //
 // Windows refuses to delete a file another process still has open, or an
 // executable a process still runs. Once `worker stop` has ended the worker's
 // job, the processes still holding files in the root are ones that are
-// exiting, such as this daemon's `hel.exe worker proxy` for the session,
-// which ends when the worker's connection closes. Removal is retried while
-// one of those refusals lasts, as the SSH cleanup retries it, within the
-// same bound (WindowsCleanupAttempts, WindowsCleanupRetryMs); a path still
-// held after the last attempt fails, naming the path and the error.
-func removeLocalWindowsTree(path string) error {
-	return retryHeldPath("remove", path, func() error { return os.RemoveAll(path) })
+// exiting, such as the daemon's `hel.exe worker proxy` for the session,
+// which ends when the worker's connection closes. Removal of what is left is
+// retried while one of those refusals lasts, for both the local cleanup and
+// `hel.exe worker windows-cleanup` on an SSH host, within one bound
+// (WindowsCleanupAttempts, WindowsCleanupRetryMs); a path still held after
+// the last attempt fails, naming the path and the error.
+func RemoveWindowsTree(path string, cancelled func() bool) error {
+	return retryHeldPath("remove", path, cancelled, func() error { return core.RemoveTreeUnless(path, cancelled) })
 }
 
 // RenameRetiredTree waits for transient Windows handles just like deletion.
 // On other hosts heldByAnotherProcess is always false.
 func RenameRetiredTree(path, destination string) error {
-	return retryHeldPath("rename", path, func() error { return os.Rename(path, destination) })
+	return retryHeldPath("rename", path, nil, func() error { return os.Rename(path, destination) })
 }
 
-func retryHeldPath(action, path string, work func() error) error {
+// retryHeldPath runs work again while Windows reports a held handle. A
+// cancellation, whether work reports it or cancelled (nil: never) answers it
+// before a wait, is returned as it is.
+func retryHeldPath(action, path string, cancelled func() bool, work func() error) error {
 	for attempt := 1; ; attempt++ {
 		err := work()
 		if err == nil {
@@ -152,8 +153,14 @@ func retryHeldPath(action, path string, work func() error) error {
 			}
 			return nil
 		}
+		if errors.Is(err, core.ErrOperationCancelled) {
+			return err
+		}
 		if !heldByAnotherProcess(err) || attempt == WindowsCleanupAttempts {
 			return fmt.Errorf("cannot %s %s: %w", action, path, err)
+		}
+		if cancelled != nil && cancelled() {
+			return core.ErrOperationCancelled
 		}
 		time.Sleep(WindowsCleanupRetryMs * time.Millisecond)
 	}
