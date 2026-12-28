@@ -113,6 +113,14 @@ func (m SnapshotMap[K, V]) lookup(key K) (*V, bool) {
 	if m.tree.root == nil {
 		return nil, false
 	}
+	if m.tree.root.strings {
+		s, _ := any(key).(string)
+		value, ok := m.tree.GetString(s)
+		if !ok {
+			return nil, false
+		}
+		return value.(*V), true
+	}
 	value, ok := m.tree.Get(key)
 	if !ok {
 		return nil, false
