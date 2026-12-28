@@ -805,10 +805,11 @@ func (ContainerUpgradeCommitCommitted) IsCommitted() bool { return true }
 func (ContainerUpgradeCommitWaiting) IsCommitted() bool   { return false }
 
 // ContainerUpgradeSourceMissing refuses an upgrade that has not committed
-// once its source container is gone: nothing could replace the container
-// without it.
+// once its confirmed source container or the session's workspace is gone:
+// nothing could replace the container without it. Cancel is the one step
+// that works whatever was lost; the loss itself says how to recover.
 func ContainerUpgradeSourceMissing() core.Refusal {
-	return core.RefusalPreconditionf("The session's container no longer exists, so it was not upgraded. Cancel this upgrade, then Resume the session.").Final()
+	return core.RefusalPreconditionf("The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade.").Final()
 }
 
 // TryCommitContainerUpgrade commits the replacement unless a session bound to

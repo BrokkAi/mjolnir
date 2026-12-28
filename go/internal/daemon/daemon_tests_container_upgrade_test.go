@@ -355,8 +355,8 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 	// The recorded loss stops the upgrade from committing over the source it
 	// cannot replace without, and leaves it cancellable.
 	commit, err := store.TryCommitContainerUpgrade(lost.ID, "upgrade-test", nil)
-	if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() {
-		t.Errorf("commit over a recorded missing source = %#v (%v), want a final refusal", commit, err)
+	if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() || refusal.Message() != "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade." {
+		t.Errorf("commit over a recorded missing source = %#v (%v), want a final refusal to cancel the upgrade", commit, err)
 	}
 	if intent, err := store.LoadSessionRestart(lost.ID); err != nil || intent == nil || intent.Phase != store.SessionRestartPhaseStopping {
 		t.Errorf("upgrade after the refused commit = %+v (%v), want it still pending", intent, err)

@@ -325,7 +325,7 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 		requireNoError(t, err)
 		err = controller.UpgradeContainerWorker(ctx, &admission, core.LatchRelaySession, &plan, false, engine, &channels.Control,
 			func() (bool, error) { panic("a pending upgrade committed over a missing source") }, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, ImageWorker: true}, Request: errors.New("unexpected worker preparation")})
-		if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "Cancel this upgrade") {
+		if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() || refusal.Message() != "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade." {
 			t.Fatalf("a pending upgrade without its source = %v, want a final refusal to cancel it", err)
 		}
 		restarts, err = store.LoadSessionRestarts()

@@ -20532,6 +20532,11 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade.": {
+      "in": [
+        "internal/store/database_session_restart.go"
+      ]
+    },
     "The pane to resize": {
       "in": [
         "internal/cli/ui_command.go"
@@ -20841,11 +20846,6 @@
     "The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:": {
       "in": [
         "internal/cli/import.go"
-      ]
-    },
-    "The session's container no longer exists, so it was not upgraded. Cancel this upgrade, then Resume the session.": {
-      "in": [
-        "internal/store/database_session_restart.go"
       ]
     },
     "The session's full ID": {
