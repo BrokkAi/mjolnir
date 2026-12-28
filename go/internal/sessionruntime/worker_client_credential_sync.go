@@ -1566,8 +1566,11 @@ func (AwsSyncUnavailable) isAwsSync() {}
 // and a missing App key is a lookup failure.
 func githubTokenForSync(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
 	token, err := GithubTokenForSession(ctx, sessionID, github)
-	if github.SessionTokenPath != nil && errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if read, ok := errors.AsType[*os.PathError](err); ok && github.SessionTokenPath != nil && errors.Is(read, os.ErrNotExist) {
+		// Inspect the resolved entry itself. A dangling symlink is still configured.
+		if _, statErr := os.Lstat(read.Path); errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil
+		}
 	}
 	return token, err
 }

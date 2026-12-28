@@ -77,3 +77,19 @@ exit 1`)
 		})
 	}
 }
+
+func TestPeriodicGithubDanglingTokenPath(t *testing.T) {
+	log := globalLogInIsolatedChild(t, t.Name())
+	if log == nil {
+		return
+	}
+	path := filepath.Join(t.TempDir(), "pat")
+	if err := os.Symlink("missing", path); err != nil {
+		t.Fatal(err)
+	}
+	checkGithubWithdrawal(t, log, &path, func() {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

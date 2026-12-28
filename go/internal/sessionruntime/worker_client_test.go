@@ -8237,3 +8237,55 @@ func TestGithubFailurePublication(t *testing.T) {
 		t.Errorf("empty publication retained %d sources", n)
 	}
 }
+
+func TestPeriodicGithubLegacyLogout(t *testing.T) {
+	log := globalLogInIsolatedChild(t, t.Name())
+	if log == nil {
+		return
+	}
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	dir := t.TempDir()
+	core.InstallFakeCommand(dir, "gh", `
+if [ "$*" = "auth token --hostname github.com" ]; then
+    echo 'no oauth token' >&2
+    exit 1
+fi
+[ "$*" = "config get user --host github.com" ] || exit 2
+if [ "$MJ_TEST_USER" = yes ]; then echo account; exit 0; fi
+echo 'could not find key "user"' >&2
+exit 1`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_USER", "yes")
+	checkGithubWithdrawal(t, log, nil, func() { t.Setenv("MJ_TEST_USER", "no") })
+}
+
+func checkGithubWithdrawal(t *testing.T, log *core.CapturedLog, path *string, logout func()) {
+	t.Helper()
+	root := t.TempDir()
+	target := AwsSyncSessionNamed(t.TempDir(), root, "", "", SessionID, nil)
+	target.AwsCredentials = nil
+	target.Github.SessionTokenPath = path
+	file := filepath.Join(root, "github")
+	if err := os.WriteFile(file, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	targets := []core.CredentialSyncTarget{target}
+	batch := passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(targets), nil)}
+	for _, absent := range []bool{false, true} {
+		if absent {
+			logout()
+		}
+		before := len(log.At(slog.LevelWarn))
+		outcomes := reconcileProfileObserved(t.Context(), directAccess(), batch, nil, unknownSlopcopLogin, syncLog{}, NewProfileLogin(nil, &DeliveryRegistry{}), nil)
+		warnings := slices.DeleteFunc(slices.Clone(log.At(slog.LevelWarn)[before:]), func(line string) bool { return strings.Contains(line, "slopcop login") })
+		data, err := os.ReadFile(file)
+		if absent {
+			if !os.IsNotExist(err) || len(warnings) != 0 {
+				t.Errorf("logout should withdraw silently: read=%v warnings=%q outcomes=%#v", err, warnings, outcomes)
+			}
+		} else if err != nil || string(data) != "original" || len(warnings) != 1 {
+			t.Errorf("lookup failure should retain and warn: token=%q read=%v warnings=%q outcomes=%#v", data, err, warnings, outcomes)
+		}
+	}
+}

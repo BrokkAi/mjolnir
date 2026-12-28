@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -121,7 +122,7 @@ func readGithubCredential(ctx context.Context) (*GithubCredential, error) {
 		return nil, fmt.Errorf("gh auth token: %w", err)
 	}
 	if !output.Status.Success() {
-		if ghMissing(output, "no oauth token found for github.com") {
+		if ghMissing(output, "no oauth token found for github.com", "no oauth token") {
 			return nil, checkGithubLogout(ctx, command.Path)
 		}
 		return nil, fmt.Errorf("gh auth token: %s", client.ExitStatusDisplay(output.Status))
@@ -162,8 +163,8 @@ func checkGithubLogout(ctx context.Context, gh string) error {
 	return fmt.Errorf("gh auth token returned no token for the configured github.com account")
 }
 
-func ghMissing(output core.ProcessOutput, diagnostic string) bool {
-	return output.Status.ExitCode() == 1 && len(output.Stdout) == 0 && strings.TrimSpace(string(output.Stderr)) == diagnostic
+func ghMissing(output core.ProcessOutput, diagnostics ...string) bool {
+	return output.Status.ExitCode() == 1 && len(output.Stdout) == 0 && slices.Contains(diagnostics, strings.TrimSpace(string(output.Stderr)))
 }
 
 // UsableGithubToken: a token travels in an HTTP header and a git credential
