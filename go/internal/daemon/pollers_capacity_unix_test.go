@@ -33,9 +33,7 @@ exited=`+core.PosixQuote(exited)+`
 trap ': > "$exited"; exit 1' TERM
 entered=`+core.PosixQuote(entered)+`
 : > "$entered"
-# It also ends once the test's directory is gone, should the test have
-# ended without stopping it.
-while [ -e "$entered" ] && [ ! -e `+core.PosixQuote(release)+` ]; do sleep 0.05; done
+`+core.TestShellGate(t, core.PosixQuote(release))+`
 exit 255
 `)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

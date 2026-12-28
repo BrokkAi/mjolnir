@@ -2082,7 +2082,12 @@ func (runner *frozenCheckout) workingState() (*string, []string, error) {
 		return nil, nil, err
 	}
 	defer temporary.remove()
-	conflicts, err := mergeConflictsAsEdits(runner, checkout, temporary.path)
+	unmerged, err := unmergedEntries(runner, checkout)
+	if err != nil {
+		return nil, nil, err
+	}
+	stages := gitmodulesStages(unmerged)
+	conflicts, err := mergeConflictsAsEdits(runner, checkout, temporary.path, unmerged)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2103,10 +2108,10 @@ func (runner *frozenCheckout) workingState() (*string, []string, error) {
 		return nil, nil, err
 	}
 	// A snapshot records the index's submodules on their own.
-	if !trees.filesChanged {
+	if !trees.filesChanged && len(stages) == 0 {
 		return nil, conflicts, nil
 	}
-	// The commits are the ones `git stash create` makes.
+	// The working state has the same two parents as a tracked Git stash.
 	commit := func(tree string, message string, parents ...string) (string, error) {
 		arguments := []string{"commit-tree", tree, "-m", message}
 		for _, parent := range parents {
@@ -2119,7 +2124,27 @@ func (runner *frozenCheckout) workingState() (*string, []string, error) {
 		}
 		return trimOutput(output, "decode the working state commit id")
 	}
-	staged, err := commit(trees.index, "index", head)
+	// A tree cannot hold more than one entry per path. Give the index
+	// commit a second parent whose tree holds the .gitmodules entries under
+	// their stage numbers. This keeps even blobs absent from the saved refs
+	// in the pack, without using a stash's untracked-files parent.
+	parents := []string{head}
+	if len(stages) > 0 {
+		var listing strings.Builder
+		for _, entry := range stages {
+			fmt.Fprintf(&listing, "%s %s %s\t%d\n", entry.Mode, conflictObjectType(entry.Mode), entry.Object, entry.Stage)
+		}
+		tree, err := gitBytes(runner, checkout, []string{"mktree"}, []byte(listing.String()), "save the .gitmodules conflict")
+		if err != nil {
+			return nil, nil, err
+		}
+		conflict, err := commit(strings.TrimSpace(string(tree)), ".gitmodules conflict")
+		if err != nil {
+			return nil, nil, err
+		}
+		parents = append(parents, conflict)
+	}
+	staged, err := commit(trees.index, "index", parents...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2130,8 +2155,68 @@ func (runner *frozenCheckout) workingState() (*string, []string, error) {
 	return &state, conflicts, nil
 }
 
-// conflictEntries chooses the one entry a snapshot records for each unmerged
-// path of checkout's index, or of the index env names, in index order.
+// A gitlink stage names a commit in another repository.
+func conflictObjectType(mode string) string {
+	if mode == "160000" {
+		return "commit"
+	}
+	return "blob"
+}
+
+// gitmodulesStages returns the one conflict that cannot safely be restored
+// as an ordinary edit. Git would parse the conflict markers as configuration.
+func gitmodulesStages(entries []core.SavedUnmergedEntry) []core.SavedUnmergedEntry {
+	var stages []core.SavedUnmergedEntry
+	for _, entry := range entries {
+		if entry.Path == ".gitmodules" {
+			stages = append(stages, entry)
+		}
+	}
+	return stages
+}
+
+// restoreGitmodulesConflict replaces stage zero and installs all saved
+// stages in one index update, leaving the working file untouched.
+func restoreGitmodulesConflict(runner GitCommandRunner, checkout string, stages []core.SavedUnmergedEntry) error {
+	if len(stages) == 0 {
+		return nil
+	}
+	var input strings.Builder
+	fmt.Fprintf(&input, "0 %s\t.gitmodules\x00", stages[0].Object)
+	for _, entry := range stages {
+		fmt.Fprintf(&input, "%s %s %d\t.gitmodules\x00", entry.Mode, entry.Object, entry.Stage)
+	}
+	_, err := gitBytes(runner, checkout, []string{"update-index", "-z", "--index-info"}, []byte(input.String()), "restore the .gitmodules conflict")
+	return err
+}
+
+// The index commit has only its HEAD parent in older snapshots and when
+// .gitmodules is not conflicted. Restore the stages last so Git can use
+// our side of .gitmodules to find URLs during submodule initialization.
+func restoreWorkingConflict(runner GitCommandRunner, checkout string, state string) error {
+	parents, err := gitText(runner, checkout, []string{"rev-list", "--parents", "-n", "1", state + "^2"})
+	if err != nil {
+		return err
+	}
+	if len(strings.Fields(parents)) < 3 {
+		return nil
+	}
+	listing, err := gitText(runner, checkout, []string{"ls-tree", state + "^2^2"})
+	if err != nil {
+		return err
+	}
+	var stages []core.SavedUnmergedEntry
+	for _, line := range gitLines(listing) {
+		fields := strings.Fields(line)
+		if len(fields) != 4 || fields[1] != conflictObjectType(fields[0]) || len(fields[3]) != 1 || fields[3][0] < '1' || fields[3][0] > '3' {
+			return fmt.Errorf("invalid .gitmodules conflict entry %q", line)
+		}
+		stages = append(stages, core.SavedUnmergedEntry{Mode: fields[0], Object: fields[2], Stage: fields[3][0] - '0', Path: ".gitmodules"})
+	}
+	return restoreGitmodulesConflict(runner, checkout, stages)
+}
+
+// conflictEntries chooses one ordinary entry per unmerged path, in index order.
 //
 // The entry is the checkout's own side, so the file on disk becomes an unstaged
 // edit of it. A path its own side does not hold keeps the entry of another
@@ -2139,11 +2224,7 @@ func (runner *frozenCheckout) workingState() (*string, []string, error) {
 // left out. When there is nothing, the entry's mode is 0, which removes the
 // path from an index. A directory is something only for a submodule: the files
 // in one that has replaced a file have paths of their own (#2477).
-func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
-	unmerged, err := unmergedEntries(runner, checkout, env)
-	if err != nil {
-		return nil, err
-	}
+func conflictEntries(checkout string, unmerged []core.SavedUnmergedEntry) ([]core.SavedUnmergedEntry, error) {
 	var entries []core.SavedUnmergedEntry
 	for _, path := range uniquePaths(unmerged) {
 		var chosen core.SavedUnmergedEntry
@@ -2169,21 +2250,23 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 
 // mergeConflictsAsEdits gives each unmerged path of index, a private index of
 // checkout, the ordinary entry conflictEntries chooses, because Git writes no
-// tree from an index with an unmerged one. It returns the paths.
+// tree from an unmerged index. It returns the paths restored as ordinary edits.
 //
 // Conflicts come from an operation in progress, or from a conflicted
 // `git stash pop`, `git cherry-pick -n` or `git merge --squash` that set no edits
 // aside, which leave no operation in progress.
-func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index string) ([]string, error) {
+func mergeConflictsAsEdits(runner GitCommandRunner, checkout, index string, unmerged []core.SavedUnmergedEntry) ([]string, error) {
 	env := [][2]string{{"GIT_INDEX_FILE", index}}
-	chosen, err := conflictEntries(runner, checkout, env)
+	chosen, err := conflictEntries(checkout, unmerged)
 	if err != nil || len(chosen) == 0 {
 		return nil, err
 	}
 	var paths []string
 	var entries []byte
 	for _, entry := range chosen {
-		paths = append(paths, entry.Path)
+		if entry.Path != ".gitmodules" {
+			paths = append(paths, entry.Path)
+		}
 		entries = append(entries, entry.Mode+" "+entry.Object+"\t"+entry.Path+"\x00"...)
 	}
 	// An entry with no stage replaces every unmerged entry of its path.
@@ -2297,7 +2380,7 @@ func (s *savedOperations) notices(skipped bool) []string {
 	if len(s.operations) > 0 {
 		notice := fmt.Sprintf("The Git operation in progress (%s) was not saved.", core.GitOperationNames(s.operations))
 		if !skipped {
-			notice += " Uncommitted changes to tracked files were saved as ordinary edits."
+			notice += " Uncommitted changes to tracked files were saved."
 		}
 		notices = append(notices, notice)
 	}
@@ -4317,7 +4400,7 @@ func CaptureWorkspaceSnapshot(runner GitCommandRunner, checkout string, ownershi
 // CaptureLiveWorkspaceSnapshot captures a live checkout without changing its
 // refs, index, or working files. Untracked files are never included. The
 // tracked files of a checkout with a Git operation in progress are saved as
-// they are, with its conflicts as ordinary edits, but not the operation.
+// they are, without the operation. Only .gitmodules retains conflict stages.
 //
 // A session's launch record, when sessionID names one and it exists, keeps
 // the refs the checkout started with out of the snapshot, as for any raw
@@ -6509,19 +6592,28 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 	if err := checkoutHead(runner, destination, metadata.Head); err != nil {
 		return nil, err
 	}
-	if metadata.WorkingState != nil {
-		if err := applyWorkingState(runner, destination, *metadata.WorkingState); err != nil {
-			return nil, err
+	restore := func(checkout string, working *string, skipped, uncommitted bool, links []SnapshotGitlink, modules []SnapshotSubmodule) error {
+		if working != nil {
+			if err := applyWorkingState(runner, checkout, *working); err != nil {
+				return err
+			}
 		}
+		if metadata.HistoryCutoff && len(modules) > 0 {
+			return errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
+		}
+		gitlinks, err := savedGitlinks(runner, checkout, links, working, skipped, uncommitted)
+		if err != nil {
+			return err
+		}
+		if err := restoreSubmodules(runner, checkout, modules, gitlinks, &notices); err != nil {
+			return err
+		}
+		if working != nil {
+			return restoreWorkingConflict(runner, checkout, *working)
+		}
+		return nil
 	}
-	if metadata.HistoryCutoff && len(metadata.InitializedSubmodules) > 0 {
-		return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
-	}
-	gitlinks, err := savedGitlinks(runner, destination, metadata.IndexGitlinks, metadata.WorkingState, metadata.WorkingStateSkipped, metadata.HasUncommittedState)
-	if err != nil {
-		return nil, err
-	}
-	if err := restoreSubmodules(runner, destination, metadata.InitializedSubmodules, gitlinks, &notices); err != nil {
+	if err := restore(destination, metadata.WorkingState, metadata.WorkingStateSkipped, metadata.HasUncommittedState, metadata.IndexGitlinks, metadata.InitializedSubmodules); err != nil {
 		return nil, err
 	}
 	for _, tree := range metadata.Worktrees {
@@ -6552,19 +6644,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		if err := checkoutHead(runner, path, tree.Head); err != nil {
 			return nil, err
 		}
-		if tree.WorkingState != nil {
-			if err := applyWorkingState(runner, path, *tree.WorkingState); err != nil {
-				return nil, err
-			}
-		}
-		if metadata.HistoryCutoff && len(tree.InitializedSubmodules) > 0 {
-			return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
-		}
-		gitlinks, err := savedGitlinks(runner, path, tree.IndexGitlinks, tree.WorkingState, tree.WorkingStateSkipped, tree.HasUncommittedState)
-		if err != nil {
-			return nil, err
-		}
-		if err := restoreSubmodules(runner, path, tree.InitializedSubmodules, gitlinks, &notices); err != nil {
+		if err := restore(path, tree.WorkingState, tree.WorkingStateSkipped, tree.HasUncommittedState, tree.IndexGitlinks, tree.InitializedSubmodules); err != nil {
 			return nil, err
 		}
 	}

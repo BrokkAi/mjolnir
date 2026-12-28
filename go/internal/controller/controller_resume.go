@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -113,6 +114,12 @@ func (failures restoreFailures) text() string {
 	return strings.Join(parts, "; ")
 }
 
+func (failures restoreFailures) refusal() core.Refusal {
+	// Keep paths and underlying errors out of the public error chain.
+	slog.Error("no recovery copy verified", "failures", failures.text())
+	return core.RefusalPreconditionf("No recovery copy could be verified. Check the daemon log for details, then try again.")
+}
+
 // A verified recovery copy, its repository coverage, and rejected candidates.
 type restoreSelection struct {
 	HistoryOnlyFallback bool
@@ -122,10 +129,6 @@ type restoreSelection struct {
 	Archive             *verifiedResumeArchive
 	Mirror              *checkpoint.VerifiedPublishedMirror
 	MirrorFields        *core.SyncWorkerFields
-}
-
-func (r *restoreSelection) intoSource() (restoreSource, error) {
-	return r.intoSourceOf()
 }
 
 type restoreScope int
@@ -643,10 +646,10 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		}
 		selection = &owned
 	}
-	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) != 0 {
-		return nil, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+	source, err := selection.intoSource()
+	if err != nil {
+		return nil, err
 	}
-	source := selection.Source
 	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
 		return nil, err
 	}
@@ -918,6 +921,20 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	if err != nil {
 		return nil, err
 	}
+	if err := validateArchiveOriginDeltas(&manifest, checkout.ManagedWorktree(), mirrorTarget(&c.Config, targetID), executor); err != nil {
+		return nil, err
+	}
+	return c.preflightVerifiedRepositorySources(
+		sessionID,
+		resumeRepositoryBundles{checkpointSHA256: legacyKey, repositories: repositories},
+		nil,
+		plan != client.ResumePlanWorkspaceToRaw,
+		githubToken,
+		executor,
+	)
+}
+
+func validateArchiveOriginDeltas(manifest *core.ArchiveManifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
 	// The destination checks the delta's prerequisites after cloning the
 	// archived origin, which may only be reachable from that target.
 	for index := range manifest.Repositories {
@@ -928,21 +945,14 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		if err := validateSnapshotOrigin(
 			snapshotOriginConfigured{value: *delta.OriginURL, objectFormat: delta.ObjectFormat},
 			delta.Prerequisites,
-			checkout.ManagedWorktree(),
-			mirrorTarget(&c.Config, targetID),
+			worktree,
+			destination,
 			executor,
 		); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return c.preflightVerifiedRepositorySources(
-		sessionID,
-		resumeRepositoryBundles{checkpointSHA256: legacyKey, repositories: repositories},
-		nil,
-		plan != client.ResumePlanWorkspaceToRaw,
-		githubToken,
-		executor,
-	)
+	return nil
 }
 
 // Nested in `preflight_repository_sources_with_source` in Rust.
@@ -1061,9 +1071,7 @@ func (c *Controller) repositorySourceReceiptIsCurrent(sessionID string, receipt 
 	if selected == nil {
 		selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
 		if err == nil {
-			if source, err := selection.intoSource(); err == nil {
-				selected = source
-			}
+			selected = selection.Source
 		}
 	}
 	// A missing source, or one with no identity, never matches a receipt.

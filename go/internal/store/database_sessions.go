@@ -1621,11 +1621,16 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.Begin()
+	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if requests != nil {
+		if err := ec2PlacementRefusalWith(tx, core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
+			return err
+		}
+	}
 	var bundle, workspace string
 	if err := tx.QueryRow("SELECT bundle_id, workspace_id FROM session_contexts WHERE session_id = ?1", session.ID).
 		Scan(&bundle, &workspace); err != nil {
@@ -1926,6 +1931,9 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		}
 	} else {
 		if err := validateSessionRecord(&expected); err != nil {
+			return core.SessionRecord{}, err
+		}
+		if err := ec2PlacementRefusalWith(tx, core.Ec2RuntimeOperation(expected.TargetRuntime), expected.TargetTemplateID); err != nil {
 			return core.SessionRecord{}, err
 		}
 		if err := insertSession(tx, &expected, configuredSessionsRoot()); err != nil {

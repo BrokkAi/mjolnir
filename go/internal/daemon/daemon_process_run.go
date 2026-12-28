@@ -174,10 +174,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	cancellation := newCancellationToken(targets.CoordinatorInstall(nil, nil).Token())
 	opening := time.Now()
 	layout := core.CurrentDataLayout()
-	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
-		return err
-	}
-	fence, err := core.AcquireFileLockBlocking(layout.DaemonStoreFenceLock())
+	fence, err := controller.AcquireDaemonStoreFence()
 	if err != nil {
 		return fmt.Errorf("acquire daemon store fence: %w", err)
 	}
@@ -222,8 +219,9 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	default:
 		panic("admitted launch decision")
 	}
-	fence.Drop()
+	// A destroy that finds no database must publish its record before this open.
 	databaseWriter, err := guard.StartDatabaseWriter()
+	fence.Drop()
 	if err != nil {
 		return err
 	}

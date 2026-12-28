@@ -92,7 +92,7 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
 	backend = backend.WithProfileCatalog(catalog)
 	runtime.installReportBackend(&backend)
-	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
+	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, server.SessionProfileFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +696,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 				req.Provider = provider
 			}
 			host := server.NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts, req.NoGithubCredentials)
-			pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
+			pool, err := backend.SessionProfileCandidates(t.Context(), host, server.SessionProfileFilter{})
 			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0].ProfileID != "muse" {
 				t.Fatalf("pool = %+v, %v", pool, err)
 			}
@@ -728,7 +728,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		server.NewSessionHost("podman", "single", nil, nil, false),
 		server.NewSessionHost("nitro", "single", nil, session.AdditionalMounts, false),
 	} {
-		pool, err := backend.SessionProfileCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
+		pool, err := backend.SessionProfileCandidates(t.Context(), host, server.SessionProfileFilter{Harnesses: []core.HarnessKind{core.HarnessKindMuse}})
 		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != acp {
 			t.Fatalf("one root %+v = %+v, %v", host, pool, err)
 		}
@@ -1091,7 +1091,7 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 
 	offered := func(t *testing.T, host server.CandidateHost) []string {
 		t.Helper()
-		pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
+		pool, err := backend.SessionProfileCandidates(t.Context(), host, server.SessionProfileFilter{})
 		if err != nil {
 			t.Fatalf("pool for %+v: %v", host, err)
 		}
