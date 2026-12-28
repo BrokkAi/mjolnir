@@ -801,14 +801,23 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	}
 	current, readErr := ReadLaunchFence(executor, locator, workerRoot, executable)
 	if readErr != nil || current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
-		return err
+		return &StartCommandError{Err: err}
 	}
 	if err := settle(); err != nil {
-		return err
+		return &StartCommandError{Err: err}
 	}
-	_, err = targets.ExecuteChecked(executor, command)
-	return err
+	if _, err = targets.ExecuteChecked(executor, command); err != nil {
+		return &StartCommandError{Err: err}
+	}
+	return nil
 }
+
+// StartCommandError reports that dispatch was attempted, even when checking
+// the fence after a lost acknowledgement also failed.
+type StartCommandError struct{ Err error }
+
+func (e *StartCommandError) Error() string { return e.Err.Error() }
+func (e *StartCommandError) Unwrap() error { return e.Err }
 
 // StartFencedWorkerCommand carries the published identity to the detached worker.
 func StartFencedWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, bootInputs, operationID string, revision uint64) core.CommandSpec {

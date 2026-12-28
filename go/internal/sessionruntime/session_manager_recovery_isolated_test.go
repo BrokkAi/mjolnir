@@ -362,6 +362,162 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	}
 }
 
+func smRecoveryActor(t *testing.T) (*sessionActor, *async.WatchSender[*sessiontypes.WorkerRecoveryPlan], string) {
+	t.Helper()
+	id := core.LeasedRelaySession
+	directory := t.TempDir()
+	restarted := filepath.Join(directory, "worker-restarted")
+	target := smMissingWorkspaceTarget(t, "", restarted)
+	plan := *target.WorkerRecovery
+	plan.Workspace = nil
+	exitRecord := workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, core.WorkerRootLayouts(true))
+	if err := os.WriteFile(filepath.Join(plan.LaunchRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"old","state":"accepted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan.ExitRecord = &exitRecord
+	target.WorkerRecovery = &plan
+
+	tx, recoveryRx := async.NewWatch(&plan)
+	_, commandsRx := async.NewMpsc[ActorCommand](1)
+	_, retirementRx := async.NewWatch(false)
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, id), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
+	t.Cleanup(a.stopStorage)
+	a.reconnectInterval = time.Hour
+	return a, tx, restarted
+}
+
+// clock puts the last restart and the last probe that long ago.
+func (a *sessionActor) recoveryClock(sinceRestart, sinceProbe time.Duration) {
+	now := time.Now()
+	if !a.restartedAt.IsZero() {
+		a.restartedAt = now.Add(-sinceRestart)
+	}
+	if !a.lastRecoveryProbe.IsZero() {
+		a.lastRecoveryProbe = now.Add(-sinceProbe)
+	}
+}
+
+// Count the actual failing commands. Recovery may still probe a dead worker
+// while dispatch of its pending launch is deferred.
+func TestRecoveryErrorsBackOff(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RECOVERY_ERRORS_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	for _, stage := range []string{"probe", "launch"} {
+		t.Run(stage, func(t *testing.T) {
+			a, tx, restarted := smRecoveryActor(t)
+			dir := t.TempDir()
+			attempts := filepath.Join(dir, "attempts")
+			t.Setenv("MJ_ATTEMPTS", attempts)
+			if stage == "probe" {
+				a.target.WorkerRecovery.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo probe >> "$MJ_ATTEMPTS"; exit 1`}))
+			} else {
+				const wrapper = `#!/bin/sh
+case "$*" in
+ *hel_launch_log*) log=${*#*hel_launch_log=}; echo "${log%%;*}" >> "$MJ_ATTEMPTS"; exit 1 ;;
+ *) exec /bin/sh "$@" ;;
+esac
+`
+				if err := os.WriteFile(filepath.Join(dir, "sh"), []byte(wrapper), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			}
+			var pending string
+			check := func(elapsed time.Duration, want int) {
+				t.Helper()
+				a.recoveryClock(elapsed, elapsed)
+				a.failures = unreachableFailureThreshold - 1
+				if a.tickFailed(NewRelayTransportDead("relay proxy exited")) {
+					t.Fatal("the actor stopped")
+				}
+				data, err := os.ReadFile(attempts)
+				if err != nil {
+					t.Fatalf("read attempts: %v, view: %+v", err, a.viewTx.Borrow().Error)
+				}
+				got := strings.Count(string(data), "\n")
+				if stage == "launch" {
+					intent, err := store.LoadWorkerRestart(core.LeasedRelaySession)
+					if err != nil || intent == nil {
+						t.Fatalf("missing pending launch: %v", err)
+					}
+					if pending == "" {
+						pending = intent.OperationID
+					}
+					got = strings.Count(string(data), core.WorkerLaunchLogName(pending))
+					// A fresh start retries once after checking the fence. Each pending redispatch runs once.
+					want++
+					t.Logf("after %v: %d start commands for pending launch %s", elapsed, got, pending)
+					if intent.OperationID != pending {
+						t.Fatalf("pending launch changed to %s from %s", intent.OperationID, pending)
+					}
+				}
+				if got != want {
+					t.Fatalf("after %v: got %d attempts, want %d, view: %+v", elapsed, got, want, a.viewTx.Borrow().Error)
+				}
+			}
+			check(0, 1)
+			check(time.Minute, 2)
+			check(time.Minute, 2)
+			if stage == "launch" {
+				message := a.viewTx.Borrow().Error.Message
+				if !strings.Contains(message, pendingLaunchCause) || strings.Contains(message, "it stopped after") {
+					t.Fatalf("expected a probe of the pending launch during the wait, got %q", message)
+				}
+			}
+			check(2*time.Minute, 3)
+
+			a.connection = minimalConnection(&RelayClient{protocolVersion: core.RelayProtocolVersion}, core.RelayOperationalState{})
+			a.connection.connectionGeneration = nextConnectionGeneration()
+			a.tickSucceeded(tickSync{})
+			check(time.Minute, 4)
+			check(time.Minute, 5)
+
+			next := *a.target.WorkerRecovery
+			original := next.LivenessProbe
+			next.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo changed >> "$MJ_ATTEMPTS"; exit 1`}))
+			tx.SendReplace(&next)
+			a.applyRecoveryUpdate()
+			a.failures = unreachableFailureThreshold - 1
+			a.tickFailed(NewRelayTransportDead("relay proxy exited"))
+			if data, err := os.ReadFile(attempts); err != nil || !strings.HasSuffix(string(data), "changed\n") {
+				t.Fatalf("changed recovery plan did not run: %v", err)
+			}
+			a.recoveryClock(time.Minute, time.Minute)
+			a.failures = unreachableFailureThreshold - 1
+			if stage == "probe" {
+				a.target.WorkerRecovery.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
+				a.tickFailed(NewRelayTransportDead("relay proxy exited"))
+				if msg := a.viewTx.Borrow().Error.Message; !strings.Contains(msg, "still alive") || a.restartStreak != 0 || a.probeErrorStreak != 0 {
+					t.Fatalf("after alive probe: %q, restart streak %d, probe error streak %d", msg, a.restartStreak, a.probeErrorStreak)
+				}
+				return
+			}
+			a.target.WorkerRecovery.LivenessProbe = original
+			a.tickFailed(NewRelayTransportDead("relay proxy exited"))
+			a.recoveryClock(time.Minute, time.Minute)
+			a.failures = unreachableFailureThreshold - 1
+			if err := os.Remove(filepath.Join(dir, "sh")); err != nil {
+				t.Fatal(err)
+			}
+			logs := &smLockedLog{}
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+			defer slog.SetDefault(previous)
+			a.tickFailed(NewRelayTransportDead("relay proxy exited"))
+			if msg := a.viewTx.Borrow().Error.Message; !strings.Contains(msg, "automatic recovery attempt 2") || logs.count("WARN", "backing off") != 1 {
+				t.Fatalf("expected a warning on the second attempt, got %q", msg)
+			}
+			smEventually(t, 5*time.Second, "fenced worker did not start", func() bool { _, err := os.Stat(restarted); return err == nil })
+		})
+	}
+}
+
 // A worker that dies again after every automatic restart is restarted with a
 // growing wait, measured from the restart, while probes keep their own
 // 60 second cadence: the view names the exit of the worker that stopped last
@@ -381,27 +537,10 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(previous)
 	id := core.LeasedRelaySession
-	directory := t.TempDir()
-	restarted := filepath.Join(directory, "worker-restarted")
-	target := smMissingWorkspaceTarget(t, "", restarted)
-	plan := *target.WorkerRecovery
-	plan.Workspace = nil
+	a, _, restarted := smRecoveryActor(t)
+	plan := a.target.WorkerRecovery
 	exitPath := filepath.Join(plan.LaunchRoot, core.FencedWorkerExitFile)
-	exitRecord := workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, core.WorkerRootLayouts(true))
-	if err := os.WriteFile(filepath.Join(plan.LaunchRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"old","state":"accepted"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	plan.ExitRecord = &exitRecord
-	target.WorkerRecovery = &plan
-
-	_, recoveryRx := async.NewWatch(&plan)
-	_, commandsRx := async.NewMpsc[ActorCommand](1)
-	_, retirementRx := async.NewWatch(false)
-	viewTx := async.NewWatchCell(client.ManagedSessionView{})
-	updates, _ := CoalescedUpdateChannel()
-	a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, id), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
-	defer a.stopStorage()
-	a.reconnectInterval = time.Hour
+	clock := a.recoveryClock
 
 	launch := func() string {
 		intent, err := store.LoadWorkerRestart(id)
@@ -436,16 +575,6 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	stops := func(cause string) {
 		t.Helper()
 		exits(map[string]any{"reason": "worker exited: " + cause + "\nACP bridge stderr: SECRET-TAIL"})
-	}
-	// clock puts the last restart and the last probe that long ago.
-	clock := func(sinceRestart, sinceProbe time.Duration) {
-		now := time.Now()
-		if !a.restartedAt.IsZero() {
-			a.restartedAt = now.Add(-sinceRestart)
-		}
-		if !a.lastRecoveryProbe.IsZero() {
-			a.lastRecoveryProbe = now.Add(-sinceProbe)
-		}
 	}
 	// handshake makes the next failed connects a handshake the worker did
 	// not serve, which allows restarting a live worker.
@@ -517,8 +646,36 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	stops("cause-2")
 	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
 	expect("probe in the second wait", false, []string{"it stopped after 2 automatic restarts in a row without staying up (last cause: worker exited: cause-2), so the next automatic restart comes 2 minutes"}, "cause-1")
-	// A probe that finds the worker alive withdraws the claim that it stopped.
+	// Probe errors back off independently, even past the restart deadline.
 	dead := plan.LivenessProbe
+	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"unknown"}))
+	clock(2*workerRestartCooldown, workerRestartCooldown)
+	start, due := a.restartedAt, a.restartDueAt()
+	checkDeadline := func() {
+		t.Helper()
+		if !a.restartedAt.Equal(start) || !a.restartDueAt().Equal(due) {
+			t.Fatalf("restart interval changed from %v–%v to %v–%v", start, due, a.restartedAt, a.restartDueAt())
+		}
+	}
+	probeError := func(elapsed time.Duration, wait string) {
+		t.Helper()
+		a.lastRecoveryProbe = time.Now().Add(-elapsed)
+		expect("probe error between restarts", false, []string{"retrying in " + wait}, "it stopped")
+		checkDeadline()
+	}
+	probeError(time.Minute, "1 minute")
+	probeError(time.Minute, "2 minutes")
+	a.lastRecoveryProbe = time.Now().Add(-time.Minute)
+	expect("probe skipped during backoff", false, []string{"relay proxy exited"}, "retrying", "it stopped")
+	checkDeadline()
+	probeError(2*time.Minute, "4 minutes")
+	connect()
+	a.tickSucceeded(tickSync{})
+	checkDeadline()
+	if a.probeErrorStreak != 0 {
+		t.Fatalf("probe error streak after reconnect = %d", a.probeErrorStreak)
+	}
+	// A probe that finds the worker alive withdraws the claim that it stopped.
 	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
 	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
 	expect("probe finds the worker alive", false, []string{"still alive"}, "it stopped")
@@ -602,7 +759,7 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	// for the cause the last warning named changes nothing worth a WARN; a new
 	// cause warns again.
 	warned := func() int {
-		return logs.count("WARN", `msg="relay worker stopped again after an automatic restart; backing off"`)
+		return logs.count("WARN", `msg="automatic relay worker recovery needed repeated attempts; backing off"`)
 	}
 	before := warned()
 	// Restarts 2 and 3 of the first streak warned, and restart 2 of the
@@ -618,7 +775,7 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	if got := warned() - before; got != 4 {
 		t.Errorf("restarts 3 to 7 warned %d times, want 4 (not the one at the ceiling)", got)
 	}
-	if got := logs.count("DEBUG", `msg="relay worker stopped again after an automatic restart; staying at backoff ceiling"`); got != 1 {
+	if got := logs.count("DEBUG", `msg="automatic relay worker recovery staying at backoff ceiling"`); got != 1 {
 		t.Errorf("restarts at the ceiling logged at DEBUG %d times, want 1", got)
 	}
 	stops("cause-other")
