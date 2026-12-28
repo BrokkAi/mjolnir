@@ -223,8 +223,23 @@ func (o Operations) ReadSuspendOrigins(executor core.CommandExecutor, sessionID,
 		}
 		return parseSuspendOrigins(output.Stdout, repositories)
 	}
-	script := ProbeHelperSh + suspendReadFileSh +
-		"root=$1; shift\nprobe accepted read_file \"$root/" + core.WorkerSuspendAccepted + "\" && exit 0\ni=0\nfor repository in \"$@\"; do probe \"origin$i\" git -C \"$repository\" config --get remote.origin.url; i=$((i + 1)); done\nexit 0\n"
+	// An empty URL resets the list, so only the last value can decide
+	// presence. Keep its bytes on the host and frame the same marker as
+	// the Windows worker. The dot protects trailing newlines from the shell.
+	// Only Git's newline and the dot remain for an empty value.
+	script := ProbeHelperSh + suspendReadFileSh + `has_origin() {
+    value=$(git -C "$1" config --get remote.origin.url && printf .) || return 1
+    [ "${#value}" -gt 2 ] && printf origin
+}
+root=$1; shift
+probe accepted read_file "$root/` + core.WorkerSuspendAccepted + `" && exit 0
+i=0
+for repository in "$@"; do
+    probe "origin$i" has_origin "$repository"
+    i=$((i + 1))
+done
+exit 0
+`
 	args := []string{"sh", "-c", script, "mj-read-suspend-origins", root}
 	args = append(args, repositories...)
 	command, err := core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, args, purpose)
@@ -257,7 +272,7 @@ func parseSuspendOrigins(stdout []byte, repositories []string) ([]bool, bool, er
 			return nil, false, fmt.Errorf("the origin probe returned no answer for repository %d", index)
 		}
 		delete(probes, fmt.Sprintf("origin%d", index))
-		origins = append(origins, origin.Status == 0 && len(bytes.Trim(origin.Stdout, " \t\n\f\r")) != 0)
+		origins = append(origins, origin.Status == 0 && len(origin.Stdout) != 0)
 	}
 	return origins, true, nil
 }

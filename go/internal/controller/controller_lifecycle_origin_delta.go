@@ -379,21 +379,13 @@ func originDeltaSuspendApplies(controller *Controller, sessionID string, executo
 		git := executorGitForSession(executor, &backend, sessionID)
 		var origins []bool
 		for _, repository := range originPlanRepositories(plan) {
-			// A missing, replaced, or non-repository checkout exits nonzero
-			// (e.g. status 128) here; treat it as having no origin so Suspend
-			// still accepts and reaches its missing-checkout handling, matching
-			// ReadSuspendOrigins on remote targets.
 			output, err := git.Run(repository, &checkpoint.GitCommand{Arguments: core.RemoteURLArgs("origin")})
 			if err != nil {
 				return false, err
 			}
-			hasOrigin := false
-			if output.Status == 0 {
-				urls, err := core.ParseRemoteURLs((*core.CommandOutput)(&output))
-				if err != nil {
-					return false, err
-				}
-				hasOrigin = urls.FetchURL() != nil
+			hasOrigin, err := core.SuspendHasOrigin(output.Status, output.Stdout)
+			if err != nil {
+				return false, err
 			}
 			origins = append(origins, hasOrigin)
 			if !hasOrigin {
