@@ -14,16 +14,20 @@ import (
 )
 
 func TestMigrationLayoutLinks(t *testing.T) {
-	for _, name := range []string{"shared-to-separate", "config-alias", "parent-alias", "separate-to-separate"} {
+	for _, name := range []string{"shared-to-separate", "config-alias", "same-scope-alias", "parent-alias", "separate-to-separate"} {
 		t.Run(name, func(t *testing.T) {
 			w := newTransferWorld(t)
-			const prefs = "projects/preferences.json"
+			prefs := "projects/preferences.json"
 			prefsLink := prefs
 			shared := name != "separate-to-separate"
 			switch name {
-			case "config-alias", "parent-alias":
+			case "config-alias", "same-scope-alias", "parent-alias":
 				w.aConfig = filepath.Join(filepath.Dir(w.aData), "config")
 				requireNoError(t, os.Symlink("data", w.aConfig))
+				if name == "same-scope-alias" {
+					prefs = "preferences.json"
+					requireNoError(t, os.Symlink(prefs, filepath.Join(w.aConfig, "local.json")))
+				}
 				prefsLink = "../data/" + prefs
 				if name == "parent-alias" {
 					requireNoError(t, os.Symlink(".", filepath.Join(filepath.Dir(w.aData), "alias")))
@@ -77,10 +81,12 @@ func TestMigrationLayoutLinks(t *testing.T) {
 			check := func(link, original, leaf, actual, shadow, want string) {
 				t.Helper()
 				target, err := os.Readlink(link)
-				if err != nil || filepath.IsAbs(target) != shared {
+				if err != nil {
+					t.Errorf("readlink %s: %v", link, err)
+				} else if original != "" && filepath.IsAbs(target) != shared {
 					t.Errorf("symlink at %s = %q (%v), want absolute = %t", link, target, err, shared)
 				}
-				if !shared && target != original {
+				if original != "" && !shared && target != original {
 					t.Errorf("link %s changed from %q to %q", link, original, target)
 				}
 				via, err := os.Stat(filepath.Join(link, leaf))
@@ -106,7 +112,17 @@ func TestMigrationLayoutLinks(t *testing.T) {
 					t.Errorf("link through directory alias = %q (%v)", alias, err)
 				}
 			}
-			check(filepath.Join(w.bConfig, "go.json"), prefsLink, "", filepath.Join(root, prefs), filepath.Join(other, prefs), "{}")
+			if name == "same-scope-alias" {
+				actual, shadow := filepath.Join(w.bConfig, prefs), filepath.Join(w.bData, prefs)
+				check(filepath.Join(w.bConfig, "go.json"), "", "", actual, shadow, "{}")
+				local := filepath.Join(w.bConfig, "local.json")
+				check(local, "", "", actual, shadow, "{}")
+				if got, err := os.Readlink(local); err != nil || got != prefs {
+					t.Errorf("local link = %q (%v), want %q", got, err, prefs)
+				}
+			} else {
+				check(filepath.Join(w.bConfig, "go.json"), prefsLink, "", filepath.Join(root, prefs), filepath.Join(other, prefs), "{}")
+			}
 			check(filepath.Join(root, dir), target, "token", filepath.Join(w.bConfig, "other-keys/token"), filepath.Join(w.bData, "other-keys/token"), "credential")
 			if !shared {
 				got, err := core.ConfigLoadFrom(filepath.Join(w.bConfig, "config.toml"))

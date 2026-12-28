@@ -736,31 +736,34 @@ func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath stri
 	return fmt.Errorf("inspect %s: %w", wal, err)
 }
 
-// A relative link between trees that split on B needs B's absolute target.
+// A relative link needs B's absolute target if it crosses trees or returns
+// to its own tree through a source alias that won't exist on B.
 func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, source map[scanKey]sourceEntry, destination HelloAck) FileKindSymlink {
 	if filepath.IsAbs(link.Target) {
 		return link
 	}
 	var other TransferScope
-	var root string
+	var selfRoot, otherRoot string
 	switch key.V0 {
 	case TransferScopeData:
-		other, root = TransferScopeConfig, destination.ConfigDir
+		other, selfRoot, otherRoot = TransferScopeConfig, destination.DataDir, destination.ConfigDir
 	case TransferScopeConfig:
-		other, root = TransferScopeData, destination.DataDir
+		other, selfRoot, otherRoot = TransferScopeData, destination.ConfigDir, destination.DataDir
 	default:
 		return link
 	}
 	base := l.root(key.V0)
 	parent, _ := core.HostPathParent(key.V1)
 	path := core.ResolveParentSteps(core.PathPush(core.PathPush(base, parent), link.Target))
-	suffix, ok := sharedLinkSuffix(path, base, l.root(other))
-	if !ok || suffix == "" {
+	suffix, underBase := sharedLinkSuffix(path, base, l.root(other))
+	if suffix == "" {
 		return link
 	}
 	suffix = filepath.Clean(suffix)
 	if publishesLinkTarget(other, suffix, source) {
-		link.Target = core.PathPush(root, suffix)
+		link.Target = core.PathPush(otherRoot, suffix)
+	} else if !underBase && publishesLinkTarget(key.V0, suffix, source) {
+		link.Target = core.PathPush(selfRoot, suffix)
 	}
 	return link
 }
@@ -768,10 +771,10 @@ func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, sour
 // A parent step through a symlink can return to the shared directory
 // under a third spelling. Identify that ancestor without following the
 // leaf or rewriting the remaining path through directory links.
-func sharedLinkSuffix(path, base, alias string) (string, bool) {
+func sharedLinkSuffix(path, base, alias string) (suffix string, underBase bool) {
 	for _, root := range []string{base, alias} {
 		if suffix, ok := core.StripNormalPrefix(path, root); ok {
-			return suffix, true
+			return suffix, root == base
 		}
 	}
 	root, err := os.Stat(base)
@@ -780,7 +783,8 @@ func sharedLinkSuffix(path, base, alias string) (string, bool) {
 	}
 	for dir, ok := core.HostPathParent(path); ok; dir, ok = core.HostPathParent(dir) {
 		if info, err := os.Stat(dir); err == nil && os.SameFile(root, info) {
-			return core.StripNormalPrefix(path, dir)
+			suffix, _ = core.StripNormalPrefix(path, dir)
+			return suffix, false
 		}
 	}
 	return "", false
