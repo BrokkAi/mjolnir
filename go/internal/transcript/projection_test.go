@@ -4872,3 +4872,23 @@ func TestTheProjectedQueueKeepsTheWorkerQueueOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeReplayRetainsOnlyMatchingReplyWords(t *testing.T) {
+	words := l10n.Msg("Settings")
+	reply := words.English()
+	literal := "\x1b[31mSettings\x1b[0m"
+	var entries []core.ChatEntry
+	for _, text := range []string{reply, literal} {
+		ApplyRuntimeEventToEntries(&entries, 1, nil, core.RuntimeEventElicitationResolved{
+			Action: "accept",
+			Reply:  &text,
+			Words:  &words,
+		})
+	}
+	if entry := entries[0]; entry.Text != reply || entry.Words == nil || entry.Words.In(l10n.For("fr")) != "Paramètres" {
+		t.Fatalf("worded reply = %+v", entry)
+	}
+	if entry := entries[1]; entry.Text != reply || entry.Words != nil {
+		t.Fatalf("literal reply = %+v", entry)
+	}
+}

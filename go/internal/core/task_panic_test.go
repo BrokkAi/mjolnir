@@ -25,37 +25,55 @@ func TestAPanickedTaskLogsTheStackItBeganOn(t *testing.T) {
 		_, err := handle.Join(context.Background())
 		return err
 	}
-	for name, run := range map[string]func() error{
-		"on its own goroutine": func() error { return joined(Spawn(panicInATask)) },
-		"carried once": func() error {
-			return joined(SpawnOffAsyncWorkers(func(context.Context) int { return panicInATask() }))
-		},
-		"carried twice": func() error {
-			return joined(SpawnOffAsyncWorkers(func(context.Context) int {
-				value, _ := BlockOn(func(context.Context) int { return panicInATask() })
-				return value
-			}))
-		},
-		"in a join set": func() error {
-			set := async.NewJoinSet[int]()
-			set.Spawn(context.Background(), func(context.Context) int { return panicInATask() })
-			result, _ := set.JoinNext(context.Background())
-			return result.Err
-		},
-	} {
+	check := func(name, want string, run func() error) {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 			// The error can reach a person, so it carries no stack.
-			if err := run(); err == nil || err.Error() != "task panicked: "+value {
-				t.Fatalf("the task ended with %v", err)
+			if err := run(); err == nil || err.Error() != want {
+				t.Fatalf("the task ended with %v, want %q", err, want)
 			}
 			text := logs.String()
-			if strings.Count(text, "level=ERROR") != 1 || !strings.Contains(text, "core.panicInATask(") {
+			if strings.Count(text, "level=ERROR") != 1 ||
+				!strings.Contains(text, `panic="`+value+`"`) ||
+				!strings.Contains(text, "stack=") ||
+				!strings.Contains(text, "core.panicInATask(") {
 				t.Fatalf("want one ERROR line that names the function that panicked:\n%s", text)
 			}
 		})
 	}
+	const taskError = "task panicked: " + value
+	check("on its own goroutine", taskError, func() error { return joined(Spawn(panicInATask)) })
+	check("carried once", taskError, func() error {
+		return joined(SpawnOffAsyncWorkers(func(context.Context) int { return panicInATask() }))
+	})
+	check("carried twice", taskError, func() error {
+		return joined(SpawnOffAsyncWorkers(func(context.Context) int {
+			value, _ := BlockOn(func(context.Context) int { return panicInATask() })
+			return value
+		}))
+	})
+	check("in a join set", taskError, func() error {
+		set := async.NewJoinSet[int]()
+		set.Spawn(context.Background(), func(context.Context) int { return panicInATask() })
+		result, _ := set.JoinNext(context.Background())
+		return result.Err
+	})
+	check("file read", "read config panicked", func() error {
+		_, err := FileReadOffRuntime(context.Background(), "read config", func() (int, error) {
+			return BlockOn(func(context.Context) int { return panicInATask() })
+		})
+		return err
+	})
+	check("concurrent command", "concurrent command thread panicked: "+value, func() error {
+		group := new(uint32)
+		plan := CommandPlan{Commands: []CommandSpec{
+			{Program: "panic", ParallelGroup: group},
+			{Program: "ok", ParallelGroup: group},
+		}}
+		_, err := plan.ExecuteConcurrent(panickingExecutor{})
+		return err
+	})
 
 	// A process that ends with a carried panic reports the first stack too.
 	t.Setenv("RUST_LIB_BACKTRACE", "0")
@@ -66,4 +84,13 @@ func TestAPanickedTaskLogsTheStackItBeganOn(t *testing.T) {
 		}
 	}()
 	_, _ = BlockOn(func(context.Context) int { return panicInATask() })
+}
+
+type panickingExecutor struct{ CommandExecutor }
+
+func (panickingExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+	if command.Program == "panic" {
+		panicInATask()
+	}
+	return CommandOutput{}, nil
 }

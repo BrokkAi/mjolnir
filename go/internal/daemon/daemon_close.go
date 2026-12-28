@@ -76,12 +76,6 @@ func runSuspendTestHook(ctx context.Context, hook *atomic.Pointer[func(context.C
 	}
 }
 
-// panicAsError is what a recovered panic of a task the caller joins reads as:
-// a failure of that task, never a lost one.
-func panicAsError(recovered any) error {
-	return fmt.Errorf("task panicked: %v", recovered)
-}
-
 func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWorkspaceLease) error {
 	// Every lease is released at once and all of them are waited for; the
 	// first failure in lease order is the answer.
@@ -93,7 +87,7 @@ func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWor
 			defer released.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					failures[index] = panicAsError(recovered)
+					failures[index] = async.PanicAsError(recovered)
 				}
 			}()
 			failures[index] = leases[index].Release(ctx)
@@ -316,7 +310,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 			defer acquiring.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					results[index].err = panicAsError(recovered)
+					results[index].err = async.PanicAsError(recovered)
 				}
 			}()
 			item := batch[index]

@@ -1003,7 +1003,8 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 		// recovery copy, so each one has its own connection.
 		go func() {
 			defer func() {
-				if recovered := recover(); recovered != nil {
+				if recovered := async.CapturePanic(recover()); recovered != nil {
+					slog.Error("suspension task panicked", "session_id", id, "panic", recovered.Error(), "stack", recovered.Stack)
 					results <- finished{name: name, err: l10n.Errorf("a suspension task failed: %s", core.PanicMessage(recovered))}
 				}
 			}()

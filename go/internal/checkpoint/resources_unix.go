@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // StreamResource produces a tar.gz stream of the directory source without
@@ -32,7 +35,8 @@ func StreamResource(source string, consume func(io.Reader) error) error {
 	go func() {
 		var err error
 		defer func() {
-			if recover() != nil {
+			if panicked := async.CapturePanic(recover()); panicked != nil {
+				slog.Error("resource compression thread panicked", "panic", panicked.Error(), "stack", panicked.Stack)
 				err = errors.New("resource compression thread panicked")
 			}
 			// The reader sees the end of the stream however the producer

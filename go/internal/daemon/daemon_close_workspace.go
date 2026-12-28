@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -23,8 +24,9 @@ func pmapSessions(ctx context.Context, ids []string, operation func(context.Cont
 		go func() {
 			// A task that panics is a failure of its session, never a lost one.
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					failure := fmt.Sprintf("session task failed: task panicked: %v", recovered)
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("session task panicked", "session_id", id, "panic", p.Error(), "stack", p.Stack)
+					failure := fmt.Sprintf("session task failed: task panicked: %v", p.Value)
 					failures <- &failure
 				}
 			}()

@@ -275,8 +275,8 @@ func unit(err error) (struct{}, error) { return struct{}{}, err }
 // logTaskPanic is deferred by a task nobody joins: Rust prints the panic of
 // a task whose JoinHandle it dropped, and a Go task would otherwise lose it.
 func logTaskPanic(operation string) {
-	if recovered := recover(); recovered != nil {
-		slog.Error("dashboard background task panicked", "operation", operation, "panic", fmt.Sprint(recovered))
+	if recovered := async.CapturePanic(recover()); recovered != nil {
+		slog.Error("dashboard background task panicked", "operation", operation, "panic", recovered.Error(), "stack", recovered.Stack)
 	}
 }
 
