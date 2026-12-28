@@ -534,6 +534,7 @@ type dashboardContext struct {
 	// draftSaveFailures are retained so quitting cannot erase their notice
 	// before it is read.
 	draftSaveFailures      map[string]string
+	mbxInstalls            []*mbxInstallDestination
 	pendingDraftRecoveries map[string][]pendingDraftRecovery
 	// openingChatSessions: session-manager attachment is asynchronous; an
 	// actor may need to answer from a worker or relay before a chat can be

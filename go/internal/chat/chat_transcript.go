@@ -30,7 +30,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -1023,11 +1022,13 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 	track := &c.groupTrack
 	start := len(c.lines)
 	glyph, label, style := toolRowPresentation(e)
-	title := transcript.ToolDisplayTitle(e.Text)
-	if e.ToolSummary != nil {
-		title = *e.ToolSummary
+	title := entryDisplayParts(e, client.TranscriptRenderModeRich)
+	parts := strings.Split(sanitizeTerminalText(title[0]), "\n")
+	for _, output := range title[1:] {
+		for line := range strings.SplitSeq(output, "\n") {
+			parts = append(parts, line)
+		}
 	}
-	parts := strings.Split(sanitizeTerminalText(title), "\n")
 	if e.EndedAfterInterrupt {
 		parts[len(parts)-1] += ThemeGlyphs().FooterSeparator + label
 	}

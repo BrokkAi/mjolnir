@@ -250,12 +250,20 @@ func enqueueStartupDeliveriesWith(conn Queryer, deliveries []StartupDelivery) ([
 			Scan(&sessionID, &stepJSON, &groupID); err != nil {
 			return nil, err
 		}
-		sameGroup := (groupID == nil) == (delivery.GroupID == nil) && (groupID == nil || *groupID == *delivery.GroupID)
-		if sessionID != delivery.SessionID || stepJSON != delivery.StepJSON || !sameGroup {
-			return nil, wiretypes.StartupPromptIdentityConflict{}
+		if err := delivery.CheckIdentity(sessionID, groupID, stepJSON); err != nil {
+			return nil, err
 		}
 	}
 	return inserted, nil
+}
+
+// CheckIdentity compares the immutable request under a command ID in any phase.
+func (d *StartupDelivery) CheckIdentity(sessionID string, groupID *string, stepJSON string) error {
+	sameGroup := (groupID == nil) == (d.GroupID == nil) && (groupID == nil || *groupID == *d.GroupID)
+	if sessionID != d.SessionID || stepJSON != d.StepJSON || !sameGroup {
+		return wiretypes.StartupPromptIdentityConflict{}
+	}
+	return nil
 }
 
 // LoadStartupDelivery reads a step in any phase, including a settled one.
@@ -377,35 +385,14 @@ func WithdrawStartupPrompt(sessionID, commandID string) (bool, error) {
 	})
 }
 
-// StartupRefusal is what became of a refused step's input.
+// StartupRefusal reports where a refused step's input went.
 type StartupRefusal struct {
-	// Notice is what the conversation is told: where the input went. Its
-	// words are a fixed sentence and never hold the refusal, because every
-	// reader of the conversation sees them. It is nil when the step held no
-	// input to give back, and when a Move's return tells the conversation
-	// once for all its prompts.
+	// Notice is nil when the step held no input to give back.
 	Notice *SessionNotice
-	// InDraft: the input joined the session's draft.
-	InDraft   bool
-	sessionID string
 }
 
-// RefuseStartupPrompt ends an ungrouped prompt that no worker accepted, or a
-// step whose payload cannot be read, and hands its input back. It returns nil
-// when the step was already settled.
-//
-// The input and the end of the row commit together, and the row always ends:
-// input that cannot join the session's draft is saved beside it as a detached
-// draft. An error is therefore a failed write that changed nothing, and the
-// caller can ask again.
-//
-// reason is the English diagnostic that API clients and parent agents read;
-// words is the refusal as a person is told it, worded by each reader. Both
-// can hold a raw diagnostic and are stored only in startup_steps, which only
-// the terminal that queued the prompt reads, through the terminal-operations
-// API. They never reach session_notices: the conversation's notice of a
-// prompt returned to the draft is a fixed sentence, stored in the same
-// transaction so no return goes untold.
+// RefuseStartupPrompt saves the input, its public notice and the private
+// refusal receipt together. It returns nil for an already settled step.
 func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
 	return submitDatabaseWrite("refuse startup prompt", func(connection *Connection) (*StartupRefusal, error) {
 		tx, err := connection.Begin()
@@ -417,21 +404,14 @@ func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*Startup
 		if err != nil {
 			return nil, err
 		}
-		if refusal != nil && refusal.InDraft {
-			notice := l10n.Msg("A queued prompt was refused and returned to your draft.")
-			recorded, err := insertSessionNotice(tx, refusal.sessionID, notice.English(), &notice)
-			if err != nil {
-				return nil, err
-			}
-			refusal.Notice = &recorded
-		}
 		return refusal, tx.Commit()
 	})
 }
 
-// Detached-draft notices stored before the notice became a fixed sentence
-// still carry this format in session_notices and conversation history, and
-// each reader words them from the catalogs, so its translations must stay.
+// Older stored notices still use these translations.
+var _ = l10n.Msg("A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")
+var _ = l10n.Msg("A queued prompt was refused and returned to your draft.")
+var _ = l10n.Msg("A Move did not deliver your queued prompts; they were returned to your draft.")
 var _ = l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "")
 
 func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
@@ -451,26 +431,28 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.
 		_, err := conn.Exec("DELETE FROM startup_steps WHERE command_id=?1", commandID)
 		return nil, err
 	}
-	draft, input, unmerged := mergeRefusedStartupInput(existing, commandID, stepJSON)
-	refusal := &StartupRefusal{sessionID: sessionID, InDraft: unmerged == nil && input != ""}
+	draft, input, damaged := refusedStartupInput(existing, commandID, stepJSON)
+	refusal := &StartupRefusal{}
 	if draft != existing {
 		if _, err := conn.Exec("UPDATE sessions SET draft_input=?2 WHERE session_id=?1", sessionID, draft); err != nil {
 			return nil, err
 		}
 	}
 	phase := "failed"
-	if unmerged != nil {
-		// The detached draft now owns the input. The receipt is dismissed, so
-		// the terminal that queued it does not restore a second copy.
+	if input != "" {
+		// A delayed first terminal save can clear the inherited session
+		// draft. Keep the refused input independently and dismiss its
+		// receipt so the terminal does not restore a second copy.
 		phase = "dismissed"
-		reason = fmt.Sprintf("%s; it was saved as a detached draft because %s", reason, unmerged)
-		words = l10n.Msg("%s; it was saved as a detached draft because %s", words, unmerged.Error())
+		if damaged != nil {
+			reason = fmt.Sprintf("%s; it was saved as a detached draft because %s", reason, damaged)
+			words = l10n.Msg("%s; it was saved as a detached draft because %s", words, damaged.Error())
+		}
 		if _, err := insertDetachedDraft(conn, sessionID, "queued prompt", nil, input, nil); err != nil {
 			return nil, err
 		}
-		// The conversation is told where the input went, never why: unmerged
-		// is a raw diagnostic, which the log and the reason keep.
-		notice := l10n.Msg("A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")
+		// Only the terminal that queued the prompt may see the diagnostic.
+		notice := l10n.Msg("A queued prompt was refused and saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")
 		recorded, err := insertSessionNotice(conn, sessionID, notice.English(), &notice)
 		if err != nil {
 			return nil, err
@@ -487,17 +469,16 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.
 	if _, err := conn.Exec("DELETE FROM startup_steps WHERE command_id=?1 AND "+startupStepIsNoReceipt, commandID); err != nil {
 		return nil, err
 	}
-	if unmerged != nil {
-		slog.Warn("refused startup input could not join the session draft; saved as a detached draft",
-			"session_id", sessionID, "command_id", commandID, "error", unmerged)
+	if damaged != nil {
+		slog.Warn("recovered damaged startup input as a detached draft",
+			"session_id", sessionID, "command_id", commandID, "error", damaged)
 	}
 	return refusal, nil
 }
 
-// mergeRefusedStartupInput adds a refused step's input to the session's
-// draft, which no longer needs its own record of the step. When they cannot be
-// merged it returns why, the draft without that record, and the input alone.
-func mergeRefusedStartupInput(existing, commandID, stepJSON string) (draft, input string, unmerged error) {
+// refusedStartupInput separates the session seed from the refused input.
+// Neither may retain the receipt that would requeue this prompt.
+func refusedStartupInput(existing, commandID, stepJSON string) (draft, input string, damaged error) {
 	if stepJSON == "" {
 		return existing, "", nil
 	}
@@ -526,16 +507,9 @@ func mergeRefusedStartupInput(existing, commandID, stepJSON string) (draft, inpu
 		return draft, "", nil
 	}
 	if prompt.InheritedDraft != nil && *prompt.InheritedDraft == existing {
-		return input, input, nil
+		return "", input, nil
 	}
-	if unreadable != nil {
-		return draft, input, unreadable
-	}
-	merged, err := core.MergeDrafts(draft, input)
-	if err != nil {
-		return draft, input, err
-	}
-	return merged, input, nil
+	return draft, input, unreadable
 }
 
 // startupPromptDraft is a startup prompt's draft: its encoded draft, or its
@@ -555,8 +529,7 @@ func startupPromptDraft(prompt any) (string, bool) {
 }
 
 // refuseFailedMoveStartupPromptsWith returns a failed Move's never-claimed
-// prompts to the draft in the transaction that records the failure, so the
-// draft holds them as soon as the failure can be read.
+// prompts as detached drafts in the transaction that records the failure.
 func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 	operation, err := loadMoveOperationWith(conn, sessionID)
 	if err != nil || operation == nil {
@@ -577,30 +550,14 @@ func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 	return refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, words.English(), words)
 }
 
-// refusePendingMoveStartupPromptsWith returns the Move's pending prompts to
-// the draft. It is the one place that tells the conversation so: each return
-// that puts a prompt in the draft stores one notice in the same transaction,
-// so no return goes untold, and the notice reaches every reader, in their
-// language, once a worker records it. A prompt saved as a detached draft has
-// its own notice instead.
-//
-// Each notice has a fresh ID, not one made from the Move's: a retry keeps the
-// Move's ID, and the relay and transcript would take a reused ID as a line
-// already recorded. Two returns are not merged into one notice here either:
-// delivery records a notice before it deletes the row, so a store that
-// skipped its insert while a row remains would leave a return made in that
-// window, or after a failed delete, untold.
-//
-// The notice names no reason. reason and words may hold the Move's raw
-// diagnostic, which only the terminal that queued the prompt reads; the
-// conversation learns why a Move failed from the Move's own public notice.
+// Each saved prompt gets its own notice, including late arrivals for a
+// retried Move that shares the original operation ID.
 func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string, words l10n.Message) error {
 	pending, err := valuesQueryMap(conn, "SELECT "+startupDeliveryColumns+" FROM startup_steps WHERE session_id=?1 AND group_id IS NULL AND phase='pending' ORDER BY sequence",
 		[]any{sessionID}, scanStartupDeliveryRows)
 	if err != nil {
 		return err
 	}
-	inDraft := false
 	for _, delivery := range pending {
 		// A step that cannot be read names no Move; the drain settles it.
 		step, err := UnmarshalStartupStep([]byte(delivery.StepJSON))
@@ -611,22 +568,15 @@ func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationI
 		if !ok || prompt.MoveOperationID == nil || *prompt.MoveOperationID != moveOperationID {
 			continue
 		}
-		refusal, err := refuseStartupPromptWith(conn, delivery.CommandID, reason, words)
-		if err != nil {
+		if _, err := refuseStartupPromptWith(conn, delivery.CommandID, reason, words); err != nil {
 			return err
 		}
-		inDraft = inDraft || (refusal != nil && refusal.InDraft)
 	}
-	if !inDraft {
-		return nil
-	}
-	notice := l10n.Msg("A Move did not deliver your queued prompts; they were returned to your draft.")
-	_, err = insertSessionNotice(conn, sessionID, notice.English(), &notice)
-	return err
+	return nil
 }
 
 // RefusePendingMoveStartupPrompts returns a failed or cancelled Move's
-// pending prompts to the draft in one transaction. Nothing is left to return
+// pending prompts as detached drafts in one transaction. Nothing is left to return
 // when nothing was queued for the Move or a saved Move failure already
 // returned them.
 func RefusePendingMoveStartupPrompts(sessionID, moveOperationID, reason string, words l10n.Message) error {

@@ -318,16 +318,18 @@ func SaveSubagentSession(session *core.SessionRecord, subagent *core.SubagentRec
 // input in the same transaction. Recovery must never find a newly registered
 // worker without its first brief.
 func RegisterSubagentWithStartup(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool) error {
-	return RegisterSubagentWithStartupAdmitted(session, subagent, startup, reportDir, category, ownEnvironment,
+	_, _, err := RegisterSubagentWithStartupAdmitted(session, subagent, startup, reportDir, category, ownEnvironment,
 		nil, "")
+	return err
 }
 
 // RegisterSubagentWithStartupAdmitted registers the child under
 // core.AdmitRegistration, decided in the same serialized write that consumes
 // the slot, from the latest committed state and this transaction's rows.
 // liveWorkerCap is the most live workers the parent's workspace may have; nil
-// means no cap.
-func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string) error {
+// means no cap. A replay returns the original relation with created=false.
+func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string) (core.SubagentRecord, bool, error) {
+	var existing *core.SubagentRecord
 	sessionCopy := *session
 	subagentCopy := *subagent
 	_, err := submitDatabaseWrite("save_subagent_session", func(*Connection) (unitResult, error) {
@@ -341,6 +343,11 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
+		key := subagentCopy.Kind.RequestKey(subagentCopy.RequestKey)
+		existing, err = lookupSubagentRequest(tx, subagentCopy.ParentSessionID, key)
+		if err != nil || existing != nil {
+			return unitResult{}, err
+		}
 		committed, err := WriterCommittedState()
 		if err != nil {
 			return unitResult{}, err
@@ -430,7 +437,7 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
                  child_session_id, parent_session_id, request_key, record_json
              ) VALUES (?1, ?2, ?3, ?4)`,
 			subagentCopy.ChildSessionID, subagentCopy.ParentSessionID,
-			subagentCopy.Kind.RequestKey(subagentCopy.RequestKey), string(record)); err != nil {
+			key, string(record)); err != nil {
 			return unitResult{}, err
 		}
 		if _, err := enqueueStartupDeliveriesWith(tx, startup); err != nil {
@@ -445,7 +452,13 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 		}
 		return unitResult{}, tx.Commit()
 	})
-	return err
+	if err != nil {
+		return core.SubagentRecord{}, false, err
+	}
+	if existing != nil {
+		return *existing, false, nil
+	}
+	return subagentCopy, true, nil
 }
 
 // liveOracleIDs are parentSessionID's live single-mode oracles, read inside
@@ -1461,8 +1474,12 @@ func LookupSubagentRequest(parentSessionID string, requestKey string) (*core.Sub
 		return nil, err
 	}
 	defer connection.Close()
+	return lookupSubagentRequest(connection, parentSessionID, requestKey)
+}
+
+func lookupSubagentRequest(connection Queryer, parentSessionID, requestKey string) (*core.SubagentRecord, error) {
 	var stored string
-	err = connection.QueryRow(`SELECT record_json FROM subagent_sessions
+	err := connection.QueryRow(`SELECT record_json FROM subagent_sessions
              WHERE parent_session_id = ?1 AND request_key = ?2`, parentSessionID, requestKey).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -1168,4 +1169,222 @@ func TestAReplacedClaudeLoginWithASoonerExpiryIsRenewedWithinARecheckInterval(t 
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+type quotaPanicHandler struct {
+	slog.Handler
+	prefix, message string
+	remaining       int
+	events          chan string
+}
+
+func (h *quotaPanicHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *quotaPanicHandler) Handle(ctx context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, h.message) {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "profile_id" && strings.HasPrefix(a.Value.String(), h.prefix) && h.remaining > 0 {
+				h.remaining--
+				h.events <- a.Value.String()
+				panic("quota poller test")
+			}
+			return true
+		})
+	}
+	if h.Handler.Enabled(ctx, r.Level) {
+		return h.Handler.Handle(ctx, r)
+	}
+	return nil
+}
+
+func panicOnQuotaLog(t *testing.T, message string, count int) *quotaPanicHandler {
+	previous := slog.Default()
+	h := &quotaPanicHandler{
+		Handler:   slog.NewTextHandler(os.Stderr, nil),
+		prefix:    t.Name() + "/",
+		message:   message,
+		remaining: count,
+		events:    make(chan string, count),
+	}
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return h
+}
+
+func (h *quotaPanicHandler) checkPanic(t *testing.T, want string) {
+	t.Helper()
+	synctest.Wait()
+	var got string
+	select {
+	case got = <-h.events:
+	default:
+	}
+	if got != want {
+		t.Fatalf("quota panic for %q, want %q", got, want)
+	}
+}
+
+func TestQuotaPollerRetriesLatestBatchAfterPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := panicOnQuotaLog(t, "using the stored quota report", 2)
+		held := func(id string) wiretypes.ProfileQuota {
+			report := storedReport(h.prefix+id, 60)
+			retryAfter := time.Minute
+			until, next := accounts.RefusedCheckSchedule(core.EpochSeconds(), &retryAfter)
+			report.RateLimitedUntilEpochSeconds = &until
+			report.NextCheckAtEpochSeconds = &next
+			return report
+		}
+		first, last := held("first"), held("last")
+		sibling := storedReport(h.prefix+"sibling", 60)
+		profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{first, last, sibling})
+		checkStored := func(want wiretypes.ProfileQuota) {
+			t.Helper()
+			update, ok, _ := updates.TryRecv()
+			if !ok {
+				t.Fatalf("missing cached report for %q", want.ProfileID)
+			}
+			if got := requireReport(t, update).Report; !reflect.DeepEqual(got, want) {
+				t.Fatalf("cached report %+v, want %+v", got, want)
+			}
+		}
+		profiles.SendReplace(quotaBatch(1, false, first.ProfileID))
+		h.checkPanic(t, first.ProfileID)
+		checkStored(first)
+		time.Sleep(2 * time.Second)
+		profiles.SendReplace(quotaBatch(2, false, first.ProfileID))
+		synctest.Wait()
+		latest := quotaBatch(3, false, last.ProfileID, sibling.ProfileID)
+		latest.ForcedProbes[last.ProfileID] = 1
+		profiles.SendReplace(latest)
+		time.Sleep(3*time.Second - time.Millisecond)
+		h.checkPanic(t, "")
+		time.Sleep(time.Millisecond)
+		h.checkPanic(t, last.ProfileID)
+		checkStored(last)
+		time.Sleep(5*time.Second - time.Millisecond)
+		synctest.Wait()
+		if update, ok, _ := updates.TryRecv(); ok {
+			t.Fatalf("early retry: %+v", update)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		checkStored(sibling)
+		// The stored hold must suppress even the forced probe after recovery.
+		assertQuotaQuiet(t, updates)
+	})
+}
+
+func TestQuotaPollerKeepsProbingAfterRepeatedResultPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := panicOnQuotaLog(t, "could not read the profile's quota", 3)
+		a, b := h.prefix+"unreadable", h.prefix+"healthy"
+		profiles, updates := quotaPollerWithStore(t, nil)
+		for generation := uint64(1); generation <= 3; generation++ {
+			ids := []string{a}
+			if generation >= 2 {
+				ids = append(ids, b)
+			}
+			batch := quotaBatch(generation, false, ids...)
+			// Distinct failures log each time while keeping A's cache identity.
+			failure := fmt.Sprintf("failure %d", generation)
+			batch.Profiles[0].CodexSource = core.CodexQuotaSourceUnreadable{Value: failure}
+			if generation >= 2 {
+				batch.ForcedProbes[a] = generation
+			}
+			if generation == 3 {
+				batch.ForcedProbes[b] = 1
+			}
+			profiles.SendReplace(batch)
+
+			// Allow the retry delay if A finishes before B.
+			time.Sleep(5 * time.Second)
+			h.checkPanic(t, a)
+			var started, failed, healthy bool
+			for {
+				update, ok, _ := updates.TryRecv()
+				if !ok {
+					break
+				}
+				if start, ok := update.(QuotaUpdateRefreshing); ok && slices.Contains(start.ProfileIDs, a) {
+					started = true
+				}
+				if result, ok := update.(QuotaUpdateReport); ok {
+					report := result.Value.Report
+					if report.ProfileID == a && report.Error != nil && strings.Contains(*report.Error, failure) {
+						failed = true
+					}
+					if report.ProfileID == b && report.Error == nil {
+						healthy = true
+					}
+				}
+			}
+			if !started || !failed || (generation >= 2 && !healthy) {
+				t.Errorf("generation %d: fresh probe for A = %t, current error for A = %t, successful report for B = %t", generation, started, failed, healthy)
+			}
+		}
+	})
+}
+
+func TestClosingQuotaWatchInterruptsRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := panicOnQuotaLog(t, "using the stored quota report", 1)
+		id := h.prefix + "cached"
+		profiles, _ := quotaPollerWithStore(t, []wiretypes.ProfileQuota{storedReport(id, 60)})
+		profiles.SendReplace(quotaBatch(1, false, id))
+		h.checkPanic(t, id)
+		profiles.SendReplace(quotaBatch(2, false, id))
+		synctest.Wait()
+		profiles.Close()
+		synctest.Wait()
+		if !profiles.IsClosed() {
+			t.Fatal("watch receivers still running during retry after close")
+		}
+	})
+}
+
+func TestRemovedProfileReportsCredentialChangeEvenWhenLoggingPanics(t *testing.T) {
+	h := panicOnQuotaLog(t, "a quota check finished for a changed profile", 1)
+	directory := t.TempDir()
+	slow, started := hangingCodexProfile(t, directory, h.prefix+"removed")
+	identity := slow.CacheIdentity()
+	healthy := h.prefix + "healthy"
+	profiles, updates := quotaPollerWithStore(t, nil)
+	first := quotaBatch(1, false)
+	first.Profiles = []accounts.QuotaRefreshRequest{slow}
+	profiles.SendReplace(first)
+	requireRefreshing(t, nextQuotaUpdate(t, updates), slow.ProfileID)
+	waitForStarts(t, started, 1)
+
+	// Only the batch that removed slow can produce this report.
+	profiles.SendReplace(quotaBatch(2, false, healthy))
+	requireRefreshing(t, nextQuotaUpdate(t, updates), healthy)
+	if got := nextUpdateReport(t, updates); got != healthy {
+		t.Fatalf("report for %q, want %q", got, healthy)
+	}
+	marker := core.HarnessAuthenticationMarker(slow.Harness, slow.SourceHome)
+	requireNoError(t, os.WriteFile(marker, []byte(`{}`), 0o600))
+	requireNoError(t, os.WriteFile(filepath.Join(directory, "release"), nil, 0o600))
+
+	outcome := requireReport(t, nextQuotaUpdate(t, updates))
+	if outcome.Report.ProfileID != slow.ProfileID || outcome.CacheIdentity != identity || !outcome.CredentialsChanged {
+		t.Fatalf("expected a credential change for the original profile, got %+v", outcome)
+	}
+	requireFinished(t, nextQuotaUpdate(t, updates), 1)
+	requireFinished(t, nextQuotaUpdate(t, updates), 2)
+	select {
+	case got := <-h.events:
+		if got != slow.ProfileID {
+			t.Fatalf("quota panic for %q, want %q", got, slow.ProfileID)
+		}
+	default:
+		t.Fatal("the changed-profile diagnostic did not panic")
+	}
+
+	profiles.SendReplace(quotaBatch(3, true, healthy))
+	requireRefreshing(t, nextQuotaUpdate(t, updates), healthy)
+	if report := requireReport(t, nextQuotaUpdate(t, updates)).Report; report.ProfileID != healthy || report.Error != nil {
+		t.Fatalf("expected a successful refresh for %q, got %+v", healthy, report)
+	}
+	requireFinished(t, nextQuotaUpdate(t, updates), 3)
 }

@@ -325,26 +325,6 @@ func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessio
 	return captured.Value, captured.Err
 }
 
-func applyWorkerRecoveryUpdate(workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan], target *sessiontypes.RelaySessionTarget, storageWait **string, lastRecoveryProbe *time.Time, schedule *syncSchedule, viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender) bool {
-	next := workerRecovery.BorrowAndUpdate()
-	if workerRecoveryPlanEqual(target.WorkerRecovery, next) {
-		return false
-	}
-	target.WorkerRecovery = next
-	hadProbe := !lastRecoveryProbe.IsZero()
-	*lastRecoveryProbe = time.Time{}
-	current := viewTx.Borrow()
-	targetMissing := current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
-	if *storageWait != nil || targetMissing || hadProbe {
-		*storageWait = nil
-		if targetMissing {
-			PublishView(target.SessionID, client.ManagedSessionView{Snapshot: current.Snapshot}, viewTx, updates)
-		}
-		schedule.noLaterThan(0)
-	}
-	return true
-}
-
 // workerRecoveryPlanEqual is Rust's `Option<WorkerRecoveryPlan>` equality.
 func workerRecoveryPlanEqual(left, right *sessiontypes.WorkerRecoveryPlan) bool {
 	if left == right {
@@ -466,26 +446,20 @@ type sessionActor struct {
 	storeFailures    uint32
 	harnessReadiness HarnessStartupWatch
 	nextCPURead      time.Time
-	// lastRecoveryProbe is the zero time when no probe ran. Probes are at
-	// least workerRestartCooldown apart; restarts back off separately.
+	// A failed probe backs off the probe itself. After a start command,
+	// probes still read exit evidence while the next launch waits.
 	lastRecoveryProbe time.Time
-	// restartStreak counts the automatic restarts in a row that the worker
-	// did not outlive, and sets how long after the last one (restartedAt)
-	// the next may launch. The actor owns it: recoverWorker raises it, and
-	// tickSucceeded clears it once the worker has stayed reachable for that
-	// whole wait. failures counts connect failures and is a separate fact.
-	restartStreak uint32
-	restartedAt   time.Time
+	probeErrorStreak  uint32
+	launch            launchBackoff
 	// reachableSince is when the first sync on the connection with
 	// generation reachableGeneration succeeded. Only tickSucceeded writes
 	// them: a connection with another generation is another contact, however
 	// the last one was lost, so it starts the clock again.
 	reachableGeneration uint64
 	reachableSince      time.Time
-	// lastExit is the client-safe cause a probe read for the worker that
-	// stopped after the latest restart. Nil while no probe has found the
-	// current launch stopped; "" when it left no exit record.
-	lastExit *string
+	// The last probe's client-safe exit cause or recovery failure and wait.
+	// Keep it visible between probes while the actor retries the connection.
+	recoveryDetail string
 	// lastBackoffWarnExit is the cause the last "backing off" WARN named. At
 	// the ceiling a restart for the same cause changes nothing worth a WARN.
 	lastBackoffWarnExit     string
@@ -675,7 +649,27 @@ func (a *sessionActor) connectionGeneration() uint64 {
 }
 
 func (a *sessionActor) applyRecoveryUpdate() bool {
-	return applyWorkerRecoveryUpdate(a.workerRecovery, &a.target, &a.storageWait, &a.lastRecoveryProbe, &a.schedule, a.viewTx, a.updates)
+	next := a.workerRecovery.BorrowAndUpdate()
+	if workerRecoveryPlanEqual(a.target.WorkerRecovery, next) {
+		return false
+	}
+	a.target.WorkerRecovery = next
+	hadProbe := !a.lastRecoveryProbe.IsZero()
+	a.lastRecoveryProbe = time.Time{}
+	a.probeErrorStreak = 0
+	a.recoveryDetail = ""
+	a.launch.changePlan()
+
+	current := a.viewTx.Borrow()
+	targetMissing := current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
+	if a.storageWait != nil || targetMissing || hadProbe {
+		a.storageWait = nil
+		if targetMissing {
+			PublishView(a.target.SessionID, client.ManagedSessionView{Snapshot: current.Snapshot}, a.viewTx, a.updates)
+		}
+		a.schedule.noLaterThan(0)
+	}
+	return true
 }
 
 // publishConnected publishes snapshot as a live view of the connection. During
@@ -1578,9 +1572,6 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 	a.recoverAfterParkRefusal = false
 	a.failures = 0
 	a.recoveryWaiting = nil
-	// The worker answers, so whatever a probe found about a stopped launch
-	// is out of date. The streak waits for uptime below.
-	a.lastExit = nil
 	// The worker has answered on one connection for the whole wait its last
 	// restart earned, so it stays up. The first sync on a connection, or one
 	// inside that wait, proves nothing: a worker that connects and then dies
@@ -1590,7 +1581,7 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 	case generation == 0:
 	case generation != a.reachableGeneration:
 		a.reachableGeneration, a.reachableSince = generation, now
-	case a.restartStreak > 0 && now.Sub(a.reachableSince) >= a.restartCooldown():
+	case a.launch.attempted.count > 0 && now.Sub(a.reachableSince) >= a.restartCooldown():
 		a.clearRestartStreak()
 	}
 	var cause string
@@ -1712,6 +1703,14 @@ func (a *sessionActor) syncFailed(err error) bool {
 // the store works again: a submission's catch-up skips the read of the worker's
 // restart. The view is current again even when the worker had nothing new.
 func (a *sessionActor) syncCompleted() {
+	// A complete sync, including one requested by a command, proves the
+	// worker answers. Only tickSucceeded measures sustained uptime.
+	a.launch.confirm()
+	a.recoveryDetail = ""
+	if a.probeErrorStreak > 0 {
+		a.probeErrorStreak = 0
+		a.lastRecoveryProbe = time.Time{}
+	}
 	if a.storeFailures == 0 {
 		return
 	}
@@ -1775,7 +1774,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	if deterministic {
 		// The worker answered this sync, so a cause recorded for a stopped
 		// launch is no longer true.
-		a.lastExit = nil
+		a.recoveryDetail = ""
 	}
 	if !a.unreachable {
 		a.unreachable = true
@@ -1817,11 +1816,8 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		switch {
 		case storageFull:
 			detail = storageWaitDetail(problem)
-		case recoveryEligible && a.target.WorkerRecovery != nil && a.restartStreak > 0 && a.lastExit != nil:
-			// A probe found the current launch stopped, and recovery still
-			// acts on this failure. Later probes only update the cause; the
-			// sentence stays.
-			detail += "; " + a.restartHistory()
+		case recoveryEligible && a.target.WorkerRecovery != nil && a.recoveryDetail != "":
+			detail += "; " + a.recoveryDetail
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
 		}
@@ -1884,47 +1880,90 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 // recoveryProbeCooledDown is whether the last worker liveness probe is old
 // enough to run another, or a restart the last probe deferred is now due.
 func (a *sessionActor) recoveryProbeCooledDown() bool {
-	if a.lastRecoveryProbe.IsZero() || time.Since(a.lastRecoveryProbe) >= workerRestartCooldown {
+	// The same curve starts at the ordinary probe interval for streak zero.
+	if a.lastRecoveryProbe.IsZero() || time.Since(a.lastRecoveryProbe) >= restartCooldownFor(a.probeErrorStreak) {
 		return true
 	}
-	return a.restartStreak > 0 && a.lastRecoveryProbe.Before(a.restartDueAt()) && a.restartDue()
+	return a.probeErrorStreak == 0 && a.launch.attempted.count > 0 && a.lastRecoveryProbe.Before(a.restartDueAt()) && a.restartDue()
 }
 
-// restartCooldown is how long after a restart the next may launch: the base
-// cooldown, doubled for each restart in a row the worker did not outlive.
+// restartCooldown doubles for each automatic launch attempt.
 func (a *sessionActor) restartCooldown() time.Duration {
-	return restartCooldownFor(a.restartStreak)
+	return restartCooldownFor(uint32(a.launch.attempted.count))
 }
 
-// restartCooldownFor is the wait after the streak-th restart in a row.
+// restartCooldownFor is the wait after the streak-th attempt in a row.
 func restartCooldownFor(streak uint32) time.Duration {
 	return backoff(workerRestartCooldown, max(streak, 1)-1, workerRestartBackoffCeiling)
 }
 
 func (a *sessionActor) restartDueAt() time.Time {
-	return a.restartedAt.Add(a.restartCooldown())
+	return a.launch.attempted.at.Add(a.restartCooldown())
 }
 
 // restartDue is whether recovery may launch a replacement now.
 func (a *sessionActor) restartDue() bool {
-	return a.restartStreak == 0 || !time.Now().Before(a.restartDueAt())
+	return a.launch.attempted.count == 0 || !time.Now().Before(a.restartDueAt())
+}
+
+// A plan change discards unconfirmed starts. The confirmed count and
+// the time it was earned must move together to preserve its deadline.
+type backoffStreak struct {
+	count int
+	at    time.Time
+}
+
+func (s *backoffStreak) advance(at time.Time) {
+	s.count++
+	s.at = at
+}
+
+type launchBackoff struct {
+	attempted, confirmed backoffStreak
+	launchPendingConfirm bool
+}
+
+func (l *launchBackoff) record(acknowledged bool) {
+	l.attempted.advance(time.Now())
+	l.launchPendingConfirm = true
+	if acknowledged {
+		l.confirm()
+	}
+}
+
+// A sync after a lost acknowledgement confirms only the latest attempt.
+// Its cooldown runs from dispatch, however late the worker answered.
+func (l *launchBackoff) confirm() {
+	if l.launchPendingConfirm {
+		l.confirmed.advance(l.attempted.at)
+		l.launchPendingConfirm = false
+	}
+}
+
+func (l *launchBackoff) changePlan() {
+	l.attempted = l.confirmed
+	l.launchPendingConfirm = false
 }
 
 func (a *sessionActor) clearRestartStreak() {
-	a.restartStreak, a.restartedAt, a.lastExit, a.lastBackoffWarnExit = 0, time.Time{}, nil, ""
+	a.launch = launchBackoff{}
+	a.probeErrorStreak = 0
+	a.lastBackoffWarnExit = ""
+	a.recoveryDetail = ""
 }
 
-// restartHistory is the sentence that says the worker keeps stopping after
-// automatic restarts, and why, once a probe has found the current launch
-// stopped (restartStreak > 0 and lastExit set). The text changes only when
-// the cause or the streak does, so repeating the view changes nothing.
-func (a *sessionActor) restartHistory() string {
+// restartHistory describes a launch a probe found stopped. An unsuccessful
+// attempt alone is no evidence the worker ever ran.
+func (a *sessionActor) restartHistory(exit string) string {
+	if a.launch.confirmed.count != a.launch.attempted.count {
+		return fmt.Sprintf("automatic recovery will retry %s after the last attempt (%s)", restartWaitText(a.restartCooldown()), restartCause(exit))
+	}
 	times := "an automatic restart"
-	if a.restartStreak > 1 {
-		times = fmt.Sprintf("%d automatic restarts in a row", a.restartStreak)
+	if a.launch.attempted.count > 1 {
+		times = fmt.Sprintf("%d automatic restarts in a row", a.launch.attempted.count)
 	}
 	return fmt.Sprintf("it stopped after %s without staying up (%s), so the next automatic restart comes %s after the last one",
-		times, restartCause(*a.lastExit), restartWaitText(a.restartCooldown()))
+		times, restartCause(exit), restartWaitText(a.restartCooldown()))
 }
 
 // restartCause words a cause a probe read for a stopped worker.
@@ -1995,6 +2034,25 @@ func saturatingAddU32(value, add uint32) uint32 {
 	return value + add
 }
 
+// A failed start command can still leave a confirmed launch. Retain
+// both the confirmation for a plan change and the error for the view.
+func (a *sessionActor) recordRecoveryFailure(err error) time.Duration {
+	var wait time.Duration
+	step := "automatic relay worker recovery"
+	if startErr := workerStartFailure(err); startErr != nil {
+		a.probeErrorStreak = 0
+		a.launch.record(startErr.Accepted)
+		wait = a.restartCooldown()
+		step = "the relay worker start command"
+	} else {
+		a.probeErrorStreak = saturatingAddU32(a.probeErrorStreak, 1)
+		a.lastRecoveryProbe = time.Now()
+		wait = restartCooldownFor(a.probeErrorStreak)
+	}
+	a.recoveryDetail = fmt.Sprintf("%s failed: %v; next automatic recovery retry %s after the last attempt", step, err, restartWaitText(wait))
+	return wait
+}
+
 // recoverWorker probes the unreachable worker and restarts it when it is
 // proved dead (or, when the failure allows, unresponsive), and publishes what
 // it found.
@@ -2012,12 +2070,12 @@ func (a *sessionActor) recoverWorker(cause error) {
 		offer, _ = a.updates.DeadWorkerPark.Get()
 	}
 	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, a.restartDue(), &id, offer)
-	// Only a probe that defers a restart says the current launch stopped;
-	// any other answer withdraws an earlier one.
-	a.lastExit = nil
+	// This result supersedes any cause the previous probe found.
+	a.recoveryDetail = ""
 	if err != nil {
-		slog.Debug("automatic relay worker recovery failed safely", "session_id", id, "error", err.Error())
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; could not confirm the relay worker was dead, so it was not restarted: %v", cause, err)))
+		wait := a.recordRecoveryFailure(err)
+		slog.Debug("automatic relay worker recovery failed", "session_id", id, "error", err, "retry_after", wait)
+		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, a.recoveryDetail)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 		return
 	}
@@ -2031,33 +2089,35 @@ func (a *sessionActor) recoverWorker(cause error) {
 	case WorkerRecoveryOutcomeKindRestartedDead, WorkerRecoveryOutcomeKindRestartedUnresponsive, WorkerRecoveryOutcomeKindRedispatchedPending:
 		a.recoverAfterParkRefusal = false
 		a.failures = 0
-		a.restartStreak = saturatingAddU32(a.restartStreak, 1)
-		// The replacement has not stopped yet: nothing is known about it.
-		a.restartedAt = time.Now()
+		a.launch.record(true)
 		recovery := "confirmed the relay worker was dead and restarted it"
 		if outcome.Kind == WorkerRecoveryOutcomeKindRestartedUnresponsive {
 			recovery = "the relay worker was alive but not serving handshakes, so it was restarted"
 		} else if outcome.Kind == WorkerRecoveryOutcomeKindRedispatchedPending {
 			recovery = "the worker had not accepted its launch, so it was started again"
 		}
-		if a.restartStreak > 1 {
-			recovery += fmt.Sprintf("; automatic restart %d in a row (%s); if it stops again, the next automatic restart comes %s after this one",
-				a.restartStreak, restartCause(outcome.ExitCause), restartWaitText(a.restartCooldown()))
+		if a.launch.attempted.count > 1 {
 			cooldown := a.restartCooldown()
-			if a.restartStreak == 2 || cooldown > restartCooldownFor(a.restartStreak-1) || outcome.ExitCause != a.lastBackoffWarnExit {
+			attempt := fmt.Sprintf("automatic recovery attempt %d", a.launch.attempted.count)
+			if a.launch.confirmed.count == a.launch.attempted.count {
+				attempt = fmt.Sprintf("automatic restart %d in a row", a.launch.attempted.count)
+			}
+			recovery += fmt.Sprintf("; %s (%s); if it stops again, the next automatic restart comes %s after this one",
+				attempt, restartCause(outcome.ExitCause), restartWaitText(cooldown))
+			if cooldown > restartCooldownFor(uint32(a.launch.attempted.count-1)) || outcome.ExitCause != a.lastBackoffWarnExit {
 				a.lastBackoffWarnExit = outcome.ExitCause
-				slog.Warn("relay worker stopped again after an automatic restart; backing off", "session_id", id, "restarts", a.restartStreak, "next_restart_after", cooldown, "exit", outcome.ExitCause)
+				slog.Warn("automatic relay worker recovery needed repeated attempts; backing off", "session_id", id, "attempts", a.launch.attempted.count, "restarts", a.launch.confirmed.count, "next_restart_after", cooldown, "exit", outcome.ExitCause)
 			} else {
-				slog.Debug("relay worker stopped again after an automatic restart; staying at backoff ceiling", "session_id", id, "restarts", a.restartStreak, "next_restart_after", cooldown, "exit", outcome.ExitCause)
+				slog.Debug("automatic relay worker recovery staying at backoff ceiling", "session_id", id, "attempts", a.launch.attempted.count, "restarts", a.launch.confirmed.count, "next_restart_after", cooldown, "exit", outcome.ExitCause)
 			}
 		}
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, recovery)))
 		a.schedule.after(a.reconnectDelayBase())
 	case WorkerRecoveryOutcomeKindRestartDeferred:
 		exit := outcome.ExitCause
-		a.lastExit = &exit
-		slog.Debug("relay worker needs a restart; waiting for the restart backoff", "session_id", id, "restarts", a.restartStreak, "exit", exit)
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, a.restartHistory())))
+		a.recoveryDetail = a.restartHistory(exit)
+		slog.Debug("relay worker needs a restart; waiting for the restart backoff", "session_id", id, "restarts", a.launch.confirmed.count, "exit", exit)
+		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, a.recoveryDetail)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindHarnessStartupFailed:
 		// Committed Error removes this actor from the desired targets.
@@ -2117,6 +2177,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 		} else {
 			a.publishFailure(failure)
 		}
+	}
+	// Refusal, suppression and a park offer clear the probe timestamp.
+	// Only a completed probe ends a run of probe errors.
+	if !a.lastRecoveryProbe.IsZero() {
+		a.probeErrorStreak = 0
 	}
 }
 

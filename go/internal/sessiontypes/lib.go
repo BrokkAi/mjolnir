@@ -224,6 +224,10 @@ func (r LifecycleFailureReason) Error() string { return r.String() }
 const UnsealedMoveSourceRemedy = "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session."
 
 type RegisterSubagentRequest struct {
+	// Placement is a tentative local quota reservation. Only the writer of
+	// a new registration commits it. The caller releases it on return.
+	Placement core.ReviewReservationCommit `json:"-"`
+
 	ReplacesOracle      string            `json:"replaces_oracle,omitempty"`
 	ExpectedHarness     *core.HarnessKind `json:"expected_harness,omitempty"`
 	SpawnWorktree       *core.SpawnWorktree
