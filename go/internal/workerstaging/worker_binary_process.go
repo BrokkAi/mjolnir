@@ -804,7 +804,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	// A committed Move can supersede the proposed settings during
 	// publication. A retry may have missed the publication acknowledgement.
 	if record.IncludedReloadID != "" && (retry || record.IncludedReloadID != previousReload) {
-		files, err := targets.OperationsFor(locator, ControlWorker{}).ReadSuspendRecords(executor, id, workerRoot, []string{core.FencedWorkerSettingsFile}, "read committed Move settings")
+		files, err := targets.OperationsFor(locator, ControlWorker{}).ReadSuspendRecords(executor, id, workerRoot, []string{core.CurrentWorkerSettingsName(true)}, "read committed Move settings")
 		if err != nil {
 			return err
 		}
