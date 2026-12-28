@@ -3058,8 +3058,8 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 				if build, err := client.BuildIdentityParse(identity.BuildVersion); err == nil {
 					daemonBuild = build.Describe()
 				}
-				printReportLine(l10n.F("This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.",
-					daemonBuild, client.ThisBuild().Describe()))
+				printReportLine(l10n.F("This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `%s` from this build.",
+					daemonBuild, client.ThisBuild().Describe(), core.MjCommand("daemon restart")))
 			}
 		}
 		if daemon.ProtocolVersion() != client.ProtocolVersion {

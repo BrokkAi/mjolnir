@@ -1341,6 +1341,7 @@ func TestARestartThatCannotIdentifyTheDaemonSucceedsWithoutTheGuarantee(t *testi
 
 // Hard-won: ef16209e: restart reported success after another client relaunched the old executable.
 func TestARestartOntoAnotherBuildFailsAndNamesBothBuilds(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "")
 	identity := testDaemonIdentity("1.0.0+" + strings.Repeat("b", 40))
 	_, err := restartVerdict(99, &identity, pointer(false))
 	if err == nil {
@@ -1349,6 +1350,25 @@ func TestARestartOntoAnotherBuildFailsAndNamesBothBuilds(t *testing.T) {
 	for _, wanted := range []string{"99", "1.0.0+bbbbbbbb", "not this build", "mj daemon restart"} {
 		if !strings.Contains(err.Error(), wanted) {
 			t.Fatalf("%q lacks %q", err, wanted)
+		}
+	}
+}
+
+func TestDaemonRecoveryCommandsNameTheInstance(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	identity := testDaemonIdentity("1.0.0")
+	_, err := restartVerdict(99, &identity, pointer(false))
+	if err == nil || !strings.Contains(err.Error(), "`mj --instance=-work daemon restart`") {
+		t.Errorf("restart guidance = %v", err)
+	}
+	cause := errors.New("unreadable owner")
+	unreadable := unreadableContainerOwnerError(cause)
+	if !errors.Is(unreadable, cause) {
+		t.Errorf("lost cause in %v", unreadable)
+	}
+	for _, reason := range []string{missingContainerOwnerReason(nil), unreadable.Error()} {
+		if !strings.Contains(reason, "`mj --instance=-work daemon stop --force`") {
+			t.Errorf("stop guidance = %q", reason)
 		}
 	}
 }
