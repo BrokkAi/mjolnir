@@ -692,15 +692,20 @@ func (g SystemGit) runsHere() (context.Context, bool) {
 	return g.Context, true
 }
 
+func localGitContext(runner GitCommandRunner) (context.Context, bool) {
+	if local, ok := runner.(localGitRunner); ok {
+		return local.runsHere()
+	}
+	return nil, false
+}
+
 // ReadGitRepositoryAbsence reads a failed Git command that runner ran in
 // directory. Only a runner whose Git runs on this computer has the directory
 // checked for a .git that Git skipped (core.ReadLocalGitRepositoryAbsence);
 // any other runner's output is read alone.
 func ReadGitRepositoryAbsence(runner GitCommandRunner, directory string, status int, stderr []byte) (core.GitRepositoryAbsence, error) {
-	if local, ok := runner.(localGitRunner); ok {
-		if ctx, here := local.runsHere(); here {
-			return core.ReadLocalGitRepositoryAbsence(ctx, directory, status, stderr)
-		}
+	if ctx, here := localGitContext(runner); here {
+		return core.ReadLocalGitRepositoryAbsence(ctx, directory, status, stderr)
 	}
 	return core.ReadGitRepositoryAbsence(status, stderr), nil
 }
@@ -714,11 +719,7 @@ func ReadGitRepositoryAbsence(runner GitCommandRunner, directory string, status 
 // reads. Its own error is returned with its value, so a read left behind
 // fails quietly.
 func LocalFileRead[T any](runner GitCommandRunner, name string, read func() (T, error)) (T, error) {
-	local, ok := runner.(localGitRunner)
-	if !ok {
-		return read()
-	}
-	ctx, here := local.runsHere()
+	ctx, here := localGitContext(runner)
 	if !here || ctx.Done() == nil {
 		return read()
 	}
@@ -864,6 +865,10 @@ func (f *frozenCheckout) command(repository string, command *GitCommand) *GitCom
 	prepared := *command
 	prepared.Env = append(slices.Clone(command.Env), [2]string{"GIT_INDEX_FILE", f.index.path}, [2]string{"GIT_OPTIONAL_LOCKS", "0"})
 	return &prepared
+}
+
+func (f *frozenCheckout) runsHere() (context.Context, bool) {
+	return localGitContext(f.inner)
 }
 
 func (f *frozenCheckout) Run(repository string, command *GitCommand) (GitOutput, error) {

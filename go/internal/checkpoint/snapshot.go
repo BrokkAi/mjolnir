@@ -1031,10 +1031,7 @@ type captureGit struct {
 }
 
 func (g captureGit) runsHere() (context.Context, bool) {
-	if local, ok := g.inner.(localGitRunner); ok {
-		return local.runsHere()
-	}
-	return nil, false
+	return localGitContext(g.inner)
 }
 
 func newCaptureGit(inner GitCommandRunner) captureGit {
@@ -1653,41 +1650,29 @@ func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, erro
 		commit, err := gitText(runner, checkout, []string{"rev-parse", "--verify", "HEAD"})
 		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: commit}, err
 	}
-	commit, err := resolveHead(runner, checkout, name)
-	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name, Commit: commit}, err
-}
-
-// headOID is the commit HEAD names, or "" when HEAD is unborn: it names a
-// branch that has no commit, as after `git init` or `git switch --orphan`.
-func headOID(runner GitCommandRunner, checkout string) (string, error) {
-	return resolveHead(runner, checkout, "HEAD")
-}
-
-func resolveHead(runner GitCommandRunner, checkout, name string) (string, error) {
-	output, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", name}, nil)
+	// rev-parse guesses other namespaces even for a full name. Ask for
+	// refs under this name instead. Git sorts the exact match before any
+	// descendants, which can exist when the branch itself is unborn.
+	listed, err := gitBytesOwned(runner, checkout, []string{
+		"for-each-ref", "--count=1", "--format=%(refname) %(objectname)", "--", name,
+	}, "resolve symbolic HEAD")
 	if err != nil {
-		return "", err
+		return SnapshotHead{}, err
 	}
-	switch output.Status {
-	case 0:
-		return trimOutput(output.Stdout, "decode the HEAD commit id")
-	case 1:
-		// Git answers the same for a branch whose ref is damaged, but refuses
-		// to name that branch. The name stays bytes: it need not be UTF-8,
-		// and a caller that records it refuses it by name (#3418).
-		if name == "HEAD" {
-			output, err := gitBytesOwned(runner, checkout, []string{"symbolic-ref", "HEAD"}, "read symbolic HEAD")
-			if err != nil {
-				return "", err
-			}
-			name = core.GitOutputLine(string(output))
-		}
-		if !strings.HasPrefix(name, "refs/heads/") {
-			return "", fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
-		}
-		return "", nil
+	head := SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name}
+	if commit, found := strings.CutPrefix(core.GitOutputLine(string(listed)), name+" "); found {
+		head.Commit = commit
+	} else if !strings.HasPrefix(name, "refs/heads/") {
+		return SnapshotHead{}, fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
 	}
-	return "", gitFailure("read HEAD", &output)
+	return head, nil
+}
+
+// headOID is the commit HEAD names, or "" when HEAD is unborn. Only a
+// caller recording the branch name needs to validate it as UTF-8.
+func headOID(runner GitCommandRunner, checkout string) (string, error) {
+	head, err := readHeadBytes(runner, checkout)
+	return head.Commit, err
 }
 
 // HeadCommit is the commit HEAD names, or emptyCommit when HEAD is unborn, for

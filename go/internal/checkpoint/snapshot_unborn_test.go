@@ -340,3 +340,28 @@ func TestASubmoduleWhoseBranchHasNoCommitIsRefusedByName(t *testing.T) {
 		})
 	}
 }
+
+// Hard-won: #2316. Revision lookup can resolve refs/heads/main through
+// refs/tags/refs/heads/main when the checked-out branch has no commit.
+func TestCloneCaptureUnbornBranchBesideTagNamedLikeFullRef(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	git(lab.source, "update-ref", "refs/tags/refs/heads/main", lab.base)
+	git(lab.source, "update-ref", "-d", "refs/heads/main")
+	snapshot, err := CollectGitSnapshot(SystemGit{}, lab.source, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := snapshot.Metadata
+	if meta.Branch == nil || *meta.Branch != "main" {
+		t.Fatal("the archive lost the main branch")
+	}
+	if meta.HeadCommit != "" {
+		t.Fatalf("want unborn main, got commit %q", meta.HeadCommit)
+	}
+	if len(snapshot.StagedPatch) == 0 {
+		t.Fatal("no staged files against the empty tree")
+	}
+}
