@@ -1821,3 +1821,32 @@ func TestProjectMemorySeedRootUsesTargetPathSyntax(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerOverrideStatFailure(t *testing.T) {
+	const isolated = "MJ_TEST_WORKER_OVERRIDE_STAT"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := filepath.Join(t.TempDir(), strings.Repeat("w", 300))
+	t.Setenv("MJ_WORKER_BINARY", path)
+	_, statErr := os.Stat(path)
+	if statErr == nil || errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected a stat failure for an oversized filename, got %v", statErr)
+	}
+	if err := PinWorkerBinarySources(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PinnedWorkerBinarySources.Get().Resolve(rustArch(), WorkerBinaryRequirementLocalHost)
+	if err == nil || !strings.Contains(err.Error(), statErr.Error()) {
+		t.Errorf("startup lost the override stat failure: %v", err)
+	}
+	for _, pin := range []bool{false, true} {
+		_, err := resolveWorkerSource(t.Context(), rustArch(), WorkerBinaryRequirementLocalHost, pin)
+		var missing *WorkerSourceError
+		var pathErr *os.PathError
+		if errors.As(err, &missing) || !errors.As(err, &pathErr) || pathErr.Path != path {
+			t.Errorf("pin=%v: expected override stat failure, got %v", pin, err)
+		}
+	}
+}

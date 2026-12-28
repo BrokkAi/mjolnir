@@ -71,27 +71,26 @@ func TemplateArchitecture(template core.TargetTemplate) (string, bool) {
 	return "", false
 }
 
-// PreflightArchitectures is the architectures a resume must be able to
-// serve, knowing only the configured template. Provisioning learns the real
-// answer by running `uname -m` on the live target; a resume has no target
-// yet, so this uses what is knowable without one: an architecture the
-// template names, else the controller's own architecture for a target that
-// runs on this machine, else either Linux architecture for a remote target.
+// PreflightArchitectures lists possible worker architectures before a live
+// target can report its platform. Any one available worker suffices.
 func PreflightArchitectures(template core.TargetTemplate) []string {
 	if arch, ok := TemplateArchitecture(template); ok {
 		return []string{arch}
 	}
+	arches := []string{"x86_64", "aarch64"}
 	switch template.(type) {
-	case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker,
-		core.TargetTemplateAppleContainer:
+	case core.TargetTemplateLocalBare:
 		return []string{rustArch()}
-	case core.TargetTemplateSshAppleContainer:
-		// Apple container runs only native Apple-silicon images, so a remote
-		// one is arm64 by definition.
+	case core.TargetTemplateAppleContainer, core.TargetTemplateSshAppleContainer:
 		return []string{"aarch64"}
+	case core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker:
+		// The engine may run on a different architecture from the daemon.
+		if rustArch() == arches[1] {
+			arches[0], arches[1] = arches[1], arches[0]
+		}
 	default:
-		return []string{"x86_64", "aarch64"}
 	}
+	return arches
 }
 
 // workerRequirementForTemplate is the worker a template's sessions need

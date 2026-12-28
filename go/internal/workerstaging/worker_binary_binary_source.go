@@ -513,8 +513,9 @@ func captureWorkerBinarySources() (*WorkerBinarySourceSnapshot, error) {
 	}
 	defer shared.drop()
 	return WorkerBinarySourceSnapshotCapture(cacheRoot, func(arch string, requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
-		return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile,
-			func(path string) error { return VerifyWorkerBuildIndexed(cacheRoot, path) }, &cacheRoot)
+		var probe workerFileProbe
+		return probe.resolve(arch, requirement, current,
+			func(path string) error { return VerifyWorkerBuildIndexed(cacheRoot, path) }, cacheRoot)
 	}), nil
 }
 
@@ -1232,28 +1233,43 @@ func PinnedSourceIsUsable(pinned WorkerBinaryAvailability, pinnedErr error, isFi
 	return false
 }
 
+// The selectors take boolean probes. Keep a failed stat so that if no
+// candidate works, a lookup error takes precedence over a missing source.
+type workerFileProbe struct {
+	err error
+}
+
+func (p *workerFileProbe) isFile(path string) bool {
+	regular, err := probeRegularFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		p.err = err
+	}
+	return regular
+}
+
+func (p *workerFileProbe) resolve(arch string, requirement WorkerBinaryRequirement, current string, verify func(string) error, cacheRoot string) (WorkerBinaryAvailability, error) {
+	source, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, p.isFile, verify, &cacheRoot)
+	if err != nil && p.err != nil {
+		return nil, workerFailure(p.err, err)
+	}
+	return source, err
+}
+
 // A preview follows the same lookup as a launch but never locks the cache
 // or publishes a replacement for a missing startup pin.
 func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBinaryRequirement, pinReplacement bool) (WorkerBinaryAvailability, error) {
-	var probeErr error
-	probe := func(path string) bool {
-		regular, err := probeRegularFile(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			probeErr = err
-		}
-		return regular
-	}
+	var probe workerFileProbe
 	snapshot := PinnedWorkerBinarySources.Get()
 	var pinnedError error
 	if snapshot != nil {
 		pinned, err := snapshot.Resolve(arch, requirement)
-		if PinnedSourceIsUsable(pinned, err, probe) {
+		if PinnedSourceIsUsable(pinned, err, probe.isFile) {
 			return pinned, nil
 		}
 		// A missing source can appear after startup, or a cache reaper
 		// can remove a previously available file (#1068). Look again.
 		if workerIOFailure(err) && !errors.Is(err, os.ErrNotExist) {
-			probeErr = err
+			probe.err = err
 		} else {
 			pinnedError = err
 		}
@@ -1271,11 +1287,8 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 		}
 		defer shared.drop()
 	}
-	resolved, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, probe, core.VerifyWorkerBuild, &cacheRoot)
+	resolved, err := probe.resolve(arch, requirement, current, core.VerifyWorkerBuild, cacheRoot)
 	if err != nil {
-		if probeErr != nil {
-			err = workerFailure(probeErr, err)
-		}
 		// Report what the daemon found at startup as well: it may name a
 		// different, more useful absence than this attempt does.
 		if pinnedError != nil {
@@ -1312,8 +1325,7 @@ func WorkerBinaryPrerequisiteForCurrent(arch string, requirement WorkerBinaryReq
 }
 
 // WorkerBinaryPrerequisiteWithVerifier is the lookup with the build-stamp
-// check passed in. Startup pinning passes a check that skips files it
-// already verified; other callers use the process-local executable memo.
+// check passed in.
 func WorkerBinaryPrerequisiteWithVerifier(arch string, requirement WorkerBinaryRequirement, current string, isFile func(path string) bool, verify func(path string) error) (WorkerBinaryAvailability, error) {
 	return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, verify, nil)
 }

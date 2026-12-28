@@ -426,8 +426,9 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, err
 	}
 	crossHarness := !continuity
-	// A compatible in-place Move reuses the live worker. A parked session
-	// needs a worker on wake, but keeps its mounts and runtime.
+	// A compatible in-place Move reuses the live worker. On wake, a
+	// bare target needs a host worker. Only after starting a retained
+	// container can PrepareWake check the worker its image carries.
 	if !keepsWorkspace || crossHarness || retry {
 		workerTarget, err := SessionTarget(&c.Config, sourceRecord.BundleID, targetID, executor)
 		if err != nil {
@@ -439,7 +440,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if _, _, err := preflightTarget(target, executor, targetCheckLaunch); err != nil {
 			return none, err
 		}
-	} else if launches && source.State == core.SessionStateParked {
+	} else if launches && source.State == core.SessionStateParked && core.TargetLocatorIsBare(source.Target) {
 		if err := c.CheckLaunchWorkerSource(targetID, sourceRecord.BundleID, executor); err != nil {
 			return none, err
 		}

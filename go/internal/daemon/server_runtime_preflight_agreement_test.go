@@ -294,6 +294,26 @@ func TestResumePreflightsAgreeWithResumeForAParkedTopLevelSession(t *testing.T) 
 	})
 }
 
+func TestResumePreflightDoesNotRequireWorkerForDisconnectedRemoteInspection(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const sshTarget = "ssh-bare"
+	session := agreementSession("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5", core.SessionStateDisconnected)
+	session.TargetTemplateID = sshTarget
+	session.Target = core.TargetLocatorSshBare{Host: "missing-worker-host", Workspace: "/workers/" + session.ID}
+	archive := controller.WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 7)
+	session.Checkpoint = &archive
+	saveAgreementSessions(t, session)
+	// Inspecting a disconnected remote target does not launch a worker. Make
+	// the worker source unavailable to prove preflight does not check it.
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+	f := startAgreementRuntime(t)
+	profile := session.LastProfile
+	wantReady(t, "web preflight", f.web(session.ID, &profile, agreementChangedTarget))
+	wantReady(t, "terminal preflight", f.tui(session.ID, &profile, agreementChangedTarget))
+}
+
 // A parked session whose close is in flight is not woken by Resume
 // (unparkable is false), so it must not get the parked answer.
 func TestResumePreflightsDoNotCallAParkedSessionWithACloseInFlightParked(t *testing.T) {

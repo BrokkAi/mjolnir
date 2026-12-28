@@ -166,6 +166,9 @@ func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string,
 	if route == resumeAlreadyRunning {
 		return session, nil
 	}
+	if route == resumeInspectLoss {
+		return nil, nil
+	}
 	return nil, checked.ValidateResumeWorker(sessionID, targetID)
 }
 

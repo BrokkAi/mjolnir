@@ -108,18 +108,26 @@ func TestPrepareMoveLaunchSite(t *testing.T) {
 }
 
 func TestMoveWorkerSource(t *testing.T) {
-	if !taInChild(t, "MJ_MOVE_WORKER_SOURCE_CHILD", core.TestWorkerExecutable()) {
+	if !subagentParkInChild(t) {
 		return
 	}
 	installIsolatedWriter(t)
-	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindCodex, t.TempDir())
+	wake := newWakeTarget(t)
+	var fixture InPlaceFixture
+	if wake.container != nil {
+		fixture = TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindCodex, wake.container.root)
+	} else {
+		fixture = TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindCodex)
+	}
 	defer fixture.Drop()
 	c := &fixture.Controller
 	ctx := t.Context()
 	catalog := profilecatalog.NewProfileCatalog(ctx)
 	changed := InPlaceOperation(c, InPlaceDestinationProfile).Selection
 	source := c.State.Sessions.GetMut(changed.SessionID)
-	source.ProjectDirectory = nil // Container sessions use the workspace checkout.
+	if wake.container != nil {
+		source.ProjectDirectory = nil
+	}
 	requireNoError(t, store.SaveSession(source))
 	prepare := func(s core.MoveSelection) (core.MovePreparation, error) {
 		return c.PrepareMoveSessionControlled(ctx, catalog, s, failingExecutor{}, nil, nil)
@@ -136,28 +144,46 @@ func TestMoveWorkerSource(t *testing.T) {
 	t.Setenv("MJ_WORKER_BINARY", missing)
 	_, err := prepare(changed)
 	requireNoError(t, err)
-	c.Config.Targets["other"] = parkContainerTemplate()
-	reconstruct := changed
-	reconstruct.TargetTemplateID = fixtureStr("other")
-	_, err = prepare(reconstruct)
-	requireRefusal(err)
-
+	if wake.container != nil {
+		c.Config.Targets["other"] = parkContainerTemplate()
+		reconstruct := changed
+		reconstruct.TargetTemplateID = fixtureStr("other")
+		_, err = prepare(reconstruct)
+		requireRefusal(err)
+	}
 	source.State = core.SessionStateParked
 	requireNoError(t, store.SaveSession(source))
 	_, err = prepare(InPlaceOperation(c, InPlaceSourceProfile).Selection)
 	requireNoError(t, err)
-	// A parked profile change needs a new worker at acceptance.
-	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
-	prepared, err := prepare(changed)
+	if wake.container == nil {
+		// A bare target must have a host worker before the Move is accepted.
+		t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
+		prepared, err := prepare(changed)
+		requireNoError(t, err)
+		t.Setenv("MJ_WORKER_BINARY", missing)
+		admission := store.SessionAdmission(changed.SessionID)
+		_, err = c.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
+			Preparation: prepared, AcknowledgeInterruption: true,
+		}, nil, failingExecutor{}, nil, func() {
+			t.Fatal("accepted parked Move without a worker")
+		}, LifecycleWorker{}, nil)
+		requireRefusal(err)
+		return
+	}
+	// The configured image changed after parking. The stopped container
+	// still has the matching worker that wake will find when it starts.
+	wake.container.owner = source.ID
+	wake.container.setStatus("exited")
+	target := parkContainerTemplate()
+	target.ContainerTemplate.Platform = fixtureStr("linux/amd64")
+	c.Config.Targets[source.TargetTemplateID] = target
+	c.Config.Bundles[source.BundleID] = store.LocalBundle(t.TempDir())
+	c.Config.Images.Bundles = map[string]map[string]string{source.BundleID: {"linux/amd64": "custom:new"}}
+	_, err = prepare(changed)
 	requireNoError(t, err)
-	t.Setenv("MJ_WORKER_BINARY", missing)
-	admission := store.SessionAdmission(changed.SessionID)
-	_, err = c.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
-		Preparation: prepared, AcknowledgeInterruption: true,
-	}, nil, failingExecutor{}, nil, func() {
-		t.Fatal("accepted parked Move without a worker")
-	}, LifecycleWorker{}, nil)
-	requireRefusal(err)
+	prepared := c.PrepareWake(ctx, source.ID, wake)
+	defer prepared.Close()
+	requireNoError(t, prepared.Err)
 
 	cross := TestFixturesInPlaceFixtureInContainer(core.HarnessKindCodex, core.HarnessKindClaude, t.TempDir())
 	defer cross.Drop()
