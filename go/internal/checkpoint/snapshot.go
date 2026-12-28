@@ -85,6 +85,14 @@ func scoped[T any](checkout CheckoutKey, value T) Scoped[T] {
 	return Scoped[T]{Checkout: checkout, Value: value}
 }
 
+func scopePaths(key CheckoutKey, paths []string) []Scoped[string] {
+	result := make([]Scoped[string], len(paths))
+	for i, path := range paths {
+		result[i] = scoped(key, path)
+	}
+	return result
+}
+
 // nestedCheckoutKey names the checkout at path inside parent. A checkout path
 // is a wire value with forward slashes on every host: a controller on another
 // system reads it, and CheckoutKey.DisplayPath joins it with a slash.
@@ -3786,10 +3794,6 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
-	hiddenEdits := make([]Scoped[string], 0, len(hidden))
-	for _, path := range hidden {
-		hiddenEdits = append(hiddenEdits, scoped(key, path))
-	}
 	return WorkspaceInventory{
 		Notices:            []string{rawNotice},
 		sourceDirectory:    checkout,
@@ -3799,7 +3803,7 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 		ObservedOrigin:     nil,
 		Operation:          operation,
 		Raw:                true,
-		HiddenTrackedEdits: hiddenEdits,
+		HiddenTrackedEdits: scopePaths(key, hidden),
 	}, nil
 }
 
@@ -5719,10 +5723,6 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		originMissing = output.Status != 0
 	}
-	hiddenEdits := []Scoped[string]{}
-	for _, path := range hidden {
-		hiddenEdits = append(hiddenEdits, scoped(key, path))
-	}
 	var observedOrigin *string
 	if originOverride != nil {
 		recorded, err := recordedOrigin(checkout, *originOverride)
@@ -5751,7 +5751,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		OriginMissing:                  originMissing,
 		ObservedOrigin:                 observedOrigin,
 		IntentToAdd:                    intent,
-		HiddenTrackedEdits:             hiddenEdits,
+		HiddenTrackedEdits:             scopePaths(key, hidden),
 		Operation:                      operation,
 		Raw:                            raw,
 		RemoteRefsStale:                submodules.remoteRefsStale,

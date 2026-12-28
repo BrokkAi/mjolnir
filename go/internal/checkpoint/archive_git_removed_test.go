@@ -102,6 +102,60 @@ func TestFilesRemovedOnlyFromTheIndexAreRestored(t *testing.T) {
 	})
 }
 
+// #2358: capture must refuse staged skip-worktree files changed or absent on disk.
+func TestCollectGitSnapshotRefusesChangedSkipWorktreeFiles(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, relative string
+		sparse         bool
+	}{
+		{name: "root"},
+		{name: "linked", relative: "linked"},
+		{name: "sparse missing", sparse: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			lab := newOperationLab(t)
+			if test.relative != "" {
+				git(lab.source, "worktree", "add", "-q", "--detach", filepath.Join(lab.source, test.relative))
+			}
+			checkout := filepath.Join(lab.source, test.relative)
+			path := filepath.Join(checkout, "a.txt")
+			const staged = "staged contents\n"
+			archiveWriteFile(t, path, []byte(staged))
+			git(checkout, "add", "a.txt")
+			if test.sparse {
+				git(checkout, "sparse-checkout", "set", "--no-cone", "/*", "!/a.txt")
+			} else {
+				git(checkout, "update-index", "--skip-worktree", "--", "a.txt")
+				archiveWriteFile(t, path, []byte("different disk contents\n"))
+			}
+			_, err := CollectGitSnapshot(SystemGit{}, lab.source, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+			})
+			for _, want := range []string{"a.txt", "skip-worktree"} {
+				archiveAssertErrorContains(t, err, want)
+			}
+			if test.relative != "" {
+				archiveAssertErrorContains(t, err, "linked worktree linked")
+			}
+			if got := string(git(checkout, "show", ":a.txt")); got != staged {
+				t.Errorf("staged contents = %q, want %q", got, staged)
+			}
+			if test.sparse {
+				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+					t.Errorf("sparse file stat error after refusal = %v, want missing", statErr)
+				}
+			} else if got := string(archiveReadFile(t, path)); got != "different disk contents\n" {
+				t.Errorf("working contents = %q", got)
+			}
+			if got := gitLine(checkout, "ls-files", "-v", "--", "a.txt"); got != "S a.txt" {
+				t.Errorf("skip-worktree flag after refusal = %q", got)
+			}
+		})
+	}
+}
+
 // Hard-won: #2348: the unstaged patch carried files the index does not hold. An import excludes untracked files, but HEAD holds these.
 func TestOnlyTheUntrackedFilesCarryAFileRemovedFromTheIndex(t *testing.T) {
 	t.Parallel()
