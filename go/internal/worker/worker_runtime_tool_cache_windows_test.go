@@ -52,10 +52,14 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 		}
 	}
 	check(extended(outer), target, writable)
+	// A relative root joins the verbatim cache directory, which resolves its
+	// dot steps to the sibling junction rather than leaving them as raw names.
+	check("../../alias", target, writable)
 	suffix := filepath.Join(strings.Repeat("a", 140), strings.Repeat("b", 140))
 	deepTarget := filepath.Join(target, suffix)
 	toolCacheMust(t, os.MkdirAll(extended(deepTarget), 0o755))
 	check(extended(filepath.Join(outer, suffix)), deepTarget, writable)
+	check("../../alias/"+filepath.ToSlash(suffix), deepTarget, writable)
 
 	// Create the junction at a short name for mklink, then move its parent
 	// beyond MAX_PATH. Either spelling of the parent must exclude the escape.

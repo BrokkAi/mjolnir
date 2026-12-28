@@ -193,6 +193,21 @@ func WindowsPathWithoutVerbatimPrefix(path string) string {
 	return path
 }
 
+// IsWindowsVerbatimFilesystemPath recognizes an extended drive or UNC path
+// whose components can be joined without reinterpreting raw slashes or dots.
+func IsWindowsVerbatimFilesystemPath(path string) bool {
+	ordinary := WindowsPathWithoutVerbatimPrefix(path)
+	if ordinary == path || len(ordinary) == 2 || strings.Contains(path, "/") {
+		return false
+	}
+	for name := range strings.SplitSeq(path, `\`) {
+		if name == "." || name == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // IsWindowsAbsolute is whether `path` starts at a drive root of a Windows
 // target (`C:\` or `C:/`), whatever this controller's operating system is.
 func IsWindowsAbsolute(path string) bool {

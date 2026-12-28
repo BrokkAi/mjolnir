@@ -584,6 +584,24 @@ func TestRawLexicallyEnters(t *testing.T) {
 	}
 }
 
+func TestHostMbxConfigRejectsDifferentOpenedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	other := filepath.Join(dir, "other.toml")
+	for _, name := range []string{path, other} {
+		toolCacheMust(t, os.WriteFile(name, []byte("# identical contents"), 0o600))
+	}
+	candidate := resolveMbxPathWithLookups(path, false)
+	info, err := mbxPathInfo(path)
+	toolCacheMust(t, err)
+	toolCacheMust(t, candidate.checkConfig(info, nil))
+	opened, err := mbxPathInfo(other)
+	toolCacheMust(t, err)
+	if err := candidate.checkConfig(opened, nil); err == nil {
+		t.Fatal("accepted a different file under the same parent")
+	}
+}
+
 func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 	configBaseFor := func(home string) (string, string) {
 		if runtime.GOOS == "windows" {

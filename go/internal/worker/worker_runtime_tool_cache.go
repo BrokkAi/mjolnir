@@ -331,6 +331,19 @@ type existingWritableRoot struct {
 	info os.FileInfo
 }
 
+// checkConfig binds the traced lookup chain to the file supplying the bytes.
+func (candidate hostMbxRootCandidate) checkConfig(opened os.FileInfo, writableRoots []existingWritableRoot) error {
+	if !candidate.ok || !os.SameFile(opened, candidate.info) {
+		return errors.New("could not verify the opened mbx configuration")
+	}
+	for _, root := range writableRoots {
+		if os.SameFile(root.info, candidate.info) || sameFileIn(candidate.consulted, root.info) {
+			return fmt.Errorf("mbx configuration inside a writable root %s", root.raw)
+		}
+	}
+	return nil
+}
+
 // hostMbxWritableDirectories returns existing canonical storage directories
 // configured for a host-installed mbx when Mjolnir has not staged a build
 // cache (which supplies MJ_MBX_BIN or MJ_MBX_CONFIG_DIR). Reading trusted host
@@ -366,27 +379,6 @@ func hostMbxWritableDirectories(environment map[string]string, existingWritable 
 			writableRoots = append(writableRoots, existingWritableRoot{raw: root, info: info})
 		}
 	}
-	var configCandidate hostMbxRootCandidate
-	if configPath, hasConfig := buildcache.LocalStorageConfigPathForEnv(environment); hasConfig {
-		if _, lstatErr := os.Lstat(configPath); lstatErr == nil {
-			configCandidate = resolveMbxPathWithLookups(configPath, false)
-			if !configCandidate.ok {
-				if warn {
-					slog.Warn("could not resolve host mbx configuration; continuing without extra mbx sandbox roots", "configuration", configPath)
-				}
-				return nil
-			}
-			for _, root := range writableRoots {
-				if os.SameFile(root.info, configCandidate.info) || sameFileIn(configCandidate.consulted, root.info) {
-					if warn {
-						slog.Warn("skipping host mbx configuration inside a writable root",
-							"configuration", configPath, "parent", root.raw)
-					}
-					return nil
-				}
-			}
-		}
-	}
 	var mbxOnPath bool
 	if path, _ := core.LookupEnvironment(environment, "PATH"); path != "" {
 		var findErr error
@@ -395,7 +387,12 @@ func hostMbxWritableDirectories(environment map[string]string, existingWritable 
 			slog.Warn("could not search PATH for mbx; checking explicit mbx storage configuration only", "error", findErr)
 		}
 	}
-	paths, err := buildcache.LocalStoragePathsForEnv(environment, mbxOnPath)
+	var configCandidate hostMbxRootCandidate
+	checkConfig := func(path string, opened os.FileInfo) error {
+		configCandidate = resolveMbxPathWithLookups(path, false)
+		return configCandidate.checkConfig(opened, writableRoots)
+	}
+	paths, err := buildcache.LocalStoragePathsForEnv(environment, mbxOnPath, checkConfig)
 	if err != nil {
 		if warn {
 			slog.Warn("host mbx configuration is unreadable; continuing without extra mbx sandbox roots", "error", err)

@@ -424,3 +424,21 @@ func TestWindowsVerbatimFilesystemVolumes(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsVerbatimFilesystemPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		`\\?\C:\`:                     true,
+		`\\?\UNC\server\share`:        true,
+		`\\?\unc\server\share\.cache`: true,
+		`\\?\C:`:                      false,
+		`\\?\C:\cache\..\other`:       false,
+		`\\?\C:\cache\.\other`:        false,
+		`\\?\UNC\server\share\a/b`:    false,
+		`\\?\PIPE\mbx`:                false,
+		`C:\cache`:                    false,
+	} {
+		if got := IsWindowsVerbatimFilesystemPath(path); got != want {
+			t.Errorf("IsWindowsVerbatimFilesystemPath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

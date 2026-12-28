@@ -1111,9 +1111,7 @@ func hostConfigFile(host CacheHost, executor core.CommandExecutor) (*string, err
 	return configurationReadFile(host, path, executor)
 }
 
-// LocalStoragePaths is the local directories mbx uses for its cache and
-// managed targets.
-func readLocalStorageConfig(path string) (*string, error) {
+func readLocalStorageConfig(path string, check func(string, os.FileInfo) error) (*string, error) {
 	meta, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -1121,22 +1119,22 @@ func readLocalStorageConfig(path string) (*string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s: %w", path, err)
 	}
-	info, err := os.Stat(path)
+	kind, data, err := core.ReadRegularFileChecked(path, check)
 	if err != nil {
-		if meta.Mode()&os.ModeSymlink != 0 && os.IsNotExist(err) {
-			return nil, fmt.Errorf("read %s: dangling symlink: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	switch kind {
+	case core.RegularFileAbsent:
+		if meta.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("read %s: dangling symlink: %w", path, os.ErrNotExist)
 		}
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("read %s: %w", path, os.ErrNotExist)
+	case core.RegularFileNotRegular:
 		return nil, fmt.Errorf("read %s: not a regular file", path)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	if !utf8.Valid(data) {
-		return nil, fmt.Errorf("read %s: invalid UTF-8", path)
+	case core.RegularFileBytes:
+		if !utf8.Valid(data) {
+			return nil, fmt.Errorf("read %s: invalid UTF-8", path)
+		}
 	}
 	text := string(data)
 	return &text, nil
@@ -1176,10 +1174,13 @@ func parseStorageConfig(text string) (mbxStorageConfig, error) {
 	}
 	return config, nil
 }
+
+// LocalStoragePaths is the local directories mbx uses for its cache and
+// managed targets.
 func LocalStoragePaths() ([]string, error) {
 	configDir, configErr := os.UserConfigDir()
 	cacheDir, cacheErr := os.UserCacheDir()
-	return localStoragePaths(configDir, configErr == nil, cacheDir, cacheErr == nil, os.Getenv, true)
+	return localStoragePaths(configDir, configErr == nil, cacheDir, cacheErr == nil, os.Getenv, true, nil)
 }
 
 // LocalStoragePathsForEnv resolves the local directories mbx uses for its cache
@@ -1187,24 +1188,14 @@ func LocalStoragePaths() ([]string, error) {
 // LocalStoragePaths without consulting the current process environment. When
 // includeDefault is false, it returns nil unless MBX_CACHE_DIR or
 // MBX_TARGET_ROOT is non-empty or the user's mbx/config.toml exists.
-func LocalStoragePathsForEnv(environment map[string]string, includeDefault bool) ([]string, error) {
+// If check is non-nil, it must approve the opened configuration before use.
+func LocalStoragePathsForEnv(environment map[string]string, includeDefault bool, check func(string, os.FileInfo) error) ([]string, error) {
 	configDir, hasConfigDir := userConfigDirFromEnv(environment)
 	cacheDir, hasCacheDir := userCacheDirFromEnv(environment)
 	return localStoragePaths(configDir, hasConfigDir, cacheDir, hasCacheDir, func(name string) string {
 		value, _ := core.LookupEnvironment(environment, name)
 		return value
-	}, includeDefault)
-}
-
-// LocalStorageConfigPathForEnv returns the mbx configuration file path derived
-// from environment using the same lookup rules as LocalStoragePathsForEnv.
-// Returns false when environment supplies no absolute config base.
-func LocalStorageConfigPathForEnv(environment map[string]string) (string, bool) {
-	configDir, hasConfigDir := userConfigDirFromEnv(environment)
-	if !hasConfigDir {
-		return "", false
-	}
-	return pathJoin(configDir, "mbx/config.toml"), true
+	}, includeDefault, check)
 }
 
 // userConfigDirFromEnv is os.UserConfigDir read from environment. On Windows
@@ -1257,13 +1248,13 @@ func userCacheDirFromEnv(environment map[string]string) (string, bool) {
 	return "", false
 }
 
-func localStoragePaths(configDir string, hasConfigDir bool, cacheDir string, hasCacheDir bool, getenv func(string) string, includeDefault bool) ([]string, error) {
+func localStoragePaths(configDir string, hasConfigDir bool, cacheDir string, hasCacheDir bool, getenv func(string) string, includeDefault bool, check func(string, os.FileInfo) error) ([]string, error) {
 	var configFile *string
 	configPath := "<unavailable>"
 	if hasConfigDir {
 		configPath = pathJoin(configDir, "mbx/config.toml")
 		var err error
-		configFile, err = readLocalStorageConfig(configPath)
+		configFile, err = readLocalStorageConfig(configPath, check)
 		if err != nil {
 			return nil, err
 		}

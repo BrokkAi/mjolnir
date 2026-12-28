@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf16"
@@ -73,8 +72,7 @@ restart:
 	names := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' || !verbatim && r == '/' })
 	// Verbatim names do not accept slash separators or dot steps. Reject
 	// them before Join or EvalSymlinks can silently choose a different path.
-	if verbatim && (len(ordinaryVolume) == 2 && path == volume || strings.Contains(path, "/") ||
-		slices.Contains(names, ".") || slices.Contains(names, "..")) {
+	if verbatim && !IsWindowsVerbatimFilesystemPath(path) {
 		return "", &fs.PathError{Op: "canonicalize", Path: path, Err: fs.ErrInvalid}
 	}
 	resolved := volume + `\`
