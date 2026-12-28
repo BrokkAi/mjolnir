@@ -9,9 +9,46 @@ package worker
 import (
 	"errors"
 	"os"
+	"path/filepath"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
+
+// LegacyControlSocketLive checks for workers that predate worker.lock.
+// Dormant cleanup must skip the instance if liveness is uncertain.
+func LegacyControlSocketLive(root string) (bool, error) {
+	path := filepath.Join(root, "control.sock")
+	if legacyControlOwnerExited(path) {
+		return false, nil
+	}
+	err := probeLegacyControlSocket(path)
+	if legacyControlSocketStale(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// An unrelated listener can reuse a dead worker's loopback port. Only
+// conclusive evidence of exit lets us skip the authenticated probe.
+func legacyControlOwnerExited(path string) bool {
+	pid, birth, ok := core.DescriptorOwner(path)
+	if !ok {
+		return false
+	}
+	identity, err := core.WindowsWorkerIdentity(pid, birth)
+	if err != nil {
+		return false
+	}
+	alive, err := identity.IsAlive()
+	return err == nil && !alive
+}
+
+func legacyControlSocketStale(err error) bool {
+	var pathErr *os.PathError
+	return errors.Is(err, windows.WSAECONNREFUSED) ||
+		(errors.As(err, &pathErr) && pathErr.Op == "open" && errors.Is(err, os.ErrNotExist))
+}
 
 // rootOwnerTryLock takes file's lock without waiting; false when another
 // owner holds a conflicting one.

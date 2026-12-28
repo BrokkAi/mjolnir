@@ -425,6 +425,7 @@ func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
 	} {
 		chat.entries.Append(completedTool(uint64(index+1), summary))
 	}
+	chat.expandedToolGroups = map[uint64]struct{}{1: {}}
 	view := drawing{width: 28, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
 	screen := view.screen(chat)
 	var got []string
@@ -437,7 +438,7 @@ func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
 			got = append(got, fmt.Sprintf("%d: %s", target.StartSeq, strings.TrimSpace(text.String())))
 		}
 	}
-	assertStrings(t, got, "1: x first", "2: x a command that wraps", "2: over several rows of a", "2: narrow pane", "3: x", "4: x **changed by", "4: Markdown**", "5: x first", "6: x last")
+	assertStrings(t, got, "1: v Hide earlier", "1: x first", "2: x a command that wraps", "2: over several rows of a", "2: narrow pane", "3: x", "4: x **changed by", "4: Markdown**", "5: x first", "6: x last")
 }
 
 // Every cell of a title in a collapsed run must open the call it names, and
@@ -461,6 +462,9 @@ func TestEveryCellOfACollapsedTitleOpensItsCall(t *testing.T) {
 		for index, title := range run.titles {
 			chat.entries.Append(completedTool(uint64(index+1), title))
 		}
+		if len(run.titles) > client.DefaultVisibleToolGroupSize {
+			chat.expandedToolGroups = map[uint64]struct{}{1: {}}
+		}
 		view := drawing{width: run.width, theme: core.UiThemeLight, symbols: core.SymbolSetUnicode}
 		screen := view.screen(chat)
 		inner := chat.transcriptLinkFrame.inner
@@ -470,6 +474,12 @@ func TestEveryCellOfACollapsedTitleOpensItsCall(t *testing.T) {
 				chat.HandleMouse(leftClick(x, y))
 				calls := expandedToolSet(chat)
 				if len(calls) == 0 {
+					if len(run.titles) > client.DefaultVisibleToolGroupSize {
+						if _, open := chat.expandedToolGroups[1]; !open {
+							chat.expandedToolGroups = map[uint64]struct{}{1: {}}
+							view.screen(chat)
+						}
+					}
 					continue
 				}
 				opened[calls[0]-1] += screen.CellAt(x, y).Content

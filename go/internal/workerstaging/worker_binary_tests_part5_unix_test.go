@@ -94,7 +94,7 @@ func TestClosingALocalSessionRemovesItsStagedHomeAndMemoryReplica(t *testing.T) 
 		}
 		seedStage := t.TempDir()
 		seed := filepath.Join(seedStage, "seed")
-		if err := StageMemorySeed(memory, seed); err != nil {
+		if _, err := StageMemorySeed(memory, seed); err != nil {
 			t.Fatal(err)
 		}
 		makeFixtureDir(t, workerRoot)

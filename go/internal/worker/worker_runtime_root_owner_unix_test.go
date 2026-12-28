@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // startLockCopyHolder starts a child that holds an inherited copy of file's
@@ -192,4 +194,57 @@ func TestFreshStartPreservesPreviousWorkerLog(t *testing.T) {
 	if string(got) != "panic trace\nnew run\n" {
 		t.Fatalf("worker.log after a failed copy = %q", got)
 	}
+}
+
+func TestDormantWorkerLegacyControlSocketLiveWithoutWorkingDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), strings.Repeat("x", max(115, core.UnixSocketPathLimit())))
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "control.sock")
+	staged := filepath.Join(root, "staged.sock")
+	listener, err := core.BindUnixListener(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	// A probe that saves and restores the cwd would pass an inode check
+	// alone. Unlink it so even saving its path fails.
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	if err := os.Remove(cwd); err != nil {
+		t.Fatal(err)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		t.Fatalf("removed working directory still resolves to %q", wd)
+	}
+	before, err := os.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(state string, wantLive, wantErr bool) {
+		t.Helper()
+		live, err := LegacyControlSocketLive(root)
+		if live != wantLive || (err != nil) != wantErr {
+			t.Errorf("%s: live = %t, err = %v, want live = %t, error = %t", state, live, err, wantLive, wantErr)
+		}
+		if after, err := os.Stat("."); err != nil || !os.SameFile(before, after) {
+			t.Fatalf("%s: working directory changed (stat error = %v)", state, err)
+		}
+	}
+
+	check("absent", false, false)
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("regular file", false, true)
+	if err := os.Rename(staged, path); err != nil {
+		t.Fatal(err)
+	}
+	check("live", true, false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check("stale", false, false)
 }
