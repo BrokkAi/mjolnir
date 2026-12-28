@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -345,7 +346,7 @@ func TestWindowsDeferredRecoveryReadsExitWithoutStaging(t *testing.T) {
 	deferred := func(what string) {
 		t.Helper()
 		outcome, err := owned.run(false)
-		if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || outcome.ExitCause != "worker exited: out of memory" || fixture.restarted || fixture.promoted {
+		if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || outcome.ExitCause.English() != "worker exited: out of memory" || fixture.restarted || fixture.promoted {
 			t.Fatalf("%s: outcome=%+v fixture=%+v err=%v", what, outcome, fixture, err)
 		}
 	}
@@ -619,5 +620,91 @@ func pinTestWindowsRecoverySource(t *testing.T, source string) {
 	})
 	if !workerstaging.PinnedWorkerBinarySources.Set(snapshot) {
 		t.Fatal("worker source already pinned")
+	}
+}
+
+func TestWindowsRecoveryUnavailablePinGuidance(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_RECOVERY_UNAVAILABLE_PIN"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	const diagnostic = "private worker source diagnostic"
+	key := workerstaging.WorkerBinarySourceKey{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}
+	if !workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{
+		Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{key: {Error: diagnostic}},
+	}) {
+		t.Fatal("worker source already pinned")
+	}
+
+	for _, test := range []struct {
+		name, first, second string
+		allowRestart, full  bool
+	}{
+		{"unknown", "control-failed", "control-failed", true, false},
+		{"restart-due", "dead", "dead", true, false},
+		{"restart-deferred", "dead", "dead", false, false},
+		{"alive-then-dead", "alive", "dead", true, false},
+		{"full-due", "dead", "dead", true, true},
+		{"full-deferred", "dead", "dead", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			host := "windows-" + test.name
+			target := core.TargetLocatorSshBare{Host: host, Workspace: "workspace/test"}
+			paths := core.SessionStoragePathsOf(target, "", "", nil)
+			if test.full {
+				targets.ObserveNoSpaceOn(host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
+			}
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+			fixture := &storageFlapRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{answers: []string{test.first, test.second}}, marked: true, clearAt: -1}
+			outcome, err := recoverWithPark(context.Background(), core.NewRecoveryGate(), plan, false, test.allowRestart, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+				fixture.CancellableProcessExecutor = executor
+				return fixture
+			}, nil)
+			if fixture.probes != 2 || fixture.staged || fixture.restarted {
+				t.Errorf("unexpected recovery: %+v", fixture)
+			}
+			if test.full {
+				if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindStorageFull {
+					t.Errorf("outcome=%+v err=%v", outcome, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected recovery failure")
+			}
+			if _, ok := core.RefusalOf(err); !ok {
+				t.Errorf("missing refusal: %v", err)
+			}
+			unknown := test.second == "control-failed"
+			if errors.Is(err, workerstaging.ErrWindowsWorkerLivenessUnknown) != unknown ||
+				!errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || !strings.Contains(err.Error(), diagnostic) {
+				t.Errorf("expected unknown=%t, preparation signal and private cause: %v", unknown, err)
+			}
+
+			var actor sessionActor
+			wait := restartWaitText(actor.recordRecoveryFailure(err))
+			for _, tc := range []struct{ lang, install, restart, retry string }{
+				{"en", "Install the matching worker", "restart the Mjolnir daemon", "Mjolnir will try again "},
+				{"fr", "Installez le worker correspondant", "redémarrez le démon Mjolnir", "Mjolnir réessaiera "},
+			} {
+				locale := l10n.For(l10n.Language(tc.lang))
+				got := actor.recoveryDetail.In(locale)
+				if !unknown && (strings.Contains(got, "liveness is unknown") || strings.Contains(got, "Impossible de savoir")) {
+					t.Errorf("known dead worker: %q", got)
+				}
+				for _, want := range []string{tc.install, tc.restart, tc.retry + wait.In(locale)} {
+					if !strings.Contains(got, want) {
+						t.Errorf("missing %q in %q", want, got)
+					}
+				}
+				for _, bad := range []string{diagnostic, "missing helper", "control error", "destroy", "détrui", ".."} {
+					if strings.Contains(strings.ToLower(got), bad) {
+						t.Errorf("unexpected %q in %q", bad, got)
+					}
+				}
+			}
+		})
 	}
 }

@@ -445,12 +445,12 @@ type RelayHealth struct {
 }
 
 // RelayHealthFrom is Rust's `From<&ManagedSessionView>`.
-func RelayHealthFrom(view *client.ManagedSessionView) RelayHealth {
+func RelayHealthFrom(view *client.ManagedSessionView, l l10n.Localizer) RelayHealth {
 	state := RelayStateOf(view.Connected, view.Snapshot != nil, view.Error)
 	var detail *string
 	switch {
 	case view.Error != nil:
-		text := view.Error.Detail()
+		text := view.Error.In(l).Detail()
 		detail = &text
 	case view.Connected && view.Snapshot != nil && view.Snapshot.SubagentQueueError != nil:
 		text := *view.Snapshot.SubagentQueueError

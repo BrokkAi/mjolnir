@@ -215,6 +215,7 @@ func dashboardStartup(ctx context.Context, state *serverState, r *http.Request) 
 	if err != nil {
 		return nil, err
 	}
+	startup.Runtime.Projection = startup.Runtime.Projection.In(requestLocalizer(ctx))
 	response := JSONResponse(http.StatusOK, startup)
 	startup.Metadata.Revision.WriteHeader(response.Header)
 	return response, nil
