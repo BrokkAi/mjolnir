@@ -127,7 +127,7 @@ func (e *SubagentEndpoint) enqueueMarked(request core.SubagentToolRequest) (bool
 // enqueueMarkedAtOrigin is Rust's test-only enqueue_marked_at_origin:
 // enqueueMarkedAtOriginWith without a peer send.
 func (e *SubagentEndpoint) enqueueMarkedAtOrigin(request core.SubagentToolRequest, capturedOrigin *string) (bool, *core.SubagentToolResult, uint64, error) {
-	accepted, result, mark, _, err := e.enqueueMarkedAtOriginWith(request, capturedOrigin, nil)
+	accepted, result, mark, _, err := e.enqueueMarkedAtOriginWith(context.Background(), request, capturedOrigin, nil)
 	return accepted, result, mark, err
 }
 

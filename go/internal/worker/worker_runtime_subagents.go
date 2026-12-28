@@ -1501,8 +1501,24 @@ func subagentReplyDeadline(request *core.SubagentToolRequest) time.Time {
 	return latest.Add(-workermcp.WorkerReplyMargin)
 }
 
-func subagentAdmissionExpired(request *core.SubagentToolRequest) bool {
-	return request.ReplyDeadlineMs != nil && !time.Now().Before(subagentReplyDeadline(request))
+var errSubagentExpired = errors.New("sub-agent admission deadline elapsed")
+
+// Check under the owner of each new admission, after any wait for that owner.
+func subagentAdmissionError(ctx context.Context, request *core.SubagentToolRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if request.ReplyDeadlineMs != nil && !time.Now().Before(subagentReplyDeadline(request)) {
+		return errSubagentExpired
+	}
+	return nil
+}
+
+func subagentAdmissionFailure(id string, err error) (socketReply, error) {
+	if errors.Is(err, errSubagentExpired) {
+		return socketReply{Result: expiredSubagentRequest(id)}, nil
+	}
+	return socketReply{}, err
 }
 
 func expiredSubagentRequest(id string) *core.SubagentToolResult {
@@ -2334,6 +2350,9 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		if owner.isQuiesced() {
 			return preparation{}, errors.New("relay session is quiescing")
 		}
+		if err := subagentAdmissionError(ctx, request); err != nil {
+			return preparation{}, err
+		}
 		if err := owner.spoilCheckpointCut(); err != nil {
 			return preparation{}, err
 		}
@@ -2350,7 +2369,7 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		if client == nil {
 			return preparation{origin: origin}, nil
 		}
-		check, err := owner.prepareHandbackCheck(handback.Message)
+		check, err := owner.prepareHandbackCheck(handback.Message, func() error { return subagentAdmissionError(ctx, request) })
 		if err != nil || check == nil {
 			return preparation{}, err
 		}
@@ -2369,7 +2388,15 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 	if prepared == nil {
 		return nil, nil
 	}
+	// The assignment's single check is journaled. The reply margin can
+	// no longer refuse this report, but a disconnect still cancels admission.
+	// The caller already captured its separate deadline for waiting on a reply.
+	request.ReplyDeadlineMs = nil
 	attempt, answer, err := prepared.client.askHandbackLogged(ctx, prepared.session, prepared.generation, prepared.evidence)
+	if ctx.Err() != nil {
+		attempt.Close()
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		reason := "request_failed"
 		var netError net.Error
@@ -2494,6 +2521,9 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 		if owner.isQuiesced() {
 			return originatingTurn{}, errors.New("relay session is quiescing")
 		}
+		if err := subagentAdmissionError(ctx, request); err != nil {
+			return originatingTurn{}, err
+		}
 		if err := owner.spoilCheckpointCut(); err != nil {
 			return originatingTurn{}, err
 		}
@@ -2550,9 +2580,9 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 			defer releaseRecordGuard()
 			queue.mu.Lock()
 			defer queue.mu.Unlock()
-			// An expired local submission falls through to the same
-			// serialized refusal as a daemon-bound handback.
-			return len(queue.state.pendingLocalReviewRequests) != 0 || subagentAdmissionExpired(request)
+			// Leave a cancelled or expired report for the queue's refusal
+			// path instead of recording a local delivery.
+			return len(queue.state.pendingLocalReviewRequests) != 0 || subagentAdmissionError(ctx, request) != nil
 		},
 	)
 	if err != nil {
@@ -2830,7 +2860,7 @@ func (e *SubagentEndpoint) daemonContact(mark uint64) workermcp.DaemonContact {
 // request and its ordering entry land under one lock and one subagents.json
 // write, so a sender crash can neither lose the queued request nor leave an
 // accelerated send without its ordering record.
-func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
+func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(ctx context.Context, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend) (bool, *core.SubagentToolResult, uint64, *peerSendPlan, error) {
 	requestID := request.RequestID
 	// Read-only reply and sibling peer file reads stay off the relay writer.
 	var earlyReply *core.SubagentToolResult
@@ -2871,10 +2901,10 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRe
 				if relay.isQuiesced() {
 					return enqueueInnerOutcome{}, errors.New("relay session is quiescing")
 				}
-				return e.enqueueMarkedAtOriginInner(relay, request, capturedOrigin, incomingPeerSend, existingPeerSend)
+				return e.enqueueMarkedAtOriginInner(ctx, relay, request, capturedOrigin, incomingPeerSend, existingPeerSend)
 			})
 		} else {
-			outcome, err = e.enqueueMarkedAtOriginInner(nil, request, capturedOrigin, incomingPeerSend, existingPeerSend)
+			outcome, err = e.enqueueMarkedAtOriginInner(ctx, nil, request, capturedOrigin, incomingPeerSend, existingPeerSend)
 		}
 		if err != nil {
 			return false, nil, 0, nil, err
@@ -2941,7 +2971,7 @@ type existingPeerSendOf struct {
 // hand (nil for an endpoint without one): the relay writer owns admission
 // before the queue lock, and the relay commit precedes the durable
 // subagents.json write.
-func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend, existingPeerSend *existingPeerSendOf) (enqueueInnerOutcome, error) {
+func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(ctx context.Context, relay *DurableRelay, request core.SubagentToolRequest, capturedOrigin *string, incomingPeerSend *preparedPeerSend, existingPeerSend *existingPeerSendOf) (enqueueInnerOutcome, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
@@ -2994,8 +3024,11 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 		}
 		// Recheck at the serialized admission decision after any relay,
 		// handback or queue wait. Already admitted work never expires.
-		if subagentAdmissionExpired(&request) {
-			return enqueueInnerOutcome{done: &enqueueDone{result: expiredSubagentRequest(requestID), mark: mark}}, nil
+		if err := subagentAdmissionError(ctx, &request); err != nil {
+			if errors.Is(err, errSubagentExpired) {
+				return enqueueInnerOutcome{done: &enqueueDone{result: expiredSubagentRequest(requestID), mark: mark}}, nil
+			}
+			return enqueueInnerOutcome{}, err
 		}
 		request.ReplyDeadlineMs = nil
 		if relay != nil {
@@ -4135,9 +4168,15 @@ func subagentsSocketTimeout(err error) bool {
 	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netError) && netError.Timeout())
 }
 
-func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentEndpoint) error {
-	defer stream.Close()
-	ctx, cancel := context.WithCancel(ctx)
+func subagentsServeOne(workerCtx context.Context, stream net.Conn, endpoint *SubagentEndpoint) error {
+	var stopped chan struct{}
+	defer func() {
+		stream.Close()
+		if stopped != nil {
+			<-stopped
+		}
+	}()
+	ctx, cancel := context.WithCancel(workerCtx)
 	defer cancel()
 	// The task ends with its context; closing the stream ends every wait on
 	// it, as aborting the Rust task does.
@@ -4171,10 +4210,25 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 		ms := time.UnixMilli(request.CreatedAtMs).Add(workermcp.ReplyTimeout).UnixMilli()
 		request.ReplyDeadlineMs = &ms
 	}
-	reply, err := subagentsExecuteRequest(ctx, request, endpoint)
+	// One frame per connection. Until admission, a client disconnect
+	// cancels work even while the caller is waiting for the relay writer.
+	stopped = make(chan struct{})
+	go func() {
+		defer close(stopped)
+		if _, err := reader.ReadByte(); !subagentsSocketTimeout(err) {
+			cancel()
+		}
+	}()
+	reply, err := subagentsExecuteCall(ctx, workerCtx, request, endpoint)
 	if err != nil {
 		return err
 	}
+	// Stop the read before writing. The read deadline does not affect
+	// the reply, and no more reads are made on this connection.
+	if err := stream.SetReadDeadline(time.Now()); err != nil {
+		return err
+	}
+	<-stopped
 	return subagentsWriteReply(ctx, stream, reply)
 }
 
@@ -4187,6 +4241,12 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 // until the daemon has acknowledged it too, so a repeat of the request ID
 // before then gets the same answer.
 func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
+	return subagentsExecuteCall(ctx, ctx, request, endpoint)
+}
+
+// The caller owns admission. Once the queue owns a request, only worker
+// shutdown can interrupt its delivery.
+func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
 	defer endpoint.callerLeft(request.RequestID)
 	// Enqueue and direct peer delivery share one admission with the cut.
 	// Even read-only tools persist a request in the daemon queue.
@@ -4197,8 +4257,8 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	defer func() { releaseRequestMutation(mutationGuard) }()
 	// Origin attribution belongs to this worker, never to the socket caller.
 	request.OriginatingCommandID = nil
-	if subagentAdmissionExpired(&request) && !endpoint.requestKnown(request.RequestID) {
-		return socketReply{Result: expiredSubagentRequest(request.RequestID)}, nil
+	if err := subagentAdmissionError(ctx, &request); err != nil && !endpoint.requestKnown(request.RequestID) {
+		return subagentAdmissionFailure(request.RequestID, err)
 	}
 	lane := endpoint.admission.control
 	switch request.Action.(type) {
@@ -4245,9 +4305,17 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	// assignment, so concurrent handbacks wait until that check completes.
 	var releaseGate func()
 	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
-		release, err := endpoint.handbackGate.lock(ctx)
+		gateCtx, cancelGate := context.WithDeadlineCause(ctx, deadline, errSubagentExpired)
+		release, err := endpoint.handbackGate.lock(gateCtx)
 		if err != nil {
-			return socketReply{}, err
+			err = context.Cause(gateCtx)
+		}
+		cancelGate()
+		if errors.Is(err, errSubagentExpired) && endpoint.requestKnown(requestID) {
+			release, err = endpoint.handbackGate.lock(ctx)
+		}
+		if err != nil {
+			return subagentAdmissionFailure(requestID, err)
 		}
 		releaseGate = release
 	}
@@ -4264,7 +4332,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
 		outcome, err := endpoint.tryLocalHandback(ctx, &request, mutationGuard)
 		if err != nil {
-			return socketReply{}, err
+			return subagentAdmissionFailure(requestID, err)
 		}
 		if outcome.handled != nil {
 			if err := endpoint.completeLocal(*outcome.handled); err != nil {
@@ -4279,7 +4347,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	if !handbackChecked {
 		bounced, err := endpoint.checkHandback(ctx, &request, mutationGuard)
 		if err != nil {
-			return socketReply{}, err
+			return subagentAdmissionFailure(requestID, err)
 		}
 		if bounced != nil {
 			if err := endpoint.completeLocal(*bounced); err != nil {
@@ -4301,7 +4369,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	}
 	capturedOrigin := request.OriginatingCommandID
 	request.OriginatingCommandID = nil
-	accepted, queued, mark, peerPlan, err := endpoint.enqueueMarkedAtOriginWith(request, capturedOrigin, peerSend)
+	accepted, queued, mark, peerPlan, err := endpoint.enqueueMarkedAtOriginWith(ctx, request, capturedOrigin, peerSend)
 	if err != nil {
 		return socketReply{}, err
 	}
@@ -4327,14 +4395,14 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 		// The peer send owns the admission from here.
 		peerGuard := mutationGuard
 		mutationGuard = nil
-		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, peerGuard, toolName, deadline)
+		answer, err = endpoint.runPeerSend(workerCtx, requestID, peerPlan, peerGuard, toolName, deadline)
 		if err != nil {
 			return socketReply{}, err
 		}
 	default:
 		releaseRequestMutation(mutationGuard)
 		mutationGuard = nil
-		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, deadline)
+		answer, err = endpoint.waitForDaemonResult(workerCtx, requestID, toolName, deadline)
 		if err != nil {
 			return socketReply{}, err
 		}

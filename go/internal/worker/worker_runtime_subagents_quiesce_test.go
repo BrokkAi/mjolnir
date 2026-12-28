@@ -10,9 +10,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -249,4 +253,88 @@ func TestQuiescenceLocalFinishHoldsAdmissionThroughPeerAndReceipt(t *testing.T) 
 	endpoint.spawnLocalFinish(localReportReportable())
 	parent.noAttempt(t)
 	parent.shutdown()
+}
+
+// The server closes its socket on context cancellation. Waiting for that
+// close, rather than the client's, orders cancellation before admission.
+type disconnectServerConn struct {
+	net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *disconnectServerConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func TestSubagentDisconnectBeforeAdmission(t *testing.T) {
+	for _, request := range []core.SubagentToolRequest{
+		peerSendRequest("send_message", peerTestChildID, "hello"),
+		{RequestID: "close", Action: core.SubagentToolActionCloseAgent{ChildSessionID: peerTestChildID}},
+		localReportHandbackRequest("handback", "done"),
+	} {
+		t.Run(request.RequestID, func(t *testing.T) {
+			root := t.TempDir()
+			endpoint, err := SubagentEndpointOpen(root)
+			subagentsMust(t, err)
+			relay := NewRelayCell(rtMust(openRelay(t, root, peerTestParentID, "test")))
+			defer relay.Close()
+			endpoint.relay = relay
+
+			var release func()
+			var waiting func() bool
+			if _, ok := request.Action.(core.SubagentToolActionHandback); ok {
+				release, err = endpoint.handbackGate.lock(t.Context())
+				subagentsMust(t, err)
+				waiting = func() bool { return endpoint.handbackGate.references.Load() == 2 }
+			} else {
+				block := make(chan struct{})
+				started := make(chan struct{})
+				relay.WriteDetached(func(*DurableRelay) { close(started); <-block })
+				<-started
+				release = func() { close(block) }
+				q := relay.writer.queue
+				waiting = func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.items) > 0 }
+			}
+			release = sync.OnceFunc(release)
+			defer release()
+			client, server := subagentsSocketPair(t)
+			conn := &disconnectServerConn{Conn: server, closed: make(chan struct{})}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			served := make(chan error, 1)
+			go func() { served <- subagentsServeOne(ctx, conn, endpoint) }()
+			subagentsMust(t, json.NewEncoder(client).Encode(subagentsLiveRequest(request)))
+			timeout := time.After(10 * time.Second)
+			for !waiting() {
+				select {
+				case err := <-served:
+					t.Fatalf("returned before admission wait: %v", err)
+				case <-timeout:
+					t.Fatal("never reached admission wait")
+				default:
+					runtime.Gosched()
+				}
+			}
+			subagentsMust(t, client.Close())
+			select {
+			case <-conn.closed:
+			case <-timeout:
+				t.Error("server did not observe disconnect while blocked")
+			}
+			release()
+			select {
+			case err := <-served:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("disconnected request returned %v", err)
+				}
+			case <-timeout:
+				t.Fatal("disconnected request did not finish")
+			}
+			if endpoint.requestKnown(request.RequestID) {
+				t.Fatal("admitted a disconnected caller")
+			}
+		})
+	}
 }

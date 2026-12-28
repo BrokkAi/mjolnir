@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 )
 
 func handbackReport(id string) core.SubagentToolRequest {
@@ -354,6 +355,97 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 		case <-http:
 		case <-time.After(30 * time.Second):
 			t.Fatal("the HTTP server never exited")
+		}
+	})
+}
+
+func handbackExpiryEndpoint(t *testing.T) (*SubagentEndpoint, <-chan net.Conn, func()) {
+	t.Helper()
+	root := t.TempDir()
+	client, err := newVerdictClient(VerdictSourceHosted{Endpoint: "http://127.0.0.1/"})
+	subagentsMust(t, err)
+	accepted := make(chan net.Conn, 1)
+	release := make(chan struct{})
+	transport := verdictPipeTransport(t, client, accepted, release)
+	endpoint, err := SubagentEndpointOpen(root)
+	subagentsMust(t, err)
+	endpoint.relay = handbackRelayWithClient(t, root, client, nil)
+	endpoint.subagentKind = subagentsKind(core.SubagentKindWorker)
+	return endpoint, accepted, func() {
+		close(release)
+		transport.CloseIdleConnections()
+		endpoint.relay.Close()
+	}
+}
+
+func shortHandbackReport() core.SubagentToolRequest {
+	report := handbackReport("short")
+	ms := time.Now().Add(workermcp.WorkerReplyMargin + time.Second).UnixMilli()
+	report.ReplyDeadlineMs = &ms
+	return report
+}
+
+func TestHandbackExpiryAtGatePreservesCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint, accepted, cleanup := handbackExpiryEndpoint(t)
+		defer cleanup()
+		unlock, err := endpoint.handbackGate.lock(context.Background())
+		subagentsMust(t, err)
+		first := handbackCall(t, endpoint, shortHandbackReport())
+		handbackWaitForReference(endpoint, 1)
+		time.Sleep(2 * time.Second)
+		unlock()
+		reply := <-first
+		if reply["accepted"] != false || subagentsGet(reply, "result", "is_error") != true || !handbackQueueEmpty(endpoint) {
+			t.Fatalf("expired handback = %v", reply)
+		}
+		endpoint.relay.Write(func(owner *DurableRelay) {
+			if len(owner.snapshot.HandbackChecks.Checked) != 0 {
+				t.Error("expired handback spent the assignment's classifier check")
+			}
+		})
+		select {
+		case socket := <-accepted:
+			socket.Close()
+			t.Fatal("expired handback reached classifier")
+		default:
+		}
+		fresh := handbackCall(t, endpoint, handbackReport("fresh"))
+		select {
+		case socket := <-accepted:
+			_, err := handbackReadRequest(bufio.NewReader(socket))
+			socket.Close()
+			subagentsMust(t, err)
+		case <-time.After(6 * time.Second):
+			t.Fatal("fresh handback never reached classifier")
+		}
+		synctest.Wait()
+		if !handbackQueued(endpoint, "fresh") {
+			t.Fatal("fresh handback was not queued after classifier disconnect")
+		}
+		_, err = endpoint.Complete(core.SubagentToolResult{RequestID: "fresh", CompletedAtMs: 1, Message: "Report delivered"})
+		subagentsMust(t, err)
+		<-fresh
+	})
+}
+
+func TestHandbackCheckAdmitsBeforeReplyMargin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint, accepted, cleanup := handbackExpiryEndpoint(t)
+		defer cleanup()
+		first := handbackCall(t, endpoint, shortHandbackReport())
+		socket := <-accepted
+		defer socket.Close()
+		_, err := handbackReadRequest(bufio.NewReader(socket))
+		subagentsMust(t, err)
+		// Cross the admission deadline while the socket remains connected.
+		time.Sleep(2 * time.Second)
+		response := `{"probabilities":{"unfinished":0.1,"needs_parent_input":0.1,"blocked":0.1,"permitted_stop":0.1,"finished":0.5,"unclear":0.1}}`
+		_, err = fmt.Fprintf(socket, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(response), response)
+		subagentsMust(t, err)
+		reply := <-first
+		if reply["accepted"] != true || !handbackQueued(endpoint, "short") {
+			t.Fatalf("handback allowed after the reply margin must remain queued: %v", reply)
 		}
 	})
 }

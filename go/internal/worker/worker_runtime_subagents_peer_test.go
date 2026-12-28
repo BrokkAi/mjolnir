@@ -1135,7 +1135,7 @@ func TestWithdrawnSendIsNeverReclaimedByAConcurrentWaiter(t *testing.T) {
 	}
 	// Simulate caller 1 having enqueued and acquired the peer slot, while
 	// caller 2 queues behind it in runPeerSend (Busy).
-	accepted, cached, _, plan1, err := endpoint.enqueueMarkedAtOriginWith(request, nil, prepared)
+	accepted, cached, _, plan1, err := endpoint.enqueueMarkedAtOriginWith(t.Context(), request, nil, prepared)
 	subagentsMust(t, err)
 	if !accepted || cached != nil || plan1 == nil || plan1.guard == nil {
 		t.Fatalf("caller 1 owns the slot: %v %v %+v", accepted, cached, plan1)

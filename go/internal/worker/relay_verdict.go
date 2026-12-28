@@ -801,7 +801,7 @@ type PreparedHandbackCheck struct {
 // prepareHandbackCheck: the delivery events own assignment identity.
 // Reminders and provider retries do not replace it, so all their handbacks
 // consume the original assignment.
-func (r *DurableRelay) prepareHandbackCheck(report string) (*PreparedHandbackCheck, error) {
+func (r *DurableRelay) prepareHandbackCheck(report string, admit func() error) (*PreparedHandbackCheck, error) {
 	if err := r.flushPendingTextChunk(); err != nil {
 		return nil, err
 	}
@@ -848,6 +848,11 @@ func (r *DurableRelay) prepareHandbackCheck(report string) (*PreparedHandbackChe
 	// against: deliver unchecked and leave the check unspent.
 	if !evidence.Authorization.AuthorizationComplete {
 		return nil, nil
+	}
+	// Flushing and preparing evidence can outlive the caller. Check at
+	// the journal boundary before spending the assignment's only attempt.
+	if err := admit(); err != nil {
+		return nil, err
 	}
 	// Journal before HTTP: a crash or cancelled socket consumes the attempt.
 	if _, err := r.RecordObservation(core.RelayObservationHandbackCheckStarted{AssignmentID: assignmentID}); err != nil {
