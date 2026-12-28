@@ -373,9 +373,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					selectedSource = selection.Source
 				}
 			}
-			// A live worker launches nothing unless its harness preparation
-			// failed, which repair checks. A refusal after this Resume was
-			// accepted is recorded on the session.
+			// Repair checks account holds if a live worker needs replacement.
+			// A refusal after this Resume was accepted is recorded on the session.
 			if observation.repairsInPlace() && !live && !(awaitingReload && retainedContainerMissing) {
 				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
 					if settledReload {

@@ -3123,6 +3123,21 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	})
 	resumeMust(t, err)
 	resumeMust(t, clone.channels.Shutdown.Shutdown(t.Context()))
+	root := filepath.Join(clone.directory, core.LatchRelaySession)
+	enableFencedWorkerFixture(t)
+	// The current worker prepares the harness before replacing the live
+	// checkpoint worker. Keep its script beside the resolved binary.
+	source := filepath.Join(t.TempDir(), "hel")
+	resumeMust(t, os.Link(core.FakeWorkerDispatcher(), source))
+	t.Setenv("MJ_WORKER_BINARY", source)
+	resumeMust(t, os.Link(filepath.Join(root, "hel.script"), source+".script"))
+	resumeMust(t, os.WriteFile(filepath.Join(root, "hel.script"), []byte(
+		"[ \"$2\" = prepare-harness ] && exit 0\n"+
+			"[ \"$2\" = liveness ] && { echo alive; exit 0; }\n"+
+			"[ \"$2\" = stop ] && exit 0\n"+
+			"[ \"$2\" = run ] && exit 0\n"+
+			restartableLatchProxy(clone.relayRoot)+
+			"echo unexpected command \"$@\" >&2; exit 1\n"), 0600))
 	channels, state := serveLiveSession(t, clone.relayRoot, false)
 	loaded, err := store.LoadSessionRecord(core.LatchRelaySession)
 	resumeMust(t, err)
@@ -3214,6 +3229,11 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	defer cancel()
 	if err := state.ResumeSession(resumeContext, request); err != nil {
 		t.Fatalf("Resume: %v", err)
+	}
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, core.FencedWorkerSettingsFile))
+	resumeMust(t, err)
+	if launch.RunMode != core.WorkerRunModeHarness {
+		t.Fatalf("resumed worker mode = %v, want harness", launch.RunMode)
 	}
 	resolved, err := store.LoadMoveOperation(core.LatchRelaySession)
 	resumeMust(t, err)

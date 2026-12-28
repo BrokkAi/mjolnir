@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,7 +16,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -514,7 +514,7 @@ func checkUnsealedCancellation(t *testing.T, child bool) {
 	}
 }
 
-func TestChildCloseFailedCheckpointWorkerStopKeepsCancellationPending(t *testing.T) {
+func TestChildCloseFailedCheckpointWorkerStopRetainsError(t *testing.T) {
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -533,15 +533,34 @@ func TestChildCloseFailedCheckpointWorkerStopKeepsCancellationPending(t *testing
 		_, failure = controller.SuspendSubagentControlled(ctx, &admission, id, e, &channels.Control, nil)
 		return failure
 	})
-	if !hasLifecycleFailureReason(failure, sessiontypes.LifecycleFailureReasonSuspendPending) {
-		t.Fatalf("failed worker stop did not leave Suspend pending: %v", failure)
-	}
+	checkCancelledCheckpointResult(t, controller, failure, true)
+}
+
+func checkCancelledCheckpointRecord(t *testing.T) {
+	t.Helper()
+	const id = core.LatchRelaySession
 	durable, err := store.ReadDurableSessionRecord(id)
 	requireNoError(t, err)
 	cancelled, err := store.LoadClosingCancelRequested(id)
 	requireNoError(t, err)
-	if durable.State != core.SessionStateClosing || durable.Target == nil || !cancelled {
-		t.Fatalf("state = %v, target = %v, cancelled = %v", durable.State, durable.Target, cancelled)
+	if durable.State != core.SessionStateError || durable.Target == nil || cancelled {
+		t.Errorf("state = %v, target = %v, cancelled = %v", durable.State, durable.Target, cancelled)
+	}
+}
+
+func checkCancelledCheckpointResult(t *testing.T, controller *Controller, failure error, failStop bool) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	if failure == nil || (failStop && !strings.Contains(failure.Error(), "stop the checkpoint worker")) {
+		t.Errorf("failed stop = %v, recovery = %v", failStop, failure)
+	}
+	checkCancelledCheckpointRecord(t)
+	reloaded, err := store.LoadState()
+	requireNoError(t, err)
+	for _, session := range []*core.SessionRecord{controller.State.Sessions.Index(id), reloaded.Sessions.Index(id)} {
+		if session.State != core.SessionStateError || session.Target == nil {
+			t.Errorf("state = %v, target = %v", session.State, session.Target)
+		}
 	}
 }
 
@@ -559,14 +578,18 @@ func checkpointOnlyCancellationFixture(t *testing.T) (*Controller, *sessionrunti
 }
 
 func TestCancelledLegacySuspendWithoutCheckpointStopsCheckpointWorker(t *testing.T) {
-	checkLegacyCheckpointCancellation(t, false)
+	checkLegacyCheckpointCancellation(t, false, false)
 }
 
-func TestCancelledLegacySuspendWithoutCheckpointFailedStopStaysPending(t *testing.T) {
-	checkLegacyCheckpointCancellation(t, true)
+func TestCancelledLegacySuspendWithoutCheckpointFailedStopRetainsError(t *testing.T) {
+	checkLegacyCheckpointCancellation(t, true, false)
 }
 
-func checkLegacyCheckpointCancellation(t *testing.T, failStop bool) {
+func TestCancelledLegacySuspendWithoutCheckpointHandoffAfterStop(t *testing.T) {
+	checkLegacyCheckpointCancellation(t, false, true)
+}
+
+func checkLegacyCheckpointCancellation(t *testing.T, failStop, handoff bool) {
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -582,9 +605,21 @@ func checkLegacyCheckpointCancellation(t *testing.T, failStop bool) {
 	executor := newRestartCheckpointExecutor()
 	execute := executor.execute
 	stops := 0
+	refused := false
+	if handoff {
+		executor.endResumable = func(string) error {
+			if stops == 0 {
+				return nil
+			}
+			refused = true
+			checkCancelledCheckpointRecord(t)
+			return core.UpgradeHandoffWaitingRefusal()
+		}
+	}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Purpose == "stop Mjolnir worker daemon" {
 			stops++
+			checkCancelledCheckpointRecord(t)
 			if failStop {
 				return core.CommandOutput{Status: 1}, nil
 			}
@@ -598,19 +633,14 @@ func checkLegacyCheckpointCancellation(t *testing.T, failStop bool) {
 		t.Error("cancelled Suspend entered teardown")
 		return errors.New("unexpected teardown")
 	}, SuspendSettlementSuspend)
-	durable, err := store.ReadDurableSessionRecord(id)
-	requireNoError(t, err)
-	state := controller.State.Sessions.Index(id).State
-	if stops != 1 || durable.Target == nil {
-		t.Errorf("stops = %d, target = %v, recovery = %v", stops, durable.Target, failure)
+	if stops != 1 || refused != handoff {
+		t.Errorf("stops = %d, refused = %v, recovery = %v", stops, refused, failure)
 	}
-	if failStop {
-		cancelled, err := store.LoadClosingCancelRequested(id)
-		requireNoError(t, err)
-		if !hasLifecycleFailureReason(failure, sessiontypes.LifecycleFailureReasonSuspendPending) || state != core.SessionStateClosing || durable.State != core.SessionStateClosing || !cancelled {
-			t.Fatalf("state = %v, durable = %v, cancelled = %v, recovery = %v", state, durable.State, cancelled, failure)
+	if handoff {
+		reason, _ := core.RefusalOf(failure)
+		if code, _ := reason.Code(); code != core.HandoffRefusalCode {
+			t.Errorf("expected handoff refusal, got %v", failure)
 		}
-	} else if failure == nil || state != core.SessionStateError || durable.State != core.SessionStateError {
-		t.Fatalf("state = %v, durable = %v, recovery = %v", state, durable.State, failure)
 	}
+	checkCancelledCheckpointResult(t, controller, failure, failStop)
 }

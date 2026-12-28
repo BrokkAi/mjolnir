@@ -2343,17 +2343,9 @@ func (c *Controller) rejectUnsealedClose(ctx context.Context, previous *core.Ses
 	}
 
 	sessionID := previous.ID
-	hasHarness := false
-	if *relay != nil {
-		hasHarness = !controllerRelayLeaseConnectionMut(relay).OperationalState().CheckpointOnly
-		// Disconnecting releases any abandoned checkpoint barrier.
-		dropHeldRelay(relay)
-		if !hasHarness {
-			if err := c.stopQuiescentWorker(ctx, sessionID, executor, core.NewShutdownOnly(executor)); err != nil {
-				return fmt.Errorf("stop the checkpoint worker after cancellation: %w", err)
-			}
-		}
-	}
+	checkpointOnly := *relay != nil && controllerRelayLeaseConnectionMut(relay).OperationalState().CheckpointOnly
+	hasHarness := *relay != nil && !checkpointOnly
+	dropHeldRelay(relay)
 
 	closing := *c.State.Sessions.Index(sessionID)
 	record := c.State.Sessions.GetMut(sessionID)
@@ -2365,7 +2357,17 @@ func (c *Controller) rejectUnsealedClose(ctx context.Context, previous *core.Ses
 		record.State = core.SessionStateError
 		record.UpdatedAt = now()
 	}
-	return c.persistFailedCheckpointStateOrRestore(sessionID, &closing, rejection)
+	// Once the worker exits, a new daemon may have no relay to inspect.
+	// Save the unsealed decision before yielding admission for the stop.
+	if err := c.persistSessionTransitionOrRestore(sessionID, &closing, "restore the session after an unsealed close"); err != nil {
+		return err
+	}
+	if checkpointOnly {
+		if err := c.stopQuiescentWorker(ctx, sessionID, executor, core.NewShutdownOnly(executor)); err != nil {
+			return fmt.Errorf("stop the checkpoint worker after cancellation: %w", err)
+		}
+	}
+	return rejection
 }
 
 // Stop the quiescent worker and record the session `Parked`. Admission
