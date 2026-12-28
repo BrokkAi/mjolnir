@@ -50,7 +50,7 @@ func TestWindowsAttachedCheckoutPositionUsesEncodedGit(t *testing.T) {
 	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["winbox"])
 	session.TargetRuntime = &settings
 	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\test`}
-	result, err := rawCheckoutPositionWithCheckout(&session, core.CheckoutAttached{Path: path}, &config, path, false, executor)
+	result, err := rawCheckoutPositionWithCheckout(&session, core.CheckoutAttached{Path: path}, &config, path, executor)
 	if err != nil {
 		t.Fatal(err)
 	}

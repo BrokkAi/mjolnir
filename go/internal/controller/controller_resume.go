@@ -796,11 +796,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			if snapshot.OriginURL != nil {
 				metadata.Origin = *snapshot.OriginURL
 			}
-			metadata.Branch = nil
-			if snapshot.Head.Kind == core.SnapshotHeadBranch {
-				name := snapshot.Head.Name
-				metadata.Branch = &name
-			}
+			metadata.Branch = snapshot.Head.BranchName()
 			checkoutIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
 				return gitPart(&file, "checkout.json")
 			})
@@ -812,8 +808,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 				return nil, err
 			}
 			metadata.CheckoutSubdirectory = captured.CheckoutSubdirectory
-			originDelta := snapshot
-			metadata.OriginDelta = &originDelta
+			metadata.OriginDelta = &snapshot
 			conversion, err := planRawToWorkspaceFromMetadata(session, &metadata, &c.Config, executor)
 			if err != nil {
 				return nil, err

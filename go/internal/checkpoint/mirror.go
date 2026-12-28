@@ -742,11 +742,7 @@ func synthesizeMirrorArchiveInner(
 			metadata.Origin = *workspace.OriginURL
 		}
 		metadata.HeadCommit = workspace.Head.Commit
-		metadata.Branch = nil
-		if workspace.Head.Kind == core.SnapshotHeadBranch {
-			name := workspace.Head.Name
-			metadata.Branch = &name
-		}
+		metadata.Branch = workspace.Head.BranchName()
 		metadata.OriginDelta = &workspace
 		repositories = append(repositories, RepositorySnapshotOf[stagedPayload]{
 			Metadata:        metadata,
