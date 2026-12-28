@@ -3789,15 +3789,6 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 				return nil
 			case stoppedCleanupRetire:
 			}
-			// A bare SSH worker root can contain the binary needed to revoke
-			// a Move grant. Keep it available until revocation succeeds.
-			operation, err := store.LoadMoveOperation(sessionID)
-			if err != nil {
-				return err
-			}
-			if err := c.revokeMoveCredentialsForDestroy(sessionID, previous.TargetTemplateID, nil, operation, executor, nil); err != nil {
-				return err
-			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
 				return err
@@ -4318,7 +4309,11 @@ func (c *Controller) revokeMoveCredentialsForDestroy(id, templateID string, envi
 					host = fmt.Sprintf("%s (%s)", name, host)
 				}
 			}
-			keys = append(keys, fmt.Sprintf("%s on %s", key.Comment, host))
+			entry := fmt.Sprintf("%s on %s", key.Comment, host)
+			if key.AuthorizedKeysPath != nil && *key.AuthorizedKeysPath != "" {
+				entry += " in " + *key.AuthorizedKeysPath
+			}
+			keys = append(keys, entry)
 		}
 		err := fmt.Errorf("could not revoke all temporary Move SSH credentials for session %s: %s", id, strings.Join(keys, ", "))
 		if warnings == nil || executor.CancellationRequested() {
