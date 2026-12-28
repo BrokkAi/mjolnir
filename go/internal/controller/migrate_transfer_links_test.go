@@ -14,33 +14,54 @@ import (
 )
 
 func TestMigrationLayoutLinks(t *testing.T) {
-	for _, name := range []string{"shared-to-separate", "config-alias", "same-scope-alias", "parent-alias", "separate-to-separate"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		combined     bool
+	}{
+		{"shared-to-separate", "shared", false},
+		{"shared-to-combined", "shared", true},
+		{"config-alias", "alias", false},
+		{"alias-to-combined", "alias", true},
+		{"separate-to-separate", "separate", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			w := newTransferWorld(t)
-			prefs := "projects/preferences.json"
-			prefsLink := prefs
-			shared := name != "separate-to-separate"
-			switch name {
-			case "config-alias", "same-scope-alias", "parent-alias":
-				w.aConfig = filepath.Join(filepath.Dir(w.aData), "config")
-				requireNoError(t, os.Symlink("data", w.aConfig))
-				if name == "same-scope-alias" {
-					prefs = "preferences.json"
-					requireNoError(t, os.Symlink(prefs, filepath.Join(w.aConfig, "local.json")))
-				}
-				prefsLink = "../data/" + prefs
-				if name == "parent-alias" {
-					requireNoError(t, os.Symlink(".", filepath.Join(filepath.Dir(w.aData), "alias")))
-					prefsLink = "../alias/data/" + prefs
-				}
-			case "shared-to-separate":
+			shared := tc.source != "separate"
+			switch tc.source {
+			case "shared":
 				w.aConfig = w.aData
+			case "alias":
+				parent := filepath.Dir(w.aData)
+				w.aConfig = filepath.Join(parent, "config")
+				requireNoError(t, os.Symlink("data", w.aConfig))
+				requireNoError(t, os.Symlink(".", filepath.Join(parent, "alias")))
 			}
+			if tc.combined {
+				w.bData = filepath.Join(w.root, "b/combined")
+				w.bConfig = w.bData
+			}
+			link := func(name, target string) {
+				t.Helper()
+				requireNoError(t, os.Symlink(target, filepath.Join(w.aConfig, name)))
+			}
+			transferWrite(t, filepath.Join(w.aConfig, "projects/preferences.json"), []byte("{}"))
 			if shared {
-				requireNoError(t, os.Symlink("mj.sqlite3", filepath.Join(w.aConfig, "store.db")))
+				transferWrite(t, filepath.Join(w.aConfig, "preferences.json"), []byte("{}"))
+				transferWrite(t, filepath.Join(w.aConfig, "b"), []byte("nested"))
+				requireNoError(t, os.MkdirAll(filepath.Join(w.aConfig, "sub"), 0o755))
+				link("sub/a", "../b")
+				link("go.json", "../data/preferences.json")
+				link("local.json", "preferences.json")
+				link("detour", "projects/../preferences.json")
+				link("project", "projects/preferences.json")
+				link("store.db", "mj.sqlite3")
+				if tc.source == "alias" {
+					link("via-data", "../data/projects/preferences.json")
+					link("via-parent", "../alias/data/projects/preferences.json")
+				}
+			} else {
+				link("go.json", "projects/preferences.json")
 			}
-			transferWrite(t, filepath.Join(w.aConfig, prefs), []byte("{}"))
-			requireNoError(t, os.Symlink(prefsLink, filepath.Join(w.aConfig, "go.json")))
 			transferWrite(t, filepath.Join(w.aConfig, "other-keys/token"), []byte("credential"))
 			dir := "keys-dir"
 			target := "other-keys"
@@ -49,12 +70,12 @@ func TestMigrationLayoutLinks(t *testing.T) {
 				dir = "projects/x/keys-dir"
 				target = "../../other-keys"
 				// The scan contains the directory link but no entries below it.
-				requireNoError(t, os.Symlink(dir+"/token", filepath.Join(w.aConfig, "token-link")))
+				link("token-link", dir+"/token")
 			} else {
 				key := filepath.Join(w.aConfig, dir, "token")
 				config.Github.SessionTokenPath = &key
 			}
-			requireNoError(t, os.Symlink(target, filepath.Join(w.aConfig, dir)))
+			link(dir, target)
 			requireNoError(t, config.SaveTo(filepath.Join(w.aConfig, "config.toml")))
 
 			pipe := newTransferPipe()
@@ -78,16 +99,11 @@ func TestMigrationLayoutLinks(t *testing.T) {
 			_, err = sender.Phase2(ctx, phase, newTransferHooks(t, w, w.fence("t1")))
 			requireNoError(t, err)
 
-			check := func(link, original, leaf, actual, shadow, want string) {
+			check := func(link, original, leaf, actual, shadow, want string, split bool) {
 				t.Helper()
 				target, err := os.Readlink(link)
-				if err != nil {
-					t.Errorf("readlink %s: %v", link, err)
-				} else if original != "" && filepath.IsAbs(target) != shared {
-					t.Errorf("symlink at %s = %q (%v), want absolute = %t", link, target, err, shared)
-				}
-				if original != "" && !shared && target != original {
-					t.Errorf("link %s changed from %q to %q", link, original, target)
+				if err != nil || filepath.IsAbs(target) != split || (!split && original != "" && target != original) {
+					t.Errorf("link %s = %q (%v), want absolute=%t, original=%q", link, target, err, split, original)
 				}
 				via, err := os.Stat(filepath.Join(link, leaf))
 				file, fileErr := os.Lstat(actual)
@@ -99,31 +115,46 @@ func TestMigrationLayoutLinks(t *testing.T) {
 						t.Errorf("%s: got %q (%v), want %q", actual, data, err, want)
 					}
 				}
-				if _, err := os.Lstat(shadow); !os.IsNotExist(err) {
+				if _, err := os.Lstat(shadow); shadow != actual && !os.IsNotExist(err) {
 					t.Errorf("expected no copy at %s, got %v", shadow, err)
 				}
 			}
 			root, other := w.bConfig, w.bData
+			split := shared && !tc.combined
 			if shared {
 				root, other = other, root
-				check(filepath.Join(w.bConfig, "store.db"), "mj.sqlite3", "", core.DataLayoutAt(w.bData).Database(), filepath.Join(w.bConfig, "mj.sqlite3"), "")
-				alias, err := os.Readlink(filepath.Join(w.bConfig, "token-link"))
-				if err != nil || alias != filepath.Join(w.bData, dir, "token") {
-					t.Errorf("link through directory alias = %q (%v)", alias, err)
+				local := func(name, original, file, want string) {
+					t.Helper()
+					check(filepath.Join(w.bConfig, name), original, "", filepath.Join(w.bConfig, file), filepath.Join(w.bData, file), want, false)
+				}
+				local("go.json", "", "preferences.json", "{}")
+				local("local.json", "preferences.json", "preferences.json", "{}")
+				local("detour", "", "preferences.json", "{}")
+				local("sub/a", "../b", "b", "nested")
+				check(filepath.Join(w.bConfig, "store.db"), "mj.sqlite3", "", core.DataLayoutAt(w.bData).Database(), filepath.Join(w.bConfig, "mj.sqlite3"), "", split)
+				check(filepath.Join(w.bConfig, "token-link"), dir+"/token", "", filepath.Join(w.bConfig, "other-keys/token"), filepath.Join(w.bData, "other-keys/token"), "credential", split)
+				if split {
+					alias, err := os.Readlink(filepath.Join(w.bConfig, "token-link"))
+					if err != nil || alias != filepath.Join(w.bData, dir, "token") {
+						t.Errorf("link through directory alias = %q (%v)", alias, err)
+					}
 				}
 			}
-			if name == "same-scope-alias" {
-				actual, shadow := filepath.Join(w.bConfig, prefs), filepath.Join(w.bData, prefs)
-				check(filepath.Join(w.bConfig, "go.json"), "", "", actual, shadow, "{}")
-				local := filepath.Join(w.bConfig, "local.json")
-				check(local, "", "", actual, shadow, "{}")
-				if got, err := os.Readlink(local); err != nil || got != prefs {
-					t.Errorf("local link = %q (%v), want %q", got, err, prefs)
-				}
+			project := func(name, original string) {
+				t.Helper()
+				const prefs = "projects/preferences.json"
+				check(filepath.Join(w.bConfig, name), original, "", filepath.Join(root, prefs), filepath.Join(other, prefs), "{}", split)
+			}
+			if shared {
+				project("project", "projects/preferences.json")
 			} else {
-				check(filepath.Join(w.bConfig, "go.json"), prefsLink, "", filepath.Join(root, prefs), filepath.Join(other, prefs), "{}")
+				project("go.json", "projects/preferences.json")
 			}
-			check(filepath.Join(root, dir), target, "token", filepath.Join(w.bConfig, "other-keys/token"), filepath.Join(w.bData, "other-keys/token"), "credential")
+			if tc.source == "alias" {
+				project("via-data", "")
+				project("via-parent", "")
+			}
+			check(filepath.Join(root, dir), target, "token", filepath.Join(w.bConfig, "other-keys/token"), filepath.Join(w.bData, "other-keys/token"), "credential", split)
 			if !shared {
 				got, err := core.ConfigLoadFrom(filepath.Join(w.bConfig, "config.toml"))
 				requireNoError(t, err)

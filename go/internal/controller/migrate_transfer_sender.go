@@ -736,58 +736,57 @@ func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath stri
 	return fmt.Errorf("inspect %s: %w", wal, err)
 }
 
-// A relative link needs B's absolute target if it crosses trees or returns
-// to its own tree through a source alias that won't exist on B.
-func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, source map[scanKey]sourceEntry, destination HelloAck) FileKindSymlink {
-	if filepath.IsAbs(link.Target) {
-		return link
+// Rebuild a shared source's internal links from their published locations.
+// Only links between separate destination roots need an absolute target.
+func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, source map[scanKey]sourceEntry, destination HelloAck) (FileKindSymlink, error) {
+	if filepath.IsAbs(link.Target) || (key.V0 != TransferScopeData && key.V0 != TransferScopeConfig) {
+		return link, nil
 	}
-	var other TransferScope
-	var selfRoot, otherRoot string
-	switch key.V0 {
-	case TransferScopeData:
-		other, selfRoot, otherRoot = TransferScopeConfig, destination.DataDir, destination.ConfigDir
-	case TransferScopeConfig:
-		other, selfRoot, otherRoot = TransferScopeData, destination.ConfigDir, destination.DataDir
-	default:
-		return link
-	}
-	base := l.root(key.V0)
-	parent, _ := core.HostPathParent(key.V1)
-	path := core.ResolveParentSteps(core.PathPush(core.PathPush(base, parent), link.Target))
-	suffix, underBase := sharedLinkSuffix(path, base, l.root(other))
+	parent := filepath.Dir(key.V1)
+	path := core.ResolveParentSteps(core.PathPush(core.PathPush(l.root(key.V0), parent), link.Target))
+	suffix := l.sharedLinkSuffix(path)
 	if suffix == "" {
-		return link
+		return link, nil
 	}
 	suffix = filepath.Clean(suffix)
-	if publishesLinkTarget(other, suffix, source) {
-		link.Target = core.PathPush(otherRoot, suffix)
-	} else if !underBase && publishesLinkTarget(key.V0, suffix, source) {
-		link.Target = core.PathPush(selfRoot, suffix)
+	owner := l.scope(core.PathComponents(suffix)[0])
+	if !publishesLinkTarget(owner, suffix, source) {
+		return link, nil
 	}
-	return link
+	if owner == key.V0 || destination.sharedRoots() {
+		relative, err := filepath.Rel(parent, suffix)
+		if err != nil {
+			return link, fmt.Errorf("relocate migration link %s: %w", key.V1, err)
+		}
+		link.Target = filepath.ToSlash(relative)
+	} else if owner == TransferScopeData {
+		link.Target = core.PathPush(destination.DataDir, suffix)
+	} else {
+		link.Target = core.PathPush(destination.ConfigDir, suffix)
+	}
+	return link, nil
 }
 
 // A parent step through a symlink can return to the shared directory
 // under a third spelling. Identify that ancestor without following the
 // leaf or rewriting the remaining path through directory links.
-func sharedLinkSuffix(path, base, alias string) (suffix string, underBase bool) {
-	for _, root := range []string{base, alias} {
+func (l migrationSourceLayout) sharedLinkSuffix(path string) string {
+	for _, root := range []string{l.dataDir, l.configDir} {
 		if suffix, ok := core.StripNormalPrefix(path, root); ok {
-			return suffix, root == base
+			return suffix
 		}
 	}
-	root, err := os.Stat(base)
+	root, err := os.Stat(l.dataDir)
 	if err != nil {
-		return "", false
+		return ""
 	}
 	for dir, ok := core.HostPathParent(path); ok; dir, ok = core.HostPathParent(dir) {
 		if info, err := os.Stat(dir); err == nil && os.SameFile(root, info) {
-			suffix, _ = core.StripNormalPrefix(path, dir)
-			return suffix, false
+			suffix, _ := core.StripNormalPrefix(path, dir)
+			return suffix
 		}
 	}
-	return "", false
+	return ""
 }
 
 // The main database is published separately from the scanned files. A
@@ -814,8 +813,11 @@ func (s *Sender[R, W]) syncFiles(ctx context.Context, destination HelloAck, sent
 	protected := protectedNames(&s.plan)
 	for _, key := range sortedScanKeys(source) {
 		entry := source[key]
-		if link, ok := entry.kind.(FileKindSymlink); ok && s.plan.shared && !destination.sharedRoots() {
-			entry.kind = s.plan.splitLink(key, link, source, destination)
+		if link, ok := entry.kind.(FileKindSymlink); ok && s.plan.shared {
+			entry.kind, err = s.plan.relocateLink(key, link, source, destination)
+			if err != nil {
+				return err
+			}
 		}
 		// A live SQLite file's newest pages can sit in its WAL without
 		// changing the file's size or time, so a snapshot is never skipped.
