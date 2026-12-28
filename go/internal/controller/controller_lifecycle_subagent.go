@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -63,7 +64,7 @@ func (c *Controller) SuspendSubagentControlledReserved(ctx context.Context, admi
 
 // The close itself, under the child's worker permit. Nested in
 // `suspend_subagent_controlled_reserved` in Rust (the `run_admitted` block).
-func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, heldReservation *SuspendRelayReservation, closeKind core.CloseKind) (bool, error) {
+func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, beforeClose BeforeClose, heldReservation *SuspendRelayReservation, closeKind core.CloseKind) (deferred bool, resultErr error) {
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
 		return false, err
@@ -96,7 +97,9 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 	// Every exit that has not released the relay drops it, as Rust's
 	// destructors do.
 	var relay controllerRelayLease
-	var cancelled bool
+	var operational *core.RelayOperationalState
+	var barrier *childCloseBarrier
+	var sealed bool
 	defer func() {
 		if relay != nil {
 			dropSubagentCloseRelay(relay)
@@ -112,6 +115,17 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 			return false, c.restorePriorSessionAfterPersistenceFailure(sessionID, &previous,
 				fmt.Errorf("persist child close intent before synchronizing its conversation: %w", err))
 		}
+		cancelled, err := store.LoadClosingCancelRequested(sessionID)
+		if err != nil {
+			return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+		}
+		// Until rollback is durable, a failed probe or cleanup must leave
+		// Closing and the journal for recovery, never assume a live harness.
+		defer func() {
+			if resultErr != nil && (cancelled || executor.CancellationRequested()) && c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
+				resultErr = withLifecycleFailureReason(resultErr, sessiontypes.LifecycleFailureReasonSuspendPending)
+			}
+		}()
 		// Closing retains the target and journal, and startup resumes
 		// it. None of the worker waits below should hold up replacing
 		// the daemon, even when the relay never answers.
@@ -153,12 +167,6 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 		switch {
 		case connectErr == nil:
 			relay = connected
-			// Only a live child can return to Running. Recovery of a dead
-			// child's journal starts a worker without its harness.
-			cancelled, err = store.LoadClosingCancelRequested(sessionID)
-			if err != nil {
-				return false, err
-			}
 		case sessionruntime.WorkerConnectNeedsRestart(connectErr) || isSuspendActorUnavailable(connectErr):
 			recovered, err := c.recoverDeadChildRelay(ctx, admission, sessionID, &previous, executor, manager, &reconnect, connectErr)
 			if err != nil {
@@ -168,28 +176,32 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 		default:
 			return false, connectErr
 		}
-	}
-	var barrier *childCloseBarrier
-	if relay != nil {
-		snapshot, err := controllerRelayLeaseConnectionMut(&relay).Sync(ctx)
-		if err != nil {
-			return false, err
-		}
-		execution := snapshot.Operational.Get().Execution
-		if execution != core.RelayExecutionStateClosing && execution != core.RelayExecutionStateClosed {
-			if cancelled {
-				return false, c.rejectChildClose(ctx, admission, sessionID, &previous, &relay, executor, ErrCloseCancelledBeforeCommit)
-			}
-			barrier, err = c.openChildCloseBarrier(ctx, admission, sessionID, &previous, executor, &relay, &preHeldBarrierID, &beforeClose)
+		if relay != nil {
+			snapshot, err := controllerRelayLeaseConnectionMut(&relay).Sync(ctx)
 			if err != nil {
 				return false, err
+			}
+			operational = snapshot.Operational.Get()
+			sealed = operational.Execution == core.RelayExecutionStateClosing || operational.Execution == core.RelayExecutionStateClosed
+		}
+		// A dead child may have no journal. Otherwise the relay, including
+		// a recovered checkpoint worker, decides whether Close was sealed.
+		if !sealed {
+			if cancelled || (executor.CancellationRequested() && !executor.ShutdownInterrupted()) {
+				return false, c.rejectChildClose(ctx, admission, sessionID, &previous, &relay, operational, executor, ErrCloseCancelledBeforeCommit)
+			}
+			if relay != nil {
+				barrier, err = c.openChildCloseBarrier(ctx, admission, sessionID, &previous, executor, &relay, &preHeldBarrierID, &beforeClose)
+				if err != nil {
+					return false, err
+				}
 			}
 		}
 	}
 	if beforeClose != nil {
 		if err := beforeClose(ctx); err != nil {
-			if barrier != nil && relay != nil {
-				return false, c.rejectChildClose(ctx, admission, sessionID, &previous, &relay, executor, err)
+			if live && !sealed {
+				return false, c.rejectChildClose(ctx, admission, sessionID, &previous, &relay, operational, executor, err)
 			}
 			return false, err
 		}
@@ -353,7 +365,7 @@ func (c *Controller) openChildCloseBarrier(ctx context.Context, admission *core.
 			return nil, err
 		}
 		if rejected, ok := recovery.(barrierRecoveryOutcomeCloseRejected); ok {
-			return nil, c.rejectChildClose(ctx, admission, sessionID, previous, relay, executor, rejected.value)
+			return nil, c.rejectChildClose(ctx, admission, sessionID, previous, relay, snapshot.Operational.Get(), executor, rejected.value)
 		}
 		restartedWorker = true
 	}
@@ -384,7 +396,7 @@ func dropSubagentCloseRelay(relay controllerRelayLease) {
 // shutdown. Interrupting its cleanup cannot turn it into a resumable close.
 var ErrCloseCancelledBeforeCommit = core.OperationCancelled("operation cancelled before the session began to stop")
 
-func (c *Controller) rejectChildClose(ctx context.Context, admission *core.SessionAdmission, sessionID string, previous *core.SessionRecord, relay *controllerRelayLease, executor core.CommandExecutor, rejection error) error {
+func (c *Controller) rejectChildClose(ctx context.Context, admission *core.SessionAdmission, sessionID string, previous *core.SessionRecord, relay *controllerRelayLease, operational *core.RelayOperationalState, executor core.CommandExecutor, rejection error) error {
 	// Leave Closing and its consent for startup. The deferred lease drop
 	// disconnects the relay and releases the abandoned barrier.
 	reason, _ := core.RefusalOf(rejection)
@@ -392,12 +404,27 @@ func (c *Controller) rejectChildClose(ctx context.Context, admission *core.Sessi
 	if code == core.HandoffRefusalCode || (executor.ShutdownInterrupted() && !errors.Is(rejection, ErrCloseCancelledBeforeCommit)) {
 		return rejection
 	}
-	if err := controllerRelayLeaseCancelAbandonedBarrier(ctx, relay, admission); err != nil {
-		return fmt.Errorf("release the barrier of a sub-agent whose close did not commit: %w", err)
+	if operational != nil {
+		if err := controllerRelayLeaseCancelAbandonedBarrier(ctx, relay, admission); err != nil {
+			return fmt.Errorf("release the barrier of a sub-agent whose close did not commit: %w", err)
+		}
+		dropSubagentCloseRelay(*relay)
+		*relay = nil
+		if operational.CheckpointOnly {
+			if err := c.stopQuiescentWorker(ctx, sessionID, executor, core.NewShutdownOnly(executor)); err != nil {
+				return fmt.Errorf("stop the child's checkpoint worker after cancellation: %w", err)
+			}
+		}
 	}
 	closing := *c.State.Sessions.Index(sessionID)
 	record := c.State.Sessions.GetMut(sessionID)
-	record.State = stateAfterUnsealedClose(previous)
+	if operational == nil || operational.CheckpointOnly {
+		// Keep the private root for repair or another close. There is
+		// no harness that could accept a turn.
+		record.State = core.SessionStateError
+	} else {
+		record.State = stateAfterUnsealedClose(previous)
+	}
 	record.UpdatedAt = now()
 	if err := c.persistSessionTransitionOrRestore(sessionID, &closing, "restore a sub-agent whose close did not commit"); err != nil {
 		return err

@@ -52,11 +52,17 @@ func childCloseReconnectTarget(t *testing.T, childRoot string) sessiontypes.Rela
 func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	workerBinary := core.TestWorkerExecutable()
 	const child = "MJ_TEST_DEAD_CHILD_CLOSE"
-	if _, isChild := os.LookupEnv(child); !isChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
-			Env(child, "1").
-			Env("MJ_WORKER_BINARY", workerBinary).
-			IsolatedStore(t.TempDir()))
+	scenario, isChild := os.LookupEnv(child)
+	if !isChild {
+		testName := targets.TestName(daemonTestsModule, t.Name())
+		for _, scenario := range []string{"close", "sealed", "dead", "checkpoint", "absent"} {
+			t.Run(scenario, func(t *testing.T) {
+				runIsolatedChild(t, targets.NewIsolatedTest(testName).
+					Env(child, scenario).
+					Env("MJ_WORKER_BINARY", workerBinary).
+					IsolatedStore(t.TempDir()))
+			})
+		}
 		return
 	}
 
@@ -64,8 +70,8 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	installIsolatedWriter(t)
 	root := t.TempDir()
 	childRoot := filepath.Join(root, core.LatchRelaySession)
+	cancelledMoveWorkerCleanup(t, childRoot, core.LatchRelaySession)
 	seedLiveSession(t, root, childRoot)
-	parkedMust(t, copyExecutable(workerBinary, filepath.Join(childRoot, "hel")))
 	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Targets["local"] = core.TargetTemplateLocalBare{}
 		return struct{}{}, nil
@@ -76,7 +82,16 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	parkedMust(t, err)
 	_, err = journal.RecordObservation(core.RelayObservationWarning{Message: finalEvent})
 	parkedMust(t, err)
+	if scenario == "sealed" {
+		_, err = journal.RecordObservation(core.RelayObservationClosed{})
+		parkedMust(t, err)
+	}
 	journal.Shutdown()
+	if scenario == "absent" {
+		parkedMust(t, os.Rename(childRoot, filepath.Join(root, "unused")))
+		parkedMust(t, os.Mkdir(childRoot, 0o700))
+	}
+	parkedMust(t, copyExecutable(workerBinary, filepath.Join(childRoot, "hel")))
 
 	workspace, err := store.CreateWorkspace("Recover dead child close")
 	parkedMust(t, err)
@@ -97,6 +112,11 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	relation := runtimeTestSubagent(core.LatchRelaySession, parentID)
 	relation.WorkingDirectory = "deleted-child-cwd"
 	parkedMust(t, store.SaveSubagentSession(&childRecord, &relation))
+	if scenario != "close" {
+		_, err = store.SaveSuspensionIntentWithOriginsWithCommit(&childRecord, nil, &core.SuspendConsent{}, nil, false, nil, core.CloseKindSuspend, func() error { return nil })
+		parkedMust(t, err)
+		parkedMust(t, store.RecordClosingCancelRequested(&childRecord))
+	}
 	missingCwd := filepath.Join(parentDir, relation.WorkingDirectory)
 	if parkedFileExists(missingCwd) {
 		t.Fatalf("%s exists", missingCwd)
@@ -104,6 +124,18 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 
 	loaded, err := controller.ControllerLoad()
 	parkedMust(t, err)
+	if scenario == "checkpoint" {
+		backend, err := targets.BackendLocator(childRecord.Target, &childRecord, &loaded.Config)
+		parkedMust(t, err)
+		launch, err := workerlaunch.CurrentWorkerLaunchConfig(&loaded.Config, &loaded.State, childRecord.ID, &backend)
+		parkedMust(t, err)
+		launch.RunMode = core.WorkerRunModeCheckpointOnly
+		launch.Cwd = parentDir
+		encoded, err := core.SerdeJSON(launch)
+		parkedMust(t, err)
+		parkedMust(t, os.WriteFile(filepath.Join(childRoot, "launch.json"), encoded, 0o600))
+		startChildCheckpointWorker(t, workerBinary, childRoot)
+	}
 	reconnect := childCloseReconnectTarget(t, childRoot)
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	parkedMust(t, err)
@@ -116,10 +148,31 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
 	closeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	if err := state.CloseSubagentRequest(closeCtx, core.LatchRelaySession, parentID, "recover-dead-child"); err != nil {
-		t.Fatalf("child close: %s", errorChainText(err))
+	if scenario != "close" {
+		before := liveDurableSession(t, childRecord.ID)
+		_, recoverErr := state.recoverSuspension(closeCtx, childRecord.ID, nil)
+		got := liveDurableSession(t, childRecord.ID)
+		if scenario == "sealed" {
+			parkedMust(t, recoverErr)
+		} else {
+			if recoverErr == nil || recoverErr.Error() != controller.ErrCloseCancelledBeforeCommit.Error() {
+				t.Fatalf("%s recovery: expected cancellation before commit, got %v", scenario, recoverErr)
+			}
+			if got.State != core.SessionStateError || !reflect.DeepEqual(got.Target, before.Target) || !parkedFileExists(childRoot) {
+				t.Fatalf("%s recovery state=%v target=%v err=%v", scenario, got.State, got.Target, recoverErr)
+			}
+			status, err := worker.WorkerStopLiveness(childRoot)
+			parkedMust(t, err)
+			if status != worker.LivenessDead {
+				t.Fatalf("%s recovery left worker %v", scenario, status)
+			}
+		}
 	}
-
+	if scenario != "sealed" {
+		if err := state.CloseSubagentRequest(closeCtx, core.LatchRelaySession, parentID, "recover-dead-child"); err != nil {
+			t.Fatalf("child close: %s", errorChainText(err))
+		}
+	}
 	stored := parkedLoadState(t)
 	closed := parkedStored(t, &stored, core.LatchRelaySession)
 	if closed.State != core.SessionStateStopped {
@@ -147,18 +200,20 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 	if string(work) != "keep" {
 		t.Fatalf("parent work file = %q", work)
 	}
-	history, err := store.LoadMaterializedSession(core.LatchRelaySession)
-	parkedMust(t, err)
-	if history == nil {
-		t.Fatal("the child has no materialized session")
-	}
-	if _, closedExecution := history.Execution.(core.MaterializedExecutionStateClosed); !closedExecution {
-		t.Fatalf("execution = %+v, want Closed", history.Execution)
-	}
-	encoded, err := core.SerdeJSON(history)
-	parkedMust(t, err)
-	if !strings.Contains(string(encoded), finalEvent) {
-		t.Fatal("the closed child's history lost its final event")
+	if scenario != "absent" {
+		history, err := store.LoadMaterializedSession(core.LatchRelaySession)
+		parkedMust(t, err)
+		if history == nil {
+			t.Fatal("the child has no materialized session")
+		}
+		if _, closedExecution := history.Execution.(core.MaterializedExecutionStateClosed); !closedExecution {
+			t.Fatalf("execution = %+v, want Closed", history.Execution)
+		}
+		encoded, err := core.SerdeJSON(history)
+		parkedMust(t, err)
+		if !strings.Contains(string(encoded), finalEvent) {
+			t.Fatal("the closed child's history lost its final event")
+		}
 	}
 	parkedMust(t, channels.Shutdown.Shutdown(ctx))
 }
@@ -554,47 +609,7 @@ func withOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *Runti
 	liveMust(t, os.MkdirAll(nativeDir, 0o777))
 	liveMust(t, os.WriteFile(filepath.Join(nativeDir, "rollout-native-session.jsonl"), []byte("{\"type\":\"session_meta\",\"payload\":{\"id\":\"native-session\"}}\n"), 0o666))
 
-	workerContext, stopWorker := context.WithCancel(context.Background())
-	workerDone := make(chan error, 1)
-	workerRunning := true
-	go func() {
-		cmd := exec.CommandContext(workerContext, workerBinary, "-test.run=^TestOwningChildCheckpointWorker$", "-test.v")
-		cmd.Env = append(os.Environ(), "MJ_TEST_OWNING_CHILD_ROOT="+workerRoot)
-		out, e := core.RunWithInput(cmd, nil)
-		if e != nil || !out.Status.Success() {
-			workerDone <- fmt.Errorf("%v %s", e, append(out.Stdout, out.Stderr...))
-			return
-		}
-		workerDone <- nil
-	}()
-	defer func() {
-		stopWorker()
-		if workerRunning {
-			select {
-			case err := <-workerDone:
-				if err != nil {
-					t.Logf("real worker: %v", err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Error("real worker did not stop")
-			}
-		}
-	}()
-	for accepting := time.Now().Add(10 * time.Second); ; {
-		if _, err := os.Stat(filepath.Join(workerRoot, "control.sock")); err == nil {
-			break
-		}
-		select {
-		case err := <-workerDone:
-			workerRunning = false
-			t.Fatalf("real worker exited before accepting: %v", err)
-		default:
-		}
-		if time.Now().After(accepting) {
-			t.Fatal("real worker never accepted")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	startChildCheckpointWorker(t, workerBinary, workerRoot)
 	reconnect := childCloseReconnectTarget(t, workerRoot)
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	liveMust(t, err)
@@ -706,4 +721,49 @@ func TestOwningChildCheckpointWorker(t *testing.T) {
 	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
 	liveMust(t, err)
 	liveMust(t, worker.RunDaemon(t.Context(), root, launch))
+}
+
+func startChildCheckpointWorker(t *testing.T, workerBinary, workerRoot string) {
+	t.Helper()
+	workerContext, stopWorker := context.WithCancel(context.Background())
+	workerDone := make(chan error, 1)
+	workerRunning := true
+	go func() {
+		cmd := exec.CommandContext(workerContext, workerBinary, "-test.run=^TestOwningChildCheckpointWorker$", "-test.v")
+		cmd.Env = append(os.Environ(), "MJ_TEST_OWNING_CHILD_ROOT="+workerRoot)
+		out, e := core.RunWithInput(cmd, nil)
+		if e != nil || !out.Status.Success() {
+			workerDone <- fmt.Errorf("%v %s", e, append(out.Stdout, out.Stderr...))
+			return
+		}
+		workerDone <- nil
+	}()
+	t.Cleanup(func() {
+		stopWorker()
+		if workerRunning {
+			select {
+			case err := <-workerDone:
+				if err != nil {
+					t.Logf("real worker: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("real worker did not stop")
+			}
+		}
+	})
+	for accepting := time.Now().Add(10 * time.Second); ; {
+		if _, err := os.Stat(filepath.Join(workerRoot, "control.sock")); err == nil {
+			break
+		}
+		select {
+		case err := <-workerDone:
+			workerRunning = false
+			t.Fatalf("real worker exited before accepting: %v", err)
+		default:
+		}
+		if time.Now().After(accepting) {
+			t.Fatal("real worker never accepted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

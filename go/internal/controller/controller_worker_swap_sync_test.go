@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -14,7 +15,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // syncSwapExecutor looks at the session's sync slot when the swap stops the
@@ -508,5 +511,43 @@ func checkUnsealedCancellation(t *testing.T, child bool) {
 	}
 	if !errors.Is(err, ErrCloseCancelledBeforeCommit) || controller.State.Sessions.Index(id).State != core.SessionStateRunning {
 		t.Fatalf("recovery = %v, state = %v", err, controller.State.Sessions.Index(id).State)
+	}
+}
+
+func TestChildCloseFailedCheckpointWorkerStopKeepsCancellationPending(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	const id = core.LatchRelaySession
+	// A checkpoint worker only opens an existing journal.
+	root := filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")
+	requireNoError(t, os.MkdirAll(root, 0o700))
+	journal, err := worker.DurableRelayOpen(root, id, "1.0.0")
+	requireNoError(t, err)
+	journal.Shutdown()
+	t.Setenv(core.LatchCheckpointOnly, "1")
+	controller, channels := suspendUpgradeFixture(t)
+	relation := failedSubagentRelation(id)
+	controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+	session := controller.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateClosing
+	requireNoError(t, store.SaveLifecycleSession(session))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	var failure error
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(), func(ctx context.Context, e *syncSwapExecutor) error {
+		_, failure = controller.SuspendSubagentControlled(ctx, &admission, id, e, &channels.Control, nil)
+		return failure
+	})
+	if !hasLifecycleFailureReason(failure, sessiontypes.LifecycleFailureReasonSuspendPending) {
+		t.Fatalf("failed worker stop did not leave Suspend pending: %v", failure)
+	}
+	durable, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	cancelled, err := store.LoadClosingCancelRequested(id)
+	requireNoError(t, err)
+	if durable.State != core.SessionStateClosing || durable.Target == nil || !cancelled {
+		t.Fatalf("state = %v, target = %v, cancelled = %v", durable.State, durable.Target, cancelled)
 	}
 }
