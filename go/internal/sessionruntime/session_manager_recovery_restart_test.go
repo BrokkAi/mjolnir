@@ -11,11 +11,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,13 +25,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type fencedRestartExecutor struct {
 	ctExecutor
-	live     bool
-	commands []string
-	record   worker.LaunchRecord
+	live                    bool
+	occupiedAfterStartError error
+	commands                []string
+	record                  worker.LaunchRecord
 }
 
 func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
@@ -38,6 +42,9 @@ func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
 		switch {
 		case strings.Contains(strings.Join(c.Args, " "), "finish-cutover"):
 			e.commands = append(e.commands, "settle")
+			if e.occupiedAfterStartError != nil && slices.Contains(e.commands, "start") {
+				return core.CommandOutput{Stdout: []byte(worker.LaunchOccupied)}, nil
+			}
 			return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 		case c.Program == "probe":
 			e.commands = append(e.commands, "probe")
@@ -60,7 +67,7 @@ func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
 				return core.CommandOutput{}, fmt.Errorf("missing launch identity: %v", c.Args)
 			}
 			e.commands = append(e.commands, "start")
-			return core.CommandOutput{}, nil
+			return core.CommandOutput{}, e.occupiedAfterStartError
 		default:
 			return core.CommandOutput{}, fmt.Errorf("unexpected command: %s %v", c.Program, c.Args)
 		}
@@ -99,6 +106,28 @@ func (e *fencedRestartExecutor) ExecuteWithStdin(c *core.CommandSpec, input io.R
 	e.record.BuildID = core.WorkerBuildID()
 	e.record.BootInputs = "/boot"
 	return core.CommandOutput{Stdout: []byte("published")}, nil
+}
+
+func TestRecoveryOccupiedAfterFailedStartPreservesIntent(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	id := core.LeasedRelaySession
+	plan := probeAndRestartPlan()
+	plan.SourceTarget = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
+	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.plan.LaunchRefresh.Settings = []byte("{}")
+	executor := newFencedRestartExecutor(false)
+	startErr := errors.New("lost start acknowledgement")
+	executor.occupiedAfterStartError = startErr
+	outcome, err := RecoverWorkerControlled(context.Background(), fixture.plan, true, &id, executor)
+	occupied := workerstaging.ErrWorkerLaunchOccupied
+	if !workerStartAttempted(err) || !errors.Is(err, startErr) || errors.Is(err, occupied) || !strings.Contains(err.Error(), occupied.Error()) {
+		t.Fatalf("recovery = %+v, %v after %v", outcome, err, executor.commands)
+	}
+	if intent, err := store.LoadWorkerRestart(id); err != nil || intent == nil || intent.OperationID != executor.record.OperationID {
+		t.Fatalf("restart intent = %+v, %v, want operation %s", intent, err, executor.record.OperationID)
+	}
 }
 
 func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t *testing.T) {

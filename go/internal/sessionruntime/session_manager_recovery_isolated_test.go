@@ -391,11 +391,79 @@ func smRecoveryActor(t *testing.T) (*sessionActor, *async.WatchSender[*sessionty
 // clock puts the last restart and the last probe that long ago.
 func (a *sessionActor) recoveryClock(sinceRestart, sinceProbe time.Duration) {
 	now := time.Now()
-	if !a.restartedAt.IsZero() {
-		a.restartedAt = now.Add(-sinceRestart)
+	if !a.launch.attempted.at.IsZero() {
+		shift := now.Add(-sinceRestart).Sub(a.launch.attempted.at)
+		a.launch.attempted.at = a.launch.attempted.at.Add(shift)
+		if !a.launch.confirmed.at.IsZero() {
+			a.launch.confirmed.at = a.launch.confirmed.at.Add(shift)
+		}
 	}
 	if !a.lastRecoveryProbe.IsZero() {
 		a.lastRecoveryProbe = now.Add(-sinceProbe)
+	}
+}
+
+func TestRecoveryPlanKeepsConfirmedLaunchDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		firstFailed, secondFailed bool
+	}{
+		{"ack then failure", false, true},
+		{"failure then ack", true, false},
+		{"lost ack then brief sync", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedProjectionChild(t, "MJ_RECOVERY_PLAN_CHILD") {
+				return
+			}
+			writer := store.InstallIsolatedTestWriter()
+			defer writer.Shutdown()
+			smRegisterWithRecoveryTarget(t)
+			a, tx, restarted := smRecoveryActor(t)
+			crash := func() {
+				t.Helper()
+				a.failures = unreachableFailureThreshold - 1
+				if a.tickFailed(NewRelayTransportDead("relay proxy exited")) {
+					t.Fatal("the actor stopped")
+				}
+			}
+			a.launch.record(!tc.firstFailed)
+			a.recoveryClock(time.Minute, time.Minute)
+			a.launch.record(!tc.secondFailed)
+			a.recoveryClock(5*time.Second, 5*time.Second)
+			latest := a.launch.attempted.at
+			if tc.firstFailed && tc.secondFailed {
+				// Only the latest dispatch can explain the newly reachable worker.
+				a.connection = minimalConnection(&RelayClient{protocolVersion: core.RelayProtocolVersion}, core.RelayOperationalState{})
+				a.connection.connectionGeneration = nextConnectionGeneration()
+				a.tickSucceeded(tickSync{})
+				a.tickSucceeded(tickSync{})
+				crash()
+			}
+			confirmedAt := latest
+			if !tc.firstFailed {
+				confirmedAt = a.launch.confirmed.at
+			}
+			next := *a.target.WorkerRecovery
+			next.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"dead"}))
+			tx.SendReplace(&next)
+			a.applyRecoveryUpdate()
+			if a.launch.confirmed.count != 1 || a.launch.attempted != a.launch.confirmed || !a.restartDueAt().Equal(confirmedAt.Add(time.Minute)) {
+				t.Fatalf("plan change lost the confirmed launch at %v: %+v", confirmedAt, a.launch)
+			}
+			if tc.firstFailed {
+				crash()
+				if a.launch.attempted.count != 1 {
+					t.Fatalf("early retry: %+v", a.launch)
+				}
+				a.recoveryClock(time.Minute, 55*time.Second)
+			}
+			crash()
+			smEventually(t, 5*time.Second, "worker did not start", func() bool { _, err := os.Stat(restarted); return err == nil })
+			if a.launch.confirmed.count != 2 {
+				t.Fatalf("retry did not confirm restart 2: %+v", a.launch)
+			}
+		})
 	}
 }
 
@@ -489,14 +557,14 @@ esac
 			due := a.restartDueAt()
 			a.tickSucceeded(tickSync{})
 			if stage == "launch" {
-				if a.restartStreak != 3 || !a.restartDueAt().Equal(due) {
-					t.Fatalf("first sync changed launch streak or deadline: %d, %v (was %v)", a.restartStreak, a.restartDueAt(), due)
+				if a.launch.attempted.count != 3 || !a.restartDueAt().Equal(due) {
+					t.Fatalf("first sync changed launch streak or deadline: %d, %v (was %v)", a.launch.attempted.count, a.restartDueAt(), due)
 				}
 				a.reachableSince = a.reachableSince.Add(-4 * time.Minute)
 				a.tickSucceeded(tickSync{})
 			}
-			if a.probeErrorStreak != 0 || a.restartStreak != 0 {
-				t.Fatalf("after recovery: probe streak %d, restart streak %d", a.probeErrorStreak, a.restartStreak)
+			if a.probeErrorStreak != 0 || a.launch.attempted.count != 0 {
+				t.Fatalf("after recovery: probe streak %d, restart streak %d", a.probeErrorStreak, a.launch.attempted.count)
 			}
 			check(time.Minute, 4)
 			check(time.Minute, 5)
@@ -506,8 +574,8 @@ esac
 			next.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo changed >> "$MJ_ATTEMPTS"; exit 1`}))
 			tx.SendReplace(&next)
 			a.applyRecoveryUpdate()
-			if a.probeErrorStreak != 0 || a.restartStreak != 0 || !a.restartedAt.IsZero() {
-				t.Fatalf("new plan kept probe streak %d or restart streak %d at %v", a.probeErrorStreak, a.restartStreak, a.restartedAt)
+			if a.probeErrorStreak != 0 || a.launch.attempted.count != 0 || !a.launch.attempted.at.IsZero() {
+				t.Fatalf("new plan kept probe streak %d or restart streak %d at %v", a.probeErrorStreak, a.launch.attempted.count, a.launch.attempted.at)
 			}
 			a.failures = unreachableFailureThreshold - 1
 			a.tickFailed(NewRelayTransportDead("relay proxy exited"))
@@ -519,8 +587,8 @@ esac
 			if stage == "probe" {
 				a.target.WorkerRecovery.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
 				a.tickFailed(NewRelayTransportDead("relay proxy exited"))
-				if msg := a.viewTx.Borrow().Error.Message; !strings.Contains(msg, "still alive") || a.restartStreak != 0 || a.probeErrorStreak != 0 {
-					t.Fatalf("after alive probe: %q, restart streak %d, probe error streak %d", msg, a.restartStreak, a.probeErrorStreak)
+				if msg := a.viewTx.Borrow().Error.Message; !strings.Contains(msg, "still alive") || a.launch.attempted.count != 0 || a.probeErrorStreak != 0 {
+					t.Fatalf("after alive probe: %q, restart streak %d, probe error streak %d", msg, a.launch.attempted.count, a.probeErrorStreak)
 				}
 				return
 			}
@@ -613,7 +681,7 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	// message and whether the actor restarted the worker.
 	crash := func(what string) (string, bool) {
 		t.Helper()
-		before := a.restartedAt
+		before := a.launch.attempted.at
 		a.failures = unreachableFailureThreshold - 1
 		failure := NewRelayTransportDead("relay proxy exited")
 		failure.HandshakeFailed = handshake
@@ -625,7 +693,7 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 		if strings.Contains(text, "SECRET-TAIL") {
 			t.Errorf("%s: the message leaks the bridge's stderr tail: %q", what, text)
 		}
-		if a.restartedAt.Equal(before) {
+		if a.launch.attempted.at.Equal(before) {
 			return text, false
 		}
 		smEventually(t, 5*time.Second, "fenced worker did not start", func() bool { _, err := os.Stat(restarted); return err == nil })
@@ -676,11 +744,11 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	dead := plan.LivenessProbe
 	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"unknown"}))
 	clock(2*workerRestartCooldown, workerRestartCooldown)
-	start, due := a.restartedAt, a.restartDueAt()
+	start, due := a.launch.attempted.at, a.restartDueAt()
 	checkDeadline := func() {
 		t.Helper()
-		if !a.restartedAt.Equal(start) || !a.restartDueAt().Equal(due) {
-			t.Fatalf("restart interval changed from %v–%v to %v–%v", start, due, a.restartedAt, a.restartDueAt())
+		if !a.launch.attempted.at.Equal(start) || !a.restartDueAt().Equal(due) {
+			t.Fatalf("restart interval changed from %v–%v to %v–%v", start, due, a.launch.attempted.at, a.restartDueAt())
 		}
 	}
 	probeError := func(elapsed time.Duration, wait string) {
@@ -716,8 +784,8 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	handshake = false
 	connect()
 	a.tickSucceeded(tickSync{})
-	if a.lastExit != nil || a.restartStreak != 2 {
-		t.Fatalf("after the worker answered: cause %v, streak %d", a.lastExit, a.restartStreak)
+	if a.recoveryDetail != "" || a.launch.attempted.count != 2 {
+		t.Fatalf("after the worker answered: cause %v, streak %d", a.recoveryDetail, a.launch.attempted.count)
 	}
 	clock(2*workerRestartCooldown-time.Second, time.Second)
 	expect("failed connect after the worker answered", false, []string{"relay proxy exited"}, "it stopped", "handshakes")
@@ -745,8 +813,8 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	// drops it through dropConnectionAfter) takes its clock with it.
 	keeps := func(what string) {
 		t.Helper()
-		if a.restartStreak != 3 {
-			t.Fatalf("%s cleared the streak: %d", what, a.restartStreak)
+		if a.launch.attempted.count != 3 {
+			t.Fatalf("%s cleared the streak: %d", what, a.launch.attempted.count)
 		}
 	}
 	wait := 4 * workerRestartCooldown
@@ -767,8 +835,8 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	keeps("a new connection reachable for less than its wait")
 	a.reachableSince = a.reachableSince.Add(-time.Second)
 	a.tickSucceeded(tickSync{})
-	if a.restartStreak != 0 || a.lastExit != nil {
-		t.Fatalf("a worker that stayed up kept its streak: %d, %v", a.restartStreak, a.lastExit)
+	if a.launch.attempted.count != 0 || a.recoveryDetail != "" {
+		t.Fatalf("a worker that stayed up kept its streak: %d, %v", a.launch.attempted.count, a.recoveryDetail)
 	}
 	stops("cause-3")
 	clock(0, workerRestartCooldown)

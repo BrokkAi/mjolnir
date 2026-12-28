@@ -799,12 +799,19 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err == nil {
 		return nil
 	}
+	// Only pre-dispatch occupancy proves we can release the restart intent.
+	failedStart := func(checkErr error) error {
+		return &StartCommandError{Err: fmt.Errorf("%w (launch fence recheck: %v)", err, checkErr)}
+	}
 	current, readErr := ReadLaunchFence(executor, locator, workerRoot, executable)
-	if readErr != nil || current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
+	if readErr != nil {
+		return failedStart(readErr)
+	}
+	if current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
 		return &StartCommandError{Err: err}
 	}
-	if err := settle(); err != nil {
-		return &StartCommandError{Err: err}
+	if settleErr := settle(); settleErr != nil {
+		return failedStart(settleErr)
 	}
 	if _, err = targets.ExecuteChecked(executor, command); err != nil {
 		return &StartCommandError{Err: err}
