@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -1083,60 +1082,6 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 type ReportMail struct {
 	Key             string
 	AcceptedOrdinal *uint64
-}
-
-// AcceptedReportFacts returns observations already sent to the parent in
-// accepted finish reports. Each candidate key names its expected child.
-// Oracle answers do not render facts.
-func AcceptedReportFacts(parent string, childByKey map[string]string) (map[string][]core.WorkFacts, error) {
-	if len(childByKey) == 0 {
-		return nil, nil
-	}
-	keys := slices.Collect(maps.Keys(childByKey))
-	encoded, err := databaseMarshalJSON(keys)
-	if err != nil {
-		return nil, err
-	}
-	conn, err := openReader(DatabasePath())
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-
-	type report struct{ key, child, facts string }
-	reports, err := valuesQueryMap(conn, `SELECT event_key,
-           json_extract(event_json, '$.body.report.child_session_id'),
-           json_extract(event_json, '$.body.report.facts')
-         FROM mailbox_outbox
-         WHERE target_session_id = ?1
-           AND event_key IN (SELECT value FROM json_each(?2))
-           AND json_type(event_json, '$.body.report.child_session_id') = 'text'
-           AND json_type(event_json, '$.body.report.facts') = 'object'
-           AND IFNULL(json_extract(event_json, '$.body.report.oracle'), 0) = 0`,
-		[]any{parent, string(encoded)}, func(rows *sql.Rows) (report, error) {
-			var r report
-			err := rows.Scan(&r.key, &r.child, &r.facts)
-			return r, err
-		})
-	if err != nil {
-		return nil, err
-	}
-	accepted, err := mailboxAcceptedKeysWith(conn, parent, keys)
-	if err != nil {
-		return nil, err
-	}
-	byChild := make(map[string][]core.WorkFacts)
-	for _, r := range reports {
-		if _, ok := accepted[r.key]; !ok || r.child != childByKey[r.key] {
-			continue
-		}
-		var facts core.WorkFacts
-		if err := json.Unmarshal([]byte(r.facts), &facts); err != nil {
-			return nil, fmt.Errorf("decode facts in report %s: %w", r.key, err)
-		}
-		byChild[r.child] = append(byChild[r.child], facts)
-	}
-	return byChild, nil
 }
 
 // LoadReportMail is nil when no report was enqueued for the child's latest

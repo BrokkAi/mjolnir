@@ -12,10 +12,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// Completed children 0–6 lack a matching accepted report, 7 has a
-// correction, and 8–10 have ordinary reports with different work facts.
+// Completed children 0–10 vary their message history and work facts.
 const (
-	listingCorrection    = 7
 	listingLookup        = 10
 	listingRunning       = listingLookup + 1
 	listingLaunchError   = listingRunning + 1
@@ -61,9 +59,6 @@ func listingCompactionFixture(t *testing.T) (*ApiBackend, string, string) {
 			r.State = core.SessionStateStopped
 		}
 		rel := core.SubagentRecord{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, ChildSessionID: id, TaskName: task, ProfileID: r.LastProfile, RequestKey: fmt.Sprintf("%032x", 5000+i), Model: &model, Effort: &effort, HandbackTool: true, InitialPrompt: task, CreatedAt: "2026-12-24T12:00:00Z"}
-		if i < listingRunning && i != 5 {
-			rel.ReportedFinish = &core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, StartPosition: 3, CompletedOrdinal: 99, State: "completed"}
-		}
 		check(store.SaveSubagentSession(&r, &rel))
 		if i == listingLaunchError || i == listingStopped {
 			continue
@@ -100,34 +95,6 @@ func listingCompactionFixture(t *testing.T) (*ApiBackend, string, string) {
 			facts.Worktree = core.ObservedKnown(w)
 			facts.Processes = core.ObservedKnown(p)
 			turn.WorkFacts = &facts
-			// Seven exceptions to the usual accepted report with identical facts.
-			if i != 5 {
-				observed := facts
-				report := core.SubagentFinishedReport{ChildSessionID: id, TaskName: task, State: "completed", Finished: true, Facts: &observed}
-				var accepted, ordinal, failure any
-				accepted, ordinal = "2026-12-24T13:00:00Z", i+1
-				switch i {
-				case 0:
-					accepted, ordinal = nil, nil // still queued
-				case 1:
-					report.Facts = nil // older report format
-				case 2:
-					observed.ObservedAtMs--
-				case 4:
-					accepted, ordinal, failure = nil, nil, "delivery failed"
-				case 6:
-					report.Oracle = true
-				}
-				key := core.SubagentReportKey(parent.ID, id, rel.ReportedFinish)
-				if i == listingCorrection {
-					key = core.SubagentUnansweredCorrectionKey(parent.ID, id, rel.ReportedFinish)
-				}
-				event := core.MailboxEvent{Key: key, Source: "child", Wake: true, CreatedAtMs: now, Body: core.MailboxEventBodySubagentFinished{Report: &report}}
-				exec("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal,failure) VALUES (?,?,?,1,?,?,?,?)", key, parent.ID, encode(event), "2026-12-24T12:59:59Z", accepted, ordinal, failure)
-				if i == 3 {
-					exec("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES (?,?,?,?)", parent.ID, key, now, store.MailboxClearedReason)
-				}
-			}
 			c.LastTurnOutcome = &turn
 		} else if i == listingRunning {
 			c.ActiveTurn = &core.MaterializedTurn{CommandID: cmd, AcceptedOrdinal: turn.AcceptedOrdinal, TurnStartPosition: 4, StartedAtMs: int64(now) - 10000}
@@ -204,7 +171,7 @@ func listingCompactionFixture(t *testing.T) (*ApiBackend, string, string) {
 	return &backend, parent.ID, listingChildID(listingLookup)
 }
 
-// Hard-won: #1871: delivery history and repeated finish facts overflowed the relay frame.
+// Hard-won: #1871: every child's delivery history, twice, overflowed the relay frame.
 func TestListAgentsOfManyChildrenLeavesOutOnlyWhatTheParentAlreadyHas(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
@@ -221,9 +188,8 @@ func TestListAgentsOfManyChildrenLeavesOutOnlyWhatTheParentAlreadyHas(t *testing
 		Omitted       *int              `json:"omitted_delivered_count"`
 		Facts         struct {
 			Finish struct {
-				Age      *int `json:"observed_secs_ago"`
-				InReport bool `json:"in_report"`
-				Lines    []string
+				Age   *int `json:"observed_secs_ago"`
+				Lines []string
 			}
 		}
 		Worktree json.RawMessage
@@ -233,6 +199,10 @@ func TestListAgentsOfManyChildrenLeavesOutOnlyWhatTheParentAlreadyHas(t *testing
 		res := backend.executeSubagentToolPrepared(t.Context(), parent, core.SubagentToolRequest{RequestID: "list", Action: action}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 		if res.IsError {
 			t.Fatal(res.Message)
+		}
+		// The parent's MCP server lays the listing out; the relay carries it compact.
+		if strings.ContainsRune(res.Message, '\n') {
+			t.Fatalf("listing is indented: %.200s", res.Message)
 		}
 		var listing struct{ Agents []entry }
 		if err := json.Unmarshal([]byte(res.Message), &listing); err != nil {
@@ -276,9 +246,8 @@ func TestListAgentsOfManyChildrenLeavesOutOnlyWhatTheParentAlreadyHas(t *testing
 		want := map[string]int{}
 		switch {
 		case i < listingRunning:
-			finish := a.Facts.Finish
-			if finish.Age == nil || a.Worktree == nil || finish.InReport != (i >= listingCorrection) || (i >= listingCorrection && finish.Lines != nil) || (i < listingCorrection && len(finish.Lines) == 0) {
-				t.Errorf("child %d: in_report=%v lines=%d", i, finish.InReport, len(finish.Lines))
+			if a.Facts.Finish.Age == nil || len(a.Facts.Finish.Lines) == 0 || a.Worktree == nil {
+				t.Errorf("child %d: facts %+v, worktree %s", i, a.Facts.Finish, a.Worktree)
 			}
 			if a.Omitted == nil || *a.Omitted != 4+i%7 {
 				t.Errorf("child %d: expected %d omitted successes", i, 4+i%7)
@@ -320,7 +289,7 @@ func TestListAgentsOfManyChildrenLeavesOutOnlyWhatTheParentAlreadyHas(t *testing
 				ordinals = append(ordinals, row.Ordinal)
 			}
 		}
-		if !reflect.DeepEqual(ordinals, []int{5, 6, 7}) || a.Omitted == nil || *a.Omitted != 4 || a.Facts.Finish.InReport || len(a.Facts.Finish.Lines) == 0 || !reflect.DeepEqual(counts(a), map[string]int{"acknowledged": 3, "unanswered": 2}) {
+		if !reflect.DeepEqual(ordinals, []int{5, 6, 7}) || a.Omitted == nil || *a.Omitted != 4 || len(a.Facts.Finish.Lines) == 0 || !reflect.DeepEqual(counts(a), map[string]int{"acknowledged": 3, "unanswered": 2}) {
 			t.Errorf("identity lookup for child %s: %v, acknowledged ordinals=%v, lines=%d", a.ID, counts(a), ordinals, len(a.Facts.Finish.Lines))
 		}
 	}

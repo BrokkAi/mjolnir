@@ -4276,18 +4276,17 @@ func waitAgentEntry(id string, state string, output *string, finished bool, prog
 // The `facts` object of a `list_agents` entry: the lines of what the child's
 // worker observed when its last turn ended, rendered by the same code as the
 // mailbox report.
-func workFactsEntry(facts *core.WorkFacts, nowMs uint64, inReport bool) any {
+func workFactsEntry(facts *core.WorkFacts, nowMs uint64) any {
 	var observedAgo uint64
 	if nowMs > facts.ObservedAtMs {
 		observedAgo = (nowMs - facts.ObservedAtMs) / 1000
 	}
-	finish := jsonvalue.Object{{Key: "observed_secs_ago", Value: observedAgo}}
-	if inReport {
-		finish.Set("in_report", true)
-	} else {
-		finish.Set("lines", stringsValue(facts.RenderLines()))
+	return jsonvalue.Object{
+		{Key: "finish", Value: jsonvalue.Object{
+			{Key: "observed_secs_ago", Value: observedAgo},
+			{Key: "lines", Value: stringsValue(facts.RenderLines())},
+		}},
 	}
-	return jsonvalue.Object{{Key: "finish", Value: finish}}
 }
 
 // The facts a finished child's report carries: what its worker recorded in the
