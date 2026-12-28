@@ -718,6 +718,51 @@ func gitDirectoryIsBare(directory, gitDir string, git func(directory string, arg
 	return false, fmt.Errorf("Git did not say whether the repository at %s is bare: %s", gitDir, debugString(output))
 }
 
+// RemoteURLs holds the active URLs in configuration order, before Git's rewrites.
+type RemoteURLs []string
+
+// FetchURL is the first active URL. In the absence of explicit push URLs,
+// Git can push to every URL in the list.
+func (urls RemoteURLs) FetchURL() *string {
+	if len(urls) == 0 {
+		return nil
+	}
+	return &urls[0]
+}
+
+func RemoteURLArgs(remote string) []string {
+	return []string{"config", "--null", "--get-all", "remote." + remote + ".url"}
+}
+
+func LocalOriginPushURLArgs() []string {
+	return []string{"config", "--local", "--null", "--get-all", "remote.origin.pushurl"}
+}
+
+// ParseRemoteURLs reads either URL list from git config --null --get-all.
+// Since Git 2.46 an empty value clears all preceding entries.
+func ParseRemoteURLs(output *CommandOutput) (RemoteURLs, error) {
+	if output.Status == 1 { // No values configured.
+		return nil, nil
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("read remote URLs failed with status %d", output.Status)
+	}
+	var urls RemoteURLs
+	for url := range strings.SplitSeq(strings.TrimSuffix(string(output.Stdout), "\x00"), "\x00") {
+		if url == "" {
+			urls = nil
+		} else {
+			urls = append(urls, url)
+		}
+	}
+	for _, url := range urls {
+		if !utf8.ValidString(url) {
+			return nil, errors.New("remote URL was not UTF-8")
+		}
+	}
+	return urls, nil
+}
+
 // GitOutputLine is the one value, such as a path, that Git printed in
 // output: output without the line feed Git puts after it. Everything before
 // that line feed belongs to the value, since a file name can hold line
