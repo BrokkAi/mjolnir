@@ -207,7 +207,11 @@ func awaitingToolIdentity(tool core.MjolnirMCPTool, name *string, title string) 
 	case "read", "edit", "write", "terminal":
 		return false
 	}
-	return !isShellInterpreterName(token) && !strings.HasPrefix(token, "mcp__")
+	if rest, ok := strings.CutPrefix(token, "mcp__"); ok {
+		server, toolName, _ := strings.Cut(rest, "__")
+		return server == "" || toolName == ""
+	}
+	return !isShellInterpreterName(token)
 }
 
 // Never infer identity from output. Keep both bounded guesses until the

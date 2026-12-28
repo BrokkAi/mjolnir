@@ -498,6 +498,16 @@ func TestMjolnirPendingResults(t *testing.T) {
 	checkEmpty(run("", both, acp.ToolCallUpdate{Name: new("OtherTool")}))
 	checkEmpty(run("", both, acp.ToolCallUpdate{RawInput: json.RawMessage(`{"server":"foreign","tool":"send_message"}`)}))
 
+	for _, tc := range []struct{ prefix, tool, want string }{
+		{"mcp__mj_agents__", "send_message", "mj_send_message Private"},
+		{"mcp__mj_util__", "gh_subscribe", "mj_gh_subscribe #42 (Private)"},
+	} {
+		entry := run(tc.prefix, both, acp.ToolCallUpdate{Title: new(tc.prefix + tc.tool)})
+		if *entry.ToolSummary != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.prefix, *entry.ToolSummary, tc.want)
+		}
+	}
+
 	failure := acp.ToolCallUpdate{Status: new(acp.ToolCallStatusFailed)}
 	for _, title := range []string{"mj-agents.send_message", "mj-util.gh_subscribe"} {
 		identity := acp.ToolCallUpdate{Title: &title}
