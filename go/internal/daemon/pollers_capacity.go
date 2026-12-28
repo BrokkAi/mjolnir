@@ -437,14 +437,11 @@ func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.D
 		}
 	}
 	// A fleet can measure just the instances due for storage while its
-	// capacity waits. A host no configured target reaches has only storage.
+	// capacity waits. A storage-only round takes no CPU or memory sample.
 	if len(target.Probes) == 0 && len(target.StorageProbes) != 0 {
 		answers := measureStorage(ctx)
 		settleStorage(answers, true)
 		return core.DeploymentCapacityUsage{Storage: answeredStorage(answers)}, false, nil
-	}
-	if target.Kind == core.DeploymentCapacityKindHost && len(target.Probes) == 0 {
-		return core.DeploymentCapacityUsage{Storage: []core.HostStorageSample{}}, false, probeUnavailable(&target)
 	}
 	// Free space is measured beside CPU and memory, each with
 	// its own deadline: `df` on a mount that stops answering hangs until the
@@ -458,11 +455,6 @@ func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.D
 		usage, found, err := collectCapacityWith(ctx, &target, run)
 		return capacitySample{usage: usage, found: found}, err
 	})
-	if sampled.found && target.Kind == core.DeploymentCapacityKindHost {
-		// A connection that answered by the deadline gives the host's
-		// reading; the deadline stopped only those still being asked.
-		err = nil
-	}
 	answers := []storageAnswer{}
 	if storage != nil {
 		joined, joinErr := storage.Join(context.Background())
@@ -936,70 +928,15 @@ type capacityResourceRunner func(context.Context, *core.CommandSpec) (core.Comma
 func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) (core.DeploymentCapacityUsage, bool, error) {
 	switch target.Kind {
 	case core.DeploymentCapacityKindHost:
-		// Every connection is asked at once, and the answers are taken in
-		// order: the first connection that answers gives the reading, so a
-		// later one waits for those before it to fail. One that hangs fails
-		// when the probe's deadline stops it, and the connections after it
-		// that answered by then still count. Once the reading is known, the
-		// connections still being asked are stopped, and every one is
-		// awaited before this returns.
-		ctx, stop := context.WithCancel(ctx)
-		asked := make([]*core.JoinHandle[probeResult[core.CommandOutput]], len(target.Probes))
-		for index := range target.Probes {
-			command := target.Probes[index]
-			asked[index] = core.Spawn(func() probeResult[core.CommandOutput] {
-				output, err := run(ctx, &command)
-				return probeResult[core.CommandOutput]{value: output, err: err}
-			})
+		if len(target.Probes) == 0 {
+			return core.DeploymentCapacityUsage{}, false, probeUnavailable(target)
 		}
-		// finish stops the connections still being asked and awaits every
-		// one. A panic in any of them, the winner's or not, is the probe's
-		// failure, so the poller holds the host as it holds a fleet whose
-		// instance panicked.
-		finish := func() error {
-			stop()
-			var panicked error
-			for _, connection := range asked {
-				if _, err := connection.Join(context.Background()); err != nil && panicked == nil {
-					panicked = err
-				}
-			}
-			if panicked == nil {
-				return nil
-			}
-			return &capacityProbeFailure{err: fmt.Errorf("join the host capacity probe: %w", panicked), cause: panicked}
+		output, err := run(ctx, &target.Probes[0])
+		if err != nil {
+			return core.DeploymentCapacityUsage{}, false, err
 		}
-		// A panic while reading an answer still leaves nothing running.
-		defer func() { _ = finish() }()
-		var lastError error
-		for _, connection := range asked {
-			answer, err := connection.Join(context.Background())
-			if err != nil {
-				break
-			}
-			if answer.err != nil {
-				lastError = answer.err
-				continue
-			}
-			usage, err := targets.ParseHostCapacity(answer.value.Stdout)
-			if failure := finish(); failure != nil {
-				return core.DeploymentCapacityUsage{}, false, failure
-			}
-			if err != nil {
-				return core.DeploymentCapacityUsage{}, false, err
-			}
-			return usage, true, nil
-		}
-		if failure := finish(); failure != nil {
-			return core.DeploymentCapacityUsage{}, false, failure
-		}
-		if lastError == nil && target.ProbeError != nil {
-			lastError = fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
-		}
-		if lastError == nil {
-			lastError = errors.New("no host probe is configured")
-		}
-		return core.DeploymentCapacityUsage{}, false, lastError
+		usage, err := targets.ParseHostCapacity(output.Stdout)
+		return usage, err == nil, err
 	default:
 		var fleetErr error
 		if target.ProbeError != nil {
