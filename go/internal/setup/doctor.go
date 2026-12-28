@@ -339,7 +339,7 @@ func gitCheckTitle(location string) string { return l10n.F("Git on %s", location
 func gitVersionCheck(id string, location string, command core.CommandSpec, executor core.CommandExecutor) DoctorCheck {
 	title := gitCheckTitle(location)
 	minimum := fmt.Sprintf("%d.%d.%d", core.MinimumGitVersion[0], core.MinimumGitVersion[1], core.MinimumGitVersion[2])
-	remediation := l10n.F("Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.", minimum, location)
+	remediation := l10n.F("Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `%s`.", minimum, location, core.MjCommand("doctor"))
 	var detail string
 	output, err := executor.Execute(&command)
 	switch {
@@ -387,7 +387,7 @@ func buildCacheChecks(config configStatus, reachability *sshReachability, execut
 		case buildcache.DoctorHostMbxStatusUnknown:
 			results = append(results, doctorCheckWarning(id, title,
 				l10n.F("Could not check host mbx for targets %s: %s", hostTargets, status.Value),
-				l10n.F("Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `mj doctor`.", host.Host)))
+				l10n.F("Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `%s`.", host.Host, core.MjCommand("doctor"))))
 		case buildcache.DoctorHostMbxStatusUnreachable:
 			accessChecks := make([]string, 0, len(host.Targets))
 			for _, target := range host.Targets {
@@ -453,7 +453,7 @@ func remoteBuildCacheChecks(config configStatus, reachability *sshReachability, 
 			results = append(results, doctorCheckReady(checkID, title, detail))
 		default:
 			results = append(results, doctorCheckWarning(checkID, title, detail,
-				l10n.T("Verify the Nitro host's instance profile and its S3 read permissions, then rerun `mj doctor`.")))
+				l10n.F("Verify the Nitro host's instance profile and its S3 read permissions, then rerun `%s`.", core.MjCommand("doctor"))))
 		}
 	}
 	return results
@@ -522,7 +522,7 @@ func retiredHarnessSessionsCheck() (DoctorCheck, bool) {
 			retiredHarnessSessionsCheckID,
 			title,
 			l10n.F("Could not check the session store: %s", alternate(err)),
-			l10n.T("Check access to the local session store, then rerun `mj doctor`."),
+			l10n.F("Check access to the local session store, then rerun `%s`.", core.MjCommand("doctor")),
 		), true
 	}
 	if len(sessions) == 0 {
@@ -542,7 +542,7 @@ func retiredHarnessSessionsCheck() (DoctorCheck, bool) {
 			}
 		}
 		detail = append(detail, l10n.F("%s (%s, target %s, %s)", session.SessionID, session.HarnessKind, target, ownership))
-		destroy = append(destroy, fmt.Sprintf("`mj destroy --session %s`", session.SessionID))
+		destroy = append(destroy, "`"+core.MjCommand("destroy --session "+session.SessionID)+"`")
 	}
 	return doctorCheckWarning(
 		retiredHarnessSessionsCheckID,
@@ -550,7 +550,7 @@ func retiredHarnessSessionsCheck() (DoctorCheck, bool) {
 		l10n.Count(len(sessions),
 			"Found %d retired-harness session. %s", "Found %d retired-harness sessions. %s",
 			len(sessions), strings.Join(detail, ", ")),
-		l10n.F("Use %s to remove the selected session and its owned environment. To look for orphan workers, run `mj recover scan`.", strings.Join(destroy, ", ")),
+		l10n.F("Use %s to remove the selected session and its owned environment. To look for orphan workers, run `%s`.", strings.Join(destroy, ", "), core.MjCommand("recover scan")),
 	), true
 }
 
@@ -630,9 +630,9 @@ func sessionEnvironmentCheck() (DoctorCheck, bool) {
 			"session.environment",
 			l10n.T("Session environment"),
 			l10n.F("Sessions cannot start until the account's shell environment can be read: %s", core.ErrorChain(err)[0]),
-			l10n.T("A startup file may be waiting for input, exiting early, or taking longer than the "+
-				"probe allows. Fix that file, then rerun `mj doctor`; an explicit "+
-				"[profiles.<id>.environment] PATH cannot be used until the probe succeeds."),
+			l10n.F("A startup file may be waiting for input, exiting early, or taking longer than the "+
+				"probe allows. Fix that file, then rerun `%s`; an explicit "+
+				"[profiles.<id>.environment] PATH cannot be used until the probe succeeds.", core.MjCommand("doctor")),
 		), true
 	}
 	return sessionEnvironmentCheckFrom(shell, environment, elapsed), true
@@ -845,24 +845,30 @@ func RenderHuman(checks []DoctorCheck, output io.Writer) error {
 }
 
 func SetupInstructions(platform InstructionsPlatform) string {
+	mj := core.MjCommand("")
+	doctor := core.MjCommand("doctor")
+	doctorJSON := core.MjCommand("doctor --json")
+	smoke := core.MjCommand("doctor --json --smoke")
 	githubRewrites := strings.Join(rewriteCommands(), "\n")
 	// Rust's `\` at the end of a line in these string literals also drops the
 	// next line's indentation, so the numbered steps' continuation lines start
 	// at the left edge.
 	switch platform {
 	case InstructionsPlatformLinux:
+		// The embedded guides use inline code and shell blocks for commands.
+		commands := strings.NewReplacer("`mj ", "`"+mj+" ", "\nmj ", "\n"+mj+" ")
 		return "# Mjolnir setup instructions for Linux\n" +
 			"\n" +
 			"This page is self-contained. Follow this exact loop as the user who will run `mj`:\n" +
 			"\n" +
-			"1. Run `mj doctor --json`.\n" +
+			"1. Run `" + doctorJSON + "`.\n" +
 			"2. Follow every `fixable` remediation from its JSON output.\n" +
-			"3. Run `mj doctor --json` again. Repeat until no check is `fixable`.\n" +
-			"4. Finish with `mj doctor --json --smoke` to verify every configured container\n" +
+			"3. Run `" + doctorJSON + "` again. Repeat until no check is `fixable`.\n" +
+			"4. Finish with `" + smoke + "` to verify every configured container\n" +
 			"image end to end, and resolve anything it reports as `fixable`.\n" +
 			"\n" +
 			"For a coding-agent handoff, provide this entire instructions page together with\n" +
-			"the latest `mj doctor --json` output.\n" +
+			"the latest `" + doctorJSON + "` output.\n" +
 			"\n" +
 			"## Local bare runtime\n" +
 			"\n" +
@@ -886,31 +892,28 @@ func SetupInstructions(platform InstructionsPlatform) string {
 			"\n" +
 			"```\n" +
 			"\n" +
-			"`mj doctor` reports `github.*` checks per bare target. A target that never uses\n" +
+			"`" + doctor + "` reports `github.*` checks per bare target. A target that never uses\n" +
 			"GitHub can ignore them.\n" +
 			"\n" +
 			"## Linux container-runtime postconditions\n" +
 			"\n" +
-			targets.PodmanDocumentation +
-			"\n" +
-			"\n" +
-			targets.DockerDocumentation
+			commands.Replace(targets.PodmanDocumentation+"\n\n"+targets.DockerDocumentation)
 	case InstructionsPlatformMacos:
 		return "# Mjolnir setup instructions for macOS\n" +
 			"\n" +
 			"Run these commands as the user who will run `mj`:\n" +
 			"\n" +
-			"1. Install and sign in to a supported coding agent, then run `mj`; or\n" +
+			"1. Install and sign in to a supported coding agent, then run `" + mj + "`; or\n" +
 			"add a profile in Settings → Agent Profiles and choose Sign in.\n" +
 			"The first launch discovers agent homes and local runtimes, writes\n" +
 			"`config.toml`, and shows prerequisite errors.\n" +
-			"2. Run `mj doctor --json` and follow every `fixable` remediation. Repeat until\n" +
+			"2. Run `" + doctorJSON + "` and follow every `fixable` remediation. Repeat until\n" +
 			"no check is `fixable`. Review warnings for any target you intend to use;\n" +
 			"`unsupported` runtimes are unavailable, not ready.\n" +
 			"3. If you intend to use containers, start the runtime and run\n" +
-			"`mj doctor --json --smoke`. Do this for Docker Desktop or Apple\n" +
+			"`" + smoke + "`. Do this for Docker Desktop or Apple\n" +
 			"container. Resolve failures for the target you intend to use.\n" +
-			"4. Run `mj` and choose Create session (Ctrl-B then c by default).\n" +
+			"4. Run `" + mj + "` and choose Create session (Ctrl-B then c by default).\n" +
 			"If no profile was discovered, open Settings (Ctrl-B then s by default)\n" +
 			"to add one first.\n" +
 			"\n" +
@@ -918,7 +921,7 @@ func SetupInstructions(platform InstructionsPlatform) string {
 			"For a named instance, use the same `--instance <name>` on every command above.\n" +
 			"\n" +
 			"For a coding-agent handoff, provide this entire instructions page together with\n" +
-			"the latest `mj doctor --json` output.\n" +
+			"the latest `" + doctorJSON + "` output.\n" +
 			"\n" +
 			"## Local bare runtime\n" +
 			"\n" +
@@ -943,13 +946,13 @@ func SetupInstructions(platform InstructionsPlatform) string {
 			"\n" +
 			"```\n" +
 			"\n" +
-			"`mj doctor` reports `github.*` checks per bare target. A target that never uses\n" +
+			"`" + doctor + "` reports `github.*` checks per bare target. A target that never uses\n" +
 			"GitHub can ignore them.\n" +
 			"\n" +
 			"## Docker Desktop\n" +
 			"\n" +
 			"Start Docker Desktop and wait for its Linux daemon to be ready before setup\n" +
-			"or the smoke test. `mj doctor --json --smoke` checks the container image and\n" +
+			"or the smoke test. `" + smoke + "` checks the container image and\n" +
 			"a host directory attachment, including disposable container cleanup. Docker\n" +
 			"Desktop's VM cannot overlay host directories, so attachments mount read-only\n" +
 			"there. A connected daemon alone does not establish that these operations work.\n" +
@@ -970,7 +973,7 @@ func SetupInstructions(platform InstructionsPlatform) string {
 			"Finish with the opt-in disposable runtime test in JSON mode:\n" +
 			"\n" +
 			"```console\n" +
-			"mj doctor --json --smoke\n" +
+			smoke + "\n" +
 			"```\n" +
 			"\n" +
 			"The smoke test creates a disposable container, executes `true` in it, and\n" +
@@ -981,7 +984,7 @@ func SetupInstructions(platform InstructionsPlatform) string {
 			"\n" +
 			"## Shared Mjolnir prerequisites\n" +
 			"\n" +
-			"`mj doctor --json` also checks the configuration, each configured harness home\n" +
+			"`" + doctorJSON + "` also checks the configuration, each configured harness home\n" +
 			"and authentication marker, selected container worker binaries, and any relevant\n" +
 			"Podman prerequisites. Resolve every `fixable` status before starting a session.\n"
 	}
@@ -1049,11 +1052,11 @@ func configGapAwaited(self configGap) string {
 func configGapRemediation(self configGap) string {
 	switch self.(type) {
 	case configGapNewerVersion:
-		return l10n.T("Update Mjolnir to the build that wrote config.toml or newer, then rerun `mj doctor`.")
+		return l10n.F("Update Mjolnir to the build that wrote config.toml or newer, then rerun `%s`.", core.MjCommand("doctor"))
 	case configGapMissing:
-		return l10n.T("Run `mj` and add an agent profile; that writes config.toml. Then rerun `mj doctor`.")
+		return l10n.F("Run `%s` and add an agent profile; that writes config.toml. Then rerun `%s`.", core.MjCommand(""), core.MjCommand("doctor"))
 	case configGapUnreadable:
-		return l10n.T("Fix config.toml, then rerun `mj doctor`.")
+		return l10n.F("Fix config.toml, then rerun `%s`.", core.MjCommand("doctor"))
 	}
 	panic(fmt.Sprintf("unknown config gap %T", self))
 }
@@ -1099,7 +1102,7 @@ func configurationChecks(path string) (configStatus, []DoctorCheck) {
 			"config",
 			title,
 			l10n.F("%s is invalid: %s", path, alternate(err)),
-			l10n.T("Fix the reported error in config.toml, then rerun `mj doctor`."),
+			l10n.F("Fix the reported error in config.toml, then rerun `%s`.", core.MjCommand("doctor")),
 		)}
 	}
 	results := []DoctorCheck{doctorCheckReady("config", title, l10n.F("%s is valid", path))}
@@ -1161,7 +1164,7 @@ func daemonBuildCheck() DoctorCheck {
 			daemonBuildCheckID,
 			title,
 			l10n.F("Could not tell which build daemon %d runs: %s", pid, alternate(err)),
-			l10n.T("Run `mj daemon restart` from this build if rebuilt code is not taking effect."),
+			l10n.F("Run `%s` from this build if rebuilt code is not taking effect.", core.MjCommand("daemon restart")),
 		)
 	case runsThisBuild == nil:
 		return doctorCheckReady(
@@ -1181,7 +1184,7 @@ func daemonBuildCheck() DoctorCheck {
 		title,
 		l10n.F("%s. Two builds can report the same version, so the files are what tell them apart. Code rebuilt since that daemon started is not running.",
 			client.DescribeRunningDaemonAndClientBuilds(pid, metadata.BuildVersion)),
-		l10n.T("Run `mj daemon restart` from this build. It now fails rather than reporting success if another client's build wins."),
+		l10n.F("Run `%s` from this build. It now fails rather than reporting success if another client's build wins.", core.MjCommand("daemon restart")),
 	)
 }
 
@@ -1261,11 +1264,11 @@ func workerFreshnessChecks(config configStatus) []DoctorCheck {
 		case err != nil:
 			results = append(results, doctorCheckWarning(id, title,
 				l10n.F("%s Could not compare it with the daemon's start time: %s", detail, alternate(err)),
-				l10n.T("Run `mj daemon restart` if rebuilt worker code is not taking effect.")))
+				l10n.F("Run `%s` if rebuilt worker code is not taking effect.", core.MjCommand("daemon restart"))))
 		case changed:
 			results = append(results, doctorCheckWarning(id, title,
 				l10n.F("%s It was rebuilt after daemon %d started, which froze the copy it serves.", detail, daemon.Pid),
-				l10n.T("Run `mj daemon restart` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.")))
+				l10n.F("Run `%s` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.", core.MjCommand("daemon restart"))))
 		default:
 			results = append(results, doctorCheckReady(id, title, detail))
 		}
@@ -1699,7 +1702,7 @@ func AppleContainerCheck(platform *targets.ApplePlatform, executor core.CommandE
 			"runtime.apple-container",
 			l10n.T("Apple container runtime"),
 			l10n.F("Disposable run/exec/remove smoke test failed: %s", alternate(err)),
-			l10n.T("Fix the configured image or container runtime, then run `mj doctor --json --smoke` again."),
+			l10n.F("Fix the configured image or container runtime, then run `%s` again.", core.MjCommand("doctor --json --smoke")),
 		)
 	}
 	return doctorCheckReady(

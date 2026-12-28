@@ -129,6 +129,8 @@ var runnerGitEnv = [...][2]string{
 // so it can release its locks even after a filesystem stall. A zero SystemGit
 // is not cancellable and leaves Git in the caller's process group.
 type SystemGit struct {
+	// Env replaces the process environment when non-nil.
+	Env     map[string]string
 	Context context.Context
 }
 
@@ -210,9 +212,13 @@ func (g SystemGit) prepareGitCommand(repository string, command *GitCommand) *ex
 		arguments = append([]string{"-C", repository}, arguments...)
 	}
 	spec := core.NewCommandSpec("git", HostGitArguments(arguments))
+	if g.Env != nil {
+		spec.ClearEnv = true
+		spec.Env = maps.Clone(g.Env)
+	}
 	PrepareRunnerGit(&spec)
 	for _, pair := range command.Env {
-		spec.Env[pair[0]] = pair[1]
+		core.SetEnvironmentForTarget(spec.Env, pair[0], pair[1], core.ThisMachineOS())
 	}
 	return spec.CaptureCommand(g.Context != nil)
 }
@@ -224,7 +230,7 @@ func PrepareRunnerGit(spec *core.CommandSpec) {
 	spec.EnvRemove = append(spec.EnvRemove, "GIT_CONFIG")
 	core.UnattendedGitEnvironment(spec)
 	for _, pair := range runnerGitEnv {
-		spec.Env[pair[0]] = pair[1]
+		core.SetEnvironmentForTarget(spec.Env, pair[0], pair[1], core.ThisMachineOS())
 	}
 }
 

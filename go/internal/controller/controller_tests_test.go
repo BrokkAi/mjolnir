@@ -1526,3 +1526,32 @@ func TestPersistProjectSourcesCredentialNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistrationPersistsAdmittedMachineThroughProvisioningValidation(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_REGISTRATION_MACHINE") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	template := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	config.Targets["remote"] = template
+	c := launchController(t, config)
+	options := launchOptions(nil)
+	options.MachineFingerprint = "first-machine"
+	id, err := c.RegisterSessionWithResources("codex", "project", "remote", "saved", options)
+	requireNoError(t, err)
+	session, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	if session == nil || session.TargetRuntime == nil || session.TargetRuntime.MachineFingerprint != options.MachineFingerprint {
+		t.Fatal("registration lost the admitted machine")
+	}
+	runtime, err := validatedProvisioningTargetRuntime(&c.Config, session, template)
+	requireNoError(t, err)
+	if runtime.MachineFingerprint != options.MachineFingerprint {
+		t.Fatal("provisioning lost the admitted machine")
+	}
+	template.SSH.Host = "other"
+	if _, err := validatedProvisioningTargetRuntime(&c.Config, session, template); err == nil {
+		t.Fatal("provisioning accepted a changed SSH destination")
+	}
+}

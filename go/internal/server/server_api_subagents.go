@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -402,14 +403,7 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		return ProviderSessionSelection{}, ApiFailureBadRequestf(
 			"no enabled profile belongs to provider %s", provider.DisplayName())
 	}
-	var harnesses []core.HarnessKind
-	for id := range matching {
-		kind := config.Profiles[id].Kind
-		if !slices.Contains(harnesses, kind) {
-			harnesses = append(harnesses, kind)
-		}
-	}
-	candidates, err := loadSessionProfileCandidates(ctx, host, backend, harnesses)
+	candidates, err := loadSessionProfileCandidates(ctx, host, backend, SessionProfileFilter{ProfileIDs: matching})
 	if err != nil {
 		return ProviderSessionSelection{}, err
 	}
@@ -440,16 +434,30 @@ type poolRefusal struct{ failure *ApiFailure }
 
 func (r poolRefusal) Error() string { return r.failure.Message }
 
-func loadSessionProfileCandidates(ctx context.Context, host CandidateHost, backend SubagentBackend, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
-	candidates, err := backend.SessionProfileCandidates(ctx, host, harnesses)
-	if err != nil {
-		var none *NoAvailableProfilesError
-		if !errors.As(err, &none) {
-			return accounts.SubagentCandidates{}, ApiFailureFromError(ctx, err)
-		}
-		return accounts.SubagentCandidates{Unavailable: none.Unavailable}, nil
+func loadSessionProfileCandidates(ctx context.Context, host CandidateHost, backend SubagentBackend, filter SessionProfileFilter) (accounts.SubagentCandidates, error) {
+	candidates, shared, err := discoverSessionProfilePool(ctx, host, backend, filter)
+	if shared != nil {
+		return accounts.SubagentCandidates{}, ApiFailureFromError(ctx, *shared)
 	}
-	return candidates, nil
+	return candidates, err
+}
+
+// A launch refusal shared by one subset of a copied session's profiles
+// only applies to the whole draw if the other subset shares it too.
+func discoverSessionProfilePool(ctx context.Context, host CandidateHost, backend SubagentBackend, filter SessionProfileFilter) (accounts.SubagentCandidates, *core.Refusal, error) {
+	candidates, err := backend.SessionProfileCandidates(ctx, host, filter)
+	if err == nil {
+		return candidates, nil, nil
+	}
+	var refusal core.Refusal
+	if errors.As(err, &refusal) && len(candidates.Unavailable) > 0 {
+		return candidates, &refusal, nil
+	}
+	var none *NoAvailableProfilesError
+	if errors.As(err, &none) {
+		return accounts.SubagentCandidates{Unavailable: none.Unavailable}, nil, nil
+	}
+	return accounts.SubagentCandidates{}, nil, ApiFailureFromError(ctx, err)
 }
 
 // drawSessionProfilePool distinguishes an exhausted pool from backend failures.
@@ -609,10 +617,7 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	if subagents != nil && (subagents.UsesMjolnir() || subagents.IsNative()) {
 		attempts = append(attempts, nil)
 	}
-	candidates, err := loadSessionProfileCandidates(ctx, host, backend, nil)
-	if err != nil {
-		return ProviderSessionSelection{}, nil, err
-	}
+	var candidates accounts.SubagentCandidates
 	draw := func(pool map[string]struct{}, name string) (ProviderSessionSelection, error) {
 		var selected ProviderSessionSelection
 		var err error
@@ -630,6 +635,17 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	if resolved.configured {
 		_, resolvable = resolved.provider.LaunchPreferenceKey()
 	}
+	first := resolved.all
+	if resolvable && len(resolved.matching) > 0 {
+		first = resolved.matching
+	}
+	candidates, shared, err := discoverSessionProfilePool(ctx, host, backend, SessionProfileFilter{ProfileIDs: first})
+	if err != nil {
+		return ProviderSessionSelection{}, nil, err
+	}
+	if shared != nil && len(first) == len(resolved.all) {
+		return ProviderSessionSelection{}, nil, ApiFailureFromError(ctx, *shared)
+	}
 	// reason is the refusal for each reader's language to word.
 	var reason l10n.Message
 	if resolvable {
@@ -642,6 +658,24 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 			return ProviderSessionSelection{}, nil, err
 		}
 		reason = refusal.failure.words()
+	}
+	if len(first) < len(resolved.all) {
+		if err := ctx.Err(); err != nil {
+			return ProviderSessionSelection{}, nil, ApiFailureFromError(ctx, err)
+		}
+		remaining := maps.Clone(resolved.all)
+		for id := range first {
+			delete(remaining, id)
+		}
+		rest, other, err := discoverSessionProfilePool(ctx, host, backend, SessionProfileFilter{ProfileIDs: remaining})
+		if err != nil {
+			return ProviderSessionSelection{}, nil, err
+		}
+		if shared != nil && other != nil && shared.Equal(*other) {
+			return ProviderSessionSelection{}, nil, ApiFailureFromError(ctx, *shared)
+		}
+		candidates.Offered = append(candidates.Offered, rest.Offered...)
+		candidates.Unavailable = append(candidates.Unavailable, rest.Unavailable...)
 	}
 	selected, err := draw(resolved.all, enabledPoolName)
 	if err != nil {
@@ -729,7 +763,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	if possible {
 		switch source.kind {
 		case candidateSourceSession:
-			candidates, err = loadSessionProfileCandidates(ctx, source.host, backend, harnesses)
+			candidates, err = loadSessionProfileCandidates(ctx, source.host, backend, SessionProfileFilter{Harnesses: harnesses})
 		case candidateSourceReviewers:
 			candidates, err = backend.ReviewerCandidates(ctx, source.host, harnesses)
 		case candidateSourceReviewersReady:
@@ -1146,7 +1180,7 @@ func resolveModelProfileSelectionMatching(
 	if possible {
 		switch source.kind {
 		case candidateSourceSession:
-			candidates, err = loadSessionProfileCandidates(ctx, source.host, backend, harnesses)
+			candidates, err = loadSessionProfileCandidates(ctx, source.host, backend, SessionProfileFilter{Harnesses: harnesses})
 		case candidateSourceReviewers:
 			candidates, err = backend.ReviewerCandidatesForModel(ctx, source.host, model, []string{}, reviewerChoice)
 		case candidateSourceReviewersReady:

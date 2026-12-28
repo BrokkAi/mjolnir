@@ -52,12 +52,13 @@ type inspectReceipt struct {
 }
 
 type inspectSummary struct {
-	Present                 bool                      `json:"present"`
-	Execution               *core.RelayExecutionState `json:"execution"`
-	LatestOrdinal           uint64                    `json:"latest_ordinal"`
-	NativeSessionID         *string                   `json:"native_session_id"`
-	LocallyReportedFinishes []core.LocalFinishReceipt `json:"locally_reported_finishes"`
-	HandledCommands         map[string]inspectReceipt `json:"handled_commands"`
+	NativeUseEvidence       *core.NativeSessionUseEvidence `json:"native_use_evidence"`
+	Present                 bool                           `json:"present"`
+	Execution               *core.RelayExecutionState      `json:"execution"`
+	LatestOrdinal           uint64                         `json:"latest_ordinal"`
+	NativeSessionID         *string                        `json:"native_session_id"`
+	LocallyReportedFinishes []core.LocalFinishReceipt      `json:"locally_reported_finishes"`
+	HandledCommands         map[string]inspectReceipt      `json:"handled_commands"`
 	// Operational is what the worker would report of this state. What lived
 	// only in its process, such as whether its harness was ready, is unset.
 	Operational *core.RelayOperationalState `json:"operational"`
@@ -115,18 +116,11 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 	default:
 		return nil, err
 	}
-	present := false
-	for _, name := range core.RelayRootDurableArtifacts {
-		_, err := os.Stat(filepath.Join(root, name))
-		switch {
-		case err == nil:
-			present = true
-		case errors.Is(err, fs.ErrNotExist):
-		default:
-			return nil, fmt.Errorf("inspect relay artifacts: %w", err)
-		}
+	image, err := inspectRelayLocked(root, mode, lock != nil)
+	if err != nil {
+		return nil, err
 	}
-	if !present {
+	if image == nil {
 		switch mode {
 		case "receipt-check":
 			handled := make(map[string]bool, len(ids))
@@ -141,25 +135,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("unknown inspect mode %s", mode)
 	}
-	// Without an existing lock file a concurrent uncoordinated worker could
-	// create one while we read. Do not create files in an inspected root.
-	if lock == nil {
-		return nil, errors.New("worker lock missing for existing relay")
-	}
-	image, err := relayDBInspectReadOnly(root, mode == "export-events")
-	if err != nil {
-		return nil, err
-	}
-	var snapshot core.RelaySnapshot
-	var events []core.RelayEvent
-	if image != nil {
-		snapshot, events = image.snapshot, image.events
-	} else {
-		snapshot, events, err = inspectLegacyRoot(root, mode)
-		if err != nil {
-			return nil, err
-		}
-	}
+	snapshot, events := image.snapshot, image.events
 	receipts := make(map[string]inspectReceipt, len(snapshot.HandledCommands))
 	for id, receipt := range snapshot.HandledCommands {
 		receipts[id] = inspectReceipt{AcceptedOrdinal: receipt.AcceptedOrdinal, Outcome: receipt.Outcome}
@@ -178,7 +154,19 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A prompt dispatch can advance without a journal event or a
+		// corresponding update to the native-use evidence.
+		evidence := snapshot.NativeUseEvidence
+		if evidence != nil && evidence.Usage == core.NativeSessionUseUnused {
+			for _, dispatch := range snapshot.Dispatches {
+				if dispatch.PromptMayHaveReachedAgent() {
+					evidence.Usage = core.NativeSessionUseUnknown
+					break
+				}
+			}
+		}
 		return core.SerdeJSON(inspectSummary{
+			NativeUseEvidence:       evidence,
 			Present:                 true,
 			Execution:               &execution,
 			LatestOrdinal:           snapshot.LatestOrdinal,
@@ -193,6 +181,37 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		return core.SerdeJSON(inspectEvents{Present: true, Events: events, HandledCommands: receipts})
 	}
 	return nil, fmt.Errorf("unknown inspect mode %s", mode)
+}
+
+func inspectRelayLocked(root, mode string, locked bool) (*relayInspectImage, error) {
+	present := false
+	for _, name := range core.RelayRootDurableArtifacts {
+		_, err := os.Stat(filepath.Join(root, name))
+		switch {
+		case err == nil:
+			present = true
+		case errors.Is(err, fs.ErrNotExist):
+		default:
+			return nil, fmt.Errorf("inspect relay artifacts: %w", err)
+		}
+	}
+	if !present {
+		return nil, nil
+	}
+	// Without an existing lock file a concurrent uncoordinated worker could
+	// create one while we read. Do not create files in an inspected root.
+	if !locked {
+		return nil, errors.New("worker lock missing for existing relay")
+	}
+	image, err := relayDBInspectReadOnly(root, mode == "export-events")
+	if err != nil || image != nil {
+		return image, err
+	}
+	snapshot, events, err := inspectLegacyRoot(root, mode)
+	if err != nil {
+		return nil, err
+	}
+	return &relayInspectImage{snapshot: snapshot, events: events}, nil
 }
 
 // inspectLegacyRoot reads the snapshot and the journal a root holds when it

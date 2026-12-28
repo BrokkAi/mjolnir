@@ -1015,6 +1015,7 @@ func TestMoveBoundariesSurviveDatabaseReopenAndRetainTheSourceLocator(t *testing
 		t.Fatal(err)
 	}
 	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(template)
+	runtimeSettings.MachineFingerprint = strings.Repeat("a", 64)
 	record.TargetRuntime = &runtimeSettings
 	record.Target = core.TargetLocatorSshPodman{
 		Host:             "original.test",

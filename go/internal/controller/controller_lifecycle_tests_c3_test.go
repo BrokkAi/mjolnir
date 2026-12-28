@@ -393,7 +393,7 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 // its managed clone, no installed checkpoint, a local bare target. Rust
 // repeats it in `legacy_closing_with_idle_relay_enters_origin_delta_and_refuses_without_consent`
 // and `legacy_closing_with_running_relay_enters_origin_delta_and_refuses_without_consent`.
-func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool) {
+func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool, settlement SuspendSettlement) {
 	t.Helper()
 	installIsolatedWriter(t)
 	ctx := t.Context()
@@ -423,15 +423,15 @@ func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool) {
 		&channels.Control,
 		&core.SuspendConsent{},
 		func(context.Context) error { return nil },
-		SuspendSettlementSuspend,
+		settlement,
 	)
 	what := "legacy Closing with Idle relay and untracked file must refuse"
 	if running {
 		what = "legacy Closing with Running relay and untracked file must refuse"
 	}
 	err = lifecycleCError(t, err, what)
-	if !strings.Contains(lifecycleCLossyChain(err), "suspend requested before the upgrade needs consent") {
-		t.Fatalf("expected pre-upgrade consent notice, got: %s", lifecycleCLossyChain(err))
+	if chain := lifecycleCLossyChain(err); !strings.Contains(chain, "the stop requested before the upgrade needs consent") {
+		t.Fatalf("expected pre-upgrade consent notice, got: %s", chain)
 	}
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
@@ -443,15 +443,20 @@ func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool) {
 
 func TestLegacyClosingWithIdleRelayEntersOriginDeltaAndRefusesWithoutConsent(t *testing.T) {
 	skipLocalBareOnWindows(t)
-	const child = "MJ_TEST_LEGACY_CLOSING_IDLE"
-	if _, isChild := os.LookupEnv(child); !isChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-			Env(child, "1").
-			Env("MJ_INSTANCE", "legacy-closing-idle").
-			IsolatedStore(t.TempDir()))
-		return
+	for _, tc := range []struct {
+		name       string
+		settlement SuspendSettlement
+	}{
+		{"suspend", SuspendSettlementSuspend},
+		{"close", SuspendSettlementPermanentClose},
+		{"temporary", SuspendSettlementTemporaryStop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if inIsolatedStore(t) {
+				lifecycleCLegacyClosingWithUntracked(t, false, tc.settlement)
+			}
+		})
 	}
-	lifecycleCLegacyClosingWithUntracked(t, false)
 }
 
 func TestLegacyClosingWithRunningRelayEntersOriginDeltaAndRefusesWithoutConsent(t *testing.T) {
@@ -464,7 +469,7 @@ func TestLegacyClosingWithRunningRelayEntersOriginDeltaAndRefusesWithoutConsent(
 			IsolatedStore(t.TempDir()))
 		return
 	}
-	lifecycleCLegacyClosingWithUntracked(t, true)
+	lifecycleCLegacyClosingWithUntracked(t, true, SuspendSettlementSuspend)
 }
 
 // Rust's two legacy-closing tests that finish from an installed checkpoint

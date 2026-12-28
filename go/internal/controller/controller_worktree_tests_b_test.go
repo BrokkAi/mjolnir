@@ -394,6 +394,24 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	}
 }
 
+func TestConversionPreviewNamesTheRepositoryWithAnEmptyRemote(t *testing.T) {
+	checkout, _, _ := CheckoutWithNetworkRemote(t)
+	empty := t.TempDir()
+	store.TestGit(empty, []string{"init", "--bare"})
+	session := RawSessionOn("local-bare", checkout)
+	executor := &FixtureRemoteExecutor{remote: empty}
+	conversion, err := planRawToWorkspace(&session, executor)
+	requireNoError(t, err)
+	_, err = rawConversionPreview(&session, &conversion, executor)
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(refusal.Message(), core.RustDebugString(conversion.repositoryID)) || strings.Contains(refusal.Message(), FixtureFetchURL) {
+		t.Fatalf("expected a refusal naming only the repository, got %v", err)
+	}
+	if !strings.Contains(alternateErrorText(err), "symbolic HEAD") {
+		t.Errorf("lost the private HEAD diagnostic: %v", err)
+	}
+}
+
 func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
 	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested/file.txt"), []byte("session commit\n"), 0o666))

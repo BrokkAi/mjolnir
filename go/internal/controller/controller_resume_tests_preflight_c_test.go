@@ -676,6 +676,7 @@ func TestResumeConfirmedLossWithoutRecoveryCopy(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}
+	t.Setenv(core.InstanceEnv, "qa")
 	installIsolatedWriter(t)
 	session := store.CheckpointTestSession(preflightSessionID)
 	session.State = core.SessionStateError
@@ -693,7 +694,7 @@ func TestResumeConfirmedLossWithoutRecoveryCopy(t *testing.T) {
 	if !ok || !r.IsFinal() || r.Kind() != core.RefusalKindPrecondition {
 		t.Fatalf("expected final precondition refusal, got %v", err)
 	}
-	command := "mj destroy --session " + session.ID
+	command := core.MjCommand("destroy --session " + session.ID)
 	if !strings.Contains(r.Message(), command) {
 		t.Fatalf("missing cleanup command in %q", r.Message())
 	}

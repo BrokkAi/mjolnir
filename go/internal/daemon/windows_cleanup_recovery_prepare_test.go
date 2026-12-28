@@ -38,7 +38,7 @@ case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; : > "$MJ_TEST_INSTALLED"; exit 0;;
  *--hel-run*)
-    if [ ! -e "$MJ_TEST_INSTALLED" ]; then exit 1; fi
+    if [ ! -e "$MJ_TEST_INSTALLED" ]; then printf 'hel-run-missing\r\n'; exit 1; fi
     case "$*" in
       *recovery-markers*) printf '.local\share\hel\workers\%s\ownership.json\n' "$MJ_TEST_SESSION"; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
       *ownership*) printf '%s' "$MJ_TEST_OWNERSHIP"; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
@@ -69,17 +69,17 @@ esac
 	request := client.DestroyRecoveryRequest{SessionID: sessionID, TargetID: "winbox", Confirmation: sessionID}
 	invalid := request
 	invalid.Confirmation = "wrong"
-	if err := state.PrepareDestroyRecovery(t.Context(), invalid); err == nil || !strings.Contains(err.Error(), "--confirm must exactly match") {
+	if _, err := state.DestroyRecovery(t.Context(), invalid); err == nil || !strings.Contains(err.Error(), "--confirm must exactly match") {
 		t.Fatalf("invalid confirmation: %v", err)
 	}
 	if _, err := os.Stat(commands); !os.IsNotExist(err) {
 		t.Fatalf("invalid confirmation contacted the host: %v", err)
 	}
-	if err := state.PrepareDestroyRecovery(t.Context(), request); err != nil {
-		t.Fatal(err)
+	if _, err := state.DestroyRecovery(t.Context(), request); err == nil {
+		t.Fatal("destroy accepted an orphan without an instance marker")
 	}
 	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
-		t.Fatalf("preparation held admission: %v", labels)
+		t.Fatalf("destroy leaked admission: %v", labels)
 	}
 	data, err := os.ReadFile(commands)
 	if err != nil {

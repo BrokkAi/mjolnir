@@ -50,7 +50,8 @@ func controllerActionSessionID(action server.ControllerAction) (string, bool) {
 	case server.ControllerActionPushSubscribe, server.ControllerActionPushRenew,
 		server.ControllerActionPushUnsubscribe, server.ControllerActionPushTest,
 		server.ControllerActionNew, server.ControllerActionCheckAvailability,
-		server.ControllerActionRecordOperatorActivity, server.ControllerActionSetOperatorAway:
+		server.ControllerActionRecordOperatorActivity, server.ControllerActionSetOperatorAway,
+		server.ControllerActionDismissLaunchFailure:
 		return "", false
 	case server.ControllerActionPrompt:
 		return action.SessionID, true

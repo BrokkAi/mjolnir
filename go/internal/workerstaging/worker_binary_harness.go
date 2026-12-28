@@ -350,7 +350,12 @@ func (s *StagedProfile) stage(profile *core.HarnessProfile, site core.LaunchSite
 					return
 				}
 			}
-			failures[index] = CopyProfileEntry(from, pathJoin(destination, entry.stagedPath(harness)))
+			to := pathJoin(destination, entry.stagedPath(harness))
+			if harness.CopiesOmitRefreshToken() && name == harness.CredentialFileName() {
+				failures[index] = stageLoginCopy(harness, from, to)
+				return
+			}
+			failures[index] = CopyProfileEntry(from, to)
 		})
 	}
 	group.Wait()
@@ -365,9 +370,6 @@ func (s *StagedProfile) stage(profile *core.HarnessProfile, site core.LaunchSite
 		}
 	}
 	if err := stageLayeredSkills(harness, skillSources.ForProfile(source), destination); err != nil {
-		return err
-	}
-	if err := StripStagedRefreshToken(harness, destination); err != nil {
 		return err
 	}
 	// `codex app-server` refuses `--profile`, so a Codex profile overlay
@@ -442,32 +444,20 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 	return nil
 }
 
-// StripStagedRefreshToken: every staged copy of a login is made here
-// (sessions, reviewers, sub-agents and capability probes), so this is where
-// a harness copy loses the refresh token that only the daemon may spend
-// (#1490).
-func StripStagedRefreshToken(harness core.HarnessKind, destination string) error {
-	if !harness.CopiesOmitRefreshToken() {
-		return nil
-	}
-	path := pathJoin(destination, harness.CredentialFileName())
-	fileKind, login, err := core.ReadRegularFile(path)
-	if err != nil {
-		return fmt.Errorf("read staged login %s: %w", path, rustIOError(err))
-	}
-	if fileKind == core.RegularFileAbsent {
-		return nil
-	}
-	if fileKind == core.RegularFileNotRegular {
-		return fmt.Errorf("staged login %s is not a regular file", path)
+// Strip before the first write. A sibling entry can fail and leave a
+// partial stage containing the daemon's refresh token (#1490).
+func stageLoginCopy(harness core.HarnessKind, from, to string) error {
+	snapshot, login, err := core.ReadCredentialFile(harness, from)
+	if err != nil || !snapshot.Present {
+		return err
 	}
 	copied := core.CredentialCopyForHarness(harness, login)
-	if !bytes.Equal(copied, login) {
-		if err := core.WriteCredentialFile(harness, path, copied); err != nil {
-			return fmt.Errorf("remove the refresh token from staged login %s: %w", path, err)
-		}
+	if bytes.Equal(copied, login) {
+		// Preserve ordinary file copies, including a malformed leftover that
+		// the authoritative Keychain login will replace on macOS.
+		return core.AtomicWrite(to, login)
 	}
-	return nil
+	return core.WriteCredentialFile(harness, to, copied)
 }
 
 // StageProfileWithCatalog stages profile into destination for one harness

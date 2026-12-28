@@ -259,9 +259,24 @@ esac
 		if acceptance != nil && acceptance.BorrowAndUpdate() == nil {
 			t.Fatal("not accepted before promotion")
 		}
+		if mode == "restart-live" || mode == "restart-recovered" {
+			if views := state.ActiveLifecycles(); len(views) != 1 || views[0].Cancellable {
+				t.Errorf("accepted Restart should no longer offer cancellation: %+v", views)
+			}
+			if err := state.CancelLifecycleWithIntent(ctx, id); err == nil || !strings.Contains(err.Error(), "cannot be cancelled") {
+				t.Errorf("cancel during worker promotion = %v, want committed refusal", err)
+			}
+		}
 		write("promote.release", "")
 	}
 	_, err := runtimeStateWaitLifecycleResult(ctx, result)
+	if mode == "restart-live" || mode == "restart-recovered" {
+		record, readErr := store.ReadDurableSessionRecord(id)
+		must(readErr)
+		if message, ok := record.PublicError(); ok {
+			t.Errorf("late cancellation left a public error: %s", message)
+		}
+	}
 	switch {
 	case success:
 		must(err)
