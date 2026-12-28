@@ -2141,7 +2141,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{HistoryOnly: true, Interrupt: c.Interrupt}}
 			case 0:
 				c.ConfirmingHistoryOnly = false
-				dialog := d.confirmDialog(c)
+				dialog := newConfirmDialog(c)
 				d.mode = ModeConfirm{&dialog}
 				return DashboardActionNone{}
 			}
@@ -2174,7 +2174,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				return DashboardActionPromptSession{SessionID: c.SessionID, Text: core.FormatBlockerCleanupPrompt(preflight.Blockers)}
 			}
 			c.ConfirmingHistoryOnly = true
-			dialog := d.confirmDialog(c)
+			dialog := newConfirmDialog(c)
 			d.mode = ModeConfirm{&dialog}
 			return DashboardActionNone{}
 		}
