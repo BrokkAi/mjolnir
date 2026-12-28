@@ -116,8 +116,16 @@ func TestMbxGrantPreservesVerbatimJunctionDestination(t *testing.T) {
 	toolCacheMust(t, core.InstallDirectoryLink(dotted, alias))
 	t.Cleanup(func() { toolCacheMust(t, os.Remove(alias)) })
 	env := map[string]string{"MBX_CACHE_DIR": alias}
-	if got := hostMbxWritableDirectories(env, []string{ordinary}, false); !slices.Equal(got, []string{dotted}) {
-		t.Fatalf("junction grant = %q, want only %q", got, dotted)
+	config := core.WorkerLaunchConfig{
+		Harness:               core.HarnessKindCodex,
+		AdditionalDirectories: []string{ordinary + "."},
+	}
+	got := resolveSessionDirectories(&config, env)
+	if !slices.Equal(got.toolCache, []string{dotted}) || !slices.Equal(got.additional, []string{ordinary + ".", dotted}) {
+		t.Fatalf("junction grant = %+v, want both spellings with only %q added by mbx", got, dotted)
+	}
+	if duplicate := hostMbxWritableDirectories(env, []string{dotted}, false); len(duplicate) != 0 {
+		t.Fatalf("already writable junction target granted again: %q", duplicate)
 	}
 }
 

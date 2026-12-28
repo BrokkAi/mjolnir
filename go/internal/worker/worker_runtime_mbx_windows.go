@@ -95,23 +95,34 @@ func canDropVerbatimPrefix(ordinary string) bool {
 	return err == nil && strings.EqualFold(full, ordinary)
 }
 
+// Compare and walk mbx inputs in the same namespace. Only ordinary input
+// names undergo Win32 normalization. Stored link targets are already literal.
+func mbxWindowsInput(raw string) (string, bool) {
+	absolute, err := core.AbsolutePath(raw)
+	if err != nil {
+		return "", false
+	}
+	return mbxVerbatimPath(absolute)
+}
+
+func mbxVerbatimPath(absolute string) (string, bool) {
+	path, err := core.VerbatimWindowsPath(absolute)
+	return path, err == nil && core.IsWindowsVerbatimFilesystemPath(path)
+}
+
 // Windows removes parent steps before traversing links. Walk extended names
 // throughout, keeping every consulted parent even when a link restarts the
 // walk on a different volume. Only the final chain belongs in resolvedInfos.
 func resolveMbxPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate {
 	candidate := hostMbxRootCandidate{raw: raw}
-	path, err := core.AbsolutePath(raw)
-	if err != nil {
+	path, ok := mbxWindowsInput(raw)
+	if !ok {
 		return candidate
 	}
-	verbatim := strings.HasPrefix(path, `\\?\`)
+	verbatim := strings.HasPrefix(raw, `\\?\`)
 	const maxLinks = 255 // Same bound as filepath.EvalSymlinks.
 	links := 0
 restart:
-	path, err = core.VerbatimWindowsPath(path)
-	if err != nil || !core.IsWindowsVerbatimFilesystemPath(path) {
-		return candidate
-	}
 	volume := filepath.VolumeName(path)
 	resolved := volume + `\`
 	root, tag, err := mbxEntryInfo(resolved)
@@ -154,9 +165,12 @@ restart:
 				}
 				target = filepath.Join(resolved, target)
 			}
-			path = target
+			path, ok = mbxVerbatimPath(target)
+			if !ok {
+				return candidate
+			}
 			if index+1 < len(names) {
-				path = strings.TrimSuffix(target, `\`) + `\` + strings.Join(names[index+1:], `\`)
+				path = strings.TrimSuffix(path, `\`) + `\` + strings.Join(names[index+1:], `\`)
 			}
 			goto restart
 		}
@@ -189,6 +203,14 @@ restart:
 // Windows removes .. as text before traversing a path. Compare volumes by
 // Windows rules and leave directory aliases to the filesystem identity check.
 func rawLexicallyEnters(parentRaw, childRaw string) bool {
-	rest, ok := workerRuntimeStripPrefix(filepath.Clean(childRaw), filepath.Clean(parentRaw))
+	parent, ok := mbxWindowsInput(parentRaw)
+	if !ok {
+		return false
+	}
+	child, ok := mbxWindowsInput(childRaw)
+	if !ok {
+		return false
+	}
+	rest, ok := workerRuntimeStripPrefix(child, parent)
 	return ok && rest != ""
 }

@@ -40,8 +40,6 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		{`//server/share/Dir`, `\\SERVER\share\Dir`},
 		{`\\σ\share\Dir`, `\\ς\SHARE\Dir`},
 		{`//?/C:/Dir`, `\\?\c:\Dir`},
-		{`C:\Dir`, `\\?\c:\Dir`},
-		{`\\?\UNC\server\share\Dir`, `\\SERVER\SHARE\Dir`},
 		{`//?/UNC/Server/Share/Dir`, `\\?\UNC\server\share\Dir`},
 		{`//./C:/Dir`, `\\.\c:\Dir`},
 	} {
@@ -112,6 +110,22 @@ func TestWindowsIntegrationRegistrationsAreAvailable(t *testing.T) {
 	}
 }
 
+func TestWindowsDistinctDirectorySpellings(t *testing.T) {
+	for _, tc := range []struct{ ordinary, verbatim string }{
+		{`C:\repo.`, `\\?\C:\repo.`},
+		{`\\server\share\repo.`, `\\?\UNC\server\share\repo.`},
+	} {
+		if workerRuntimePathEqual(tc.ordinary, tc.verbatim) || gitSandboxPathCompare(tc.ordinary, tc.verbatim) == 0 ||
+			gitSandboxStartsWith(tc.verbatim+`\child`, tc.ordinary) {
+			t.Errorf("conflated %q and %q", tc.ordinary, tc.verbatim)
+		}
+		config := core.WorkerLaunchConfig{Cwd: tc.ordinary, WritableDirectories: []string{tc.verbatim}}
+		if got := acpAdditionalDirectories(&config); !reflect.DeepEqual(got, config.WritableDirectories) {
+			t.Errorf("cwd %q dropped distinct writable directory %q: got %q", tc.ordinary, tc.verbatim, got)
+		}
+	}
+}
+
 func TestWindowsMbxRootVolumes(t *testing.T) {
 	for _, tc := range []struct {
 		parent, child string
@@ -120,6 +134,8 @@ func TestWindowsMbxRootVolumes(t *testing.T) {
 		{`C:\cache`, `c:/cache/targets`, true},
 		{`C:\cache`, `D:\cache\targets`, false},
 		{`C:\cache`, `\\?\c:\cache\targets`, true},
+		{`C:\cache.`, `\\?\c:\cache.\targets`, false},
+		{`C:\cache.`, `\\?\c:\cache\targets`, true},
 		{`\\?\C:\cache`, `c:\cache\targets`, true},
 		{`\\?\C:\cache`, `C:\Cache\targets`, false},
 		{`\\host\share\cache`, `\\?\UNC\host\share\cache\targets`, true},
