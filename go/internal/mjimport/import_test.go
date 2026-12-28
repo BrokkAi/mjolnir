@@ -2164,7 +2164,7 @@ func TestHistoryAdoptionPreservesCompactNativeTools(t *testing.T) {
 	}
 }
 
-func TestCodexCustomOutputsSurviveAdoption(t *testing.T) {
+func TestCodexCustomResultsInCompactAdoption(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	importTestWrite(t, path, fmt.Sprintf(`{"type":"session_meta","payload":{"id":"sample","history_mode":"paginated","cwd":%q}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix demo"}]}}
@@ -2172,25 +2172,33 @@ func TestCodexCustomOutputsSurviveAdoption(t *testing.T) {
 {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"bad","output":"apply_patch verification failed: could not find\nold"}}
 {"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"good","input":"*** Begin Patch\n*** Add File: a.go\n+new\n*** End Patch"}}
 {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"good","output":[{"type":"input_text","text":"Success. Updated the following files:\nA a.go"}]}}
-{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"missing","output":"orphan result"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"missing","output":"Exit code: 1\nOutput:\norphan failure"}}
 `, t.TempDir()))
 	imported, err := ReadCodexTranscript(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rows []string
+	var tools []*core.TranscriptItem
 	for _, item := range imported.items {
 		if _, ok := item.Body.(core.TranscriptBodyTool); ok {
-			rows = append(rows, transcript.TranscriptItemDrawnText(item))
+			tools = append(tools, item)
 		}
 	}
-	want := []string{"apply_patch verification failed: could not find\nold", "Success. Updated the following files:\nA a.go", "orphan result"}
-	if len(rows) != len(want) {
-		t.Fatalf("want one tool per result, got %q", rows)
+	want := []struct{ status, diagnostic string }{
+		{"failed", "apply_patch verification failed: could not find"},
+		{"completed", ""},
+		{"failed", "orphan failure"},
 	}
-	for i, output := range want {
-		if strings.Count(rows[i], output) != 1 {
-			t.Errorf("row %d: want %q once, got %q", i, output, rows[i])
+	if len(tools) != len(want) {
+		t.Fatalf("want one tool per result, got %d", len(tools))
+	}
+	for i, expected := range want {
+		body := tools[i].Body.(core.TranscriptBodyTool)
+		if status, _ := body.Call.RawStatus(); status != expected.status || !core.TranscriptBodyDetailTrimmed(body) {
+			t.Errorf("row %d: expected compact %s call, got %+v", i, expected.status, body)
+		}
+		if text := transcript.TranscriptItemDrawnText(tools[i]); expected.diagnostic != "" && strings.Count(text, expected.diagnostic) != 1 {
+			t.Errorf("row %d: want %q once, got %q", i, expected.diagnostic, text)
 		}
 	}
 }

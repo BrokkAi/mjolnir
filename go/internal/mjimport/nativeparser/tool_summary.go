@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -163,15 +162,13 @@ func summaryForCall(call ToolCall, result *ToolResult) ToolSummary {
 	lines := lineCount(result.Text)
 	output := result.Text
 	isError := result.IsError
-	return ToolSummary{resultID: result.CallID, input: call.input, retainOutput: result.retainOutput, Name: call.Name, Args: call.Args, Output: &output, IsError: &isError, Lines: &lines}
+	return ToolSummary{input: call.input, Name: call.Name, Args: call.Args, Output: &output, IsError: &isError, Lines: &lines}
 }
 
 func summaryForOrphan(result ToolResult) ToolSummary {
-	name := "tool"
-	if result.retainOutput {
-		// Adoption omits anonymous "tool" placeholders. This result carries
-		// its own content even when the call is outside the history window.
-		name = "custom_tool_call_output"
+	name := result.orphanName
+	if name == "" {
+		name = "tool"
 	}
 	return summaryForCall(ToolCall{Name: name, Args: jsonvalue.Object{}}, &result)
 }
@@ -545,46 +542,28 @@ func prepareInput(label string, args []byte) *historyInput {
 // historical, so they cannot become pending work on the resumed worker.
 // A nil OutputIsError records that no result was observed.
 func (summary *ToolSummary) CompactNativeTool(index int) (core.TranscriptBodyTool, error) {
-	call, p, err := summary.compactCall(schema.ToolCallId(fmt.Sprintf("import-%d", index)))
-	if err != nil {
-		return core.TranscriptBodyTool{}, err
-	}
-	raw, err := json.Marshal(call)
-	if err != nil {
-		return core.TranscriptBodyTool{}, err
-	}
-	return core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(raw), Presentation: p}, nil
-}
-
-func (summary *ToolSummary) compactCall(id schema.ToolCallId) (schema.ToolCall, *core.ToolCallPresentation, error) {
 	input := summary.input
 	if input == nil {
 		args, err := jsonvalue.Marshal(summary.Args)
 		if err != nil {
-			return schema.ToolCall{}, nil, err
+			return core.TranscriptBodyTool{}, err
 		}
 		input = prepareInput(summary.Name, args)
 	}
 	p := input.presentation
 	p.OutputIsError = summary.IsError
-	status := schema.ToolCallStatusCompleted
+	status := "completed"
 	if summary.IsError != nil && *summary.IsError {
-		status = schema.ToolCallStatusFailed
+		status = "failed"
 		if !input.protected && summary.Output != nil {
 			if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
 				p.ErrorSnippet = &snippet
 			}
 		}
 	}
-	call := schema.ToolCall{ToolCallID: id, Title: input.title, Status: &status}
-	// A live edit may already own a diff in content. Use ACP's rawOutput
-	// for the bounded, redacted result in both adoption and live updates.
-	if summary.retainOutput && !input.protected && summary.Output != nil {
-		raw, err := json.Marshal(map[string]string{"type": "custom_tool_call_output", "output": *summary.Output})
-		if err != nil {
-			return schema.ToolCall{}, nil, err
-		}
-		call.RawOutput = raw
+	raw, err := json.Marshal(map[string]string{"toolCallId": fmt.Sprintf("import-%d", index), "title": input.title, "status": status})
+	if err != nil {
+		return core.TranscriptBodyTool{}, err
 	}
-	return call, &p, nil
+	return core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(raw), Presentation: &p}, nil
 }

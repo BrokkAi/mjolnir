@@ -4029,7 +4029,6 @@
     "Skipped paths are deleted when a managed source is retired, or kept on a raw checkout.": "Las rutas omitidas se eliminan cuando se retira un origen gestionado, o se conservan en una copia de trabajo sin aislamiento.",
     "Skipped worker logs because the worker restarted during the trace.": "Se omitieron los registros del worker porque el worker se reinició durante la traza.",
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": "Omitido: config.toml lo escribió un Mjolnir más reciente (versión de configuración %d; esta compilación admite la %d). Actualiza Mjolnir a esa compilación o a una posterior.",
-    "Some Codex tool results could not be read from the session rollout.": "No se pudieron leer algunos resultados de herramientas de Codex desde el registro de la sesión.",
     "Some attachments from an interrupted turn could not be recovered. Please send them again.": "No se pudieron recuperar algunos archivos adjuntos de un turno interrumpido. Vuelve a enviarlos.",
     "Some child sessions could not resume. %s": "Algunas sesiones hijas no pudieron reanudarse. %s",
     "Some child sessions could not suspend. %s": "Algunas sesiones hijas no pudieron suspenderse. %s",

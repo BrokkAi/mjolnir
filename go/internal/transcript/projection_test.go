@@ -5288,9 +5288,9 @@ func checkGhShellTerminal(t *testing.T, provisional bool) {
 	}
 }
 
-func TestProjectedCodexPatchFailureDrawnOnceThroughRetention(t *testing.T) {
+func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 	const failure = "apply_patch verification failed: Failed to find expected lines in demo.go"
-	for _, source := range []string{"content", "rawOutput.error"} {
+	for _, source := range []string{"content", "rawOutput.error", "empty content", "both"} {
 		t.Run(source, func(t *testing.T) {
 			session := core.MaterializedSessionEmpty("session-1")
 			projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
@@ -5298,12 +5298,17 @@ func TestProjectedCodexPatchFailureDrawnOnceThroughRetention(t *testing.T) {
 				Status: projectionStatus(schema.ToolCallStatusInProgress),
 			}))
 			update := schema.ToolCallUpdate{ToolCallID: "patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
-			if source == "content" {
+			if source != "rawOutput.error" {
+				text := failure
+				if source == "empty content" {
+					text = ""
+				}
 				update.Content = []schema.ToolCallContent{{
 					Kind:    schema.ToolCallContentKindContent,
-					Content: &schema.Content{Content: textBlock(failure)},
+					Content: &schema.Content{Content: textBlock(text)},
 				}}
-			} else {
+			}
+			if source != "content" {
 				update.RawOutput = transcriptTestJSON(map[string]string{"error": failure})
 			}
 			projectionApplyObservation(t, &session, projectionToolCallUpdate(update))
@@ -5330,60 +5335,26 @@ func TestProjectedCodexPatchFailureDrawnOnceThroughRetention(t *testing.T) {
 	}
 }
 
-func TestCodexPatchResultPreservesDiffAndOutput(t *testing.T) {
-	session := core.MaterializedSessionEmpty("session-1")
-	const success = "Success. Updated the following files:\nM demo.go"
-	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
-		ToolCallID: "edit", Title: "Editing files", Kind: new(schema.ToolKindEdit),
-		Status:  projectionStatus(schema.ToolCallStatusCompleted),
-		Content: []schema.ToolCallContent{{Kind: schema.ToolCallContentKindDiff, Diff: &schema.Diff{Path: "demo.go", NewText: "new"}}},
-	}))
-	projectionApplyObservation(t, &session, projectionToolCallUpdate(schema.ToolCallUpdate{
-		ToolCallID: "edit", RawOutput: transcriptTestJSON(map[string]string{"type": "custom_tool_call_output", "output": success}),
-	}))
-	item := session.Transcript[0]
-	for _, compact := range []bool{false, true} {
-		if compact && !CompactToolCallForRetention(&item.Body) {
-			t.Fatal("expected compaction")
-		}
-		call, err := item.Body.(core.TranscriptBodyTool).Call.Decode()
-		if err != nil || len(call.Content) == 0 || call.Content[0].Diff == nil || strings.Count(TranscriptItemDrawnText(item), success) != 1 {
-			t.Fatalf("compact=%t: lost diff or result: %+v %v, %q", compact, call, err, TranscriptItemDrawnText(item))
-		}
-	}
-}
-
-func TestCodexPatchResultPreservesServerTerminal(t *testing.T) {
-	session := core.MaterializedSessionEmpty("session-1")
-	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
-		ToolCallID: "patch", Title: "Run patch", Kind: new(schema.ToolKindExecute), Status: projectionStatus(schema.ToolCallStatusFailed),
-		Content:   []schema.ToolCallContent{{Kind: schema.ToolCallContentKindTerminal, Terminal: &schema.Terminal{TerminalID: "remote"}}},
-		RawOutput: transcriptTestJSON(map[string]any{"formatted_output": "terminal diagnostic", "exit_code": 7, "bulk": strings.Repeat("a", 70000)}),
-	}))
-	projectionApplyObservation(t, &session, projectionToolCallUpdate(schema.ToolCallUpdate{
-		ToolCallID: "patch", RawOutput: transcriptTestJSON(map[string]string{"type": "custom_tool_call_output", "output": "patch rejected", "extra": "discard"}),
-	}))
-	item := session.Transcript[0]
-	for _, compact := range []bool{false, true} {
-		if compact && !CompactToolCallForRetention(&item.Body) {
-			t.Fatal("expected compaction")
-		}
-		call, err := item.Body.(core.TranscriptBodyTool).Call.Decode()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if call.Status == nil || *call.Status != "failed" || len(call.Content) != 1 || call.Content[0].Terminal == nil || call.Content[0].Terminal.TerminalID != "remote" {
-			t.Errorf("compact=%t lost status or terminal", compact)
-		}
-		raw := string(call.RawOutput)
-		if strings.Contains(raw, `"bulk"`) == compact || strings.Contains(raw, `"extra"`) == compact {
-			t.Errorf("compact=%t unexpected raw fields", compact)
-		}
-		drawn := TranscriptItemDrawnText(item)
-		for _, want := range []string{"terminal diagnostic", "exited 7", "patch rejected"} {
-			if strings.Count(drawn, want) != 1 {
-				t.Errorf("compact=%t want %q once in %q", compact, want, drawn)
-			}
+func TestFlatRowsOmitSuccessfulEditAndPrivateToolText(t *testing.T) {
+	for _, test := range []struct {
+		title  string
+		status schema.ToolCallStatus
+	}{
+		{"Editing files", schema.ToolCallStatusCompleted},
+		{"mj-agents.send_message", schema.ToolCallStatusFailed},
+	} {
+		session := core.MaterializedSessionEmpty("session-1")
+		projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
+			ToolCallID: "edit", Title: test.title, Kind: new(schema.ToolKindEdit),
+			Status: projectionStatus(test.status),
+			Content: []schema.ToolCallContent{{
+				Kind:    schema.ToolCallContentKindContent,
+				Content: &schema.Content{Content: textBlock("private output")},
+			}},
+			RawOutput: transcriptTestJSON(map[string]string{"error": "private diagnostic"}),
+		}))
+		if text := TranscriptItemDrawnText(session.Transcript[0]); strings.Contains(text, "private") {
+			t.Fatalf("unexpected detail in %q", text)
 		}
 	}
 }

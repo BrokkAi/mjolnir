@@ -18,7 +18,6 @@ go/internal/l10n
 go/internal/launchfence
 go/internal/logfmt
 go/internal/microvm
-go/internal/mjimport/nativeparser
 go/internal/review
 go/internal/serdejson
 go/internal/store

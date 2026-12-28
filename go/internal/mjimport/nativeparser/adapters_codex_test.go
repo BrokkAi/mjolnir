@@ -3,8 +3,6 @@
 package nativeparser
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,8 +11,6 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // codexObj is a JSON object literal. Rust's `json!` builds a serde_json Map
@@ -728,6 +724,10 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "reject", "output": rejected}},
 		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "mj-agents.send_message", "call_id": "private", "input": "{}"}},
 		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "private", "output": "private result"}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "exec", "call_id": "script", "input": "throw Error()"}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "script", "output": []any{codexObj{"type": "input_text", "text": "Script failed\nWall time 0.3 seconds\nOutput:\n"}, codexObj{"type": "input_text", "text": "Script error:\nTypeError: missing value\n at exec_main.mjs:1:21"}}}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "inline", "output": []any{codexObj{"text": "Script failed\nOutput:\nScript error:\nSyntaxError: unexpected token"}}}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "orphan", "output": codexJSON(t, codexObj{"output": "lost", "metadata": codexObj{"exit_code": 1}})}},
 	})
 	session := codexParse(t, file)
 	FoldToolParts(session)
@@ -739,6 +739,9 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 		{"apply_patch", success, "completed", ""},
 		{"apply_patch", rejected, "failed", rejected},
 		{"mj-agents.send_message", "private result", "completed", ""},
+		{"exec", "TypeError: missing value\n at exec_main.mjs:1:21", "failed", "TypeError: missing value"},
+		{"custom_tool_call_output", "SyntaxError: unexpected token", "failed", "SyntaxError: unexpected token"},
+		{"custom_tool_call_output", "lost", "failed", "lost"},
 	}
 	if len(session.Messages) != len(want) {
 		t.Fatalf("expected one message per call, got %v", session.Messages)
@@ -759,11 +762,7 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if expected.name == "apply_patch" {
-			if transcript.ToolOutput(&decoded, nil) != expected.output {
-				t.Errorf("call %d: expected exact patch output in %s", i, tool.Call.Value())
-			}
-		} else if len(decoded.RawOutput) != 0 || len(decoded.Content) != 0 {
+		if len(decoded.RawOutput) != 0 || len(decoded.Content) != 0 {
 			t.Errorf("call %d: unexpected content in %s", i, tool.Call.Value())
 		}
 		if status, _ := tool.Call.RawStatus(); status != expected.status {
@@ -775,119 +774,35 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 	}
 }
 
-func TestCodexRollout(t *testing.T) {
+func TestCodexDiscoverInvalidRoot(t *testing.T) {
 	home := t.TempDir()
-	dir := filepath.Join(home, "sessions")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if got := CodexInHome(home).Discover(); got.HadError || len(got.Files) != 0 {
+		t.Fatalf("missing sessions: %+v", got)
+	}
+	file := filepath.Join(home, "sessions")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "rollout-date-thread_rolloutid.jsonl")
-	const header = `{"type":"session_meta","payload":{"id":"thread"}}` + "\n"
-	const pair = `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"abc","input":"await tools.exec_command({cmd:\"pwd\"})"}}
-{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"abc","output":"Exit code: 1\nOutput:\nfailed"}}
-`
-	write := func(data string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-			t.Fatal(err)
+	for _, dir := range []string{home, file} {
+		if !CodexInHome(dir).Discover().HadError {
+			t.Errorf("expected discovery error for home %q", dir)
 		}
-	}
-	var r CodexRollout
-	begin := func() {
-		t.Helper()
-		if err := r.Begin(t.Context(), home, "thread"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	check := func(id string) {
-		t.Helper()
-		calls, err := r.Results(t.Context())
-		if err != nil || len(calls) != 1 || calls[0].Title != "exec" || string(calls[0].ToolCallID) != id || *calls[0].Status != "failed" || string(calls[0].RawOutput) != `{"output":"failed","type":"custom_tool_call_output"}` {
-			t.Fatalf("got %+v, %v", calls, err)
-		}
-	}
-	begin()
-	if calls, err := r.Results(t.Context()); err != nil || len(calls) != 0 {
-		t.Fatalf("no rollout yet: expected no results or warning, got %+v %v", calls, err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := r.Begin(ctx, home, "thread"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled Begin: %v", err)
-	}
-	begin()
-	if _, err := r.Results(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled Results: %v", err)
-	}
-	begin()
-	write(header + pair)
-	check("abc")
-	begin()
-	history := header + pair + strings.ReplaceAll(pair, "abc", "next") + strings.ReplaceAll(pair, "custom_tool_call", "function_call")
-	write(history)
-	check("next")
-	if r.before.Size() != int64(len(history)) {
-		t.Fatalf("cursor at %d, want %d", r.before.Size(), len(history))
-	}
-	begin()
-	history += `{"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"type":"input_text","text":"Script failed\nWall time 0s\nOutput:\nverification failed"}]}}
-`
-	write(history)
-	if calls, err := r.Results(t.Context()); err != nil || len(calls) != 1 || calls[0].ToolCallID == "" || *calls[0].Status != "failed" || !strings.Contains(string(calls[0].RawOutput), "verification failed") {
-		t.Fatalf("lost anonymous script failure: %+v %v", calls, err)
-	}
-	begin()
-	write(history +
-		strings.ReplaceAll(pair, "failed", strings.Repeat("x", maxToolOutputBytes+1)) + "{broken}\n")
-	if calls, err := r.Results(t.Context()); err == nil || len(calls) != 1 || !strings.Contains(string(calls[0].RawOutput), "output bytes omitted") {
-		t.Fatalf("expected a marked partial result and a damaged-record warning, got %d results, %v", len(calls), err)
-	}
-	begin()
-	write(header)
-	if calls, err := r.Results(t.Context()); err == nil || len(calls) != 0 {
-		t.Fatalf("truncated: %+v %v", calls, err)
-	}
-	begin()
-	if err := os.Rename(path, path+".old"); err != nil {
-		t.Fatal(err)
-	}
-	write(header + pair)
-	if calls, err := r.Results(t.Context()); err == nil || len(calls) != 0 {
-		t.Fatalf("replaced: %+v %v", calls, err)
-	}
-	write(strings.Replace(header, "thread", "other", 1) + pair)
-	if err := r.Begin(t.Context(), home, "thread"); err == nil {
-		t.Fatal("accepted another thread")
 	}
 }
 
-func TestCodexRolloutFileChange(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "sessions")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	var r CodexRollout
-	if err := r.Begin(t.Context(), home, "thread"); err != nil {
-		t.Fatal(err)
-	}
-	data := `{"type":"session_meta","payload":{"id":"thread"}}` + "\n"
+func TestCodexCustomFileChangeFailure(t *testing.T) {
 	for _, status := range []string{"failed", "declined"} {
-		data += fmt.Sprintf(`{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"%[1]s","input":"patch"}}
-{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"%[1]s","output":"done"}}
-{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"%[1]s","status":"%[1]s"}}}
-`, status)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "rollout-date-thread.jsonl"), []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
-	calls, err := r.Results(t.Context())
-	if err != nil || len(calls) != 2 {
-		t.Fatalf("got %v, %v", calls, err)
-	}
-	for _, call := range calls {
-		if call.Status == nil || *call.Status != "failed" {
-			t.Errorf("%s FileChange should mark neutral output failed", call.ToolCallID)
+		file := filepath.Join(t.TempDir(), "rollout-test.jsonl")
+		codexWriteRollout(t, file, []codexObj{
+			{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "apply_patch", "call_id": "edit", "input": "patch"}},
+			{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "edit", "output": "done"}},
+			{"type": "event_msg", "payload": codexObj{"type": "item_completed", "item": codexObj{"type": "FileChange", "id": "edit", "status": status}}},
+		})
+		session := codexParse(t, file)
+		FoldToolParts(session)
+		summary := session.Messages[0].Tool.(*ToolEventSummary).Summary
+		if summary.IsError == nil || !*summary.IsError {
+			t.Errorf("%s FileChange should mark neutral output failed", status)
 		}
 	}
 }

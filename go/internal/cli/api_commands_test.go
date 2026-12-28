@@ -3176,7 +3176,7 @@ func TestTranscriptRoleToolPrintsImportedCodexPatchFailure(t *testing.T) {
 	printed := captureStdout(t, func() error {
 		return printTranscript(t.Context(), api, args, roles)
 	})
-	if !strings.Contains(printed, "[2] tool") || !strings.Contains(printed, failure) {
-		t.Fatalf("missing patch failure in transcript: %q", printed)
+	if !strings.Contains(printed, "[2] tool") || strings.Count(printed, failure) != 1 {
+		t.Fatalf("expected patch failure once in transcript: %q", printed)
 	}
 }

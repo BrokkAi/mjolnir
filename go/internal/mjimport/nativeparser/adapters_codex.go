@@ -3,12 +3,9 @@
 package nativeparser
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
 	"iter"
 	"os"
@@ -21,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -383,7 +379,7 @@ func (a *Codex) ReconcileScope() (string, bool) {
 // codexWalk is walkdir's default walk of root: the root first, then its
 // entries without following symlinks (a symlinked root is followed). visit
 // gets each entry, and errors go to onError.
-func codexWalk(ctx context.Context, root string, visit func(path string, entry fs.DirEntry), onError func()) {
+func codexWalk(root string, visit func(path string, entry fs.DirEntry), onError func()) {
 	walkRoot := root
 	if info, err := os.Lstat(root); err == nil && core.ModeIsLink(info.Mode()) {
 		if target, err := os.Stat(root); err == nil && target.IsDir() {
@@ -393,9 +389,6 @@ func codexWalk(ctx context.Context, root string, visit func(path string, entry f
 	// The error is reported through onError and the walk goes on, as
 	// walkdir's `filter_map(ok_or_flag)` does.
 	_ = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return fs.SkipAll
-		}
 		if err != nil {
 			onError()
 			return nil
@@ -405,19 +398,23 @@ func codexWalk(ctx context.Context, root string, visit func(path string, entry f
 	})
 }
 
-func (a *Codex) Discover() Discovered { return a.discover(context.Background()) }
-
-func (a *Codex) discover(ctx context.Context) Discovered {
+func (a *Codex) Discover() Discovered {
 	root, ok := a.Root()
 	if !ok {
 		return Discovered{}
 	}
-	if _, err := os.Stat(root); err != nil {
-		return Discovered{} // no store on this machine - normal
+	info, err := os.Stat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Windows can report a missing path when CODEX_HOME is a file.
+		info, err = os.Stat(filepath.Dir(root))
+		return Discovered{HadError: !errors.Is(err, fs.ErrNotExist) && (err != nil || !info.IsDir())}
+	}
+	if err != nil || !info.IsDir() {
+		return Discovered{HadError: true}
 	}
 	var files []string
 	hadError := false
-	codexWalk(ctx, root, func(path string, entry fs.DirEntry) {
+	codexWalk(root, func(path string, entry fs.DirEntry) {
 		if !entry.Type().IsRegular() {
 			return
 		}
@@ -433,202 +430,10 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	return parseFile(context.Background(), a, path)
 }
 
-// CodexRollout tracks one worker's prompt at a time. Results consumes Begin.
-type CodexRollout struct {
-	home, thread, path string
-	before             fs.FileInfo
-	active             bool
-}
-
-func (r *CodexRollout) discover(ctx context.Context) error {
-	found := CodexInHome(r.home).discover(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if found.HadError {
-		return errors.New("incomplete Codex rollout discovery")
-	}
-	for _, path := range found.Files {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		stem, ok := strings.CutSuffix(filepath.Base(path), ".jsonl")
-		if !ok {
-			continue
-		}
-		base, _, _ := strings.Cut(stem, "_")
-		if !strings.HasSuffix(base, "-"+r.thread) {
-			continue
-		}
-		if r.path != "" {
-			return errors.New("ambiguous Codex rollout")
-		}
-		r.path = path
-	}
-	return nil
-}
-
-func (r *CodexRollout) validate(f *os.File) error {
-	line, err := bufio.NewReader(f).ReadString('\n')
-	if err != nil && err != io.EOF {
-		return err
-	}
-	v, _ := jsParse(line)
-	if id, ok := codexHeaderID(v); !ok || id != r.thread {
-		return errors.New("Codex rollout session_meta mismatch")
-	}
-	return nil
-}
-
-// Begin snapshots EOF. Codex may create the file during the first prompt.
-func (r *CodexRollout) Begin(ctx context.Context, home, threadID string) error {
-	path, previous := r.path, r.before
-	if home != r.home || threadID != r.thread {
-		path, previous = "", nil
-	}
-	*r = CodexRollout{home: home, thread: threadID, path: path}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if home == "" || threadID == "" {
-		return errors.New("missing Codex home or thread ID")
-	}
-	if path == "" {
-		if err := r.discover(ctx); err != nil {
-			r.path = ""
-			return err
-		}
-	}
-	if r.path != "" {
-		f, err := os.Open(r.path)
-		if err != nil {
-			r.path = ""
-			return err
-		}
-		defer f.Close() //nolint:errcheck // read-only
-		if r.before, err = f.Stat(); err != nil {
-			return err
-		}
-		if r.before.Size() > 0 && (previous == nil || previous.Size() == 0 || !os.SameFile(previous, r.before)) {
-			if err := r.validate(f); err != nil {
-				r.before = nil
-				return err
-			}
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r.active = true
-	return nil
-}
-
-// Results reads only the prompt's byte range through the importer's decoder.
-// Ephemeral threads may never create a rollout. Once discovered, a missing
-// file is a read error.
-func (r *CodexRollout) Results(ctx context.Context) ([]schema.ToolCall, error) {
-	if !r.active {
-		return nil, nil
-	}
-	r.active = false
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if r.path == "" {
-		if err := r.discover(ctx); err != nil {
-			r.path = ""
-			return nil, err
-		}
-		if r.path == "" {
-			return nil, nil
-		}
-	}
-	f, err := os.Open(r.path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close() //nolint:errcheck // read-only
-	now, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	var start int64
-	if r.before != nil {
-		start = r.before.Size()
-		if !os.SameFile(r.before, now) || now.Size() < start {
-			r.before = nil
-			return nil, errors.New("Codex rollout replaced or truncated")
-		}
-	}
-	if start == 0 {
-		if err := r.validate(f); err != nil {
-			return nil, err
-		}
-	}
-	lines := func(yield func(string) bool) {
-		reader := bufio.NewReader(io.NewSectionReader(f, start, now.Size()-start))
-		for err == nil {
-			if err = ctx.Err(); err != nil {
-				return
-			}
-			line, readErr := reader.ReadString('\n')
-			if readErr != nil && readErr != io.EOF {
-				err = readErr
-				return
-			}
-			if len(line) > 0 && !yield(line) {
-				return
-			}
-			if readErr == io.EOF {
-				return
-			}
-		}
-	}
-	session := CodexInHome(r.home).readLines(r.path, lines, true)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	r.before = now
-	FoldToolParts(session)
-	var calls []schema.ToolCall
-	for i, m := range session.Messages {
-		event, ok := m.Tool.(*ToolEventSummary)
-		if !ok {
-			continue
-		}
-		s := &event.Summary
-		if !s.retainOutput {
-			continue
-		}
-		id := codexDeref(s.resultID)
-		if id == "" {
-			id = fmt.Sprintf("codex-result-%d-%d", start, i)
-		}
-		call, _, err := s.compactCall(schema.ToolCallId(id))
-		if err != nil {
-			return nil, err
-		}
-		if call.RawOutput != nil {
-			calls = append(calls, call)
-		}
-	}
-	if session.Incomplete {
-		return calls, errors.New("unreadable record in Codex rollout")
-	}
-	return calls, nil
-}
-
 func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, error) {
-	return a.readLines(path, input.stream(path), false), nil
-}
-
-func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) *Session {
 	var messages []Message
 	evidence := &codexEvidence{patches: newCodexPatches()}
-
+	lines := input.stream(path)
 	mirrors := newCodexMirrors()
 	// An MCP call's failure is stated only in its `mcp_tool_call_end` event;
 	// the `function_call_output` carries the text alone.
@@ -645,12 +450,7 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 	// Some rollouts record an MCP call only as its end event. Those are
 	// indexed from the event, unless a `function_call` already stands for
 	// the same call - by id, or by identical arguments under another id.
-	var functionCallIDs map[string]bool
-	var functionCallArgs map[[32]byte]bool
-	var mcpServerByCallID map[string]string
-	if !customOnly {
-		functionCallIDs, functionCallArgs, mcpServerByCallID = codexFunctionCalls(lines)
-	}
+	functionCallIDs, functionCallArgs, mcpServerByCallID := codexFunctionCalls(lines)
 
 	for line := range lines {
 		v, ok := evidence.readRecord(line)
@@ -658,24 +458,6 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 			continue
 		}
 
-		route, valid := decodeCodexRouting(v)
-		var tags codexTags
-		if valid {
-			tags = route.tags()
-			// The result text alone may not say the edit was declined.
-			if tags.kind == "event_msg" && tags.payloadIs("item_completed") && tags.itemIs("FileChange") {
-				item := route.payload.item
-				evidence.fileChange(v, item.id, item.status)
-			}
-		}
-		if customOnly {
-			// ACP already owns dialogue and ordinary tools. Keep only the
-			// enclosing script result, distinct from any nested commands.
-			kind := jsStrOr(jsPath(v, "payload", "type"))
-			if kind != "custom_tool_call" && kind != "custom_tool_call_output" {
-				continue
-			}
-		}
 		var ts *time.Time
 		if text, ok := jsStr(jsIndex(v, "timestamp")); ok {
 			if parsed, ok := parseTS(text); ok {
@@ -685,7 +467,9 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 		observeTimestamp(ts)
 
 		evidence.observe(v)
+		route, valid := decodeCodexRouting(v)
 		if valid {
+			tags := route.tags()
 			if codexDialogueRoute(tags) {
 				if row, ok := decodeCodexStreamedDialogue(v); ok {
 					if dialogue, turn, ok := row.project(tags); ok {
@@ -696,6 +480,10 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 					}
 				}
 				continue
+			}
+			if tags.kind == "event_msg" && tags.payloadIs("item_completed") && tags.itemIs("FileChange") {
+				item := route.payload.item
+				evidence.fileChange(line, item.id, item.status)
 			}
 			if route.payload != nil {
 				if turn, ok := codexTurnBoundary(tags.kind, tags.payload, route.payload.turnID); ok {
@@ -740,9 +528,7 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 				input := jsStrOr(jsIndex(payload, "input"))
 				var name string
 				var args any
-				if customOnly {
-					name = jsStrOr(jsIndex(payload, "name"))
-				} else if strings.Contains(input, "*** Begin Patch") {
+				if strings.Contains(input, "*** Begin Patch") {
 					_, after, _ := strings.Cut(input, "*** Begin Patch")
 					patch := strings.ReplaceAll("*** Begin Patch"+after, "\\n", "\n")
 					name, args = "apply_patch", jsonvalue.Object{{Key: "patch", Value: patch}}
@@ -768,21 +554,15 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 				if value, ok := jsGet(payload, "output"); ok {
 					output, isError = codexUnwrapOutputValue(value)
 				}
-				custom := kind == "custom_tool_call_output"
-				if custom {
-					// Live and adopted transcripts show this text directly.
-					output = capBytes(Redact(output), maxToolOutputBytes)
-					if output == "" {
-						output = "[no text in Codex tool result]"
-					}
-				} else {
-					output = boundedRedactedOutput(output)
+				var orphanName string
+				if kind == "custom_tool_call_output" {
+					orphanName = kind
 				}
 				messages = append(messages, NewToolResultMessage(ts, ToolResult{
-					retainOutput: custom,
-					CallID:       codexCallID(payload),
-					Text:         output,
-					IsError:      isError,
+					orphanName: orphanName,
+					CallID:     codexCallID(payload),
+					Text:       boundedRedactedOutput(output),
+					IsError:    isError,
 				}))
 			default:
 				// Reasoning and other rollout bookkeeping are not user
@@ -871,7 +651,7 @@ func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) 
 		RawCwd:                 evidence.cwd,
 		OperationalEditedPaths: operationalEditedPaths,
 		CompactedPrefix:        evidence.compactedPrefix,
-	}
+	}, nil
 }
 
 func codexDeref(text *string) string {
@@ -1322,12 +1102,16 @@ func (e *codexEvidence) observe(record any) {
 
 // fileChange records one FileChange item: its failure, and for a completed
 // one the paths it changed, read from the whole record.
-func (e *codexEvidence) fileChange(record any, id, status *string) {
+func (e *codexEvidence) fileChange(line string, id, status *string) {
 	e.hasFileChange = true
 	if id != nil && status != nil && (*status == "failed" || *status == "declined") {
 		e.patches.failed[*id] = true
 	}
 	if status == nil || *status != "completed" {
+		return
+	}
+	record, ok := jsParse(line)
+	if !ok {
 		return
 	}
 	// CompletedChange { payload: { item: { changes: <map> } } }
@@ -1612,16 +1396,25 @@ func codexUnwrapOutputValue(output any) (string, bool) {
 		return codexUnwrapOutput(value)
 	case []any:
 		var parts []string
-		isError := false
+		var scriptFailed, isError bool
 		for _, block := range value {
 			text, ok := jsStr(jsIndex(block, "text"))
 			if !ok {
 				continue
 			}
 			if strings.HasPrefix(text, "Script completed\n") || strings.HasPrefix(text, "Script failed") {
-				isError = isError || strings.HasPrefix(text, "Script failed")
-				if _, rest, found := strings.Cut(text, "\nOutput:\n"); found {
-					text = rest
+				scriptFailed = strings.HasPrefix(text, "Script failed")
+				isError = isError || scriptFailed
+				_, body, found := strings.Cut(text, "\nOutput:\n")
+				if !found {
+					continue
+				}
+				text = body
+			}
+			// Keep the diagnostic on the first line for ToolErrorSnippet.
+			if scriptFailed {
+				if diagnostic, ok := strings.CutPrefix(text, "Script error:\n"); ok && strings.TrimSpace(diagnostic) != "" {
+					text = diagnostic
 				}
 			}
 			chunk, chunkError := codexUnwrapOutput(text)
