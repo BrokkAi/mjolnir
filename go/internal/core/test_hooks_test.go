@@ -142,11 +142,12 @@ func TestFakeCommandStreamsInputWhileItsScriptIsOpenForWriting(t *testing.T) {
 	}
 }
 
+const heldCommandDirectory = "MJ_TEST_WRITE_GATES"
+
 // The fake may start after its test has already died. Neither reparenting
 // nor a missing test directory can be relied on to reveal that loss.
 func TestHeldCommandsAbortAfterTheirTestExits(t *testing.T) {
-	const child = "MJ_TEST_WRITE_GATES"
-	if root := os.Getenv(child); root != "" {
+	if root := os.Getenv(heldCommandDirectory); root != "" {
 		for name, script := range map[string]string{
 			"shell":  TestShellGate(t, "release"),
 			"python": TestPythonGate(t) + "wait_for_file('release')",
@@ -158,11 +159,21 @@ func TestHeldCommandsAbortAfterTheirTestExits(t *testing.T) {
 		os.Exit(0) // Like a killed test, do not run cleanup.
 	}
 	root := t.TempDir()
-	owner := exec.Command(os.Args[0], "-test.run=^TestHeldCommandsAbortAfterTheirTestExits$")
-	owner.Env = append(os.Environ(), child+"="+root)
+	owner := heldCommandOwner(root)
 	if out, err := RunCapturingStdout(owner); err != nil || !out.Status.Success() {
 		t.Fatalf("write gates: %v, %v, %s%s", err, out.Status, out.Stdout, out.Stderr)
 	}
+	checkHeldCommandsAbort(t, root)
+}
+
+func heldCommandOwner(directory string) *exec.Cmd {
+	owner := exec.Command(os.Args[0], "-test.run=^TestHeldCommandsAbortAfterTheirTestExits$")
+	owner.Env = append(os.Environ(), heldCommandDirectory+"="+directory)
+	return owner
+}
+
+func checkHeldCommandsAbort(t *testing.T, root string) {
+	t.Helper()
 	for name, program := range map[string]string{"shell": subprocessShell(t), "python": TestPython()} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(program, name)

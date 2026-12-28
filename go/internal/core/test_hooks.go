@@ -546,7 +546,7 @@ type TestHelper interface {
 func testGateOwner(t TestHelper) (shell, python string) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
-		return fmt.Sprintf("kill -0 %d 2>/dev/null", os.Getpid()), fmt.Sprintf("os.kill(%d, 0)", os.Getpid())
+		return testGateUnixOwner(os.Getpid())
 	}
 	file, err := subprocessAnonymousFile()
 	if err != nil {
@@ -558,6 +558,36 @@ func testGateOwner(t TestHelper) (shell, python string) {
 		}
 	})
 	return "[ -f " + PosixQuote(filepath.ToSlash(file.Name())) + " ]", fmt.Sprintf("os.stat(%+q)", file.Name())
+}
+
+// A signal-zero probe alone also succeeds for an unreaped zombie. Read
+// field 3 after the last ") " in Linux stat (comm may contain parentheses).
+// The Linux shell probe uses only builtins, even with an empty PATH.
+func testGateUnixOwner(pid int) (shell, python string) {
+	if runtime.GOOS == "linux" {
+		shell = fmt.Sprintf(`{
+    IFS= read -r mj_stat < /proc/%d/stat &&
+    case "${mj_stat##*) }" in Z*|X*|x*) false ;; *) true ;; esac
+} 2>/dev/null`, pid)
+		python = fmt.Sprintf(`with open("/proc/%d/stat", "rb") as stat:
+    if stat.read().rsplit(b") ", 1)[1][:1] in (b"Z", b"X", b"x"):
+        raise SystemExit(1)`, pid)
+		return shell, python
+	}
+	shell = fmt.Sprintf(`{
+    mj_ps=ps
+    if [ -x /bin/ps ]; then mj_ps=/bin/ps; fi
+    kill -0 %[1]d && mj_stat=$("$mj_ps" -o stat= -p %[1]d) &&
+    case "$mj_stat" in ""|*Z*) false ;; *) true ;; esac
+} 2>/dev/null`, pid)
+	python = fmt.Sprintf(`os.kill(%[1]d, 0)
+import subprocess
+ps = "/bin/ps" if os.access("/bin/ps", os.X_OK) else "ps"
+result = subprocess.run([ps, "-o", "stat=", "-p", "%[1]d"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+state = result.stdout.strip()
+if result.returncode or not state or state.startswith(b"Z"):
+    raise SystemExit(1)`, pid)
+	return shell, python
 }
 
 // TestShellWait holds a fake command while the shell condition is true.
@@ -583,6 +613,7 @@ esac; ` +
 func TestPythonGate(t TestHelper) string {
 	t.Helper()
 	_, owner := testGateOwner(t)
+	owner = strings.ReplaceAll(owner, "\n", "\n            ")
 	return `def wait_for_file(path):
     import os, time
     while not os.path.exists(path):
