@@ -577,3 +577,52 @@ func TestQuickSuspendDrainWritesNoProgress(t *testing.T) {
 		t.Fatalf("quick drain should leave the progress file absent, got %v", err)
 	}
 }
+
+func TestSuspendReportsStalledRelayFlushUntilProcessDrain(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	relayTestsOwnOrphans(t)
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	defer relay.Close()
+	relay.suspendProgress = newSuspendProgressPublisher(root, nil)
+	defer relay.suspendProgress.close()
+	request := core.SuspendRequest{Operation: "flush", Checkout: t.TempDir()}
+	capture := core.SuspendCapture{Operation: request.Operation, Checkout: request.Checkout}
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
+		t.Fatal(err)
+	}
+
+	// Queue the flush behind a held relay write. Pause the drain at its
+	// first child check, before it can publish a snapshot of its own.
+	next, release := core.HoldCalls(t, unix.SYS_WAITID)
+	resume := make(chan struct{})
+	relay.WriteDetached(func(*DurableRelay) { <-resume })
+	clients, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- finishAcceptedSuspendOf(relay, cancel, clients.Done(), root, "test-flush", request)
+	}()
+	<-clients.Done()
+	time.Sleep(workerStopKillWait + time.Second)
+	progress, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+	if err != nil || !found || progress.Operation != request.Operation || !progress.WaitingForWriters {
+		t.Errorf("missing relay flush progress: %+v, found=%v, err=%v", progress, found, err)
+	}
+	close(resume)
+	select {
+	case call := <-next:
+		progress = relay.suspendProgress.latest.Borrow()
+		if progress.Operation != request.Operation || progress.WaitingForWriters {
+			t.Errorf("writer progress not cleared before drain: %+v", progress)
+		}
+		release(call)
+	case err := <-done:
+		t.Fatalf("shutdown returned before the process drain: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

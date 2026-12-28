@@ -1698,6 +1698,9 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 	}
 	abortClients()
 	<-clientDone
+	stopWatch := relay.suspendProgress.watchWriters(func(context.Context) (core.SuspendProgress, error) {
+		return core.SuspendProgress{Operation: request.Operation}, nil
+	})
 	// A failed flush does not stop the suspend: the receipt carries it,
 	// so the controller learns the relay state may not be durable.
 	var flushError *string
@@ -1705,14 +1708,12 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 		message := "flush relay state before suspend: " + err.Error()
 		flushError = &message
 	}
-	relay.joinSuspendWriters(request.Operation)
+	relay.joinSuspendWriters()
+	stopWatch()
 	return finishSuspend(context.Background(), root, sessionID, request, flushError, relay.suspendProgress)
 }
 
-func (relay *RelayCell) joinSuspendWriters(operation string) {
-	defer relay.suspendProgress.watchWriters(func(context.Context) (core.SuspendProgress, error) {
-		return core.SuspendProgress{Operation: operation}, nil
-	})()
+func (relay *RelayCell) joinSuspendWriters() {
 	// The receipt tells the controller the checkout is quiet, so the
 	// preparation writers (already stopped on every path here) are
 	// joined before it is written. This order is a deliberate
