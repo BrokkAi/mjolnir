@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -56,7 +57,7 @@ func NeedsPublicationCheck(session *core.SessionRecord, checkout core.Checkout, 
 
 // AssessPublication dates inconclusive checks too. Only failures reading
 // the store itself should interrupt the archive pass.
-func AssessPublication(session *core.SessionRecord, checkout core.Checkout, config *core.Config) (core.PublicationAssessment, error) {
+func AssessPublication(ctx context.Context, session *core.SessionRecord, checkout core.Checkout, config *core.Config) (core.PublicationAssessment, error) {
 	mirror, err := store.LoadPublishedGeneration(session.ID)
 	if err != nil {
 		return core.PublicationAssessment{}, err
@@ -82,7 +83,7 @@ func AssessPublication(session *core.SessionRecord, checkout core.Checkout, conf
 		case len(copies) == 0:
 			reason = "no verified recovery copy"
 		default:
-			if err := checkPublicationCopies(session, checkout, copies, &result); err != nil {
+			if err := checkPublicationCopies(ctx, session, checkout, copies, &result); err != nil {
 				reason = err.Error()
 			} else if result.Dirty || result.Stashed {
 				result.State = core.PublicationStateUnpublished
@@ -256,7 +257,7 @@ func snapshotEvidence(m *core.WorkspaceSnapshotMetadata) (publicationEvidence, e
 	return e, nil
 }
 
-func checkPublicationCopies(session *core.SessionRecord, checkout core.Checkout, copies []restoreCandidate, result *core.PublicationAssessment) error {
+func checkPublicationCopies(ctx context.Context, session *core.SessionRecord, checkout core.Checkout, copies []restoreCandidate, result *core.PublicationAssessment) error {
 	clone := checkout.ManagedWorktree()
 	var bundle *core.ProjectBundle
 	if clone == nil {
@@ -307,27 +308,54 @@ func checkPublicationCopies(session *core.SessionRecord, checkout core.Checkout,
 			return errors.New("invalid Git object ID in recovery copy")
 		}
 	}
-	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second).WithCancellation(ctx)
 	if clone != nil {
 		return checkClonePublication(executor, clone, groups[HostCheckoutRepository], result)
 	}
 	return checkWorkspacePublication(executor, session.Project, groups)
 }
 
-func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWorktree, evidence []publicationEvidence, result *core.PublicationAssessment) error {
-	origin, err := publicationOrigin(executor, clone)
-	if err != nil {
-		return err
+// Run the whole probe beside the source, keeping configuration and
+// credentials off the SSH command line and out of the daemon.
+func publicationProbeCommand(target core.ManagedWorktreeTarget, worker, repository, origin string, verifyOnly bool) core.CommandSpec {
+	args := []string{"worker", "publication-refs", "--repository", repository}
+	if verifyOnly {
+		args = append(args, "--verify-only")
+	} else if targets.ManagedTargetSSH(target) != nil {
+		args = append(args, "--host-ssh")
 	}
+	return targets.ManagedTargetCommand(core.SshTrafficClassControl, target, worker, args).WithSensitiveStdin([]byte(origin + "\x00")).WithKeepStdinOpen().WithPurpose("refresh published Git refs")
+}
+
+func publicationWorker(executor core.CommandExecutor, target core.ManagedWorktreeTarget) (string, error) {
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+		platform, err := workerstaging.TargetPlatform(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}, executor)
+		if err != nil {
+			return "", err
+		}
+		return workerstaging.PublishHostWorker(executor, ssh, platform)
+	}
+	return workerstaging.WorkerBinaryFor(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, executor)
+}
+
+func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWorktree, evidence []publicationEvidence, result *core.PublicationAssessment) error {
+	if len(evidence) == 0 || core.OriginContainsCredentials(evidence[0].origin) {
+		return errors.New("missing clean source origin")
+	}
+	origin := evidence[0].origin
 	if err := checkDestinations(evidence, origin, false); err != nil {
 		return err
 	}
-	cmd, err := managedNetworkGitCommand(executor, core.SshTrafficClassControl, clone.Target, clone.SourceRepository,
-		publicationRefArgs("origin"), "refresh published Git refs")
+	// Staging can include a worker download. Reserve the deadline for Git.
+	worker, err := func() (string, error) {
+		staging := core.NewWithoutDeadline(executor)
+		defer staging.End()
+		return publicationWorker(staging, clone.Target)
+	}()
 	if err != nil {
 		return err
 	}
-	refs, err := advertisedPublicationRefs(executor, cmd)
+	refs, err := clonePublicationRefs(executor, publicationProbeCommand(clone.Target, worker, clone.SourceRepository, origin, false))
 	if err != nil {
 		return err
 	}
@@ -550,21 +578,6 @@ func storedObjectsGit(target core.ManagedWorktreeTarget, directory string, args 
 	return command
 }
 
-func publicationOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree) (string, error) {
-	url, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository, []string{"remote", "get-url", "--all", "origin"}, "verify source remote identity")
-	if err != nil {
-		return "", err
-	}
-	if strings.ContainsAny(url, "\r\n") {
-		return "", errors.New("source origin has multiple URLs")
-	}
-	return core.RedactOriginCredentials(url), nil
-}
-
-func publicationRefArgs(url string) []string {
-	return []string{"ls-remote", "--refs", "--", url, "refs/heads/*", "refs/tags/*", "refs/notes/*"}
-}
-
 // workspacePublicationRefs reads the refs of url, a repository's accepted
 // source, as source reaches it: with the configuration of the repository's
 // local checkout (#3131), which ReadCheckoutSource froze. The identity check
@@ -573,22 +586,30 @@ func publicationRefArgs(url string) []string {
 // refs come from another, and neither can an edit of the checkout's remotes
 // between the two.
 func workspacePublicationRefs(executor core.CommandExecutor, source core.CheckoutSource, url string) (map[string]string, error) {
-	// Ask Git how it will expand insteadOf before making network contact.
-	probe := source.Git("ls-remote", "--get-url", "--", source.Address).WithPurpose("verify workspace remote identity")
-	probe.SensitiveOutput = true
-	output, err := executor.Execute(&probe)
-	if err != nil || output.Status != 0 || !sameWorkspaceURL(core.RedactOriginCredentials(strings.TrimRight(string(output.Stdout), "\r\n")), url) {
+	effective, err := source.EffectiveURL(executor, source.Address)
+	if err != nil || !sameWorkspaceURL(effective, url) {
 		return nil, errors.New("workspace remote identity could not be verified")
 	}
-	cmd, err := core.UnattendedRemoteGit(url, source.Git(publicationRefArgs(source.Address)...), executor)
+	cmd, err := core.UnattendedRemoteGit(url, source.Git(core.PublicationRefArgs(source.Address)...), executor)
 	if err != nil {
 		return nil, err
 	}
-	return advertisedPublicationRefs(executor, cmd.WithPurpose("refresh workspace Git refs"))
+	cmd = cmd.WithPurpose("refresh workspace Git refs")
+	return advertisedPublicationRefs(executor.Execute(&cmd))
 }
 
-func advertisedPublicationRefs(executor core.CommandExecutor, cmd core.CommandSpec) (map[string]string, error) {
+func clonePublicationRefs(executor core.CommandExecutor, cmd core.CommandSpec) (map[string]string, error) {
 	remote, err := executor.Execute(&cmd)
+	if err != nil {
+		return nil, errors.New("could not read published Git refs")
+	}
+	if remote.Status != 0 {
+		return nil, core.PublicationRefusal(remote.Status)
+	}
+	return advertisedPublicationRefs(remote, nil)
+}
+
+func advertisedPublicationRefs(remote core.CommandOutput, err error) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
