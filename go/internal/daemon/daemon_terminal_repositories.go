@@ -93,7 +93,12 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 		return core.RecoveryDestroyOutcome{}, err
 	}
 	defer work.Release()
-	ctx = context.WithoutCancel(ctx)
+	return r.destroyAdmittedRecovery(context.WithoutCancel(ctx), request)
+}
+
+// destroyAdmittedRecovery is DestroyRecovery's work once it holds the destroy
+// admission. ctx does not end with the request.
+func (r *RuntimeState) destroyAdmittedRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
 	if err := ensureNoActiveLifecycle(r); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
