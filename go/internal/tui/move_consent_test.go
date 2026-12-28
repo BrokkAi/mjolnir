@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -173,6 +174,7 @@ func TestMoveConsentOutlivesAFailedPreparationButNotADestinationChange(t *testin
 	dashboard.takeSubagentDiscovery()
 	preparation := losingPreparation(core.SuspendConsent{}, 1)
 	preparation.SuspendPreflight.Operations = nil
+	preparation.Selection.SkipKeepPaths = []string{"build/cache"}
 	if !dashboard.ApplyMovePreparation(first, preparation) {
 		t.Fatal("the preparation applies")
 	}
@@ -183,7 +185,7 @@ func TestMoveConsentOutlivesAFailedPreparationButNotADestinationChange(t *testin
 	capturedDrawn(dashboard, 100, 44)
 	resumeWizard(dashboard).form.Focus(WizardControlSubmit)
 	retry, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
-	if !ok || retry.PreparationRequestID == nil || !bool(retry.Consent.DiscardUntracked) {
+	if !ok || retry.PreparationRequestID == nil || !bool(retry.Consent.DiscardUntracked) || !slices.Equal(retry.SkipKeepPaths, preparation.Selection.SkipKeepPaths) {
 		t.Fatalf("Retry must keep the answer: %+v", retry)
 	}
 	preparation.Selection.Consent = retry.Consent
@@ -195,7 +197,7 @@ func TestMoveConsentOutlivesAFailedPreparationButNotADestinationChange(t *testin
 	wizard.ApplyExtraInteraction(dashboard, chat.InteractionToggle[WizardControl]{ID: WizardControlOracle})
 	check, _ := dashboard.TakePrerequisiteCheck()
 	changed, ok := check.(DashboardActionMoveSession)
-	if !ok || changed.PreparationRequestID == nil || changed.Consent != (core.SuspendConsent{}) {
+	if !ok || changed.PreparationRequestID == nil || changed.Consent != (core.SuspendConsent{}) || len(changed.SkipKeepPaths) != 0 {
 		t.Fatalf("a changed destination must ask again: %+v", check)
 	}
 }
@@ -242,5 +244,75 @@ func TestSealedMoveRetryKeepsItsConsentUnasked(t *testing.T) {
 	wzNotContains(t, wzSpacedText(drawn(dashboard, 100, 44)), "I understand")
 	if move, submitted := pressMove(dashboard); !submitted || move.PreparedMove.Selection.Consent != operation.Selection.Consent {
 		t.Fatalf("the sealed retry is submitted unchanged: %+v", move)
+	}
+}
+
+// #2598: the terminal Move review named uncopyable files without offering to skip them.
+func TestMoveReviewSkipsNamedKeepPaths(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	first := openMoveReview(t, d)
+	const root = "/work/.mj/keep/session-1/"
+	const name = "cache/notes\\draft\nbackup"
+	const pipe = "tmp/pipe"
+	p := movePreparation()
+	p.SuspendPreflight = &core.SuspendPreflight{SessionID: "session-1", Blockers: []core.SuspendBlocker{
+		{Kind: core.SuspendBlockerUncopyableKeepFiles, Paths: []string{root + name, `C:\work\.mj\keep\session-1/tmp\pipe`}},
+	}}
+	if !d.ApplyMovePreparation(first, p) {
+		t.Fatal("the blocked preparation must apply")
+	}
+	lines := drawn(d, 100, 44)
+	label := "Skip " + core.VisiblePath(name)
+	if !strings.Contains(strings.Join(lines, "\n"), label) {
+		t.Fatalf("no way to skip the named file:\n%s", strings.Join(lines, "\n"))
+	}
+	wzClick(d, point(lines, label))
+	prepare := func(paths ...string) DashboardActionMoveSession {
+		t.Helper()
+		check, _ := d.TakePrerequisiteCheck()
+		move, ok := check.(DashboardActionMoveSession)
+		if !ok || move.PreparationRequestID == nil || !slices.Equal(move.SkipKeepPaths, paths) {
+			t.Fatalf("want new preparation skipping %q, got %+v", paths, check)
+		}
+		return move
+	}
+	one := prepare(name)
+	drawn(d, 60, 20)
+	readyKey(d, key(tea.KeyTab))
+	readyKey(d, key(tea.KeySpace))
+	both := prepare(name, pipe)
+	if d.ApplyMovePreparation(*one.PreparationRequestID, p) {
+		t.Fatal("a late result displaced the second edit")
+	}
+	p.Selection = both.MoveSelection
+	p.SuspendPreflight.Blockers = nil
+	if !d.ApplyMovePreparation(*both.PreparationRequestID, p) {
+		t.Fatal("the new preparation must apply")
+	}
+	drawn(d, 60, 20)
+	readyKey(d, key(tea.KeySpace))
+	undo := prepare(name)
+	if !slices.Equal(both.SkipKeepPaths, []string{name, pipe}) {
+		t.Fatal("undo changed an earlier request")
+	}
+	if _, submitted := pressMove(d); submitted {
+		t.Fatal("submitted a superseded preparation")
+	}
+	p.Selection = undo.MoveSelection
+	p.SuspendPreflight.KeepDirs = []core.KeepDir{{SessionID: "session-1", Title: "This session"}}
+	if !d.ApplyMovePreparation(*undo.PreparationRequestID, p) {
+		t.Fatal("the preparation after undo must apply")
+	}
+	if _, submitted := pressMove(d); submitted {
+		t.Fatal("skipping a file cannot answer the discard question")
+	}
+	answer := answerMoveQuestion(t, d, WizardControlDiscardUntracked)
+	p.Selection = answer.MoveSelection
+	if !d.ApplyMovePreparation(*answer.PreparationRequestID, p) {
+		t.Fatal("the answered preparation must apply")
+	}
+	move, submitted := pressMove(d)
+	if !submitted || !slices.Equal(move.PreparedMove.Selection.SkipKeepPaths, []string{name}) {
+		t.Fatalf("Move must submit only the reviewed exclusions: %+v", move)
 	}
 }

@@ -18193,6 +18193,11 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Skip %s": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
     "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout": {
       "in": [
         "internal/cli/main.go"
@@ -21680,6 +21685,11 @@
     "Use GPU for local classifier": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Use Tab to select a .mj/keep path and Space to skip or include it.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
       ]
     },
     "Use `%[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.": {

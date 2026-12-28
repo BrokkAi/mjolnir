@@ -276,6 +276,7 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 	size, mounts, clearSize := w.moveContainerSettings(d, target)
 	return core.MoveSelection{
 		Consent:                 w.consent.given,
+		SkipKeepPaths:           w.consent.skippedPaths(),
 		SessionID:               w.sessionID,
 		ProfileID:               &profile,
 		TargetTemplateID:        &target,

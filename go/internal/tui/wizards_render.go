@@ -1175,18 +1175,16 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		switch focused {
 		case WizardControlCreateManagedWorktree:
 			focusedRow = worktreeRow
-		case WizardControlWorkers, WizardControlOrchestrators, WizardControlOracle,
-			WizardControlDiscardUntracked, WizardControlAbortOperations:
-			for i, box := range boxes {
-				if box.id == focused {
-					focusedRow, focusedHeight = rows[i], heights[i]
-				}
-			}
 		case WizardControlReviewAttachments:
 			focusedRow = summaryHeight + min(mounts.selectedMount, max(len(mounts.mounts)-1, 0))
 		case WizardControlDiscardQueue:
 			focusedRow = summaryHeight + listHeight
 		default:
+			for i, box := range boxes {
+				if box.id == focused {
+					focusedRow, focusedHeight = rows[i], heights[i]
+				}
+			}
 		}
 	}
 	var focusedBlock *chat.RowRange

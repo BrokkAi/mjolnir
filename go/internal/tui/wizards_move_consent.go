@@ -1,6 +1,10 @@
 package tui
 
 import (
+	"maps"
+	"slices"
+	"strings"
+
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -16,13 +20,24 @@ type moveConsent struct {
 	// the Move is prepared again. Nil means there is nothing to ask: no
 	// preparation yet, or a retry that keeps the consent it was accepted with.
 	found *core.SuspendPreflight
+	// keep lists the paths we can leave out, including those already skipped.
+	keep []moveKeepChoice
 	// viewingAll lists every path instead of the first few.
 	viewingAll bool
 }
 
+type moveKeepChoice struct {
+	path string
+	skip bool
+}
+
+// Negative IDs keep these indexed checkboxes separate from recent projects.
+func skipKeepControl(index int) WizardControl { return -1 - WizardControl(index) }
+
 // review takes over what preparation found and the consent it carries.
 func (c *moveConsent) review(wizard *ResumeWizard, preparation *core.MovePreparation) {
-	c.given, c.found = preparation.Selection.Consent, nil
+	previous := c.keep
+	c.given, c.found, c.keep = preparation.Selection.Consent, nil, nil
 	if wizard.destinationLocked() && preparation.OperationID == wizard.retry.OperationID {
 		return
 	}
@@ -30,11 +45,75 @@ func (c *moveConsent) review(wizard *ResumeWizard, preparation *core.MovePrepara
 	if c.found == nil {
 		c.found = &core.SuspendPreflight{}
 	}
+
+	// A retained Move has a fixed file selection.
+	if wizard.destinationLocked() {
+		return
+	}
+	// The source reports full target paths. Only descendants of this
+	// session's keep directory can be skipped, never the directory itself.
+	root, err := core.SnapshotKeepDir("/", &wizard.sessionID)
+	if err != nil {
+		return
+	}
+	windowsRoot := core.TextForSSH(core.SshHostOsWindows, root)
+	choices := make(map[string]bool)
+	for _, blocker := range c.found.Blockers {
+		if blocker.Kind != core.SuspendBlockerUncopyableKeepFiles {
+			continue
+		}
+		for _, path := range blocker.Paths {
+			_, relative, ok := strings.Cut("/"+path, root+"/")
+			if !ok {
+				// Windows sources can join a backslash root with either
+				// separator. On Unix a backslash belongs to the filename.
+				_, tail, found := strings.Cut(path, windowsRoot)
+				if found && len(tail) > 0 && (tail[0] == '/' || tail[0] == '\\') {
+					relative = strings.ReplaceAll(tail[1:], `\`, "/")
+				}
+			}
+			if relative != "" {
+				choices[relative] = false
+			}
+		}
+	}
+	// Once excluded, a path disappears from the blockers. Keep it available
+	// to undo, in the same Tab order while the other paths remain.
+	for _, path := range preparation.Selection.SkipKeepPaths {
+		choices[path] = true
+	}
+	for _, path := range slices.Sorted(maps.Keys(choices)) {
+		c.keep = append(c.keep, moveKeepChoice{path, choices[path]})
+	}
+	// A press on the old list must never release on a different path.
+	if !slices.Equal(previous, c.keep) {
+		wizard.form.CancelPointer()
+	}
 }
 
-// boxes are the questions the review asks. A given answer stays on screen
-// even once nothing is found, because it is still sent.
+func (c *moveConsent) skippedPaths() []string {
+	var paths []string
+	for _, choice := range c.keep {
+		if choice.skip {
+			paths = append(paths, choice.path)
+		}
+	}
+	return paths
+}
+
 func (c *moveConsent) boxes() []delegationCheckbox {
+	var boxes []delegationCheckbox
+	for i, choice := range c.keep {
+		boxes = append(boxes, delegationCheckbox{
+			skipKeepControl(i), l10n.F("Skip %s", core.VisiblePath(choice.path)), choice.skip, true,
+		})
+	}
+	return append(boxes, c.questions()...)
+}
+
+// questions are the required answers. A given answer stays on screen
+// even once nothing is found, because it is still sent.
+func (c *moveConsent) questions() []delegationCheckbox {
 	if c.found == nil {
 		return nil
 	}
@@ -58,7 +137,7 @@ func (c *moveConsent) boxes() []delegationCheckbox {
 
 // missing reports whether a question is still unanswered.
 func (c *moveConsent) missing() bool {
-	for _, box := range c.boxes() {
+	for _, box := range c.questions() {
 		if !box.checked {
 			return true
 		}
@@ -68,6 +147,9 @@ func (c *moveConsent) missing() bool {
 
 // lossLines are what the question id is about.
 func (c *moveConsent) lossLines(id WizardControl) []chat.Line {
+	if id == skipKeepControl(0) {
+		return []chat.Line{chat.RawLine(l10n.T("Use Tab to select a .mj/keep path and Space to skip or include it."))}
+	}
 	if id == WizardControlAbortOperations {
 		operations := c.found.OperationsToAbort()
 		if len(operations) == 0 {
@@ -75,7 +157,7 @@ func (c *moveConsent) lossLines(id WizardControl) []chat.Line {
 		}
 		return []chat.Line{abortedOperationsLine(operations)}
 	}
-	if c.found.UntrackedDiscardCount() == 0 {
+	if id != WizardControlDiscardUntracked || c.found.UntrackedDiscardCount() == 0 {
 		return nil
 	}
 	var lines []chat.Line
@@ -98,7 +180,15 @@ func (c *moveConsent) lossLines(id WizardControl) []chat.Line {
 
 // toggleMoveConsent changes an answer, which prepares the Move again.
 func (w *ResumeWizard) toggleMoveConsent(id WizardControl) {
-	for _, box := range w.consent.boxes() {
+	for i := range w.consent.keep {
+		if id == skipKeepControl(i) {
+			choice := &w.consent.keep[i]
+			choice.skip = !choice.skip
+			w.dropMovePreparation()
+			return
+		}
+	}
+	for _, box := range w.consent.questions() {
 		if box.id != id {
 			continue
 		}
