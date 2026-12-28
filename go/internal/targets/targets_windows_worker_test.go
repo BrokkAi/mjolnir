@@ -631,3 +631,21 @@ func TestRemoveLocalWindowsTreeResolvesARelativePathFromTheCallersDirectory(t *t
 		t.Fatalf("removing %s left %s (%d entries before): %v", relative, root, total, err)
 	}
 }
+
+// The removal must not depend on the temporary directory, which can be gone
+// or out of reach.
+func TestRemoveLocalWindowsTreeWorksWithoutATemporaryDirectory(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "worker")
+	writeWorkerTree(t, root, filepath.Join(parent, "attached-checkout"), 1)
+	missing := filepath.Join(parent, "missing-temp")
+	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
+		t.Setenv(name, missing)
+	}
+	if err := removeLocalWindowsTree(context.Background(), &testExecutor{}, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removal left %s: %v", root, err)
+	}
+}

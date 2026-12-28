@@ -168,7 +168,8 @@ func runLocalWindowsRemove() int {
 // removeLocalWindowsTree is RemoveWindowsTree for a session's own worker or
 // profile root, which a destroy or reset may cancel while it runs. No
 // recursive removal can be asked to stop, so it runs in a child: this
-// program again, started from outside the tree. Cancelling ctx or the
+// program again, started in the directory that holds it, which exists while
+// it runs and lies outside every session root. Cancelling ctx or the
 // executor ends the child and waits for it to exit, so nothing is removed
 // after this returns, and the next cleanup removes what is left.
 func removeLocalWindowsTree(ctx context.Context, executor core.CommandExecutor, path string) (err error) {
@@ -184,7 +185,7 @@ func removeLocalWindowsTree(ctx context.Context, executor core.CommandExecutor, 
 	ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "remove "+path)
 	defer finish(&err)
 	command := exec.Command(program, localWindowsRemoveArg)
-	command.Dir = os.TempDir()
+	command.Dir = filepath.Dir(program)
 	output, err := core.CaptureWithInput(ctx, command, []byte(absolute))
 	if err != nil {
 		return fmt.Errorf("cannot remove %s: %w", path, err)
