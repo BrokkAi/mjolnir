@@ -73,10 +73,7 @@ func (d *DashboardState) wizardDefaultSize(wizard WizardDraft) (core.ResolvedCon
 	if !ok {
 		return core.ResolvedContainerSize{}, false
 	}
-	var bundle *core.HostContainerSize
-	if id, known := wizard.SizingBundle(d); known {
-		bundle = config.BundleContainerSize(id)
-	}
+	bundle, _ := wizard.ProjectDefaultSize(d)
 	return core.DefaultContainerSize(target, bundle, d.state.Get().ContainerSizes, d.containerLimits(targetID))
 }
 
@@ -127,7 +124,7 @@ func (d *DashboardState) shownResourceEditor(wizard WizardDraft) ResourceEditor 
 // projectMayChangeSize is whether the project, still to be chosen, could
 // replace the default size shown.
 func (d *DashboardState) projectMayChangeSize(wizard WizardDraft) bool {
-	if _, known := wizard.SizingBundle(d); known {
+	if _, known := wizard.ProjectDefaultSize(d); known {
 		return false
 	}
 	for _, bundle := range d.config.Get().Bundles {

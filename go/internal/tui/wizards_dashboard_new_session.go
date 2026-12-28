@@ -94,6 +94,7 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		if goMode := d.goMode; goMode != nil {
 			if !core.IsBareProjectTarget(target) {
 				wizard.goDirectory = goMode.Directory
+				wizard.bundle = ""
 				d.invalidateNewRemotePreflight(wizard)
 				wizard.step = WizardStepReview
 				wizard.form.Focus(WizardControlSubmit)
@@ -314,12 +315,9 @@ func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction 
 }
 
 func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
-	if wizard.goDirectory != "" {
-		wizard.bundle = ""
-	}
 	d.invalidateSessionPreflight()
 	wizard.profileSelectionRequest = nil
-	wizard.remoteRepositories = nil
+	wizard.checkedPlan = nil
 	wizard.remotePreflightInFlight = false
 	wizard.remotePreflightError = nil
 }
@@ -343,7 +341,7 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 		return DashboardActionNone{}
 	}
 	if !core.IsBareProjectTarget(target) {
-		if wizard.remoteRepositories != nil && wizard.remotePreflightError == nil {
+		if wizard.checkedPlan != nil && wizard.remotePreflightError == nil {
 			return d.createSessionAction(wizard)
 		}
 		wizard.remotePreflightError = nil
@@ -497,7 +495,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	}
 	if (wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		wizard.remotePreflightInFlight ||
-		wizard.remoteRepositories != nil ||
+		wizard.checkedPlan != nil ||
 		wizard.remotePreflightError != nil {
 		return nil, false
 	}

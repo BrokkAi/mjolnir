@@ -1029,7 +1029,7 @@ func (dashboardCreateSessionUpdateFailed) isDashboardCreateSessionUpdate()      
 type remotePreflightOutcome interface{ isRemotePreflightOutcome() }
 
 type remotePreflightOutcomeReady struct {
-	bundleID     *string
+	bundleSize   *core.HostContainerSize
 	repositories []tui.RemoteRepositoryPreview
 }
 
@@ -1092,7 +1092,7 @@ func remotePreflightOutcomeFrom(result client.PreflightNew) remotePreflightOutco
 			PushURLs:      repository.PushURLs,
 		})
 	}
-	return remotePreflightOutcomeReady{bundleID: result.BundleID, repositories: repositories}
+	return remotePreflightOutcomeReady{bundleSize: result.BundleSize, repositories: repositories}
 }
 
 // dashboardMetadata is the preferences absent from the runtime feed. A
@@ -1531,7 +1531,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				)
 			}
 		case remotePreflightOutcomeReady:
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, outcome.repositories, outcome.bundleID, nil)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, outcome.repositories, outcome.bundleSize, nil)
 		}
 	case dashboardIoUpdateRepositoryRemotesRepaired:
 		if update.generation != nil && !c.dashboard.LaunchCheckCurrent(*update.generation) {

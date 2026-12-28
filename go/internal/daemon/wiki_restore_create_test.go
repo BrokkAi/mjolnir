@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -458,15 +460,15 @@ func (e preflightRemoteExecutor) Execute(cmd *core.CommandSpec) (core.CommandOut
 	return e.ProcessExecutor.Execute(cmd)
 }
 
-func TestDirectoryPreflightReturnsOnlyConfiguredBundleID(t *testing.T) {
+func TestDirectoryPreflightBundleSize(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 
-	project, workspaceID, _ := restoreFixture(t, func(config *core.Config, remote string) {
-		config.Bundles["saved"] = core.ProjectBundle{
-			PrimaryRepo:  "app",
+	project, workspaceID, state := restoreFixture(t, func(config *core.Config, remote string) {
+		config.Bundles["alias"] = core.ProjectBundle{
+			PrimaryRepo: "app", CPUs: ptrTo("20"), Memory: ptrTo("64g"),
 			Repositories: []core.ProjectRepository{{ID: "app", Github: ptrTo(remote), Destination: "p1"}},
 		}
 	})
@@ -477,7 +479,23 @@ func TestDirectoryPreflightReturnsOnlyConfiguredBundleID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview := func() *string {
+	initial, err := controller.PrepareLaunchProjectWithExecutor(config, []string{project}, false, preflightRemoteExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.BundleID != "alias" {
+		t.Fatalf("resolved %q before catalog seed", initial.BundleID)
+	}
+	const canonical = "canonical"
+	if _, err := store.StoreCatalogProject(canonical, &initial.Project, true); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := store.ReadProjectCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	preview := func() *core.HostContainerSize {
 		t.Helper()
 		result, err := preflightNewRequest(config, client.NewSessionPreflightRequest{
 			WorkspaceID: workspaceID, ProfileID: "codex", TargetID: "podman", ProjectDirectory: &project,
@@ -496,20 +514,53 @@ func TestDirectoryPreflightReturnsOnlyConfiguredBundleID(t *testing.T) {
 		if decoded.ProjectDirectory != nil {
 			t.Fatal("isolated preflight exposed checkout path")
 		}
-		return decoded.BundleID
+		return decoded.BundleSize
 	}
-	if id := preview(); id == nil || *id != "saved" {
-		t.Fatalf("expected configured bundle saved, got %v", id)
+	alias := config.Bundles["alias"]
+	inherited := preview()
+	if inherited == nil || *inherited != (core.HostContainerSize{Cpus: 20, MemoryBytes: 64 << 30}) {
+		t.Fatalf("canonical absent, expected alias size, got %v", inherited)
 	}
-	if config.Bundles["saved"].Repositories[0].Github == nil {
-		t.Fatal("preflight replaced configured source")
+	if _, ok := config.Bundles[canonical]; ok || config.Bundles["alias"].CPUs == nil {
+		t.Fatal("preflight consolidated input bundles")
 	}
-	delete(config.Bundles, "saved")
-	if id := preview(); id != nil {
-		t.Fatalf("returned unsaved bundle %q", *id)
+	unsized := alias
+	unsized.CPUs, unsized.Memory = nil, nil
+	config.Bundles[canonical] = unsized
+	if got := preview(); !reflect.DeepEqual(got, inherited) {
+		t.Fatalf("canonical unsized, got %v, want %v", got, inherited)
 	}
-	if len(config.Bundles) != 0 {
-		t.Fatal("preflight modified input bundles")
+	own := alias
+	own.CPUs, own.Memory = ptrTo("8"), ptrTo("16g")
+	config.Bundles[canonical] = own
+	if got := preview(); !reflect.DeepEqual(got, own.DefaultHostContainerSize()) {
+		t.Fatalf("canonical size should win, got %v", got)
 	}
-	assertNoRestoreRegistration(t, before)
+	config.Bundles[canonical], config.Bundles["alias"] = unsized, unsized
+	if got := preview(); got != nil {
+		t.Fatalf("unsized project returned %v", got)
+	}
+	after, err := store.ReadProjectCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(catalog, after) || restoreConfigContents(t) != before || committed.State.Sessions.Len() != 0 {
+		t.Fatal("preflight changed catalog, configuration or sessions")
+	}
+
+	request, err := wikiRestoreCreateRequest(client.WikiRestoreRequest{WorkspaceID: workspaceID, ProfileID: "codex", TargetTemplateID: "podman"}, &history.ArchivedSession{Title: "Alias", ProjectDirectory: &project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, err := admitRestore(t, state, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session := registered.Session; session.BundleID != canonical || session.ResourceAllocation != container(inherited.Cpus, inherited.MemoryBytes) {
+		t.Fatalf("admitted %q with size %v, preview %v", session.BundleID, session.ResourceAllocation, inherited)
+	}
 }

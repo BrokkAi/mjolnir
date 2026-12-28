@@ -485,7 +485,7 @@ func (d *DashboardState) reconcileNewWizard(before wizardChoices) {
 		if wizard.step == WizardStepLaunching {
 			wizard.step = WizardStepReview
 		}
-		wizard.remoteRepositories = nil
+		wizard.checkedPlan = nil
 		wizard.remotePreflightInFlight = false
 		wizard.remotePreflightError = nil
 	}

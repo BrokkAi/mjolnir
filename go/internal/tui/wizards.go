@@ -175,6 +175,12 @@ func (w *NewWizard) removingProject() bool {
 	return w.projectRequest.id != 0 && w.projectRequest.removal
 }
 
+// A successful preflight resolves the clone plan and project default together.
+type checkedRemotePlan struct {
+	repositories []RemoteRepositoryPreview
+	bundleSize   *core.HostContainerSize
+}
+
 // NewWizard is the new-session wizard's draft.
 type NewWizard struct {
 	// carried holds the settings of the session this wizard copies, when it
@@ -194,7 +200,7 @@ type NewWizard struct {
 	profilePicker
 	// bundle is the chosen project, by id; empty while none is configured.
 	bundle string
-	// goDirectory is the folder to resolve at registration. While set, bundle is only a preview.
+	// goDirectory is the folder to resolve at registration. While set, bundle stays empty.
 	goDirectory string
 	// target is the chosen target template, by id.
 	target string
@@ -224,10 +230,7 @@ type NewWizard struct {
 	rememberContainerSize bool
 	sizingError           *string
 	resourceEditor        ResourceEditor
-	// remoteRepositories are the network clone destinations returned by the
-	// asynchronous creation preflight. A nonempty value is concrete evidence
-	// the review is ready; nil means no answer yet.
-	remoteRepositories *[]RemoteRepositoryPreview
+	checkedPlan           *checkedRemotePlan
 	// remotePreflightInFlight covers the whole prerequisite check:
 	// attached-directory validation, then network source resolution.
 	remotePreflightInFlight bool
@@ -589,10 +592,7 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 				return request
 			}
 			if t, ok := dashboard.config.Get().Targets[target]; ok && !core.IsBareProjectTarget(t) {
-				// A Go directory stays unbound even after preflight resolves its size.
-				if w.goDirectory == "" {
-					request.BundleID = w.bundle
-				}
+				request.BundleID = w.bundle
 				mounts, _ := dashboard.launchMounts(w)
 				request.HasAdditionalMounts = len(mounts) > 0
 			}
@@ -752,7 +752,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		w.rememberContainerSize == other.rememberContainerSize &&
 		wizardOptionalStringsEqual(w.sizingError, other.sizingError) &&
 		w.resourceEditor.Equal(&other.resourceEditor) &&
-		wizardRemoteRepositoriesEqual(w.remoteRepositories, other.remoteRepositories) &&
+		wizardCheckedPlansEqual(w.checkedPlan, other.checkedPlan) &&
 		w.pathCheck == other.pathCheck &&
 		w.remotePreflightInFlight == other.remotePreflightInFlight &&
 		wizardOptionalStringsEqual(w.remotePreflightError, other.remotePreflightError)
@@ -795,13 +795,11 @@ func wizardOptionalEqual[T comparable](left, right *T) bool {
 	return *left == *right
 }
 
-// wizardRemoteRepositoriesEqual compares two `Option<Vec<RemoteRepositoryPreview>>`
-// values.
-func wizardRemoteRepositoriesEqual(left, right *[]RemoteRepositoryPreview) bool {
+func wizardCheckedPlansEqual(left, right *checkedRemotePlan) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return slices.EqualFunc(*left, *right, func(a, b RemoteRepositoryPreview) bool {
+	return wizardOptionalEqual(left.bundleSize, right.bundleSize) && slices.EqualFunc(left.repositories, right.repositories, func(a, b RemoteRepositoryPreview) bool {
 		return a.RepositoryID == b.RepositoryID && a.FetchURL == b.FetchURL &&
 			a.DefaultBranch == b.DefaultBranch && slices.Equal(a.PushURLs, b.PushURLs)
 	})
