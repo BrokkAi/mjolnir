@@ -636,6 +636,7 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	for _, table := range []string{"session_targets", "environment_workers"} {
 		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT; ALTER TABLE "+table+" ADD COLUMN data_root BLOB;")
 	}
+	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN destroy_started INTEGER NOT NULL DEFAULT 0")
 	mjolnir := `{"mode":"mjolnir","subtle":{"model":"preserved","effort":"high"}}`
 	native := `{"mode":"native"}`
 	none := `{"mode":"none"}`
