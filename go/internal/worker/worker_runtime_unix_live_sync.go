@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,7 +160,9 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		}
 	}
 	// Every Git command of the capture ends when ctx does.
-	gitRunner := checkpoint.SystemGit{Context: ctx}
+	runnerForSync := sync.OnceValues(func() (checkpoint.SystemGit, error) {
+		return liveSyncGitRunner(ctx, root, prepared.directory, &launch)
+	})
 	git := []core.RepositoryGitCapture{}
 	for _, repository := range repositories {
 		if err := ctx.Err(); err != nil {
@@ -187,7 +190,12 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			// directory inside it.
 			var snapshot checkpoint.WorkspaceSnapshot
 			captured := false
-			checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(gitRunner, captureRoot)
+			gitRunner, captureErr := runnerForSync()
+			var checkout string
+			var subdirectory *string
+			if captureErr == nil {
+				checkout, subdirectory, captureErr = checkpoint.CheckoutLocation(gitRunner, captureRoot)
+			}
 			if captureErr == nil {
 				var originOverride *string
 				required := false
@@ -418,4 +426,47 @@ func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePaylo
 		return nil, fmt.Errorf("remove live sync staging: %w", err)
 	}
 	return core.RelayResponsePayloadSyncReleased{}, nil
+}
+
+// Use the same target settings and published Git setup as branch export.
+func liveSyncGitRunner(ctx context.Context, root, stagingDir string, launch *core.WorkerLaunchConfig) (checkpoint.SystemGit, error) {
+	env := core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS(), launch.TargetEnvironment)
+	RemovePrivateLaunchSettings(env)
+	attachEnv := env
+	if launch.NoGithubCredentials {
+		// Staging must not inherit an older generation's PATH or Git config.
+		attachEnv = maps.Clone(env)
+	}
+	setup, err := AttachSessionGitEnvironment(root, attachEnv, launch.NoGithubCredentials)
+	if err == nil && (!launch.NoGithubCredentials || setupHasCredentialFreeLaunchers(setup)) {
+		return checkpoint.SystemGit{Context: ctx, Env: attachEnv}, nil
+	}
+	absent := errors.Is(err, os.ErrNotExist) && gitSetupAbsent(root)
+	if !launch.NoGithubCredentials {
+		if !absent {
+			return checkpoint.SystemGit{}, err
+		}
+		slog.DebugContext(ctx, "could not attach session Git environment for live sync; continuing with worker environment", "error", err)
+		return checkpoint.SystemGit{Context: ctx}, nil
+	}
+	if err == nil {
+		slog.DebugContext(ctx, "published Git setup lacks credential-free launchers; staging credential-free Git setup")
+	} else {
+		level := slog.LevelWarn
+		if absent {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "could not attach session Git environment for live sync; staging credential-free Git setup", "error", err)
+	}
+	setupDir := filepath.Join(stagingDir, "git-setup")
+	if err = core.CreateOwnerOnlyDirectory(setupDir); err == nil {
+		err = configureGitSetupWithInstaller(ctx, setupDir, filepath.Join(root, "github-token"), maps.Clone(env), nil, nil, true, installLaunchers)
+	}
+	if err == nil {
+		_, err = AttachSessionGitEnvironment(setupDir, env, true)
+	}
+	if err != nil {
+		return checkpoint.SystemGit{}, fmt.Errorf("prepare credential-free live sync Git environment: %w", err)
+	}
+	return checkpoint.SystemGit{Context: ctx, Env: env}, nil
 }

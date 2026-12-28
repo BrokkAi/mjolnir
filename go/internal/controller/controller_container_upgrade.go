@@ -310,7 +310,11 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
 		return false, err
 	}
-	if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
+	receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	if err := c.settleWorkerRestart(owner, connection.Snapshot(), receipt); err != nil {
 		return false, err
 	}
 	if lease != nil {

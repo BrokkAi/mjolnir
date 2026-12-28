@@ -870,12 +870,14 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					})
 				}}
 			}
+			options := resumeOptions(request, rebindWorkspaceID, replacement)
+			options.MachineFingerprint = capacity.machineFingerprint
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,
 				request.ProfileID,
 				request.TargetTemplateID,
-				resumeOptions(request, rebindWorkspaceID, replacement),
+				options,
 				request.RepositoryPreflight,
 				loss,
 				&executor,
@@ -1101,11 +1103,10 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		slog.Warn("could not inspect owned clone before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
+	loss := l10n.Msg("Session %s was lost because its target or working directory no longer exists.", short)
 	if owned.found {
-		r.pushNoticef(sessionID,
-			"Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection",
-			short, owned.path,
-		)
+		slog.Warn("kept the lost session's owned clone and record for inspection", "session_id", sessionID, "path", owned.path)
+		r.pushNoticeMsg(sessionID, joinNotices([]l10n.Message{loss, l10n.Msg("Its owned clone still exists, so the session record was kept for inspection. Check the daemon log for the clone's location.")}))
 		return
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
@@ -1117,11 +1118,12 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainWords(err))
 		return
 	}
+	notice := []l10n.Message{loss, l10n.Msg("Its record was removed.")}
 	if kept {
-		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.", short, retained)
-	} else {
-		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
+		slog.Warn("kept the lost session's checkout after removing its record", "session_id", sessionID, "path", retained)
+		notice = append(notice, l10n.Msg("Its checkout was kept because it has uncommitted changes or a submodule has commits or stashes that are nowhere else. Check the daemon log for its location."))
 	}
+	r.pushNoticeMsg(sessionID, joinNotices(notice))
 }
 
 // Shutdown and a daemon handoff stop a discard without failing it, so

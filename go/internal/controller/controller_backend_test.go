@@ -1346,7 +1346,10 @@ func TestSettingsReplacementChargesTheTargetDefault(t *testing.T) {
 	if saved.ResourceAllocation != nil || saved.TargetRuntime.ContainerSettings.ResourceAllocation != want {
 		t.Errorf("override = %v, applied = %v, want nil and %v", saved.ResourceAllocation, saved.TargetRuntime.ContainerSettings.ResourceAllocation, want)
 	}
-	capacity := core.ComputeHostContainerCapacity(core.HostContainerSize{Cpus: 16, MemoryBytes: 32 << 30}, false, core.LocalCapacityHostID, nil, nil, []*core.SessionRecord{saved}, nil)
+	charges := core.HostContainerCharges(func(p core.ContainerPlacement) bool {
+		return p.HostID == core.LocalCapacityHostID
+	}, nil, nil, []*core.SessionRecord{saved}, nil)
+	capacity := core.ComputeHostContainerCapacity(core.HostContainerSize{Cpus: 16, MemoryBytes: 32 << 30}, false, charges)
 	if !capacity.Complete || capacity.Committed != core.HostContainerSize(want) {
 		t.Errorf("capacity after replacement = %+v", capacity)
 	}

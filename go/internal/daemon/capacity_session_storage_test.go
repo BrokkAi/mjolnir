@@ -556,10 +556,10 @@ func TestTheProbeOfAHostNoTargetReachesIsNotPublishedAsCapacity(t *testing.T) {
 		t.Fatalf("the entry for the removed target's host: %s", summary(probed))
 	}
 	configured := targets.CapacityHosts(&config, records.Sessions.Values())
-	rows := projectHostRows(&capacityProbeSet{targets: probed}, configured, capacityReadings{}, nil)
+	rows, _ := projectHostRows(&capacityProbeSet{targets: probed}, configured, capacityReadings{}, nil)
 	idle := core.NewStateState()
 	idleProbes := targets.DeploymentCapacityTargets(&config, &idle, noLocalMbxPaths)
-	want := projectHostRows(&capacityProbeSet{targets: idleProbes}, configured, capacityReadings{}, nil)
+	want, _ := projectHostRows(&capacityProbeSet{targets: idleProbes}, configured, capacityReadings{}, nil)
 	if len(rows) != 1 || rows[0].Reading.ID != "ssh:other.test" || !reflect.DeepEqual(rows, want) {
 		t.Fatalf("published rows = %+v, want %+v", rows, want)
 	}

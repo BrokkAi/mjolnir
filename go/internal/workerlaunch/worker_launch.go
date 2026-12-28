@@ -593,9 +593,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				return fail(err)
 			}
 		}
-		// The profile install below also replaces the settings, whose
-		// `MJ_MBX_CONFIG_DIR` names this session's private policy snapshot.
-		// Stage it, and the mbx the launchers run, before the file names them.
+		// Keep the previous settings until launch publication can recover
+		// a started parked Move, including from a legacy root with no boot
+		// snapshot. The caller still receives the new settings bytes.
+		launchPath = ""
 		if err := InstallBuildCacheShim(session, backend, &launch, executor); err != nil {
 			return fail(fmt.Errorf("stage the session's mbx and configuration: %w", err))
 		}

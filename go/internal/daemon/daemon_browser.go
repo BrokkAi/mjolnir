@@ -85,6 +85,23 @@ func (b *browserInputs) recordAction(id *string, errorArg *string, launchFailure
 	return changed
 }
 
+// dismiss marks the launch failure with this id dismissed and reports whether
+// that changed anything. An id the ring has evicted, or one already dismissed,
+// changes nothing.
+func (b *browserInputs) dismiss(id string) bool {
+	failures := b.launchFailures.Get()
+	index := slices.IndexFunc(*failures, func(failure server.ViewerLaunchFailure) bool { return failure.ID == id && !failure.Dismissed })
+	if index < 0 {
+		return false
+	}
+	// Mut copies only the slice header; viewers hold the published backing
+	// array, so the edit goes into a copy of it.
+	edited := b.launchFailures.Mut()
+	*edited = slices.Clone(*edited)
+	(*edited)[index].Dismissed = true
+	return true
+}
+
 func (b *browserInputs) sameAs(other *browserInputs) bool {
 	return snapshotMapUnchanged(b.conversations, other.conversations) &&
 		b.launchFailures.Equal(other.launchFailures, func(x, y *[]server.ViewerLaunchFailure) bool {
@@ -448,6 +465,19 @@ func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchF
 	withOwner(r, func(*runtimeStateOwner) struct{} {
 		r.browser.With(func(browser *browserState) {
 			if browser.inputs.recordAction(id, errorArg, launchFailure) {
+				r.publishRevision()
+			}
+		})
+		return struct{}{}
+	})
+}
+
+// dismissBrowserLaunchFailure records a person's dismissal of one launch
+// alert, so a viewer opened later does not draw it again.
+func (r *RuntimeState) dismissBrowserLaunchFailure(id string) {
+	withOwner(r, func(*runtimeStateOwner) struct{} {
+		r.browser.With(func(browser *browserState) {
+			if browser.inputs.dismiss(id) {
 				r.publishRevision()
 			}
 		})

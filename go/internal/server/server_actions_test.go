@@ -116,6 +116,7 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 		`{"action":"cancel-container-upgrade","session_id":"s"}`,
 		`{"action":"start-review","session_id":"s"}`,
 		`{"action":"remove-queued-prompt","session_id":"s","queue_id":"q"}`,
+		`{"action":"dismiss-launch-failure","id":"l"}`,
 	}
 	for _, body := range bodies {
 		action, err := DecodeControllerAction([]byte(body))

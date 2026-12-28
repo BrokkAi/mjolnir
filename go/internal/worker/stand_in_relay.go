@@ -964,6 +964,31 @@ func recordLatchRelayStart() {
 	}
 }
 
+// standInParkedMove is the Move that the launch settings ask this relay to
+// apply. The settings are the ones of the worker root the test staged (see
+// SeedSourceRelay), which is not the relay journal's root. Nil when the test
+// staged none, or the settings are not published yet.
+func standInParkedMove(root string) *core.ParkedMoveLaunch {
+	staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	standInMust(err, "read the stand-in worker root")
+	workerRoot := string(staged)
+	layout, err := core.LocalWorkerRootLayout(workerRoot)
+	standInMust(err, "select the stand-in launch layout")
+	settings, err := os.ReadFile(filepath.Join(workerRoot, layout.Settings))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	standInMust(err, "read the stand-in launch settings")
+	var launch struct {
+		Move *core.ParkedMoveLaunch `json:"parked_move"`
+	}
+	standInMust(json.Unmarshal(settings, &launch), "decode the stand-in launch settings")
+	return launch.Move
+}
+
 // openLatchRelay opens the latch test's relay journal the first time a
 // request needs it, recording what a worker would have recorded by then.
 func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUnused *string) *DurableRelay {
@@ -972,10 +997,12 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 	if checkpointOnly {
 		relay, err = DurableRelayOpenForCheckpoint(root, core.LatchRelaySession, "1.0.0")
 	} else {
-		relay, err = DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+		relay, err = durableRelayOpenWithHarness(root, core.LatchRelaySession, "1.0.0", false, nil, nil, standInParkedMove(root))
 	}
 	standInMust(err, "open the test relay journal")
 	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	// The harness session starts: the worker claims its Move first.
+	standInMust(relay.BeginPendingParkedMove(), "claim the parked Move")
 	if relay.OperationalState().NativeSessionID == nil {
 		// A launch that names no native session has nothing to load, so the
 		// worker opens a new one and has nothing to report.
@@ -1012,6 +1039,9 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 			standInMust(err, "record the opened session")
 		}
 	}
+	// The session is open: the Move commits before the harness is configured
+	// and before any work.
+	standInMust(relay.CompletePendingParkedMove(), "apply the parked Move")
 	if state := relay.OperationalState(); !state.Goal.Synchronized() && !checkpointOnly {
 		_, err := relay.RecordSessionUpdate(standInSessionUpdate(
 			`{"sessionUpdate":"session_info_update","_meta":{"goal":null,"execution":{"version":1,"status":"idle"}}}`))
@@ -1068,6 +1098,8 @@ func holdNamedRelayCommand(request core.RelayRequest) {
 	switch {
 	case standInSubmits[core.RelayCommandBeginCheckpoint](request):
 		matches = command == "begin_checkpoint"
+	case command == "read_checkpoint_native_use":
+		_, matches = request.(core.RelayRequestReadCheckpointNativeUse)
 	case standInSubmits[core.RelayCommandClose](request):
 		matches = command == "close"
 	}

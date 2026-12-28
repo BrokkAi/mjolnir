@@ -5,6 +5,7 @@ package controller
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -274,8 +275,9 @@ func TestAWindowsSessionsOwnCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 		accepted bool
 	}{
 		{name: "branch with no commit", head: "refs/heads/pages\n", accepted: true},
-		{name: "damaged branch", symbolic: 128},
+		{name: "damaged HEAD", symbolic: 1},
 		{name: "missing tag", head: "refs/tags/missing\n"},
+		{name: "symbolic-ref failure", symbolic: 128},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host := newWindowsGitHost()
@@ -299,17 +301,32 @@ func TestAWindowsSessionsOwnCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 				}
 				return output, nil
 			}
+			check := func(err error) {
+				t.Helper()
+				if test.symbolic == 128 {
+					if _, ok := core.RefusalOf(err); ok || err == nil {
+						t.Errorf("want unclassified failure, got %v", err)
+					}
+					return
+				}
+				refusal, ok := core.RefusalOf(err)
+				var withoutHead core.ProjectWithoutGitHeadError
+				if !ok || refusal.Kind() != core.RefusalKindUnusable || refusal.Words().IsZero() || !errors.As(err, &withoutHead) {
+					t.Fatalf("want typed unusable refusal with words and private diagnostic, got %v", err)
+				}
+				public := refusal.Message()
+				if !test.accepted && (!strings.Contains(public, "HEAD") || strings.Contains(public, *session.ProjectDirectory) || test.head != "" && strings.Contains(public, strings.TrimSpace(test.head))) {
+					t.Errorf("public refusal = %q", public)
+				}
+			}
 			err := controller.validateExistingProjectDirectory(&session, "winbox", *session.ProjectDirectory, host)
 			if (err == nil) != test.accepted {
-				t.Fatalf("accepted = %t, want %t: %v", err == nil, test.accepted, err)
+				t.Fatalf("existing accepted = %t, want %t: %v", err == nil, test.accepted, err)
 			}
-			err = controller.ValidateProjectDirectory("winbox", *session.ProjectDirectory, host)
-			if refusal, ok := core.RefusalOf(err); ok != test.accepted || ok && refusal.Kind() != core.RefusalKindUnusable {
-				t.Errorf("unexpected refusal classification: %v", err)
+			if !test.accepted {
+				check(err)
 			}
-			if err == nil {
-				t.Fatal("a new session's project has no commit")
-			}
+			check(controller.ValidateProjectDirectory("winbox", *session.ProjectDirectory, host))
 		})
 	}
 }
@@ -412,7 +429,7 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 			t.Errorf("not the session's worker: %s", line)
 		}
 		if !installed {
-			return core.CommandOutput{Status: 1, Stderr: []byte("The system cannot find the path specified.\r\n")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
 		output, err := answer(command)
 		if err != nil {

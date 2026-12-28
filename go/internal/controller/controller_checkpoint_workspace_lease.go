@@ -346,16 +346,15 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 	return result.commandID, result.readyCursor, result.refused, nil
 }
 
-// commitPark is the last step before a park stops the worker, which holds this
-// lease. The worker decides it: it refuses because something arrived since the
-// reservation, or takes no more work. Only an empty refusal without an error
-// allows the stop.
-func (i *IdleWorkspaceLease) commitPark(ctx context.Context) (refused string, err error) {
+// commitPark asks the worker to refuse new work before stopping it. Only
+// ordinary parking can defer a late tool request until the next wake. Move
+// rollback changes profiles and requires the worker's atomic agreement.
+func commitPark(ctx context.Context, connection *sessionruntime.StandaloneSession, commandID string, readyCursor core.RelayCursor, allowLegacyFallback bool) (refused string, err error) {
 	return withTimeout(ctx, idleWorkerReservationTimeout, "the worker did not decide about its park in time; it was not stopped",
 		func(ctx context.Context) (string, error) {
-			client := i.lease.ConnectionMut().Client
-			refused, err := client.CommitPark(ctx, i.commandID, i.readyCursor)
-			if !errors.Is(err, sessionruntime.ErrParkCommitUnsupported) {
+			client := connection.Client
+			refused, err := client.CommitPark(ctx, commandID, readyCursor)
+			if !allowLegacyFallback || !errors.Is(err, sessionruntime.ErrParkCommitUnsupported) {
 				return refused, err
 			}
 			// An older worker cannot decide. Its queue is read once more, but a

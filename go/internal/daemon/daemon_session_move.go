@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -402,7 +403,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if err != nil {
 		return core.MovePreparation{}, err
 	}
-	if preparation.ContainerUpgrade != nil {
+	if preparation.ContainerUpgrade != nil || preparation.ContainerResize {
 		return preparation, nil
 	}
 	preparation.SourceUnavailable = facts.active &&
@@ -523,7 +524,7 @@ func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSess
 	}
 }
 
-// Reserve lifecycle ownership before a web request is acknowledged.
+// Resolve admission before the lifecycle or web request is acknowledged.
 func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSessionRequest, control LifecycleControl) (startedLifecycle, error) {
 	return r.admitMoveSession(ctx, request, &control, nil)
 }
@@ -581,6 +582,55 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 }) (startedLifecycle, error) {
 	selection := request.Preparation.Selection
 	operationID := request.Preparation.OperationID
+	if request.Preparation.ContainerResize {
+		// The settings save owns admission, capacity and durable reconciliation.
+		// Retain its outcome for receipt waiters without registering a Move.
+		if quotaMove != nil || selection.ProfileID == nil || selection.TargetTemplateID == nil ||
+			selection.AdditionalMounts == nil || selection.ResourceAllocation == nil || request.Queue != nil {
+			return startedLifecycle{}, controller.MoveConfirmationExpired()
+		}
+		reference, err := core.NewCommandID("lifecycle")
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		change := core.ContainerSettingsChange{ResourceAllocation: selection.ResourceAllocation, Mounts: *selection.AdditionalMounts}
+		settings, err := r.setContainerSettings(ctx, selection.SessionID, change, &moveResizeConfirmation{request: &request, control: control})
+		if err != nil {
+			// A prepared size can fit once another session releases RAM.
+			// Report that conflict to both Move confirmation endpoints.
+			if refusal, ok := core.RefusalOf(err); ok {
+				if code, _ := refusal.Code(); code == capacityExceededCode {
+					return startedLifecycle{}, core.RefusalPreconditionMsg(refusal.Words()).WithCode(code)
+				}
+			}
+			return startedLifecycle{}, err
+		}
+		outcome := core.MoveOutcome{
+			OperationID: operationID, SessionID: selection.SessionID,
+			ProfileID: *selection.ProfileID, TargetTemplateID: *selection.TargetTemplateID,
+		}
+		switch settings.saved {
+		case containerResizeApplied:
+			outcome.Outcome = "completed"
+		case containerResizePending:
+			outcome.Outcome = "interrupted"
+			outcome.RecoveryWords = new(l10n.Msg(core.MoveResizeInterruptedNotice))
+		case containerSettingsDeferred:
+			outcome.Outcome = core.MoveContainerResizeDeferred
+			outcome.RecoveryWords = new(l10n.Msg(core.MoveResizeDeferredNotice))
+		default:
+			return startedLifecycle{}, controller.MoveConfirmationExpired()
+		}
+		if outcome.RecoveryWords != nil {
+			outcome.Recovery = new(outcome.RecoveryWords.English())
+		}
+		receipt := client.LifecycleReceipt{SessionID: selection.SessionID, OperationID: reference}
+		result := settledLifecycleWatch[daemonLifecycleResult](daemonLifecycleResultMove{value: outcome})
+		return withOwner(r, func(owner *runtimeStateOwner) startedLifecycle {
+			owner.retainLifecycleResult(receipt, lifecycleKindMove, result)
+			return startedLifecycle{receipt: receipt, result: result.Clone(), acceptance: settledLifecycleWatch(struct{}{})}
+		}), nil
+	}
 	// Preparation resolves inherited settings. Compare those settings,
 	// never just the verb or a freshly generated preparation identifier.
 	// serde writes the quota half, an `Option<(String, _)>`, as null or a

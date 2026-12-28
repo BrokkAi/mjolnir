@@ -740,14 +740,10 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		// A surviving profile directory is not evidence of a conversation.
 		// Only probe the home if the worker has a native ID to load.
 		if record.NativeSessionID == nil {
-			var unverified string
-			if len(selection.Failures) != 0 {
-				unverified = selection.Failures.text()
-			}
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, parentRecoveryCopy{}, parentRestartHandoff, unverified)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, parentRecoveryCopy{}, parentRestartHandoff, selection.Failures.text())
 		}
 		if len(selection.Failures) != 0 {
-			return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+			return core.MaterializedSession{}, selection.Failures.refusal()
 		}
 		profile, err := c.Config.NamedProfile(record.LastProfile)
 		if err != nil {
@@ -1105,21 +1101,17 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			}
 		}
 		var checkoutSelection *restoreSelection
+		var checkoutSource restoreSource
 		if kind == "checkout-partial" {
 			selection, err := selectRestoreSource(session, &c.Config, restoreScopeGitOnly, nil)
 			if err != nil {
 				return false, err
 			}
-			checkoutSelection = &selection
-		}
-		if checkoutSelection != nil {
-			if _, none := checkoutSelection.Source.(restoreSourceNone); none && len(checkoutSelection.Failures) != 0 {
-				return false, fmt.Errorf("no recovery copy verifies: %s", checkoutSelection.Failures.text())
+			checkoutSource, err = selection.intoSource()
+			if err != nil {
+				return false, err
 			}
-		}
-		var checkoutSource restoreSource
-		if checkoutSelection != nil {
-			checkoutSource = checkoutSelection.Source
+			checkoutSelection = &selection
 		}
 		var seed *core.RestoredRelaySeed
 		if kind == "partial" {
@@ -1567,7 +1559,7 @@ func (c *Controller) missingCheckoutRestoreError(sessionID string, selection *re
 	}
 	for _, failure := range selection.Failures {
 		if !errors.Is(failure.err, errHistoryOnlyMirrorHasNoGit) {
-			return fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+			return selection.Failures.refusal()
 		}
 	}
 	checkout, err := c.State.Checkout(sessionID)

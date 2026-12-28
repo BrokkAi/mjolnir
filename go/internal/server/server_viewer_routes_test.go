@@ -41,8 +41,25 @@ func TestConfirmedMoveActionForwardsTheFingerprintedRequest(t *testing.T) {
 		t.Fatalf("action = %#v, want Move", action.Action)
 	}
 	action.Reply.Send(AcceptedOutcome())
-	if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.Code)
+	if response := awaitResponse(t, done); response.Code != http.StatusAccepted || response.Body.Len() != 0 {
+		t.Fatalf("want empty 202, got %d %s", response.Code, response.Body)
+	}
+}
+
+func TestMoveResizeNoticeUsesTheViewerLanguage(t *testing.T) {
+	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+		snapshot.Sessions.Rows.GetMut("session-1").Capabilities.MoveSession = true
+	}, nil)
+	headers := map[string]string{"Cookie": loginCookie(t, app.handler), "Content-Type": "application/json", "Accept-Language": "fr"}
+	body := strings.Replace(confirmedMoveBody, `"active":false`, `"active":false,"container_resize":true`, 1)
+	for _, notice := range []l10n.Message{l10n.Msg(core.MoveResizeDeferredNotice), l10n.Msg(core.MoveResizeInterruptedNotice)} {
+		done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions", headers, body)
+		action := receiveAction(t, app.actions)
+		action.Reply.Send(ActionOutcomeAccepted{Notices: []l10n.Message{notice}})
+		response := awaitResponse(t, done)
+		if response.Code != http.StatusAccepted || response.Body.Len() == 0 || jsonBody(t, response)["notice"] != notice.In(l10n.For("fr")) {
+			t.Errorf("expected localized resize notice %q, got %d %s", notice, response.Code, response.Body)
+		}
 	}
 }
 

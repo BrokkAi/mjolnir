@@ -1709,6 +1709,7 @@ export interface MoveSelection {
 }
 
 export interface MovePreparation {
+  container_resize?: boolean;
   recovery_hint?: string | null;
   container_upgrade?: ContainerUpgradePreview;
   destination_checks?: DestinationChecks;
@@ -2295,6 +2296,7 @@ export type ControllerAction =
   | { action: 'push-test'; endpoint: string }
   | { action: 'priority-action'; priority_action: PriorityActionRequest }
   | { action: 'dismiss-notification'; session_id: string; target: NotificationDismissal }
+  | { action: 'dismiss-launch-failure'; id: string }
   | { action: 'set-session-notifications-ignored'; work_complete_only?: boolean; session_id: string; ignored: boolean }
   | { action: 'record-operator-activity' }
   | { action: 'set-operator-away'; away: boolean }
@@ -2361,7 +2363,7 @@ export type ControllerAction =
       response: ElicitationResponse;
     };
 
-/** Accepted actions can carry a launch notice or a container preview. */
+/** Accepted actions can carry a notice or a container preview. */
 export interface ActionResult {
   accepted: true;
   notice?: string;

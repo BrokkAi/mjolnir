@@ -1268,19 +1268,19 @@ func probeAPI(ctx context.Context, httpClient *http.Client, baseURL string) erro
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/v1/sessions", nil)
-	if err != nil {
-		return l10n.Errorf("reach the daemon API; check `mj daemon status`: %w", err)
+	var response *http.Response
+	if err == nil {
+		response, err = httpClient.Do(request)
 	}
-	response, err := httpClient.Do(request)
 	if err != nil {
-		return l10n.Errorf("reach the daemon API; check `mj daemon status`: %w", err)
+		return l10n.Errorf("reach the daemon API; check `%s`: %w", core.MjCommand("daemon status"), err)
 	}
 	defer response.Body.Close()
 	if isHandoffRefusal(response) {
 		return daemonHandoff{}
 	}
 	if response.StatusCode == http.StatusNotFound && len(response.Header.Values(server.APIVersionHeader)) == 0 {
-		return l10n.Errorf("this daemon predates the Mjolnir API; run `mj daemon restart`")
+		return l10n.Errorf("this daemon predates the Mjolnir API; run `%s`", core.MjCommand("daemon restart"))
 	}
 	if err := checkVersion(response); err != nil {
 		return err
@@ -1288,7 +1288,7 @@ func probeAPI(ctx context.Context, httpClient *http.Client, baseURL string) erro
 	if (response.StatusCode >= 200 && response.StatusCode < 300) || response.StatusCode == http.StatusUnauthorized {
 		return nil
 	}
-	return l10n.Errorf("the daemon API is unavailable (%s); check `mj daemon status`", statusDisplay(response.StatusCode))
+	return l10n.Errorf("the daemon API is unavailable (%s); check `%s`", statusDisplay(response.StatusCode), core.MjCommand("daemon status"))
 }
 
 // actionSlots is how full the daemon says its action pool is.
