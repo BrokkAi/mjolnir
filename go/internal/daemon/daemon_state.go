@@ -1857,22 +1857,20 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 	if store.IsLocalFailure(err) {
 		return false
 	}
-	// A worker refusal is definitive for any submitted command, including
-	// a grouped prompt or a handoff. The group only decides how it settles.
-	if errors.Is(err, client.Refused{}) {
-		return true
-	}
 	if step.GroupID != nil {
 		var rejected *startupRejected
-		return errors.As(err, &rejected)
+		_, apiPrompt := decoded.(store.StartupStepApiPrompt)
+		return errors.As(err, &rejected) || (apiPrompt && step.Phase == "delivering" && errors.Is(err, client.Refused{}))
 	}
 	if _, isPrompt := decoded.(store.StartupStepPrompt); !isPrompt {
 		return false
 	}
+	var refused client.Refused
 	var wake *startupWakeFailure
 	// A handoff or a cancelled wake is tried again; any other failure to start
 	// the session gives the prompt back to the person.
-	return errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
+	wakeFailed := errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
+	return wakeFailed || errors.As(err, &refused)
 }
 
 // Keep the full diagnostic for the store and the refusal for each reader.

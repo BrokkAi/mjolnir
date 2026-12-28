@@ -452,9 +452,7 @@ func TestASessionMessageWhileStartingIsReturnedWhenStartupFails(t *testing.T) {
 }
 
 // A restored session's hand-off is queued ahead of any prompt, so the prompt
-// is never submitted before the context it is meant to read. Here the
-// hand-off cannot be installed, so the prompt behind it remains durable
-// without going out before its context.
+// is never submitted before the context it is meant to read.
 func TestAQueuedHandOffRunsBeforeThePromptBehindIt(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -473,20 +471,27 @@ func TestAQueuedHandOffRunsBeforeThePromptBehindIt(t *testing.T) {
 	publishStartupView(t, manager, readyStartupView())
 
 	submit := nextRawSubmit(t, manager)
-	if _, isHandoff := submit.Command.(core.RelayCommandInstallPromptContext); !isHandoff {
+	handoff, ok := submit.Command.(core.RelayCommandInstallPromptContext)
+	if !ok {
 		t.Fatalf("expected the hand-off command, got %T", submit.Command)
 	}
-	answerStartupSubmit(t, submit.Reply, replyFailed(client.SubmitFailureFrom("handoff rejected")))
-	waitForStartupPause(t, state)
+	answerStartupSubmit(t, submit.Reply, replyFailed(refused("cannot replace prompt context while its prompt is active")))
+	retry := nextRawSubmit(t, manager)
+	if retry.CommandID != submit.CommandID || retry.Command != handoff {
+		t.Fatalf("retry = %q %#v, want %q %#v", retry.CommandID, retry.Command, submit.CommandID, handoff)
+	}
 	if draft := sessionDraftInput(t, state); draft != "" {
 		t.Fatalf("draft = %q, want empty", draft)
 	}
 	if rows := loadedStartupDeliveries(t); len(rows) != 2 {
 		t.Fatalf("the startup queue holds %d rows, want 2: %+v", len(rows), rows)
 	}
-	if !manager.noRequestWithin(200 * time.Millisecond) {
-		t.Fatal("the prompt went out before its hand-off was installed")
+	answerStartupSubmit(t, retry.Reply, replyAccepted(1))
+	text, reply := nextSubmit(t, manager)
+	if text != "after the hand-off" {
+		t.Fatalf("prompt after installing context = %q", text)
 	}
+	answerStartupSubmit(t, reply, replyAccepted(2))
 }
 
 // A session that stops while its prompt waits ends the wait at once, and the
