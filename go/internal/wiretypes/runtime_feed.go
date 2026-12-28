@@ -2422,21 +2422,26 @@ func (v *RuntimeSessionView) withErrorIn(l l10n.Localizer) *RuntimeSessionView {
 	return &view
 }
 
+// In localizes a snapshot for one reader without changing the publication.
+func (p RuntimeProjection) In(l l10n.Localizer) RuntimeProjection {
+	p.Metadata = p.Metadata.in(l)
+	for id, view := range p.Sessions.All() {
+		if in := view.withErrorIn(l); in != view {
+			p.Sessions.Insert(id, *in)
+		}
+	}
+	p.PriorityNotifications = p.PriorityNotifications.In(l)
+	p.PriorityActivity = p.PriorityActivity.In(l)
+	return p
+}
+
 // In is the frame with notices, errors and questions worded
 // in l's language: the daemon serves terminals of several languages from one
 // publication, so each response words them for the client it answers. The frame
 // itself is not changed; what was made as a plain sentence stays English.
 func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 	if f.Projection != nil {
-		projection := *f.Projection
-		projection.Metadata = projection.Metadata.in(l)
-		for id, view := range f.Projection.Sessions.All() {
-			if in := view.withErrorIn(l); in != view {
-				projection.Sessions.Insert(id, *in)
-			}
-		}
-		projection.PriorityNotifications = projection.PriorityNotifications.In(l)
-		projection.PriorityActivity = projection.PriorityActivity.In(l)
+		projection := f.Projection.In(l)
 		f.Projection = &projection
 	}
 	if f.Changes != nil {
