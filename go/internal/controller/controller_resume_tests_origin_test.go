@@ -459,7 +459,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 		projection, err := transcript.MaterializedSessionFromCanonical(sessionID, &canonical)
 		requireNoError(t, err)
 		requireNoError(t, store.SaveMaterializedSession(&projection))
-		restored, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, true, checkpoint.QueueRestorePolicyRestore)
+		restored, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		if len(lost) != 0 {
 			t.Fatalf("lost = %q", lost)
@@ -470,7 +470,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 		if !reflect.DeepEqual(restored.UncertainSteering, canonical.UncertainSteering) {
 			t.Fatalf("uncertain steering = %#v", restored.UncertainSteering)
 		}
-		discarded, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, true, checkpoint.QueueRestorePolicyDiscard)
+		discarded, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, parentRestartNative, checkpoint.QueueRestorePolicyDiscard)
 		requireNoError(t, err)
 		if discarded.UncertainSteering != nil {
 			t.Fatalf("uncertain steering = %#v", discarded.UncertainSteering)
@@ -480,7 +480,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 		projection, err = transcript.MaterializedSessionFromCanonical(sessionID, &withoutHeld)
 		requireNoError(t, err)
 		requireNoError(t, store.SaveMaterializedSession(&projection))
-		removed, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, true, checkpoint.QueueRestorePolicyRestore)
+		removed, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		if removed.UncertainSteering != nil {
 			t.Fatalf("uncertain steering = %#v", removed.UncertainSteering)
