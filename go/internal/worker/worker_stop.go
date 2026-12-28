@@ -179,14 +179,6 @@ func holderWithin(root string, wait time.Duration) (uint32, string, bool, error)
 	}
 }
 
-// recordedWorker is the pid in the worker's own startup record, when the
-// process with that pid is the one that wrote it. A pid alone is not an
-// identity.
-func recordedWorker(root string) (uint32, bool) {
-	pid, _, ok := recordedWorkerWithBirth(root)
-	return pid, ok
-}
-
 // rawStartupRecord is the pid and process birth the startup record names,
 // whether or not that process is still the one that wrote it.
 func rawStartupRecord(root string) (uint32, string, bool) {
