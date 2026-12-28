@@ -20494,7 +20494,6 @@
     },
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": {
       "in": [
-        "internal/cli/dashboard_drains.go",
         "internal/cli/dashboard_io.go"
       ]
     },

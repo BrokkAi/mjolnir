@@ -687,6 +687,10 @@ func (c *dashboardContext) drainRuntimeConfig() {
 	if !arrived {
 		return
 	}
+	c.installRuntimeConfig(latest)
+}
+
+func (c *dashboardContext) installRuntimeConfig(latest daemonfeed.RuntimeLaunchConfig) {
 	config := latest.Config
 	c.dashboard.SetRuntimeConfigWithKeys(config, latest.Availability, latest.ProfileCapabilityKeys)
 	c.autoAfk.setEnabled(config.Advanced.AutoAfkMinutes > 0)
@@ -944,14 +948,7 @@ func (c *dashboardContext) drainDashboardIo() bool {
 		} else if !time.Now().Before(waiting.deadline) {
 			completed = true
 			c.dashboard.ClearNotice(waiting.notice)
-			if saved, ok := waiting.update.(dashboardIoUpdateSetupSaved); ok {
-				// The save succeeded, but the wizard still has obsolete choices.
-				c.dashboard.FinishLaunchCheck()
-				c.applyDashboardIoUpdate(saved)
-				c.dashboard.SetNotice(l10n.T(runtimeConfirmationMissing))
-			} else {
-				c.applyDashboardIoUpdate(runtimeWaitExpired(waiting.update))
-			}
+			c.applyDashboardIoUpdate(runtimeWaitExpired(waiting.update))
 		} else {
 			c.pendingRuntimeUpdates = append(c.pendingRuntimeUpdates, waiting)
 		}

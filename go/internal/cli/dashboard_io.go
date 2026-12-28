@@ -538,6 +538,7 @@ type dashboardIoUpdateFirstRunChecked struct {
 }
 
 type dashboardIoUpdateSetupSaved struct {
+	receipt      *client.SetupSaveReceipt
 	generation   uint64
 	config       core.Config
 	err          error
@@ -1115,13 +1116,32 @@ type pendingRuntimeUpdate struct {
 // reason an imported session could not be opened.
 const runtimeConfirmationMissing = "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying"
 
+// confirmedSetupConfig reads the same watch frame that will be installed.
+// The watch may have advanced its revision without a config change or wakeup.
+func (c *dashboardContext) confirmedSetupConfig(receipt *client.SetupSaveReceipt) (daemonfeed.RuntimeLaunchConfig, bool) {
+	if receipt == nil || receipt.Incarnation == "" || receipt.Revision == 0 {
+		return daemonfeed.RuntimeLaunchConfig{}, false
+	}
+	frame := c.runtimeConfig.Latest()
+	return frame, frame.Incarnation == receipt.Incarnation && frame.Revision >= receipt.Revision
+}
+
+func (c *dashboardContext) savingWizard(update dashboardIoUpdateSetupSaved) bool {
+	generation, open := c.dashboard.SavingOverWizard()
+	return open && generation == update.generation
+}
+
 // awaitingRuntime reports whether the operation needs a change to the
 // runtime view before the dashboard can act on its result.
 func (c *dashboardContext) awaitingRuntime(update dashboardIoUpdate) bool {
 	config := &c.controller.Config
 	switch update := update.(type) {
 	case dashboardIoUpdateSetupSaved:
-		return update.err == nil && c.dashboard.WizardConfigPending(update.generation, update.config)
+		if update.err != nil || update.receipt == nil || !c.savingWizard(update) {
+			return false
+		}
+		_, confirmed := c.confirmedSetupConfig(update.receipt)
+		return !confirmed
 	case dashboardIoUpdateCreatedBundle:
 		if update.err != nil {
 			return false
@@ -1174,6 +1194,9 @@ func optionalStringEqual(a, b *string) bool {
 // runtimeWaitExpired reports a saved change the feed has yet to confirm.
 func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
 	switch update := update.(type) {
+	case dashboardIoUpdateSetupSaved:
+		update.receipt = nil
+		return update
 	case dashboardIoUpdateCreatedBundle:
 		return dashboardIoUpdateRuntimeConfirmationMissing{projectRequestID: update.requestID, message: l10n.T(runtimeConfirmationMissing)}
 	case dashboardIoUpdateRemovedBundle:
@@ -1230,6 +1253,16 @@ func failResumeRepositoryPreflight(c *dashboardContext, err error) {
 // applyDashboardIoUpdate folds one finished background job into dashboard
 // and controller state.
 func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
+	// These results can launch immediately. Keep their original generations
+	// until the save has settled and the feed has reconciled the draft.
+	switch update.(type) {
+	case dashboardIoUpdateSessionMountValidation, dashboardIoUpdateResumeRepositoryPreflight:
+		if _, saving := c.dashboard.SavingOverWizard(); saving {
+			c.heldLaunchChecks = append(c.heldLaunchChecks, update)
+			return
+		}
+	default:
+	}
 	if ended, ok := update.(interface{ endedNotice() chat.NoticeID }); ok {
 		c.dashboard.ClearNotice(ended.endedNotice())
 	}
@@ -1249,9 +1282,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	}
 	if c.awaitingRuntime(update) {
-		if _, saved := update.(dashboardIoUpdateSetupSaved); saved {
-			c.dashboard.PauseWizardLaunch()
-		}
 		c.pendingRuntimeUpdates = append(c.pendingRuntimeUpdates, pendingRuntimeUpdate{
 			notice:   c.dashboard.SetNotice(l10n.T("Saved; waiting for the runtime view…")),
 			update:   update,
@@ -1881,18 +1911,28 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateSetupSaved:
 		saved := update.err == nil
-		// The acknowledgement closes the editor; only the runtime feed
-		// installs configuration, including edits from other clients. Rust
-		// maps the saved config through with_local_targets (a pure function
-		// of it) and then replaces it with the controller's, so only the
-		// controller's reaches the dashboard.
-		var config core.Config
-		if saved {
-			config = c.controller.Config
+		unconfirmed := false
+		if saved && c.savingWizard(update) {
+			if frame, confirmed := c.confirmedSetupConfig(update.receipt); confirmed {
+				c.installRuntimeConfig(frame)
+			} else {
+				// A missing receipt or an expired wait cannot authorize a
+				// launch with choices made before the save.
+				c.dashboard.FinishLaunchCheck()
+				unconfirmed = true
+			}
 		}
-		c.dashboard.SetupSaved(update.generation, config, saved && update.config.ReviewWithoutOracle(), update.err)
+		c.dashboard.SetupSaved(update.generation, c.controller.Config, saved && update.config.ReviewWithoutOracle(), update.err)
+		if unconfirmed {
+			c.dashboard.SetNotice(l10n.T(runtimeConfirmationMissing))
+		}
 		if saved && update.loginProfile != nil {
 			c.dashboard.QueueSetupLogin(update.generation, *update.loginProfile)
+		}
+		held := c.heldLaunchChecks
+		c.heldLaunchChecks = nil
+		for _, check := range held {
+			c.applyDashboardIoUpdate(check)
 		}
 	case dashboardIoUpdateQuotaPreferredSaved:
 		if update.err != nil {

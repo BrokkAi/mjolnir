@@ -107,9 +107,6 @@ func TestRemoteRepairUnderSettings(t *testing.T) {
 					changed.Bundles = config().Bundles
 					changed.Bundles["hel"].Repositories[0].Github = new("someone/else")
 				}
-				if d.WizardConfigPending(d.mode.(ModeSetup).generation, changed) != (change != "unchanged") {
-					t.Fatal("unexpected wait for the saved launch inputs")
-				}
 				d.SetConfig(changed)
 				if !isMode[ModeSetup](d.mode) {
 					t.Fatalf("lost Settings, got %T", d.mode)

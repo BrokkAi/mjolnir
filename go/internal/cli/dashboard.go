@@ -640,6 +640,7 @@ type dashboardContext struct {
 	runtimeReviewViews        map[string][]wiretypes.RuntimeReviewView
 	runtimeConfig             *daemonfeed.Feed[daemonfeed.RuntimeLaunchConfig]
 	pendingRuntimeUpdates     []pendingRuntimeUpdate
+	heldLaunchChecks          []dashboardIoUpdate
 	remoteLifecycleOperations map[string]remoteLifecycleObservation
 	// pendingWorkspaceSelection is a workspace the user just created, opened
 	// once the feed carries it.
