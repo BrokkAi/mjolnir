@@ -842,3 +842,86 @@ func TestPreferredProfileMutationsPersistAndPublishToTheRuntimeFeed(t *testing.T
 		t.Fatalf("the store still holds %v", got)
 	}
 }
+
+func TestRemovedRuntimeHTTP(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	config := core.DefaultConfig()
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Container upgrade")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("upgrade-session", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "removed"
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}}
+	recorded := core.TargetRuntimeSettingsFromTemplate(httpDrainPodmanTarget(t))
+	session.TargetRuntime = &recorded
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	_, err = config.EnsureTargetEnabled(session.TargetTemplateID)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("missing runtime: %v", err)
+	}
+	want := refusal.MessageIn(l10n.For("fr"))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := startTestDashboardHTTPAPIOn(t, testRuntimeStateLoadingTheStore(t), listener)
+	defer api.Stop(t)
+	url := "http://" + listener.Addr().String() + "/api/v1/sessions/" + session.ID + "/container-upgrade"
+	for name, token := range map[string]string{"browser": "public-test-token", "terminal": testHTTPAPIToken} {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Accept-Language", "fr")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var body struct{ Error string }
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(resp.Status, err)
+			}
+			if resp.StatusCode != http.StatusBadRequest || body.Error != want {
+				t.Errorf("got %s %q, want 400 %q", resp.Status, body.Error, want)
+			}
+		})
+	}
+	t.Run("session mounts", func(t *testing.T) {
+		source := t.TempDir()
+		body, err := json.Marshal(client.ValidateSessionMountsRequest{TargetID: session.TargetTemplateID, Mounts: []core.AdditionalMount{{Source: source, Destination: "/project", Access: core.MountAccessRo}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+listener.Addr().String()+"/api/v1/mounts/session/validate", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+testHTTPAPIToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Language", "fr")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var pair []string
+		if err := json.NewDecoder(resp.Body).Decode(&pair); err != nil {
+			t.Fatal(resp.Status, err)
+		}
+		if resp.StatusCode != http.StatusOK || !slices.Equal(pair, []string{source, want}) {
+			t.Errorf("got %s %q, want 200 [%q %q]", resp.Status, pair, source, want)
+		}
+	})
+}

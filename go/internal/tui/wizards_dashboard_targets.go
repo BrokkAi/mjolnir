@@ -448,7 +448,7 @@ func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) {
 	*editor = ResourceEditor{targetID: &targetID}
 	wizard.FormMut().ForgetDraftPart("resources")
 	if _, ec2 := target.(core.TargetTemplateAwsEc2); ec2 {
-		notice := core.LegacyEC2TargetNotice
+		notice := core.LegacyEC2TargetRefusal().MessageIn(l10n.Current())
 		*failure = &notice
 		return
 	}
