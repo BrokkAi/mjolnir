@@ -6,6 +6,7 @@ package workermcp
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1323,5 +1324,59 @@ func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) 
 	}
 	if subagentHas(results[1], "accepted") || !strings.Contains(subagentText(results[1], "error"), "unknown") {
 		t.Fatalf("a written retry may have delivered: %#v", results[1])
+	}
+}
+
+func TestSubagentRetryPreservesLastRefusalOnlyBeforeWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replies []string
+	}{
+		{"unsent", []string{"first"}},
+		{"unsent after two refusals", []string{"first", "latest"}},
+		{"lost after write", []string{"first", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := subagentSocket(t)
+			listener := subagentListen(t, socket)
+			done := make(chan error, 1)
+			go func() {
+				for i, message := range tc.replies {
+					err := <-subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, _ []byte) error {
+						// Close before answering so the next dial must fail.
+						if i == len(tc.replies)-1 {
+							if err := listener.listener.Close(); err != nil {
+								return err
+							}
+						}
+						if message == "" {
+							return nil
+						}
+						_, err := fmt.Fprintf(conn, `{"accepted":false,"control_lane_full":true,"result":%q}`+"\n", message)
+						return err
+					})
+					if err != nil {
+						done <- err
+						return
+					}
+				}
+				done <- nil
+			}()
+			request := core.SubagentToolRequest{RequestID: "original", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionSetReviewBaseline{Commit: "abc1234"}}
+			reply, answered, err := send(socket, &request, WorkerReplyMargin+5*time.Second, ProgressSilent(time.Second))
+			_ = listener.listener.Close()
+			if workerErr := <-done; workerErr != nil {
+				t.Fatal(workerErr)
+			}
+			want := tc.replies[len(tc.replies)-1]
+			if want == "" {
+				var unsent requestNotSentError
+				if answered || err == nil || errors.As(err, &unsent) {
+					t.Fatalf("expected unknown outcome, reply=%v err=%v", reply, err)
+				}
+			} else if err != nil || !answered || subagentText(reply, "result") != want {
+				t.Fatalf("want %q refusal, reply=%v answered=%v err=%v", want, reply, answered, err)
+			}
+		})
 	}
 }

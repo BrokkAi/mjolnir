@@ -1015,13 +1015,19 @@ func exchangeUntilAdmitted(ctx, retryCtx context.Context, socket string, request
 	if err := ctx.Err(); err != nil {
 		return subagentExchange{err: requestNotSentError{err}}
 	}
+	var lastRefusal subagentExchange
 	for pause := 10 * time.Millisecond; ; pause = min(2*pause, maxPause) {
 		result := subagentExchangeRequest(ctx, socket, &request, deadline)
+		var unsent requestNotSentError
+		if lastRefusal.answered && errors.As(result.err, &unsent) {
+			return lastRefusal
+		}
 		accepted, _ := subagentMCPGet(result.reply, "accepted")
 		full, _ := subagentMCPGet(result.reply, "control_lane_full")
 		if accepted != false || full != true {
 			return result
 		}
+		lastRefusal = result
 		// From this refusal onward, both backoff and socket I/O depend
 		// on the MCP input still being open.
 		ctx = retryCtx

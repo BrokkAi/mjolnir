@@ -2787,6 +2787,11 @@ func (e *SubagentEndpoint) awaitResultOrInterrupt(ctx context.Context, requestID
 		case <-ctx.Done():
 			return nil, false, ctx.Err()
 		case <-interrupt:
+			// A failed peer exchange may reach this wait already cancelled.
+			// Leave the queue to the daemon instead of starting outage recovery.
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
 			select {
 			case <-timer.C:
 				result, err := e.takeResultAtDeadline(requestID)
@@ -4212,11 +4217,11 @@ func subagentsServeOne(workerCtx context.Context, stream net.Conn, endpoint *Sub
 	// A handback may already have spent the assignment's classifier
 	// check before queue admission. It is never retried and stays with
 	// the worker even if the caller disconnects.
-	admissionCtx := workerCtx
+	callCtx := workerCtx
 	if _, handback := request.Action.(core.SubagentToolActionHandback); !handback {
-		admissionCtx = ctx
-		// One frame per connection. Until admission, a client disconnect
-		// cancels work even while the caller is waiting for the relay writer.
+		callCtx = ctx
+		// One frame per connection. A disconnect cancels admission or
+		// releases the reply waiter if the queue already owns the work.
 		stopped = make(chan struct{})
 		go func() {
 			defer close(stopped)
@@ -4225,7 +4230,7 @@ func subagentsServeOne(workerCtx context.Context, stream net.Conn, endpoint *Sub
 			}
 		}()
 	}
-	reply, err := subagentsExecuteCall(admissionCtx, workerCtx, request, endpoint)
+	reply, err := subagentsExecuteRequest(callCtx, request, endpoint)
 	if err != nil {
 		return err
 	}
@@ -4249,12 +4254,6 @@ func subagentsServeOne(workerCtx context.Context, stream net.Conn, endpoint *Sub
 // until the daemon has acknowledged it too, so a repeat of the request ID
 // before then gets the same answer.
 func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
-	return subagentsExecuteCall(ctx, ctx, request, endpoint)
-}
-
-// The caller owns admission. Once the queue owns a request, only worker
-// shutdown can interrupt its delivery.
-func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
 	// Enqueue and direct peer delivery share one admission with the cut.
 	// Even read-only tools persist a request in the daemon queue.
 	mutationGuard, err := endpoint.reserveQuiesceMutation()
@@ -4397,14 +4396,14 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 		// The peer send owns the admission from here.
 		peerGuard := mutationGuard
 		mutationGuard = nil
-		answer, err = endpoint.runPeerSend(workerCtx, requestID, peerPlan, peerGuard, toolName, deadline)
+		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, peerGuard, toolName, deadline)
 		if err != nil {
 			return socketReply{}, err
 		}
 	default:
 		releaseRequestMutation(mutationGuard)
 		mutationGuard = nil
-		answer, err = endpoint.waitForDaemonResult(workerCtx, requestID, toolName, deadline)
+		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, deadline)
 		if err != nil {
 			return socketReply{}, err
 		}

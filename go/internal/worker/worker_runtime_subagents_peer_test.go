@@ -1283,3 +1283,56 @@ func TestFirstPeerRefusalClearsUnconfirmedDelivery(t *testing.T) {
 	subagentsJoin(t, served)
 	peer.shutdown()
 }
+
+// A disconnect ends the caller's peer attempt. The daemon must be able to
+// claim the request, using the original event key if a submit may have landed.
+func TestSubagentDisconnectDuringPeerSend(t *testing.T) {
+	for _, phase := range []string{"hello", "submit"} {
+		t.Run(phase, func(t *testing.T) {
+			pair := newWorkerPair(t, peerTestInstance)
+			endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+			subagentsMust(t, err)
+			endpoint.presence = unavailablePresence(pair.parentRoot)
+			request := peerSendRequest("disconnect", peerTestChildID, "keep going")
+			var peer *testPeer
+			var listener *testLocalListener
+			if phase == "submit" {
+				step, release := delayedPeerStep()
+				peer = spawnTestPeer(t, pair.childRoot, peerTestChildID, step)
+				defer release()
+			} else {
+				listener = testListenLocal(t, filepath.Join(pair.childRoot, peerControlSocket))
+				defer listener.Close()
+				subagentsMust(t, listener.listener.SetDeadline(time.Now().Add(ioTimeout)))
+			}
+			served, client := subagentsStartCall(t, endpoint, request)
+			var key string
+			if phase == "submit" {
+				key = peer.nextAttempt(t).eventKey
+			} else {
+				conn, err := listener.Accept()
+				subagentsMust(t, err)
+				defer conn.Close()
+				subagentsMust(t, conn.SetReadDeadline(time.Now().Add(ioTimeout)))
+				var hello core.RelayRequestEnvelope
+				subagentsMust(t, json.NewDecoder(conn).Decode(&hello))
+			}
+			subagentsMust(t, client.Close())
+			select {
+			case err := <-served:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("disconnect returned %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting on the peer after disconnect")
+			}
+			ids := []string{request.RequestID}
+			claims, err := endpoint.claimRequests(ids)
+			subagentsMust(t, err)
+			if !slices.Equal(claims.claimed, ids) || claims.peerEventKeys[request.RequestID] != key ||
+				(len(claims.peerMayHaveDeliveredRequestIDs) != 0) != (phase == "submit") {
+				t.Fatalf("wrong route after disconnect during %s: %+v", phase, claims)
+			}
+		})
+	}
+}

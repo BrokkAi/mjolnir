@@ -423,3 +423,102 @@ func TestSubagentRefusalWhileWaitingForWriterPreservesCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestSubagentDisconnectAfterEnqueue(t *testing.T) {
+	for _, request := range []core.SubagentToolRequest{
+		{RequestID: "control", Action: core.SubagentToolActionListAgents{}},
+		subagentsSpawnRequest("spawn"),
+	} {
+		t.Run(request.RequestID, func(t *testing.T) {
+			root := t.TempDir()
+			endpoint, err := SubagentEndpointOpen(root)
+			subagentsMust(t, err)
+			lane := endpoint.admission.control
+			if request.RequestID == "spawn" {
+				lane = endpoint.admission.long
+			}
+			// Leave exactly one slot for two successive callers.
+			for range cap(lane) - 1 {
+				lane <- struct{}{}
+			}
+			for _, id := range []string{"first", "next"} {
+				request.RequestID = id
+				request.CreatedAtMs = core.EpochMillis()
+				changed := endpoint.generations().Changed()
+				client, server := subagentsSocketPair(t)
+				served := make(chan error, 1)
+				go func() { served <- subagentsServeOne(t.Context(), server, endpoint) }()
+				subagentsMust(t, json.NewEncoder(client).Encode(request))
+				select {
+				case <-changed:
+				case err := <-served:
+					t.Fatalf("%s returned before enqueue: %v", id, err)
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%s never enqueued", id)
+				}
+				subagentsMust(t, client.Close())
+				select {
+				case err := <-served:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("disconnect returned %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%s still waiting for daemon after disconnect (%d/%d slots occupied)", id, len(lane), cap(lane))
+				}
+				endpoint.state.mu.Lock()
+				_, left := endpoint.state.state.answeredWithoutAck[id]
+				endpoint.state.mu.Unlock()
+				if !left {
+					t.Fatalf("missing caller departure for %s", id)
+				}
+			}
+			reopened, err := SubagentEndpointOpen(root)
+			subagentsMust(t, err)
+			ids := []string{"first", "next"}
+			pickup, err := reopened.claimRequests(ids)
+			subagentsMust(t, err)
+			if !slices.Equal(pickup.claimed, ids) {
+				t.Fatalf("daemon claimed %v", pickup.claimed)
+			}
+		})
+	}
+}
+
+func TestSubagentHandbackSurvivesDisconnectAfterEnqueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint, err := SubagentEndpointOpen(t.TempDir())
+		subagentsMust(t, err)
+		client, server := net.Pipe()
+		served := make(chan error, 1)
+		go func() { served <- subagentsServeOne(t.Context(), server, endpoint) }()
+		request := core.SubagentToolRequest{
+			RequestID: "report", CreatedAtMs: core.EpochMillis(),
+			Action: core.SubagentToolActionHandback{Message: "finished"},
+		}
+		subagentsMust(t, json.NewEncoder(client).Encode(request))
+		synctest.Wait()
+		claimed, err := endpoint.claimRequests([]string{request.RequestID})
+		subagentsMust(t, err)
+		if len(claimed.claimed) != 1 {
+			t.Fatal("handback never enqueued")
+		}
+		subagentsMust(t, client.Close())
+		// Drain any cancellation triggered by EOF before the daemon answers.
+		synctest.Wait()
+		waiting, err := endpoint.Complete(core.SubagentToolResult{
+			RequestID: request.RequestID, CompletedAtMs: core.EpochMillis(), Message: "ok",
+		})
+		subagentsMust(t, err)
+		if !waiting {
+			t.Fatal("worker abandoned handback after disconnect")
+		}
+		select {
+		case err := <-served:
+			if errors.Is(err, context.Canceled) {
+				t.Fatal("disconnect canceled handback")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("handback still waiting after completion")
+		}
+	})
+}
