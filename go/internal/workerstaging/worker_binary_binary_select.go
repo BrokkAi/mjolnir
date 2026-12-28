@@ -193,29 +193,34 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 // answers with a platform Mjolnir does not support, is not a worker-source
 // problem and is left to the launch to report.
 func WorkerSourceProblem(template core.TargetTemplate, executor core.CommandExecutor) (string, bool) {
-	if ReleaseImageSuppliesWorker(template) {
-		return "", false
+	if err := workerSourceProblem(template, executor); err != nil {
+		return err.Error(), true
 	}
+	return "", false
+}
+
+func workerSourceProblem(template core.TargetTemplate, executor core.CommandExecutor) (err error) {
+	if ReleaseImageSuppliesWorker(template) {
+		return nil
+	}
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel(&err)
 	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
 		platform, err := sshPlatformProbe(executor, sshBare)
 		if err != nil {
-			return "", false
+			return nil
 		}
-		if _, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os)); err != nil {
-			return err.Error(), true
-		}
-		return "", false
+		_, err = workerBinaryForArch(ctx, platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
+		return err
 	}
 	requirement := workerRequirementForTemplate(template)
-	failure, failed := "", false
 	for _, arch := range PreflightArchitectures(template) {
-		if _, err := WorkerBinaryForArch(arch, requirement); err != nil {
-			failure, failed = err.Error(), true
-			continue
+		_, err = workerBinaryForArch(ctx, arch, requirement)
+		if err == nil || ctx.Err() != nil {
+			break
 		}
-		return "", false
 	}
-	return failure, failed
+	return err
 }
 
 // SSHWorkerPrerequisite is the worker an existing SSH host needs, with the

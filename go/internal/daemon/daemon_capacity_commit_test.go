@@ -27,6 +27,7 @@ func newCapacityCommitFixture(t *testing.T, phase core.SessionState) *capacityCo
 
 func configuredCapacityCommitFixture(t *testing.T, phase core.SessionState, configure func(*core.Config, *core.SessionRecord)) *capacityCommitFixture {
 	t.Helper()
+	supplyLaunchWorker(t)
 	installIsolatedWriter(t)
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(t.TempDir(), "profile"))

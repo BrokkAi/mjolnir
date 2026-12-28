@@ -757,6 +757,7 @@ func TestSpawnOrchestratorChecksDestinationAndDoesNotSaveRejectedProjects(t *tes
 	if !inIsolatedParkedTest(t) {
 		return
 	}
+	supplyLaunchWorker(t)
 	installIsolatedWriter(t)
 	ctx, cancel := context.WithTimeout(t.Context(), suspendTestBound)
 	defer cancel()

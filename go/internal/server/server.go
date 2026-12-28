@@ -97,11 +97,10 @@ const (
 // that can no longer authenticate has nothing left to belong to.
 func DefaultSessionTTL() time.Duration { return defaultSessionTTL }
 
-// WorkerSourceCheck answers, for a target id and an optional second argument
-// (the profile's harness kind), why no worker binary could serve a session
-// there; nil when one could. It blocks (a bare SSH host is asked its
-// platform), so callers run it off the request goroutine.
-type WorkerSourceCheck func(targetID string, harness *string) *string
+// WorkerSourceCheck returns the reason a target and optional bundle have
+// no available worker, or nil. A bare SSH host is asked its platform, so
+// callers run the check off the request goroutine.
+type WorkerSourceCheck func(targetID string, bundleID *string) *string
 
 // ServerRequests are the action requests forwarded to the daemon admission
 // supervisor.

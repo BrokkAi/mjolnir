@@ -134,6 +134,39 @@ func (p *LaunchProject) changed() error {
 	return core.RefusalPreconditionf("Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(p.BundleID))
 }
 
+// AdmittedBundleImages keeps the accepted assignments for provisioning if
+// the settings write that would publish them could not be confirmed.
+func (p *LaunchProject) AdmittedBundleImages(projectNotice *l10n.Message) map[string]string {
+	if p == nil || projectNotice == nil {
+		return nil
+	}
+	return maps.Clone(p.Config.Images.Bundles[p.BundleID])
+}
+
+// ApplyAdmittedBundleImages fills gaps in the create controller's private
+// settings. A newer assignment for a platform still takes precedence.
+func (c *Controller) ApplyAdmittedBundleImages(sessionID string, images map[string]string) {
+	if len(images) == 0 {
+		return
+	}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.Project == nil {
+		return
+	}
+	id := session.BundleID
+	// SessionImage ignores assignments for unknown projects. The canonical
+	// ID may still exist only in the catalog after an alias consolidation.
+	if _, known := c.Config.Bundles[id]; !known {
+		c.Config.ReplaceBundle(id, session.Project.Bundle)
+	}
+	if c.Config.Images.Bundles == nil {
+		c.Config.Images.Bundles = make(map[string]map[string]string)
+	}
+	merged := maps.Clone(images)
+	maps.Copy(merged, c.Config.Images.Bundles[id])
+	c.Config.Images.Bundles[id] = merged
+}
+
 // Apply preserves unrelated settings saved while discovery was running.
 // An identical launch may already have installed exactly this edit.
 func (p *LaunchProject) Apply(config *core.Config) (bool, error) {

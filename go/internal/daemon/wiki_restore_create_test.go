@@ -30,6 +30,7 @@ import (
 // before it is saved.
 func restoreFixture(t *testing.T, configure func(config *core.Config, remote string)) (string, string, *RuntimeState) {
 	t.Helper()
+	supplyLaunchWorker(t)
 	installIsolatedWriter(t)
 	project, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

@@ -265,12 +265,27 @@ func TestLaunchProjectAdmissionWarnsOnlyAfterCommittedSettingsFailure(t *testing
 	}
 	installIsolatedWriter(t)
 	config := registrationConfig()
-	delete(config.Bundles, "project")
+	const platform, image = "linux/amd64", "example/custom:latest"
+	target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+	target.ContainerTemplate.Platform = ctlStr(platform)
+	config.Targets["podman"] = target
+	sources := []string{"https://github.com/org/discovered.git"}
+	initial, err := PrepareLaunchProject(config, sources, true)
+	requireNoError(t, err)
+	const canonical = "original"
+	_, err = store.StoreCatalogProject(canonical, &initial.Project, true)
+	requireNoError(t, err)
+	config = initial.Config
+	alias := initial.BundleID
+	config.Images.Bundles = map[string]map[string]string{alias: {platform: image}}
 	requireNoError(t, config.SaveTo(core.ConfigPath()))
 	original, err := core.ConfigLoad()
 	requireNoError(t, err)
-	p, err := PrepareLaunchProject(original, []string{"https://github.com/org/discovered.git"}, true)
+	p, err := PrepareLaunchProject(original, sources, true)
 	requireNoError(t, err)
+	if p.BundleID != canonical || p.Config.Images.Bundles[canonical][platform] != image {
+		t.Fatal("expected admission to consolidate the alias image")
+	}
 	session := sampleSessionRecord(t, core.SessionStateStopped, nil)
 	session.LastProfile, session.TargetTemplateID = "codex", "podman"
 	session.BundleID, session.Project = p.BundleID, &p.Project
@@ -286,11 +301,12 @@ func TestLaunchProjectAdmissionWarnsOnlyAfterCommittedSettingsFailure(t *testing
 	if notice == nil || notice.In(l10n.For("en")) != want {
 		t.Fatalf("settings warning = %v", notice)
 	}
+	images := p.AdmittedBundleImages(notice)
 	requireNoError(t, config.SaveTo(core.ConfigPath()))
-	notice, err = admitLaunchProject(p, &session, func(store.RegisterProject) (bool, error) { return false, nil })
+	replayNotice, err := admitLaunchProject(p, &session, func(store.RegisterProject) (bool, error) { return false, nil })
 	requireNoError(t, err)
-	if notice != nil {
-		t.Fatalf("warning repeated on replay: %v", notice)
+	if replayNotice != nil || p.AdmittedBundleImages(replayNotice) != nil {
+		t.Fatalf("warning repeated on replay: %v", replayNotice)
 	}
 	durable, err := store.LoadState()
 	requireNoError(t, err)
@@ -299,5 +315,24 @@ func TestLaunchProjectAdmissionWarnsOnlyAfterCommittedSettingsFailure(t *testing
 	requireNoError(t, err)
 	if !ok || saved.BundleID != p.BundleID || durable.Sessions.Len() != 1 || len(catalog.Projects) != 1 || catalog.Projects[0].BundleID != p.BundleID {
 		t.Fatal("expected the original session and its catalog entry")
+	}
+
+	// The create lifecycle reloads the controller after registration.
+	loaded, err := ControllerLoad()
+	requireNoError(t, err)
+	if loaded.Config.Images.Bundles[alias][platform] != image || len(loaded.Config.Images.Bundles[canonical]) != 0 {
+		t.Fatalf("expected the saved image only under the alias, got %v", loaded.Config.Images.Bundles)
+	}
+	loaded.ApplyAdmittedBundleImages(saved.ID, images)
+	resolved, err := SessionTarget(&loaded.Config, saved.BundleID, saved.TargetTemplateID, &core.ProcessExecutor{})
+	requireNoError(t, err)
+	if got := resolved.Container().Image; got != image {
+		t.Fatalf("provisioning %q selected image %q, want admitted alias image %q", saved.BundleID, got, image)
+	}
+	const newer = "example/updated:latest"
+	loaded.Config.Images.Bundles[canonical][platform] = newer
+	loaded.ApplyAdmittedBundleImages(saved.ID, images)
+	if loaded.Config.Images.Bundles[canonical][platform] != newer || images[platform] != image || p.Config.Images.Bundles[canonical][platform] != image {
+		t.Fatal("provisioning changed a newer assignment or the admitted project")
 	}
 }

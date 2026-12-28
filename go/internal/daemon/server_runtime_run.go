@@ -26,7 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Logs how long each web viewer startup step took, and the total so far.
@@ -215,15 +214,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		if bundleID != nil {
 			bundle = *bundleID
 		}
-		template, err := controller.SessionTarget(&loaded.Config, bundle, targetID, core.ProcessExecutor{})
-		if err != nil {
-			return nil
-		}
-		problem, found := workerstaging.WorkerSourceProblem(template, core.ProcessExecutor{})
-		if !found {
-			return nil
-		}
-		return &problem
+		return loaded.CheckLaunchWorkerSource(targetID, bundle, core.ProcessExecutor{})
 	})
 	imageBuilds := options.ImageBuilds
 	loopbackOptions := options

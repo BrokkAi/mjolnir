@@ -479,6 +479,19 @@ func SessionTarget(config *core.Config, bundleID string, targetID string, execut
 	return config.SessionTarget(&bundleID, targetID, platform)
 }
 
+// CheckLaunchWorkerSource reports a known worker shortage for the project's
+// effective image. An unreachable host is left to provisioning to diagnose.
+func (c *Controller) CheckLaunchWorkerSource(targetID, bundleID string, executor core.CommandExecutor) *string {
+	template, err := SessionTarget(&c.Config, bundleID, targetID, executor)
+	if err != nil {
+		return nil
+	}
+	if problem, found := workerstaging.WorkerSourceProblem(template, executor); found {
+		return &problem
+	}
+	return nil
+}
+
 func backendTarget(template core.TargetTemplate, allocation core.SessionResourceAllocation, overrides containerOverrides) (core.TargetsTargetTemplate, error) {
 	switch template := template.(type) {
 	case core.TargetTemplateLocalBare:

@@ -554,6 +554,10 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 	}
 	switch typed := action.(type) {
 	case ControllerActionNew:
+		if typed.DirectoryLaunch && typed.BundleID == "" && typed.ProjectDirectory != nil {
+			// The daemon checks the worker once it knows the project's image.
+			return nil
+		}
 		id := typed.BundleID
 		bundleID = &id
 	case ControllerActionResume:
@@ -574,11 +578,16 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 		return apiErrorControllerUnavailable()
 	}
 	if problem != nil {
-		return apiErrorBadRequestf(
-			"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
-			target, *problem)
+		return apiErrorFromCallerRefusal(WorkerSourceRefusal(target, *problem))
 	}
 	return nil
+}
+
+// WorkerSourceRefusal reports the same failure before or after project discovery.
+func WorkerSourceRefusal(target, problem string) core.Refusal {
+	return core.RefusalUnusablef(
+		"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
+		target, problem)
 }
 
 // restartRefusal is why a session without the Restart capability cannot take
