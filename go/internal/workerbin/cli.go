@@ -702,7 +702,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("holder", "Print the pid of the worker holding a root's lock, or nothing", true,
 			func(flags *pflag.FlagSet) { path(flags, &holder.root, "root", "") },
 			func() workerCommand { return holder }),
-		leaf("probe", "Print a root's startup and exit records and the pid of the worker holding its lock, read while no worker can change them", true,
+		leaf("probe", "Print a root's startup and exit records and the pid of the worker holding its lock, as one look at the root", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &probe.root, "root", "")
 				text(flags, &probe.startupName, "startup_name", "")

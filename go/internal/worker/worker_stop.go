@@ -30,9 +30,11 @@
 //     `alive`; `holder` prints the holder's pid, or nothing when no worker
 //     holds the lock; `stop` prints nothing; `probe` prints one JSON line,
 //     `{"startup":<record>,"exit":<record>,"pids":[<holder pid>]}`, each
-//     record as the worker wrote it or null, read under the lock's shared
-//     side when no worker holds it, and `pids` empty then; status 0 is
-//     success and any other status is a failure.
+//     record as the worker wrote it or null: read under the lock's shared
+//     side when no worker holds it, with `pids` empty; read while the same
+//     holder kept the lock and its startup record when one does; and with
+//     `pids` empty when there is no lock file; status 0 is success and any
+//     other status is a failure.
 //   - Never change an existing control subcommand's arguments. New behavior
 //     is a new subcommand, which the same `--help` probe detects.
 //   - `--help` exits 0 on each of these subcommands. That is how a build

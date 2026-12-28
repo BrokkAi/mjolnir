@@ -1026,10 +1026,13 @@ func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.Targe
 // The probe script prints exactly this document: the worker's own startup
 // and exit records, inserted unchanged, and the live processes for its
 // root. All three facts come from one command, because on a container or
-// SSH target every probe costs a round trip. They are one look under the
-// root's lock, except from a root whose binaries predate `worker probe`:
-// there a second document holds the records read again after the
-// processes, and parseWorkerProbe applies it.
+// SSH target every probe costs a round trip. `worker probe` takes them in
+// one look: with the root's lock free, the records read under it; with the
+// lock held, the holder's pid and records it had throughout the read; with
+// no lock file, records no worker taking the lock wrote (runProbe). A root
+// whose binaries predate `worker probe` is read without the lock: there a
+// second document holds the records read again after the processes, and
+// parseWorkerProbe applies it.
 type WorkerProbe struct {
 	// Startup is `worker-startup.json`, when the worker wrote one.
 	Startup *WorkerStartupRecord `json:"startup"`

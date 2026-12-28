@@ -154,13 +154,14 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 }
 
 // readRootRecords reads a root's startup and exit records as the worker
-// wrote them; a missing or empty record is null.
+// wrote them; a missing or empty record is null. When only the exit record
+// fails, the startup record read is still returned with the error.
 func readRootRecords(root, startupName, exitName string) (startup, exit json.RawMessage, err error) {
 	if startup, err = readRootRecord(root, startupName); err != nil {
 		return nil, nil, err
 	}
 	if exit, err = readRootRecord(root, exitName); err != nil {
-		return nil, nil, err
+		return startup, nil, err
 	}
 	return startup, exit, nil
 }

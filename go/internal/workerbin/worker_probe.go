@@ -1,6 +1,7 @@
 package workerbin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 
@@ -9,13 +10,20 @@ import (
 
 // runProbe is `worker probe`, the POSIX worker probe's one observation of a
 // root (worker_stop.go has the contract). A worker writes its records only
-// while it holds the root's lock, and its exit record before it lets go,
-// so the records read under the probe's shared lock are a finished launch's
-// last ones. While a worker holds the lock, the records are its progress
-// and its pid is the holder's.
+// while it holds the root's lock, and its exit record before it lets go.
 //
-// Each look that the root changed under ends in another look. That repeats
-// only while the lock keeps changing hands, so it needs no limit.
+//   - Lock free: the records are read under the probe's shared lock, so they
+//     are a finished launch's last ones.
+//   - No lock file: a worker older than the lock writes its records without
+//     one. They are reported only if no lock appeared while they were read.
+//   - Lock held: the records are the holder's progress, with its pid, only if
+//     the same holder held the lock, and its startup record was unchanged,
+//     from before the read to after it. Its exit record is written in place
+//     over a reservation, so one that is not JSON yet is no record.
+//
+// A read error counts only once the look it belongs to holds: a look that
+// the root changed under is discarded with its error and taken again. That
+// repeats only while the root keeps changing, so it needs no limit.
 //
 // The document has no "holder" field: that field means a Windows probe to
 // its readers.
@@ -24,26 +32,12 @@ func runProbe(command workerCommandProbe) error {
 		startup, exit json.RawMessage
 		err           error
 	}
-	// liveRecords reads records a worker may be writing: its exit record is
-	// written in place over a reservation, so it can be read half written,
-	// and a half-written record is no record yet.
-	liveRecords := func() (records, error) {
-		startup, err := readRootRecord(command.root, command.startupName)
-		if err != nil {
-			return records{}, err
-		}
-		exit, err := readRootRecord(command.root, command.exitName)
-		var invalid invalidRootRecord
-		if errors.As(err, &invalid) {
-			exit, err = json.RawMessage("null"), nil
-		}
-		return records{startup: startup, exit: exit}, err
+	read := func() records {
+		startup, exit, err := readRootRecords(command.root, command.startupName, command.exitName)
+		return records{startup: startup, exit: exit, err: err}
 	}
 	for {
-		observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() records {
-			startup, exit, err := readRootRecords(command.root, command.startupName, command.exitName)
-			return records{startup: startup, exit: exit, err: err}
-		})
+		observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, read)
 		if err != nil {
 			return err
 		}
@@ -53,12 +47,7 @@ func runProbe(command workerCommandProbe) error {
 		case worker.RootLockUnlocked:
 			found = observed.Value
 		case worker.RootLockMissing:
-			// A worker older than the lock writes its records without
-			// one. They are its records only if no worker has created the
-			// lock since: one that has may be starting.
-			if found, err = liveRecords(); err != nil {
-				return err
-			}
+			found = read()
 			again, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() struct{} { return struct{}{} })
 			if err != nil {
 				return err
@@ -74,17 +63,23 @@ func runProbe(command workerCommandProbe) error {
 			if !held {
 				continue
 			}
-			if found, err = liveRecords(); err != nil {
-				return err
-			}
-			// The records are this holder's only if it still holds the
-			// lock now that they are read.
+			found = read()
+			startupAfter, startupAfterErr := readRootRecord(command.root, command.startupName)
 			after, afterBirth, held, err := worker.HolderIdentity(command.root)
 			if err != nil {
 				return err
 			}
 			if !held || after != pid || afterBirth != birth {
 				continue
+			}
+			if found.startup != nil && startupAfterErr == nil && !bytes.Equal(found.startup, startupAfter) {
+				continue
+			}
+			if found.err == nil {
+				found.err = startupAfterErr
+			}
+			if found.startup != nil && errors.Is(found.err, invalidRootRecord(command.exitName)) {
+				found.exit, found.err = json.RawMessage("null"), nil
 			}
 			pids = append(pids, pid)
 		default:

@@ -129,81 +129,240 @@ func TestProbingARootWithoutALockReportsALegacyWorkersRecords(t *testing.T) {
 	}
 }
 
-// The probe reports a holder's pid with that holder's records only. The
-// startup record is a FIFO, so the probe's read of it waits while the test
-// replaces the holder: the worker that held the lock when the probe named
-// its pid exits, and another takes the lock and writes its records.
-func TestProbingARootWhoseHolderChangesDuringTheReadReportsTheNewHolder(t *testing.T) {
+// probeDocument is what `worker probe` printed.
+type probeDocument struct {
+	Startup *struct {
+		LaunchID string `json:"launch_id"`
+		Step     string `json:"step"`
+	} `json:"startup"`
+	Exit *struct {
+		Reason string `json:"reason"`
+	} `json:"exit"`
+	Pids []int `json:"pids"`
+}
+
+// runningProbe is `worker probe` started on a root with the fenced record
+// names, which keeps the records apart from the holder's identity record.
+type runningProbe struct {
+	command        *exec.Cmd
+	stdout, stderr bytes.Buffer
+}
+
+func startProbe(t *testing.T, root string) *runningProbe {
+	t.Helper()
+	probe := &runningProbe{command: exec.Command(workerExecutable, "worker", "probe",
+		"--startup-name", core.FencedWorkerStartupFile, "--exit-name", core.FencedWorkerExitFile, "--root", root)}
+	probe.command.Stdout, probe.command.Stderr = &probe.stdout, &probe.stderr
+	if err := probe.command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = probe.command.Process.Kill() })
+	return probe
+}
+
+// awaitRead returns the write end of the FIFO at path once the probe opens
+// it to read, which it then waits on.
+func (p *runningProbe) awaitRead(t *testing.T, path string) *os.File {
+	t.Helper()
+	opened := make(chan *os.File, 1)
+	go func() {
+		if fifo, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			opened <- fifo
+		}
+	}()
+	select {
+	case fifo := <-opened:
+		return fifo
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the probe never read %s: %s", path, p.stderr.String())
+		return nil
+	}
+}
+
+// finish waits for the probe: its document, or nil when it failed.
+func (p *runningProbe) finish(t *testing.T) *probeDocument {
+	t.Helper()
+	if err := p.command.Wait(); err != nil {
+		return nil
+	}
+	var found probeDocument
+	if err := json.Unmarshal(p.stdout.Bytes(), &found); err != nil {
+		t.Fatalf("%v: %s", err, p.stdout.String())
+	}
+	return &found
+}
+
+func probeRoot(t *testing.T) string {
+	t.Helper()
 	root := filepath.Join(t.TempDir(), stopTestSession)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first := cooperativeLockHolder(t, root)
-	cleanup(t, []int{first.Process.Pid}, nil)
-	waitFor(t, filepath.Join(root, "ready"))
-	recordWorker(t, root, first.Process.Pid, processBirth(t, first.Process.Pid))
-	startup := filepath.Join(root, core.FencedWorkerStartupFile)
-	if err := syscall.Mkfifo(startup, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var stdout, stderr bytes.Buffer
-	probe := exec.Command(workerExecutable, "worker", "probe", "--startup-name", core.FencedWorkerStartupFile,
-		"--exit-name", core.FencedWorkerExitFile, "--root", root)
-	probe.Stdout, probe.Stderr = &stdout, &stderr
-	if err := probe.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = probe.Process.Kill() })
-	opened := make(chan *os.File, 1)
-	go func() {
-		// Opening a FIFO to write waits for its reader: the probe.
-		if fifo, err := os.OpenFile(startup, os.O_WRONLY, 0); err == nil {
-			opened <- fifo
-		}
-	}()
-	var fifo *os.File
-	select {
-	case fifo = <-opened:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the probe never read the startup record: %s", stderr.String())
-	}
+	return root
+}
 
-	_ = syscall.Kill(-first.Process.Pid, syscall.SIGKILL)
-	_ = first.Wait()
-	if err := os.Remove(filepath.Join(root, "ready")); err != nil {
+// takeRoot starts a process that holds the root's lock as a worker does and
+// records its identity as the worker's.
+func takeRoot(t *testing.T, root string) *exec.Cmd {
+	t.Helper()
+	if err := os.Remove(filepath.Join(root, "ready")); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	second := cooperativeLockHolder(t, root)
-	cleanup(t, []int{second.Process.Pid}, nil)
+	holder := cooperativeLockHolder(t, root)
+	cleanup(t, []int{holder.Process.Pid}, nil)
 	waitFor(t, filepath.Join(root, "ready"))
-	recordWorker(t, root, second.Process.Pid, processBirth(t, second.Process.Pid))
-	record := []byte(`{"launch_id":"b","step":"serving"}`)
-	if err := os.WriteFile(startup+".new", record, 0o600); err != nil {
+	recordWorker(t, root, holder.Process.Pid, processBirth(t, holder.Process.Pid))
+	return holder
+}
+
+func leaveRoot(holder *exec.Cmd) {
+	_ = syscall.Kill(-holder.Process.Pid, syscall.SIGKILL)
+	_ = holder.Wait()
+}
+
+// replaceRecord writes a record whole, as a worker does.
+func replaceRecord(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path+".new", []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(startup+".new", startup); err != nil {
+	if err := os.Rename(path+".new", path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fifo.Write(record); err != nil {
+}
+
+func deliver(t *testing.T, fifo *os.File, body string) {
+	t.Helper()
+	if _, err := fifo.WriteString(body); err != nil {
 		t.Fatal(err)
 	}
 	if err := fifo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := probe.Wait(); err != nil {
-		t.Fatalf("probe: %v: %s", err, stderr.String())
-	}
+}
 
-	var found struct {
-		Startup struct {
-			LaunchID string `json:"launch_id"`
-		} `json:"startup"`
-		Pids []int `json:"pids"`
+// An exit record that is not JSON fails the probe, unless the worker that
+// holds the lock may still be writing it in place over its reservation;
+// then it is no record yet.
+func TestProbingAMalformedExitRecordFailsUnlessItsWorkerIsWritingIt(t *testing.T) {
+	for name, held := range map[string]func(t *testing.T, root string) int{
+		"free lock": func(t *testing.T, root string) int {
+			if err := os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return -1
+		},
+		"no lock":   func(*testing.T, string) int { return -1 },
+		"held lock": func(t *testing.T, root string) int { return takeRoot(t, root).Process.Pid },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := probeRoot(t)
+			pid := held(t, root)
+			replaceRecord(t, filepath.Join(root, core.FencedWorkerStartupFile), `{"launch_id":"a","step":"serving"}`)
+			replaceRecord(t, filepath.Join(root, core.FencedWorkerExitFile), `{"reason":"half wri`)
+
+			found := startProbe(t, root).finish(t)
+			switch {
+			case pid < 0 && found != nil:
+				t.Fatalf("a settled malformed exit record was reported as %+v", found)
+			case pid >= 0 && (found == nil || found.Exit != nil || len(found.Pids) != 1 || found.Pids[0] != pid):
+				t.Fatalf("want the holder %d with no exit record yet; got %+v", pid, found)
+			}
+		})
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &found); err != nil {
-		t.Fatalf("%v: %s", err, stdout.String())
-	}
-	if len(found.Pids) != 1 || found.Pids[0] != second.Process.Pid || found.Startup.LaunchID != "b" {
-		t.Fatalf("want launch b with pid %d; got %s", second.Process.Pid, stdout.String())
+}
+
+// The probe reports one holder's pid with records that holder had at one
+// moment. A record is a FIFO, so the probe's read of it waits while the
+// test changes the root, then sees what the FIFO delivers.
+func TestProbingARootThatChangesDuringTheReadReportsOneObservation(t *testing.T) {
+	startupFile := func(root string) string { return filepath.Join(root, core.FencedWorkerStartupFile) }
+	exitFile := func(root string) string { return filepath.Join(root, core.FencedWorkerExitFile) }
+	for name, test := range map[string]struct {
+		// prepare readies the root; it returns the holder, if any, and the
+		// record that is a FIFO.
+		prepare func(t *testing.T, root string) (*exec.Cmd, string)
+		// during runs while the probe waits on the FIFO, after which the
+		// FIFO delivers what it returns.
+		during func(t *testing.T, root string, holder *exec.Cmd) (*exec.Cmd, string)
+		// fails is whether the probe must fail; else it reports holder,
+		// launch and step, and whether it found an exit record.
+		fails             bool
+		launch, step      string
+		exit, reportsHeld bool
+	}{
+		"the holder is replaced": {
+			prepare: func(t *testing.T, root string) (*exec.Cmd, string) { return takeRoot(t, root), startupFile(root) },
+			during: func(t *testing.T, root string, holder *exec.Cmd) (*exec.Cmd, string) {
+				leaveRoot(holder)
+				next := takeRoot(t, root)
+				replaceRecord(t, startupFile(root), `{"launch_id":"b","step":"serving"}`)
+				return next, `{"launch_id":`
+			},
+			launch: "b", step: "serving", reportsHeld: true,
+		},
+		"the holder stays and its startup record is invalid": {
+			prepare: func(t *testing.T, root string) (*exec.Cmd, string) { return takeRoot(t, root), startupFile(root) },
+			during: func(t *testing.T, root string, holder *exec.Cmd) (*exec.Cmd, string) {
+				replaceRecord(t, startupFile(root), `{"launch_id":`)
+				return holder, `{"launch_id":`
+			},
+			fails: true,
+		},
+		"a lock appears and is free": {
+			prepare: func(t *testing.T, root string) (*exec.Cmd, string) { return nil, startupFile(root) },
+			during: func(t *testing.T, root string, _ *exec.Cmd) (*exec.Cmd, string) {
+				if err := os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				replaceRecord(t, startupFile(root), `{"launch_id":"b","step":"serving"}`)
+				return nil, `{"launch_id":`
+			},
+			launch: "b", step: "serving",
+		},
+		"the holder records a step and its exit": {
+			prepare: func(t *testing.T, root string) (*exec.Cmd, string) {
+				holder := takeRoot(t, root)
+				replaceRecord(t, startupFile(root), `{"launch_id":"a","step":"durable-relay"}`)
+				return holder, exitFile(root)
+			},
+			during: func(t *testing.T, root string, holder *exec.Cmd) (*exec.Cmd, string) {
+				replaceRecord(t, startupFile(root), `{"launch_id":"a","step":"checkout-quiescence"}`)
+				replaceRecord(t, exitFile(root), `{"launch_id":"a","reason":"refused"}`)
+				return holder, `{"launch_id":"a","reason":"refused"}`
+			},
+			launch: "a", step: "checkout-quiescence", exit: true, reportsHeld: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := probeRoot(t)
+			holder, gated := test.prepare(t, root)
+			if err := syscall.Mkfifo(gated, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			probe := startProbe(t, root)
+			fifo := probe.awaitRead(t, gated)
+			holder, delivered := test.during(t, root, holder)
+			deliver(t, fifo, delivered)
+			found := probe.finish(t)
+
+			if test.fails {
+				if found != nil {
+					t.Fatalf("a stable invalid record was reported as %+v", found)
+				}
+				return
+			}
+			if found == nil || found.Startup == nil {
+				t.Fatalf("the probe failed: %s", probe.stderr.String())
+			}
+			var pids []int
+			if test.reportsHeld {
+				pids = []int{holder.Process.Pid}
+			}
+			if found.Startup.LaunchID != test.launch || found.Startup.Step != test.step || (found.Exit != nil) != test.exit ||
+				fmt.Sprint(found.Pids) != fmt.Sprint(append([]int{}, pids...)) {
+				t.Fatalf("want launch %q at %q, exit %v, pids %v; got %s", test.launch, test.step, test.exit, pids, probe.stdout.String())
+			}
+		})
 	}
 }
