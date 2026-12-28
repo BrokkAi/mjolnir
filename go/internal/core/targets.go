@@ -1584,6 +1584,21 @@ type CommandExecutor interface {
 	PauseDeadline() *DeadlinePause
 }
 
+// SessionNoticeReporter keeps notices available after an operation finishes.
+type SessionNoticeReporter interface {
+	NotifySessionNotice(notice string)
+}
+
+// NotifySessionNotice reports a lasting warning. Executors without a session
+// feed use their ordinary notice output.
+func NotifySessionNotice(executor CommandExecutor, notice string) {
+	if reporter, ok := executor.(SessionNoticeReporter); ok {
+		reporter.NotifySessionNotice(notice)
+		return
+	}
+	executor.NotifyNotice(notice)
+}
+
 // CommandExecutorContext shares the executor cancellation and deadline with context-based work.
 func CommandExecutorContext(parent context.Context, executor CommandExecutor, purpose string) (context.Context, func(*error)) {
 	return commandExecutorContext(parent, executor, purpose, true)
@@ -1836,6 +1851,10 @@ func (w *WithoutDeadline) StageStarted(stage ProvisionStage)  { w.executor.Stage
 func (w *WithoutDeadline) StageFinished(stage ProvisionStage) { w.executor.StageFinished(stage) }
 func (w *WithoutDeadline) NotifyNotice(notice string)         { w.executor.NotifyNotice(notice) }
 
+func (w *WithoutDeadline) NotifySessionNotice(notice string) {
+	NotifySessionNotice(w.executor, notice)
+}
+
 func (w *WithoutDeadline) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
 func (w *WithoutDeadline) ReserveMoveDestination()                                {}
 
@@ -1925,6 +1944,10 @@ func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageSta
 func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
 func (v *ShutdownOnly) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
 
+func (v *ShutdownOnly) NotifySessionNotice(notice string) {
+	NotifySessionNotice(v.executor, notice)
+}
+
 func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
 }
@@ -1999,6 +2022,10 @@ func (v *CleanupTimeout) PauseDeadline() *DeadlinePause { return v.executor.Paus
 func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
 func (v *CleanupTimeout) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+
+func (v *CleanupTimeout) NotifySessionNotice(notice string) {
+	NotifySessionNotice(v.executor, notice)
+}
 
 func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)

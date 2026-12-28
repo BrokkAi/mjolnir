@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -296,21 +297,9 @@ func TestRetainedMoveCleanupReportsPrivateCacheFailure(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	root := t.TempDir()
-	const diagnostic = "private-cache-diagnostic"
-	core.InstallScriptOnlyFake(root, "mbx", `[ "$1" = --version ] && exit 0
-echo `+diagnostic+` >&2
-exit 1
-`)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Cleanup(buildcache.EnableForTest())
+	source := cacheFailureSession(t, "moved-session")
+	root := source.ManagedWorktree.SourceRepository
 	state := testRuntimeState(t)
-	source := runtimeTestSession("moved-session", core.DefaultWorkspaceID, core.SessionStateStopped)
-	source.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "old", source.ID)}
-	clone := filepath.Join(root, ".mj", "clones", source.ID)
-	requireNoError(t, os.MkdirAll(clone, 0700))
-	source.ProjectDirectory = &clone
-	source.ManagedWorktree = &core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: root, SourceRepository: root, WorktreeRoot: clone, Branch: "main", Target: core.ManagedWorktreeTargetLocal{}}
 	requireNoError(t, store.SaveSession(&source))
 	env, err := store.SessionEnvironment(source.ID)
 	requireNoError(t, err)
@@ -336,5 +325,75 @@ exit 1
 	if len(remaining) != 0 {
 		t.Fatal("source still retained")
 	}
-	requirePrivateCacheWarning(t, state, source.ID, diagnostic)
+	requirePrivateCacheWarning(t, state, source.ID, cacheDiagnostic)
+}
+
+const cacheDiagnostic = "private-cache-diagnostic"
+
+func cacheFailureSession(t *testing.T, id string) core.SessionRecord {
+	t.Helper()
+	root := t.TempDir()
+
+	core.InstallScriptOnlyFake(root, "mbx", `[ "$1" = --version ] && exit 0
+echo `+cacheDiagnostic+` >&2
+exit 1
+`)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(buildcache.EnableForTest())
+
+	source := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
+	source.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "old", source.ID)}
+	clone := filepath.Join(root, ".mj", "clones", source.ID)
+	requireNoError(t, os.MkdirAll(clone, 0700))
+	source.ProjectDirectory = &clone
+	source.ManagedWorktree = &core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: root, SourceRepository: root, WorktreeRoot: clone, Branch: "main", Target: core.ManagedWorktreeTargetLocal{}}
+	return source
+}
+
+func TestRollbackRetainsPrivateCacheWarning(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	for _, kind := range []lifecycleKind{lifecycleKindResume, lifecycleKindMove} {
+		t.Run(kind.logLabel(), func(t *testing.T) {
+			session := cacheFailureSession(t, "rollback-"+kind.logLabel())
+			requireNoError(t, store.SaveSession(&session))
+			state := testRuntimeStateLoadingTheStore(t)
+			cause := errors.New("restore failed")
+			if kind == lifecycleKindMove {
+				cause = core.ErrOperationCancelled
+			}
+			result, err := state.startOrJoinLifecycle(t.Context(), session.ID, kind, func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				c, err := controller.ControllerLoad()
+				if err != nil {
+					return nil, err
+				}
+				source, err := store.SessionEnvironment(id)
+				if err != nil {
+					return nil, err
+				}
+				current := c.State.Sessions.GetMut(id)
+				previous := *current
+				current.State = core.SessionStateProvisioning
+				executor := newDaemonStageReportingExecutor(control.executor(), state, id)
+				executor.NotifyNotice("restoring checkout")
+				if kind == lifecycleKindMove {
+					if err := state.CancelLifecycleWithIntent(ctx, id); err != nil {
+						return nil, err
+					}
+				}
+				failure, err := c.RollbackFailedResume(ctx, id, &previous, source, true, cause, executor.ShutdownInterrupted(), executor.NotifySessionNotice)
+				return nil, errors.Join(failure, err)
+			})
+			requireNoError(t, err)
+			_, err = runtimeStateWaitLifecycleResult(t.Context(), result)
+			if err == nil || !strings.Contains(err.Error(), cause.Error()) {
+				t.Fatalf("rollback: %v", err)
+			}
+			if len(state.ActiveLifecycles()) != 0 {
+				t.Fatal("lifecycle still present")
+			}
+			requirePrivateCacheWarning(t, state, session.ID, cacheDiagnostic)
+		})
+	}
 }

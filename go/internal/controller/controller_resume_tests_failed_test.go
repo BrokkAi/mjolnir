@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -605,6 +606,32 @@ func TestFailedResumeProvisioningPreservesCheckpointAndProjectionLineage(t *test
 	failedRequireSameJSON(t, "durable projection", *loaded, expectedProjection)
 }
 
+type rollbackNoticeRecorder struct {
+	core.CommandExecutor
+	retained []string
+}
+
+func (r *rollbackNoticeRecorder) NotifySessionNotice(notice string) {
+	r.retained = append(r.retained, notice)
+}
+
+func TestRollbackNoticesThroughExecutorViews(t *testing.T) {
+	var progress noticeRecorder
+	recorder := rollbackNoticeRecorder{CommandExecutor: &progress}
+	view := core.NewWithoutDeadline(core.NewCleanupTimeout(core.NewShutdownOnly(&recorder), time.Second))
+	defer view.End()
+	cross := &crossHarnessProvisionExecutor[*core.WithoutDeadline]{inner: view, cancellation: t.Context()}
+	staged := newStagedExecutor(cross, core.ProvisionStage{Kind: core.ProvisionStageCloning})
+	defer staged.End()
+
+	core.NotifySessionNotice(&staged, "cleanup warning")
+	staged.NotifyNotice("progress")
+	core.NotifySessionNotice(&progress, "plain executor warning")
+	if !slices.Equal(recorder.retained, []string{"cleanup warning"}) || !slices.Equal(progress.notices, []string{"progress", "plain executor warning"}) {
+		t.Fatalf("retained=%q progress=%q", recorder.retained, progress.notices)
+	}
+}
+
 func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	mirrorCase, inChild := os.LookupEnv(failedRetiredWorktreeResumeChild)
 	if !inChild {
@@ -678,8 +705,9 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	requireNoError(t, err)
 
 	// The local mbx release runs through a POSIX shell.
-	var recorder noticeRecorder
-	executor.notice = recorder.NotifyNotice
+	var progress noticeRecorder
+	executor.notice = progress.NotifyNotice
+	recorder := rollbackNoticeRecorder{CommandExecutor: executor}
 	if runtime.GOOS != "windows" {
 		bin := t.TempDir()
 		core.InstallScriptOnlyFake(bin, "mbx", `#!/bin/sh
@@ -698,7 +726,7 @@ exit 1
 			"codex",
 			"local-bare",
 			store.SessionResumeOptions{},
-			executor,
+			&recorder,
 		)
 		return err
 	})
@@ -726,10 +754,10 @@ exit 1
 		if len(failures) != 1 || !strings.Contains(failures[0].Error, "rollback cache failure") {
 			t.Fatalf("expected failed mbx cleanup, got %+v", failures)
 		}
-		if !slices.ContainsFunc(recorder.notices, func(n string) bool {
+		if !slices.ContainsFunc(recorder.retained, func(n string) bool {
 			return strings.Contains(n, "rollback cache failure") && strings.Contains(n, "mj doctor")
 		}) {
-			t.Fatalf("Resume lost the mbx cleanup warning: notices = %q", recorder.notices)
+			t.Fatalf("Resume cleanup warning: retained=%q progress=%q", recorder.retained, progress.notices)
 		}
 	}
 }

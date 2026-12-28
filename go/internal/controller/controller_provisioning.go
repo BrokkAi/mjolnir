@@ -2137,6 +2137,10 @@ func (s *stagedExecutor[E]) NotifyNotice(notice string) {
 	s.inner.NotifyNotice(notice)
 }
 
+func (s *stagedExecutor[E]) NotifySessionNotice(notice string) {
+	core.NotifySessionNotice(s.inner, notice)
+}
+
 // Rust: `CommandExecutor::execute_with_stdin`.
 func (s *stagedExecutor[E]) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	staged := s.staged(command)

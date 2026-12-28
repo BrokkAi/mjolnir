@@ -1690,7 +1690,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		recreatedManagedWorktree,
 		resultErr,
 		preserveSourceOnShutdown,
-		executor.NotifyNotice,
+		func(notice string) { core.NotifySessionNotice(executor, notice) },
 	)
 	if err != nil {
 		return none, err
