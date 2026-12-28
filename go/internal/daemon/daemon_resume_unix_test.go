@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -383,7 +384,7 @@ func TestRollbackRetainsPrivateCacheWarning(t *testing.T) {
 						return nil, err
 					}
 				}
-				failure, err := c.RollbackFailedResume(ctx, id, &previous, source, true, cause, executor.ShutdownInterrupted(), executor.NotifySessionNotice)
+				failure, err := c.RollbackFailedResume(ctx, id, &previous, source, true, cause, executor.ShutdownInterrupted(), func(words l10n.Message) { core.NotifySessionNotice(&executor, words) })
 				return nil, errors.Join(failure, err)
 			})
 			requireNoError(t, err)
@@ -395,6 +396,92 @@ func TestRollbackRetainsPrivateCacheWarning(t *testing.T) {
 				t.Fatal("lifecycle still present")
 			}
 			requirePrivateCacheWarning(t, state, session.ID, cacheDiagnostic)
+		})
+	}
+}
+
+func TestKeptWorktreeNoticeSurvivesSessionRemoval(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for i, action := range []string{"delete", "archive", "lost", "retired", "startup"} {
+		t.Run(action, func(t *testing.T) {
+			id := fmt.Sprintf("%032x", i+1)
+			repository := controller.CommittedRepository(t)
+			session := controller.ManagedWorktreeSession(repository, id)
+			root := session.ManagedWorktree.WorktreeRoot
+			registration := store.TestGit(root, []string{"rev-parse", "--absolute-git-dir"})
+			locked := action == "archive" || action == "retired"
+			if locked {
+				store.TestGit(repository, []string{"worktree", "lock", root})
+			} else {
+				store.TestGit(repository, []string{"init", "--bare", filepath.Join(registration, "modules", "sub")})
+			}
+			resumeMust(t, os.RemoveAll(root))
+			session.Checkpoint = nil
+			switch action {
+			case "lost":
+				session.State = core.SessionStateLost
+			case "startup":
+				session.State = core.SessionStateDestroying
+			}
+			resumeSaveSession(t, &session)
+			if action == "retired" {
+				resumeMust(t, store.RetireTestHarness(id))
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			ctx := t.Context()
+			switch action {
+			case "archive":
+				resumeMust(t, state.archiveStoppedSession(ctx, resumeArchiveCandidate(t, id)))
+			case "lost":
+				state.discardLostSession(ctx, id)
+			case "startup":
+				skipped, err := state.recoverDestruction(ctx, id, nil)
+				resumeMust(t, err)
+				if skipped {
+					t.Fatal("startup skipped the interrupted destroy")
+				}
+			default:
+				resumeMust(t, state.ForceDestroySession(ctx, id, controller.BranchDispositionKeep))
+			}
+
+			stored, err := store.LoadState()
+			resumeMust(t, err)
+			retired, err := store.LoadRetiredHarnessSession(id)
+			resumeMust(t, err)
+			if stored.Sessions.ContainsKey(id) || retired != nil {
+				t.Fatal("session still present after teardown")
+			}
+			_, err = os.Stat(registration)
+			resumeMust(t, err)
+
+			var kept []surfaceNotice
+			state.notices.With(func(notices *[]surfaceNotice) {
+				for _, entry := range *notices {
+					if entry.notice.SessionID == id && strings.Contains(entry.notice.Text, "unpushed commits or stashes") {
+						kept = append(kept, entry)
+					}
+				}
+			})
+			if len(kept) != 1 {
+				t.Fatalf("want one notice about kept Git data, got %v", resumeNoticeTexts(state))
+			}
+			entry := kept[0]
+			text := entry.notice.Text
+			if entry.publicWords == nil || entry.publicWords.English() != text || strings.Contains(text, repository) {
+				t.Fatalf("expected the same public-safe notice on both surfaces, got %+v", entry)
+			}
+			fr := l10n.For("fr")
+			if translated := entry.notice.In(fr).Text; translated == text || translated != entry.publicWords.In(fr) {
+				t.Fatalf("expected matching French notices, got %q and %q", translated, entry.publicWords.In(fr))
+			}
+			if !strings.Contains(strings.ReplaceAll(text, ".mj/worktrees/"+id, ""), "worktrees/"+filepath.Base(registration)) ||
+				!strings.Contains(text, "git worktree remove .mj/worktrees/"+id) ||
+				strings.Contains(text, "git worktree unlock .mj/worktrees/"+id) != locked {
+				t.Fatalf("missing registration or incorrect cleanup instructions in %q", text)
+			}
 		})
 	}
 }

@@ -2139,8 +2139,8 @@ func (s *stagedExecutor[E]) NotifyNotice(notice l10n.Message) {
 	s.inner.NotifyNotice(notice)
 }
 
-func (s *stagedExecutor[E]) NotifySessionNotice(notice l10n.Message) {
-	core.NotifySessionNotice(s.inner, notice)
+func (s *stagedExecutor[E]) ReportSessionNotice(notice core.SessionNotice) {
+	notice.ReportTo(s.inner)
 }
 
 // Rust: `CommandExecutor::execute_with_stdin`.
