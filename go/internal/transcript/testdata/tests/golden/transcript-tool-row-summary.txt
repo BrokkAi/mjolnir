@@ -244,13 +244,67 @@ npx tsc
 === dotnet Windows executable (transcript row) ===
 dotnet.exe tool restore
 
-=== dotnet solution action deferred (transcript row) ===
+=== uppercase Windows wrapper (transcript row) ===
+MVNW.CMD test
+
+=== mixed-case Windows wrapper (transcript row) ===
+GradleW.BaT build
+
+=== case-sensitive Unix wrapper (transcript row) ===
+MVNW
+
+=== npx end of options (transcript row) ===
+npx tsc
+
+=== npx options after marker (transcript row) ===
+npx
+
+=== npx dynamic executable (transcript row) ===
+npx
+
+=== dotnet solution action (transcript row) ===
+dotnet sln add
+
+=== dotnet solution inspection (transcript row) ===
+dotnet sln list
+
+=== dotnet implicit solution (transcript row) ===
+dotnet sln list
+
+=== dotnet implicit solution action (transcript row) ===
+dotnet sln add
+
+=== dotnet Windows solution (transcript row) ===
+dotnet.exe sln list
+
+=== dotnet solution without action (transcript row) ===
 dotnet sln
 
-=== dotnet solution inspection deferred (transcript row) ===
+=== dotnet dynamic solution (transcript row) ===
 dotnet sln
 
-=== Ninja tool mode deferred (transcript row) ===
+=== dotnet dynamic action (transcript row) ===
+dotnet sln
+
+=== dotnet unknown solution option (transcript row) ===
+dotnet sln
+
+=== Ninja clean tool (transcript row) ===
+ninja -t clean
+
+=== Ninja targets tool (transcript row) ===
+ninja -t targets
+
+=== Ninja attached tool (transcript row) ===
+ninja -t clean
+
+=== Ninja dynamic tool (transcript row) ===
+ninja
+
+=== Ninja unknown option (transcript row) ===
+ninja
+
+=== Ninja unknown tool (transcript row) ===
 ninja
 
 === gh registered namespace (transcript row) ===
@@ -469,6 +523,9 @@ nice timeout git status
 
 === cached ssh summary (transcript row) ===
 ssh builder git status
+
+=== cached dotnet solution (transcript row) ===
+dotnet sln list
 
 === cached mj ec2 summary (transcript row) ===
 mj ec2 tune

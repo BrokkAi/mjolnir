@@ -47,7 +47,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 20
+const ToolSummaryVersion uint8 = 21
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -1016,6 +1016,18 @@ func launcherName(basename string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
 }
 
+// A launcher suffix signals Windows syntax on bare or relative names. An
+// absolute Unix path still identifies a case-sensitive command.
+func summaryLauncherName(executable, basename string) string {
+	if !path.IsAbs(executable) || windowsCommandPath(executable) {
+		lower := strings.ToLower(basename)
+		if stem := launcherName(lower); stem != lower && isSummaryExecutable(stem) {
+			return stem
+		}
+	}
+	return launcherName(basename)
+}
+
 func isShellInterpreterName(basename string) bool {
 	switch basename {
 	case "sh", "bash", "dash", "zsh":
@@ -1593,6 +1605,14 @@ func literalInvocationArguments(arguments []string) []invocationArgument {
 	return literals
 }
 
+// literalVerb never searches past an option or expansion for a later word.
+func literalVerb(arguments []invocationArgument, index int) string {
+	if index >= len(arguments) || !arguments[index].literal || strings.HasPrefix(arguments[index].value, "-") {
+		return ""
+	}
+	return arguments[index].value
+}
+
 func summarizeInvocationWithLiterals(executable string, arguments []invocationArgument, nesting int) (string, bool) {
 	// Both the shell reader and argv input already supply a literal name.
 	if executable == "" {
@@ -1610,8 +1630,7 @@ invocations:
 		}
 		// Display an executable containing spaces as one shell word.
 		words = append(words, strings.ReplaceAll(basename, " ", `\ `))
-		// Windows launchers use the same command grammar as their Unix names.
-		basename = launcherName(basename)
+		basename = summaryLauncherName(executable, basename)
 		if !isSummaryExecutable(basename) {
 			words = append(words, invocationFiles(basename, arguments)...)
 			break invocations
@@ -1636,7 +1655,22 @@ invocations:
 				index++
 				continue
 			}
-			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
+			if strings.HasPrefix(argument.value, "-") {
+				if basename == "npx" && argument.value == "--" {
+					if program := literalVerb(arguments, index+1); program != "" {
+						words = append(words, program)
+					}
+					break invocations
+				}
+				if tool, ok := strings.CutPrefix(argument.value, "-t"); basename == "ninja" && ok {
+					if tool == "" {
+						tool = literalVerb(arguments, index+1)
+					}
+					if tool == "clean" || tool == "targets" {
+						words = append(words, "-t", tool)
+					}
+					break invocations
+				}
 				if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, argument.value) {
 					firstVerb = argument.value
 					break
@@ -1706,6 +1740,18 @@ invocations:
 			continue
 		}
 		words = append(words, firstVerb)
+
+		if basename == "dotnet" && firstVerb == "sln" {
+			action := literalVerb(arguments, index+1)
+			switch strings.ToLower(path.Ext(action)) {
+			case ".sln", ".slnx":
+				action = literalVerb(arguments, index+2)
+			}
+			if action == "add" || action == "list" {
+				words = append(words, action)
+			}
+			break invocations
+		}
 
 		if allowsSecondVerb(basename, firstVerb) {
 			group := firstVerb
@@ -1855,7 +1901,6 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 	case "go", "go-dev":
 		return in("mod", "work", "tool")
 	case "dotnet":
-		// sln accepts an optional solution operand before its action (#1944).
 		return in("nuget", "tool", "workload", "new")
 	case "meson":
 		return firstVerb == "subprojects"
