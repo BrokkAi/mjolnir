@@ -3545,9 +3545,12 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 		return out, err
 	}
 	// Fetch all tags, including those no branch reaches.
-	fetch := []string{"fetch", "--no-write-fetch-head", "--no-recurse-submodules", "--tags", "origin"}
+	fetch := []string{"fetch", "--no-write-fetch-head", "--no-recurse-submodules", "--tags"}
 	var branch, head string
 	if !seedFromSource {
+		// Like clone, accept the recorded origin's shallow boundaries.
+		// Otherwise Git can skip refs with only a warning.
+		fetch = append(fetch, "--update-shallow")
 		// Newer Git may set origin/HEAD at fetch time. Use clone's
 		// selection rules below, even for an ambiguous detached tip.
 		fetch = append([]string{"-c", "remote.origin.followRemoteHEAD=never"}, fetch...)
@@ -3563,11 +3566,8 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 			if err != nil {
 				return err
 			}
-		} else {
-			if len(head) == 64 {
-				format = "sha256"
-			}
-			fetch = append(fetch, "+refs/heads/*:refs/remotes/origin/*", "HEAD")
+		} else if len(head) == 64 {
+			format = "sha256"
 		}
 		if objectFormat == "" {
 			// Only an empty, newly initialized repository can change format.
@@ -3582,6 +3582,10 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 		// Resolve a temporary remote's relative URL where Git normally does,
 		// keeping the configuration and all writes in the staging clone.
 		fetch = append([]string{"-C", checkout.SourceRepository, "--git-dir=" + joinOnManagedTarget(checkout.Target, staging, ".git")}, fetch...)
+	}
+	fetch = append(fetch, "origin")
+	if head != "" {
+		fetch = append(fetch, "+refs/heads/*:refs/remotes/origin/*", "HEAD")
 	}
 	if _, err := network(throughOrigin(fetch...), nil, "fetch managed clone history from origin"); err != nil {
 		if !seedFromSource {
@@ -3651,7 +3655,7 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 				return errors.New("invalid snapshot prerequisite object ID")
 			}
 		}
-		_, err := network(throughOrigin("fetch", "--no-write-fetch-head", "--no-tags", "--no-prune", "--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin", "origin"),
+		_, err := network(throughOrigin("fetch", "--update-shallow", "--no-write-fetch-head", "--no-tags", "--no-prune", "--no-prune-tags", "--refmap=", "--no-recurse-submodules", "--stdin", "origin"),
 			[]byte(strings.Join(optional, "\n")+"\n"), "fetch snapshot prerequisites")
 		return err
 	}

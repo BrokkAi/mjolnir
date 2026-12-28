@@ -586,7 +586,7 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 }
 
 func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
-	for _, name := range []string{"custom", "unborn", "dangling", "hidden HEAD", "hidden HEAD matching", "hidden branch", "detached matching", "detached unmatched", "sha256 explicit", "sha256 omitted", "sha256 empty omitted"} {
+	for _, name := range []string{"custom", "unborn", "dangling", "hidden HEAD", "hidden HEAD matching", "hidden branch", "detached matching", "detached unmatched", "sha256 explicit", "sha256 omitted", "sha256 empty omitted", "shallow"} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			source := filepath.Join(root, "origin")
@@ -603,6 +603,11 @@ func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
 				commit()
 			}
 			switch name {
+			case "shallow":
+				commit()
+				shallowDir := filepath.Join(root, "shallow")
+				store.TestGit(root, []string{"clone", "--depth=1", "--no-local", source, shallowDir})
+				source = shallowDir
 			case "dangling":
 				git("symbolic-ref", "HEAD", "refs/heads/missing")
 			case "hidden HEAD", "hidden HEAD matching":
@@ -638,11 +643,16 @@ func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
 			state := func(dir string) string {
 				config := strings.Split(store.TestGit(dir, []string{"config", "--local", "--get-regexp", `^(branch\.|remote\.origin\.fetch$)`}), "\n")
 				slices.Sort(config)
+				shallow, err := os.ReadFile(filepath.Join(dir, ".git", "shallow"))
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatalf("read shallow file: %v", err)
+				}
 				return strings.Join([]string{
 					strings.TrimSpace(string(tbReadFile(t, filepath.Join(dir, ".git", "HEAD")))),
 					store.TestGit(dir, []string{"rev-parse", "--show-object-format"}),
 					store.TestGit(dir, []string{"for-each-ref", "--format=%(refname) %(objectname) %(symref) %(upstream)"}),
 					strings.Join(config, "\n"),
+					string(shallow),
 				}, "\n")
 			}
 			if got, want := state(checkout.WorktreeRoot), state(reference); got != want {
