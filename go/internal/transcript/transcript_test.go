@@ -635,6 +635,12 @@ func TestGhShellSuffixRecoversFromV19Presentation(t *testing.T) {
 		t.Fatalf("repaired presentation %+v", repaired)
 	}
 
+	filtered := *call
+	filtered.RawInput = transcriptTestJSON(transcriptCommand([]string{"gh", "pr", "view", "--json", "body", "-q", ".body"}))
+	if got := MaterializedToolCallPresentation(&stored, &filtered); got.Summary != "gh pr view" {
+		t.Fatalf("filtered body supplied stale label %+v", got)
+	}
+
 	stored.ExitCode = new(int64(1))
 	if failed := MaterializedToolCallPresentation(&stored, call); failed.Summary != "gh pr view" {
 		t.Fatalf("terminal failure %+v", failed)

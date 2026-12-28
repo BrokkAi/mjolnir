@@ -620,13 +620,17 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 	if kind != acp.ToolKindExecute {
 		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
 	}
-	if source := commandSource(call.RawInput); source != nil {
-		return presentationFromSource(source, core.ToolSummarySourceKindRawInput, kind, call.Title)
-	}
-	if source := commandSource(call.RawOutput); source != nil {
-		return presentationFromSource(source, core.ToolSummarySourceKindRawOutput, kind, call.Title)
+	if source, from := executeSource(call); source != nil {
+		return presentationFromSource(source, from, kind, call.Title)
 	}
 	return presentationFromTitle(call.Title, kind)
+}
+
+func executeSource(call *acp.ToolCall) (toolSummarySource, core.ToolSummarySourceKind) {
+	if source := commandSource(call.RawInput); source != nil {
+		return source, core.ToolSummarySourceKindRawInput
+	}
+	return commandSource(call.RawOutput), core.ToolSummarySourceKindRawOutput
 }
 
 // MaterializedToolCallPresentation uses cached presentation data when it was
@@ -1042,24 +1046,32 @@ func shellScriptIndex(arguments []string) (int, bool) {
 	return 0, false
 }
 
+func singleShellCall(command string) *syntax.CallExpr {
+	file, err := parseShell(command)
+	if err != nil || len(file.Stmts) != 1 {
+		return nil
+	}
+	stmt := file.Stmts[0]
+	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
+		return nil
+	}
+	// Only the name and its arguments: an environment assignment before the
+	// shell is part of what the command does.
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 {
+		return nil
+	}
+	return call
+}
+
 // wrappedShellScript is the script of a command that is nothing but a shell
 // running one `-c` script, such as `/bin/bash -lc "python3 x.py"`. Codex
 // reports some commands with the shell it wraps every command in, as one
 // string. The wrapper says no more there than it does in an argv call, which
 // drops it the same way.
 func wrappedShellScript(command string) (string, bool) {
-	file, err := parseShell(command)
-	if err != nil || len(file.Stmts) != 1 {
-		return "", false
-	}
-	stmt := file.Stmts[0]
-	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
-		return "", false
-	}
-	// Only the name and its arguments: an environment assignment before the
-	// shell is part of what the command does.
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Assigns) != 0 || len(call.Args) == 0 {
+	call := singleShellCall(command)
+	if call == nil {
 		return "", false
 	}
 	name, ok := shellExecutable(call.Args[0], command)

@@ -226,21 +226,21 @@ func safeGitHubInputRepo(rawTarget string) (string, uint64, bool) {
 	return repo, ref.Number, repo != ""
 }
 
-// ghShellTargets reads only leading operands. A flag's value can itself be
-// a number, and a PR selector like fix/topic#42 can be a branch name.
+// Stop at unknown options since their values can be numbers. A PR selector
+// like fix/topic#42 can be a branch name.
 func ghShellTargets(group, verb string, args []invocationArgument) []string {
-	for len(args) > 0 && args[0].literal && strings.HasPrefix(args[0].value, "-") {
-		consumed, ok := knownOptionArguments("gh", nil, args, 0)
-		if !ok {
-			return nil
-		}
-		args = args[consumed:]
-	}
 	var targets []string
-	for _, arg := range args {
-		if !arg.literal {
-			break
+	for i := 0; i < len(args) && args[i].literal; {
+		arg := args[i]
+		if strings.HasPrefix(arg.value, "-") {
+			consumed, ok := knownOptionArguments("gh", nil, args, i)
+			if !ok {
+				break
+			}
+			i += consumed
+			continue
 		}
+		i++
 		value := arg.value
 		if arg.word != nil {
 			value, _ = shellLiteralText(arg.word, arg.source)
@@ -255,6 +255,65 @@ func ghShellTargets(group, verb string, args []invocationArgument) []string {
 		}
 	}
 	return targets
+}
+
+// A summary drops formatting options. Check the original invocation before
+// treating view output as an item: --jq or --template can print arbitrary
+// body text that looks like a title or even a complete JSON record.
+func ghViewItemOutput(call *acp.ToolCall) bool {
+	source, _ := executeSource(call)
+	if source == nil {
+		source = toolSummarySourceShell{script: titleSource(call.Title)}
+	}
+	var words []string
+	switch display := displaySource(source).(type) {
+	case toolSummarySourceArgv:
+		words = display.words
+	case toolSummarySourceShell:
+		words = literalShellWords(display.script)
+		if len(words) > 0 && isShellInterpreter(words[0]) {
+			script, ok := shellScriptArgument(words[1:])
+			if !ok {
+				return false
+			}
+			words = literalShellWords(script)
+		}
+	}
+	if len(words) < 3 || executableBasename(words[0]) != "gh" {
+		return false
+	}
+	// Only repository selection and unfiltered JSON preserve item records.
+	for _, word := range words[1:] {
+		if !strings.HasPrefix(word, "-") || strings.HasPrefix(word, "-R") {
+			continue
+		}
+		option, _, _ := strings.Cut(word, "=")
+		switch option {
+		case "--repo", "--hostname", "--json":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func literalShellWords(script string) []string {
+	if len(script) > toolSummarySourceBytes {
+		return nil
+	}
+	call := singleShellCall(script)
+	if call == nil {
+		return nil
+	}
+	words := make([]string, len(call.Args))
+	for i, arg := range call.Args {
+		word, ok := shellExecutable(arg, script)
+		if !ok {
+			return nil
+		}
+		words[i] = word
+	}
+	return words
 }
 
 // ghShellResult prefers the terminal over provisional text content. If
@@ -285,7 +344,11 @@ func ghShellResult(call *acp.ToolCall, terminals []core.TerminalOutputRecord) st
 func ghShellSuffix(summary string, call *acp.ToolCall, terminals []core.TerminalOutputRecord) string {
 	command, target, explicit := strings.Cut(summary, " #")
 	switch command {
-	case "gh issue view", "gh pr view", "gh issue create", "gh pr create", "gh pr merge":
+	case "gh issue view", "gh pr view":
+		if !ghViewItemOutput(call) {
+			return ""
+		}
+	case "gh issue create", "gh pr create", "gh pr merge":
 	default:
 		return ""
 	}
