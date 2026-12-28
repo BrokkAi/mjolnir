@@ -130,8 +130,7 @@ func TestDevelopmentDictationRecordingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(core.InstanceEnv, "")
-	temporary := t.TempDir()
-	t.Setenv("TMPDIR", temporary)
+	t.Setenv("TMPDIR", t.TempDir())
 	helper := filepath.Join(root, "helper")
 	t.Setenv("MJ_VOICE_WORKER", helper)
 	script := `#!/bin/sh
@@ -156,8 +155,9 @@ echo '{"event":"result","text":""}'
 	}
 
 	path := record()
-	if filepath.Dir(filepath.Dir(path)) != temporary {
-		t.Fatalf("expected recording under %s, got %s", temporary, path)
+	companion := core.CurrentDataLayout().Root() + "-dev-staging"
+	if filepath.Dir(filepath.Dir(filepath.Dir(path))) != companion {
+		t.Fatalf("expected recording under %s, got %s", companion, path)
 	}
 	for _, dir := range []string{filepath.Dir(path), core.CurrentDataLayout().Root()} {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {

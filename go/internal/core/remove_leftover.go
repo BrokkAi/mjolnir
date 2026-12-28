@@ -13,8 +13,8 @@ import (
 )
 
 // Leftover says what a temporary file or directory holds, which decides how
-// loudly a failure to remove it is reported. Only entries under
-// SecretStagingDir are swept later; elsewhere a failed cleanup leaves the
+// loudly a failure to remove it is reported. Only entries found by
+// InspectSecretStaging are swept later; elsewhere a failed cleanup leaves the
 // path on disk until a person deletes it.
 type Leftover int
 
@@ -28,20 +28,23 @@ const (
 	LeftoverSecret
 )
 
-// SecretStagingDir is the absolute path of the directory that holds this data
-// directory's staging directories: a program that is given one can run in
-// another working directory.
+// Development clients may sign in and record against the default instance
+// but cannot write to its store. Its daemon also sweeps this sibling.
+func developmentStagingDir() string { return defaultDataDir() + "-dev-staging" }
+
+// SecretStagingDir returns the absolute directory this process stages in.
 func SecretStagingDir() (string, error) {
-	return filepath.Abs(CurrentDataLayout().StagingDir())
+	layout := CurrentDataLayout()
+	if _, protected := protectedStoreBuild(layout.Root()); protected {
+		return filepath.Abs(developmentStagingDir())
+	}
+	return filepath.Abs(layout.StagingDir())
 }
 
 // SecretStagingPrefix publishes the owner in the name itself. There is no
 // interval between creating an entry and making its owner visible to a sweep.
 // Windows spools need the prefix directly to request deletion on last close.
 func SecretStagingPrefix() (parent, prefix string, err error) {
-	if err := EnsureMayControlStore(CurrentDataLayout().Root(), "stage private files in this data directory"); err != nil {
-		return "", "", err
-	}
 	parent, err = SecretStagingDir()
 	if err != nil {
 		return "", "", err
@@ -130,22 +133,31 @@ type SecretStagingInventory struct {
 
 func InspectSecretStaging() (SecretStagingInventory, error) {
 	var result SecretStagingInventory
-	parent, err := SecretStagingDir()
+	layout := CurrentDataLayout()
+	err := result.inspect(layout.StagingDir(), true)
+	if sameStore(layout.Root(), defaultDataDir()) {
+		err = errors.Join(err, result.inspect(developmentStagingDir(), false))
+	}
+	return result, err
+}
+
+func (result *SecretStagingInventory) inspect(directory string, legacy bool) error {
+	parent, err := filepath.Abs(directory)
 	if err != nil {
-		return result, err
+		return err
 	}
 	if err := checkStagingDir(parent); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return result, nil
+			return nil
 		}
-		return result, err
+		return err
 	}
 	entries, err := os.ReadDir(parent)
 	for _, entry := range entries {
 		path := filepath.Join(parent, entry.Name())
 		// Before process tags, only the daemon staged here, with
 		// MkdirTemp's decimal suffix alone. The sweep owns the store.
-		if _, parseErr := strconv.ParseUint(entry.Name(), 10, 32); entry.IsDir() && parseErr == nil {
+		if _, parseErr := strconv.ParseUint(entry.Name(), 10, 32); legacy && entry.IsDir() && parseErr == nil {
 			result.Dead = append(result.Dead, path)
 			continue
 		}
@@ -170,7 +182,7 @@ func InspectSecretStaging() (SecretStagingInventory, error) {
 			result.Dead = append(result.Dead, path)
 		}
 	}
-	return result, err
+	return err
 }
 
 // The lease is taken before data appears and released after cleanup.

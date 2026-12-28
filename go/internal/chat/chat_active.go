@@ -945,23 +945,12 @@ func dictationHandoff(ctx context.Context, preferredProfile string, updates *asy
 // anything waits for the daemon: a client killed during that wait leaves no
 // recording behind.
 func recordDictation(updates *async.Unbounded[VoiceUpdate], cancel *async.Unbounded[VoiceCommand]) ([]byte, error) {
-	var dir string
-	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "stage a dictation recording"); err != nil {
-		// A development client can use the default daemon but cannot write to its store.
-		dir, err = os.MkdirTemp("", "mj-dictation-")
-		if err != nil {
-			return nil, err
-		}
-		defer core.RemoveAllLeftover(dir, core.LeftoverSecret)
-	} else {
-		stage, err := core.CreateSecretStaging()
-		if err != nil {
-			return nil, err
-		}
-		defer stage.Drop()
-		dir = stage.Path
+	stage, err := core.CreateSecretStaging()
+	if err != nil {
+		return nil, err
 	}
-	path := filepath.Join(dir, "recording.wav")
+	defer stage.Drop()
+	path := filepath.Join(stage.Path, "recording.wav")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		return nil, err
 	}
