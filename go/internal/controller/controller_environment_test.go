@@ -842,6 +842,7 @@ func retirementDrainsAnAdmittedChildChild(t *testing.T) {
 	later.ID = "33333333333333333333333333333333"
 	laterRelation := relation
 	laterRelation.ChildSessionID = later.ID
+	laterRelation.RequestKey = "later-ownership-race"
 	if err := store.SaveSubagentSession(&later, &laterRelation); err == nil {
 		t.Fatal("a child registered under a destroyed parent")
 	}

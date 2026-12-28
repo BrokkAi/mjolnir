@@ -262,31 +262,53 @@ func (d *ConfinedDir) Entries() ([]ConfinedEntry, error) {
 	return entries, nil
 }
 
-func (d *ConfinedDir) openRegularFile(name string) (*os.File, error) {
+func (d *ConfinedDir) openRegularFile(name string) (*os.File, fs.FileMode, error) {
 	path := rustPathPush(d.path, name)
 	file, err := openFileNoFollow(d.dir, name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open %s without following a link: %w", path, err)
+		return nil, 0, fmt.Errorf("open %s without following a link: %w", path, err)
 	}
 	info, err := file.Stat()
 	if err != nil {
 		file.Close() //nolint:errcheck // read-only handle
-		return nil, fmt.Errorf("inspect %s: %w", path, err)
+		return nil, 0, fmt.Errorf("inspect %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
 		file.Close() //nolint:errcheck // read-only handle
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, 0, fmt.Errorf("%s is not a regular file", path)
 	}
-	return file, nil
+	return file, info.Mode(), nil
+}
+
+// CopyRegularFileTo atomically replaces the same name in destination.
+// On Unix the copy is private and executable only if the source is executable.
+func (d *ConfinedDir) CopyRegularFileTo(name string, destination *ConfinedDir) error {
+	if err := ValidateWorkerRootFileName(name); err != nil {
+		return err
+	}
+	file, mode, err := d.openRegularFile(name)
+	if err != nil {
+		return err
+	}
+	if file == nil {
+		return fmt.Errorf("open %s: %w", rustPathPush(d.path, name), fs.ErrNotExist)
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	permissions := fs.FileMode(0o600)
+	if mode&0o111 != 0 {
+		permissions |= 0o100
+	}
+	_, err = destination.writeAtomicallyFromReader(name, file, nil, PublishReplace, &permissions)
+	return err
 }
 
 // ReadBytes reads bytes without following links or opening a non-regular
 // file for reading. Returns nil, nil when the name does not exist.
 func (d *ConfinedDir) ReadBytes(name string) ([]byte, error) {
-	file, err := d.openRegularFile(name)
+	file, _, err := d.openRegularFile(name)
 	if err != nil || file == nil {
 		return nil, err
 	}
@@ -333,8 +355,11 @@ func (d *ConfinedDir) WriteAtomically(name string, body []byte, publish Publish)
 // `expectedLen` is set, rejects both short reads and trailing extra bytes
 // before syncing or publishing, removing the temporary file on any error.
 func (d *ConfinedDir) WriteAtomicallyFromReader(name string, reader io.Reader, expectedLen *uint64, publish Publish) (uint64, PublishError) {
+	return d.writeAtomicallyFromReader(name, reader, expectedLen, publish, nil)
+}
+
+func (d *ConfinedDir) writeAtomicallyFromReader(name string, reader io.Reader, expectedLen *uint64, publish Publish, permissions *fs.FileMode) (uint64, PublishError) {
 	path := rustPathPush(d.path, name)
-	var existing *fs.FileMode
 	mode, err := lstatAt(d.dir, name)
 	switch {
 	case err == nil && !mode.IsRegular():
@@ -342,8 +367,10 @@ func (d *ConfinedDir) WriteAtomicallyFromReader(name string, reader io.Reader, e
 	case err == nil && publish == PublishCreateNew:
 		return 0, PublishErrorAlreadyExists{}
 	case err == nil:
-		permissions := mode.Perm()
-		existing = &permissions
+		if permissions == nil {
+			mode = mode.Perm()
+			permissions = &mode
+		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return 0, PublishErrorFailed{fmt.Errorf("inspect %s: %w", path, err)}
@@ -353,7 +380,7 @@ func (d *ConfinedDir) WriteAtomicallyFromReader(name string, reader io.Reader, e
 		return 0, PublishErrorFailed{fmt.Errorf("generate temporary filename: %w", err)}
 	}
 	temporary := fmt.Sprintf(".%s.%d.%016x.tmp", name, os.Getpid(), binary.LittleEndian.Uint64(random[:]))
-	written, result := d.publish(name, temporary, path, reader, expectedLen, publish, existing)
+	written, result := d.publish(name, temporary, path, reader, expectedLen, publish, permissions)
 	if result != nil {
 		_ = removeAt(d.dir, temporary, false)
 		return 0, result
@@ -361,7 +388,7 @@ func (d *ConfinedDir) WriteAtomicallyFromReader(name string, reader io.Reader, e
 	return written, nil
 }
 
-func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, expectedLen *uint64, publish Publish, existing *fs.FileMode) (uint64, PublishError) {
+func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, expectedLen *uint64, publish Publish, permissions *fs.FileMode) (uint64, PublishError) {
 	file, err := createFileNoFollow(d.dir, temporary)
 	if err != nil {
 		return 0, PublishErrorFailed{fmt.Errorf("create a temporary file for %s: %w", path, err)}
@@ -373,9 +400,9 @@ func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, ex
 				failed = PublishErrorFailed{fmt.Errorf("write %s: %w", path, closeErr)}
 			}
 		}()
-		if existing != nil {
-			if err := file.Chmod(*existing); err != nil {
-				return PublishErrorFailed{fmt.Errorf("keep the permissions of %s: %w", path, err)}
+		if permissions != nil {
+			if err := file.Chmod(*permissions); err != nil {
+				return PublishErrorFailed{fmt.Errorf("set permissions on %s: %w", path, err)}
 			}
 		} else if err := restrictNewFile(file); err != nil {
 			return PublishErrorFailed{fmt.Errorf("restrict %s: %w", path, err)}
