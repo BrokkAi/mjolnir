@@ -4687,7 +4687,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "A submodule path in `.gitmodules` is empty. Set the path, stage the file and try again.": {
+    "A submodule path in %s is empty. Set the path, stage the file and try again.": {
       "in": [
         "internal/checkpoint/checkpoint_submodules.go"
       ]
@@ -10364,7 +10364,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "Git found a syntax error on line %d of `.gitmodules`. Fix the error, stage the file and try again.": {
+    "Git found a syntax error on line %d of %s. Fix the error, stage the file and try again.": {
       "in": [
         "internal/checkpoint/checkpoint_submodules.go"
       ]

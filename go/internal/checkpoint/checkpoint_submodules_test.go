@@ -169,7 +169,7 @@ func TestOnlyCheckedOutRegisteredSubmodulesAreInspectedAndUnregisteredGitlinksAr
 	if directories := git.directories(); !reflect.DeepEqual(directories, ran) {
 		t.Fatalf("Git never runs in an unregistered gitlink or a submodule that is not checked out: %v", directories)
 	}
-	err := rejectDirtySubmodules(git, project)
+	err := rejectDirtySubmodules(git, project, CheckoutKey{})
 	if err == nil || err.Error() != "submodules vendor/clean/inner, vendor/dirty have uncommitted changes; commit or stash them, then try again" {
 		t.Fatalf("error = %v", err)
 	}
@@ -187,7 +187,7 @@ func TestAGitFailureWhileInspectingSubmodulesKeepsItsStderr(t *testing.T) {
 		}},
 	)
 
-	err := rejectDirtySubmodules(git, top)
+	err := rejectDirtySubmodules(git, top, CheckoutKey{})
 
 	if err == nil || err.Error() != "failed to inspect submodules: fatal: index file corrupt" {
 		t.Fatalf("error = %v", err)
@@ -241,13 +241,13 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 		!checkpointSamePaths(inspection.Unregistered, []string{"projectsrc/tailscale"}) {
 		t.Fatalf("inspection = %+v", inspection)
 	}
-	err := rejectDirtySubmodules(SystemGit{}, project)
+	err := rejectDirtySubmodules(SystemGit{}, project, CheckoutKey{})
 	if err == nil || err.Error() != "submodule vendor/library has uncommitted changes; commit or stash them, then try again" {
 		t.Fatalf("error = %v", err)
 	}
 
 	git(filepath.Join(top, "vendor/library"), "checkout", "--", "lib.txt")
-	if err := rejectDirtySubmodules(SystemGit{}, project); err != nil {
+	if err := rejectDirtySubmodules(SystemGit{}, project, CheckoutKey{}); err != nil {
 		t.Fatalf("an unregistered gitlink never blocks the checkpoint: %v", err)
 	}
 }
@@ -279,7 +279,7 @@ func TestEveryGitlinkIsInspectedWhileGitmodulesIsInConflict(t *testing.T) {
 			recordIndexEntries(t, top, entries)
 			checkpointWriteFile(t, filepath.Join(top, ".gitmodules"), []byte(test.onDisk))
 
-			if err := rejectDirtySubmodules(SystemGit{}, top); err != nil {
+			if err := rejectDirtySubmodules(SystemGit{}, top, CheckoutKey{}); err != nil {
 				t.Fatalf("a clean gitlink was refused: %v", err)
 			}
 			checkpointWriteFile(t, filepath.Join(nested, "unsaved.txt"), []byte("unsaved\n"))
@@ -416,18 +416,83 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 	}
 }
 
+func checkGitmodulesScope(t *testing.T, err error, key core.CheckoutKey, root string) {
+	t.Helper()
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Errorf("expected a repairable .gitmodules problem, got %v", err)
+		return
+	}
+	want := key.ScopedPath(".gitmodules")
+	for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+		message := refusal.MessageIn(l10n.For(language))
+		if strings.Contains(message, root) || strings.Contains(message, "private") || strings.Contains(message, "bad config line") || strings.Contains(message, "fatal:") || (language != "en" && message == refusal.Message()) {
+			t.Errorf("unsafe or untranslated %s message: %q", language, message)
+		}
+		if !strings.Contains(message, want) {
+			t.Errorf("%s message missing %q: %q", language, want, message)
+		}
+	}
+}
+
+func TestNestedGitmodulesRefusalNamesTheCheckout(t *testing.T) {
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	addSubmodule(module, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+	snapGit(root.checkout, "submodule", "add", "--name", "private-outer", module.origin, "libs/nested")
+	snapGit(root.checkout, "commit", "-am", "registered nested module")
+	snapGit(root.checkout, "submodule", "update", "--init", "--recursive")
+	for name, line := range map[string]string{"malformed": "=======", "empty path": "path ="} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(root.checkout, "libs", "nested", ".gitmodules")
+			checkpointWriteFile(t, file, []byte("[submodule \"private-inner\"]\n"+line+"\n"))
+			key := core.CheckoutKey{CheckoutPath: "libs/nested"}
+			_, err := InspectSubmodules(SystemGit{}, root.checkout)
+			checkGitmodulesScope(t, err, key, root.checkout)
+			key.RepositoryID = "project"
+			_, err = SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+				Repositories: []core.WorkerPreflightRepo{{ID: key.RepositoryID, Path: root.checkout}},
+			}, SystemGit{})
+			checkGitmodulesScope(t, err, key, root.checkout)
+		})
+	}
+}
+
 func TestSuspendPreflightIdentifiesTheBrokenGitmodulesLine(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
 	addSubmodule(root, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
 	checkpointWriteFile(t, filepath.Join(root.checkout, ".gitmodules"), []byte("[submodule \"private\"]\n=======\n"))
 	_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{
-		Repositories: []core.WorkerPreflightRepo{{ID: "project", Path: root.checkout}},
+		Repositories: []core.WorkerPreflightRepo{
+			{ID: "first", Path: newSnapRepoIn(core.ShortTempDir(t), "sha1").checkout},
+			{ID: "project", Path: root.checkout},
+		},
 	}, SystemGit{})
+	checkGitmodulesScope(t, err, core.CheckoutKey{RepositoryID: "project"}, root.checkout)
 	refusal, ok := core.RefusalOf(err)
 	if !ok || !strings.Contains(refusal.MessageIn(l10n.For("fr")), "ligne 2") {
 		t.Fatalf("expected a localized .gitmodules syntax error on line 2, got %v", err)
 	}
+}
+
+func TestLinkedWorktreeGitmodulesRefusalNamesTheCheckout(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	addSubmodule(root, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+	snapGit(root.checkout, "worktree", "add", "--detach", "lane")
+	checkpointWriteFile(t, filepath.Join(root.checkout, "lane", ".gitmodules"), []byte("[submodule \"private\"]\npath =\n"))
+	key := CheckoutKey{RepositoryID: "project", CheckoutPath: "lane"}
+	_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+		Repositories: []core.WorkerPreflightRepo{{ID: key.RepositoryID, Path: root.checkout}},
+	}, SystemGit{})
+	checkGitmodulesScope(t, err, key, root.checkout)
+	_, err = collectCheckpointRepositories(root.temp, []CheckpointRepositorySpec{{
+		ID:                  key.RepositoryID,
+		RelativeDestination: filepath.Base(root.checkout),
+		Capture:             CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: snapGit(root.checkout, "rev-parse", "HEAD")},
+	}}, SystemGit{}, root.temp)
+	checkGitmodulesScope(t, err, key, root.checkout)
 }
 
 func TestGitmodulesProbeErrorsStayPrivate(t *testing.T) {
@@ -437,13 +502,13 @@ func TestGitmodulesProbeErrorsStayPrivate(t *testing.T) {
 	file := []string{"--file", ".gitmodules"}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := readGitmodules(SystemGit{Context: ctx}, repo, file)
+	_, err := readGitmodules(SystemGit{Context: ctx}, repo, file, CheckoutKey{}, "")
 	if _, refused := core.RefusalOf(err); refused || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled probe: %v", err)
 	}
 	check := func(version []string) {
 		t.Helper()
-		_, err := readGitmodules(SystemGit{}, repo, version)
+		_, err := readGitmodules(SystemGit{}, repo, version, CheckoutKey{}, "")
 		if _, refused := core.RefusalOf(err); refused || err == nil {
 			t.Errorf("misclassified %v probe: %v", version, err)
 		}
@@ -513,7 +578,7 @@ func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 
 	for _, relative := range []string{"", "linked"} {
 		checkout := filepath.Join(lab.source, relative)
-		if err := rejectDirtySubmodules(SystemGit{}, checkout); err != nil {
+		if err := rejectDirtySubmodules(SystemGit{}, checkout, CheckoutKey{}); err != nil {
 			t.Fatalf("%q: clean submodules were refused: %v", relative, err)
 		}
 		for _, side := range []string{"ours", "theirs"} {

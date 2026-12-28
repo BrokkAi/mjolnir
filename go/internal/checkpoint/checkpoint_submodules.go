@@ -65,6 +65,10 @@ func (i *SubmoduleInspection) DirtySummary() (string, bool) {
 // holds. A folder that hides only untracked files is not refused: where Git
 // can compare its submodule, it counts as a change there.
 func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleInspection, error) {
+	return inspectSubmodules(runner, repository, CheckoutKey{})
+}
+
+func inspectSubmodules(runner GitCommandRunner, repository string, key CheckoutKey) (SubmoduleInspection, error) {
 	output, err := submoduleGit(runner, repository, []string{"rev-parse", "--show-toplevel"})
 	if err != nil {
 		return SubmoduleInspection{}, err
@@ -74,7 +78,7 @@ func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleIns
 		return SubmoduleInspection{}, err
 	}
 	var inspection SubmoduleInspection
-	if err := inspectCheckout(runner, topLevel, "", &inspection); err != nil {
+	if err := inspectCheckout(runner, topLevel, key, "", &inspection); err != nil {
 		return SubmoduleInspection{}, err
 	}
 	return inspection, nil
@@ -84,8 +88,8 @@ func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleIns
 // changes, which the snapshot would lose. A gitlink with no `.gitmodules`
 // entry blocks the checkpoint only while that file is in conflict. Its files
 // are not in the snapshot, so it is named.
-func rejectDirtySubmodules(runner GitCommandRunner, repository string) error {
-	inspection, err := InspectSubmodules(runner, repository)
+func rejectDirtySubmodules(runner GitCommandRunner, repository string, key CheckoutKey) error {
+	inspection, err := inspectSubmodules(runner, repository, key)
 	if err != nil {
 		return err
 	}
@@ -104,7 +108,7 @@ func rejectDirtySubmodules(runner GitCommandRunner, repository string) error {
 // outermost top level. A refusal from Git does not end the walk, so the one
 // returned names every folder below checkout that InspectSubmodules
 // describes; any other error ends it.
-func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, inspection *SubmoduleInspection) error {
+func inspectCheckout(runner GitCommandRunner, checkout string, key CheckoutKey, prefix string, inspection *SubmoduleInspection) error {
 	links, err := gitlinks(runner, checkout)
 	if err != nil {
 		return err
@@ -125,7 +129,7 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		if err != nil {
 			return err
 		}
-		if registered, err = readGitmodules(runner, checkout, version); err != nil {
+		if registered, err = readGitmodules(runner, checkout, version, key, prefix); err != nil {
 			return err
 		}
 	}
@@ -155,7 +159,7 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		if dirty {
 			inspection.Dirty = append(inspection.Dirty, named)
 		}
-		err = inspectCheckout(runner, submodule, named, inspection)
+		err = inspectCheckout(runner, submodule, key, named, inspection)
 		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return err
 		}
@@ -408,10 +412,15 @@ func (r registeredSubmodules) name(path string) (string, bool) {
 // readGitmodules reads the version of `.gitmodules` that currentGitmodules or
 // committedGitmodules names. It fails unless it can read every path, because a
 // caller would pass over the submodules it left out. It accepts any URL.
-func readGitmodules(runner GitCommandRunner, checkout string, version []string) (registeredSubmodules, error) {
+func readGitmodules(runner GitCommandRunner, checkout string, version []string, scope CheckoutKey, prefix string) (registeredSubmodules, error) {
 	registered := registeredSubmodules{names: map[string]string{}, urls: map[string]string{}}
 	if version == nil {
 		return registered, nil
+	}
+	// The checkout directory is private. Name the file from the repository
+	// and worktree being inspected, including any nested submodule path.
+	if prefix != "" {
+		scope = nestedCheckoutKey(scope, prefix)
 	}
 	// --get-regexp succeeds with only the entries before the first line that
 	// Git cannot parse in a blob, and in some locales it leaves out names that
@@ -426,7 +435,7 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string) 
 	}
 	if err := ensureInspected(&output); err != nil {
 		if line, ok := gitmodulesSyntaxLine(output, version); ok {
-			return registeredSubmodules{}, core.RefusalPreconditionf("Git found a syntax error on line %d of `.gitmodules`. Fix the error, stage the file and try again.", line).Wrap(err)
+			return registeredSubmodules{}, core.RefusalPreconditionf("Git found a syntax error on line %d of %s. Fix the error, stage the file and try again.", line, formatScopedPath(scope, ".gitmodules")).Wrap(err)
 		}
 		return registeredSubmodules{}, fmt.Errorf("%w; stage a .gitmodules that Git can read, then try again", err)
 	}
@@ -447,7 +456,7 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string) 
 		}
 		if len(value) == 0 {
 			cause := fmt.Errorf("submodule %s has a path with no value in .gitmodules", checkpointLossy(name))
-			return registeredSubmodules{}, core.RefusalPreconditionf("A submodule path in `.gitmodules` is empty. Set the path, stage the file and try again.").Wrap(cause)
+			return registeredSubmodules{}, core.RefusalPreconditionf("A submodule path in %s is empty. Set the path, stage the file and try again.", formatScopedPath(scope, ".gitmodules")).Wrap(cause)
 		}
 		path, err := core.FromGitBytes(value)
 		if err != nil {
@@ -545,6 +554,7 @@ func ensureInspected(output *GitOutput) error {
 // checkout.
 
 type snapshotSubmoduleInspection struct {
+	key CheckoutKey
 	// repository is the checkout inspected, from which unreadable names
 	// every folder Git cannot read in it and in its submodules.
 	repository            string
@@ -581,7 +591,7 @@ func (i *snapshotSubmoduleInspection) recordUnreadable(err error) error {
 // inspectSnapshotSubmodules inspects the submodules of repository, the
 // checkout that key names in refusals.
 func inspectSnapshotSubmodules(runner GitCommandRunner, repository string, key CheckoutKey, originOverride *string, managed bool) (snapshotSubmoduleInspection, error) {
-	inspection := snapshotSubmoduleInspection{repository: repository}
+	inspection := snapshotSubmoduleInspection{repository: repository, key: key}
 	var pin *string
 	if f, ok := runner.(*frozenCheckout); ok && f.directory == repository {
 		pin = &f.head.Commit
@@ -678,7 +688,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	if err != nil {
 		return err
 	}
-	config, err := readGitmodules(runner, checkout, source)
+	config, err := readGitmodules(runner, checkout, source, inspection.key, prefix)
 	if err != nil {
 		return err
 	}

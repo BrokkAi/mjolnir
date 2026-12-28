@@ -705,7 +705,8 @@ func collectCheckpointRepository(
 	default:
 		return RepositorySnapshotOf[stagedPayload]{}, fmt.Errorf("unknown checkpoint repository capture mode %q", string(repository.Capture.Mode))
 	}
-	if err := rejectDirtySubmodules(git, path); err != nil {
+	key := repositoryKey(repository.ID)
+	if err := rejectDirtySubmodules(git, path, key); err != nil {
 		return RepositorySnapshotOf[stagedPayload]{}, inRepository(err)
 	}
 	worktrees, err := linkedWorktreeDirectoriesForHistory(git, path, history)
@@ -713,8 +714,8 @@ func collectCheckpointRepository(
 		return RepositorySnapshotOf[stagedPayload]{}, inRepository(err)
 	}
 	for _, worktree := range worktrees {
-		if err := rejectDirtySubmodules(git, worktree); err != nil {
-			return RepositorySnapshotOf[stagedPayload]{}, fmt.Errorf("repository '%s' linked worktree %s: %w", repository.ID, worktree, err)
+		if err := rejectDirtySubmodules(git, worktree.directory, nestedCheckoutKey(key, worktree.relative)); err != nil {
+			return RepositorySnapshotOf[stagedPayload]{}, fmt.Errorf("repository '%s' linked worktree %s: %w", repository.ID, worktree.directory, err)
 		}
 	}
 	snapshot, err := collectFileBackedGitSnapshot(
