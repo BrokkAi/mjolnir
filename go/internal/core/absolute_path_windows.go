@@ -9,9 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"unicode/utf16"
-
-	"golang.org/x/sys/windows"
 )
 
 // absolutePathWindows is Rust's std::path::absolute on Windows: a verbatim
@@ -28,14 +25,8 @@ func absolutePathWindows(path string) (string, error) {
 	return syscall.FullPath(path)
 }
 
-func resolveLinks(path string) (string, error) {
-	return ResolveWindowsLinks(path, nil)
-}
-
-// ResolveWindowsLinks resolves path as Canonicalize does. A caller checking
-// which directories controlled the result can collect each link followed,
-// including intermediate junctions absent from both the input and the result.
-// In that case an incomplete walk is an error.
+// resolveLinks is absolute with every symbolic link and junction in it
+// replaced by what it leads to, as realpath gives it.
 //
 // filepath.EvalSymlinks cannot do this on Windows. Go reports a junction as
 // irregular, not as a symbolic link, so EvalSymlinks does not resolve one,
@@ -49,10 +40,13 @@ func resolveLinks(path string) (string, error) {
 //
 // A relative path is resolved from the working directory, so the answer is
 // always absolute.
-func ResolveWindowsLinks(path string, follow func(link string)) (string, error) {
+func resolveLinks(path string) (string, error) {
 	absolute, err := AbsolutePath(path)
 	if err != nil {
 		return "", err
+	}
+	if strings.HasPrefix(absolute, `\\?\`) {
+		return filepath.EvalSymlinks(absolute)
 	}
 	// The bound filepath.EvalSymlinks itself puts on a chain of links.
 	const maxLinks = 255
@@ -60,21 +54,7 @@ func ResolveWindowsLinks(path string, follow func(link string)) (string, error) 
 	path = absolute
 restart:
 	volume := filepath.VolumeName(path)
-	verbatim := strings.HasPrefix(path, `\\?\`)
-	ordinaryVolume := WindowsPathWithoutVerbatimPrefix(volume)
-	if verbatim && ordinaryVolume == volume {
-		// There is no drive or share to walk in other device namespaces.
-		if follow != nil {
-			return "", &fs.PathError{Op: "canonicalize", Path: path, Err: fs.ErrInvalid}
-		}
-		return filepath.EvalSymlinks(path)
-	}
-	names := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' || !verbatim && r == '/' })
-	// Verbatim names do not accept slash separators or dot steps. Reject
-	// them before Join or EvalSymlinks can silently choose a different path.
-	if verbatim && !IsWindowsVerbatimFilesystemPath(path) {
-		return "", &fs.PathError{Op: "canonicalize", Path: path, Err: fs.ErrInvalid}
-	}
+	names := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' || r == '/' })
 	resolved := volume + `\`
 	mounted := false
 	for index, name := range names {
@@ -96,53 +76,25 @@ restart:
 		}
 		target, err := os.Readlink(candidate)
 		if err != nil {
-			// Readlink reports ENOENT for non-link reparse points.
-			if follow != nil && !errors.Is(err, syscall.ENOENT) {
-				return "", err
-			}
+			// A reparse point with no target to read is no link.
 			resolved = candidate
 			continue
 		}
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(resolved, target)
 		}
-		if info.Mode()&fs.ModeSymlink == 0 && !IsWindowsAbsolute(WindowsPathWithoutVerbatimPrefix(target)) {
-			if follow != nil {
-				return "", &fs.PathError{Op: "canonicalize", Path: candidate, Err: fs.ErrInvalid}
-			}
+		if drive := filepath.VolumeName(target); info.Mode()&fs.ModeSymlink == 0 && (len(drive) != 2 || drive[1] != ':') {
 			resolved, mounted = candidate, true
 			continue
-		}
-		// Readlink returns ordinary drive and UNC names even when the
-		// caller needs verbatim spelling for the rest of the walk.
-		if verbatim {
-			target, err = ExtendedLengthPath(target)
-			if err != nil {
-				return "", err
-			}
 		}
 		if links++; links > maxLinks {
 			return "", &fs.PathError{Op: "canonicalize", Path: absolute, Err: errors.New("too many links")}
 		}
-		if follow != nil {
-			follow(candidate)
-		}
-		path = target
-		if index+1 < len(names) {
-			path = strings.TrimSuffix(target, `\`) + `\` + strings.Join(names[index+1:], `\`)
-		}
+		path = filepath.Join(append([]string{target}, names[index+1:]...)...)
 		goto restart
 	}
 	if mounted {
 		return resolved, nil
-	}
-	// EvalSymlinks calls FindFirstFile directly. MAX_PATH counts UTF-16
-	// code units including the terminating NUL.
-	if !verbatim && len(utf16.Encode([]rune(resolved)))+1 > windows.MAX_PATH {
-		resolved, err = ExtendedLengthPath(resolved)
-		if err != nil {
-			return "", err
-		}
 	}
 	// No link is left, so this only gives each name its stored spelling
 	// (letter case, long names), as it does off Windows.

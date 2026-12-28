@@ -1,9 +1,12 @@
 package worker
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
+	"unicode/utf16"
+	"unsafe"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
@@ -11,6 +14,7 @@ import (
 
 // File.Stat captures the identity now. With os.Stat, SameFile can reopen
 // the original path later and report a failed long-path lookup as unequal.
+// Existing writable roots must follow aliases to their destination.
 func mbxPathInfo(path string) (os.FileInfo, error) {
 	file, err := core.OpenWindowsFile(path, 0, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
@@ -20,44 +24,143 @@ func mbxPathInfo(path string) (os.FileInfo, error) {
 	return file.Stat()
 }
 
-// Windows normalizes parent steps before looking up any junction. Each
-// followed link and the final name depend on their entire parent chain.
+// mbxEntryInfo inspects the entry itself, including junctions. The reparse
+// tag and the identity must both come from the same no-follow handle.
+func mbxEntryInfo(path string) (os.FileInfo, uint32, error) {
+	file, err := core.OpenWindowsFile(path, 0, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = file.Close() }()
+	var attr struct { // FILE_ATTRIBUTE_TAG_INFO
+		attributes uint32
+		tag        uint32
+	}
+	err = windows.GetFileInformationByHandleEx(windows.Handle(file.Fd()), windows.FileAttributeTagInfo,
+		(*byte)(unsafe.Pointer(&attr)), uint32(unsafe.Sizeof(attr)))
+	if err != nil {
+		return nil, 0, err
+	}
+	if attr.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+		attr.tag = 0
+	}
+	info, err := file.Stat()
+	return info, attr.tag, err
+}
+
+// FindFirstFile supplies the stored basename (including case and long names).
+// Never let a wildcard select a sibling or a second resolver choose a new path.
+func mbxStoredName(path string) (string, uint32, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", 0, err
+	}
+	var data windows.Win32finddata
+	find, err := windows.FindFirstFile(name, &data)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := windows.FindClose(find); err != nil {
+		return "", 0, err
+	}
+	base := windows.UTF16ToString(data.FileName[:])
+	if base == "" || base == "." || base == ".." {
+		return "", 0, fs.ErrInvalid
+	}
+	if data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+		return base, 0, nil
+	}
+	return base, data.Reserved0, nil
+}
+
+// Windows removes parent steps before traversing links. Walk extended names
+// throughout, keeping every consulted parent even when a link restarts the
+// walk on a different volume. Only the final chain belongs in resolvedInfos.
 func resolveMbxPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate {
 	candidate := hostMbxRootCandidate{raw: raw}
-	var links []string
-	canonical, err := core.ResolveWindowsLinks(raw, func(link string) {
-		links = append(links, link)
-	})
+	path, err := core.AbsolutePath(raw)
 	if err != nil {
 		return candidate
 	}
-	info, err := mbxPathInfo(canonical)
-	if err != nil || requireDir && !info.IsDir() {
+	verbatim := strings.HasPrefix(path, `\\?\`)
+	const maxLinks = 255 // Same bound as filepath.EvalSymlinks.
+	links := 0
+restart:
+	path, err = core.ExtendedLengthPath(path)
+	if err != nil || !core.IsWindowsVerbatimFilesystemPath(path) {
 		return candidate
 	}
-	for i, path := range append(links, canonical) {
-		for {
-			parent := filepath.Dir(path)
-			if parent == path {
-				break
+	volume := filepath.VolumeName(path)
+	resolved := volume + `\`
+	root, tag, err := mbxEntryInfo(resolved)
+	if err != nil || !root.IsDir() || tag != 0 {
+		return candidate
+	}
+	chain := []os.FileInfo{root}
+	names := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' })
+	for index, name := range names {
+		parent := chain[len(chain)-1]
+		if !sameFileIn(candidate.consulted, parent) {
+			candidate.consulted = append(candidate.consulted, parent)
+		}
+		if strings.ContainsAny(name, "*?") {
+			return candidate
+		}
+		base, foundTag, err := mbxStoredName(filepath.Join(resolved, name))
+		if err != nil {
+			return candidate
+		}
+		entry := filepath.Join(resolved, base)
+		info, tag, err := mbxEntryInfo(entry)
+		if err != nil || tag != foundTag {
+			return candidate
+		}
+		if tag == windows.IO_REPARSE_TAG_SYMLINK || tag == windows.IO_REPARSE_TAG_MOUNT_POINT {
+			if links++; links > maxLinks {
+				return candidate
 			}
-			dir, err := mbxPathInfo(parent)
+			target, err := os.Readlink(entry)
 			if err != nil {
 				return candidate
 			}
-			if !sameFileIn(candidate.consulted, dir) {
-				candidate.consulted = append(candidate.consulted, dir)
+			if !filepath.IsAbs(target) {
+				if tag == windows.IO_REPARSE_TAG_MOUNT_POINT || filepath.VolumeName(target) != "" {
+					return candidate
+				}
+				if strings.HasPrefix(target, `\`) || strings.HasPrefix(target, "/") {
+					resolved = volume + `\`
+				}
+				target = filepath.Join(resolved, target)
 			}
-			if i == len(links) {
-				candidate.resolvedInfos = append(candidate.resolvedInfos, dir)
+			path = target
+			if index+1 < len(names) {
+				path = strings.TrimSuffix(target, `\`) + `\` + strings.Join(names[index+1:], `\`)
 			}
-			path = parent
+			goto restart
+		}
+		if index+1 < len(names) && !info.IsDir() {
+			return candidate
+		}
+		chain = append(chain, info)
+		resolved = entry
+	}
+	info := chain[len(chain)-1]
+	if requireDir && !info.IsDir() {
+		return candidate
+	}
+	if !verbatim {
+		ordinary := core.WindowsPathWithoutVerbatimPrefix(resolved)
+		if len(utf16.Encode([]rune(ordinary)))+1 <= windows.MAX_PATH {
+			resolved = ordinary
+			if core.IsWindowsAbsolute(resolved) {
+				resolved = strings.ToUpper(resolved[:2]) + resolved[2:]
+			}
 		}
 	}
-	slices.Reverse(candidate.resolvedInfos)
-	candidate.resolvedInfos = append(candidate.resolvedInfos, info)
-	candidate.canonical = canonical
+	candidate.canonical = resolved
 	candidate.info = info
+	candidate.resolvedInfos = chain
 	candidate.ok = true
 	return candidate
 }

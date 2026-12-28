@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -33,11 +35,31 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 	}
 
 	inner := filepath.Join(writable, "redirect")
-	outer := filepath.Join(root, "alias")
+	entry := filepath.Join(root, "entry")
+	toolCacheMust(t, os.Mkdir(entry, 0o755))
+	outer := filepath.Join(entry, "alias")
 	toolCacheMust(t, core.InstallDirectoryLink(target, inner))
 	t.Cleanup(func() { toolCacheMust(t, os.Remove(inner)) })
 	toolCacheMust(t, core.InstallDirectoryLink(inner, outer))
 	t.Cleanup(func() { toolCacheMust(t, os.Remove(outer)) })
+
+	checkTrace := func(path, want string, parents ...string) {
+		t.Helper()
+		got := resolveMbxPathWithLookups(path, true)
+		if !got.ok || got.canonical != want {
+			t.Fatalf("resolve %q = %q (ok=%v), want %q", path, got.canonical, got.ok, want)
+		}
+		for _, parent := range []string{entry, writable} {
+			info, err := mbxPathInfo(parent)
+			toolCacheMust(t, err)
+			if sameFileIn(got.consulted, info) != slices.Contains(parents, parent) || sameFileIn(got.resolvedInfos, info) {
+				t.Errorf("wrong intermediate junction parent trace for %q via %q", path, parent)
+			}
+		}
+	}
+	checkTrace(target, target)
+	checkTrace(extended(inner), extended(target), writable)
+	checkTrace(extended(outer), extended(target), entry, writable)
 
 	env := map[string]string{"AppData": extended(roaming), "LocalAppData": extended(local)}
 	check := func(candidate, destination, parent string) {
@@ -53,13 +75,15 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 	}
 	check(extended(outer), target, writable)
 	// A relative root joins the verbatim cache directory, which resolves its
-	// dot steps to the sibling junction rather than leaving them as raw names.
-	check("../../alias", target, writable)
+	// dot steps to the junction rather than leaving them as raw names.
+	check("../../entry/alias", target, writable)
 	suffix := filepath.Join(strings.Repeat("a", 140), strings.Repeat("b", 140))
 	deepTarget := filepath.Join(target, suffix)
 	toolCacheMust(t, os.MkdirAll(extended(deepTarget), 0o755))
+	checkTrace(deepTarget, extended(deepTarget))
+	checkTrace(extended(filepath.Join(outer, suffix)), extended(deepTarget), entry, writable)
 	check(extended(filepath.Join(outer, suffix)), deepTarget, writable)
-	check("../../alias/"+filepath.ToSlash(suffix), deepTarget, writable)
+	check("../../entry/alias/"+filepath.ToSlash(suffix), deepTarget, writable)
 
 	// Create the junction at a short name for mklink, then move its parent
 	// beyond MAX_PATH. Either spelling of the parent must exclude the escape.
@@ -77,17 +101,104 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 	check(candidate, deepTarget, extended(deepWritable))
 }
 
-func TestMbxPathInfoCapturesIdentityBeforeRename(t *testing.T) {
-	root := t.TempDir()
-	old := filepath.Join(root, "old")
+func TestMbxPathCapturesIdentitiesBeforeReplacement(t *testing.T) {
+	root, err := core.Canonicalize(t.TempDir())
+	toolCacheMust(t, err)
+	old := filepath.Join(root, "Cache")
 	moved := filepath.Join(root, "moved")
-	toolCacheMust(t, os.Mkdir(old, 0o755))
-	before, err := mbxPathInfo(old)
+	create := func() {
+		t.Helper()
+		toolCacheMust(t, os.Mkdir(old, 0o755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(old, "Config.toml"), nil, 0o600))
+	}
+	create()
+	writableRoot, err := mbxPathInfo(old)
 	toolCacheMust(t, err)
+	path := filepath.Join(root, "cache", "config.toml")
+	got := resolveMbxPathWithLookups(path, false)
+	if !got.ok || got.canonical != filepath.Join(old, "Config.toml") {
+		t.Fatalf("resolve %q = %q (ok=%v), want stored spelling", path, got.canonical, got.ok)
+	}
+	// Leave the first identity comparisons until both names have been reused.
 	toolCacheMust(t, os.Rename(old, moved))
-	after, err := mbxPathInfo(moved)
-	toolCacheMust(t, err)
-	if !os.SameFile(before, after) {
-		t.Fatal("mbxPathInfo lost directory identity after rename")
+	create()
+	for _, dir := range []string{moved, old} {
+		parent, err := mbxPathInfo(dir)
+		toolCacheMust(t, err)
+		leaf, err := mbxPathInfo(filepath.Join(dir, "Config.toml"))
+		toolCacheMust(t, err)
+		match := dir == moved
+		if os.SameFile(writableRoot, parent) != match || sameFileIn(got.consulted, parent) != match ||
+			sameFileIn(got.resolvedInfos, parent) != match ||
+			sameFileIn(got.resolvedInfos, leaf) != match || os.SameFile(got.info, leaf) != match {
+			t.Errorf("captured identities should match %q: %v", dir, match)
+		}
+	}
+}
+
+func TestMbxPathRejectsWildcardsAndFilesAsDirectories(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "config.toml")
+	toolCacheMust(t, os.WriteFile(file, nil, 0o600))
+	if resolveMbxPathWithLookups(file, true).ok {
+		t.Error("accepted file as directory")
+	}
+	for _, path := range []string{filepath.Join(file, "child"), filepath.Join(root, "config.*"), filepath.Join(root, "confi?.toml")} {
+		extended, err := core.ExtendedLengthPath(path)
+		toolCacheMust(t, err)
+		for _, name := range []string{path, extended} {
+			if resolveMbxPathWithLookups(name, false).ok {
+				t.Errorf("accepted %q", name)
+			}
+		}
+	}
+}
+
+func TestMbxPathRefusesDeviceAndInvalidVerbatimNames(t *testing.T) {
+	for _, path := range []string{
+		`\\?\PIPE\mbx`, `\\?\GLOBALROOT\Device`, `\\?\Volume{abc}\cache`,
+		`\\?\C:`, `\\?\C:\cache\..\outside`, `\\?\UNC\server\share\cache/child`,
+	} {
+		if resolveMbxPathWithLookups(path, true).ok {
+			t.Errorf("accepted %q", path)
+		}
+	}
+}
+
+func TestMbxPathRejectsIncompleteVolumeJunctionTrace(t *testing.T) {
+	root, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = core.WindowsPathWithoutVerbatimPrefix(root)
+	drive := filepath.VolumeName(root)
+	mount, err := windows.UTF16PtrFromString(drive + `\`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var volume [windows.MAX_PATH]uint16
+	if err := windows.GetVolumeNameForVolumeMountPoint(mount, &volume[0], uint32(len(volume))); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(root, "cache")
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(windows.UTF16ToString(volume[:]), cache[len(drive):])
+	link := filepath.Join(root, "alias")
+	if err := core.InstallDirectoryLink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(link); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if got, err := core.Canonicalize(link); err != nil || got != link {
+		t.Fatalf("ordinary resolution = %q, %v, want %q", got, err, link)
+	}
+	if resolveMbxPathWithLookups(link, true).ok {
+		t.Fatalf("accepted %q through volume junction to %q", link, target)
 	}
 }
