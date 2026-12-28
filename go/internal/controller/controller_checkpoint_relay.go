@@ -15,7 +15,7 @@ import (
 
 // `source_relay` is the connection a Move holds on its source. When it
 // holds none yet, this leases one and keeps it for the caller.
-func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay, capture *core.SuspendCapture) error {
+func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, sourceRelay *MoveSourceRelay, capture *core.SuspendCapture, heldSync *core.ProjectMemorySyncGuard) error {
 	retained := sourceRelay.owner()
 	_, err := store.RunWithOwner(ctx, admission, sessionID, "prepare move source checkpoint", executor, retained,
 		func(ctx context.Context) (struct{}, error) {
@@ -74,7 +74,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			// the relay lease does not end. Join it before the replacement
 			// stops the worker; the replacement happens once, because the
 			// checkpoint-only source is recorded before it.
-			if manager != nil {
+			if manager != nil && heldSync == nil {
 				var guard *core.ProjectMemorySyncGuard
 				err := suspendResumableWork(executor, syncHeldAdmissionLabel, func() error {
 					var err error

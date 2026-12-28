@@ -3134,13 +3134,8 @@ func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *te
 	}
 }
 
-// Hard-won: #1709: repeated close of an Error session cycled through Closing.
-func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
-	skipLocalBareOnWindows(t)
-	if !inIsolatedLiveParentTest(t, "repeated_error_close_preserves_error_and_resume_repairs") {
-		return
-	}
-	installIsolatedWriter(t)
+func restartableQuiescedClone(t *testing.T) *liveClone {
+	t.Helper()
 	clone := quiescedCloneWithAnUnpushedCommit(t)
 	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
@@ -3149,6 +3144,42 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	})
 	resumeMust(t, err)
 	resumeMust(t, clone.channels.Shutdown.Shutdown(t.Context()))
+	root := filepath.Join(clone.directory, core.LatchRelaySession)
+	enableFencedWorkerFixture(t)
+	// The current worker prepares the harness before replacing the live
+	// checkpoint worker. Keep its script beside the resolved binary.
+	source := filepath.Join(t.TempDir(), "hel")
+	resumeMust(t, os.Link(core.FakeWorkerDispatcher(), source))
+	t.Setenv("MJ_WORKER_BINARY", source)
+	resumeMust(t, os.Link(filepath.Join(root, "hel.script"), source+".script"))
+	resumeMust(t, os.WriteFile(filepath.Join(root, "hel.script"), []byte(
+		"[ \"$2\" = prepare-harness ] && exit 0\n"+
+			"[ \"$2\" = liveness ] && { echo alive; exit 0; }\n"+
+			"[ \"$2\" = stop ] && exit 0\n"+
+			"[ \"$2\" = run ] && exit 0\n"+
+			restartableLatchProxy(clone.relayRoot)+
+			"echo unexpected command \"$@\" >&2; exit 1\n"), 0600))
+	return clone
+}
+
+func (clone *liveClone) requireHarnessLaunch(t *testing.T) {
+	t.Helper()
+	root := filepath.Join(clone.directory, core.LatchRelaySession)
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, core.FencedWorkerSettingsFile))
+	resumeMust(t, err)
+	if launch.RunMode != core.WorkerRunModeHarness {
+		t.Fatalf("resumed worker mode = %v, want harness", launch.RunMode)
+	}
+}
+
+// Hard-won: #1709: repeated close of an Error session cycled through Closing.
+func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedLiveParentTest(t, "repeated_error_close_preserves_error_and_resume_repairs") {
+		return
+	}
+	installIsolatedWriter(t)
+	clone := restartableQuiescedClone(t)
 	channels, state := serveLiveSession(t, clone.relayRoot, false)
 	loaded, err := store.LoadSessionRecord(core.LatchRelaySession)
 	resumeMust(t, err)
@@ -3241,6 +3272,7 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	if err := state.ResumeSession(resumeContext, request); err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
+	clone.requireHarnessLaunch(t)
 	resolved, err := store.LoadMoveOperation(core.LatchRelaySession)
 	resumeMust(t, err)
 	if resolved == nil || !resolved.IsResolved() {

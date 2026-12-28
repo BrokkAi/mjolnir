@@ -20211,6 +20211,11 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The existing worker only serves checkpoints. Restarting it with the harness.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.": {
       "in": [
         "internal/controller/controller_resume_repair.go"

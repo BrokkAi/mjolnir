@@ -664,25 +664,24 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			}
 			reached <- found
 		}()
-		sealed := false
+		capture := &suspendCapture{manager: &channels.Control}
+		defer capture.release()
 		_, _, stopErr := controller.prepareCheckpointStop(
 			ctx,
 			&admission,
 			core.LatchRelaySession,
 			cancelled,
-			&channels.Control,
 			attempt,
 			&previous,
 			&held,
 			false,
-			nil,
+			capture,
 			false,
 			false,
 			SuspendSettlementSuspend,
 			CheckpointRetryWithoutCheckpoint,
 			false,
 			core.MovePurposeQuotaRetry,
-			&sealed,
 		)
 		close(stopped)
 		found := <-reached
