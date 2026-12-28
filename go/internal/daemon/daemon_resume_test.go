@@ -433,6 +433,28 @@ func TestAttachedChildPreventsOwnerTargetLoss(t *testing.T) {
 	}
 }
 
+func TestResumeInspectsUnattachedLocalParkedMove(t *testing.T) {
+	session := runtimeTestSession("11111111111111111111111111111111", "workspace", core.SessionStateRunning)
+	session.Target = core.TargetLocatorLocalDocker{ContainerID: session.ID}
+	move := &core.MoveOperation{InPlace: true, Phase: core.MovePhaseDestinationStarting}
+	var state RuntimeState
+	var checked controller.Controller
+	for _, tc := range []struct {
+		move      *core.MoveOperation
+		connected bool
+		want      resumeRoute
+	}{
+		{move, false, resumeInspectLoss},
+		{move, true, resumeAlreadyRunning},
+		{nil, false, resumeAlreadyRunning},
+	} {
+		route, err := state.decideOrdinaryResume(&checked, &session, tc.move, session.LastProfile, session.TargetTemplateID, tc.connected)
+		if err != nil || route != tc.want {
+			t.Fatalf("pending=%v connected=%v: route=%v err=%v, want %v", tc.move != nil, tc.connected, route, err, tc.want)
+		}
+	}
+}
+
 func TestRunningLocalResumeSucceedsWhileWorkerReconnects(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return

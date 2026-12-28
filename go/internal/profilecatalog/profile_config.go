@@ -724,13 +724,14 @@ func probeProfileOn(profileID string, profile *core.HarnessProfile, environment 
 	if err := profile.EnsureReadyAt(profileID, core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
 		return core.ProfileConfig{}, err
 	}
-	root, err := core.CreateSecretStaging()
+	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return core.ProfileConfig{}, fmt.Errorf("create private profile discovery directory: %w", err)
 	}
 	// Rust's TempDir drop. The executor below has waited for the worker, and
 	// killed its process group when cancelled, before this removes it.
-	defer core.RemoveAllLeftover(root, core.LeftoverSecret)
+	defer privateStage.Drop()
+	root := privateStage.Path
 	// The staged home and the probe spec carry the profile's logins and
 	// environment.
 	// Muse and OpenCode read `$XDG_CONFIG_HOME/<id>`, so their staged home

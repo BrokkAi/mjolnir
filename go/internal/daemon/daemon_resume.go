@@ -529,7 +529,10 @@ const (
 // manager on every pass under the permit, including after preparation.
 func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, profileID, targetID string, connected bool) (resumeRoute, error) {
 	remote := core.LocatorNeedsConnection(session.Target)
-	running := session.State == core.SessionStateRunning && (!remote || connected)
+	// A local container may have disappeared while Move awaited readiness.
+	// An attached worker still makes Resume a no-op.
+	inspect := remote || (move != nil && move.StartsParkedSession(session.State) && core.SessionOwnsContainer(session))
+	running := session.State == core.SessionStateRunning && (!inspect || connected)
 	if running && remote {
 		// A relay can still publish Connected after AWS confirmed termination.
 		terminated, err := sessionConfirmedTerminatedEc2(session)
@@ -550,7 +553,7 @@ func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *c
 	if running {
 		return resumeAlreadyRunning, nil
 	}
-	if remote && (session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) {
+	if inspect && (session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) {
 		return resumeInspectLoss, nil
 	}
 	// Only a mirror-backed conversion needs its retained host classified.
@@ -726,7 +729,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			route := resumeRestore
 			if replacement == nil && session != nil {
 				var connected bool
-				if session.State == core.SessionStateRunning && core.LocatorNeedsConnection(session.Target) {
+				if session.State == core.SessionStateRunning {
 					handle, err := state.sessionManager.FindSession(ctx, sessionID)
 					if err != nil {
 						return nil, err

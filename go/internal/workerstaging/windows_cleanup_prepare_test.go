@@ -38,9 +38,7 @@ func (r *slowArchiveReader) Close() error { r.closed.Store(true); return nil }
 
 func TestWindowsArchiveCancellationClosesSpool(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TMPDIR", dir)
-	t.Setenv("TMP", dir)
-	t.Setenv("TEMP", dir)
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	source := filepath.Join(dir, "worker")
 	if err := os.WriteFile(source, make([]byte, 128*1024), 0600); err != nil {
 		t.Fatal(err)
@@ -74,8 +72,8 @@ func TestWindowsArchiveCancellationClosesSpool(t *testing.T) {
 	if !reader.closed.Load() {
 		t.Fatal("archive reader remained open")
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "worker" {
+	entries, err := os.ReadDir(core.CurrentDataLayout().StagingDir())
+	if err != nil || len(entries) != 0 {
 		t.Fatalf("spool files left behind: %v, %v", entries, err)
 	}
 }

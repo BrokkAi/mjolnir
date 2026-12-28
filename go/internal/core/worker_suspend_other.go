@@ -6,6 +6,10 @@ package core
 
 import "errors"
 
+func CurrentWorkerIdentity() (WorkerIdentity, error) {
+	return WorkerIdentity{}, errors.New("process identity unavailable on this platform")
+}
+
 func workerIdentityIsAlive(WorkerIdentity) (bool, error) {
-	return false, errors.New("worker process identity requires Linux or macOS")
+	return false, errors.New("process identity unavailable on this platform")
 }

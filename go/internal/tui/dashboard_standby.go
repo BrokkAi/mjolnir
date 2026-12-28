@@ -101,19 +101,41 @@ func (d *DashboardState) ChatInputAvailable(sessionID string) bool {
 func dashboardVerdictEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(*b) }
 
 func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, wiretypes.SessionVerdict]) {
-	if !d.sessionVerdicts.Get().Equal(verdicts, dashboardVerdictEqual) {
+	changed := false
+	for id, verdict := range d.sessionVerdicts.Get().Changes(verdicts, dashboardVerdictEqual) {
+		changed = true
+		var mirror *int64
+		if verdict != nil {
+			mirror = verdict.PublishedMirrorAtMs
+		}
+		row := d.state.Get().Sessions.GetShared(id)
+		if row == nil || core.ValueEqual(row.PublishedMirrorAtMs, mirror) {
+			continue
+		}
+		patched := *row
+		patched.PublishedMirrorAtMs = mirror
+		rows := &d.state.Mut().Sessions
+		rows.Insert(id, patched)
+		// Preserve any outstanding local edit for the next reconciliation.
+		if baseline := d.presentedRecords.GetShared(id); baseline == row {
+			d.presentedRecords.CopyEntry(*rows, id, true)
+		} else if baseline != nil {
+			original := *baseline
+			original.PublishedMirrorAtMs = mirror
+			d.presentedRecords.Insert(id, original)
+		}
+	}
+	if changed {
 		d.sessionVerdicts.Set(verdicts)
-		d.SetState(*d.state.Get())
 		d.RebuildResumeRows()
 	}
 }
 
-// setSessionVerdict is a test helper (Rust #[cfg(test)]).
+// setSessionVerdict is a test helper.
 func (d *DashboardState) setSessionVerdict(sessionID string, verdict wiretypes.SessionVerdict) {
-	if current, ok := d.sessionVerdicts.Get().Get(sessionID); !ok || !current.Equal(verdict) {
-		d.sessionVerdicts.Mut().Insert(sessionID, verdict)
-		d.RebuildResumeRows()
-	}
+	verdicts := *d.sessionVerdicts.Get()
+	verdicts.Insert(sessionID, verdict)
+	d.SetSessionVerdicts(verdicts)
 }
 
 // sessionVerdictOK is the verdict the live feed holds for a session, else the

@@ -2155,6 +2155,7 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 		}
 		liveness := live[id]
 		progress := childProgressFromSnapshot(&snapshot, &liveness)
+		progress.parkedHostLossSuppressed = snapshot.ParkedHostLossSuppressed
 		// A caller that decided from a captured lifecycle
 		// observation (list_agents or notificationChildren) reads the
 		// wake error from that observation's record, not from the store
@@ -2939,6 +2940,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 					return reconciled{}, err
 				}
 				failures = append(failures, notice)
+			}
+			// The store suppresses this finish until the child leaves lost.
+			// That transition clears suppression and moves the report mark.
+			if child.progress.parkedHostLossSuppressed && child.record != nil && child.record.State == core.SessionStateLost {
+				disposition = childDispositionNotNews{value: "the parent was told before the parked host was lost"}
+				break
 			}
 			// A queued handback holds only the finish, and only as "not
 			// finished yet": its report is still to come, so completion
@@ -3929,6 +3936,7 @@ func (childReportSelectionSelected) isChildReportSelection() {}
 
 // What the store says about a child's answer to its parent's newest prompt.
 type childProgress struct {
+	parkedHostLossSuppressed bool
 	// The completed turn observed here owns only this transcript span.
 	FinishedSpan *struct {
 		V0 uint64

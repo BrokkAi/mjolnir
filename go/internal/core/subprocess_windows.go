@@ -938,3 +938,9 @@ func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
 	}
 	return nil
 }
+
+// SupervisedPipeChildSpawnUntilOwnerExits uses the same kill-on-close job
+// as every supervised child on Windows.
+func SupervisedPipeChildSpawnUntilOwnerExits(command *exec.Cmd) (*SupervisedPipeChild, error) {
+	return SupervisedPipeChildSpawn(command)
+}

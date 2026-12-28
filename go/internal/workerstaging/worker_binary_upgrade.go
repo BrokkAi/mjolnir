@@ -511,11 +511,12 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	stagingRoot := workerRoot + "/" + id
 	stagingBinary := stagingRoot + "/hel"
 	stagingConfig := stagingRoot + "/settings.json"
-	staging, err := core.CreateSecretStaging()
+	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return fmt.Errorf("create managed harness upgrade staging: %w", rustIOError(err))
 	}
-	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
+	defer privateStage.Drop()
+	staging := privateStage.Path
 	localConfig := pathJoin(staging, "settings.json")
 	if err := launch.Write(localConfig); err != nil {
 		return err
