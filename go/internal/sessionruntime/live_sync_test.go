@@ -840,7 +840,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 			replyErr, appliedErr := async.NewOneshot[error]()
 			replyErr.Send(projErr)
 			cancelErr()
-			if got := recvProjectionRendezvous(ctxErr, appliedErr); !errors.Is(got, projErr) || isSyncCancelled(got) {
+			if got := recvSyncRendezvous(ctxErr, appliedErr, "session actor dropped projection rendezvous"); !errors.Is(got, projErr) || isSyncCancelled(got) {
 				t.Fatalf("simultaneous failure+cancel = %v, want %v", got, projErr)
 			}
 
@@ -848,7 +848,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 			replyDrop, appliedDrop := async.NewOneshot[error]()
 			replyDrop.Drop()
 			cancelDrop()
-			if got := recvProjectionRendezvous(ctxDrop, appliedDrop); !errors.Is(got, async.ErrChannelClosed) || isSyncCancelled(got) {
+			if got := recvSyncRendezvous(ctxDrop, appliedDrop, "session actor dropped projection rendezvous"); !errors.Is(got, async.ErrChannelClosed) || isSyncCancelled(got) {
 				t.Fatalf("simultaneous drop+cancel = %v, want async.ErrChannelClosed", got)
 			}
 
@@ -856,7 +856,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 			replyOk, appliedOk := async.NewOneshot[error]()
 			replyOk.Send(nil)
 			cancelOk()
-			if got := recvProjectionRendezvous(ctxOk, appliedOk); !isSyncCancelled(got) {
+			if got := recvSyncRendezvous(ctxOk, appliedOk, "session actor dropped projection rendezvous"); !isSyncCancelled(got) {
 				t.Fatalf("simultaneous success+cancel = %v, want SyncCancelled", got)
 			}
 		}

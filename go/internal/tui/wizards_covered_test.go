@@ -61,7 +61,7 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 			d.ShowRemoteRepairConfirmation("hel", []core.LocalRemoteRepair{dialogsTestRepair()}, DashboardActionPreflightCreateSession{})
 		}},
 		"new: tracking repair failed": {checking("new session"), func(d *DashboardState) {
-			d.ShowRemoteRepairFailure("no remote", DashboardActionPreflightCreateSession{})
+			d.ShowLaunchFailure("no remote", DashboardActionPreflightCreateSession{})
 		}},
 		"new: directory failed": {checking("new session"), func(d *DashboardState) {
 			d.ApplySessionMountPreflightFailure("/opt/cache", "missing")
@@ -98,7 +98,7 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 			takeProjectRequest(t, dashboard)
 			return dashboard
 		}, func(d *DashboardState) {
-			d.underConfirmations(func() { context = projectWizard(d).projectPicker.context() })
+			d.underOverlays(func() { context = projectWizard(d).projectPicker.context() })
 			d.ApplyProjectDiscovery(context, discoveredProjects([]core.ProjectEntry{discoveredRepository("owner/app")}), nil)
 		}},
 		"new: project history": {func(t *testing.T) *DashboardState {
@@ -148,6 +148,10 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 				t.Fatal("the answer changes nothing on screen")
 			}
 			covered := test.open(t)
+			settings := !isMode[ModeSetup](covered.mode)
+			if settings {
+				openSettingsFromLaunchFailure(t, covered)
+			}
 			coverWizard(covered)
 			covered.notices.ClearAny()
 			over := screen(covered)
@@ -156,6 +160,12 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 				t.Errorf("the dialog closed:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(over, "\n"))
 			}
 			uncoverWizard(covered)
+			if settings {
+				if !isMode[ModeSetup](covered.mode) {
+					t.Fatalf("the answer closed Settings: %T", covered.mode)
+				}
+				covered.HandleKey(key(tea.KeyEscape))
+			}
 			if got := screen(covered); !slices.Equal(got, want) {
 				t.Errorf("after the dialogs:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
@@ -163,24 +173,141 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 	}
 }
 
-// Opening Settings from a dialog leaves the wizard under it, as Cancel does.
-func TestALaunchCheckEndsWhenSettingsReplaceItsWizard(t *testing.T) {
+// Hard-won: #2442, #2620: Settings opened from Launch Failed covers the
+// draft. Only cancelling the draft or finishing its check closes it.
+func TestLaunchCheckUnderSettings(t *testing.T) {
 	configuration := config()
 	configuration.Targets["podman"] = containerTarget("alpha", "image")
-	for name, dashboard := range attachedWizards(t, configuration) {
-		generation := dashboard.SessionPreflightGeneration()
-		dashboard.ShowLaunchFailure("failed", DashboardActionNone{})
-		if !dashboard.LaunchCheckCurrent(generation) {
-			t.Errorf("%s: a dialog ended the check", name)
+	for _, outcome := range []string{"cancel", "success", "target removed", "no targets", "profiles disabled"} {
+		for name, d := range attachedWizards(t, configuration) {
+			if outcome == "profiles disabled" && name == "move" {
+				// Move can choose a provider without a profile.
+				continue
+			}
+			t.Run(name+"/"+outcome, func(t *testing.T) {
+				draft := d.openWizard()
+				switch wizard := draft.(type) {
+				case *NewWizard:
+					d.BeginRemoteSessionPreflight(d.SessionPreflightGeneration())
+				case *ResumeWizard:
+					d.beginResumePreflight(wizard)
+				default:
+					t.Fatalf("unexpected wizard %T", draft)
+				}
+				generation := d.SessionPreflightGeneration()
+				openSettingsFromLaunchFailure(t, d)
+				if !d.LaunchCheckCurrent(generation) {
+					t.Fatal("Settings ended the launch check")
+				}
+				switch outcome {
+				case "success":
+					d.FinishLaunchCheck()
+				case "target removed", "no targets":
+					changed := config()
+					delete(changed.Targets, "podman")
+					if outcome == "target removed" {
+						changed.Targets["spare"] = containerTarget("", "image")
+					}
+					d.SetConfig(changed)
+				case "profiles disabled":
+					changed := config()
+					changed.Targets = configuration.Targets
+					for id, profile := range changed.Profiles {
+						profile.Enabled = false
+						changed.Profiles[id] = profile
+					}
+					d.SetConfig(changed)
+				}
+				if outcome != "cancel" && d.LaunchCheckCurrent(generation) {
+					t.Fatal("the check survived its wizard under Settings")
+				}
+				if !isMode[ModeSetup](d.mode) {
+					t.Fatalf("lost Settings, got %T", d.mode)
+				}
+				d.HandleKey(key(tea.KeyEscape))
+				if outcome == "target removed" {
+					if d.openWizard() != draft || draft.TargetID(d) != "spare" || draft.Step() != WizardStepTarget {
+						t.Fatal("expected the same draft at the replacement target")
+					}
+					return
+				}
+				if outcome == "cancel" {
+					if d.openWizard() != draft || !d.LaunchCheckCurrent(generation) {
+						t.Fatal("closing Settings lost the original draft or its check")
+					}
+					d.CancelModal()
+				}
+				if d.ModalOpen() || d.LaunchCheckCurrent(generation) {
+					t.Fatalf("expected the dashboard and a stale check, got %T", d.mode)
+				}
+			})
 		}
-		dashboard.HandleKey(key(tea.KeyEsc))
-		dashboard.ShowLaunchFailure("failed", nil)
-		dashboard.activateConfirmationButton(dashboard.mode.(ModeConfirm).confirmation, 1)
-		if dashboard.openWizard() != nil {
-			t.Fatalf("%s: Settings did not open", name)
-		}
-		if dashboard.LaunchCheckCurrent(generation) {
-			t.Errorf("%s: the check outlived its wizard", name)
+	}
+}
+
+func resumeOrigin(t *testing.T, duringSettings bool) (*DashboardState, *ResumeWizard) {
+	t.Helper()
+	d := dashboardWithSession(stoppedSession())
+	launch := resumeLaunch(t, pressResume(t, d))
+	draft := resumeWizard(d)
+	if duringSettings {
+		openSettingsFromLaunchFailure(t, d)
+	}
+	d.ShowRepositoryOriginDialog("session-1", "hel", "b41dc78", "old", "configured", launch)
+	return d, draft
+}
+
+func TestResumeOriginDestinationChanged(t *testing.T) {
+	for _, change := range []string{"host", "target", "profile", "no targets", "no profiles", "submitted"} {
+		for _, when := range []string{"before", "during"} {
+			if change == "submitted" && when == "during" {
+				continue
+			}
+			t.Run(change+"/"+when, func(t *testing.T) {
+				d, draft := resumeOrigin(t, when == "during")
+				if when == "before" {
+					if change == "submitted" {
+						d.HandlePaste("owner/repo")
+						if _, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionReplaceResumeRepositoryOrigin); !ok {
+							t.Fatal("replacement not submitted")
+						}
+					}
+					openSettingsFromLaunchFailure(t, d)
+				}
+				generation := d.SessionPreflightGeneration()
+				changed := config()
+				switch change {
+				case "host", "submitted":
+					changed.Targets["podman"] = containerTarget("elsewhere", "image")
+				case "target":
+					delete(changed.Targets, "podman")
+					changed.Targets["spare"] = containerTarget("", "image")
+				case "profile":
+					delete(changed.Profiles, draft.destinationProfile())
+				case "no targets":
+					clear(changed.Targets)
+				case "no profiles":
+					clear(changed.Profiles)
+				}
+				d.SetupSaved(d.mode.(ModeSetup).generation, changed, false, nil)
+				if d.LaunchCheckCurrent(generation) {
+					t.Error("old origin check can still launch")
+				}
+				if change == "no targets" || change == "no profiles" {
+					wzInDashboard(t, d)
+					return
+				}
+				if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != draft {
+					t.Fatalf("want original Resume, got %T", d.mode)
+				}
+				if change == "profile" {
+					if draft.step != WizardStepProfile || !d.profileOffered(draft.destinationProfile()) {
+						t.Fatalf("step %v profile %q", draft.step, draft.destinationProfile())
+					}
+				} else if draft.step != WizardStepTarget || (change == "target" && draft.TargetID(d) != "spare") {
+					t.Fatalf("step %v target %q", draft.step, draft.TargetID(d))
+				}
+			})
 		}
 	}
 }

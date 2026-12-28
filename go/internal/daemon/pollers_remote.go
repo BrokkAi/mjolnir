@@ -48,14 +48,16 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	heldDecisionCards := bootstrap.Projection.DecisionCards
 	decisionCards := async.NewWatchCell(core.SortedDecisionCards(heldDecisionCards))
 	uiRequests := async.NewWatchCell(metadata.UIRequests)
-	var incarnation string
+	incarnation := bootstrap.Projection.Incarnation
 	if bootstrap.Cursor != nil {
 		incarnation = bootstrap.Cursor.Incarnation
 	}
 	notices := async.NewWatchCell(daemonfeed.NoticePublication{Incarnation: incarnation, Notices: metadata.Notices, CreationNoticeIDs: metadata.CreationNoticeIDs})
 	quotas := async.NewWatchCell(daemonfeed.QuotaPublication{Incarnation: incarnation, Snapshot: metadata.Quotas.IntoInner()})
 	capabilities := async.NewWatchCell(metadata.ProfileCapabilities.IntoInner())
-	config := async.NewWatchCell(RuntimeLaunchConfigFrom(metadata))
+	initialConfig := RuntimeLaunchConfigFrom(&bootstrap.Projection)
+	initialConfig.Incarnation = incarnation
+	config := async.NewWatchCell(initialConfig)
 	initialNativeAgents := bootstrap.Projection.NativeAgents
 	state := async.NewWatchCell(runtimeStateUpdate(bootstrap.Projection, core.SnapshotMap[string, core.NativeAgentView]{}))
 	health := async.NewWatchCell(daemonfeed.RuntimeFeedHealth{})
@@ -215,7 +217,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 					if err := publishAlerts(alerts, &alertSequence, metadata); err != nil {
 						return
 					}
-					sendIfChanged(config, RuntimeLaunchConfigFrom(metadata))
+					publishRuntimeLaunchConfig(config, RuntimeLaunchConfigFrom(snapshot))
 					native.UpdateSnapshot(snapshot.NativeAgents)
 					health.SendIfModified(func(current *daemonfeed.RuntimeFeedHealth) bool {
 						recovered := current.RefreshError != nil
@@ -382,6 +384,19 @@ func optionalCardsEqual(a, b *core.SnapshotMap[string, wiretypes.NotificationCar
 		return false
 	}
 	return a == nil || a.Equal(*b, serdeEqualValues[wiretypes.NotificationCard])
+}
+
+// Latest must see a completed reload even if the configuration stayed
+// identical. A daemon change always wakes readers because revisions reset.
+func publishRuntimeLaunchConfig(tx *async.WatchCell[daemonfeed.RuntimeLaunchConfig], next daemonfeed.RuntimeLaunchConfig) {
+	tx.SendIfModified(func(current *daemonfeed.RuntimeLaunchConfig) bool {
+		current.Revision = next.Revision
+		if reflect.DeepEqual(*current, next) {
+			return false
+		}
+		*current = next
+		return true
+	})
 }
 
 // The same for the records snapshot, whose revision moves with every

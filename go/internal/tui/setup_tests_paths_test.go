@@ -123,6 +123,8 @@ func TestSetupIdentityFileCompletesFilesLocally(t *testing.T) {
 		t.Fatalf("complete = %#v", complete)
 	}
 	context := dashboard.PathInputContext()
+	// A wizard ending beneath Settings advances the session generation.
+	dashboard.invalidateSessionPreflight()
 	dashboard.ApplyPathCompletions(context, "/keys/id", core.PathCompletion{
 		Candidates: []string{"/keys/id_ed25519", "/keys/id_rsa"},
 	}, nil)

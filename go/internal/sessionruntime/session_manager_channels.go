@@ -23,6 +23,7 @@ import (
 // report directories.
 type SyncInputs struct {
 	prior             *PriorGit
+	validation        *publishValidation
 	Repositories      []core.SyncRepository
 	ReportDirectories []string
 }

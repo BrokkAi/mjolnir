@@ -133,6 +133,8 @@ func (c SessionManagerControl) TriggerLiveSync(ctx context.Context, sessionID, t
 type FinalSyncSelection struct {
 	Exclusion *core.ProjectMemorySyncGuard
 	Prior     *PriorGit
+	// ValidateBeforePublish runs on the waiting caller after capture and projection.
+	ValidateBeforePublish func() error
 }
 
 // FinalLiveSync runs a final live sync of the session. A nil repositories
@@ -147,6 +149,10 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	if actor == nil {
 		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
 	}
+	var validation *publishValidation
+	if selection.ValidateBeforePublish != nil {
+		validation = &publishValidation{caller: ctx, request: make(chan *async.OneshotSender[error])}
+	}
 	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
 	if err := actor.Commands.Send(ctx, ActorCommandFinalLiveSync{
 		Context:      ctx,
@@ -154,6 +160,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		Repositories: repositories,
 		HistoryOnly:  historyOnly,
 		Prior:        selection.Prior,
+		validation:   validation,
 		selection:    selection.Exclusion,
 		Reply:        reply,
 	}); err != nil {
@@ -161,6 +168,9 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	}
 	// The queued command owns the exclusion, even if the caller goes away.
 	selection.Exclusion = nil
+	if validation != nil {
+		validation.serve(response.Ready(), selection.ValidateBeforePublish)
+	}
 	result, err := response.Recv(ctx)
 	if err != nil {
 		response.Drop()

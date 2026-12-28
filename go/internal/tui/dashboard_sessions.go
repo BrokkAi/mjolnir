@@ -1403,7 +1403,7 @@ func (d *DashboardState) SetGitStatus(sessionID string, result client.DaemonResu
 	if d.gitStatus == nil {
 		d.gitStatus = map[string]client.DaemonResult[core.SessionGitStatus]{}
 	}
-	if mode, ok := d.mode.(ModeChangedFiles); ok && mode.sessionID == sessionID && !reviewOptionalEqual(d.gitStatus[sessionID].Err, result.Err) {
+	if mode, ok := openMode[ModeChangedFiles](d.mode); ok && mode.sessionID == sessionID && !reviewOptionalEqual(d.gitStatus[sessionID].Err, result.Err) {
 		// Another failure, or files in place of one, is read from its start.
 		mode.form.RevealTop()
 	}
@@ -1924,6 +1924,11 @@ func (d *DashboardState) DismissSuspendPreflight(sessionID string, requestID uin
 }
 
 func (d *DashboardState) CancelModal() {
+	if setup, ok := d.mode.(ModeSetup); ok && setup.previous != nil {
+		// Popping Settings must not invalidate the launch check beneath it.
+		d.mode = setup.previous
+		return
+	}
 	if dialog, ok := d.mode.(ModeConfirm); ok {
 		if c, ok := dialog.confirmation.(ConfirmationSuspendSession); ok && c.keep != nil {
 			c.keep.stop()
