@@ -6,23 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
-)
 
-// Hard-won: 3bf8fb93: Windows could not find docker.exe or podman.exe because PATH lookup ignored PATHEXT.
-func TestPathextExtensionsAreAppendedInOrder(t *testing.T) {
-	got := namesWithExtensions("docker", ".COM;.EXE; .cmd ;;")
-	want := []string{"docker.COM", "docker.EXE", "docker.cmd"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-	defaults := namesWithExtensions("podman", defaultPathext)
-	if !slices.Contains(defaults, "podman.EXE") || !slices.Contains(defaults, "podman.CMD") {
-		t.Fatalf("defaults %q", defaults)
-	}
-}
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
 
 // Hard-won: 3bf8fb93: Windows PATHEXT lookup reported installed Docker and Podman executables missing.
 func TestFindsAnExeByItsBareName(t *testing.T) {
@@ -65,10 +53,10 @@ func TestExecutableSearchSkipsFilesWithoutAnExecuteBit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if IsExecutableFile(plainFile) {
+	if core.IsExecutableFile(plainFile) {
 		t.Fatal("a file the system would not run is executable")
 	}
-	if !IsExecutableFile(program) {
+	if !core.IsExecutableFile(program) {
 		t.Fatal("the program is not executable")
 	}
 	// A Unix program search ignores the execute bit. Windows names a program

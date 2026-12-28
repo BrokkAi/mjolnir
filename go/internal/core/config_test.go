@@ -398,7 +398,9 @@ func TestABedrockCodexProfileUsesTheAWSChainWithoutAnAPIKeyOrLoginFile(t *testin
 	if err := profile.EnsureReadyAt("bedrock", ProfileOnlySite(ThisMachineOS())); err != nil {
 		t.Fatalf("the AWS chain does not need a profile API key: %v", err)
 	}
-	if scheme := profile.AuthScheme(); scheme != (AuthSchemeAwsCredentialChain{}) {
+	profile.Environment.Insert("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "1")
+	scheme, ok := profile.AuthScheme().(AuthSchemeAws)
+	if !ok || scheme.DefaultPolicy != DefaultBedrockSessionPolicy || scheme.SkipAuth != "" {
 		t.Fatalf("auth scheme %#v", scheme)
 	}
 	if profile.AuthScheme().UsesNativeLoginFile() {
@@ -3154,7 +3156,7 @@ func TestAVersionTenConfigBecomesMachinesAndRuntimesOnTheNextSave(t *testing.T) 
 	if err == nil {
 		t.Fatal("an EC2 target is refused")
 	}
-	configTestContains(t, err.Error(), LegacyEC2TargetNotice)
+	configTestContains(t, err.Error(), LegacyEC2TargetRefusal().Message())
 	if config.Version != ConfigVersion {
 		t.Fatal(config.Version)
 	}
@@ -3837,10 +3839,49 @@ func TestAProfileModelsAllowListRoundTripsAndIsOmittedWhenEmpty(t *testing.T) {
 	}
 }
 
+func TestLaunchedAWSProviderUsesTheLaunchEnvironment(t *testing.T) {
+	env := map[string]string{"claude_code_use_anthropic_aws": "1", "CLAUDE_CODE_USE_MANTLE": "1"}
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsWindows); got != "CLAUDE_CODE_USE_ANTHROPIC_AWS" {
+		t.Fatalf("Windows launch selected %q", got)
+	}
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsPosix); got != "CLAUDE_CODE_USE_MANTLE" {
+		t.Fatalf("POSIX launch selected %q", got)
+	}
+	if got := LaunchedAwsProvider(HarnessKindCodex, env, SshHostOsWindows); got != "" {
+		t.Fatalf("Codex launch recorded Claude provider %q", got)
+	}
+	env["CLAUDE_CODE_USE_GATEWAY"] = "1"
+	env["ANTHROPIC_BASE_URL"] = "https://gateway.example"
+	env["ANTHROPIC_AUTH_TOKEN"] = "token"
+	if got := LaunchedAwsProvider(HarnessKindClaude, env, SshHostOsWindows); got != "" {
+		t.Fatalf("gateway launch recorded AWS provider %q", got)
+	}
+}
+
+// Both providers use Messages, but their IAM actions are disjoint.
+func TestClaudeAWSInferencePolicies(t *testing.T) {
+	for _, test := range []struct{ switchName, prefix string }{
+		{"CLAUDE_CODE_USE_MANTLE", "bedrock-mantle"},
+		{"CLAUDE_CODE_USE_ANTHROPIC_AWS", "aws-external-anthropic"},
+	} {
+		profile := NewHarnessProfile(HarnessKindClaude, t.TempDir())
+		profile.Environment.Insert(test.switchName, "1")
+		scheme := profile.AuthScheme().(AuthSchemeAws)
+		var policy struct{ Statement []struct{ Action []string } }
+		if err := json.Unmarshal([]byte(scheme.DefaultPolicy), &policy); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{test.prefix + ":CreateInference", test.prefix + ":CountTokens"}
+		if len(policy.Statement) != 1 || !slices.Equal(policy.Statement[0].Action, want) {
+			t.Errorf("%s policy: %s", test.switchName, scheme.DefaultPolicy)
+		}
+	}
+}
+
 func TestAnAWSRoleTableOnAProfileThatCannotUseItDoesNotRefuseSessions(t *testing.T) {
 	profile := NewHarnessProfile(HarnessKindClaude, t.TempDir())
 	profile.AWS = &AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/mj-bedrock"}
-	if profile.AuthScheme() == (AuthSchemeAwsCredentialChain{}) {
+	if _, chain := profile.AuthScheme().(AuthSchemeAws); chain {
 		t.Fatal("a Claude login is not the AWS chain")
 	}
 	if err := profile.EnsureReadyAt("claude", ProfileOnlySite(ThisMachineOS())); err != nil {
@@ -3905,7 +3946,7 @@ func TestQuotaProviderReadsHarnessConfiguration(t *testing.T) {
 	claude.Environment.Insert("ANTHROPIC_BASE_URL", "https://openrouter.ai/api")
 	assertProvider(claude, QuotaProviderAnthropic{})
 	claude.Environment.Insert("CLAUDE_CODE_USE_BEDROCK", "1")
-	if claude.AuthScheme() != (AuthSchemeAwsCredentialChain{}) {
+	if claude.AuthScheme() != bedrock {
 		t.Fatal("Bedrock uses the AWS chain")
 	}
 	assertProvider(claude, QuotaProviderAnthropic{})

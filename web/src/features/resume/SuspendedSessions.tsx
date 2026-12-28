@@ -112,9 +112,9 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const [allWorkspaces, setAllWorkspaces] = useState(false);
   const [selectedId, setSelectedId] = useState(sessionId ?? '');
   useRetainedSessionDetail(selectedId || null);
-  const [profileId, setProfileId] = useState('');
-  const [targetId, setTargetId] = useState('');
-  const [queue, setQueue] = useState<ResumeQueueDisposition>('start');
+  const [selectedProfile, setSelectedProfile] = useState('');
+  const [selectedTarget, setSelectedTarget] = useState('');
+  const [selectedQueue, setQueue] = useState<ResumeQueueDisposition>('start');
   const [preflight, setPreflight] = useState<PreflightResume | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [preflightError, setPreflightError] = useState('');
@@ -163,10 +163,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     if (!detail || initialized.current === detail.id) return;
     initialized.current = detail.id;
     const compatible = detail.compatible_resume_targets ?? [];
-    setTargetId(
+    setSelectedTarget(
       compatible.includes(detail.target_id) ? detail.target_id : (compatible[0] ?? detail.target_id),
     );
-    setProfileId(
+    setSelectedProfile(
       meta?.profiles.some(profile => profile.id === detail.profile_id)
         ? detail.profile_id
         : (meta?.profiles[0]?.id ?? ''),
@@ -178,6 +178,14 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setOverrideMounts(false);
   }, [detail, meta]);
 
+  const retry = detail?.failed_launch_retry ? detail : undefined;
+  const queue = retry ? 'start' : selectedQueue;
+  const profileId = retry?.profile_id ?? selectedProfile;
+  const targetId = retry?.target_id ?? selectedTarget;
+  const profileOptions = retry ? [{ id: profileId, harness_kind: retry.harness_kind }] : meta?.profiles;
+  const targetOptions = !retry && detail?.compatible_resume_targets?.length
+    ? detail.compatible_resume_targets
+    : [detail?.target_id];
   const formId = detail && !hasRecoveryHold(detail) ? detail.id : undefined;
   useEffect(() => {
     if (!formId || !targetId) {
@@ -221,7 +229,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const bareTarget = destination.directories === 'none';
   const attachable = destination.directories === 'editable';
   const removeOnly = destination.directories === 'remove-only';
-  const canOverrideMounts = attachable || (removeOnly && !!detail?.additional_mounts?.length);
+  const canOverrideResources = !retry && target?.resource_allocation_kind === 'container';
+  const canOverrideMounts = canOverrideResources && (attachable || (removeOnly && !!detail?.additional_mounts?.length));
   const mounts = useMemo(() => activeMounts(drafts, removeOnly), [drafts, removeOnly]);
   const replacementMounts = canOverrideMounts && overrideMounts ? mounts : undefined;
   const targetBadge = availabilityOfTarget(target);
@@ -234,10 +243,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const incompatible = detail?.incompatible_resume_targets ?? [];
 
   const typedSize = useMemo(
-    () => (target?.resource_allocation_kind === 'container' && overrideSize
+    () => (canOverrideResources && overrideSize
       ? readSizeEdit(size, target, 'any')
       : undefined),
-    [target, overrideSize, size],
+    [canOverrideResources, target, overrideSize, size],
   );
   const allocationError = typedSize?.error ?? '';
 
@@ -428,12 +437,13 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                       <label className="flex flex-col gap-1 text-xs text-muted">
                         <span>{t('Profile')}</span>
                         <select
+                          disabled={!!retry}
                           value={profileId}
-                          onChange={event => setProfileId(event.target.value)}
+                          onChange={event => setSelectedProfile(event.target.value)}
                           className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                         >
-                          {!meta?.profiles.length && <option value="">{t('No profiles configured')}</option>}
-                          {meta?.profiles.map(item => (
+                          {!profileOptions?.length && <option value="">{t('No profiles configured')}</option>}
+                          {profileOptions?.map(item => (
                             <option key={item.id} value={item.id}>
                               {item.id} ({item.harness_kind})
                             </option>
@@ -446,12 +456,12 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                       <label className="flex flex-col gap-1 text-xs text-muted">
                         <span>{t('Resume target')}</span>
                         <select
+                          disabled={!!retry}
                           value={targetId}
-                          onChange={event => setTargetId(event.target.value)}
+                          onChange={event => setSelectedTarget(event.target.value)}
                           className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                         >
-                          {!detail.compatible_resume_targets?.length && <option value={detail.target_id}>{detail.target_id}</option>}
-                          {detail.compatible_resume_targets?.map(id => (
+                          {targetOptions.map(id => (
                             <option key={id} value={id}>
                               {id}
                             </option>
@@ -461,13 +471,13 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                       <Badge status={targetBadge.status} reason={targetBadge.reason} />
                     </div>
                   </div>
-                  {incompatible.length > 0 && (
+                  {!retry && incompatible.length > 0 && (
                     <p className="text-xs text-muted">
                       {tf('Not compatible with this session: %s.', incompatible.join(', '))}
                     </p>
                   )}
 
-                  {queuedCount > 0 && (
+                  {!retry && queuedCount > 0 && (
                     <fieldset className="flex flex-col gap-1.5 rounded-lg border border-line bg-raised p-3">
                       <legend className="px-1 text-xs font-medium text-fg">
                         {tn(queuedCount, '%d queued prompt', '%d queued prompts', queuedCount)}
@@ -528,7 +538,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                     <p className="text-sm text-ok">{t("This resume keeps the session's checkout where it is.")}</p>
                   )}
 
-                  {target?.resource_allocation_kind === 'container' && (
+                  {canOverrideResources && (
                     <details className="rounded-lg border border-line bg-raised p-3">
                       <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Resource overrides')}</summary>
                       <div className="mt-2 flex flex-col gap-2">
@@ -590,7 +600,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
                   <UnlistedDestination destination={destination} targetId={targetId} />
                   {removeOnly && (
-                    <DirectoriesLeftOut sources={omittedSources(replacementMounts ?? detail.additional_mounts ?? [], overrideMounts ? drafts : [])} />
+                    <DirectoriesLeftOut sources={omittedSources(replacementMounts ?? detail.additional_mounts ?? [], !retry && overrideMounts ? drafts : [])} />
                   )}
                   {bareTarget && !!detail.additional_mounts?.length && (
                     <p className="whitespace-pre-wrap break-words text-xs text-muted">

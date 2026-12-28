@@ -71,7 +71,7 @@ func networkGitRunners(executor core.CommandExecutor, backend *core.TargetsTarge
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(stdout), nil
+		return core.GitOutputLine(stdout), nil
 	}
 	git = func(arguments []string) (core.CommandOutput, error) { return run(arguments, false) }
 	checked = func(arguments []string) (string, error) { return runChecked(arguments, false) }
@@ -322,7 +322,7 @@ func initializeFreshWorkspace(executor core.CommandExecutor, backend *core.Targe
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(stdout), nil
+		return core.GitOutputLine(stdout), nil
 	}
 	marker, err := answer("marker")
 	if err != nil {
@@ -622,7 +622,11 @@ func configureWorkspaceWithoutOrigin(checked func([]string) (string, error), lau
 	if err != nil {
 		return err
 	}
-	for _, remote := range rustStrLines(remotes) {
+	names, err := core.ParseRemoteNames(remotes)
+	if err != nil {
+		return err
+	}
+	for _, remote := range names {
 		if _, err := checked([]string{"remote", "remove", remote}); err != nil {
 			return err
 		}

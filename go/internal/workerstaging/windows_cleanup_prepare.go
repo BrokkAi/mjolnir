@@ -52,8 +52,17 @@ func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecu
 }
 
 var errWindowsWorkerPinUnavailable = fmt.Errorf("Windows worker pin unavailable: %w", ErrWindowsWorkerNeedsPreparation)
+var windowsWorkerPinRefusal = core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.")
 
 func windowsWorkerPinFailure(cause error) error {
-	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.").Wrap(errWindowsWorkerPinUnavailable)
-	return fmt.Errorf("%w: %w", cause, refusal)
+	return fmt.Errorf("%w: %w", cause, windowsWorkerPinRefusal.Wrap(errWindowsWorkerPinUnavailable))
+}
+
+// WindowsWorkerPinRefusal returns only the pin remedy, even when a joined
+// diagnostic carries other refusals intended for a different caller.
+func WindowsWorkerPinRefusal(err error) (core.Refusal, bool) {
+	if !errors.Is(err, errWindowsWorkerPinUnavailable) {
+		return core.Refusal{}, false
+	}
+	return windowsWorkerPinRefusal, true
 }

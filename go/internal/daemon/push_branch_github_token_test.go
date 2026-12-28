@@ -283,6 +283,8 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	github := configureTestGithubApp(t)
+	initial, err := core.ConfigLoad()
+	liveMust(t, err)
 	workspace, err := store.CreateWorkspace("local branch push")
 	liveMust(t, err)
 
@@ -299,6 +301,7 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 		// then supplies the token instead of the App; "missing" names a
 		// file that is not there.
 		configured string
+		gh         string
 		// token is the file's text when the worker pushes.
 		token string
 		// refusal is the whole refusal, and failure the parts of a failure,
@@ -330,9 +333,25 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			push:    "echo 'Git rejected it' >&2; exit 1",
 			failure: []string{"Git rejected it"},
 		},
+		{
+			name: "gh lookup failed", remote: "https://github.com/acme/widgets.git", token: "no credential",
+			gh:      "exit 17",
+			push:    "echo 'Git rejected it' >&2; exit 1",
+			failure: []string{"Git rejected it", "gh auth token: exit status: 17"},
+		},
+		{
+			name: "gh confirmed logout", remote: "https://github.com/acme/widgets.git", token: "target login", push: pushes,
+			gh: `
+case "$*" in
+  "auth token --hostname github.com") echo 'no oauth token found for github.com' >&2 ;;
+  "config get user --host github.com") echo 'could not find key "user"' >&2 ;;
+  *) exit 2 ;;
+esac
+exit 1`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			id := strings.Repeat(strconv.Itoa(index), 32)
+			id := strings.Repeat(strconv.FormatInt(int64(index), 16), 32)
 			directory := t.TempDir()
 			root := filepath.Join(directory, "workers", id)
 			checkout := filepath.Join(directory, "checkout")
@@ -349,7 +368,17 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 				}
 				configured = &path
 			}
+			if test.gh != "" {
+				t.Setenv("GH_TOKEN", "")
+				t.Setenv("GITHUB_TOKEN", "")
+				core.InstallFakeCommand(directory, "gh", `echo "$*" >> "$MJ_TEST_GH_CALLS"`+"\n"+test.gh)
+				t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
 			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				config.Github.App = initial.Github.App
+				if test.gh != "" {
+					config.Github.App = nil
+				}
 				config.Github.SessionTokenPath = configured
 				return struct{}{}, nil
 			})
@@ -382,6 +411,10 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			}
 			for _, mode := range modes {
 				t.Run(mode, func(t *testing.T) {
+					calls := filepath.Join(directory, "gh-calls-"+mode)
+					if test.gh != "" {
+						t.Setenv("MJ_TEST_GH_CALLS", calls)
+					}
 					used := filepath.Join(directory, "used-token-"+mode)
 					const remove = `remove-worker-root-file) rm -f "$4/$6" ;;`
 					removal := remove
@@ -452,7 +485,26 @@ esac
 					if string(token) != test.token {
 						t.Errorf("the push used %q, want %q", token, test.token)
 					}
-					if (test.credentialFree || test.configured != "") && github.minted != 0 {
+					if test.gh != "" {
+						want := "auth token --hostname github.com\n"
+						if test.token == "target login" {
+							want += "config get user --host github.com\n"
+						}
+						got, err := os.ReadFile(calls)
+						liveMust(t, err)
+						if string(got) != want {
+							t.Errorf("gh calls = %q, want %q", got, want)
+						}
+						stored, err := os.ReadFile(tokenPath)
+						if test.token == "target login" && mode != "live undeliverable" && mode != "unremovable" {
+							if !errors.Is(err, os.ErrNotExist) {
+								t.Errorf("expected worker token removal, read error = %v", err)
+							}
+						} else if err != nil || string(stored) != expired {
+							t.Errorf("expected unchanged worker token, read %q (%v)", stored, err)
+						}
+					}
+					if (test.credentialFree || test.configured != "" || test.gh != "") && github.minted != 0 {
 						t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)
 					}
 				})

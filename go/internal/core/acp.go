@@ -306,7 +306,8 @@ func FindSessionConfigOption(options []schema.SessionConfigOption, key string) *
 		return find(isEffortID)
 	case "mode":
 		return find(func(option *schema.SessionConfigOption) bool {
-			return hasCategory(option, schema.SessionConfigOptionCategoryMode)
+			// Codex's collaboration selector is independent of session/set_mode.
+			return option.ID != "collaboration_mode" && hasCategory(option, schema.SessionConfigOptionCategoryMode)
 		})
 	}
 	return nil

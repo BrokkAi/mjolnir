@@ -803,6 +803,16 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				if len(snapshot.Metadata.Stash) != 0 != test.before {
 					t.Fatalf("stash %+v", snapshot.Metadata.Stash)
 				}
+				if test.before {
+					origin := snapGit(r.checkout, "rev-parse", "origin/main")
+					_, count, err := PreviewSnapshotHistory(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), []string{origin})
+					// The unrelated commit reaches both branches. The captured
+					// autostash adds its own commit and its index parent (#2573).
+					want := snapGit(r.checkout, "rev-list", "--count", unrelated, snapshot.Metadata.Stash[0].Commit, "^"+origin)
+					if err != nil || fmt.Sprint(count) != want {
+						t.Fatalf("preview commits outside origin = %d, %v, want %s including autostash and index", count, err, want)
+					}
+				}
 				restored := r.provision("restored")
 				if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
 					t.Fatalf("%q", notices)
@@ -5245,5 +5255,48 @@ func TestCheckpointSSHCommandIgnoresGitConfig(t *testing.T) {
 				t.Fatal("explicit GIT_CONFIG changed SSH lookup")
 			}
 		})
+	}
+}
+
+func TestInventoryAndRestoreUseFirstOriginURL(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "config", "--add", "remote.origin.url", "mirror:project.git")
+	snapGit(r.checkout, "config", "remote.origin.pushurl", "publish:project.git")
+	input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", nil))
+	inventory := snapMust(SessionInventory(fileGit{}, []RepositoryInput{input}))
+	if got := inventory["project"].ObservedOrigin; got == nil {
+		t.Error("inventory missed origin")
+	} else if *got != r.origin {
+		t.Errorf("inventory observed origin %q, want %q", *got, r.origin)
+	}
+
+	recorded := snapMust(ResolveRecordedOrigin(r.origin, r.checkout))
+	if snapMust(SettleRecordedOrigin(fileGit{}, r.checkout, recorded)) {
+		t.Error("restore treated the same fetch origin as changed")
+	}
+	if !snapMust(HasOriginRefs(fileGit{}, r.checkout)) {
+		t.Error("restore removed origin tracking refs")
+	}
+	if got := snapMust(collectGitPushURLs(fileGit{}, r.checkout)); !slices.Equal(got, []string{"publish:project.git"}) {
+		t.Errorf("restore changed push URLs to %q", got)
+	}
+}
+
+func TestLiveCheckoutOriginAndPushURLResets(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "config", "--add", "remote.origin.url", "")
+	if snapMust(LiveCheckoutHasOrigin(fileGit{}, r.checkout)) {
+		t.Error("origin still present after final empty URL")
+	}
+	if !snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil))).InPlaceOnly {
+		t.Error("raw checkout still uses origin after a final URL reset")
+	}
+	for _, url := range []string{"old:project.git", "", "first:project.git", "second:project.git"} {
+		snapGit(r.checkout, "config", "--add", "remote.origin.pushurl", url)
+	}
+	if got := snapMust(collectGitPushURLs(fileGit{}, r.checkout)); !slices.Equal(got, []string{"first:project.git", "second:project.git"}) {
+		t.Errorf("push URLs after reset = %q", got)
 	}
 }

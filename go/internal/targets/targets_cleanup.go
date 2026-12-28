@@ -782,7 +782,8 @@ func CleanupTargetIsConfirmedAbsent(locator *core.TargetsTargetLocator, sessionI
 		return false, errors.New("refusing to operate on a target borrowed from another session; act on the owning session instead")
 	}
 	if endpoint, ok := locator.ContainerEndpoint(); ok && endpoint.Engine == "container" {
-		availability, err := AppleContainerAvailability(endpoint, executor, false)
+		container := ParkedContainer{endpoint: endpoint, owner: sessionID}
+		availability, err := container.appleContainerAvailability(executor, CheckRetention)
 		if err != nil {
 			return false, err
 		}

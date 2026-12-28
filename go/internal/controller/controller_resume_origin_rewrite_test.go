@@ -187,6 +187,12 @@ func (w *rewriteWorld) capture(t *testing.T) (checkpoint.WorkspaceSnapshot, stri
 // preflight that accepts must be followed by a restore that succeeds.
 func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 	type world = rewriteWorld
+	// Leave the base in the origin's object store but outside its advertised refs.
+	rewindUnderProtocolV0 := func(t *testing.T, w *world) {
+		store.TestGit(w.project, []string{"config", "--global", "protocol.version", "0"})
+		w.worktree.SourceRepository = filepath.Join(t.TempDir(), "gone")
+		store.TestGit(w.real, []string{"update-ref", "refs/heads/master", "master^", w.upstream})
+	}
 	cases := []struct {
 		name string
 		// global puts the rule in the user's configuration.
@@ -210,6 +216,20 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		// secret is text no preflight command or refusal may hold.
 		secret string
 	}{
+		{
+			name:          "local path with an unadvertised base under protocol v0",
+			global:        true,
+			arrange:       rewindUnderProtocolV0,
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:          "file URL with an unadvertised base under protocol v0",
+			shape:         originShorthandFileURL,
+			arrange:       rewindUnderProtocolV0,
+			wantPreflight: true,
+			wantRestore:   true,
+		},
 		{
 			name:          "checkout rule reaches the origin that holds the base",
 			arrange:       func(t *testing.T, w *world) {},
@@ -267,7 +287,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			refusal:       "unavailable",
 		},
 		{
-			// The restore clones from origin instead of seeding from a
+			// The restore fetches from origin instead of seeding from a
 			// checkout of another object format, so the checkout's rule
 			// never applies.
 			name: "checkout rule, but the checkout has another object format",
@@ -383,9 +403,8 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			arrange: func(t *testing.T, w *world) {
 				w.worktree.SourceRepository = filepath.Join(t.TempDir(), "gone")
 			},
-			wantPreflight: false,
-			wantRestore:   false,
-			refusal:       "without the project's checkout",
+			wantPreflight: true,
+			wantRestore:   true,
 		},
 		{
 			// Git groups values by the URL they stand for, in the order

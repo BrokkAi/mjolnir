@@ -391,6 +391,8 @@ type SuspendBlocker struct {
 	Kind   string   `json:"kind"`
 	Paths  []string `json:"paths"`
 	Remedy string   `json:"remedy"`
+	// SkipPaths lists descendants the source permits Move to skip under this session's keep directory.
+	SkipPaths []string `json:"skip_paths,omitempty"`
 }
 
 // SuspendBlockerUnsealedMoveSource is the kind of the blocker for a Move

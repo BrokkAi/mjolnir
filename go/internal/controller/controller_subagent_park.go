@@ -795,10 +795,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if err != nil {
 			return false, err
 		}
-		var awsProfile *string
-		if value, ok := launch.Environment["AWS_PROFILE"]; ok {
-			awsProfile = &value
-		}
+		awsProfile := workerAWSFromLaunch(&launch, backend.HostOS()).StagedAwsProfile
 		if workerProvedDead(liveness) {
 			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
 				return false, err
@@ -817,10 +814,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 				return false, err
 			}
-			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.BootID(), awsProfile); err != nil {
-				return false, err
-			}
-			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
+			if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, &awsProfile, settings); err != nil {
 				return false, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
 			boot.ID = owner.BootID()
@@ -855,7 +849,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if held != nil {
 			return false, held
 		}
-		if err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID); err != nil {
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID); err != nil {
 			return false, err
 		}
 		return false, c.reloadSession(sessionID)
@@ -1071,7 +1065,7 @@ func (c *Controller) RestartFallbackContainerRefusal(record *core.SessionRecord,
 			return core.BorrowedRecoveryRefusal()
 		}
 		return removalInterruptedRefusal(record.HasRecoveryCopy())
-	case targets.ContainerStateStopped, targets.ContainerStateRunning:
+	case targets.ContainerStateStopped, targets.ContainerStateRunning, targets.ContainerStateStopping:
 		return containerKeptRefusal(record, borrowed)
 	}
 	return fmt.Errorf("check the session's container: unknown container state %d", state)
@@ -1184,6 +1178,9 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 	if err != nil {
 		return fmt.Errorf("check the parked session's container: %w", err)
 	}
+	if state == targets.ContainerStateStopping {
+		return targets.ErrContainerStopping
+	}
 	if state == targets.ContainerStateRunning {
 		// A committed upgrade may have started the replacement already. One
 		// that is still waiting to commit waits for this wake.
@@ -1246,13 +1243,20 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 	return missing
 }
 
+// WakeRefusal marks a policy decision before boot. A failed attempt to
+// start the target may also carry a refusal, but still needs reporting.
+type WakeRefusal struct{ Err error }
+
+func (r WakeRefusal) Error() string { return r.Err.Error() }
+func (r WakeRefusal) Unwrap() error { return r.Err }
+
 // UnparkSession starts the worker of any parked session. moveDestination is
 // the session as an in-place Move changes it. onLaunched, unless nil, is called
 // once the start is durable: from then on the next daemon finishes it.
 func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionAdmission, sessionID string, moveDestination *struct {
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
-}, onLaunched func(), executor core.CommandExecutor, preparedWake *PreparedWorker) error {
+}, onLaunched func(), executor core.CommandExecutor, preparedWake *PreparedWorker, holds AccountHolds) error {
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked && preparedWake == nil {
 		return errors.New("parked worker was not prepared")
 	}
@@ -1275,6 +1279,9 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		case core.UnparkDecisionRefuse:
 			return struct{}{}, fmt.Errorf("session %s is %s and cannot be started again", sessionID, decision.State.AsStr())
 		case core.UnparkDecisionProbeLiveness, core.UnparkDecisionRetireDeadIntent, core.UnparkDecisionRefuseLiveBoot, core.UnparkDecisionBegin:
+		}
+		if err := holds.Refusal(session.LastProfile); err != nil {
+			return struct{}{}, WakeRefusal{Err: err}
 		}
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 		if err != nil {
@@ -1387,6 +1394,11 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 			destination = moveDestination.V0
 		}
 		stagedAws := staged.AwsProfile
+		// The account can become unavailable during staging or the
+		// container slot wait. A Move already owns its accepted launch.
+		if err := holds.Refusal(session.LastProfile); err != nil {
+			return struct{}{}, WakeRefusal{Err: err}
+		}
 		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
 			return struct{}{}, err
 		}
@@ -1435,7 +1447,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		}
 		// Rust keeps the observing connection until the closure ends.
 		defer observed.Close()
-		if err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, c.reloadSession(sessionID)

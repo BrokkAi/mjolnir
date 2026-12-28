@@ -108,7 +108,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 		return nil, err
 	}
 	verified := resumeRepositoryBundles{
-		checkpointSHA256: checkpointMetadata.Sha256,
+		checkpointSHA256: restoreSourceIdReceiptKey(resumeRestoreSourceId(restoreSourceLegacyArchive{value: checkpointMetadata})),
 		repositories:     repositories,
 	}
 	var archived *checkpoint.CheckpointRepositoryBundle
@@ -378,7 +378,8 @@ func rawConversionPreviewForBody(session *core.SessionRecord, checkout core.Chec
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	return rawConversionPreviewWithCheckout(session, &conversion, executor)
+	// Legacy Resume captures the checkout without a launch record.
+	return previewConversion(session, &conversion, executor, checkpoint.CheckoutOwnershipRaw(nil))
 }
 
 func replacementRepositorySourceBody(id string, replacement string) (core.ProjectRepository, error) {

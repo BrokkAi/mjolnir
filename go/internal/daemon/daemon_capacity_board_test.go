@@ -426,7 +426,7 @@ func TestATerminatedInstanceOfAFleetWhosePlanFailedDoesNotBlockWrites(t *testing
 			f := newCapacityConfigFixture(t, capacityConfig(map[string]core.TargetTemplate{"fleet": ec2Template}), nil)
 			f.setLiveSessions(onInstance("live-session-a", "i-0123456789abcdef0", &addressA), onInstance("live-session-b", "i-0123456789abcdef1", &addressB))
 			f.replan()
-			probes := slices.Concat(f.entryOf(entry).Probes, f.entryOf(entry).StorageProbes)
+			probes := f.entryOf(entry).StorageProbes
 			if len(probes) != 2 {
 				t.Fatalf("the fleet has %d probes, want one for each instance: %s (error %s)", len(probes), summary(f.probes.Borrow().targets), ptrText(f.entryOf(entry).ProbeError))
 			}
@@ -442,7 +442,7 @@ func TestATerminatedInstanceOfAFleetWhosePlanFailedDoesNotBlockWrites(t *testing
 			f.setLiveSessions(onInstance("live-session-a", "i-0123456789abcdef0", &addressA), onInstance("live-session-c", "i-0123456789abcdef2", nil))
 			f.replan()
 			fleet := f.entryOf(entry)
-			if fleet.ProbeError == nil || len(fleet.Probes) != 1 {
+			if fleet.ProbeError == nil || len(fleet.Probes) != 1 || len(fleet.StorageProbes) != 1 {
 				t.Fatalf("the fleet's plan did not fail with only instance A probed: %s", summary(f.probes.Borrow().targets))
 			}
 			requireNotBlocked(t, hostB, b.StorageConnection(), locatorB, "after instance B terminated")

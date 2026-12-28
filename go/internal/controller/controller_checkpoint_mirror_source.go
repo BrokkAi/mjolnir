@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type preparedMirrorArchive struct {
@@ -304,13 +305,28 @@ func (c *Controller) openMirrorRepairArchive(record *core.SessionRecord, generat
 	if err != nil {
 		return nil, verifiedResumeArchive{}, err
 	}
-	archive, err := verifyResumeCheckpoint(record.ID, &core.CheckpointMetadata{
-		ArchivePath:   generated.Path,
-		Sha256:        generated.Sha256,
-		CreatedAt:     generation.PublishedAt,
-		EventFrontier: 0,
+	return verifyRepairArchive(record.ID, &generated)
+}
+
+func verifyRepairArchive(sessionID string, generated *checkpoint.TransientArchive) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
+	archive, err := verifyResumeCheckpoint(sessionID, &core.CheckpointMetadata{
+		ArchivePath: generated.Path,
+		Sha256:      generated.Sha256,
 	})
-	return &generated, archive, err
+	return generated, archive, err
+}
+
+// Partial repair consumes files only. Never include a conversation or queue
+// in its required canonical session payload.
+func emptyRepairSnapshot() core.CanonicalSessionSnapshot {
+	return core.CanonicalSessionSnapshot{
+		EventFrontierDigest: core.EventFrontierGenesisDigest,
+		Session: core.CanonicalSessionState{
+			Execution: core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
+		},
+		Transcript:    []core.CanonicalTranscriptItem{},
+		QueuedPrompts: []core.CanonicalQueuedPrompt{},
+	}
 }
 
 func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
@@ -320,25 +336,6 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 		return checkpoint.TransientArchive{}, err
 	}
 	verified := selection.Mirror.Clone()
-	canonical := core.CanonicalSessionSnapshot{
-		CommandLedger:       nil,
-		AssessmentState:     nil,
-		NotificationStack:   nil,
-		EventFrontier:       0,
-		EventFrontierDigest: core.EventFrontierGenesisDigest,
-		Session: core.CanonicalSessionState{
-			Execution:        core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
-			LastActivityAtMs: nil,
-			SessionTitle:     nil,
-			Configuration:    core.SessionConfiguration{},
-		},
-		Transcript:           []core.CanonicalTranscriptItem{},
-		QueuedPrompts:        []core.CanonicalQueuedPrompt{},
-		Mailbox:              nil,
-		NativeUseEvidence:    nil,
-		PendingPromptContext: nil,
-		UncertainSteering:    nil,
-	}
 	session, err := mirrorArchiveSession(record, generation, selection.MirrorFields, !repositoryOnly)
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
@@ -349,8 +346,6 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 		Details:    map[string]string{},
 	}
 	bundle := core.BundleManifest{ID: record.BundleID, PrimaryRepository: primary}
-	// The inert canonical is never imported or seeded by partial repair;
-	// the worker consumes only the selected repository or native payload.
 	verified.RetainFiles(func(file *checkpoint.ManifestFile) bool {
 		if repositoryOnly {
 			return strings.HasPrefix(file.Path, "git/")
@@ -361,7 +356,7 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 	if repositoryOnly {
 		templates = repositories
 	}
-	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, canonical, session, target, bundle,
+	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, emptyRepairSnapshot(), session, target, bundle,
 		templates, nil, layout.MirrorArchiveTempDir())
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
@@ -369,47 +364,75 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 	return *archive, nil
 }
 
-// Select the stored source while publication is excluded and stage a mirror
-// as the existing archive format. The returned archive owns its temp files.
-// A stopped session whose target may still hold a checkout no verified
-// recovery copy covers is refused (StoppedCheckoutKept): its checkpoint may
-// lack work that only that checkout holds.
-func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (core.SessionRecord, *checkpoint.TransientArchive, error) {
+// ExportSource is the decision made while publication is excluded.
+//
+//sumtype:decl
+type ExportSource interface{ isExportSource() }
+
+type ExportSourceLiveCheckout struct{}
+type ExportSourceStoredCopy struct{ Checkpoint ExportCheckpoint }
+
+func (ExportSourceLiveCheckout) isExportSource() {}
+func (ExportSourceStoredCopy) isExportSource()   {}
+
+type ExportCheckpoint struct {
+	Record  core.SessionRecord
+	Archive *checkpoint.TransientArchive
+	Notice  l10n.Message
+}
+
+// CheckpointForExport chooses the source and any notice from the same
+// snapshot. Resume may have restored a live checkout while the caller
+// waited for the sync slot. Otherwise stage a mirror as an archive owned
+// by the caller, or use the existing archive. StoppedCheckoutKept protects
+// a retained checkout that no verified recovery copy covers.
+func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (ExportSource, error) {
+	if record.HasLiveCheckout(&c.Config) {
+		return ExportSourceLiveCheckout{}, nil
+	}
 	kept, err := c.StoppedCheckoutKept(record)
 	if err != nil {
-		return core.SessionRecord{}, nil, err
+		return nil, err
 	}
 	if kept {
-		return core.SessionRecord{}, nil, record.KeptCheckoutRefusal()
+		return nil, record.KeptCheckoutRefusal()
 	}
-	exported := *record
-	selection, err := selectRestoreSource(&exported, &c.Config, restoreScopeGitOnly, nil)
+	exported := ExportCheckpoint{Record: *record}
+	selection, err := selectRestoreSource(&exported.Record, &c.Config, restoreScopeGitOnly, nil)
 	if err != nil {
-		return core.SessionRecord{}, nil, err
+		return nil, err
 	}
-	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) > 0 {
-		return core.SessionRecord{}, nil, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+	source, err := selection.intoSource()
+	if err != nil {
+		return nil, err
 	}
-	switch source := selection.Source.(type) {
+	switch source := source.(type) {
 	case restoreSourceMirror:
 		generation := source.value
-		archive, err := c.mirrorRepairArchiveSelected(&exported, &generation, true, &selection)
+		archive, err := c.mirrorRepairArchiveSelected(&exported.Record, &generation, true, &selection)
 		if err != nil {
-			return core.SessionRecord{}, nil, err
+			return nil, err
 		}
-		exported.Checkpoint = &core.CheckpointMetadata{
+		exported.Archive = &archive
+		exported.Record.Checkpoint = &core.CheckpointMetadata{
 			ArchivePath:   archive.Path,
 			Sha256:        archive.Sha256,
 			CreatedAt:     generation.PublishedAt,
 			EventFrontier: 0,
 		}
-		return exported, &archive, nil
 	case restoreSourceLegacyArchive:
 		checkpointMetadata := source.value
-		exported.Checkpoint = &checkpointMetadata
-		return exported, nil, nil
-	default:
-		exported.Checkpoint = nil
-		return exported, nil, nil
+		exported.Record.Checkpoint = &checkpointMetadata
+	case restoreSourceNone:
+		exported.Record.Checkpoint = nil
+		return ExportSourceStoredCopy{Checkpoint: exported}, nil
 	}
+	createdAt := exported.Record.Checkpoint.CreatedAt
+	switch {
+	case selection.HistoryOnlyFallback:
+		exported.Notice = l10n.Msg("The latest checkpoint contains only session history. This export uses an older recovery copy from %s. Later work may be missing.", createdAt)
+	case record.State == core.SessionStateLost || record.State.IsActive():
+		exported.Notice = l10n.Msg("This export uses the recovery copy from %s. Later work may be missing.", createdAt)
+	}
+	return ExportSourceStoredCopy{Checkpoint: exported}, nil
 }

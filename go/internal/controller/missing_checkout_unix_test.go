@@ -166,22 +166,12 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 	requireNoError(t, manager.Shutdown.Shutdown(ctx))
 }
 
-func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	const id = "attached"
-	source := CommittedRepository(t)
-	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
-	session := ctl.State.Sessions.IndexMut(id)
-	session.ProjectDirectory = &source
-	PersistControllerFixture(&ctl)
+func attachedGitManifest(t *testing.T, id, source string, origin *string) (checkpoint.Manifest, string, []byte, checkpoint.ManifestFile) {
+	t.Helper()
 	mirror := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
 	requireNoError(t, os.MkdirAll(mirror, 0700))
-	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(mirror, "pack"), ctlStr("https://example.invalid/project.git"), nil)
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(mirror, "pack"), origin, nil)
 	requireNoError(t, err)
-	requireNoError(t, os.RemoveAll(source))
 	metadata, err := core.SerdeJSON(snapshot.Metadata)
 	requireNoError(t, err)
 	fields, file := lifecycleBFieldsFile(t)
@@ -198,6 +188,77 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	manifest := checkpoint.Manifest{Files: files, PrimaryRepository: ctlStr(HostCheckoutRepository), RepositoriesCovered: []string{HostCheckoutRepository}, Git: core.GitCaptureCaptured{}, GitOrdinal: &ordinal, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}, Trigger: "test"}
 	empty := core.MaterializedSessionEmpty(id)
 	requireNoError(t, store.SaveMaterializedSession(&empty))
+	return manifest, mirror, metadata, file
+}
+
+// #2480: the same local origin is usable only when the attached files stay put.
+func TestSuspendAttachedLocalOrigin(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "attached-local"
+	dir := t.TempDir()
+	origin, checkout := initManagedCloneWithOrigin(t, dir, id)
+	lifecycleBGit(t, checkout, nil, "remote", "set-url", "origin", "file://"+origin)
+	ctl, _ := interruptedLocalSuspendFixture(t, dir, id)
+	ctl.State.Sessions.IndexMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&ctl)
+	manifest, _, _, _ := attachedGitManifest(t, id, checkout, nil)
+	publishTestGeneration(t, id, 1, "first", mustMarshalManifest(t, &manifest))
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	executor := core.ProcessExecutor{}
+	requireNoError(t, ctl.verifySuspendGeneration(id, 1, executor))
+	mirror, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	config := ResumeCompatibilityConfig()
+	record := *ctl.State.Sessions.Index(id)
+	record.TargetTemplateID = "ssh-bare"
+	record.Target = core.TargetLocatorSshBare{Host: "builder"}
+	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+	record.TargetRuntime = &settings
+	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, executor))
+	record.Target = nil
+	record.State = core.SessionStateStopped
+	config.Profiles[record.LastProfile] = core.NewHarnessProfile(record.HarnessKind, t.TempDir())
+	remote := preflightController(config, record)
+	requireNoError(t, store.SaveState(&remote.State))
+	preflight, err := remote.PreflightResumeRepositorySources(t.Context(), id, nil, "ssh-bare", executor)
+	requireNoError(t, err)
+	receipt := preflightReady(t, preflight)
+	other := config.Targets["ssh-bare"].(core.TargetTemplateSshBare)
+	other.SSH.Host = "other"
+	remote.Config.Targets["other"] = other
+	err = store.WorkerTestScopeAsync(t.Context(), id, func(ctx context.Context) error {
+		_, err := remote.ResumeSessionControlledWithRepositoryPreflight(ctx, id, record.LastProfile, "other", store.SessionResumeOptions{}, &receipt, &RefusingExecutor{Value: "unexpected remote access"})
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "no network remote") {
+		t.Fatalf("Resume with a receipt from the original host: %v", err)
+	}
+	remote.Config.Targets["ssh-bare"] = other
+	if _, err := remote.PreflightResumeRepositorySources(t.Context(), id, nil, "ssh-bare", executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+		t.Fatalf("Resume on a different host: %v", err)
+	}
+	container := store.CheckpointTestSession(id)
+	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+		t.Fatalf("Suspend before workspace teardown: %v", err)
+	}
+}
+
+func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "attached"
+	source := CommittedRepository(t)
+	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	session.ProjectDirectory = &source
+	PersistControllerFixture(&ctl)
+	manifest, mirror, metadata, file := attachedGitManifest(t, id, source, ctlStr("https://example.invalid/project.git"))
+	requireNoError(t, os.RemoveAll(source))
 	repos := []core.SyncRepository{{ID: HostCheckoutRepository, Primary: true}}
 	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
 	slot := manager.SessionGate.ProjectMemorySyncSlot(id)

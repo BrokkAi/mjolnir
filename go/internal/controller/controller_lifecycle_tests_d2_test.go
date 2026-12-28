@@ -491,6 +491,11 @@ func (f *remotePreflightStageFake) ExecuteWithStdin(command *core.CommandSpec, i
 		result := core.WorkerSuspendPreflightResult{
 			AcceptedOrigins: map[string]*string{},
 			Untracked:       []core.UntrackedPath{{Checkout: core.DefaultCheckoutKey(), Path: "scratch.txt"}},
+			Blockers: []core.SuspendBlocker{{
+				Kind:      core.SuspendBlockerUncopyableKeepFiles,
+				Paths:     []string{".mj/keep/" + spec.SessionID + "/cache/socket"},
+				SkipPaths: []string{"cache/socket"},
+			}},
 			// A Windows target's paths, read by a daemon on any system.
 			KeepDirs: []core.KeepDir{
 				{Checkout: core.DefaultCheckoutKey(), Path: `C:\repo\.mj\keep`},
@@ -552,6 +557,9 @@ func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledBuildIsOlder(t *t
 	preflight, err := controller.SuspendPreflight(sessionID, false, false, false, fake)
 	if err != nil {
 		t.Fatalf("preflight must succeed by staging current worker when installed build is older: %v", err)
+	}
+	if len(preflight.Blockers) != 1 || !slices.Equal(preflight.Blockers[0].SkipPaths, []string{"cache/socket"}) {
+		t.Fatalf("lost source skip paths in preflight: %+v", preflight.Blockers)
 	}
 	var oldCalls int
 	fake.oldPreflightCalls.With(func(calls *int) { oldCalls = *calls })
@@ -873,10 +881,9 @@ func TestSuspendStartsStoppedErrorTargetBeforeAcceptance(t *testing.T) {
 			executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 				switch cmd.Purpose {
 				case "check for Mjolnir session container":
-					return core.CommandOutput{}, nil
+					return podmanListing(t, id, id, status), nil
 				case "inspect Mjolnir session container":
-					body := fmt.Sprintf(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"%s"}},"State":{"Status":"%s"}}]`, id, status)
-					return core.CommandOutput{Stdout: []byte(body)}, nil
+					return recoveryInspect(t, id, id, status), nil
 				case "start stopped Mjolnir session container":
 					status = "running"
 					return core.CommandOutput{}, nil

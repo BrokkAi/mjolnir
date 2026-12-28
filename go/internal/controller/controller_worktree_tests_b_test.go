@@ -110,24 +110,33 @@ func TestARawCheckoutThatStayedPutGetsNoConversationLine(t *testing.T) {
 	}
 }
 
-func TestARawCheckoutComparesFullBranchRefsForOriginDeltaCheckpoints(t *testing.T) {
+func TestARawCheckoutComparesBranchNamesForOriginDeltaCheckpoints(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 	directory := *session.ProjectDirectory
-	checkout := session.RecordCheckout()
 	headCommit := strings.Repeat("a", 40)
 	executor := checkoutPositionExecutor(headCommit, ctlStr("refs/heads/main"))
-	live, err := rawCheckoutPositionWithCheckout(&session, checkout, &config, directory, true, executor)
+	live, err := rawCheckoutPosition(&session, &config, directory, executor)
 	requireNoError(t, err)
 
-	recorded := recordedRepository(headCommit, ctlStr("refs/heads/main"))
-	if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); ok {
-		t.Fatalf("the same full branch ref was reported: %q", notice)
+	for _, branch := range []string{"refs/heads/main", "main"} {
+		recorded := recordedRepository(headCommit, &branch)
+		recorded.OriginDelta = &core.WorkspaceSnapshotMetadata{
+			Head: core.SnapshotHead{Kind: core.SnapshotHeadBranch, Name: "refs/heads/main"},
+		}
+		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); ok {
+			t.Errorf("unchanged %q reported: %s", branch, notice.English())
+		}
+		moved := checkoutPosition{headCommit: headCommit, branch: ctlStr("other")}
+		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &moved); !ok || !strings.Contains(notice.English(), "(main) to aaaaaaaaaaaa (other)") {
+			t.Errorf("branch change from %q: %s", branch, notice.English())
+		}
 	}
 
-	recorded = recordedRepository(headCommit, ctlStr("refs/heads/other"))
-	if _, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); !ok {
-		t.Fatal("a different full branch ref is reported")
+	// Without a delta, refs/heads/ can be part of the branch name itself.
+	legacy := recordedRepository(headCommit, ctlStr("refs/heads/main"))
+	if notice, ok := rawCheckoutDivergenceNotice(directory, legacy, &live); !ok || !strings.Contains(notice.English(), "(refs/heads/main)") {
+		t.Fatalf("legacy branch name lost: %s", notice.English())
 	}
 }
 
@@ -328,8 +337,10 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	if captured.repository.Metadata.HeadCommit != head {
 		t.Fatalf("head commit = %q, want %q", captured.repository.Metadata.HeadCommit, head)
 	}
-	if branch := captured.repository.Metadata.Branch; branch == nil || *branch != "refs/heads/master" {
-		t.Fatalf("branch = %v, want refs/heads/master", branch)
+	if branch := captured.repository.Metadata.Branch; branch == nil {
+		t.Fatal("missing branch")
+	} else if *branch != "master" {
+		t.Errorf("branch = %q, want master", *branch)
 	}
 	if !slices.Equal(captured.untrackedPaths, []string{"untracked.txt"}) {
 		t.Fatalf("untracked paths = %v, want [untracked.txt]", captured.untrackedPaths)
@@ -345,6 +356,9 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	originDelta := captured.repository.Metadata.OriginDelta
 	if originDelta == nil {
 		t.Fatal("the captured snapshot has no origin delta")
+	}
+	if originDelta.Head.Name != "refs/heads/master" {
+		t.Fatalf("delta head = %q, want refs/heads/master", originDelta.Head.Name)
 	}
 	wsSnapshot := checkpoint.WorkspaceSnapshot{
 		Metadata: *originDelta,
@@ -432,11 +446,59 @@ func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 	}
 }
 
+// The conversion preview missed unpushed commits outside HEAD.
+func TestAConversionPreviewCountsUnpushedCommitsOutsideHEADOnce(t *testing.T) {
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	session := RawSessionOn("local-bare", checkout)
+	commit := func(dir, message string) {
+		store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", message})
+	}
+	store.TestGit(checkout, []string{"checkout", "-b", "old"})
+	commit(checkout, "unchanged since launch")
+	store.TestGit(checkout, []string{"checkout", "master"})
+	requireNoError(t, checkpoint.RecordLaunch(checkpoint.SystemGit{}, checkout, session.ID))
+
+	store.TestGit(checkout, []string{"checkout", "-b", "main"})
+	commit(checkout, "only on main")
+	store.TestGit(checkout, []string{"checkout", "master"})
+
+	checkPreview := func(t *testing.T, branch string, want uint64) {
+		t.Helper()
+		executor := &FixtureRemoteExecutor{remote: remote}
+		conversion, err := planRawToWorkspace(&session, executor)
+		requireNoError(t, err)
+		preview, err := rawConversionPreview(&session, &conversion, executor)
+		requireNoError(t, err)
+		if preview.Branch == nil || *preview.Branch != branch || preview.UnpushedCommits != want {
+			t.Fatalf("want %d unpushed commits while on %s, got %+v", want, branch, preview)
+		}
+	}
+	t.Run("clean master", func(t *testing.T) { checkPreview(t, "master", 1) })
+	store.TestGit(checkout, []string{"checkout", "--orphan", "pages"})
+	t.Run("unborn pages", func(t *testing.T) { checkPreview(t, "pages", 1) })
+	store.TestGit(checkout, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "tag", "-a", "snapshot", "-m", "snapshot", "main"})
+	t.Run("annotated tag also points at main", func(t *testing.T) { checkPreview(t, "pages", 1) })
+
+	linked := filepath.Join(checkout, "linked")
+	store.TestGit(checkout, []string{"worktree", "add", "--detach", linked, "master"})
+	commit(linked, "only in linked worktree")
+	t.Run("detached linked worktree", func(t *testing.T) { checkPreview(t, "pages", 2) })
+	store.TestGit(checkout, []string{"branch", "-D", "main"})
+	t.Run("annotated tag alone", func(t *testing.T) { checkPreview(t, "pages", 2) })
+
+	requireNoError(t, os.WriteFile(filepath.Join(linked, "nested/file.txt"), []byte("stash me"), 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(linked, "extra"), []byte("leave behind"), 0o666))
+	store.TestGit(linked, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "stash", "push", "-u"})
+	// The stash and its index travel, but its untracked parent stays behind.
+	t.Run("tracked stash parents", func(t *testing.T) { checkPreview(t, "pages", 4) })
+}
+
 // Hard-won: #2517: a branch with no commit stopped the preview of a Move.
 func TestAConversionPreviewDescribesABranchWithNoCommit(t *testing.T) {
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
-	store.TestGit(checkout, []string{"checkout", "-q", "--orphan", "pages"})
 	session := RawSessionOn("local-bare", checkout)
+	requireNoError(t, checkpoint.RecordLaunch(checkpoint.SystemGit{}, checkout, session.ID))
+	store.TestGit(checkout, []string{"checkout", "-q", "--orphan", "pages"})
 	executor := &FixtureRemoteExecutor{remote: remote}
 	conversion, err := planRawToWorkspace(&session, executor)
 	requireNoError(t, err)
@@ -1502,19 +1564,7 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 	// `restore_repositories` (rather than refusing non-local targets). This
 	// machine plays the SSH host: its scripts run in a POSIX shell, and the
 	// SSH worktree's paths are spelled with `/`, as a POSIX host's are.
-	targetShell, err := core.POSIXShell()
-	requireNoError(t, err)
-	localSSHShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		if command.Program != "ssh" {
-			t.Errorf("expected ssh command: %+v", command)
-		}
-		if len(command.Args) == 0 {
-			panic("ssh command carries remote shell script")
-		}
-		script := command.Args[len(command.Args)-1]
-		shell := core.NewCommandSpec(targetShell, []string{"-c", script})
-		return core.ProcessExecutor{}.Execute(&shell)
-	}}
+	localSSHShim := newLocalSSH(t.TempDir())
 	sshCloneRoot := filepath.Join(temp, "ssh-clone-root")
 	sshWorktree := worktree
 	sshWorktree.SourceRepository = filepath.ToSlash(worktree.SourceRepository)

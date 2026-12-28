@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // ResolveMjolnirMCPCall determines the tool identity and protection status from
@@ -105,14 +107,7 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	var source string
 	var target string
 	if mjToolUsesOutput(tool) && toolCallStatus(call) != acp.ToolCallStatusFailed {
-		if state.TrackedOutput {
-			target = state.OutputTarget
-			if target == "" {
-				target = state.ContentTarget
-			}
-		} else {
-			target = mjolnirOutputTargetFor(call.RawOutput, call.Content, tool)
-		}
+		target = mjolnirOutputTargetFor(call, tool, state)
 	}
 	fromOutput := target != ""
 	if fromOutput && tool.CanonicalTitle() == "mj-util.gh_subscribe" && strings.HasPrefix(target, "#") {
@@ -181,20 +176,37 @@ func toolContentTextsEqual(a, b []acp.ToolCallContent) bool {
 	return slices.Equal(callContentTexts(a), callContentTexts(b))
 }
 
-// mjolnirOutputTargetFor is the summary target a tool's rawOutput or content
-// gives, empty when it gives none and the call's input is read instead.
-func mjolnirOutputTargetFor(rawOutput json.RawMessage, content []acp.ToolCallContent, tool core.MjolnirMCPTool) string {
-	if !mjToolUsesOutput(tool) {
-		return ""
+func mjolnirOutputTargetFor(call *acp.ToolCall, tool core.MjolnirMCPTool, state core.ToolUpdateState) string {
+	target := func(labels core.ToolOutputTargets, extract func([]map[string]any) string) string {
+		if state.TrackedOutput {
+			return cmp.Or(labels.RawOutput, labels.Content)
+		}
+		return extract(core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content)))
 	}
-	objects := core.UnwrapMCPResultObjects(rawOutput, callContentTexts(content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
-		return sendMessageOutputTarget(objects)
+		return target(state.SendMessage, sendMessageOutputTarget)
 	case "mj-util.gh_subscribe":
-		return ghSubscribeOutputTarget(objects)
+		return target(state.GHSubscribe, ghSubscribeOutputTarget)
 	}
 	return ""
+}
+
+// Result channels are replaced independently of status and identity.
+// Keep only detached, bounded labels. A later update decides which to show.
+func trackMjolnirOutput(state *core.ToolUpdateState, raw json.RawMessage, content []acp.ToolCallContent) bool {
+	beforeMessage, beforeSubscription := state.SendMessage, state.GHSubscribe
+	if raw != nil {
+		objects := core.UnwrapMCPResultObjects(raw, nil)
+		state.SendMessage.RawOutput = strings.Clone(sendMessageOutputTarget(objects))
+		state.GHSubscribe.RawOutput = strings.Clone(ghSubscribeOutputTarget(objects))
+	}
+	if content != nil {
+		objects := core.UnwrapMCPResultObjects(nil, callContentTexts(content))
+		state.SendMessage.Content = strings.Clone(sendMessageOutputTarget(objects))
+		state.GHSubscribe.Content = strings.Clone(ghSubscribeOutputTarget(objects))
+	}
+	return beforeMessage != state.SendMessage || beforeSubscription != state.GHSubscribe
 }
 
 func ghJSONNumber(value any) uint64 {
@@ -224,6 +236,332 @@ func safeGitHubInputRepo(rawTarget string) (string, uint64, bool) {
 	}
 	repo := safeGitHubRepo(*ref.Owner, *ref.Repo)
 	return repo, ref.Number, repo != ""
+}
+
+// Stop at unknown options since their values can be numbers. A PR selector
+// like fix/topic#42 can be a branch name.
+func ghShellTargets(group, verb string, args []invocationArgument) []string {
+	var targets []string
+	for i := 0; i < len(args) && args[i].literal; {
+		arg := args[i]
+		if strings.HasPrefix(arg.value, "-") {
+			consumed, ok := knownOptionArguments("gh", nil, args, i)
+			if !ok {
+				break
+			}
+			i += consumed
+			continue
+		}
+		i++
+		value := arg.value
+		if arg.word != nil {
+			value, _ = shellLiteralText(arg.word, arg.source)
+		}
+		target := ghShellTarget(value)
+		if target == "" {
+			break
+		}
+		targets = append(targets, target)
+		if group != "issue" || verb != "edit" {
+			break
+		}
+	}
+	return targets
+}
+
+func ghShellTarget(value string) string {
+	ref, ok := core.ParseGithubSubscribeTarget(value)
+	if !ok || (ref.Owner != nil && !strings.HasPrefix(value, "https://")) {
+		return ""
+	}
+	return core.FormatGithubItemTitle(nil, ref.Number, "", 80)
+}
+
+// ghView reads both the selector and the output format. A quoted scalar
+// can still be a filter like --jq=.body unless gh must consume it as a value.
+func ghView(args []invocationArgument) (target string, trusted bool) {
+	trusted = true
+	options, needValue := true, false
+	var positional int
+	for _, arg := range args {
+		word, literal := arg.value, arg.literal
+		if arg.word != nil {
+			word, literal = shellExecutable(arg.word, arg.source)
+			if !literal && ((options && !needValue) || !quotedScalar(arg.word)) {
+				return target, false
+			}
+		}
+		if needValue {
+			needValue = false
+			continue
+		}
+		if options && strings.HasPrefix(word, "-") {
+			if word == "--" {
+				options = false
+				continue
+			}
+			name, _, attached := strings.Cut(word, "=")
+			if len(word) > 2 && (word[:2] == "-R" || word[:2] == "-q" || word[:2] == "-t") {
+				name, attached = word[:2], true
+			}
+			switch name {
+			case "-R", "--repo", "--hostname", "--json":
+			case "-q", "--jq", "-t", "--template":
+				trusted = false
+			default:
+				return target, false
+			}
+			needValue = !attached
+			continue
+		}
+		switch positional {
+		case 0:
+			if word != "pr" && word != "issue" {
+				return "", false
+			}
+		case 1:
+			if word != "view" {
+				return "", false
+			}
+		case 2:
+			if literal {
+				target = ghShellTarget(word)
+			}
+		default:
+			return target, false
+		}
+		positional++
+	}
+	return target, trusted && !needValue && positional >= 2
+}
+
+// The summary omits formatting flags, so read the original invocation.
+func ghViewItemOutput(call *acp.ToolCall) bool {
+	source, _ := executeSource(call)
+	if source == nil {
+		source = toolSummarySourceShell{script: titleSource(call.Title)}
+	}
+	var args []invocationArgument
+	switch display := displaySource(source).(type) {
+	case toolSummarySourceArgv:
+		if executableBasename(display.words[0]) != "gh" {
+			return false
+		}
+		args = literalInvocationArguments(display.words[1:])
+	case toolSummarySourceShell:
+		script := display.script
+		if len(script) > toolSummarySourceBytes {
+			return false
+		}
+		cmd := singleShellCall(script)
+		if cmd == nil {
+			return false
+		}
+		name, ok := shellExecutable(cmd.Args[0], script)
+		if ok && isShellInterpreter(name) {
+			// An outer expansion can change the inner script's syntax.
+			if slices.ContainsFunc(cmd.Args, isDynamicWord) {
+				return false
+			}
+			script, ok = wrappedShellScript(script)
+			if !ok {
+				return false
+			}
+			cmd = singleShellCall(script)
+			if cmd == nil {
+				return false
+			}
+			name, ok = shellExecutable(cmd.Args[0], script)
+		}
+		if !ok || executableBasename(name) != "gh" {
+			return false
+		}
+		args = shellInvocationArguments(cmd, script)
+	}
+	_, trusted := ghView(args)
+	return trusted
+}
+
+// "$name" and "${name}" stay one argument. "$@", arrays and command
+// substitutions are not scalar variable references.
+func quotedScalar(word *syntax.Word) bool {
+	if len(word.Parts) != 1 {
+		return false
+	}
+	quoted, ok := word.Parts[0].(*syntax.DblQuoted)
+	if !ok || quoted.Dollar || len(quoted.Parts) != 1 {
+		return false
+	}
+	param, ok := quoted.Parts[0].(*syntax.ParamExp)
+	return ok && param.Param != nil && syntax.ValidName(param.Param.Value) &&
+		param.Index == nil && param.Exp == nil && param.Slice == nil && param.Repl == nil && param.Names == 0
+}
+
+// ghShellResult prefers the terminal over provisional text content. If
+// several terminals produced output we cannot attribute one to the command.
+func ghShellResult(call *acp.ToolCall, terminals []core.TerminalOutputRecord) string {
+	var stdout string
+	for _, terminal := range terminals {
+		text := strings.TrimSpace(core.SanitizeTerminalText(terminal.Output.Text()))
+		if text == "" {
+			continue
+		}
+		if stdout != "" {
+			return ""
+		}
+		stdout = text
+	}
+	if stdout == "" {
+		stdout = strings.TrimSpace(core.SanitizeTerminalText(strings.Join(callContentTexts(call.Content), "\n")))
+	}
+	if stdout == "" {
+		stdout = strings.TrimSpace(ghRawStdout(call.RawOutput))
+	}
+	return stdout
+}
+
+// ghShellSuffix only attributes output to a single command. The shell
+// summarizer has already unwrapped bash -lc and retained any other steps.
+func ghShellSuffix(summary string, call *acp.ToolCall, terminals []core.TerminalOutputRecord) string {
+	command, target, explicit := strings.Cut(summary, " #")
+	switch command {
+	case "gh issue view", "gh pr view":
+		if !ghViewItemOutput(call) {
+			return ""
+		}
+	case "gh issue create", "gh pr create", "gh pr merge":
+	default:
+		return ""
+	}
+	var number uint64
+	if explicit {
+		var err error
+		if number, err = strconv.ParseUint(target, 10, 64); err != nil {
+			return "" // multiple targets, pipeline, redirect or another command
+		}
+	}
+	output := ghShellResult(call, terminals)
+	line, rest, _ := strings.Cut(output, "\n")
+	var item struct {
+		Number uint64
+		Title  string
+		URL    string
+	}
+	switch {
+	case strings.HasSuffix(command, " create"):
+		item.URL = line
+	case command == "gh pr merge":
+		action, message, _ := strings.Cut(strings.TrimPrefix(line, "✓ "), " pull request ")
+		switch action {
+		case "Merged", "Rebased and merged", "Squashed and merged":
+		default:
+			return ""
+		}
+		ref, title, found := strings.Cut(message, " (")
+		if !found || !strings.HasSuffix(title, ")") {
+			return ""
+		}
+		_, item.Number, _ = safeGitHubInputRepo(ref)
+		item.Title = strings.TrimSuffix(title, ")")
+	case strings.HasPrefix(line, "{"):
+		// --json title omits the number.
+		item.Number = number
+		if json.NewDecoder(strings.NewReader(output)).Decode(&item) != nil {
+			return ""
+		}
+	case strings.HasPrefix(line, "title:"):
+		item.Number = number
+		item.Title = strings.TrimPrefix(line, "title:")
+		for field := range strings.Lines(rest) {
+			if strings.TrimSpace(field) == "--" {
+				break
+			}
+			if value, ok := strings.CutPrefix(field, "number:"); ok {
+				item.Number, _ = strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+				break
+			}
+		}
+	default:
+		// The TTY view header ends in OWNER/REPO#number. Verify it with the
+		// state line or the canonical footer before using that number.
+		if i := strings.LastIndexByte(line, ' '); i >= 0 {
+			ref := line[i+1:]
+			repo, refNumber, ok := safeGitHubInputRepo(ref)
+			if ok && ghTTYViewVerified(command, repo, refNumber, rest) {
+				item.Number = refNumber
+				item.Title = line[:i]
+			}
+		}
+	}
+	if strings.HasPrefix(item.URL, "https://") {
+		if ref, ok := core.ParseGithubSubscribeTarget(item.URL); ok {
+			item.Number = ref.Number
+		}
+	}
+	if item.Number == 0 || (explicit && item.Number != number) {
+		return ""
+	}
+	label := core.FormatGithubItemTitle(nil, item.Number, safeLabel(item.Title, 80), 80)
+	if explicit {
+		return strings.TrimPrefix(label, "#"+target)
+	}
+	return " " + label
+}
+
+func ghTTYViewVerified(command, repo string, number uint64, rest string) bool {
+	state, _, _ := strings.Cut(rest, "\n")
+	if i := strings.LastIndex(state, " · "); i >= 0 {
+		state = state[i+len(" · "):]
+	}
+	status, _, hasBullet := strings.Cut(state, " •")
+	if hasBullet {
+		switch strings.TrimSpace(status) {
+		case "Open", "Merged", "Draft", "Closed":
+			return true
+		}
+	}
+
+	kind, path := "pull request", "pull"
+	if strings.HasPrefix(command, "gh issue ") {
+		kind, path = "issue", "issues"
+	}
+	footer := fmt.Sprintf("View this %s on GitHub: https://github.com/%s/%s/%d", kind, repo, path, number)
+	for line := range strings.Lines(rest) {
+		if strings.TrimSpace(line) == footer {
+			return true
+		}
+	}
+	return false
+}
+
+// Raw-only calls have no content or terminal for ToolOutput to render.
+func ghRawStdout(raw json.RawMessage) string {
+	var result struct {
+		Stdout    string
+		Formatted string `json:"formatted_output"`
+		Output    json.RawMessage
+	}
+	if json.Unmarshal(raw, &result) == nil {
+		if result.Stdout != "" {
+			return core.SanitizeTerminalText(result.Stdout)
+		}
+		if result.Formatted != "" {
+			return core.SanitizeTerminalText(result.Formatted)
+		}
+		if result.Output == nil {
+			return string(raw) // a direct JSON result
+		}
+		raw = result.Output
+	}
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		var data []byte // Kimi byte array
+		if json.Unmarshal(raw, &data) != nil {
+			return ""
+		}
+		text = string(data)
+	}
+	return core.SanitizeTerminalText(text)
 }
 
 func ghSubscribeOutputTarget(objects []map[string]any) string {

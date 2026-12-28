@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -172,62 +173,79 @@ func ProbeSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (Targe
 	return platform, err
 }
 
+// ConfiguredSessionImageArchitecture returns the normalized worker architecture
+// or an empty string when only the engine can tell.
+func ConfiguredSessionImageArchitecture(host core.ImageHost, container *core.ContainerTemplate) (string, error) {
+	if container.Platform != nil {
+		for _, part := range strings.Split(*container.Platform, "/") {
+			if normalized, err := NormalizeArchitecture(strings.TrimSpace(part)); err == nil {
+				return normalized, nil
+			}
+		}
+		return "", errors.New("unsupported container platform")
+	}
+	if host.Kind == core.ImageHostAppleContainer || host.Kind == core.ImageHostSshAppleContainer {
+		return "aarch64", nil
+	}
+	return "", nil
+}
+
 // SessionImagePlatform is the OCI platform of a container target, before its
 // container exists.
 func SessionImagePlatform(template core.TargetTemplate, executor core.CommandExecutor) (string, error) {
+	arch, err := SessionImageArchitecture(template, executor)
+	if err != nil {
+		return "", err
+	}
+	return core.CanonicalImagePlatform(arch), nil
+}
+
+// SessionImageArchitecture returns the normalized architecture of the image
+// before the container exists, probing only when the template leaves it open.
+func SessionImageArchitecture(template core.TargetTemplate, executor core.CommandExecutor) (string, error) {
 	host, container, ok := core.TargetTemplateImageHost(template)
 	if !ok {
 		return "", errors.New("image operation requires a container target")
 	}
-	var architecture string
-	switch {
-	case container.Platform != nil:
-		for _, part := range strings.Split(*container.Platform, "/") {
-			if normalized, err := NormalizeArchitecture(part); err == nil {
-				architecture = normalized
-				break
-			}
-		}
-		if architecture == "" {
-			return "", errors.New("unsupported container platform")
-		}
-	case host.Kind == core.ImageHostAppleContainer || host.Kind == core.ImageHostSshAppleContainer:
-		architecture = "aarch64"
+	if arch, err := ConfiguredSessionImageArchitecture(host, container); err != nil || arch != "" {
+		return arch, err
+	}
+
+	var name string
+	// The engine owns its native architecture, including Docker Desktop
+	// on a Windows daemon host where uname is not available.
+	var args []string
+	switch host.Engine() {
+	case "podman":
+		name = "Podman"
+		args = []string{"podman", "info", "--format", "{{.Host.Arch}}"}
+	case "docker":
+		name = "Docker"
+		args = []string{"docker", "info", "--format", "{{.Architecture}}"}
 	default:
-		// The engine owns its native architecture, including Docker Desktop
-		// on a Windows daemon host where uname is not available.
-		var args []string
-		switch host.Engine() {
-		case "podman":
-			args = []string{"podman", "info", "--format", "{{.Host.Arch}}"}
-		case "docker":
-			args = []string{"docker", "info", "--format", "{{.Architecture}}"}
-		default:
-			args = []string{"uname", "-sm"} // Nitro hosts run Linux.
-		}
-		output, err := ExecuteChecked(executor, host.Command(args, "detect image platform"))
-		if err != nil {
-			return "", err
-		}
-		text, err := libFromUTF8(output.Stdout)
-		if err != nil {
-			return "", err
-		}
-		if host.Kind == core.ImageHostSshNitro {
-			platform, err := TargetPlatformParse(text)
-			if err != nil {
-				return "", err
-			}
-			architecture = platform.Architecture
-		} else if architecture, err = NormalizeArchitecture(strings.TrimSpace(text)); err != nil {
-			return "", err
-		}
+		name = "Nitro"
+		args = []string{"uname", "-sm"} // Nitro hosts run Linux.
 	}
-	switch architecture {
-	case "x86_64":
-		return "linux/amd64", nil
-	case "aarch64":
-		return "linux/arm64", nil
+	arch, err := probeImageArchitecture(host, executor, args)
+	if err == nil || errors.Is(err, core.ErrOperationCancelled) || core.IsPreparationCancelled(err) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return arch, err
 	}
-	panic("unreachable: NormalizeArchitecture names only x86_64 and aarch64")
+	return "", core.RefusalPreconditionf("Could not detect the image architecture for %s. Check that the runtime is installed on its host and start it if needed. Try again or choose another runtime.", name).Wrap(err)
+}
+
+func probeImageArchitecture(host core.ImageHost, executor core.CommandExecutor, args []string) (string, error) {
+	output, err := ExecuteChecked(executor, host.Command(args, "detect image platform"))
+	if err != nil {
+		return "", err
+	}
+	text, err := libFromUTF8(output.Stdout)
+	if err != nil {
+		return "", err
+	}
+	if host.Kind == core.ImageHostSshNitro {
+		platform, err := TargetPlatformParse(text)
+		return platform.Architecture, err
+	}
+	return NormalizeArchitecture(strings.TrimSpace(text))
 }

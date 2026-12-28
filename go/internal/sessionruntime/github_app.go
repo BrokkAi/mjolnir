@@ -829,11 +829,11 @@ func TokenForSession(ctx context.Context, config *core.Config, state *core.State
 // controllerTokenPointer is the controller's own GitHub token, nil when it
 // has none.
 func controllerTokenPointer(ctx context.Context) *string {
-	token, ok := ControllerGithubToken(ctx)
+	credential, ok := ControllerGithubCredential(ctx)
 	if !ok {
 		return nil
 	}
-	return &token
+	return &credential.Token
 }
 
 // TokenForRepository resolves a credential scoped to the repository being
@@ -975,15 +975,15 @@ func SessionAppToken(ctx context.Context, app *core.GithubAppConfig, bundleID st
 }
 
 func GithubTokenForSession(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
-	token, err := sessionTokenOverride(ctx, &github)
-	if err != nil {
-		return nil, err
-	}
-	if token != nil {
-		return token, nil
+	if github.SessionTokenPath != nil {
+		return sessionTokenOverride(ctx, &github)
 	}
 	if github.App == nil {
-		return controllerTokenPointer(ctx), nil
+		credential, err := lookupGithubCredential(ctx)
+		if credential == nil {
+			return nil, err
+		}
+		return &credential.Token, nil
 	}
 	// Rust's `.await.context("load controller for GitHub credential sync")??`
 	// names only a failed task; the load's own error passes through as it is.
@@ -995,7 +995,7 @@ func GithubTokenForSession(ctx context.Context, sessionID string, github core.Gi
 	// target is admitted against; the stored ones may be a newer revision
 	// the daemon has not taken yet, and must not choose it again.
 	config.Github = github
-	return TokenForSession(ctx, &config, &state, sessionID)
+	return AppTokenForSession(ctx, &config, &state, sessionID)
 }
 
 func sessionTokenOverride(ctx context.Context, github *core.GithubConfig) (*string, error) {

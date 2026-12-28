@@ -91,13 +91,20 @@ func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t 
 	state.EnvironmentOwners.Insert(id, id)
 	state.Sessions.Insert(id, session)
 	controller := &Controller{Config: config, State: state}
-	skipWhenUnported(t, func() {
-		preflight, err := controller.ReplaceResumeRepositoryOrigin(t.Context(), id, "project", "acme/moved", sourceExists)
-		requireNoError(t, err)
-		if _, ready := preflight.(core.ResumeRepositorySourcePreflightReady); !ready {
-			t.Fatalf("preflight = %#v", preflight)
-		}
-	})
+	preflight, err := controller.ReplaceResumeRepositoryOrigin(t.Context(), id, "project", "acme/moved", sourceExists)
+	requireNoError(t, err)
+	ready, ok := preflight.(core.ResumeRepositorySourcePreflightReady)
+	if !ok {
+		t.Fatalf("preflight = %#v", preflight)
+	}
+	if !controller.repositorySourceReceiptIsCurrent(id, &ready.Value, nil) {
+		t.Fatalf("replacement receipt rejected for current archive: %q", ready.Value.CheckpointSha256)
+	}
+	newer := archive
+	newer.CreatedAt = "2099-01-01T00:00:00Z"
+	if controller.repositorySourceReceiptIsCurrent(id, &ready.Value, restoreSourceLegacyArchive{value: newer}) {
+		t.Fatal("replacement receipt accepted for a different archive with the same digest")
+	}
 	reloaded, err := store.LoadSessionRecord(id)
 	requireNoError(t, err)
 	if reloaded == nil || reloaded.Project == nil {
@@ -459,7 +466,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 		projection, err := transcript.MaterializedSessionFromCanonical(sessionID, &canonical)
 		requireNoError(t, err)
 		requireNoError(t, store.SaveMaterializedSession(&projection))
-		restored, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, true, checkpoint.QueueRestorePolicyRestore)
+		restored, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		if len(lost) != 0 {
 			t.Fatalf("lost = %q", lost)
@@ -470,7 +477,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 		if !reflect.DeepEqual(restored.UncertainSteering, canonical.UncertainSteering) {
 			t.Fatalf("uncertain steering = %#v", restored.UncertainSteering)
 		}
-		discarded, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, true, checkpoint.QueueRestorePolicyDiscard)
+		discarded, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, parentRestartNative, checkpoint.QueueRestorePolicyDiscard)
 		requireNoError(t, err)
 		if discarded.UncertainSteering != nil {
 			t.Fatalf("uncertain steering = %#v", discarded.UncertainSteering)
@@ -480,7 +487,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 		projection, err = transcript.MaterializedSessionFromCanonical(sessionID, &withoutHeld)
 		requireNoError(t, err)
 		requireNoError(t, store.SaveMaterializedSession(&projection))
-		removed, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, true, checkpoint.QueueRestorePolicyRestore)
+		removed, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &canonical}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		if removed.UncertainSteering != nil {
 			t.Fatalf("uncertain steering = %#v", removed.UncertainSteering)

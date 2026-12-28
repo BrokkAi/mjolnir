@@ -6,6 +6,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -658,7 +663,7 @@ func TestResumeResponseWaitsUntilAStaleStoppedSnapshotShowsTheOperation(t *testi
 
 func TestResumeDefersRunningAndFailedSessionsToDaemon(t *testing.T) {
 	for _, state := range []string{"running", "disconnected", "error"} {
-		app, server := apiApp(t, backendHoldingTheSessionWorkspace(), func(snapshot *ViewerSnapshot) {
+		app, server := apiAppWithWorkerCheck(t, backendHoldingTheSessionWorkspace(), func(snapshot *ViewerSnapshot) {
 			session := firstSession(snapshot)
 			session.State = state
 			session.Capabilities.Resume = false
@@ -666,6 +671,9 @@ func TestResumeDefersRunningAndFailedSessionsToDaemon(t *testing.T) {
 				session.Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
 				session.MoveRecovery = sessionsFailedMove()
 			}
+		}, "", func(target, _ string) error {
+			t.Errorf("server checked worker on %s before the daemon chose how to resume", target)
+			return nil
 		})
 		response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/resume", apiBearer, "")
 		action := receiveAction(t, server.actions)
@@ -1052,5 +1060,89 @@ func TestMoveInventoryDetailOnlyForLoopback(t *testing.T) {
 		if got := jsonBody(t, response)["suspend_preflight_failure"]; !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("inventory failure = %#v, want %#v", got, tc.want)
 		}
+	}
+}
+
+type checkoutProbeBackend struct {
+	*FakeBackend
+	status *core.SessionGitStatus
+	err    error
+}
+
+func (b checkoutProbeBackend) SessionWorkingContext(context.Context, string) (*client.SessionWorkingContext, error) {
+	if b.status == nil {
+		return nil, b.err
+	}
+	return &client.SessionWorkingContext{Cwd: b.status.Checkout, Branch: b.status.Branch, Problem: b.status.Problem}, nil
+}
+
+func (b checkoutProbeBackend) SessionGitStatus(context.Context, string) (*core.SessionGitStatus, error) {
+	return b.status, b.err
+}
+
+func TestGitStatusKeepsLegacyPlaceholdersOnlyOnTheWire(t *testing.T) {
+	french := l10n.For("fr")
+	headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+	for _, tc := range []struct {
+		problem core.GitStatusProblem
+		branch  string
+		legacy  string
+	}{
+		{core.GitStatusPlainFolder, "", "not a git checkout"},
+		{core.GitStatusUnreadable, "", "unavailable: " + core.GitStatusUnreadable.MessageIn(french)},
+		{core.GitStatusDubiousOwnership, "", "unavailable: " + core.GitStatusDubiousOwnership.MessageIn(french)},
+		{"", "unavailable-fix", "unavailable-fix"},
+	} {
+		status := core.SessionGitStatus{Checkout: "/repo", Branch: tc.branch, Problem: tc.problem}
+		server := newTestServer(t, sampleSnapshot())
+		server.options.SetSubagentBackend(checkoutProbeBackend{FakeBackend: &FakeBackend{}, status: &status})
+		app := serve(server.options)
+		get := func(route string) map[string]any {
+			t.Helper()
+			response := getWith(app, "/api/v1/sessions/session-1/"+route, headers)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", route, response.Code, response.Body)
+			}
+			return jsonBody(t, response)
+		}
+		git := get("git-status")
+		problem, _ := git["problem"].(string)
+		if git["branch"] != tc.legacy || problem != string(tc.problem) || status.Branch != tc.branch {
+			t.Errorf("problem %q: reply %v, original branch %q", tc.problem, git, status.Branch)
+		}
+		if tc.problem != "" {
+			if got := get("working-context")["branch"]; got != tc.problem.MessageIn(french) {
+				t.Errorf("working-context for %q: %v", tc.problem, got)
+			}
+		}
+	}
+}
+
+func TestCheckoutProbeFailures(t *testing.T) {
+	const diagnostic = `Windows SSH helper: stderr: fatal: cannot read C:\Users\private-user\project`
+	french := l10n.For("fr")
+	refusal := core.RefusalPreconditionf("Not a Git checkout").WithCode("checkout_busy")
+	for _, route := range []string{"working-context", "git-status"} {
+		t.Run(route, func(t *testing.T) {
+			var logs lockedLog
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			check := func(err error, status int, want map[string]any) {
+				t.Helper()
+				server := newTestServer(t, sampleSnapshot())
+				server.options.SetSubagentBackend(checkoutProbeBackend{FakeBackend: &FakeBackend{}, err: err})
+				headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+				response := request(serve(server.options), http.MethodGet, "/api/v1/sessions/session-1/"+route, headers, "")
+				if response.Code != status || !reflect.DeepEqual(jsonBody(t, response), want) {
+					t.Errorf("got %d %s, want %d %v", response.Code, response.Body.String(), status, want)
+				}
+			}
+			check(errors.New(diagnostic), http.StatusServiceUnavailable, map[string]any{"error": core.GitStatusUnreadable.MessageIn(french)})
+			if !strings.Contains(logs.String(), "private-user") || !strings.Contains(logs.String(), "stderr: fatal") || !strings.Contains(logs.String(), "session-1") {
+				t.Errorf("missing session diagnostic in %s", logs.String())
+			}
+			check(fmt.Errorf("%s: %w", diagnostic, refusal), http.StatusConflict, map[string]any{"error": refusal.MessageIn(french), "code": "checkout_busy"})
+		})
 	}
 }

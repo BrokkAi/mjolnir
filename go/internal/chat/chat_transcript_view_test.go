@@ -2344,3 +2344,71 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 		t.Fatalf("one new message measured the entries at %v", measured)
 	}
 }
+
+func TestScrollingPastFoldedToolsKeepsTheMiddleCallClickable(t *testing.T) {
+	chat := newTranscriptChat()
+	middle := completedTool(6, "inspect")
+	middle.ToolContent = []core.ToolDetail{{Text: "inspection result"}}
+	rawOnly := core.ChatEntryPlain(9, core.ChatRoleSystem, "captured terminal output")
+	rawOnly.RawOnly = true
+	chat.entries.Append(
+		completedTool(1, "hidden first"), thought(2, "superseded"),
+		completedTool(3, "hidden second"), completedTool(4, "read"),
+		completedTool(5, "search"), middle, thought(7, "latest"),
+		completedTool(8, "edit"), rawOnly, completedTool(10, "build"), completedTool(11, "test"),
+		completedTool(12, "lint"), completedTool(13, "format"), completedTool(14, "check"),
+		core.ChatEntryPlain(15, core.ChatRoleUser, "continue"),
+		thought(16, "next step"), completedTool(17, "verify"),
+	)
+	chat.expandedToolCalls = map[uint64]struct{}{6: {}}
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
+	for _, want := range []string{"○ Thinking", "│ latest", "", "▸ 4 earlier tool calls", "▾ ✓ inspect", "│ inspect", "inspection result"} {
+		rows := drawnTranscript(chat, 60, 12)
+		if (want != "" && !strings.Contains(rows[1], want)) || !chat.scrollHistoryDown(1) {
+			t.Fatalf("expected to scroll past %q, got %q", want, rows[1])
+		}
+	}
+	for _, want := range []string{"✓ edit", "inspection result", "│ inspect", "▾ ✓ inspect"} {
+		rows := drawnTranscript(chat, 60, 12)
+		if !strings.Contains(rows[1], want) || !chat.scrollHistoryUp(1) {
+			t.Fatalf("expected to scroll back from %q, got %q", want, rows[1])
+		}
+	}
+	rows := drawnTranscript(chat, 60, 12)
+	target := findClickTarget(t, chat, 6, "expanded middle call")
+	if target.Rect.Min.Y != 2 || !strings.Contains(rows[1], "▸ 4 earlier tool calls") || !shows(rows, "inspection result") {
+		t.Fatalf("expected expanded call below fold toggle, got %#v in %q", target, rows)
+	}
+	chat.HandleMouse(leftClick(target.Rect.Min.X, 2))
+	chat.anchor = TranscriptAnchorBottom{}
+	assertStrings(t, lineText(chat.viewport(60, 100).rows),
+		"○ Thinking", "│ latest", "", "▸ 5 earlier tool calls",
+		"✓ edit", "✓ build", "✓ test", "✓ lint", "✓ format", "✓ check", "",
+		"❯ You", "│ continue", "",
+		"○ Thinking", "│ next step", "", "✓ verify", "",
+	)
+}
+
+func TestSelectionCrossesLongFoldedToolRun(t *testing.T) {
+	chat := newTranscriptChat()
+	const calls = selectionWalkBudget + 10
+	entries := make([]core.ChatEntry, calls)
+	for i := range entries {
+		entries[i] = completedTool(uint64(i+1), "run")
+	}
+	chat.entries.Append(entries...)
+	chat.entries.Append(core.ChatEntryPlain(calls+1, core.ChatRoleUser, "after the fold"))
+	drawnTranscript(chat, 60, 24)
+	top := transcriptPane(t, chat).TopRow
+	distance, ok := chat.rowsBetween(AnchorRow{}, AnchorRow{entry: calls})
+	if !ok || distance != client.DefaultVisibleToolGroupSize+2 {
+		t.Fatalf("distance to following message = %d, %v", distance, ok)
+	}
+	text, ok := chat.TranscriptSelectionText(&SelectionRange{
+		Start: NewContentPos(top, 0),
+		End:   NewContentPos(top+int(distance)+1, 59),
+	})
+	if !ok || !strings.Contains(text, "after the fold") {
+		t.Fatalf("selection across folded tools = %q, %v", text, ok)
+	}
+}

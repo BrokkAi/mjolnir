@@ -28,7 +28,7 @@ type MachinesOperations interface {
 	MachineResolveContainerPath(ctx context.Context, request client.ResolveContainerPathRequest) (string, error)
 	MachineResolveSetupPath(ctx context.Context, request client.ResolveSetupPathRequest) (string, error)
 	MachineValidateMountSource(ctx context.Context, request client.ValidateMountSourceRequest) (client.MountValidation, error)
-	MachineValidateSessionMounts(ctx context.Context, request client.ValidateSessionMountsRequest) (client.SessionMountValidation, error)
+	MachineValidateSessionMounts(ctx context.Context, request client.ValidateSessionMountsRequest) (*wiretypes.DaemonPair[string, l10n.Message], error)
 }
 
 // machinesRoutes is the machines route table.
@@ -234,6 +234,10 @@ func validateSessionMounts(ctx context.Context, state *serverState, r *http.Requ
 		return nil, err
 	}
 	return runTerminalRead(ctx, state, func(ctx context.Context) (client.SessionMountValidation, error) {
-		return backend.MachineValidateSessionMounts(ctx, request)
+		failure, err := backend.MachineValidateSessionMounts(ctx, request)
+		if err != nil || failure == nil {
+			return nil, err
+		}
+		return &wiretypes.DaemonPair[string, string]{First: failure.First, Second: failure.Second.In(requestLocalizer(ctx))}, nil
 	})
 }

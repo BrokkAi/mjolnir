@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = moveRefusalRevision
+const minimumCompatibleVersion int64 = launchedAwsProviderRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -631,12 +631,13 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	schemaTestWriter(t, path).Close()
 	stampSchemaVersion(t, path, 151)
 	connection := schemaTestOpen(t, path)
-	// This fixture saves sessions with current code, which writes the
-	// placement column revision 161 adds. Revision 152 never reaches 161.
+	// This fixture reads and writes sessions with current code but stops
+	// before the placement, AWS provider and Destroy migrations.
+	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN launched_aws_provider TEXT;")
+	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN destroy_started INTEGER NOT NULL DEFAULT 0")
 	for _, table := range []string{"session_targets", "environment_workers"} {
 		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT; ALTER TABLE "+table+" ADD COLUMN data_root BLOB;")
 	}
-	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN destroy_started INTEGER NOT NULL DEFAULT 0")
 	mjolnir := `{"mode":"mjolnir","subtle":{"model":"preserved","effort":"high"}}`
 	native := `{"mode":"native"}`
 	none := `{"mode":"none"}`
@@ -2841,7 +2842,9 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= mirrorManifestRevision && version < moveRefusalRevision {
+	if version >= moveRefusalRevision && version < launchedAwsProviderRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", moveRefusalRevision)
+	} else if version >= mirrorManifestRevision && version < moveRefusalRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	} else if version >= compatibilityMetadataVersion {
 		schemaTestExec(t, connection, `UPDATE schema_compatibility SET minimum_compatible_version=min(minimum_compatible_version, ?1)`, version)
@@ -2860,6 +2863,11 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 	connection := schemaTestOpen(t, path)
 	if version < destroyStartedRevision {
 		schemaTestExecWhenColumn(t, connection, "sessions", "destroy_started", "ALTER TABLE sessions DROP COLUMN destroy_started")
+	}
+	if version < launchedAwsProviderRevision {
+		for _, table := range []string{"sessions", "worker_restart_intents"} {
+			schemaTestExecWhenColumn(t, connection, table, "launched_aws_provider", "ALTER TABLE "+table+" DROP COLUMN launched_aws_provider")
+		}
 	}
 	if version < writerGenerationRevision {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS writer_generation")
@@ -6395,8 +6403,8 @@ func TestMoveRefusalForwardMigration(t *testing.T) {
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, schemaVersion, moveRefusalRevision)
-	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), moveRefusalRevision)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), minimumCompatibleVersion)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}
@@ -6599,6 +6607,54 @@ func TestMirrorCaptureFollowsTheGenerationItWasRecordedAt(t *testing.T) {
 	expect("a generation an older daemon published", nil)
 }
 
+func TestLaunchedAwsProviderForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("pinned", "project")
+	record.HarnessKind = core.HarnessKindClaude
+	record.LastProfile = "claude"
+	team := "team"
+	record.StagedAwsProfile = &team
+	schemaTestSaveSession(t, path, record)
+	stampSchemaVersion(t, path, writerGenerationRevision)
+	db := schemaTestOpen(t, path)
+	if schemaTestHasColumn(t, db, "sessions", "launched_aws_provider") || schemaTestHasColumn(t, db, "worker_restart_intents", "launched_aws_provider") {
+		t.Fatal("launch provider survived the rewind")
+	}
+	schemaTestMust(t, schemaTestState(t, db).ensureSupportedBy(writerGenerationRevision))
+	schemaTestMust(t, db.Close())
+
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(writerGenerationRevision), minimumCompatibleVersion)
+	if !schemaTestHasColumn(t, db, "worker_restart_intents", "launched_aws_provider") {
+		t.Fatal("missing restart intent launch provider")
+	}
+	load := func() *string {
+		t.Helper()
+		got, err := loadSessionWith(db, record.ID, configuredSessionsRoot())
+		schemaTestMust(t, err)
+		if got == nil {
+			t.Fatal("missing session")
+		}
+		return got.LaunchedAwsProvider
+	}
+	if got := load(); got != nil {
+		t.Fatalf("unexpected backfill %q", *got)
+	}
+	for _, provider := range []string{"CLAUDE_CODE_USE_BEDROCK", ""} {
+		record.LaunchedAwsProvider = &provider
+		schemaTestSaveSession(t, path, record)
+		if got := load(); got == nil || *got != provider {
+			t.Fatalf("launch provider did not round-trip %q", provider)
+		}
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET launched_aws_provider='unknown'")
+	_, err := loadSessionWith(db, record.ID, configuredSessionsRoot())
+	schemaTestMustFail(t, err, "unknown launch provider")
+}
+
 func TestDestroyStartedRequiresExplicitBeginAfterMigration(t *testing.T) {
 	const child = "MJ_TEST_DESTROY_STARTED_MIGRATION"
 	if _, ok := os.LookupEnv(child); !ok {
@@ -6607,7 +6663,7 @@ func TestDestroyStartedRequiresExplicitBeginAfterMigration(t *testing.T) {
 	}
 	path := DatabasePath()
 	schemaTestSaveSession(t, path, session("kept", "project"))
-	stampSchemaVersion(t, path, destroyStartedRevision-1)
+	stampSchemaVersion(t, path, launchedAwsProviderRevision)
 	db := schemaTestOpen(t, path)
 	schemaTestExec(t, db, "UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id='kept'")
 	schemaTestMust(t, db.Close())

@@ -123,3 +123,16 @@ func TestGitCommonFolderLeavesAnOversizedCommondirToGit(t *testing.T) {
 		t.Errorf("got %q, %v, %v, want it left to Git", common, ok, err)
 	}
 }
+
+func TestReviewRefTransactionRejectsMalformedFieldsBeforeRunningGit(t *testing.T) {
+	const ref = "refs/mj/reviewed/tree"
+	oid := strings.Repeat("a", 40)
+	for _, suffix := range []string{" extra", "\told", "\ndelete refs/mj/other", "\x00"} {
+		if err := PinReviewTree(nil, "", ref+suffix, oid); err == nil {
+			t.Errorf("accepted ref suffix %q", suffix)
+		}
+		if err := PinReviewTree(nil, "", ref, oid+suffix); err == nil {
+			t.Errorf("accepted object suffix %q", suffix)
+		}
+	}
+}

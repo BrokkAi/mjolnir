@@ -312,21 +312,6 @@ func WorkerExitCause(err error) string {
 	return cause
 }
 
-// hiddenContextBlock is the first block of a prompt the relay attached
-// controller-only context to (project memory, shell results, a hand-off): an
-// embedded resource named core.HiddenPromptContextURI. promptForHarness
-// decides the form the harness's bridge receives.
-func hiddenContextBlock(text string) schema.ContentBlock {
-	return schema.ContentBlock{
-		Kind: schema.ContentBlockKindResource,
-		Resource: &schema.EmbeddedResource{
-			Resource: schema.EmbeddedResourceResource{
-				TextResourceContents: &schema.TextResourceContents{Text: text, URI: core.HiddenPromptContextURI},
-			},
-		},
-	}
-}
-
 // promptForHarness is a prompt as the harness's bridge receives it.
 //
 // Codex receives the hidden context as the embedded resource. codex-acp

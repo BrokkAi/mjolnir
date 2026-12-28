@@ -310,14 +310,8 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
 		return false, err
 	}
-	intent, err := store.LoadWorkerRestart(sessionID)
-	if err != nil {
+	if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
 		return false, err
-	}
-	if intent != nil {
-		if err := store.FinishWorkerRestart(ctx, sessionID, intent.OperationID); err != nil {
-			return false, err
-		}
 	}
 	if lease != nil {
 		replacing := lease
@@ -624,6 +618,14 @@ func (c *Controller) sessionForUpdate(sessionID string) *core.SessionRecord {
 	return current
 }
 
+func (c *Controller) containerSettingsSession(sessionID string) (*core.SessionRecord, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, core.RefusalPreconditionf("session is missing")
+	}
+	return session, nil
+}
+
 func (c *Controller) PlanContainerUpgrade(sessionID string, operationID string, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, error) {
 	return c.planContainerReplacement(sessionID, operationID, nil, executor, accountHolds)
 }
@@ -633,9 +635,9 @@ func (c *Controller) PlanContainerUpgrade(sessionID string, operationID string, 
 // wait for the next container. Planning starts nothing: a parked session is
 // woken once its owner has confirmed the plan.
 func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, bool, error) {
-	record := c.State.Sessions.GetShared(sessionID)
-	if record == nil {
-		return targets.RetainedContainer{}, false, errors.New("session is missing")
+	record, err := c.containerSettingsSession(sessionID)
+	if err != nil {
+		return targets.RetainedContainer{}, false, err
 	}
 	switch record.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked:
@@ -649,9 +651,9 @@ func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operatio
 	if err != nil {
 		return targets.RetainedContainer{}, false, err
 	}
-	template, ok := c.Config.Targets[record.TargetTemplateID]
-	if !ok {
-		return targets.RetainedContainer{}, false, errors.New("session target template is missing")
+	template, err := c.Config.ConfiguredTarget(record.TargetTemplateID)
+	if err != nil {
+		return targets.RetainedContainer{}, false, err
 	}
 	configured := core.TargetRuntimeSettingsFromTemplate(template)
 	if configured.Kind != current.Kind || !targetConnectionsEqual(configured.Connection, current.Connection) {
@@ -741,9 +743,9 @@ func replaceableContainerTemplate(template core.TargetTemplate) (core.ContainerT
 }
 
 func (c *Controller) planContainerReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, error) {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return targets.RetainedContainer{}, core.RefusalPreconditionf("session is missing")
+	session, err := c.containerSettingsSession(sessionID)
+	if err != nil {
+		return targets.RetainedContainer{}, err
 	}
 	if session.Target == nil {
 		return targets.RetainedContainer{}, core.RefusalPreconditionf("session has no retained container")

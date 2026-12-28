@@ -61,7 +61,7 @@
       "target_id": "missing"
     },
     "reply": {
-      "Err": "unknown target template \"missing\""
+      "Err": "unknown runtime \"missing\"; choose another runtime, or add it in Settings › Runtimes"
     }
   },
   {
@@ -186,7 +186,7 @@
       "source": "<server>/server-only-project"
     },
     "reply": {
-      "Err": "Unknown path target"
+      "Err": "unknown runtime \"missing\"; choose another runtime, or add it in Settings › Runtimes"
     }
   },
   {
@@ -204,7 +204,7 @@
     "reply": {
       "Ok": [
         "<server>/server-only-project",
-        "unknown target template \"missing\""
+        "unknown runtime \"missing\"; choose another runtime, or add it in Settings › Runtimes"
       ]
     }
   },
@@ -245,7 +245,7 @@
       "source": "<server>/server-only-project"
     },
     "reply": {
-      "Err": "Unknown path target"
+      "Err": "unknown runtime \"missing\"; choose another runtime, or add it in Settings › Runtimes"
     }
   },
   {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -174,6 +175,8 @@ func ProbeInstalledWorkerLiveness(executor core.CommandExecutor, locator *core.T
 	return executor.Execute(&command)
 }
 
+var ErrWindowsWorkerLivenessUnknown = l10n.NewError("Windows worker liveness is unknown. If the worker executable is missing, restart the daemon or destroy the session.")
+
 // ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
 // a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
@@ -201,7 +204,7 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 			if fallbackErr == nil && missing {
 				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 			}
-			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %w; if the worker executable is missing, restart the daemon or destroy the session", err, output.Status, fallbackErr)
+			return output, fmt.Errorf("%w control error %v (status %d); fallback: %w", ErrWindowsWorkerLivenessUnknown, err, output.Status, fallbackErr)
 		}
 		switch strings.TrimSpace(lossyText(output.Stdout)) {
 		case "alive", "starting", "dead":
@@ -731,11 +734,6 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if effect != core.WorkerRestartMachineEffectStartWorker {
 		return errors.New("worker replacement has already launched")
 	}
-	if stagedAwsProfile != nil {
-		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.BootID(), *stagedAwsProfile); err != nil {
-			return err
-		}
-	}
 	if settings == nil {
 		return errors.New("worker launch settings are missing")
 	}
@@ -755,6 +753,19 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return err
 	}
 	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending {
+		// A retry of an already pending boot uses the settings in its fence.
+		// Only bind a new AWS selection when publishing new settings.
+		var launch struct {
+			Harness     core.HarnessKind  `json:"harness"`
+			Environment map[string]string `json:"environment"`
+		}
+		if err := json.Unmarshal(settings, &launch); err != nil {
+			return fmt.Errorf("decode worker launch settings for AWS selection: %w", err)
+		}
+		provider := core.LaunchedAwsProvider(launch.Harness, launch.Environment, locator.HostOS())
+		if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), stagedAwsProfile, provider); err != nil {
+			return err
+		}
 		result, publishErr := PublishLaunchFence(ctx, owner, executor, locator, workerRoot, executable, record, owner.BootID(), core.WorkerBuildID(), settings)
 		if publishErr != nil {
 			// The target may have committed before the acknowledgement was lost.
