@@ -102,10 +102,15 @@ func (c *WorkerBinarySourcesCell) Set(snapshot *WorkerBinarySourceSnapshot) bool
 	return c.snapshot.CompareAndSwap(nil, snapshot)
 }
 
-// repair replaces an unusable entry only in the snapshot that failed selection.
-// A concurrent repair may have won this key or filled another key we must retain.
-func (c *WorkerBinarySourcesCell) repair(snapshot *WorkerBinarySourceSnapshot, key WorkerBinarySourceKey, candidate WorkerBinaryAvailability) (WorkerBinaryAvailability, bool) {
+// fill stores candidate for key unless the key already holds a build, which
+// then wins. Each key is written at most once: a populated entry never
+// changes, so an operation prepared against it keeps using the same build.
+func (c *WorkerBinarySourcesCell) fill(key WorkerBinarySourceKey, candidate WorkerBinaryAvailability) (WorkerBinaryAvailability, bool) {
 	for {
+		snapshot := c.Get()
+		if existing := snapshot.Entries[key].Availability; existing != nil {
+			return existing, false
+		}
 		next := *snapshot
 		next.Entries = maps.Clone(snapshot.Entries)
 		if next.Entries == nil {
@@ -114,14 +119,6 @@ func (c *WorkerBinarySourcesCell) repair(snapshot *WorkerBinarySourceSnapshot, k
 		next.Entries[key] = WorkerBinarySourceResult{Availability: candidate}
 		if c.snapshot.CompareAndSwap(snapshot, &next) {
 			return candidate, true
-		}
-		snapshot = c.Get()
-		var probe workerFileProbe
-		if pinned, usable, _ := probe.readPin(snapshot, key); usable {
-			return pinned, false
-		}
-		if probe.err != nil {
-			return candidate, false
 		}
 	}
 }
@@ -1271,22 +1268,6 @@ func (p *workerFileProbe) isFile(path string) bool {
 	return regular
 }
 
-// readPin reads the snapshot's pin for key. A pin that could not be read
-// for a reason other than absence leaves p.err set: that does not prove the
-// pin is gone, so it must not be replaced. Otherwise missing says why the
-// pin is unusable.
-func (p *workerFileProbe) readPin(snapshot *WorkerBinarySourceSnapshot, key WorkerBinarySourceKey) (pinned WorkerBinaryAvailability, usable bool, missing error) {
-	pinned, err := snapshot.Resolve(key.Arch, key.Requirement)
-	if PinnedSourceIsUsable(pinned, err, p.isFile) {
-		return pinned, true, nil
-	}
-	if workerIOFailure(err) && !errors.Is(err, os.ErrNotExist) {
-		p.err = err
-		return nil, false, nil
-	}
-	return nil, false, err
-}
-
 func (p *workerFileProbe) resolve(arch string, requirement WorkerBinaryRequirement, current string, verify func(string) error, cacheRoot string) (WorkerBinaryAvailability, error) {
 	source, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, p.isFile, verify, &cacheRoot)
 	if err != nil && p.err != nil {
@@ -1301,17 +1282,24 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 	var probe workerFileProbe
 	snapshot := PinnedWorkerBinarySources.Get()
 	var pinnedError error
+	key := WorkerBinarySourceKey{Arch: arch, Requirement: requirement}
+	// Only a key that holds no build may be filled; a populated pin whose
+	// file is unusable gets a replacement for this call only.
+	empty := false
 	if snapshot != nil {
-		// A missing source can appear after startup, or a cache reaper
-		// can remove a previously available file (#1068). Look again.
-		pinned, usable, missing := probe.readPin(snapshot, WorkerBinarySourceKey{Arch: arch, Requirement: requirement})
-		if usable {
+		empty = snapshot.Entries[key].Availability == nil
+		pinned, err := snapshot.Resolve(arch, requirement)
+		if PinnedSourceIsUsable(pinned, err, probe.isFile) {
 			return pinned, nil
 		}
-		pinnedError = missing
+		// A missing source can appear after startup, or a cache reaper
+		// can remove a previously available file (#1068). Look again.
+		if workerIOFailure(err) && !errors.Is(err, os.ErrNotExist) {
+			probe.err = err
+		} else {
+			pinnedError = err
+		}
 	}
-	// An unreadable pin gets a replacement for this call only.
-	pinUnreadable := probe.err != nil
 	current, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
@@ -1351,19 +1339,21 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 		local.Path = path
 		resolved = local
 	}
-	if pinUnreadable {
-		return resolved, nil
-	}
-	winner, published := PinnedWorkerBinarySources.repair(snapshot, WorkerBinarySourceKey{Arch: arch, Requirement: requirement}, resolved)
-	if !published {
-		return winner, nil
+	if empty {
+		winner, published := PinnedWorkerBinarySources.fill(key, resolved)
+		if !published {
+			return winner, nil
+		}
+		slog.Info("pinned a worker source the daemon could not use at startup",
+			"arch", arch, "requirement", string(requirement))
+	} else {
+		slog.Debug("re-resolved a worker source the daemon could not pin at startup",
+			"arch", arch, "requirement", string(requirement), "source", local.Source)
 	}
 	if isLocal && local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
 		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, local.Path)
 	}
-	slog.Info("pinned a worker source the daemon could not use at startup",
-		"arch", arch, "requirement", string(requirement))
-	return winner, nil
+	return resolved, nil
 }
 
 // WorkerBinaryPrerequisiteForCurrent is the lookup itself, with the

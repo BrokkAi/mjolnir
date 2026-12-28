@@ -587,29 +587,36 @@ func TestWorkerPinConcurrentRepairs(t *testing.T) {
 	results := make(chan WorkerBinaryAvailability, 2)
 	for _, url := range []string{"a", "b"} {
 		go func() {
-			winner, _ := cell.repair(initial, first, WorkerBinaryAvailabilityRemote{URL: url})
+			winner, _ := cell.fill(first, WorkerBinaryAvailabilityRemote{URL: url})
 			results <- winner
 		}()
 	}
 	distinct := WorkerBinaryAvailabilityRemote{URL: "other"}
-	cell.repair(initial, other, distinct)
+	cell.fill(other, distinct)
 	a, b := <-results, <-results
 	final := cell.Get()
 	if a != b || a == nil || final.Entries[first].Availability != a || final.Entries[other].Availability != distinct || len(initial.Entries) != 0 || final.cacheRoot != "cache" {
 		t.Fatalf("winners %v %v, initial %v, final %v", a, b, initial, final)
 	}
+	if winner, published := cell.fill(first, distinct); published || winner != a || cell.Get() != final {
+		t.Fatalf("populated key changed: winner=%v published=%v snapshot=%v", winner, published, cell.Get())
+	}
 }
 
 func TestWindowsCleanupMissingLocalPin(t *testing.T) {
-	checkWindowsHostPin(t, func(path, replacement string) {
+	checkWindowsHostPin(t, false, func(path, replacement string) {
 		if err := os.Remove(replacement); err != nil {
 			t.Fatal(err)
 		}
 	})
 }
 
+func TestWindowsCleanupKeepsPreparedPinAcrossLaunch(t *testing.T) {
+	checkWindowsHostPin(t, true, nil)
+}
+
 // Leave the host helper intact after removing its local cache copy.
-func checkWindowsHostPin(t *testing.T, setup func(path, replacement string)) {
+func checkWindowsHostPin(t *testing.T, launch bool, setup func(path, replacement string)) {
 	t.Helper()
 	const isolated = "MJ_TEST_WINDOWS_HOST_PIN"
 	if os.Getenv(isolated) == "" {
@@ -636,7 +643,9 @@ func checkWindowsHostPin(t *testing.T, setup func(path, replacement string)) {
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_WORKER_BINARY", replacement)
-	setup(path, replacement)
+	if setup != nil {
+		setup(path, replacement)
+	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	verified := false
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -652,8 +661,24 @@ func checkWindowsHostPin(t *testing.T, setup func(path, replacement string)) {
 	if err := PrepareWindowsCleanupWorker(t.Context(), executor, locator); err != nil || !verified {
 		t.Fatalf("verified=%v err=%v", verified, err)
 	}
+	if launch {
+		got, err := WorkerBinaryForArch(key.Arch, key.Requirement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := core.WorkerExecutableDigest(replacement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if local, ok := got.(WorkerBinaryAvailabilityLocal); !ok || local.Path != filepath.Join(root, digest, pinnedWorkerFileName()) {
+			t.Fatalf("expected cached replacement for launch, got %v", got)
+		}
+	}
 	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
 	if err != nil || !strings.Contains(runner.executable, want) {
 		t.Fatalf("runner=%v err=%v", runner, err)
+	}
+	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != (WorkerBinaryAvailabilityLocal{Path: path}) {
+		t.Fatalf("expected original pin %s, got %v", path, pin)
 	}
 }
