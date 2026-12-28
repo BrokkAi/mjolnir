@@ -173,11 +173,12 @@ func ownsEnvironmentKnown(state *core.StateState, sessionID string) bool {
 // Store-only fixtures have no launching daemon. Production must register
 // with the manager first, or sends can misclassify a starting child.
 func (c *Controller) RegisterSubagent(request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
-	return c.registerSubagentInner(request, nil, nil)
+	record, _, err := c.registerSubagentInner(request, nil, nil)
+	return record, err
 }
 
 // Register managed launches before the committed relation becomes addressable.
-func (c *Controller) RegisterSubagentWithManager(request sessiontypes.RegisterSubagentRequest, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, error) {
+func (c *Controller) RegisterSubagentWithManager(request sessiontypes.RegisterSubagentRequest, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, bool, error) {
 	return c.registerSubagentInner(request, nil, manager)
 }
 
@@ -185,50 +186,55 @@ func (c *Controller) RegisterOrchestratorWithManager(request sessiontypes.Regist
 	if !request.Orchestrator {
 		return core.SubagentRecord{}, errors.New("owning child must be an orchestrator")
 	}
-	return c.registerSubagentInner(request, &placement, manager)
+	record, _, err := c.registerSubagentInner(request, &placement, manager)
+	return record, err
 }
 
-func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagentRequest, placement *OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, error) {
+func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagentRequest, placement *OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, bool, error) {
 	requestKey := request.Kind.RequestKey(request.RequestKey)
-	reviewer := request.Kind == core.SubagentKindReviewer
-	oracle := request.Kind == core.SubagentKindOracle
 	existing, err := store.LookupSubagentRequest(request.ParentSessionID, requestKey)
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, false, err
 	}
 	if existing != nil {
-		return *existing, nil
+		return *existing, false, nil
 	}
+	return c.registerSubagentAfterLookup(request, placement, manager)
+}
+
+func (c *Controller) registerSubagentAfterLookup(request sessiontypes.RegisterSubagentRequest, placement *OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, bool, error) {
+	reviewer := request.Kind == core.SubagentKindReviewer
+	oracle := request.Kind == core.SubagentKindOracle
 	if strings.TrimSpace(request.RequestKey) == "" {
-		return core.SubagentRecord{}, errors.New("sub-agent request key cannot be empty")
+		return core.SubagentRecord{}, false, errors.New("sub-agent request key cannot be empty")
 	}
 	if strings.TrimSpace(request.TaskName) == "" {
-		return core.SubagentRecord{}, errors.New("sub-agent task name cannot be empty")
+		return core.SubagentRecord{}, false, errors.New("sub-agent task name cannot be empty")
 	}
 	if strings.TrimSpace(request.InitialPrompt) == "" {
-		return core.SubagentRecord{}, errors.New("sub-agent instructions cannot be empty")
+		return core.SubagentRecord{}, false, errors.New("sub-agent instructions cannot be empty")
 	}
 	parentRecord := c.State.Sessions.GetShared(request.ParentSessionID)
 	if parentRecord == nil {
-		return core.SubagentRecord{}, fmt.Errorf("unknown parent session %s", request.ParentSessionID)
+		return core.SubagentRecord{}, false, fmt.Errorf("unknown parent session %s", request.ParentSessionID)
 	}
 	parent := *parentRecord
 	// The daemon admits oracle questions before registration. Registration
 	// must also finish accepted questions after the parent's policy changes.
 	if !(reviewer || oracle || parent.HarnessKind.SupportsDelegationTools()) {
-		return core.SubagentRecord{}, fmt.Errorf("%s sessions cannot spawn Mjolnir sub-agents", parent.HarnessKind.DisplayName())
+		return core.SubagentRecord{}, false, fmt.Errorf("%s sessions cannot spawn Mjolnir sub-agents", parent.HarnessKind.DisplayName())
 	}
 	if !reviewer && !oracle {
 		if err := ensureParentMayDelegate(&parent, request.Orchestrator); err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 	}
 	if refusal := core.AdmitParentSnapshot(parent.State, parent.Target != nil); refusal != nil {
-		return core.SubagentRecord{}, refusal
+		return core.SubagentRecord{}, false, refusal
 	}
 	parentSubagent, err := store.LoadSubagent(parent.ID)
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, false, err
 	}
 	if err := core.ValidateSubagentParent(
 		parentSubagent,
@@ -236,35 +242,35 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		request.Kind,
 		request.Orchestrator,
 	); err != nil {
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, false, err
 	}
 	profile, ok := c.Config.EnabledProfile(request.ProfileID)
 	if !ok {
-		return core.SubagentRecord{}, fmt.Errorf("sub-agent profile %s is unavailable", core.RustDebugString(request.ProfileID))
+		return core.SubagentRecord{}, false, fmt.Errorf("sub-agent profile %s is unavailable", core.RustDebugString(request.ProfileID))
 	}
 	if request.ExpectedHarness != nil && profile.Kind != *request.ExpectedHarness {
-		return core.SubagentRecord{}, fmt.Errorf("sub-agent profile %s harness changed from %s to %s", request.ProfileID, *request.ExpectedHarness, profile.Kind)
+		return core.SubagentRecord{}, false, fmt.Errorf("sub-agent profile %s harness changed from %s to %s", request.ProfileID, *request.ExpectedHarness, profile.Kind)
 	}
 	if placement == nil {
 		// A borrowed child opens its parent's workspace roots.
 		checkout, err := c.State.Checkout(parent.ID)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 		bundle, attached := parent.WorkspaceRoots(checkout, &c.Config)
 		if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
-			return core.SubagentRecord{}, core.RefusalUnusableMsg(words)
+			return core.SubagentRecord{}, false, core.RefusalUnusableMsg(words)
 		}
 	}
 	childID, err := core.NewSessionID()
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, false, err
 	}
 	var target core.TargetLocator
 	if placement == nil {
 		target, err = borrowedLocator(parent.Target, parent.ID, childID)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 	}
 	createdAt := now()
@@ -315,7 +321,7 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if targetRuntime == nil {
 		settings, err := parent.TargetRuntimeSettings(&c.Config)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 		owned := *settings
 		targetRuntime = &owned
@@ -397,16 +403,16 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if placement != nil {
 		template, err := c.Config.EnsureTargetEnabled(placement.TargetID)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 		if err := RequireManagedCloneTarget(template); err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 		if !profile.Kind.SupportsDelegationTools() {
-			return core.SubagentRecord{}, errors.New("orchestrator profile must support delegation")
+			return core.SubagentRecord{}, false, errors.New("orchestrator profile must support delegation")
 		}
 		if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), placement.Allocation); err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 		session.OracleChoice = parent.OracleChoice
 		session.Review = parent.Review
@@ -428,7 +434,7 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		}
 		workspace, err := core.NewContainerWorkspace(childID)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 		session.ContainerWorkspace = &workspace
 		session.AdditionalMounts = session.AdditionalMounts[:0]
@@ -437,36 +443,36 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		// A standalone orchestrator opens the roots its own record now names.
 		bundle, attached := session.WorkspaceRoots(session.RecordCheckout(), &c.Config)
 		if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
-			return core.SubagentRecord{}, core.RefusalUnusableMsg(words)
+			return core.SubagentRecord{}, false, core.RefusalUnusableMsg(words)
 		}
 	}
 	site, err := session.TargetRuntime.LaunchSite(session.NoGithubCredentials)
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, false, err
 	}
 	if reason, refused := profile.RefusalAt(request.ProfileID, site); refused {
-		return core.SubagentRecord{}, core.ProfileRefusal(request.ProfileID, reason)
+		return core.SubagentRecord{}, false, core.ProfileRefusal(request.ProfileID, reason)
 	}
 	startup, err := initialStartupDeliveries(&relation, request.FastMode)
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, false, err
 	}
 	var registration *sessionruntime.StartingSessionRegistration
 	if manager != nil {
 		registration, err = manager.RegisterStartingBlocking(childID)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, false, err
 		}
 		// Rust drops a registration that was not published, which releases
 		// it; Close does nothing once Publish succeeded.
 		defer registration.Close()
 	}
 	maximum := c.Config.Subagents.MaxConcurrent
-	if err := func() error {
+	winner, created, err := func() (core.SubagentRecord, bool, error) {
 		if placement != nil && placement.Bundle != nil {
 			guard, err := lockSavedBundle(placement.BundleID, *placement.Bundle)
 			if err != nil {
-				return err
+				return core.SubagentRecord{}, false, err
 			}
 			defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		}
@@ -480,33 +486,37 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 			&maximum,
 			request.ReplacesOracle,
 		)
-	}(); err != nil {
+	}()
+	if err != nil {
 		// The registration write counted the live children itself; its
 		// refusal names exactly those, not what this older view remembers.
 		var refusal store.SlotsFullRefusal
 		if errors.As(err, &refusal) {
-			return core.SubagentRecord{}, errors.New(slotRefusal(refusal.Live, refusal.Maximum))
+			return core.SubagentRecord{}, false, errors.New(slotRefusal(refusal.Live, refusal.Maximum))
 		}
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, false, err
+	}
+	if !created {
+		return winner, false, nil
 	}
 	if request.Placement != nil {
 		request.Placement.Commit(childID)
 	}
 	if registration != nil {
 		if err := registration.Publish(); err != nil {
-			return core.SubagentRecord{}, err
+			return core.SubagentRecord{}, true, err
 		}
 	}
 	owner, err := store.SessionEnvironmentOwner(childID)
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return core.SubagentRecord{}, true, err
 	}
 	if owner != nil {
 		c.State.EnvironmentOwners.Insert(childID, *owner)
 	}
 	c.State.Sessions.Insert(childID, session)
-	c.State.Subagents.Insert(relation.ChildSessionID, core.SubagentMetadataFrom(&relation))
-	return relation, nil
+	c.State.Subagents.Insert(winner.ChildSessionID, core.SubagentMetadataFrom(&winner))
+	return winner, true, nil
 }
 
 // EnsureSubagentRestartSlot applies the same slot policy as registration,

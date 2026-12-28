@@ -1336,9 +1336,23 @@ func TestSpawnSubagentRetryKey(t *testing.T) {
 		}
 	}
 
-	// Retry as if the first response was lost. Only the daemon decides replay.
 	spawn(`,"request_key":"retry.123"`, http.StatusCreated)
-	spawn(`,"request_key":"retry.123"`, http.StatusCreated)
+
+	// The original profile is no longer available when the caller retries.
+	reads := backend.subagentCandidateReads.Load()
+	backend.subagentModelCandidates = &accounts.SubagentCandidates{}
+	retry := postJSON(app, path, apiBearer, `{"task_name":"changed","instructions":"say ready","request_key":"retry.123"}`)
+	if backend.subagentCandidateReads.Load() != reads || len(backend.spawns.All()) != 1 {
+		t.Fatal("retry queried placement candidates or started another child")
+	}
+	if retry.Code != http.StatusCreated {
+		t.Fatalf("retry returned %d: %s", retry.Code, retry.Body.String())
+	}
+	body := jsonBody(t, retry)
+	if body["task_name"] != "probe" || body["session"].(map[string]any)["id"] != spawnedChild {
+		t.Fatalf("retry did not return original task and child: %v", body)
+	}
+	backend.subagentModelCandidates = nil
 	spawn(`,"request_key":"`+strings.Repeat("x", 64)+`"`, http.StatusCreated)
 	spawn("", http.StatusCreated)
 	spawn("", http.StatusCreated)
@@ -1346,13 +1360,17 @@ func TestSpawnSubagentRetryKey(t *testing.T) {
 		spawn(fmt.Sprintf(`,"request_key":%q`, invalid), http.StatusBadRequest)
 	}
 
-	keys := backend.spawnKeys.All()
-	if len(keys) != 5 || keys[0] == "" || keys[0] != keys[1] || keys[0] == keys[2] ||
-		keys[3] == "" || keys[4] == "" || keys[3] == keys[4] {
-		t.Fatalf("unexpected registration keys for retry, distinct key and two unkeyed spawns: %q", keys)
+	spawns := backend.spawns.All()
+	if len(spawns) != 4 {
+		t.Fatalf("got %d starts, want four distinct spawns", len(spawns))
 	}
-	for _, key := range keys[:3] {
-		child := core.SubagentRecord{Kind: core.SubagentKindWorker, RequestKey: key}
+	seen := make(map[string]bool)
+	for _, child := range spawns {
+		key := child.RequestKey
+		if key == "" || seen[key] {
+			t.Fatalf("empty or repeated registration key %q", key)
+		}
+		seen[key] = true
 		if !core.ValidCommandID(store.StartupStepID(child.StartupGroupID(), "fast-mode")) {
 			t.Fatalf("registration key %q produces an invalid startup command", key)
 		}

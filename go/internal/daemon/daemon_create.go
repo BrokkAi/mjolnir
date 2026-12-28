@@ -539,32 +539,52 @@ func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSu
 	}
 }
 
-func (r *RuntimeState) StartSubagentSession(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
-	for {
-		prepared, err := prepareChildReportHost(ctx, request)
-		if err != nil {
-			return core.SubagentRecord{}, err
-		}
-		relation, err := r.startSubagentSessionPrepared(ctx, request, prepared)
-		if errors.Is(err, errWindowsCreateDestinationChanged) {
-			continue
-		}
-		return relation, err
-	}
+// ReplaySubagent never creates a child, even if a registration disappears
+// while preparing the host. A miss lets the HTTP caller select a placement.
+func (r *RuntimeState) ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error) {
+	return r.startSubagentSession(ctx, sessiontypes.RegisterSubagentRequest{
+		ParentSessionID: parent, Kind: kind, RequestKey: key,
+	}, true)
 }
 
-func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request sessiontypes.RegisterSubagentRequest, prepared childReportPreparation) (core.SubagentRecord, error) {
-	// A registered child already owns durable work that must still finish
-	// scheduling during handoff. New registrations must not enter the gate
-	// after it starts draining.
-	existing, err := blocking(ctx, func() (*core.SubagentRecord, error) {
-		return store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
-	})
+func (r *RuntimeState) StartSubagentSession(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
+	relation, err := r.startSubagentSession(ctx, request, false)
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}
+	return *relation, nil
+}
+
+func (r *RuntimeState) startSubagentSession(ctx context.Context, request sessiontypes.RegisterSubagentRequest, replayOnly bool) (*core.SubagentRecord, error) {
+	for {
+		existing, err := blocking(ctx, func() (*core.SubagentRecord, error) {
+			return store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+		})
+		if err != nil || (replayOnly && existing == nil) {
+			return nil, err
+		}
+		if replayOnly {
+			request.Orchestrator = existing.Orchestrator
+		}
+		prepared, err := prepareChildReportHost(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		relation, err := r.startSubagentSessionPrepared(ctx, request, prepared, existing != nil)
+		if errors.Is(err, errWindowsCreateDestinationChanged) {
+			continue
+		}
+		return &relation, err
+	}
+}
+
+func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request sessiontypes.RegisterSubagentRequest, prepared childReportPreparation, existingAtAdmission bool) (core.SubagentRecord, error) {
+	// A registered child already owns durable work that must still finish
+	// scheduling during handoff. New registrations must not enter the gate
+	// after it starts draining.
+	var err error
 	var upgradeWork *core.UpgradeWork
-	if existing != nil {
+	if existingAtAdmission {
 		upgradeWork, err = core.UpgradeActivity("subagent admission")
 	} else {
 		upgradeWork, err = core.UpgradeActivityUnlessDraining("subagent admission")
@@ -584,7 +604,7 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 			defer gate.RUnlock()
 		}
 	}
-	if !request.Orchestrator && existing == nil {
+	if !request.Orchestrator && !existingAtAdmission {
 		identity, targetID := withOwner2(r, func(owner *runtimeStateOwner) (string, string) {
 			return recordedCreateIdentity(owner.controller().State.Sessions.GetShared(request.ParentSessionID))
 		})
@@ -594,7 +614,6 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 		}
 		defer releaseRecordedEc2()
 	}
-	existingAtAdmission := existing != nil
 	type registration struct {
 		relation          core.SubagentRecord
 		needsProvisioning bool
@@ -624,7 +643,7 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 					return registration{}, err
 				}
 			}
-			return registration{relation: *existing, needsProvisioning: needsProvisioning, registeredHere: false}, nil
+			return registration{relation: *existing, needsProvisioning: needsProvisioning}, nil
 		}
 		// The replay observed before admission vanished. Re-evaluate admission
 		// before this attempt can become a new registration.
@@ -642,9 +661,14 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 			}
 			request.ReportRoot = &root
 		}
-		relation, err := loaded.RegisterSubagentWithManager(request, &r.sessionManager)
+		relation, created, err := loaded.RegisterSubagentWithManager(request, &r.sessionManager)
 		if err != nil {
 			return registration{}, err
+		}
+		if !created {
+			// Another request registered the child after we loaded the parent.
+			// Prepare the winning child's host and recover its startup on replay.
+			return registration{}, errWindowsCreateDestinationChanged
 		}
 		return registration{relation: relation, needsProvisioning: true, registeredHere: true}, nil
 	})

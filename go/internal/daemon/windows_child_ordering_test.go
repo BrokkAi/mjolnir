@@ -1449,7 +1449,7 @@ esac
 	if !isUpgradeHandoffRefusal(err) {
 		t.Fatalf("new report-free reviewer during drain = %v", err)
 	}
-	_, err = state.startSubagentSessionPrepared(t.Context(), request, prepared)
+	_, err = state.startSubagentSessionPrepared(t.Context(), request, prepared, false)
 	if !isUpgradeHandoffRefusal(err) {
 		t.Fatalf("start during drain = %v", err)
 	}

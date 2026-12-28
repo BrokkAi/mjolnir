@@ -879,19 +879,30 @@ func TestSubagentReplayCommitsOnlyTheRegisteredPlacement(t *testing.T) {
 	parentID := "0123456789abcdef0123456789abcdef"
 	isolatedParent(t, controller, t.TempDir(), parentID)
 
+	controller.Config.Subagents.MaxConcurrent = 1
 	var first, retry recordedPlacement
 	request := workerRequest(parentID, "original", "same-request", "work")
 	request.Placement = &first
-	child, err := controller.RegisterSubagent(request)
+	child, created, err := controller.RegisterSubagentWithManager(request, nil)
 	requireNoError(t, err)
 
+	if !created {
+		t.Fatal("first registration reported replay")
+	}
 	request.Placement = &retry
 	request.ProfileID = "other"
 	request.TaskName = "changed"
-	again, err := controller.RegisterSubagent(request)
+	again, created, err := controller.RegisterSubagentWithManager(request, nil)
 	requireNoError(t, err)
-	if !sameJSON(t, again, child) || len(first) != 1 || first[0] != child.ChildSessionID || len(retry) != 0 {
+	if created || !sameJSON(t, again, child) || len(first) != 1 || first[0] != child.ChildSessionID || len(retry) != 0 {
 		t.Fatalf("registered %+v with placements %v, replayed %+v with placements %v", child, first, again, retry)
+	}
+
+	// A concurrent retry missed the first lookup before the winner filled the last slot.
+	late, created, err := controller.registerSubagentAfterLookup(request, nil, nil)
+	requireNoError(t, err)
+	if created || !sameJSON(t, late, child) || len(retry) != 0 {
+		t.Fatalf("late replay = %+v, created = %v, placements = %v", late, created, retry)
 	}
 }
 

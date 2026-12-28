@@ -78,19 +78,25 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		}
 		parentHarnessKind, parentProfileID, parentPolicy = parent.HarnessKind, parent.ProfileID, parent.Subagents
 	}
-	parentHarness, err := core.ParseHarnessKind(parentHarnessKind)
-	if err != nil {
-		return nil, ApiFailureConflict(err.Error())
-	}
-	if !parentHarness.SupportsDelegationTools() {
-		return nil, ApiFailureConflictf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName())
-	}
 	initialPrompt, err := buildSubagentPrompt(ctx, request.Instructions)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(request.TaskName) == "" {
 		return nil, ApiFailureBadRequestf("task_name cannot be empty")
+	}
+	if request.RequestKey != nil {
+		relation, err := backend.ReplaySubagent(ctx, parentSessionID, core.SubagentKindWorker, requestKey)
+		if err != nil || relation != nil {
+			return spawnSubagentResponse(ctx, state, relation, err)
+		}
+	}
+	parentHarness, err := core.ParseHarnessKind(parentHarnessKind)
+	if err != nil {
+		return nil, ApiFailureConflict(err.Error())
+	}
+	if !parentHarness.SupportsDelegationTools() {
+		return nil, ApiFailureConflictf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName())
 	}
 	taskType := core.SubagentTaskTypeStraightforward
 	if request.TaskType != nil && *request.TaskType != "" {
@@ -128,6 +134,10 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		ReportRoot: nil,
 		Category:   taskType.ID(),
 	})
+	return spawnSubagentResponse(ctx, state, &relation, err)
+}
+
+func spawnSubagentResponse(ctx context.Context, state *serverState, relation *core.SubagentRecord, err error) (*Response, error) {
 	if err != nil {
 		return nil, ApiFailureConflictf("sub-agent creation failed: %v", err)
 	}
@@ -136,7 +146,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, err
 	}
 	return JSONResponse(http.StatusCreated, SubagentView{
-		ParentSessionID: parentSessionID,
+		ParentSessionID: relation.ParentSessionID,
 		TaskName:        relation.TaskName,
 		Session:         session,
 	}), nil
