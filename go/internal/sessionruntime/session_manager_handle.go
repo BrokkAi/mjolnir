@@ -657,17 +657,6 @@ type syncGithubTokenJob struct {
 	reply     *async.OneshotSender[error]
 }
 
-// A lifecycle operation may still own the worker between relay leases.
-// Never wait on its admission from the actor that must grant the lease.
-func (j *syncGithubTokenJob) writeUnreachableRoot(ctx context.Context, gate *core.RecoveryGate) error {
-	admission, refusal := gate.TryEnterForeground(j.sessionID, "session GitHub token refresh", core.LifecycleOriginPerson)
-	if refusal != nil {
-		return fmt.Errorf("session GitHub token refresh deferred: %v", refusal.Holders)
-	}
-	defer admission.Release()
-	return j.writeRoot(ctx, admission)
-}
-
 func (j *syncGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
 	_, err := applyGithubToken(ctx, relay, j.sessionID, j.token)
 	if err != nil {

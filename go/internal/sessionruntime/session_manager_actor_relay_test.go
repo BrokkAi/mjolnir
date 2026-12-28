@@ -139,16 +139,14 @@ func TestUnreachableActorDeliversGithubTokenUnlessLeased(t *testing.T) {
 		async.NewUnbounded[ReturnedConnection](), retirement, view, updates, recovery)
 	defer actor.stopStorage()
 
-	var writeCtx context.Context
 	writes := 0
 	deliver := func() error {
 		reply, result := async.NewOneshot[error]()
 		job := &syncGithubTokenJob{sessionID: target.SessionID, token: new("renewed"), reply: reply, writeRoot: func(ctx context.Context, _ *core.ForegroundAdmission) error {
-			writeCtx = ctx
 			writes++
 			if attempt, refusal := updates.SessionGate.TryStart(target.SessionID, core.BackgroundWorkRelayRecovery); refusal == nil {
 				attempt.Release()
-				t.Fatal("recovery admitted during root write")
+				return errors.New("recovery admitted during root write")
 			}
 			return nil
 		}}
@@ -175,9 +173,103 @@ func TestUnreachableActorDeliversGithubTokenUnlessLeased(t *testing.T) {
 	if err := deliver(); err == nil || writes != 1 {
 		t.Fatalf("leased: %d writes, error %v", writes, err)
 	}
-	cancel()
-	if writeCtx == nil || !errors.Is(writeCtx.Err(), context.Canceled) {
-		t.Fatal("actor cancellation did not reach the worker-root operation")
+}
+
+func TestUnreachableActorStopsDuringGithubTokenWrite(t *testing.T) {
+	for _, stop := range []string{"retirement", "parent cancellation"} {
+		t.Run(stop, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				target := smTarget("unused-relay")
+				commands, rx := async.NewMpsc[ActorCommand](1)
+				retire, retirement := async.NewWatch(false)
+				_, recovery := async.NewWatch(target.WorkerRecovery)
+				updates, _ := CoalescedUpdateChannel()
+				failure := viewUnreachable("worker stopped")
+				view := async.NewWatchCell(client.ManagedSessionView{Error: failure})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				actor := newSessionActor(ctx, target, NewActorCommandQueue(rx, target.SessionID),
+					async.NewUnbounded[ReturnedConnection](), retirement, view, updates, recovery)
+				started := make(chan context.Context, 1)
+				cleanup := make(chan struct{})
+				release := sync.OnceFunc(func() { close(cleanup) })
+				reply, result := async.NewOneshot[error]()
+				job := &syncGithubTokenJob{sessionID: target.SessionID, token: new("renewed"), reply: reply, writeRoot: func(ctx context.Context, _ *core.ForegroundAdmission) error {
+					started <- ctx
+					<-cleanup
+					return ctx.Err()
+				}}
+				if err := commands.Send(ctx, ActorCommandRelayJob{Job: job}); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan struct{})
+				go func() { defer close(done); actor.run() }()
+				defer func() { cancel(); release(); <-done }()
+				synctest.Wait()
+				var writeCtx context.Context
+				select {
+				case writeCtx = <-started:
+				default:
+					t.Fatal("root write did not start")
+				}
+				checkRecoveryBlocked := func() {
+					t.Helper()
+					if attempt, refusal := updates.SessionGate.TryStart(target.SessionID, core.BackgroundWorkRelayRecovery); refusal == nil {
+						attempt.Release()
+						t.Error("recovery admitted before root cleanup finished")
+					}
+				}
+				checkRecoveryBlocked()
+				// Let the initial reconnect deadline pass before asking for another reply.
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if view.Borrow().Error != failure {
+					t.Error("tick reconnected during root write")
+				}
+				probe, answer := async.NewOneshot[error]()
+				if err := commands.Send(ctx, ActorCommandSync{Reply: probe}); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				var deferred *RelayJobDeferred
+				if refusal, pending, err := answer.TryRecv(); pending || err != nil || !errors.As(refusal, &deferred) || deferred.Reason != RelayJobReconnecting {
+					t.Errorf("expected reconnect deferral during root write, got %v pending=%v err=%v", refusal, pending, err)
+				}
+				if view.Borrow().Error != failure {
+					t.Error("explicit sync reconnected during root write")
+				}
+				if stop == "retirement" {
+					retire.SendReplace(true)
+				} else {
+					cancel()
+				}
+				synctest.Wait()
+				if writeCtx.Err() != context.Canceled || (stop == "retirement" && actor.ctx.Err() != nil) {
+					t.Errorf("unexpected cancellation after %s, write=%v actor=%v", stop, writeCtx.Err(), actor.ctx.Err())
+				}
+				checkRecoveryBlocked()
+				select {
+				case <-done:
+					t.Error("actor exited before root cleanup")
+				default:
+				}
+				release()
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("actor did not exit after cleanup")
+				}
+				if err := smMustRecv(t, result, time.Second, "root write reply"); !errors.Is(err, context.Canceled) {
+					t.Errorf("root write returned %v", err)
+				}
+				attempt, refusal := updates.SessionGate.TryStart(target.SessionID, core.BackgroundWorkRelayRecovery)
+				if refusal != nil {
+					t.Fatal(refusal)
+				}
+				attempt.Release()
+			})
+		})
 	}
 }
 
