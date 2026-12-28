@@ -1149,6 +1149,54 @@ func TestDraftHomeRepairRetriesBeforeSave(t *testing.T) {
 	})
 }
 
+// A draft can share a live profile's key while its environment resolves to
+// other credentials, so warming it must leave the live owner probing with
+// the live configuration and only add the models the draft selects.
+func TestDraftWarmKeepsLiveProbeConfiguration(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		var mu sync.Mutex
+		probed := []string{}
+		catalog := build(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				choices := TestChoices(id)
+				choices.Models = append(choices.Models, choice("extra"))
+				return choices, nil
+			}
+		}, func(id string, model string) ProbeRun {
+			mu.Lock()
+			probed = append(probed, model)
+			mu.Unlock()
+			return func(context.Context) (core.ProfileConfig, error) {
+				choices := TestChoices(id)
+				choices.Model = &model
+				return choices, nil
+			}
+		})
+		config := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindOpenCode}})
+		catalog.SyncNow(context.Background(), &config)
+		draft := cloneConfig(&config)
+		draft.Subagents.Subtle = []core.SubagentChoice{{Model: "extra"}}
+		key := config.Profiles["p"].CapabilitiesKey("p")
+		if draft.Profiles["p"].CapabilitiesKey("p") != key {
+			t.Fatal("draft changed the key")
+		}
+		catalog.Ensure(&draft)
+		synctest.Wait()
+		in, unlock := catalog.lock()
+		owner := in.definitions[key]
+		live := in.live
+		unlock()
+		if owner.config != live {
+			t.Error("draft replaced the live owner's probe configuration")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(probed, "extra") {
+			t.Errorf("draft-selected model was not warmed; probed %v", probed)
+		}
+	})
+}
+
 func TestDraftOptionsRestoreOnlySelectedHarness(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		ctx := context.Background()

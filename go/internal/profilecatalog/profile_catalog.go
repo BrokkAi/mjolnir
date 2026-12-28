@@ -541,13 +541,8 @@ func (in *inner) convergedAtOneDigest(identity string) bool {
 // configuration's when it has that profile, else the latest draft's. Read
 // at publication, so an edit applies without rediscovery.
 func (in *inner) modelOffer(identity string) core.ModelOffer {
-	if in.live != nil {
-		for _, id := range slices.Sorted(maps.Keys(in.live.Profiles)) {
-			profile := in.live.Profiles[id]
-			if profile.CapabilitiesKey(id) == identity {
-				return profile.ModelOffer()
-			}
-		}
+	if _, profile, ok := in.liveProfile(identity); ok {
+		return profile.ModelOffer()
 	}
 	if def, ok := in.definitions[identity]; ok {
 		if profile, ok := def.config.Profiles[def.id]; ok {
@@ -555,6 +550,19 @@ func (in *inner) modelOffer(identity string) core.ModelOffer {
 		}
 	}
 	return core.ModelOffer{}
+}
+
+// liveProfile is the live configuration's profile that identity names.
+func (in *inner) liveProfile(identity string) (string, core.HarnessProfile, bool) {
+	if in.live != nil {
+		for _, id := range slices.Sorted(maps.Keys(in.live.Profiles)) {
+			profile := in.live.Profiles[id]
+			if profile.CapabilitiesKey(id) == identity {
+				return id, profile, true
+			}
+		}
+	}
+	return "", core.HarnessProfile{}, false
 }
 
 // catalogProbe is the probe pair a test catalog answers from instead of
@@ -784,7 +792,7 @@ func (c *ProfileCatalog) Sync(config *core.Config) {
 	}
 	live := cloneConfig(config)
 	in.live = &live
-	started := c.claimEnabled(in, &live)
+	started := c.claimEnabled(in, &live, true)
 	unlock()
 	if first {
 		c.startRefreshing()
@@ -1016,12 +1024,12 @@ func persistLegacyReviewTo(path string, reviewers []core.SubagentChoice, disable
 func (c *ProfileCatalog) Ensure(config *core.Config) {
 	ensured := cloneConfig(config)
 	in, unlock := c.lock()
-	started := c.claimEnabled(in, &ensured)
+	started := c.claimEnabled(in, &ensured, false)
 	unlock()
 	c.launchClaims(started)
 }
 
-func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config) []startedAttempt {
+func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config, adopt bool) []startedAttempt {
 	var started []startedAttempt
 	for _, id := range slices.Sorted(maps.Keys(shared.Profiles)) {
 		profile := shared.Profiles[id]
@@ -1037,14 +1045,23 @@ func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config) []startedA
 		for _, model := range shared.SelectedModels(id) {
 			wanted[model] = true
 		}
-		started = append(started, c.claimDefinition(in, shared, id, identity)...)
+		started = append(started, c.claimDefinition(in, shared, id, identity, adopt)...)
 	}
 	return started
 }
 
 // claimDefinition installs a missing owner or updates one during a warm pass.
-func (c *ProfileCatalog) claimDefinition(in *inner, shared *core.Config, id, identity string) []startedAttempt {
+// An identity the live configuration has probes with the live configuration:
+// only adoption (adopt) replaces its owner's configuration, so a draft that
+// shares the key, whose environment may resolve differently, never supplies
+// a live probe's credentials.
+func (c *ProfileCatalog) claimDefinition(in *inner, shared *core.Config, id, identity string, adopt bool) []startedAttempt {
 	var started []startedAttempt
+	if !adopt {
+		if liveID, _, ok := in.liveProfile(identity); ok {
+			shared, id = in.live, liveID
+		}
+	}
 	if def, ok := in.definitions[identity]; ok {
 		if def.cancellation.Err() == nil {
 			// Keep successful entries and the in-flight attempt. A
@@ -1975,7 +1992,7 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 			owned := cloneConfig(source)
 			source = &owned
 		}
-		started = c.claimDefinition(in, source, id, identity)
+		started = c.claimDefinition(in, source, id, identity, !draft && source == in.live)
 	}
 	var refreshes []*refreshOwner
 	if !source.Profiles[id].Enabled {
