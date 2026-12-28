@@ -474,6 +474,9 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	if _, err := store.RecoverInterruptedCheckpointingSessions(time.Now().UTC().Format("2006-01-02T15:04:05Z")); err != nil {
 		return err
 	}
+	if err := controller.ReconcileExportCleanup(); err != nil {
+		slog.Warn("could not finish interrupted workspace export cleanup; will retry on next startup", "error", err)
+	}
 	if _, err := controller.ReconcileManagedCheckpointArchives(); err != nil {
 		return err
 	}

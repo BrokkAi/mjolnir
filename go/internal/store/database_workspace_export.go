@@ -131,6 +131,7 @@ type WorkspaceExportCheckpoint struct {
 // WorkspaceExportPlan is valid while the source remains exclusively locked.
 // Checkpoints includes managed archives without a database row (empty SHA256).
 type WorkspaceExportPlan struct {
+	HasKeepS3                                            bool
 	WorkspaceID                                          string
 	SessionIDs, OperationalSessions, HistoryOnlySessions []string
 	ToolDetailBounds                                     map[string]int64
@@ -231,6 +232,7 @@ func InspectWorkspaceExport(q Queryer, layout core.DataLayout, w string, remove 
 			return fmt.Errorf("session %s is %s or retains a target; finish cleanup before exporting", id, *state)
 		}
 		if manifest != nil {
+			p.HasKeepS3 = true
 			var m KeepS3Manifest
 			if err := json.Unmarshal([]byte(*manifest), &m); err != nil {
 				return err
@@ -566,7 +568,7 @@ func commitWorkspace(tx *Transaction) error {
 
 // ExportWorkspaceDatabase builds and validates a private staging file. The
 // caller publishes it before calling PurgeExportedWorkspace.
-func ExportWorkspaceDatabase(source, dest string, p *WorkspaceExportPlan, rewrites map[string]string, remove bool) (*WorkspaceExportDBStats, error) {
+func ExportWorkspaceDatabase(source, dest string, p *WorkspaceExportPlan, rewrites map[string]string, remove bool, fence *StoreFenceRecord) (*WorkspaceExportDBStats, error) {
 	if remove != p.remove {
 		return nil, errors.New("workspace export removal mode changed")
 	}
@@ -584,7 +586,14 @@ func ExportWorkspaceDatabase(source, dest string, p *WorkspaceExportPlan, rewrit
 	if err := validateWorkspaceDatabase(dest); err != nil {
 		return nil, err
 	}
-	if err := CheckpointTruncateStore(dest); err != nil {
+	if fence != nil {
+		if err = SetStoreFenceFile(dest, fence); err == nil {
+			err = CheckpointTruncateFencedStore(dest)
+		}
+	} else {
+		err = CheckpointTruncateStore(dest)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return stats, nil
@@ -635,6 +644,9 @@ func (p *WorkspaceExportPlan) copyDatabase(c *Connection, source string, rewrite
 			}
 			stats.Rows += n
 		}
+	}
+	if err := rememberExportHistory(tx); err != nil {
+		return nil, err
 	}
 	for _, cp := range p.Checkpoints {
 		if _, ok := rewrites[cp.SessionID]; !ok && !cp.Managed {
@@ -694,6 +706,26 @@ func advanceExportSequences(tx *Transaction, copied []string) error {
 	return err
 }
 
+// A history-only session may have lost its operational row before its
+// native identity was recorded. Keep the poller from importing it again.
+func rememberExportHistory(tx *Transaction) error {
+	return migrateQueryRows(tx, `SELECT session_id,harness,native_id FROM history_sessions
+ WHERE session_id IN export_sessions AND source='mjolnir' AND native_id IS NOT NULL AND native_id!=''`, nil, func(scan func(...any) error) error {
+		var id, h, n string
+		if err := scan(&id, &h, &n); err != nil {
+			return err
+		}
+		kind, err := core.ParseHarnessKind(h)
+		if err != nil {
+			warnUnsupportedNativeHarnessOnce(h)
+			return nil
+		}
+		key := core.NativeIdentityKey(kind, n)
+		_, err = tx.Exec("INSERT INTO history_native_ownership VALUES(?,?,?) ON CONFLICT(harness,native_id) DO NOTHING", key.Harness.ID(), key.NativeSessionID, id)
+		return err
+	})
+}
+
 func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 	if !p.remove {
 		return errors.New("workspace not inspected for removal")
@@ -711,6 +743,14 @@ func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 	if err := p.prepare(tx, ""); err != nil {
 		return err
 	}
+	for _, id := range p.SessionIDs {
+		if err := rememberHistoryOwnership(tx, id); err != nil {
+			return err
+		}
+	}
+	if err := rememberExportHistory(tx); err != nil {
+		return err
+	}
 	for i := len(workspaceExportTablePolicies) - 1; i >= 0; i-- {
 		group := workspaceExportTablePolicies[i]
 		if group.where == "" || group.kind == "reference" || group.kind == "blocker" {
@@ -720,6 +760,9 @@ func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 		for j := len(tables) - 1; j >= 0; j-- {
 			table := tables[j]
 			switch table {
+			case "history_native_ownership":
+				// Native files remain on the host. Both instances must suppress re-import.
+				continue
 			case "history_meta", "decision_card_sequence", "activity_read_frontier":
 				continue
 			case "workspaces", "workspace_layouts", "workspace_pane_sizes":

@@ -19,7 +19,8 @@ A human can observe this working by creating two isolated test instances, seedin
 - [x] (2026-12-28 22:00Z) Milestone 1: Implemented `core` layout/attachment helpers and `store` table registry (all 142 tables at rev 246), eligibility/closure inspection, `ATTACH DATABASE` subset export, source purge, and schema-drift/round-trip integration tests (`core` and `store` tests + vet passing).
 - [x] (2026-12-28 22:08Z) Milestone 2: Implemented `controller.ExportWorkspace` orchestration, locking, companion file staging/verification, atomic publication, and cleanup-intent recovery (`controller` and `store` tests + vet passing).
 - [x] (2026-12-28 22:17Z) Milestone 3: Wired `mj workspaces export [WORKSPACE]` CLI subcommand, translated all 16 new l10n strings across `fr`, `es`, and `pt-BR`, updated CLI help goldens, and verified real-binary isolated-instance E2E test in `go/cmd/mj/workspace_export_e2e_test.go`.
-- [x] (2026-12-28 22:21Z) Milestone 4: Ran local validation (`gofmt`, `l10ncheck`, Linux/macOS/Windows `go vet`, `sumcheck`, `golangci-lint` with 0 issues, and focused tests across `core`, `store`, `controller`, `cli`, and `cmd/mj`); ready for commit, before-push review, and push.
+- [x] (2026-12-28 22:21Z) Milestone 4: Ran local validation (`gofmt`, `l10ncheck`, Linux/macOS/Windows `go vet`, `sumcheck`, `golangci-lint` with 0 issues, and focused tests across `core`, `store`, `controller`, `cli`, and `cmd/mj`); committed and requested Round-1 review.
+- [x] (2026-12-28 22:29Z) Addressed all 5 Round-1 review findings (fenced destination S3 ownership cutover, stable destination lock files, durable destination publish manifest recovery, preserving source `history_native_ownership` suppression on `--remove`, and resuming interrupted file cleanup on normal daemon startup) with regression tests.
 
 ## Surprises & Discoveries
 
@@ -56,9 +57,9 @@ A human can observe this working by creating two isolated test instances, seedin
   Rationale: Any future migration adding a column to an existing table is copied automatically without manual updates, and any future migration adding a new table immediately fails the store integration test until its export/purge policy is classified.
   Date/Author: 2026-12-28 / Agent.
 
-- Decision: Block `session_keep_s3` rows in copy mode (without `--remove`) and block retired/prune-pending `session_keep_s3` rows in all modes; in `--remove` mode, transfer active `session_keep_s3` rows cleanly from source to destination without deleting S3 objects.
-  Rationale: Copying an active `session_keep_s3` row gives two independent daemons destructive cleanup authority over the same S3 prefix. Transferring it only when removing from source keeps single ownership.
-  Date/Author: 2026-12-28 / Agent (with oracle review).
+- Decision: Block `session_keep_s3` rows in copy mode (without `--remove`) and block retired/prune-pending `session_keep_s3` rows in all modes; in `--remove` mode, stage and publish the destination DB with a `store_fence` row and clear that fence only after `PurgeExportedWorkspace` commits on source.
+  Rationale: Copying an active `session_keep_s3` row gives two independent daemons destructive cleanup authority over the same S3 prefix. Fencing the destination until the source durably relinquishes ownership keeps S3 cleanup authority exclusive even across crashes, cancellation, or purge failures.
+  Date/Author: 2026-12-28 / Agent (with oracle + Round-1 review).
 
 ## Outcomes & Retrospective
 

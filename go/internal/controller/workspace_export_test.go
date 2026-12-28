@@ -175,12 +175,29 @@ func TestExportWorkspaceRestart(t *testing.T) {
 	if _, err := ExportWorkspace(t.Context(), o, d); err == nil || !strings.Contains(err.Error(), "truncated") || d.events != "guard stop restart" {
 		t.Fatalf("short: %v %s", err, d.events)
 	}
-	exportTestCheck(t, exportAbsent(*o.DestDataDir))
+	dst := core.DataLayoutAt(*o.DestDataDir)
+	locks := map[string]os.FileInfo{}
+	for _, path := range []string{dst.ControllerLock(), dst.DaemonStoreFenceLock(), dst.DaemonStartLock()} {
+		info, err := os.Stat(path)
+		exportTestCheck(t, err)
+		locks[path] = info
+	}
+	exportTestCheck(t, exportAbsent(dst.Database()))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	d = &exportTestDaemon{cancel: cancel}
 	if _, err := ExportWorkspace(ctx, o, d); !errors.Is(err, context.Canceled) || d.events != "guard stop restart" {
 		t.Fatalf("cancel: %v %s", err, d.events)
+	}
+	exportTestCheck(t, core.AtomicWrite(filepath.Join(l.ToolDetailsDir(), "a.mjtd"), make([]byte, 45)))
+	_, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	for path, before := range locks {
+		after, err := os.Stat(path)
+		exportTestCheck(t, err)
+		if !os.SameFile(before, after) {
+			t.Fatalf("replaced lock %s", path)
+		}
 	}
 }
 
@@ -193,7 +210,9 @@ func TestExportWorkspaceCollisions(t *testing.T) {
 	lock, err := core.AcquireFileLockBlocking(busy.DaemonStartLock())
 	exportTestCheck(t, err)
 	defer lock.Drop()
-	for _, path := range []string{existing.Root(), busy.Root(), l.Root(), filepath.Dir(l.Root())} {
+	payload := core.DataLayoutAt(t.TempDir())
+	exportTestCheck(t, os.Mkdir(payload.SessionsDir(), 0700))
+	for _, path := range []string{payload.Root(), existing.Root(), busy.Root(), l.Root(), filepath.Dir(l.Root())} {
 		o.DestDataDir = &path
 		if _, err = ExportWorkspace(t.Context(), o, d); err == nil || d.events != "" {
 			t.Fatalf("collision %s: %v %s", path, err, d.events)
@@ -210,7 +229,7 @@ func TestExportWorkspaceCollisions(t *testing.T) {
 }
 
 func TestExportWorkspaceReconcile(t *testing.T) {
-	l, o := exportTestSetup(t)
+	l, _ := exportTestSetup(t)
 	for _, id := range []string{"a", "gone"} {
 		name := id + ".mjtd"
 		exportTestCheck(t, core.AtomicWrite(filepath.Join(l.ToolDetailsDir(), name), []byte("sample")))
@@ -218,8 +237,12 @@ func TestExportWorkspaceReconcile(t *testing.T) {
 		exportTestCheck(t, err)
 		exportTestCheck(t, core.AtomicWrite(filepath.Join(l.Root(), exportCleanupPrefix+id+".json"), data))
 	}
-	o.Remove = false
-	_, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	broken := filepath.Join(l.Root(), exportCleanupPrefix+"0.json")
+	exportTestCheck(t, core.AtomicWrite(broken, []byte("{")))
+	if err := ReconcileExportCleanup(); err == nil || !strings.Contains(err.Error(), broken) {
+		t.Fatalf("missing cleanup error: %v", err)
+	}
+	_, err := os.Stat(broken)
 	exportTestCheck(t, err)
 	exportTestCheck(t, exportAbsent(filepath.Join(l.ToolDetailsDir(), "gone.mjtd")))
 	_, err = os.Stat(filepath.Join(l.ToolDetailsDir(), "a.mjtd"))
@@ -252,5 +275,111 @@ func TestExportWorkspaceCleanupReferencedArchive(t *testing.T) {
 	exportTestCheck(t, err)
 	for _, path := range []string{intent, archive} {
 		exportTestCheck(t, exportAbsent(path))
+	}
+}
+
+func TestExportWorkspaceKeepS3Fence(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "success"
+		if fail {
+			name = "purge abort"
+		}
+		t.Run(name, func(t *testing.T) {
+			src, o := exportTestSetup(t)
+			dst := core.DataLayoutAt(*o.DestDataDir)
+			exportTestSQL(t, src, `INSERT INTO session_keep_s3(session_id,bucket,prefix,region,account,manifest_json,updated_at_ms) VALUES('a','bucket','prefix','region','account','{}',0)`)
+			if fail {
+				exportTestSQL(t, src, `CREATE TRIGGER refuse_purge BEFORE DELETE ON session_keep_s3 BEGIN SELECT RAISE(ABORT,'purge failed'); END`)
+			}
+			r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+			if r == nil || r.RemovedFromSource == fail {
+				t.Fatalf("result %+v error %v", r, err)
+			}
+			if fail {
+				if err == nil || !strings.Contains(err.Error(), "remains fenced") || !strings.Contains(err.Error(), "purge failed") {
+					t.Fatalf("purge: %v", err)
+				}
+			} else {
+				exportTestCheck(t, err)
+			}
+			fence, err := store.ReadStoreFenceFile(dst.Database())
+			exportTestCheck(t, err)
+			if (fence != nil) != fail {
+				t.Fatalf("destination fence %+v", fence)
+			}
+			if err = store.VerifyWritableSchemaAt(dst.Database()); (err != nil) != fail {
+				t.Fatalf("destination writable check: %v", err)
+			}
+			for layout, want := range map[core.DataLayout]bool{src: fail, dst: true} {
+				c, e := store.OpenConnectionReadOnly(layout.Database())
+				exportTestCheck(t, e)
+				var present bool
+				e = c.QueryRow("SELECT EXISTS(SELECT 1 FROM session_keep_s3 WHERE session_id='a')").Scan(&present)
+				exportTestCheck(t, errors.Join(e, c.Close()))
+				if present != want {
+					t.Fatalf("S3 ownership in %s = %t", layout.Root(), present)
+				}
+			}
+		})
+	}
+}
+
+func TestExportWorkspaceRecoverPublication(t *testing.T) {
+	for _, state := range []string{"partial", "published", "invalid path"} {
+		t.Run(state, func(t *testing.T) {
+			_, o := exportTestSetup(t)
+			dst := core.DataLayoutAt(*o.DestDataDir)
+			stage := exportStagePrefix + "test"
+			marker := filepath.Join(dst.Root(), exportPublishPrefix+"test.json")
+			m := exportPublishManifest{StageDir: stage}
+			for _, root := range []string{"tool-details", "sessions", "session-mirrors"} {
+				rel := filepath.Join(root, "sample")
+				m.OwnedPaths = append(m.OwnedPaths, root, rel)
+				staged := filepath.Join(dst.Root(), stage, rel)
+				exportTestCheck(t, core.AtomicWrite(staged, []byte("sample")))
+				exportTestCheck(t, os.Mkdir(filepath.Join(dst.Root(), root), 0700))
+				exportTestCheck(t, os.Link(staged, filepath.Join(dst.Root(), rel)))
+			}
+			switch state {
+			case "published":
+				exportTestCheck(t, store.InitializeEmptyStoreAt(dst.Database()))
+			case "invalid path":
+				m.OwnedPaths = append(m.OwnedPaths, "sessions"+string(filepath.Separator)+".."+string(filepath.Separator)+"other")
+			}
+			data, err := json.Marshal(m)
+			exportTestCheck(t, err)
+			exportTestCheck(t, core.AtomicWrite(marker, data))
+			d := &exportTestDaemon{}
+			r, err := ExportWorkspace(t.Context(), o, d)
+			if state == "partial" {
+				exportTestCheck(t, err)
+				if r == nil || !r.RemovedFromSource {
+					t.Fatalf("missing export result: %+v", r)
+				}
+			} else if err == nil || d.events != "" {
+				t.Fatalf("expected refusal, got %v %s", err, d.events)
+			}
+			for _, root := range []string{"tool-details", "sessions", "session-mirrors"} {
+				path := filepath.Join(dst.Root(), root, "sample")
+				if state == "partial" {
+					exportTestCheck(t, exportAbsent(path))
+				} else {
+					_, e := os.Stat(path)
+					exportTestCheck(t, e)
+				}
+			}
+			if state == "invalid path" {
+				_, e := os.Stat(marker)
+				exportTestCheck(t, e)
+				return
+			}
+			exportTestCheck(t, exportAbsent(marker))
+			exportTestCheck(t, exportAbsent(filepath.Join(dst.Root(), stage)))
+			plan, e := inspectExport(dst, "default", false)
+			exportTestCheck(t, e)
+			if (len(plan.SessionIDs) == 0) != (state == "published") {
+				t.Fatalf("unexpected destination sessions %v", plan.SessionIDs)
+			}
+		})
 	}
 }

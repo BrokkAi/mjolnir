@@ -101,7 +101,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 	if len(p.Checkpoints) != 1 || len(p.Mirrors) != 1 || p.ToolDetailBounds["a"] != 45 || len(p.HistoryOnlySessions) != 1 {
 		t.Fatalf("%+v", p)
 	}
-	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, map[string]string{"a": "new.zip"}, true); err != nil {
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, map[string]string{"a": "new.zip"}, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	d, err := OpenConnectionReadOnly(dst)
@@ -173,7 +173,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExportWorkspaceDatabase(l.Database(), filepath.Join(t.TempDir(), "mj.sqlite3"), second, nil, true); err != nil {
+	if _, err := ExportWorkspaceDatabase(l.Database(), filepath.Join(t.TempDir(), "mj.sqlite3"), second, nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := PurgeExportedWorkspace(l.Database(), second); err != nil {
@@ -265,7 +265,7 @@ func TestWorkspaceExportRefusesIgnoredRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := core.DataLayoutAt(t.TempDir()).Database()
-	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, false); err == nil || !strings.Contains(err.Error(), "expected 1 rows, inserted 0") {
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, false, nil); err == nil || !strings.Contains(err.Error(), "expected 1 rows, inserted 0") {
 		t.Fatal(err)
 	}
 }
@@ -330,7 +330,7 @@ func TestWorkspaceExportEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := core.DataLayoutAt(t.TempDir()).Database()
-	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, true); err != nil {
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	d, err := OpenConnectionReadOnly(dst)
@@ -351,4 +351,46 @@ func TestWorkspaceExportEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkMissing(nil, "no workspace exists to export")
+}
+
+func TestWorkspaceExportRetainsNativeOwners(t *testing.T) {
+	c, l := exportFixture(t)
+	schemaTestExec(t, c, `UPDATE sessions SET native_session_id='current' WHERE session_id='a';
+ INSERT INTO session_native_conversations(session_id,harness_kind,native_session_id,released_seq) VALUES('a','codex','prior',0);
+ INSERT INTO history_sessions(session_id,source,tool,harness,native_id) VALUES('history','mjolnir','codex','codex','archived');
+ INSERT INTO history_native_ownership VALUES('codex','known','history');`)
+	p, err := InspectWorkspaceExport(c, l, "default", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := core.DataLayoutAt(t.TempDir()).Database()
+	if _, err = ExportWorkspaceDatabase(l.Database(), dst, p, nil, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = PurgeExportedWorkspace(l.Database(), p); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"sessions", "session_contexts", "session_native_conversations", "history_sessions"} {
+		var n int
+		schemaTestRow(t, c, "SELECT count(*) FROM "+table+" WHERE session_id IN ('a','history')", nil, &n)
+		if n != 0 {
+			t.Fatalf("remaining rows in %s: %d", table, n)
+		}
+	}
+	d, err := OpenConnectionReadOnly(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for name, conn := range map[string]*Connection{"source": c, "destination": d} {
+		owners, err := NativeHistoryOwners(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"current", "prior", "known", "archived"} {
+			if !owners[NativeHistoryID("codex", id)] {
+				t.Errorf("%s missing owner for %s", name, id)
+			}
+		}
+	}
 }
