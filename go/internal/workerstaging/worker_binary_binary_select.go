@@ -289,19 +289,54 @@ func pinnedWorkerDigest(snapshot *WorkerBinarySourceSnapshot, availability Worke
 // RecoveryWorkerSource is the daemon's startup-pinned worker and its digest.
 type RecoveryWorkerSource struct{ Path, Digest string }
 
-// WindowsRecoveryWorkerSource uses the startup pin without rereading it. A
-// remote pin is verified by DownloadWorker the first time it is materialized.
-func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (_ RecoveryWorkerSource, err error) {
-	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel(&err)
+// Only preparation may repair a missing pin. Admitted reads use the published
+// digest without resolving a build or acquiring the cache lock.
+func windowsPinnedSource(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator, prepare bool) (WorkerBinaryAvailability, string, error) {
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
-		return RecoveryWorkerSource{}, err
+		return nil, "", err
 	}
 	requirement := WorkerBinaryRequirementForOs(platform.Os)
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
 		requirement = WorkerBinaryRequirementLocalHost
 	}
+	snapshot := PinnedWorkerBinarySources.Get()
+	if snapshot == nil {
+		return nil, "", windowsWorkerPinFailure(errors.New("worker sources were not pinned at startup"))
+	}
+	var source WorkerBinaryAvailability
+	if prepare {
+		source, err = workerBinaryForArch(ctx, platform.Architecture, requirement)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, "", err
+			}
+			return nil, "", windowsWorkerPinFailure(err)
+		}
+	} else {
+		pinned := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: requirement}]
+		if pinned.Availability == nil {
+			return nil, "", windowsWorkerPinFailure(fmt.Errorf("Windows worker source unavailable at daemon startup: %s", pinned.Error))
+		}
+		source = pinned.Availability
+	}
+	digest, err := pinnedWorkerDigest(snapshot, source)
+	if local, ok := source.(WorkerBinaryAvailabilityLocal); ok && err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		digest, err = core.WorkerExecutableDigest(local.Path)
+	}
+	if err != nil {
+		return nil, "", windowsWorkerPinFailure(err)
+	}
+	return source, digest, nil
+}
+
+// WindowsRecoveryWorkerSource prepares the daemon's pinned build for recovery.
+func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (_ RecoveryWorkerSource, err error) {
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel(&err)
 	snapshot := PinnedWorkerBinarySources.Get()
 	if snapshot == nil {
 		path, err := WorkerBinaryFor(locator, executor)
@@ -311,15 +346,11 @@ func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor co
 		digest, err := core.WorkerExecutableDigest(path)
 		return RecoveryWorkerSource{Path: path, Digest: digest}, err
 	}
-	result := snapshot.Entries[WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: requirement}]
-	if result.Error != "" {
-		return RecoveryWorkerSource{}, errors.New(result.Error)
-	}
-	digest, err := pinnedWorkerDigest(snapshot, result.Availability)
+	availability, digest, err := windowsPinnedSource(ctx, executor, locator, true)
 	if err != nil {
 		return RecoveryWorkerSource{}, err
 	}
-	switch source := result.Availability.(type) {
+	switch source := availability.(type) {
 	case WorkerBinaryAvailabilityLocal:
 		return RecoveryWorkerSource{Path: source.Path, Digest: digest}, nil
 	case WorkerBinaryAvailabilityRemote:

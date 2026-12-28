@@ -15,7 +15,7 @@ import (
 func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) (err error) {
 	ctx, cancel := workerDownloadContext(ctx, executor)
 	defer cancel(&err)
-	source, digest, err := windowsPinnedCleanupSource(ctx, executor, locator)
+	source, digest, err := windowsPinnedSource(ctx, executor, locator, true)
 	if err != nil {
 		return err
 	}

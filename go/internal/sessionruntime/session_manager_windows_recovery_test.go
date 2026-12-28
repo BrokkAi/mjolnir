@@ -31,6 +31,7 @@ type unresponsiveRecoveryExecutor struct {
 
 type observedRecoveryExecutor struct {
 	unresponsiveRecoveryExecutor
+	wantDigest                  string
 	answers                     []string
 	probes, reads, publications int
 	denied                      bool
@@ -58,6 +59,9 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 	if command.Purpose == "" {
 		args := strings.Join(command.Args, " ")
 		if strings.Contains(args, "windows-probe") {
+			if e.wantDigest != "" && !strings.Contains(args, e.wantDigest) {
+				return core.CommandOutput{}, errors.New("wrong recovery digest")
+			}
 			e.reads++
 			if !e.published {
 				return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
@@ -78,7 +82,7 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 	return e.unresponsiveRecoveryExecutor.Execute(command)
 }
 
-func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, expected WorkerRecoveryOutcomeKind, wantRestart bool) {
+func runWindowsObservationRecovery(t *testing.T, answers []string, denied, late bool, expected WorkerRecoveryOutcomeKind, wantRestart bool) {
 	t.Helper()
 	const marker = "MJ_TEST_WINDOWS_OBSERVATION_RETRY"
 	if os.Getenv(marker) == "" {
@@ -103,11 +107,22 @@ func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, 
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_WORKER_BINARY", source)
-	pinTestWindowsRecoverySource(t, source)
+	if late {
+		key := workerstaging.WorkerBinarySourceKey{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}
+		workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{key: {Error: "missing at startup"}}})
+	} else {
+		pinTestWindowsRecoverySource(t, source)
+	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "windows-observation-test", Os: core.SshHostOsWindows}}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
 	gate := core.NewRecoveryGate()
 	fixture := &observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: answers, denied: denied}
+	if late {
+		fixture.wantDigest, err = core.WorkerExecutableDigest(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	owned := configureOwnedRecoveryFixture(t, plan)
 	owned.gate = gate
 	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
@@ -130,20 +145,23 @@ func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, 
 	}
 }
 
+func TestWindowsRecoveryLateBuild(t *testing.T) {
+	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "control-failed"}, false, true, WorkerRecoveryOutcomeKindRestartedDead, true)
+}
 func TestWindowsRecoveryPreparesExitAfterLivenessChanges(t *testing.T) {
-	runWindowsObservationRecovery(t, []string{"alive", "dead", "dead"}, false, WorkerRecoveryOutcomeKindRestartedDead, true)
+	runWindowsObservationRecovery(t, []string{"alive", "dead", "dead"}, false, false, WorkerRecoveryOutcomeKindRestartedDead, true)
 }
 func TestWindowsRecoveryRechecksAliveAfterPreparation(t *testing.T) {
-	runWindowsObservationRecovery(t, []string{"alive", "dead", "alive"}, false, WorkerRecoveryOutcomeKindAlive, false)
+	runWindowsObservationRecovery(t, []string{"alive", "dead", "alive"}, false, false, WorkerRecoveryOutcomeKindAlive, false)
 }
 func TestWindowsRecoveryExitAccessDeniedStaysPending(t *testing.T) {
-	runWindowsObservationRecovery(t, []string{"alive", "dead", "dead"}, true, 0, false)
+	runWindowsObservationRecovery(t, []string{"alive", "dead", "dead"}, true, false, 0, false)
 }
 func TestWindowsRecoveryPreparesMissingLivenessFallback(t *testing.T) {
-	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "dead"}, false, WorkerRecoveryOutcomeKindRestartedDead, true)
+	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "dead"}, false, false, WorkerRecoveryOutcomeKindRestartedDead, true)
 }
 func TestWindowsRecoveryLivenessAccessDeniedStaysPending(t *testing.T) {
-	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "control-failed"}, true, 0, false)
+	runWindowsObservationRecovery(t, []string{"alive", "control-failed", "control-failed"}, true, false, 0, false)
 }
 
 type blockedCleanupRecoveryExecutor struct {
@@ -629,6 +647,8 @@ func TestWindowsRecoveryUnavailablePinGuidance(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
+	// Override the isolated test's fake worker so preparation still has no build.
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing.exe"))
 	const diagnostic = "private worker source diagnostic"
 	key := workerstaging.WorkerBinarySourceKey{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}
 	if !workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{

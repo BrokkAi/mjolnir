@@ -607,3 +607,39 @@ func TestProbingAWorkerInstallsTheControlWorkerItself(t *testing.T) {
 }
 
 var _ io.Reader = (*strings.Reader)(nil)
+
+func TestUnreadableWorkerPinKeepsOriginalSource(t *testing.T) {
+	const isolated = "MJ_TEST_UNREADABLE_WORKER_PIN"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+
+	replacement := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(replacement, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", replacement)
+	// A regular file as the parent forces ENOTDIR even when running as root.
+	original := WorkerBinaryAvailabilityLocal{Path: filepath.Join(replacement, "original")}
+	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{
+		cacheRoot: root,
+		Entries:   map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: original}},
+	})
+	got, err := resolveWorkerSource(t.Context(), key.Arch, key.Requirement, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local, ok := got.(WorkerBinaryAvailabilityLocal); !ok || local.Path != filepath.Join(root, digest, pinnedWorkerFileName()) {
+		t.Fatalf("expected cached replacement for this call, got %v", got)
+	}
+	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != original {
+		t.Fatalf("read failure replaced %v with %v", original, pin)
+	}
+}

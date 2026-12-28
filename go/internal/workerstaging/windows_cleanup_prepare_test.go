@@ -397,7 +397,14 @@ func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 
 }
 
-func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
+func TestWindowsCleanupPreparationRepairsMissingPin(t *testing.T) {
+	checkWindowsPin(t, false)
+}
+func TestWindowsCleanupRetainsStartupPin(t *testing.T) {
+	checkWindowsPin(t, true)
+}
+func checkWindowsPin(t *testing.T, startup bool) {
+	t.Helper()
 	const isolated = "MJ_TEST_WINDOWS_CLEANUP_MISSING_PIN"
 	if os.Getenv(isolated) == "" {
 		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
@@ -406,11 +413,23 @@ func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
 	data := []byte(core.WorkerBuildStamp())
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
-	commands := 0
+	want := fmt.Sprintf("%x", sha256.Sum256(data))
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		commands++
 		if command.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		args := strings.Join(command.Args, " ")
+		if command.Purpose == "inspect worker launch state" {
+			return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
+		}
+		if strings.Contains(args, "read-launch") {
+			return core.CommandOutput{Status: 2, Stderr: []byte("unrecognized subcommand")}, nil
+		}
+		if strings.Contains(args, "windows-probe") && strings.Contains(args, want) {
+			return core.CommandOutput{Stdout: []byte(`{"holder":"missing","pids":[]}`), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+		if command.Purpose == "verify shared Mjolnir worker" && strings.Contains(strings.Join(command.Args, " "), want) {
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 		t.Fatalf("unexpected target command %s", command.Purpose)
 		return core.CommandOutput{}, nil
@@ -420,10 +439,43 @@ func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_WORKER_BINARY", late)
-	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "no worker at daemon startup"}}})
-	err := PrepareWindowsCleanupWorker(context.Background(), executor, locator)
-	if err == nil || !strings.Contains(err.Error(), "no worker at daemon startup") || !strings.Contains(err.Error(), "restart") || commands != 1 {
-		t.Fatalf("err=%v commands=%d", err, commands)
+	if startup {
+		snapshot := WorkerBinarySourceSnapshotCapture(core.CurrentDataLayout().PinnedWorkersDir(), func(arch string, r WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+			if arch == key.Arch && r == key.Requirement {
+				return WorkerBinaryAvailabilityLocal{Path: late}, nil
+			}
+			return nil, errors.New("unused")
+		})
+		PinnedWorkerBinarySources.Set(snapshot)
+	} else {
+		PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{cacheRoot: core.CurrentDataLayout().PinnedWorkersDir(), Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "no worker at daemon startup"}}})
+		if _, err := resolveWorkerSource(t.Context(), key.Arch, key.Requirement, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator); !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+			t.Fatalf("before preparation: %v", err)
+		}
+		if err := PrepareWindowsCleanupWorker(t.Context(), executor, locator); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(late, append(data, 'B'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProbeWorker(executor, locator, "session", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil || !strings.Contains(runner.executable, want) {
+		t.Fatalf("runner=%v err=%v", runner, err)
+	}
+	source, err := WindowsRecoveryWorkerSource(locator, executor)
+	if err != nil || source.Digest != want {
+		t.Fatalf("source=%v err=%v", source, err)
+	}
+	build, err := WorkerBinaryForArch(key.Arch, key.Requirement)
+	if err != nil || build.(WorkerBinaryAvailabilityLocal).Path != source.Path || !strings.Contains(source.Path, want) {
+		t.Fatalf("build=%v err=%v", build, err)
 	}
 }
 
@@ -523,5 +575,27 @@ func TestWorkerDownloadDistinguishesDeadlineFromCancellation(t *testing.T) {
 				t.Fatal("download did not stop")
 			}
 		})
+	}
+}
+
+func TestWorkerPinConcurrentRepairs(t *testing.T) {
+	var cell WorkerBinarySourcesCell
+	initial := &WorkerBinarySourceSnapshot{cacheRoot: "cache", Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{}}
+	cell.Set(initial)
+	first := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	other := WorkerBinarySourceKey{"aarch64", WorkerBinaryRequirementWindows}
+	results := make(chan WorkerBinaryAvailability, 2)
+	for _, url := range []string{"a", "b"} {
+		go func() {
+			winner, _ := cell.repair(initial, first, WorkerBinaryAvailabilityRemote{URL: url})
+			results <- winner
+		}()
+	}
+	distinct := WorkerBinaryAvailabilityRemote{URL: "other"}
+	cell.repair(initial, other, distinct)
+	a, b := <-results, <-results
+	final := cell.Get()
+	if a != b || a == nil || final.Entries[first].Availability != a || final.Entries[other].Availability != distinct || len(initial.Entries) != 0 || final.cacheRoot != "cache" {
+		t.Fatalf("winners %v %v, initial %v, final %v", a, b, initial, final)
 	}
 }

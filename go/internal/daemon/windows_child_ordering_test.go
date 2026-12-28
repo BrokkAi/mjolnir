@@ -1773,6 +1773,8 @@ func TestWindowsWakeWithMissingPinnedWorkerGivesNeutralGuidance(t *testing.T) {
 		return
 	}
 	dir := t.TempDir()
+	// Override the isolated test's fake worker so preparation still has no build.
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(dir, "missing.exe"))
 	bin := filepath.Join(dir, "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
