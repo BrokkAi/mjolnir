@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -398,12 +399,7 @@ func TestPendingDirectoryRepairsTrackingBeforeRegistration(t *testing.T) {
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	project, workspaceID, state := restoreFixture(t, func(*core.Config, string) {})
 	before := restoreConfigContents(t)
-	store.TestGit(project, []string{"symbolic-ref", "HEAD", "refs/heads/main"})
-	store.TestGit(project, []string{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", "initial"})
-	// Cache origin's default branch so identity lookup stays local while
-	// the current topic branch needs a tracking repair.
-	store.TestGit(project, []string{"update-ref", "refs/remotes/origin/main", "HEAD"})
-	store.TestGit(project, []string{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"})
+	cacheRestoreOrigin(project)
 	store.TestGit(project, []string{"switch", "-c", "topic"})
 	store.TestGit(project, []string{"config", "branch.topic.remote", "missing"})
 
@@ -441,6 +437,79 @@ func TestPendingDirectoryRepairsTrackingBeforeRegistration(t *testing.T) {
 	}
 	if got := store.TestGit(project, []string{"config", "branch.topic.remote"}); got != "origin" {
 		t.Fatalf("tracking after confirmation is %q, want origin", got)
+	}
+	assertNoRestoreRegistration(t, before)
+}
+
+func cacheRestoreOrigin(project string) {
+	store.TestGit(project, []string{"symbolic-ref", "HEAD", "refs/heads/main"})
+	store.TestGit(project, []string{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", "initial"})
+	// Cache origin's default branch so identity lookup stays local.
+	store.TestGit(project, []string{"update-ref", "refs/remotes/origin/main", "HEAD"})
+	store.TestGit(project, []string{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"})
+}
+
+type preflightRemoteExecutor struct{ core.ProcessExecutor }
+
+func (e preflightRemoteExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if slices.Contains(cmd.Args, "ls-remote") {
+		return core.CommandOutput{Stdout: []byte("ref: refs/heads/main\tHEAD\n0123456789abcdef0123456789abcdef01234567\tHEAD\n")}, nil
+	}
+	return e.ProcessExecutor.Execute(cmd)
+}
+
+func TestDirectoryPreflightReturnsOnlyConfiguredBundleID(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+
+	project, workspaceID, _ := restoreFixture(t, func(config *core.Config, remote string) {
+		config.Bundles["saved"] = core.ProjectBundle{
+			PrimaryRepo:  "app",
+			Repositories: []core.ProjectRepository{{ID: "app", Github: ptrTo(remote), Destination: "p1"}},
+		}
+	})
+	before := restoreConfigContents(t)
+	cacheRestoreOrigin(project)
+
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := func() *string {
+		t.Helper()
+		result, err := preflightNewRequest(config, client.NewSessionPreflightRequest{
+			WorkspaceID: workspaceID, ProfileID: "codex", TargetID: "podman", ProjectDirectory: &project,
+		}, preflightRemoteExecutor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded client.PreflightNew
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.ProjectDirectory != nil {
+			t.Fatal("isolated preflight exposed checkout path")
+		}
+		return decoded.BundleID
+	}
+	if id := preview(); id == nil || *id != "saved" {
+		t.Fatalf("expected configured bundle saved, got %v", id)
+	}
+	if config.Bundles["saved"].Repositories[0].Github == nil {
+		t.Fatal("preflight replaced configured source")
+	}
+	delete(config.Bundles, "saved")
+	if id := preview(); id != nil {
+		t.Fatalf("returned unsaved bundle %q", *id)
+	}
+	if len(config.Bundles) != 0 {
+		t.Fatal("preflight modified input bundles")
 	}
 	assertNoRestoreRegistration(t, before)
 }

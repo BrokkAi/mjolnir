@@ -289,6 +289,9 @@ func (w *NewWizard) ResourceEditorMut() *ResourceEditor { return &w.resourceEdit
 // SizingBundle: the project is chosen after the target, so the target step
 // does not know it yet.
 func (w *NewWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
+	if w.goDirectory != "" && w.remoteRepositories == nil {
+		return "", false
+	}
 	config := dashboard.config.Get()
 	if w.step != WizardStepReview || core.IsBareProjectTarget(config.Targets[w.target]) {
 		return "", false

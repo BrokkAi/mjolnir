@@ -164,6 +164,9 @@ func (d *DashboardState) containerSizeRefusal(targetID string, size core.Session
 // or moved session keeps a size below the minimum, and is never told it would
 // be refused for RAM: it may already be counted in what is left.
 func (d *DashboardState) wizardSizeWarning(wizard WizardDraft, size core.SessionResourceAllocation) string {
+	if w, ok := wizard.(*NewWizard); ok && w.step == WizardStepReview && w.goDirectory != "" && !sizeChosen(w) && d.projectMayChangeSize(w) {
+		return ""
+	}
 	container, ok := size.(core.SessionResourceAllocationContainer)
 	if !ok {
 		return ""

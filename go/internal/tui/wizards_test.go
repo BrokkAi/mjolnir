@@ -504,7 +504,7 @@ func TestIsolatedCreationReviewChecksPrerequisitesBeforeEnablingCreate(t *testin
 
 	generation := dashboard.SessionPreflightGeneration()
 	dashboard.BeginRemoteSessionPreflight(generation)
-	dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil)
+	dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil, nil)
 	terminal.draw(dashboard)
 	action := readyKey(dashboard, key(tea.KeyEnter))
 	if _, ok := action.(DashboardActionCreateSession); !ok {
@@ -534,7 +534,7 @@ func TestPendingCreationPreflightKeepsBackAndCancelLiveAndIgnoresLateResults(t *
 		dashboard.BeginRemoteSessionPreflight(generation)
 		projectWizard(dashboard).form.Focus(control)
 		readyKey(dashboard, key(tea.KeyEnter))
-		dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("late failure"))
+		dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, wzPtr("late failure"))
 		switch control {
 		case WizardControlBack:
 			wizard := projectWizard(dashboard)
@@ -576,7 +576,7 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
 
 	generation := dashboard.SessionPreflightGeneration()
-	dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
+	dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, wzPtr("remote unavailable"))
 	if check, ok := dashboard.TakePrerequisiteCheck(); ok {
 		t.Fatalf("a failed check waits for Retry: %s", wzDebug(check))
 	}
@@ -633,7 +633,7 @@ func TestACreationCheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
 				t.Fatalf("the review did not ask for its creation check: %s", wzDebug(check))
 			}
 			failure := PrerequisiteFailure(answered)
-			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, &failure)
+			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, nil, &failure)
 			terminal := newWizardsTerminal(200, 30)
 			terminal.draw(dashboard)
 			review := wzModalText(terminal.lines(), "New session")
@@ -676,7 +676,7 @@ func TestSwitchingWorkspacesPreservesRemotePreflightInItsOriginalWorkspace(t *te
 		t.Fatalf("generation %d, want %d", generation, generationA)
 	}
 
-	dashboard.ApplyRemoteSessionPreflight(generationA, wzRemoteHel(), nil)
+	dashboard.ApplyRemoteSessionPreflight(generationA, wzRemoteHel(), nil, nil)
 	completed := readyKey(dashboard, key(tea.KeyEnter))
 	if create, ok := completed.(DashboardActionCreateSession); !ok || create.WorkspaceID != workspaceA {
 		t.Fatalf("completed %s, want a creation in %s", wzDebug(completed), workspaceA)

@@ -237,7 +237,8 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 }
 
 // Full launch interpretation for HTTP and authenticated control requests.
-func preflightNewRequest(config core.Config, request client.NewSessionPreflightRequest, executor core.CancellableProcessExecutor) (client.PreflightNew, error) {
+func preflightNewRequest(config core.Config, request client.NewSessionPreflightRequest, executor core.CommandExecutor) (client.PreflightNew, error) {
+	var configuredBundleID *string
 	// Go mode previews the same unsaved checkout that registration will
 	// resolve. A bare directory always belongs to its target.
 	if target, ok := config.Targets[request.TargetID]; ok && !core.IsBareProjectTarget(target) && request.BundleID == "" && request.ProjectDirectory != nil {
@@ -245,6 +246,9 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 		id, err := preflightProject(&c, "", request.ProjectDirectory, executor)
 		if err != nil {
 			return client.PreflightNew{}, err
+		}
+		if _, saved := config.Bundles[id]; saved {
+			configuredBundleID = &id
 		}
 		config, request.BundleID, request.ProjectDirectory = c.Config, id, nil
 	}
@@ -272,7 +276,11 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 			return client.PreflightNew{}, err
 		}
 	}
-	return runNewPreflightWithExecutor(config, request.BundleID, request.TargetID, request.ProjectDirectory, executor)
+	result, err := runNewPreflightWithExecutor(config, request.BundleID, request.TargetID, request.ProjectDirectory, executor)
+	if err == nil {
+		result.BundleID = configuredBundleID
+	}
+	return result, err
 }
 
 func validateNewMounts(config *core.Config, targetID string, mounts []core.AdditionalMount, executor core.CommandExecutor) error {

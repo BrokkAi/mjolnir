@@ -3520,6 +3520,7 @@ func (v *PreflightRepository) UnmarshalJSON(data []byte) error {
 // checkout directly; isolated targets set LocalChangesExcluded to make the
 // copy boundary explicit.
 type PreflightNew struct {
+	BundleID             *string                     `json:"bundle_id,omitempty" serde:"default"`
 	ProjectDirectory     *string                     `json:"project_directory,omitempty" serde:"default"`
 	ManagedWorktree      core.ManagedWorktreeOptions `json:"managed_worktree" serde:"default"`
 	RemoteRepairs        []core.LocalRemoteRepair    `json:"remote_repairs" serde:"default"`

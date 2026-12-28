@@ -368,11 +368,11 @@ func (d *DashboardState) reconcileResumeWizard() {
 // exist. The draft holds its profile and target by id, so a reload cannot
 // move them onto another row; this checks each against the new
 // configuration and availability, reseats one that is gone on the first that
-// is offered, and returns to the step where the change must be seen. projects
+// is offered, and returns to the step where the change must be seen. before.projects
 // is the project list the draft was showing before the reload.
 // Provider selections still in flight are invalidated here and asked again
 // by TakePrerequisiteCheck only if the draft still asks the same question.
-func (d *DashboardState) reconcileNewWizard(projects []string) {
+func (d *DashboardState) reconcileNewWizard(before wizardChoices) {
 	mode, ok := d.mode.(ModeNew)
 	if !ok {
 		return
@@ -469,7 +469,12 @@ func (d *DashboardState) reconcileNewWizard(projects []string) {
 		wizard.clearProjectErrors()
 		d.prepareWizardTarget(wizard)
 	}
-	projectGone := d.reseatMissingProject(wizard, projects)
+	projectGone := false
+	if wizard.goDirectory == "" {
+		projectGone = d.reseatMissingProject(wizard, before.projects)
+	} else if !reflect.DeepEqual(before.bundles, d.config.Get().Bundles) {
+		d.invalidateNewRemotePreflight(wizard)
+	}
 	changed := profileGone || resolvedStale || targetGone || projectGone
 	if changed {
 		// A new-session draft in Launching has only skipped its review:
@@ -505,14 +510,6 @@ func (d *DashboardState) reconcileNewWizard(projects []string) {
 // directory instead.
 func (d *DashboardState) reseatMissingProject(wizard *NewWizard, projects []string) bool {
 	config := d.config.Get()
-	if wizard.goDirectory != "" {
-		previous := wizard.bundle
-		wizard.bundle = localProjectPreview(config, wizard.goDirectory)
-		if previous != wizard.bundle {
-			d.invalidateNewRemotePreflight(wizard)
-		}
-		return false
-	}
 	gone := wizard.bundle
 	if _, ok := config.Bundles[gone]; ok {
 		return false
@@ -534,6 +531,7 @@ type wizardChoices struct {
 	target   core.TargetTemplate
 	// projects is the project list, in the order shown.
 	projects []string
+	bundles  map[string]core.ProjectBundle
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
@@ -548,6 +546,7 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 			targetID: targetID,
 			target:   d.config.Get().Targets[targetID],
 			projects: bundleIDsByRecentCreation(d.config.Get(), d.launchRecency),
+			bundles:  d.config.Get().Bundles,
 		}
 	})
 	return choices

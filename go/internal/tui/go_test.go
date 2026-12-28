@@ -359,13 +359,15 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 	}
 }
 
-func TestGoFolderLaunchKeepsProjectPendingThroughReview(t *testing.T) {
+func TestGoFolderLaunchUsesResolvedProjectOnlyForReviewSizing(t *testing.T) {
 	for _, preview := range []string{"", "saved"} {
 		mode := goTestMode()
 		mode.Recipe.BundleID = nil
 		cfg := config()
 		if preview != "" {
-			cfg.Bundles[preview] = goTestFolderProject(false).Bundle
+			bundle := goTestFolderProject(false).Bundle
+			bundle.CPUs, bundle.Memory = wzPtr("6"), wzPtr("12g")
+			cfg.Bundles[preview] = bundle
 		}
 		dashboard := wzNewDashboard(cfg, core.NewStateState())
 		dashboard.goMode = &mode
@@ -375,10 +377,46 @@ func TestGoFolderLaunchKeepsProjectPendingThroughReview(t *testing.T) {
 		if action := dashboard.advanceNewWizardStep(wizard); !wizardActionIsNone(action) || wizard.step != WizardStepReview {
 			t.Fatalf("expected review without saving a project, got %T at %v", action, wizard.step)
 		}
-		if id, _ := wizard.SizingBundle(dashboard); id != preview {
-			t.Fatalf("sizing project = %q, want %q", id, preview)
+		if id, known := wizard.SizingBundle(dashboard); known || id != "" {
+			t.Fatalf("pending sizing project = %q, known = %v", id, known)
+		}
+		setLocalContainerCapacity(dashboard, core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30}, core.HostContainerSize{}, core.HostContainerSize{Cpus: 2, MemoryBytes: 2 << 30}, true)
+		warning := func() string { return dashboard.wizardSizeWarning(wizard, dashboard.wizardSize(wizard)) }
+		generation := dashboard.SessionPreflightGeneration()
+		var resolved *string
+		if preview != "" {
+			resolved = &preview
+			wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30})
+			if !dashboard.projectMayChangeSize(wizard) || warning() != "" {
+				t.Fatalf("provisional warning = %q", warning())
+			}
+			wizard.resourceAllocation = core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+			if warning() == "" {
+				t.Fatal("explicit size needs a warning")
+			}
+			wizard.resourceAllocation = nil
+		}
+		dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, wzPtr("offline"))
+		if _, known := wizard.SizingBundle(dashboard); known {
+			t.Fatal("failed check resolved a project")
+		}
+		dashboard.BeginRemoteSessionPreflight(generation)
+		dashboard.ApplyRemoteSessionPreflight(generation, nil, resolved, nil)
+		if id, known := wizard.SizingBundle(dashboard); !known || id != preview || warning() == "" {
+			t.Fatalf("resolved project = %q, known = %v, warning = %q", id, known, warning())
+		}
+		if resolved != nil {
+			wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30})
 		}
 		setup := dashboard.createSessionActionWithoutClosing(wizard)
+		if resolved != nil {
+			dashboard.SetConfig(config())
+			wizard = newWizard(dashboard)
+			dashboard.ApplyRemoteSessionPreflight(generation, nil, resolved, nil)
+			if wizard.bundle != "" || wizard.remoteRepositories != nil {
+				t.Fatal("removed project survived config refresh")
+			}
+		}
 		dashboard.CancelModal()
 		fast := dashboard.GoLaunchAction(DashboardActionGoLaunch{WorkspaceID: *mode.WorkspaceID, Directory: mode.Directory, Recipe: *mode.Recipe})
 		for _, action := range []DashboardAction{setup, fast} {
@@ -391,5 +429,29 @@ func TestGoFolderLaunchKeepsProjectPendingThroughReview(t *testing.T) {
 				t.Fatalf("saved implicit folder recipe = %+v", saved)
 			}
 		}
+	}
+}
+
+func TestGoFolderReviewKeepsConfirmedProviderAfterProjectResolution(t *testing.T) {
+	mode := goTestMode()
+	mode.Recipe.BundleID = nil
+	cfg := config()
+	cfg.Bundles["saved"] = goTestFolderProject(false).Bundle
+	dashboard := wzNewDashboard(cfg, core.NewStateState())
+	dashboard.goMode = &mode
+	dashboard.changeGoSetup()
+	wizard := newWizard(dashboard)
+	wizard.step = WizardStepTarget
+	dashboard.advanceNewWizardStep(wizard)
+	wizard.Mounts().mounts = []core.AdditionalMount{{}}
+	wizard.resolvedProfile = &newWizardResolvedProfile{id: mode.Recipe.ProfileID, provider: core.QuotaProviderOther{Value: "provider"}}
+	request := wizard.providerSelectionRequest(dashboard)
+	if request == nil || request.BundleID != "" || !request.HasAdditionalMounts {
+		t.Fatalf("unbound provider request = %+v", request)
+	}
+	wizard.resolvedProfile.confirmed = providerDraw{*request, dashboard.config.Revision()}
+	dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, wzPtr("saved"), nil)
+	if request := wizard.providerSelectionRequest(dashboard); request != nil {
+		t.Fatalf("sizing project triggered another provider draw: %+v", request)
 	}
 }

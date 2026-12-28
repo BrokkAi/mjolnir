@@ -237,24 +237,6 @@ func (d *DashboardState) changeGoSetup() DashboardAction {
 	return action
 }
 
-// localProjectPreview uses only an unambiguous path already in the dashboard
-// config. Git identity and any alias resolution belong to registration.
-func localProjectPreview(config *core.Config, directory string) string {
-	match := ""
-	for id, bundle := range config.Bundles {
-		if len(bundle.Repositories) != 1 {
-			continue
-		}
-		if local := bundle.Repositories[0].Local; local != nil && *local == directory {
-			if match != "" {
-				return ""
-			}
-			match = id
-		}
-	}
-	return match
-}
-
 // GoLaunchAction uses the launch's original folder even when preparation
 // completes after a workspace switch. A resolved bare recipe already names
 // the target path. An isolated recipe can leave the project implicit.

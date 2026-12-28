@@ -93,9 +93,8 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		_, localBare := target.(core.TargetTemplateLocalBare)
 		if goMode := d.goMode; goMode != nil {
 			if !core.IsBareProjectTarget(target) {
-				d.invalidateNewRemotePreflight(wizard)
 				wizard.goDirectory = goMode.Directory
-				wizard.bundle = localProjectPreview(config, goMode.Directory)
+				d.invalidateNewRemotePreflight(wizard)
 				wizard.step = WizardStepReview
 				wizard.form.Focus(WizardControlSubmit)
 				d.mode = ModeNew{wizard}
@@ -315,6 +314,9 @@ func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction 
 }
 
 func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
+	if wizard.goDirectory != "" {
+		wizard.bundle = ""
+	}
 	d.invalidateSessionPreflight()
 	wizard.profileSelectionRequest = nil
 	wizard.remoteRepositories = nil

@@ -761,23 +761,29 @@ func (d *DashboardState) BeginRemoteSessionPreflight(generation uint64) {
 // ApplyRemoteSessionPreflight applies a completed network clone plan, or the
 // sentence failure says about a check that did not pass, retaining it in the
 // modal when the configured bundle cannot be used as an isolated source.
-func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, repositories []RemoteRepositoryPreview, failure *string) {
+func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, repositories []RemoteRepositoryPreview, bundleID *string, failure *string) {
 	if generation != d.SessionPreflightGeneration() {
 		return
 	}
 	d.underConfirmations(func() {
 		if mode, ok := d.mode.(ModeNew); ok {
-			mode.applyRemotePreflight(repositories, failure)
+			mode.applyRemotePreflight(repositories, bundleID, failure)
 		}
 	})
 }
 
-func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPreview, failure *string) {
+func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPreview, bundleID *string, failure *string) {
 	wizard.remotePreflightInFlight = false
 	if failure != nil {
 		wizard.remoteRepositories = nil
 		wizard.remotePreflightError = failure
 	} else {
+		if wizard.goDirectory != "" {
+			wizard.bundle = ""
+			if bundleID != nil {
+				wizard.bundle = *bundleID
+			}
+		}
 		checked := repositories
 		wizard.remoteRepositories = &checked
 		wizard.remotePreflightError = nil

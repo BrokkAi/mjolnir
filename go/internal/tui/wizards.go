@@ -589,7 +589,10 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 				return request
 			}
 			if t, ok := dashboard.config.Get().Targets[target]; ok && !core.IsBareProjectTarget(t) {
-				request.BundleID = w.bundle
+				// A Go directory stays unbound even after preflight resolves its size.
+				if w.goDirectory == "" {
+					request.BundleID = w.bundle
+				}
 				mounts, _ := dashboard.launchMounts(w)
 				request.HasAdditionalMounts = len(mounts) > 0
 			}
