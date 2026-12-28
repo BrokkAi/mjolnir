@@ -333,6 +333,7 @@ type RuntimeState struct {
 	revisions                  runtimeRevisions
 	workspacesTx               *async.WatchSender[store.WorkspaceListing]
 	workspaceRefresh           async.Mutex[struct{}]
+	workspacesStale            atomic.Bool
 	sessionManager             sessionruntime.SessionManagerControl
 	// Shared with the role-assignment sync task, which invalidates the
 	// owner's last persisted snapshot when a write fails.

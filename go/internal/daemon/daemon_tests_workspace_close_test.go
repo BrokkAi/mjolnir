@@ -326,6 +326,18 @@ func TestWorkspaceMutationsSucceedWhenTheListingRefreshFails(t *testing.T) {
 	if err != nil || saved == nil || saved.Name != "Second" || saved.LastOpenedAt == "2000-01-01T00:00:00Z" {
 		t.Fatalf("after rename and touch: %+v, %v", saved, err)
 	}
+	// The next capture should recover the listing without another write.
+	checkPublished := func(want string) {
+		t.Helper()
+		view, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name := view.Metadata.WorkspaceNames[id]; name != want {
+			t.Errorf("published workspace name = %q, want %q", name, want)
+		}
+	}
+	checkPublished("Second")
 	exec("ALTER TABLE workspaces RENAME COLUMN created_at TO hidden_created_at")
 	requireBrokenListing()
 	if err := api.CloseWorkspace(ctx, id); err != nil {
@@ -334,7 +346,9 @@ func TestWorkspaceMutationsSucceedWhenTheListingRefreshFails(t *testing.T) {
 	if !state.workspaces().Borrow().DefaultWorkspaceExists {
 		t.Error("a failed refresh dropped the previous listing")
 	}
+	checkPublished("Second")
 	exec("ALTER TABLE workspaces RENAME COLUMN hidden_created_at TO created_at")
+	checkPublished("")
 	if saved, err := store.WorkspaceRecord(id); err != nil || saved != nil {
 		t.Errorf("after close: %+v, %v", saved, err)
 	}

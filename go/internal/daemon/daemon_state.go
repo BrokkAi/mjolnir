@@ -1120,19 +1120,39 @@ func (r *RuntimeState) updateBundles(persist func() (core.Config, error)) error 
 }
 
 // RefreshWorkspaces publishes the workspace list after a successful write.
-// Keep the last good list if the read fails.
+// Keep the last good list if the read fails and retry on the next capture.
 func (r *RuntimeState) RefreshWorkspaces() {
-	// Keep the read and publication together: a delayed read must not
-	// publish an older list after a newer removal has been published.
 	r.workspaceRefresh.Lock()
 	defer r.workspaceRefresh.Unlock()
-	workspaces, err := store.ListWorkspacesListing()
-	if err != nil {
-		slog.Warn("could not refresh workspaces after saving a change, keeping the previous list", "error", err)
+	if r.refreshWorkspacesLocked() {
+		r.publishRevision()
+	}
+}
+
+func (r *RuntimeState) refreshStaleWorkspaces() {
+	if !r.workspacesStale.Load() {
 		return
 	}
+	r.workspaceRefresh.Lock()
+	defer r.workspaceRefresh.Unlock()
+	if r.workspacesStale.Load() {
+		// The capture itself will include the new list.
+		r.refreshWorkspacesLocked()
+	}
+}
+
+// Keep the read and publication together so a delayed read cannot
+// restore a workspace after a newer refresh published its removal.
+func (r *RuntimeState) refreshWorkspacesLocked() bool {
+	workspaces, err := store.ListWorkspacesListing()
+	if err != nil {
+		r.workspacesStale.Store(true)
+		slog.Warn("could not refresh workspaces, keeping the previous list until the next capture", "error", err)
+		return false
+	}
 	r.workspacesTx.SendReplace(workspaces)
-	r.publishRevision()
+	r.workspacesStale.Store(false)
+	return true
 }
 
 func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []struct {

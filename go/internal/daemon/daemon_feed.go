@@ -714,6 +714,7 @@ func (a *runtimeCaptureInputs) same(b *runtimeCaptureInputs) bool {
 }
 
 func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
+	r.refreshStaleWorkspaces()
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	reviews := r.reviewHost.Views()
