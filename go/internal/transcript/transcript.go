@@ -1016,16 +1016,25 @@ func launcherName(basename string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
 }
 
-// A launcher suffix signals Windows syntax on bare or relative names. An
-// absolute Unix path still identifies a case-sensitive command.
-func summaryLauncherName(executable, basename string) string {
-	if !path.IsAbs(executable) || windowsCommandPath(executable) {
-		lower := strings.ToLower(basename)
+// Only a recognized Windows launcher makes backslashes in relative names
+// separators. Keep its spelling for display and use its stem for lookup.
+func summaryExecutableNames(executable string) (display, canonical string) {
+	display = executableBasename(executable)
+	windows := windowsCommandPath(executable)
+	if !path.IsAbs(executable) || windows {
+		candidate := display
+		if !windows && strings.Contains(executable, `\`) && !strings.HasSuffix(executable, `\`) && !strings.HasSuffix(executable, "/") {
+			// ProjectFileName uses host separators for relative paths.
+			if name, ok := core.ProjectFileName(strings.ReplaceAll(executable, `\`, "/")); ok && name != "" {
+				candidate = name
+			}
+		}
+		lower := strings.ToLower(candidate)
 		if stem := launcherName(lower); stem != lower && isSummaryExecutable(stem) {
-			return stem
+			return candidate, stem
 		}
 	}
-	return launcherName(basename)
+	return display, launcherName(display)
 }
 
 func isShellInterpreterName(basename string) bool {
@@ -1623,14 +1632,13 @@ func summarizeInvocationWithLiterals(executable string, arguments []invocationAr
 	// than growing the call stack for long chains of nested commands.
 invocations:
 	for {
-		basename := executableBasename(executable)
-		if isShellInterpreterName(basename) {
-			words = append(words, summarizeShellInvocation(basename, arguments, nesting))
+		display, basename := summaryExecutableNames(executable)
+		if isShellInterpreterName(display) {
+			words = append(words, summarizeShellInvocation(display, arguments, nesting))
 			break invocations
 		}
 		// Display an executable containing spaces as one shell word.
-		words = append(words, strings.ReplaceAll(basename, " ", `\ `))
-		basename = summaryLauncherName(executable, basename)
+		words = append(words, strings.ReplaceAll(display, " ", `\ `))
 		if !isSummaryExecutable(basename) {
 			words = append(words, invocationFiles(basename, arguments)...)
 			break invocations

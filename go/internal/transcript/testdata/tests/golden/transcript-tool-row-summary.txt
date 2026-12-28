@@ -247,6 +247,9 @@ dotnet.exe tool restore
 === uppercase Windows wrapper (transcript row) ===
 MVNW.CMD test
 
+=== relative Windows wrapper (transcript row) ===
+MVNW.CMD test
+
 === mixed-case Windows wrapper (transcript row) ===
 GradleW.BaT build
 
