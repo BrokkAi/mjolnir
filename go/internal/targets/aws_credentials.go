@@ -15,6 +15,7 @@ import (
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func awsCredentialKeys(scheme core.AuthSchemeAws) []string {
@@ -117,23 +118,27 @@ const (
 // WhyARoleCannotApply is what to say about a `[profiles.<id>.aws]` table
 // that therefore cannot apply, in terms of what the session uses instead.
 func (w CredentialsWithheld) WhyARoleCannotApply() string {
+	return w.roleReason().English()
+}
+
+func (w CredentialsWithheld) roleReason() l10n.Message {
 	switch w {
 	case CredentialsWithheldNotAWS:
-		return "the profile does not authenticate with the AWS credential chain"
+		return l10n.Msg("the profile does not authenticate with the AWS credential chain")
 	case CredentialsWithheldSkipAuth:
-		return "Claude is configured to skip AWS authentication"
+		return l10n.Msg("Claude is configured to skip AWS authentication")
 	case CredentialsWithheldMissingWorkspace:
-		return "the AWS provider requires a workspace ID"
+		return l10n.Msg("the AWS provider requires a workspace ID")
 	case CredentialsWithheldProviderChanged:
-		return "the target changes which provider Claude uses"
+		return l10n.Msg("the target changes which provider Claude uses")
 	case CredentialsWithheldRawLocal:
-		return "raw local sessions read the host's own AWS files directly, so a role cannot limit them"
+		return l10n.Msg("raw local sessions read the host's own AWS files directly, so a role cannot limit them")
 	case CredentialsWithheldEc2:
-		return "EC2 sessions use the instance's own role, which a role here cannot limit"
+		return l10n.Msg("EC2 sessions use the instance's own role, which a role here cannot limit")
 	case CredentialsWithheldTargetEnvironment:
-		return "the target's environment sets its own AWS profile or credentials, which take precedence"
+		return l10n.Msg("the target's environment sets its own AWS profile or credentials, which take precedence")
 	default:
-		return "the profile's environment sets its own AWS credentials, which take precedence"
+		return l10n.Msg("the profile's environment sets its own AWS credentials, which take precedence")
 	}
 }
 
@@ -217,13 +222,13 @@ func awsScheme(profile *core.HarnessProfile, resolver *core.CodexProviderResolve
 // UnusedRoleNotice is what to tell the person when a profile has a
 // `[profiles.<id>.aws]` table that cannot apply to a session on this target,
 // and why. The session runs without it rather than being refused.
-func UnusedRoleNotice(profileID string, profile *core.HarnessProfile, host SessionHost, targetOS core.SshHostOs, targetEnvironment map[string]string) (string, bool) {
+func UnusedRoleNotice(profileID string, profile *core.HarnessProfile, host SessionHost, targetOS core.SshHostOs, targetEnvironment map[string]string) (l10n.Message, bool) {
 	withheld, ok := CredentialsWithheldFor(profile, host, targetOS, targetEnvironment)
 	if !ok || profile.AWS == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return fmt.Sprintf("[profiles.%s.aws] has no effect on this session: %s. Mjolnir mints no role-scoped credentials for it.",
-		profileID, withheld.WhyARoleCannotApply()), true
+	return l10n.Msg("[profiles.%s.aws] has no effect on this session: %s. Mjolnir mints no role-scoped credentials for it.",
+		profileID, withheld.roleReason()), true
 }
 
 // Source is the AWS credential source for a session; nil when explicit

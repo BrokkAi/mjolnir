@@ -162,10 +162,9 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 		parkedMust(t, err)
 		commit, err := store.TryCommitContainerUpgrade(parentID, "upgrade-after-failed-review", nil)
 		parkedMust(t, err)
-		want := store.ContainerUpgradeCommitWaiting{Value: []string{
-			fmt.Sprintf("reviewer session %s (Error)", core.LatchRelaySession),
-		}}
-		if !reflect.DeepEqual(commit, store.ContainerUpgradeCommit(want)) {
+		want := fmt.Sprintf("reviewer session %s (Error)", core.LatchRelaySession)
+		waiting, ok := commit.(store.ContainerUpgradeCommitWaiting)
+		if !ok || len(waiting.Value) != 1 || waiting.Value[0].English() != want {
 			t.Fatalf("an Error reviewer with a retained target still blocks replacement: commit = %+v, want %+v", commit, want)
 		}
 	}

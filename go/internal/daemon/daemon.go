@@ -785,6 +785,9 @@ type activeLifecycle struct {
 	closeHold       *core.CloseKindGuard
 	origin          core.LifecycleOrigin
 	moveOperationID *string
+	// Shared by Cancel acknowledgement and completion while this lifecycle
+	// still owns the session. A later Suspend can reuse the same target.
+	recordSuspendCancel func() error
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
 	restartIntent *string
 	// The bound intent is a legacy Restart fallback that a final refusal
@@ -806,7 +809,7 @@ type activeLifecycle struct {
 	// Workspace deletion consults this so it cannot race the claim.
 	resumeWorkspaceID *string
 	resumeDestination *[2]string
-	notice            *string
+	notice            *l10n.Message
 	requestKey        *string
 	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard

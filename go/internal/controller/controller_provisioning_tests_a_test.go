@@ -185,7 +185,7 @@ func TestDockerDesktopAttachmentsAreMountedReadOnlyAndReported(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.HasPrefix(notices[0], "Mounted /Users/dev/project read-only: Docker runs in a VM") {
+	if !strings.HasPrefix(notices[0].English(), "Mounted /Users/dev/project read-only: Docker runs in a VM") {
 		t.Fatalf("%q", notices)
 	}
 }
@@ -226,7 +226,7 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("%s: %q", id, notices)
 		}
-		if !strings.Contains(notices[0], reason) {
+		if !strings.Contains(notices[0].English(), reason) {
 			t.Fatalf("%s: %q", id, notices)
 		}
 		if mounts[0].Access != core.MountAccessRo {
@@ -261,7 +261,7 @@ func TestNitroAcceptsAttachedDirectoriesItLeavesOut(t *testing.T) {
 	requireNoError(t, err)
 	mounts := []core.AdditionalMount{{Source: "/opt/cache", Destination: "/mnt/cache", Access: core.MountAccessRo}}
 	notices := dropNitroHostDirectories(&target, &mounts)
-	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0], "/opt/cache") {
+	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0].English(), "/opt/cache") {
 		t.Fatalf("mounts %v, notices %q", mounts, notices)
 	}
 }
@@ -279,7 +279,7 @@ func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.Contains(notices[0], "Mounted /nfs/share read-only: the overlay is unreliable on nfs (network filesystem)") {
+	if !strings.Contains(notices[0].English(), "Mounted /nfs/share read-only: the overlay is unreliable on nfs (network filesystem)") {
 		t.Fatalf("%q", notices)
 	}
 	bundle := probeBundle()
@@ -312,7 +312,7 @@ func TestAProbeThatCannotAnswerKeepsTheOverlayAndSaysSo(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.Contains(notices[0], "keep the copy-on-write overlay") || !strings.Contains(notices[0], "cannot read file system information") {
+	if !strings.Contains(notices[0].English(), "keep the copy-on-write overlay") || !strings.Contains(notices[0].English(), "cannot read file system information") {
 		t.Fatalf("%q", notices)
 	}
 	bundle := probeBundle()

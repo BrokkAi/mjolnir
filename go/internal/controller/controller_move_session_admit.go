@@ -41,7 +41,7 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 		return err
 	}
 	if sourceEnvironment != nil {
-		executor.NotifyNotice("Retiring source environment")
+		executor.NotifyNotice(l10n.Msg("Retiring source environment"))
 		// The timer ends with the retirement, before the phase is recorded.
 		err := func() error {
 			timing := newMovePhaseTimer(id, "source environment retirement")
@@ -295,7 +295,7 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 		if err := func() error {
 			startingQueue := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageStarting})
 			defer startingQueue.End()
-			executor.NotifyNotice("Starting queued work")
+			executor.NotifyNotice(l10n.Msg("Starting queued work"))
 			retained := operation.QueueCommandIDsFromPrompts(captured.queuedPrompts)
 			if operation.InPlaceContinuationCommandID != nil {
 				retained[*operation.InPlaceContinuationCommandID] = struct{}{}

@@ -93,7 +93,8 @@ const mirrorCaptureRevision int64 = harnessTouchRevision + 1
 const writerGenerationRevision int64 = mirrorCaptureRevision + 1
 const launchedAwsProviderRevision int64 = writerGenerationRevision + 1
 const destroyStartedRevision int64 = launchedAwsProviderRevision + 1
-const schemaVersion int64 = destroyStartedRevision
+const closingCancelRevision int64 = destroyStartedRevision + 1
+const schemaVersion int64 = closingCancelRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

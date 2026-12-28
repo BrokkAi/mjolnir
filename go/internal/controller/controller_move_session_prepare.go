@@ -53,11 +53,9 @@ func isAccountHold(err error) bool {
 	return ok && code == accountHeldCode
 }
 
-// Limits are the destination host's latest totals when a reading is
-// available, so a destination-default size is clamped exactly as a new
-// launch on that target is; nil leaves it unclamped. A Move that launches a
-// profile whose account is held (accountHolds) is refused.
-func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits *core.HostContainerSize, accountHolds AccountHolds) (core.MovePreparation, error) {
+// PrepareMoveSessionControlled consults limits when sealing a destination
+// default and refuses launches on held accounts.
+func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits MoveHostLimits, accountHolds AccountHolds) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
 	if err := c.EnsureSupportedOnWindowsTarget(selection.SessionID, selection.TargetTemplateID, "move"); err != nil {
 		return none, err
@@ -565,7 +563,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			return none, err
 		}
 		started := time.Now()
-		executor.NotifyNotice("Checking destination")
+		executor.NotifyNotice(l10n.Msg("Checking destination"))
 		// The Move's hold on the source relay is released on every exit
 		// that has not handed it to `ExecuteMove`, as Rust drops it.
 		var sourceRelay MoveSourceRelay
@@ -809,7 +807,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		onAccepted()
 		if updatesRetryPolicy {
-			executor.NotifyNotice("Retrying the sealed Move with the updated destination sub-agent policy.")
+			executor.NotifyNotice(l10n.Msg("Retrying the sealed Move with the updated destination sub-agent policy."))
 		}
 		reason := "source environment unavailable or previously released"
 		if operation.InPlace {

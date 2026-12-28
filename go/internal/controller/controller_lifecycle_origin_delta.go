@@ -638,6 +638,30 @@ func (o *originDeltaSuspend) captureScope() core.SuspendCapture {
 	}
 }
 
+func (o *originDeltaSuspend) cancellationReason() string {
+	if o.alreadyQuiescent() {
+		return "operation cancelled before parked capture"
+	}
+	return "suspend was cancelled"
+}
+
+// Handoff can interrupt the target write. The local Closing intent then
+// carries the same veto, without replacing an earlier restart reason.
+func (o *originDeltaSuspend) loadClosingCancellation() error {
+	if o.restart != nil {
+		return nil
+	}
+	cancelled, err := store.LoadClosingCancelRequested(o.sessionID)
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		reason := o.cancellationReason()
+		o.restart = &reason
+	}
+	return nil
+}
+
 func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
 	// The first rollback decision belongs to the operation, even across handoff.
 	if o.restart != nil {
@@ -944,9 +968,9 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 			return pollErr
 		}
 		notice := o.stopNotice(progress)
-		if displayedNotice != notice {
+		if text := notice.English(); displayedNotice != text {
 			executor.NotifyNotice(notice)
-			displayedNotice = notice
+			displayedNotice = text
 		}
 		select {
 		case <-ctx.Done():
@@ -956,32 +980,36 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 	}
 }
 
-func (o *originDeltaSuspend) stopNotice(progress *core.SuspendProgress) string {
-	notice := "Waiting for the session's processes to stop"
+func (o *originDeltaSuspend) stopNotice(progress *core.SuspendProgress) l10n.Message {
+	notice := l10n.Msg("Waiting for the session's processes to stop")
 	if o.restart != nil {
-		notice = "Restarting after the previous agent exits"
+		notice = l10n.Msg("Restarting after the previous agent exits")
 	}
 	if progress == nil || progress.Operation != o.operation {
 		return notice
 	}
 	if len(progress.RemainingPids) != 0 {
-		notice += fmt.Sprintf(" (PIDs %s)", suspendPIDList(progress.RemainingPids))
+		notice = l10n.Msg("%s (PIDs %s)", notice, suspendPIDList(progress.RemainingPids))
 	}
-	var details []string
+	var details l10n.Message
 	switch {
 	case progress.InstallRoot != "":
-		details = append(details, l10n.Msg("Waiting for the mise installation in %s to stop.", progress.InstallRoot).English())
+		details = l10n.Msg("Waiting for the mise installation in %s to stop.", progress.InstallRoot)
 	case progress.WaitingForWriters:
-		details = append(details, l10n.Msg("The worker is waiting for writes to finish.").English())
+		details = l10n.Msg("The worker is waiting for writes to finish.")
 	}
 	if len(progress.KernelWaitPids) != 0 {
-		details = append(details, l10n.Msg("Uninterruptible kernel wait on the target (PIDs %s).", suspendPIDList(progress.KernelWaitPids)).English())
+		wait := l10n.Msg("Uninterruptible kernel wait on the target (PIDs %s).", suspendPIDList(progress.KernelWaitPids))
+		if details.IsZero() {
+			details = wait
+		} else {
+			details = l10n.Msg("%s %s", details, wait)
+		}
 	}
-	if len(details) == 0 {
+	if details.IsZero() {
 		return notice
 	}
-	details = append(details, l10n.Msg("Check that the target filesystem is responding.").English())
-	return notice + ". " + strings.Join(details, " ")
+	return l10n.Msg("%s. %s Check that the target filesystem is responding.", notice, details)
 }
 
 func suspendPIDList(pids []uint32) string {
@@ -1041,8 +1069,10 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		}
 		launch.RunMode = runMode
 		launch.SuspendCapture = nil
-		scope := o.captureScope()
-		if runMode == core.WorkerRunModeCheckpointOnly {
+		// Inspecting a possible seal during rollback must not drain the
+		// checkout or its borrowers. Only a new capture needs a scope.
+		if runMode == core.WorkerRunModeCheckpointOnly && o.restart == nil {
+			scope := o.captureScope()
 			launch.SuspendCapture = &scope
 		}
 		restart := installedWorkerRestart{
@@ -1109,13 +1139,12 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 				connection.Close()
 				return nil, err
 			}
-			// A worker checks its launch scope once, before it serves. One
-			// started without this scope proves nothing about the checkout, so
-			// it may only finish an accepted close; replace it for a capture.
+			// A worker checks its scope only at launch. An unscoped worker
+			// can report a seal, but cannot prove a checkout safe for capture.
 			execution := connection.OperationalState().Execution
 			sealed := execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed
-			reattached = runMode != core.WorkerRunModeCheckpointOnly || sealed ||
-				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(scope))
+			reattached = launch.SuspendCapture == nil || sealed ||
+				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(*launch.SuspendCapture))
 			if !reattached {
 				connection.Close()
 			}

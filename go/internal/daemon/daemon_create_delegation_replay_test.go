@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1278,7 +1279,9 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	config.Targets["box"] = container(nil)
 	config.Targets["keyed"] = container(keyed)
 	config.Targets["other"] = container(nil)
-	config.Targets["off"] = container(keyed)
+	off := container(keyed)
+	off.ContainerTemplate.MemoryHardLimit = ptrTo(true)
+	config.Targets["off"] = off
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -1495,6 +1498,25 @@ esac
 			t.Errorf("%s: drew %q, %v; want %s", tc.name, got, err, tc.want)
 		}
 	}
+	t.Run("disabled destination before capacity", func(t *testing.T) {
+		_, readings := async.NewWatch(capacityReadings{})
+		if !runtime.capacity.Set(capacityFeed{
+			states: readings,
+			collect: func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+				t.Error("probed capacity for a disabled Move destination")
+				return core.DeploymentCapacityUsage{}, false, errors.New("unreachable")
+			},
+		}) {
+			t.Fatal("capacity feed already installed")
+		}
+		_, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{
+			Provider:      config.Profiles["codex-proxy"].QuotaProvider(),
+			MoveSessionID: &running.ID, TargetTemplateID: &turnedOff.TargetTemplateID, ClearResourceAllocation: true,
+		})
+		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "is turned off") {
+			t.Fatalf("draw returned %v, want disabled runtime refusal", err)
+		}
+	})
 }
 
 func TestFailedLaunchRetryNoticeCommands(t *testing.T) {

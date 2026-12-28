@@ -376,7 +376,10 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
-	r.waitForPark(ctx, request.SessionID)
+	r.waitForPark(ctx, request.SessionID, &control)
+	if control.Cancelled.Load() {
+		return startedLifecycle{}, core.OperationCancelled("Resume cancelled before admission")
+	}
 	if err := ctx.Err(); err != nil {
 		return startedLifecycle{}, err
 	}
@@ -1802,6 +1805,7 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				return nil, err
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			executor.requestedSessionID = requestedSessionID
 			var outcome controller.DestroyOutcome
 			if kind == lifecycleKindStopSubagent {
 				outcome, err = loaded.StopSubagent(teardownCtx, sessionID, &executor)
@@ -1812,10 +1816,9 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				return nil, err
 			}
 			for _, warning := range outcome.Warnings {
-				if requestedSessionID != sessionID {
-					state.pushPublicNotice(requestedSessionID, warning)
+				for _, id := range executor.cleanupNoticeSessions() {
+					state.pushPublicNotice(id, warning)
 				}
-				state.pushPublicNotice(sessionID, warning)
 			}
 			sessionruntime.ReleaseMoveQueueHold(sessionID)
 			return daemonLifecycleResultDone{}, nil

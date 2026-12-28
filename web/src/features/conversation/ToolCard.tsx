@@ -454,7 +454,7 @@ export const ToolCard = memo(
 );
 ToolCard.displayName = 'ToolCard';
 
-export const DEFAULT_VISIBLE_TOOL_GROUP_SIZE = 6;
+export const DEFAULT_VISIBLE_TOOL_GROUP_SIZE = 4;
 
 export interface ToolCallListProps {
   items: BrowserTranscriptEntry[];

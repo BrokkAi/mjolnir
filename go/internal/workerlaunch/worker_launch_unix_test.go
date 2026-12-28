@@ -813,7 +813,9 @@ func (h *windowsLaunchHost) ownedWorkspace(t *testing.T) string {
 	return *peer.Workspace
 }
 
-func (h *windowsLaunchHost) NotifyNotice(message string) { h.notices = append(h.notices, message) }
+func (h *windowsLaunchHost) NotifyNotice(message l10n.Message) {
+	h.notices = append(h.notices, message.English())
+}
 
 func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "inspect worker launch state" {

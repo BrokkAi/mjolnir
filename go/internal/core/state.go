@@ -1368,34 +1368,37 @@ func (s SessionState) GoString() string {
 // DisplayLabel is the state as the dashboard names it, in the interface's
 // language. Its English is GoString's, which the dashboard showed before it
 // was translated; GoString stays the debug form.
-func (s SessionState) DisplayLabel() string {
+func (s SessionState) DisplayLabel() string { return s.LabelMessage().In(l10n.Current()) }
+
+// LabelMessage keeps the dashboard label in pieces for per-client notices.
+func (s SessionState) LabelMessage() l10n.Message {
 	switch s {
 	case SessionStateProvisioning:
-		return l10n.T("Provisioning")
+		return l10n.Msg("Provisioning")
 	case SessionStateStartupCleanup:
-		return l10n.T("StartupCleanup")
+		return l10n.Msg("StartupCleanup")
 	case SessionStateRunning:
-		return l10n.T("Running")
+		return l10n.Msg("Running")
 	case SessionStateDisconnected:
-		return l10n.T("Disconnected")
+		return l10n.Msg("Disconnected")
 	case SessionStateCheckpointing:
-		return l10n.T("Checkpointing")
+		return l10n.Msg("Checkpointing")
 	case SessionStateClosing:
-		return l10n.T("Closing")
+		return l10n.Msg("Closing")
 	case SessionStateDestroying:
-		return l10n.T("Destroying")
+		return l10n.Msg("Destroying")
 	case SessionStateStopped:
-		return l10n.T("Stopped")
+		return l10n.Msg("Stopped")
 	case SessionStateParked:
-		return l10n.T("Parked")
+		return l10n.Msg("Parked")
 	case SessionStateLost:
-		return l10n.T("Lost")
+		return l10n.Msg("Lost")
 	case SessionStateError:
-		return l10n.T("Error")
+		return l10n.Msg("Error")
 	case SessionStateDestroyedWithDataLoss:
-		return l10n.T("DestroyedWithDataLoss")
+		return l10n.Msg("DestroyedWithDataLoss")
 	}
-	return string(s)
+	return l10n.Msg("%s", s.AsStr())
 }
 
 // EndWords is the state a session ended in, for a sentence each reader words.

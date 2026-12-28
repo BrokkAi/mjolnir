@@ -1934,8 +1934,8 @@ func (r *RuntimeState) settleWithoutCheckpoint(ctx context.Context, sessionID st
 		return false, err
 	}
 	for _, warning := range outcome.Warnings {
-		slog.Warn("suspend without checkpoint warning", "session_id", sessionID, "warning", warning)
-		r.pushPublicNotice(sessionID, warning)
+		slog.Warn("suspend without checkpoint warning", "session_id", sessionID, "warning", warning.English())
+		r.pushSurfaceNoticeWords(sessionID, warning, &warning)
 	}
 	return outcome.Deferred, nil
 }

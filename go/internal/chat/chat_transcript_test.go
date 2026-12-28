@@ -1175,7 +1175,8 @@ func TestInterleavedToolsAndThoughtsRenderLatestThinkingThenToolList(t *testing.
 		"○ Thinking",
 		"│ Preparing coverage environment cleanup",
 		"",
-		"✓ sed -n 1,260p .agents/PLANS.md", "✓ cargo llvm-cov nextest --help", "✓ cargo llvm-cov --help", "✓ cargo llvm-cov report --help", "✓ Editing files",
+		"▸ 1 earlier tool call",
+		"✓ cargo llvm-cov nextest --help", "✓ cargo llvm-cov --help", "✓ cargo llvm-cov report --help", "✓ Editing files",
 		"",
 	)
 }
@@ -1358,7 +1359,8 @@ func TestFailedToolStaysInTheList(t *testing.T) {
 	)
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ grep -rn alpha src", "✓ grep -rn beta src",
+		"▸ 1 earlier tool call",
+		"✓ grep -rn beta src",
 		"× cat missing.md",
 		"✓ rg gamma src", "✓ rg delta src",
 		"",
@@ -1367,7 +1369,8 @@ func TestFailedToolStaysInTheList(t *testing.T) {
 	chat.entries.Append(core.ChatEntryPlain(6, core.ChatRoleUser, "now ship it"))
 
 	assertStrings(t, transcriptText(chat, 80),
-		"✓ grep -rn alpha src", "✓ grep -rn beta src",
+		"▸ 1 earlier tool call",
+		"✓ grep -rn beta src",
 		"× cat missing.md",
 		"✓ rg gamma src", "✓ rg delta src",
 		"",
@@ -2240,10 +2243,16 @@ func TestToolListStatusColorsAndOrder(t *testing.T) {
 	stopped := completedTool(5, "stop")
 	stopped.EndedAfterInterrupt = true
 	chat.entries.Append(core.ChatEntryTool(1, "wait", nil, core.ToolStatusPending), completedTool(2, "done"), core.ChatEntryTool(3, "run", nil, core.ToolStatusRunning), core.ChatEntryTool(4, "fail", nil, core.ToolStatusFailed), stopped)
-	assertStrings(t, transcriptText(chat, 80), "● wait", "✓ done", "● run", "× fail", "■ stop · ended after interrupt", "")
+	assertStrings(t, transcriptText(chat, 80), "▸ 1 earlier tool call", "✓ done", "● run", "× fail", "■ stop · ended after interrupt", "")
+	chat.expandedToolGroups = map[uint64]struct{}{1: {}}
+	assertStrings(t, transcriptText(chat, 80), "▾ Hide earlier", "● wait", "✓ done", "● run", "× fail", "■ stop · ended after interrupt", "")
 	p := ThemePalette()
 	for i, color := range []Color{p.Warning, p.Muted, p.Warning, p.Error, p.Muted} {
-		for _, span := range chat.renderCache.entries[i].lines[0].Spans {
+		lineIndex := 0
+		if i == 0 {
+			lineIndex = 1
+		}
+		for _, span := range chat.renderCache.entries[i].lines[lineIndex].Spans {
 			if span.Style.Fg != color {
 				t.Fatalf("row %d: %#v", i, span)
 			}
@@ -2258,22 +2267,22 @@ func TestRollingToolListAndInPlaceExpansion(t *testing.T) {
 		tool.ToolContent = []core.ToolDetail{{Text: "[details](https://example.com/tool)"}}
 		chat.entries.Append(tool)
 	}
-	assertStrings(t, transcriptText(chat, 80), "▸ 3 earlier tool calls", "✓ call-04", "✓ call-05", "✓ call-06", "✓ call-07", "✓ call-08", "✓ call-09", "")
+	assertStrings(t, transcriptText(chat, 80), "▸ 5 earlier tool calls", "✓ call-06", "✓ call-07", "✓ call-08", "✓ call-09", "")
 	chat.entries.Append(completedTool(10, "call-10"))
 	draw := func() []string { return drawnTranscript(chat, 80, 30) }
 	click := func(text string) { clickRenderedText(t, chat, draw(), text) }
-	click("call-06")
+	click("call-08")
 	rows := draw()
-	if !shows(rows, "▸ 4 earlier tool calls") || shows(rows, "call-04") {
+	if !shows(rows, "▸ 6 earlier tool calls") || shows(rows, "call-06") {
 		t.Fatal(rows)
 	}
 	copied, ok := chat.transcriptRowsFrom(AnchorRow{}, 20)
-	if text := copiedRowsText(copied, chat.renderCache.width); !ok || !strings.Contains(text, "details") || !strings.Contains(text, "✓ call-07") || strings.Contains(text, "call-04") {
+	if text := copiedRowsText(copied, chat.renderCache.width); !ok || !strings.Contains(text, "details") || !strings.Contains(text, "✓ call-09") || strings.Contains(text, "call-06") {
 		t.Fatal(text)
 	}
 	assertAction(t, clickTextAction(t, chat, rows, "details"), ChatActionOpenLink{URL: "https://example.com/tool"})
-	click("call-06")
-	click("▸ 4 earlier")
+	click("call-08")
+	click("▸ 6 earlier")
 	click("call-01")
 	chat.entries.Append(thought(11, "latest"), completedTool(12, "call-12"))
 	rows = draw()
@@ -2285,7 +2294,7 @@ func TestRollingToolListAndInPlaceExpansion(t *testing.T) {
 		t.Fatal("still expanded")
 	}
 	click("Hide earlier")
-	if rows = draw(); !shows(rows, "▸ 5 earlier") || shows(rows, "call-01") {
+	if rows = draw(); !shows(rows, "▸ 7 earlier") || shows(rows, "call-01") {
 		t.Fatal(rows)
 	}
 }
@@ -2335,7 +2344,7 @@ func TestReadOnlyRichTailShowsAllToolsWithoutFoldToggle(t *testing.T) {
 
 func TestRollingToolListKeepsOpenDetailVisibleUntilClosedOrHidden(t *testing.T) {
 	chat := newTranscriptChat()
-	for seq := uint64(1); seq <= 6; seq++ {
+	for seq := uint64(1); seq <= 4; seq++ {
 		tool := completedTool(seq, fmt.Sprintf("call-%02d", seq))
 		tool.ToolContent = []core.ToolDetail{{Text: fmt.Sprintf("detail-%02d", seq)}}
 		chat.entries.Append(tool)
@@ -2343,15 +2352,15 @@ func TestRollingToolListKeepsOpenDetailVisibleUntilClosedOrHidden(t *testing.T) 
 	draw := func() []string { return drawnTranscript(chat, 80, 30) }
 	click := func(text string) { clickRenderedText(t, chat, draw(), text) }
 
-	// Open the oldest visible call, then roll a 7th and 8th call into the list.
+	// Open the oldest visible call, then roll a 5th and 6th call into the list.
 	click("call-01")
-	chat.entries.Append(completedTool(7, "call-07"), completedTool(8, "call-08"))
+	chat.entries.Append(completedTool(5, "call-05"), completedTool(6, "call-06"))
 	rows := draw()
-	if !shows(rows, "detail-01") || !shows(rows, "call-08") || shows(rows, "earlier tool") {
+	if !shows(rows, "detail-01") || !shows(rows, "call-06") || shows(rows, "earlier tool") {
 		t.Fatalf("opened call-01 should stay visible without fold toggle: %#v", rows)
 	}
 
-	// Closing call-01 restores the newest-6 fold.
+	// Closing call-01 restores the newest-4 fold.
 	click("call-01")
 	rows = draw()
 	if !shows(rows, "▸ 2 earlier tool calls") || shows(rows, "call-01") || shows(rows, "detail-01") {
@@ -2533,7 +2542,7 @@ func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
 	}
 	entries = append(entries, core.ChatEntryPlain(14, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
 	chat.entries.Append(entries...)
-	// Tool seq 3 rolled out of the latest 6 (seq 8..13) but stays visible because it is expanded.
+	// Tool seq 3 rolled out of the latest 4 (seq 10..13) but stays visible because it is expanded.
 	chat.expandedToolCalls = map[uint64]struct{}{3: {}}
 
 	// Measure toggle row on the streak head; tool seq 3 renders under its own entry index (2).
@@ -2556,8 +2565,8 @@ func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
 	}
 
 	after := drawnTranscript(chat, 60, 15)
-	if !shows(after, "▸ 6 earlier tool calls") || !shows(after, "tool-08") || !shows(after, "tool-13") {
-		t.Fatalf("expected viewport to land on the collapsed list toggle and latest 6 tools: %#v", after)
+	if !shows(after, "▸ 8 earlier tool calls") || !shows(after, "tool-10") || !shows(after, "tool-13") {
+		t.Fatalf("expected viewport to land on the collapsed list toggle and latest 4 tools: %#v", after)
 	}
 	if got, ok := chat.anchor.(TranscriptAnchorRow); !ok || got.Entry != 0 || got.Row != toggleRow {
 		t.Fatalf("expected anchor on toggle row %d of entry 0, got %#v", toggleRow, chat.anchor)

@@ -328,6 +328,7 @@ func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRun
 		if upgrading == nil {
 			t.Fatal("the worker upgrade was refused its permit")
 		}
+		defer upgrading.Release()
 		executor, commands := failingCommands()
 		type checkpoint struct {
 			failure   error
@@ -338,11 +339,15 @@ func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRun
 			failure, restarted := restartError(id, executor)
 			done <- checkpoint{failure: failure, restarted: restarted}
 		}()
-		select {
-		case <-done:
-			t.Fatal("the checkpoint restart did not wait for the worker upgrade")
-		case <-time.After(50 * time.Millisecond):
+		// The foreground restart cancels the upgrade when it reserves the
+		// session. Until then it may still be saving the fixture to SQLite.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		upgrade, ok := upgrading.Admission().Background()
+		if !ok {
+			t.Fatal("expected a background worker upgrade")
 		}
+		requireNoError(t, core.WaitUntilCancelled(ctx, upgrade.Cancellation()))
 		recovery := sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  core.TargetLocatorLocalBare{WorkerRoot: "/unused"},
 			LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("probe", nil)),
@@ -354,9 +359,6 @@ func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRun
 		if outcome.Kind != sessionruntime.WorkerRecoveryOutcomeKindSuppressed {
 			t.Fatalf("recovery over a held worker upgrade = %+v, want suppressed", outcome)
 		}
-		if commands.Load() != 0 {
-			t.Fatalf("commands run while the upgrade held the worker = %d", commands.Load())
-		}
 		otherExecutor, otherCommands := failingCommands()
 		other := make(chan checkpoint, 1)
 		go func() {
@@ -365,11 +367,16 @@ func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRun
 		}()
 		select {
 		case <-other:
-		case <-time.After(2 * time.Second):
+		case <-done:
+			t.Fatal("the checkpoint restart did not wait for the worker upgrade")
+		case <-ctx.Done():
 			t.Fatal("another session's restart waited for the upgrade")
 		}
 		if otherCommands.Load() != 1 {
 			t.Fatalf("commands run by the other session = %d, want 1", otherCommands.Load())
+		}
+		if commands.Load() != 0 {
+			t.Fatalf("commands run while the upgrade held the worker = %d", commands.Load())
 		}
 		upgrading.Release()
 		select {
@@ -380,7 +387,7 @@ func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRun
 			if WorkerRestartLeftNoWorkerMarks(result.failure) {
 				t.Fatalf("%v", result.failure)
 			}
-		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
 			t.Fatal("the checkpoint restart never ran after the upgrade ended")
 		}
 		if commands.Load() != 1 {
