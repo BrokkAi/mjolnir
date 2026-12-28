@@ -3346,6 +3346,7 @@
     "Queued": "En cola",
     "Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.": "El prompt en cola %s no pudo recuperar todos sus archivos adjuntos. Vuelve a enviar este prompt con sus archivos adjuntos; su contenido y sus referencias siguen en la transcripción.",
     "Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.": "El prompt en cola %s no pudo recuperar sus imágenes adjuntas. Vuelve a enviar este prompt con sus imágenes; su contenido y sus referencias siguen en la transcripción.",
+    "Queued prompt %s is missing its interrupted task. Please send the task again.": "Al prompt en cola %s le falta la tarea interrumpida. Vuelve a enviar la tarea.",
     "Queued prompt for session %s returned to the draft: %s": "El prompt en cola de la sesión %s volvió al borrador: %s",
     "Queued prompt has unsupported attachments and cannot be edited": "El prompt en cola tiene archivos adjuntos no compatibles y no se puede editar",
     "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s": "Prompt en cola no enviado. Para recuperarlo, abre Espacios de trabajo y elige Borradores: %s",

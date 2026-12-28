@@ -8,6 +8,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,20 +46,40 @@ func missingNativeHistoryController(directory string, session core.SessionRecord
 	return &Controller{Config: config, State: state}
 }
 
-// missingNativeHistoryExecutor: the harness home is absent, so
-// recoverMissingParentData cannot rebuild the runtime from durable state; the
-// target still has the checkout.
+// The checkout remains, but the harness home and worker are gone.
 func missingNativeHistoryExecutor() *ctlTestExecutor {
 	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
 		case "probe retained environment directory":
 			return core.CommandOutput{Status: 0, Stdout: []byte("absent"), Stderr: []byte{}}, nil
+		case "probe Mjolnir worker daemon liveness":
+			return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 		case "stop Mjolnir worker daemon":
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		default:
 			panic(fmt.Sprintf("unexpected command in missing native history test: %s", command.Purpose))
 		}
 	}}
+}
+
+func TestMissingHomeWithoutNativeIDOrCopyRebuildsParentRelayFromStore(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, "0123456789abcdef0123456789abcdef")
+	session.NativeSessionID = nil
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+
+	// Stop after recovery has built the relay seed from the saved session,
+	// before staging a worker on the target.
+	staging := errors.New("worker preparation requested")
+	_, err := controller.recoverMissingParentData(context.Background(), session.ID, false, missingNativeHistoryExecutor(), nil, LifecycleWorker{Request: staging})
+	if !errors.Is(err, staging) {
+		t.Fatalf("expected relay reconstruction to reach worker preparation, got %v", err)
+	}
 }
 
 func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessionPath(t *testing.T) {

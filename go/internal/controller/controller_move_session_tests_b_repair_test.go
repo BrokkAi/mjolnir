@@ -828,7 +828,17 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	fixture := failedCrossHarnessParent(t)
 	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
 	publishVerifiedMirror(t, fixture, fields, "projects/claude-history.jsonl")
+	projection := core.MaterializedSessionEmpty(core.LatchRelaySession)
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{projectedImagePrompt()}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
 	_, _ = recoverCrossHarnessParent(t, fixture)
+	path := attachmentRecoveryPath(t, fixture)
+	if !core.PathStartsWith(path, core.CurrentDataLayout().MirrorArchiveTempDir()) {
+		t.Fatalf("expected transient mirror archive, got %q", path)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("transient archive was not removed: %v", err)
+	}
 }
 
 // publishVerifiedMirror makes a mirror holding fields and one native file,
@@ -953,18 +963,37 @@ func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
 	record.Checkpoint = &archive
 	requireNoError(t, store.SaveSession(record))
 	projection := core.MaterializedSessionEmpty(id)
-	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: wake, QueuedAtMs: 1}}
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: wake, QueuedAtMs: 1}, projectedImagePrompt()}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
 	seed, _ := recoverCrossHarnessParent(t, fixture)
-	if !reflect.DeepEqual(seed.QueuedPrompts, input.CanonicalSession.QueuedPrompts) {
+	if path := attachmentRecoveryPath(t, fixture); path != archive.ArchivePath {
+		t.Fatalf("archive = %q, want %q", path, archive.ArchivePath)
+	}
+	if len(seed.QueuedPrompts) != 2 || !reflect.DeepEqual(seed.QueuedPrompts[0], prompt) || seed.QueuedPrompts[1].CommandID != "inspect-image" {
 		t.Fatalf("restored queue = %+v", seed.QueuedPrompts)
 	}
 }
 
+func projectedImagePrompt() core.MaterializedQueuedPrompt {
+	ref := core.AttachmentRef{Sha256: strings.Repeat("a", 64), MimeType: "image/png", Size: 4, Width: 1, Height: 1}
+	return core.MaterializedQueuedPrompt{CommandID: "inspect-image", QueuedAtMs: 2, Content: []any{ref.ContentBlock()}}
+}
+
+// The stand-in worker records the controller request. The checkpoint test
+// exercises extraction and resolution of the actual blob.
+func attachmentRecoveryPath(t *testing.T, fixture *InPlaceFixture) string {
+	t.Helper()
+	var spec checkpoint.CheckpointRestoreSpec
+	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
+	if !spec.RestoreAttachments || spec.RestoreNative {
+		t.Fatalf("expected attachment-only restore, got %+v", spec)
+	}
+	return spec.ArchivePath
+}
+
 // A wake whose prompt only the verified mirror holds: the mirror's worker
-// fields give it back, and a wake no copy holds is still reported lost. So is
-// a restarted wake: this recovery starts a new conversation, and a restart
-// continuation would send it only the recovery note.
+// fields give it back, and a wake no copy holds is still reported lost.
+// A new conversation also needs the tasks behind both restart notes.
 func TestRecoveryOfFailedCrossHarnessMirrorWake(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
@@ -982,14 +1011,26 @@ func TestRecoveryOfFailedCrossHarnessMirrorWake(t *testing.T) {
 	}
 	publishVerifiedMirror(t, fixture, fields, "projects/claude-history.jsonl")
 	projection := core.MaterializedSessionEmpty(id)
-	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: held, QueuedAtMs: 1}, {CommandID: missing, QueuedAtMs: 2}, {CommandID: restarted, QueuedAtMs: 3}}
+	user := core.RestartContinuationID("user-task")
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{
+		{CommandID: held, QueuedAtMs: 1},
+		{CommandID: missing, QueuedAtMs: 2},
+		{CommandID: restarted, QueuedAtMs: 3},
+		{CommandID: user, QueuedAtMs: 4, Content: []any{map[string]any{"type": "text", "text": "finish the test"}}},
+	}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
 	seed, notices := recoverCrossHarnessParent(t, fixture)
-	want := []core.CanonicalQueuedPrompt{{CommandID: held, QueuedAtMs: 1, Content: content}}
-	if !reflect.DeepEqual(seed.QueuedPrompts, want) {
-		t.Fatalf("restored queue = %+v, want %+v", seed.QueuedPrompts, want)
+	if seed.Mailbox == nil {
+		t.Fatal("restart contexts missing")
 	}
-	requireLostWakeNotices(t, notices, 2)
+	contexts := seed.Mailbox.QuotaInput.FrozenPromptContexts
+	if len(contexts) != 2 || !strings.Contains(contexts[user], "finish the test") || !strings.Contains(contexts[restarted], "mirror wake") {
+		t.Errorf("interrupted tasks = %v", contexts)
+	}
+	if len(seed.QueuedPrompts) != 3 || seed.QueuedPrompts[0].CommandID != held || !reflect.DeepEqual(seed.QueuedPrompts[0].Content, content) || seed.QueuedPrompts[1].CommandID != restarted || seed.QueuedPrompts[2].CommandID != user {
+		t.Errorf("restarted wake missing from recovered queue: %+v", seed.QueuedPrompts)
+	}
+	requireLostWakeNotices(t, notices, 1)
 }
 
 // The full mirror restore, which keeps the session's native conversation,

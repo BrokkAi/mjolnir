@@ -597,10 +597,10 @@ func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **str
 			// Prepend FrozenPromptContexts first, then PromptContexts, so the
 			// resulting order is [PromptContexts, FrozenPromptContexts, existing].
 			if frozen, ok := mailbox.QuotaInput.FrozenPromptContexts[activeCommandID]; ok {
-				prependMirrorContext(pendingContext, frozen)
+				prependRestoreContext(pendingContext, frozen)
 			}
 			if mailContext, ok := mailbox.PromptContexts[activeCommandID]; ok {
-				prependMirrorContext(pendingContext, mailContext)
+				prependRestoreContext(pendingContext, mailContext)
 			}
 		}
 	}
@@ -865,7 +865,11 @@ func rekeyMirrorMailboxCommands(mailbox *core.CanonicalMailbox, renames map[stri
 	rekeyBlocks(&mailbox.QuotaInput.Steered)
 }
 
-func prependMirrorContext(pendingContext **string, text string) {
+func restartNoteBlock() (json.RawMessage, error) {
+	return json.Marshal(acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: core.RestartRecoveryNote}})
+}
+
+func prependRestoreContext(pendingContext **string, text string) {
 	var pending *core.PendingPromptContext
 	if *pendingContext != nil {
 		pending = &core.PendingPromptContext{Text: **pendingContext}
@@ -889,7 +893,7 @@ func enqueueHostReplacementContinuation(projection *core.MaterializedSession, fi
 		return "", nil
 	}
 	if canonical.PendingPromptContext == nil || !strings.Contains(*canonical.PendingPromptContext, hostReplacementRecoveryContext) {
-		prependMirrorContext(&canonical.PendingPromptContext, hostReplacementRecoveryContext)
+		prependRestoreContext(&canonical.PendingPromptContext, hostReplacementRecoveryContext)
 	}
 	root := core.CarriedCommand(settledID)
 	for _, q := range canonical.QueuedPrompts {
@@ -919,7 +923,7 @@ func enqueueHostReplacementContinuation(projection *core.MaterializedSession, fi
 	// Emit RestartRecoveryNote directly so PendingPromptContext always attaches,
 	// interrupted slash commands do not re-execute blindly without checking
 	// prior effects, and mailbox wakes without a user row stay valid.
-	note, err := json.Marshal(acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: core.RestartRecoveryNote}})
+	note, err := restartNoteBlock()
 	if err != nil {
 		return "", err
 	}

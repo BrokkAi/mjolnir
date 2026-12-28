@@ -3346,6 +3346,7 @@
     "Queued": "Na fila",
     "Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.": "O prompt na fila %s não conseguiu recuperar todos os seus anexos. Reenvie este prompt com os anexos; o conteúdo e as referências dele continuam na transcrição.",
     "Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.": "O prompt na fila %s não conseguiu recuperar os anexos de imagem. Reenvie este prompt com as imagens; o conteúdo e as referências dele continuam na transcrição.",
+    "Queued prompt %s is missing its interrupted task. Please send the task again.": "Está faltando a tarefa interrompida do prompt na fila %s. Reenvie a tarefa.",
     "Queued prompt for session %s returned to the draft: %s": "O prompt na fila da sessão %s voltou ao rascunho: %s",
     "Queued prompt has unsupported attachments and cannot be edited": "O prompt na fila tem anexos não compatíveis e não pode ser editado",
     "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s": "Prompt na fila não enviado. Para recuperá-lo, abra Espaços de trabalho e escolha Rascunhos: %s",

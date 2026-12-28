@@ -3346,6 +3346,7 @@
     "Queued": "En file d'attente",
     "Queued prompt %s could not recover all its attachments. Re-send this prompt with its attachments; its content and references remain in the transcript.": "Le prompt en file d'attente %s n'a pas pu récupérer toutes ses pièces jointes. Renvoyez ce prompt avec ses pièces jointes ; son contenu et ses références restent dans la transcription.",
     "Queued prompt %s could not recover its image attachments. Re-send this prompt with its images; its content and references remain in the transcript.": "Le prompt en file d'attente %s n'a pas pu récupérer ses images jointes. Renvoyez ce prompt avec ses images ; son contenu et ses références restent dans la transcription.",
+    "Queued prompt %s is missing its interrupted task. Please send the task again.": "Le prompt en file d'attente %s ne contient pas la tâche interrompue. Veuillez renvoyer la tâche.",
     "Queued prompt for session %s returned to the draft: %s": "Prompt en file d'attente de la session %s remis dans le brouillon : %s",
     "Queued prompt has unsupported attachments and cannot be edited": "Le prompt en file d'attente contient des pièces jointes non prises en charge et ne peut pas être modifié",
     "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s": "Prompt en file d'attente non envoyé. Pour le récupérer, ouvrez Espaces de travail et choisissez Brouillons : %s",

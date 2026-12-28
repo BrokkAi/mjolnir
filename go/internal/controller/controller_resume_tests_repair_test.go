@@ -75,7 +75,7 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	})
 	requireNoError(t, err)
 
-	recovered, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, true, checkpoint.QueueRestorePolicyRestore)
+	recovered, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if len(lost) != 0 {
 		t.Fatalf("lost = %q", lost)
@@ -106,19 +106,69 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 		return struct{}{}, nil
 	})
 	requireNoError(t, err)
-	resolved, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, true, checkpoint.QueueRestorePolicyRestore)
+	resolved, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, parentRestartNative, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if resolved.UncertainSteering != nil {
 		t.Fatalf("the projected resolution left a hold: %#v", resolved.UncertainSteering)
 	}
 }
 
-// A restart continuation sends the agent only the recovery note, so a copy's
-// prompt restores it only when the recovery continues the copy's native
-// conversation and the copy already held a continuation of that wake.
-// Otherwise the conversation the agent continues never had the wake's task,
-// and the wake is reported lost. Both kinds of copy decide alike.
-func TestMissingParentRepairRestoresARestartedWakeOnlyFromARestartedCopy(t *testing.T) {
+func TestSeedParentRestartsRecoversMatchingInputAndKeepsLaterInstructions(t *testing.T) {
+	prior := resumeOriginClaudePriorSnapshot()
+	prior.Transcript[0].StableID = "user:original"
+	later := prior.Transcript[0]
+	later.Position, later.StableID = 3, "user:later"
+	later.Body = core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"use blue"}`)}}
+	prior.Transcript = append(prior.Transcript, later)
+	id := core.RestartContinuationID(core.RestartContinuationID("original"))
+	pending := "pending context"
+	seed := core.RestoredRelaySeed{PendingPromptContext: &pending, QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
+	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	requireNoError(t, err)
+	if got := core.MaterializedContentText(seed.QueuedPrompts[0].Content); len(missing) != 0 || got != "work" {
+		t.Fatalf("recovered %q, missing %v", got, missing)
+	}
+	if task := seed.Mailbox.QuotaInput.FrozenPromptContexts[id]; !strings.Contains(task, "work") || strings.Contains(task, "use blue") {
+		t.Fatalf("wrong frozen task %q", task)
+	}
+	if history := seed.PendingPromptContext; history == nil || !strings.Contains(*history, "pending context") || !strings.Contains(*history, "use blue") {
+		t.Fatalf("handoff lost context: %v", history)
+	}
+}
+
+func TestSeedParentRestartsDoesNotRecoverAcrossClear(t *testing.T) {
+	prior := resumeOriginClaudePriorSnapshot()
+	prior.Transcript[0].StableID = "user:original"
+	prior.Transcript[1].StableID = core.ContextBoundaryPrefix + "clear"
+	id := core.RestartContinuationID("original")
+	seed := core.RestoredRelaySeed{QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
+	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	requireNoError(t, err)
+	if got := core.MaterializedContentText(seed.QueuedPrompts[0].Content); !reflect.DeepEqual(missing, []string{id}) || got != core.RestartRecoveryNote {
+		t.Fatalf("replacement %q, missing %v", got, missing)
+	}
+}
+
+func TestSeedParentRestartsPreservesWakeWrapperAndSkipsOtherPrompts(t *testing.T) {
+	prior := resumeOriginClaudePriorSnapshot()
+	id := core.RestartContinuationID(core.GeneratedPromptMailboxWake.CommandID("01234567"))
+	queued := []core.CanonicalQueuedPrompt{
+		{CommandID: core.RestartContinuationID("slash"), Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"/help"}`)}},
+		{CommandID: "ordinary", Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"next"}`)}},
+		{CommandID: id, Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>"}`)}},
+	}
+	seed := core.RestoredRelaySeed{QueuedPrompts: append([]core.CanonicalQueuedPrompt(nil), queued...)}
+	missing, err := seedParentRestarts(&seed, &prior, 8192)
+	requireNoError(t, err)
+	frozen := seed.Mailbox.QuotaInput.FrozenPromptContexts
+	if len(missing) != 0 || !reflect.DeepEqual(seed.QueuedPrompts, queued) || len(frozen) != 1 || !strings.Contains(frozen[id], "<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>") {
+		t.Fatalf("queue %+v, missing %v, frozen %q", seed.QueuedPrompts, missing, frozen)
+	}
+}
+
+// Native recovery requires a previously restarted wake. A history handoff
+// can supply the original wake too. Without either, restarted wakes are lost.
+func TestMissingParentRepairRestoresWakesByRestartContext(t *testing.T) {
 	const child = "MJ_TEST_RESTARTED_WAKE_CHILD"
 	if !resumeOriginTestsInChild(t, child) {
 		return
@@ -147,21 +197,23 @@ func TestMissingParentRepairRestoresARestartedWakeOnlyFromARestartedCopy(t *test
 	}
 	for _, recoveryCopy := range copies {
 		for _, step := range []struct {
-			saved, queued    string
-			nativeContinuity bool
-			restored         bool
+			saved, queued string
+			restart       parentRestartContext
+			restored      bool
 		}{
-			{saved: wake, queued: wake, nativeContinuity: true, restored: true},
-			{saved: wake, queued: wake, nativeContinuity: false, restored: true},
-			{saved: wake, queued: first, nativeContinuity: true, restored: false},
-			{saved: first, queued: second, nativeContinuity: true, restored: true},
-			{saved: first, queued: second, nativeContinuity: false, restored: false},
-			{saved: first, queued: first, nativeContinuity: false, restored: false},
+			{saved: wake, queued: wake, restart: parentRestartNative, restored: true},
+			{saved: wake, queued: wake, restart: parentRestartUnavailable, restored: true},
+			{saved: wake, queued: first, restart: parentRestartNative, restored: false},
+			{saved: first, queued: second, restart: parentRestartNative, restored: true},
+			{saved: first, queued: second, restart: parentRestartUnavailable, restored: false},
+			{saved: first, queued: first, restart: parentRestartUnavailable, restored: false},
+			{saved: wake, queued: first, restart: parentRestartHandoff, restored: true},
+			{saved: first, queued: second, restart: parentRestartHandoff, restored: true},
 		} {
 			projection := core.MaterializedSessionEmpty(sessionID)
 			projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: step.queued, QueuedAtMs: 1}}
 			requireNoError(t, store.SaveMaterializedSession(&projection))
-			recovered, lost, err := currentParentProjection(sessionID, recoveryCopy.holds(step.saved), step.nativeContinuity, checkpoint.QueueRestorePolicyRestore)
+			recovered, lost, err := currentParentProjection(sessionID, recoveryCopy.holds(step.saved), step.restart, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			wantQueue := []core.CanonicalQueuedPrompt{}
 			wantLost := []string{step.queued}
@@ -170,8 +222,8 @@ func TestMissingParentRepairRestoresARestartedWakeOnlyFromARestartedCopy(t *test
 				wantLost = nil
 			}
 			if !reflect.DeepEqual(recovered.QueuedPrompts, wantQueue) || !reflect.DeepEqual(lost, wantLost) {
-				t.Fatalf("%s copy holding %s, projection queuing %s, native continuity %v: queue = %+v, lost = %q; want %+v, %q",
-					recoveryCopy.kind, step.saved, step.queued, step.nativeContinuity, recovered.QueuedPrompts, lost, wantQueue, wantLost)
+				t.Fatalf("%s copy holding %s, projection queuing %s, restart context %v: queue = %+v, lost = %q; want %+v, %q",
+					recoveryCopy.kind, step.saved, step.queued, step.restart, recovered.QueuedPrompts, lost, wantQueue, wantLost)
 			}
 		}
 	}
