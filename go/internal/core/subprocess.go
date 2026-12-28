@@ -213,13 +213,35 @@ type SupervisedChild struct {
 // SupervisedChildSpawn starts command with null stdin/stdout and
 // concurrently captured stderr.
 func SupervisedChildSpawn(command *exec.Cmd) (*SupervisedChild, error) {
-	child, _, _, err := supervisedChildSpawnWithStdio(command, false)
+	child, _, _, err := supervisedChildSpawnWithStdio(command, false, startSupervisedChild)
 	return child, err
+}
+
+// A supervised start returns the process to wait for and its cleanup.
+// Cleanup runs after reaping and also with stop=true to request termination.
+type supervisedStart func(*exec.Cmd) (*exec.Cmd, func(stop bool), error)
+
+func startSupervisedChild(command *exec.Cmd) (*exec.Cmd, func(bool), error) {
+	prepareOwnedGroup(command)
+	job, err := spawnOwnedChild(command)
+	if err != nil {
+		return nil, nil, err
+	}
+	group := NewProcessGroupGuard(command.Process.Pid)
+	return command, func(stop bool) {
+		group.Close()
+		job.close()
+		if stop {
+			if err := command.Process.Kill(); err != nil {
+				slog.Debug("supervised subprocess already exited during termination", "error", err)
+			}
+		}
+	}, nil
 }
 
 // supervisedChildSpawnWithStdio starts command with concurrently captured
 // stderr and, when piped, the caller's ends of its stdin and stdout pipes.
-func supervisedChildSpawnWithStdio(command *exec.Cmd, piped bool) (*SupervisedChild, *os.File, *os.File, error) {
+func supervisedChildSpawnWithStdio(command *exec.Cmd, piped bool, start supervisedStart) (*SupervisedChild, *os.File, *os.File, error) {
 	command.Stdin = nil
 	command.Stdout = nil
 	// childEnds are closed in this process once the child holds them.
@@ -252,15 +274,13 @@ func supervisedChildSpawnWithStdio(command *exec.Cmd, piped bool) (*SupervisedCh
 		return nil, nil, nil, fmt.Errorf("start supervised subprocess: %w", err)
 	}
 	command.Stderr = writer
-	prepareOwnedGroup(command)
-	job, err := spawnOwnedChild(command)
+	command, cleanup, err := start(command)
 	_ = writer.Close()
 	closeAll(childEnds...)
 	if err != nil {
 		closeAll(reader, stdin, stdout)
 		return nil, nil, nil, fmt.Errorf("start supervised subprocess: %w", err)
 	}
-	group := NewProcessGroupGuard(command.Process.Pid)
 	child := &SupervisedChild{stop: make(chan struct{}), done: make(chan struct{})}
 	readDone := make(chan error, 1)
 	go func() {
@@ -293,18 +313,13 @@ func supervisedChildSpawnWithStdio(command *exec.Cmd, piped bool) (*SupervisedCh
 				outcome.err = fmt.Errorf("wait for supervised subprocess: %w", outcome.err)
 			}
 		case <-child.stop:
-			group.Kill()
-			job.close()
-			if err := command.Process.Kill(); err != nil {
-				slog.Debug("supervised subprocess already exited during termination", "error", err)
-			}
+			cleanup(true)
 			outcome = <-waited
 			if outcome.err != nil {
 				outcome.err = fmt.Errorf("reap supervised subprocess: %w", outcome.err)
 			}
 		}
-		group.Close()
-		job.close()
+		cleanup(false)
 		if err := <-readDone; err != nil && outcome.err == nil {
 			outcome.err = fmt.Errorf("read supervised stderr: %w", err)
 		}
@@ -379,7 +394,11 @@ type SupervisedPipeChild struct {
 
 // SupervisedPipeChildSpawn starts command with piped stdin and stdout.
 func SupervisedPipeChildSpawn(command *exec.Cmd) (*SupervisedPipeChild, error) {
-	child, stdin, stdout, err := supervisedChildSpawnWithStdio(command, true)
+	return spawnPipeChild(command, startSupervisedChild)
+}
+
+func spawnPipeChild(command *exec.Cmd, start supervisedStart) (*SupervisedPipeChild, error) {
+	child, stdin, stdout, err := supervisedChildSpawnWithStdio(command, true, start)
 	if err != nil {
 		return nil, err
 	}

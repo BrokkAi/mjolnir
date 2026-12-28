@@ -76,11 +76,12 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	if !ok {
 		return nil, fmt.Errorf("profile %s is unavailable", core.RustDebugString(profileID))
 	}
-	staging, err := core.CreateSecretStaging()
+	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return nil, fmt.Errorf("create profile prewarm staging: %w", rustIOError(err))
 	}
-	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
+	defer privateStage.Drop()
+	staging := privateStage.Path
 	stage := pathJoin(staging, "profile")
 	if err := StageProfile(&profile, core.ProfileOnlySite(backend.HostOS()), core.CanonicalSkillSources(profile.Kind), stage); err != nil {
 		return nil, err

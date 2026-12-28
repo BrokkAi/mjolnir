@@ -203,6 +203,7 @@ type launcher struct {
 	bin    string // the directory it is in
 	env    launcherEnvironment
 	stderr io.Writer
+	stat   func(string) (os.FileInfo, error) // tests observe which PATH entries are probed
 }
 
 // setup is the directory holding the launcher directory, the generated Git
@@ -545,6 +546,21 @@ func (l *launcher) exec(program string, args []string) int {
 	return state.ExitCode()
 }
 
+func (l *launcher) statPath(path string) (os.FileInfo, error) {
+	if l.stat != nil {
+		return l.stat(path)
+	}
+	return os.Stat(path)
+}
+
+func (l *launcher) isLauncherDir(entry string) bool {
+	if entry == "" || launcherSamePath(entry, l.bin) {
+		return true
+	}
+	info, err := l.statPath(filepath.Join(entry, "..", shellEnvironmentMarker))
+	return err == nil && info.Mode().IsRegular()
+}
+
 // cleanPath is PATH without this launcher's directory and without any other
 // session's launcher directory, so that an inherited parent's launcher cannot
 // restore its authentication when this launcher runs the target's own program.
@@ -552,13 +568,9 @@ func (l *launcher) cleanPath() []string {
 	value, _ := l.env.get("PATH")
 	var clean []string
 	for _, entry := range filepath.SplitList(value) {
-		if entry == "" || launcherSamePath(entry, l.bin) {
-			continue
+		if !l.isLauncherDir(entry) {
+			clean = append(clean, entry)
 		}
-		if info, err := os.Stat(filepath.Join(entry, "..", shellEnvironmentMarker)); err == nil && info.Mode().IsRegular() {
-			continue
-		}
-		clean = append(clean, entry)
 	}
 	return clean
 }
@@ -581,31 +593,44 @@ func (l *launcher) setPath(entries []string) error {
 	return nil
 }
 
-// lookPath finds program on cleanPath. A file that is this launcher itself, or
-// another link of the same executable, is never the real program.
 func (l *launcher) lookPath(program string) (string, error) {
-	self, _ := os.Stat(l.self)
+	var found string
+	l.walkPath(program, func(candidate string) bool {
+		found = candidate
+		return true
+	})
+	if found == "" {
+		return "", exec.ErrNotFound
+	}
+	return found, nil
+}
+
+// walkPath visits real programs in PATH order until visit accepts one.
+// Check launcher markers lazily so later network shares cannot stall a hit.
+func (l *launcher) walkPath(program string, visit func(string) bool) {
+	self, _ := l.statPath(l.self)
 	extensions := []string{""}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && filepath.Ext(program) == "" {
 		pathext, ok := l.env.get("PATHEXT")
 		if !ok || pathext == "" {
 			pathext = ".COM;.EXE;.BAT;.CMD"
 		}
 		extensions = nil
-		if filepath.Ext(program) != "" {
-			extensions = append(extensions, "")
-		}
 		for _, extension := range strings.Split(pathext, ";") {
 			if extension != "" {
 				extensions = append(extensions, strings.ToLower(extension))
 			}
 		}
 	}
-	for _, directory := range l.cleanPath() {
+	value, _ := l.env.get("PATH")
+	for _, directory := range filepath.SplitList(value) {
+		if l.isLauncherDir(directory) {
+			continue
+		}
 		for _, extension := range extensions {
 			candidate := filepath.Join(directory, program+extension)
-			info, err := os.Stat(candidate)
-			if err != nil || info.IsDir() {
+			info, err := l.statPath(candidate)
+			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
 			if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
@@ -614,10 +639,11 @@ func (l *launcher) lookPath(program string) (string, error) {
 			if self != nil && os.SameFile(info, self) {
 				continue
 			}
-			return candidate, nil
+			if visit(candidate) {
+				return
+			}
 		}
 	}
-	return "", exec.ErrNotFound
 }
 
 // launcherFirstLines reads the first count lines of path, without their line

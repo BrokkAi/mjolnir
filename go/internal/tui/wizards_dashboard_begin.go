@@ -122,6 +122,18 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	return d.beginNewWizardCarrying(CarriedLaunchSettings{})
 }
 
+// missingNewWizardSection names the Settings page New would open in place
+// of a wizard when it has no choices.
+func (d *DashboardState) missingNewWizardSection() string {
+	for range d.offeredProfiles() {
+		if len(d.offeredTargets()) == 0 {
+			return "targets"
+		}
+		return ""
+	}
+	return "profiles"
+}
+
 // beginNewWizardCarrying opens the new-session wizard with settings copied
 // from another session, which it launches with and draws accounts for.
 func (d *DashboardState) beginNewWizardCarrying(carried CarriedLaunchSettings) DashboardAction {
@@ -129,19 +141,14 @@ func (d *DashboardState) beginNewWizardCarrying(carried CarriedLaunchSettings) D
 	// the background and changes the list only if it differs. It is asked
 	// for even when nothing is offered now, so a stale answer is replaced.
 	d.wantAvailabilityCheck()
-	anyProfile := false
-	for range d.offeredProfiles() {
-		anyProfile = true
-		break
-	}
-	if !anyProfile {
+	switch d.missingNewWizardSection() {
+	case "profiles":
 		d.beginSettingsSection("profiles", nil)
 		if missing, ok := d.missingProfilesNotice(); ok {
 			d.notices.Set(missing)
 		}
 		return DashboardActionNone{}
-	}
-	if len(d.offeredTargets()) == 0 {
+	case "targets":
 		d.beginSettingsSection("targets", nil)
 		var missing []string
 		for _, line := range d.missingTargetLines() {
@@ -640,7 +647,7 @@ func (d *DashboardState) TakeMountHistoryRefresh() (DashboardAction, bool) {
 // what the database holds now, by host.
 func (d *DashboardState) ApplyMountHistory(history map[string][]string) {
 	d.state.Mut().MountHistory = core.CollectSnapshotMap(maps.All(history))
-	d.underConfirmations(d.refreshWizardHistory)
+	d.underOverlays(d.refreshWizardHistory)
 }
 
 func (d *DashboardState) refreshWizardHistory() {

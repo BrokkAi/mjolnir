@@ -171,7 +171,7 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 		d.notices.Clear(d.profileSelection.notice)
 	}
 	action = DashboardActionNone{}
-	d.underConfirmations(func() { action = d.applyProviderProfileSelection(generation, profileID, err) })
+	d.underOverlays(func() { action = d.applyProviderProfileSelection(generation, profileID, err) })
 	return action
 }
 
@@ -192,7 +192,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			// The provider may disappear while a dialog covers the wizard.
 			// Reconcile now so Review cannot keep asking for it.
 			wizard.drawRefusal = nil
-			d.reconcileResumeWizard()
+			d.reconcileResumeDestination()
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -314,9 +314,16 @@ func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction 
 	return action
 }
 
+func (d *DashboardState) cancelNewProfileSelection(wizard *NewWizard) {
+	if pending := wizard.profileSelectionRequest; pending != nil && pending.Generation == d.profileSelection.generation {
+		d.notices.Clear(d.profileSelection.notice)
+	}
+	wizard.profileSelectionRequest = nil
+}
+
 func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
 	d.invalidateSessionPreflight()
-	wizard.profileSelectionRequest = nil
+	d.cancelNewProfileSelection(wizard)
 	wizard.checkedPlan = nil
 	wizard.remotePreflightInFlight = false
 	wizard.remotePreflightError = nil
@@ -481,10 +488,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 			wizard.setProviderRefusal(nil)
 		}
 		if pending := wizard.profileSelectionRequest; pending != nil && (request == nil || !providerSelectionRequestsEqual(request, &pending.Request)) {
-			wizard.profileSelectionRequest = nil
-			if pending.Generation == d.profileSelection.generation {
-				d.notices.Clear(d.profileSelection.notice)
-			}
+			d.cancelNewProfileSelection(wizard)
 		}
 		if request != nil {
 			if wizard.SelectionPending() || wizard.resolvedProfile.refused != nil {

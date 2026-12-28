@@ -138,6 +138,12 @@ case "$*" in
     "container ls "*) echo "source-container $MJ_TEST_NAME|running" ;;
     "container inspect "*)
         current=source-container
+        # A container of the same name replaces the source after the upgrade
+        # first confirms it.
+        if [ "$MJ_TEST_MODE" = source-replaced ]; then
+            if [ -f confirmed ]; then current=other-container; fi
+            touch confirmed
+        fi
         running=true status=running
         if [ -f killed ]; then running=false status=exited; fi
         if [ -f replaced ]; then current=new running=true status=running; fi

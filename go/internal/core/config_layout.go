@@ -108,7 +108,8 @@ const (
 	layoutTerminalUpgrades       = "terminal-upgrades"
 	layoutUploads                = "uploads"
 	layoutFetchSpool             = "fetch-spool"
-	layoutStaging                = "staging"
+	layoutStaging                = "private-staging"
+	layoutLegacyStaging          = "staging"
 	layoutSnapshotCache          = "snapshot-cache"
 	layoutGithubStudent          = "github-student"
 	layoutGithubStudentNative    = "github-student-native"
@@ -202,6 +203,7 @@ var dataEntries = []layoutEntry{
 	{layoutUploads, MigrateActionSkip},
 	{layoutFetchSpool, MigrateActionSkip},
 	{layoutStaging, MigrateActionSkip},
+	{layoutLegacyStaging, MigrateActionSkip},
 	{layoutSnapshotCache, MigrateActionSkip},
 	{layoutGithubStudent, MigrateActionSkip},
 	{layoutGithubStudentNative, MigrateActionSkip},
@@ -484,9 +486,13 @@ func (l DataLayout) LogsDir() string                { return l.entry(layoutLogs)
 func (l DataLayout) DiagnosticsDir() string         { return l.entry(layoutDiagnostics) }
 func (l DataLayout) JevDecisionsDir() string        { return l.entry(layoutJevDecisions) }
 
-// StagingDir holds the daemon's short-lived directories of files that can
+// StagingDir holds this instance's short-lived files and directories that can
 // carry credentials or a person's voice; see CreateSecretStaging.
 func (l DataLayout) StagingDir() string { return l.entry(layoutStaging) }
+
+// LegacyStagingDir is for inspecting numeric directories only. Older daemons
+// sweep every entry here without checking its owner or lease.
+func (l DataLayout) LegacyStagingDir() string { return l.entry(layoutLegacyStaging) }
 
 // MigrateStage is where `mj migrate-receive` stages an incoming store before
 // publication.

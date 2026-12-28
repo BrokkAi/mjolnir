@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // A client killed while the daemon transcribes cannot clean up, so the
@@ -48,7 +49,7 @@ func TestTheRecordingIsOffTheDiskWhileTheDaemonTranscribesIt(t *testing.T) {
 		if err != nil || !bytes.Equal(uploaded, recording) {
 			t.Errorf("the daemon received %d bytes of a %d byte recording: %v", len(uploaded), len(recording), err)
 		}
-		left, err := os.ReadDir(temporary)
+		left, err := os.ReadDir(core.CurrentDataLayout().StagingDir())
 		if err != nil || len(left) != 0 {
 			t.Errorf("on disk during the transcription: %v, %v", left, err)
 		}
@@ -117,5 +118,57 @@ func TestTheRecordingIsOffTheDiskWhileTheDaemonTranscribesIt(t *testing.T) {
 	text, err := dictationHandoff(t.Context(), "", async.NewUnbounded[VoiceUpdate](), commands)
 	if err != nil || text != "hello" {
 		t.Fatalf("dictation = %q, %v", text, err)
+	}
+}
+
+func TestDevelopmentDictationRecordingDirectory(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	t.Setenv("MJ_DATA_DIR", "")
+	if err := os.Unsetenv("MJ_DATA_DIR"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(core.InstanceEnv, "")
+	t.Setenv("TMPDIR", t.TempDir())
+	helper := filepath.Join(root, "helper")
+	t.Setenv("MJ_VOICE_WORKER", helper)
+	script := `#!/bin/sh
+read -r _
+printf '%s' "$2" > "$2"
+echo '{"event":"result","text":""}'
+`
+	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := func() string {
+		t.Helper()
+		commands := async.NewUnbounded[VoiceCommand]()
+		if err := commands.Send(VoiceCommandFinish); err != nil {
+			t.Fatal(err)
+		}
+		audio, err := recordDictation(async.NewUnbounded[VoiceUpdate](), commands)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(audio)
+	}
+
+	path := record()
+	companion := core.CurrentDataLayout().Root() + "-dev-staging"
+	if filepath.Dir(filepath.Dir(filepath.Dir(path))) != companion {
+		t.Fatalf("expected recording under %s, got %s", companion, path)
+	}
+	for _, dir := range []string{filepath.Dir(path), core.CurrentDataLayout().Root()} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent, got %v", dir, err)
+		}
+	}
+
+	t.Setenv(core.InstanceEnv, "isolated")
+	path = record()
+	staging := core.CurrentDataLayout().StagingDir()
+	if !strings.HasPrefix(path, staging+string(filepath.Separator)) {
+		t.Fatalf("expected recording under %s, got %s", staging, path)
 	}
 }

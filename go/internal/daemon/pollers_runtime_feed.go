@@ -19,9 +19,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// RuntimeLaunchConfigFrom is Rust's `From<&RuntimeMetadata>`.
-func RuntimeLaunchConfigFrom(metadata *wiretypes.RuntimeMetadata) daemonfeed.RuntimeLaunchConfig {
+func RuntimeLaunchConfigFrom(snapshot *wiretypes.RuntimeProjection) daemonfeed.RuntimeLaunchConfig {
+	metadata := &snapshot.Metadata
 	return daemonfeed.RuntimeLaunchConfig{
+		Incarnation:           snapshot.Incarnation,
+		Revision:              snapshot.Revision,
 		Config:                metadata.InstalledConfig(),
 		ProfileCapabilityKeys: maps.Clone(metadata.ProfileCapabilityKeys),
 		Availability:          metadata.Availability,

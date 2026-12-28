@@ -52,7 +52,10 @@ case "$request" in *'"method":"authenticate"'*) ;; *) exit 15 ;; esac
 case "$request" in *'"methodId":"browser-auth-delegated"'*) ;; *) exit 16 ;; esac
 case "$request" in *'"_meta":{"action":"complete","attemptId":"recorded-attempt"}'*) ;; *) exit 17 ;; esac
 if [ "$MJ_TEST_VIBE_SCENARIO" = cancel ]; then
-    kill -INT "$PPID"
+    # The bridge is a child of the subprocess guard. Interrupt the CLI.
+    owner=$(ps -p "$PPID" -o ppid= | tr -d " ")
+    [ "$owner" -gt 1 ]
+    kill -INT "$owner"
     IFS= read -r request || :
     exit 0
 fi
@@ -68,7 +71,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"_meta":{"browser-auth-delegated":{"a
 `
 
 func TestVibeLoginSavesOnlyTheKeyOrCancelsWithoutChanges(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "refused"} {
+	for _, scenario := range []string{"complete", "cancel", "refused", "dev-default"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			config, data, programs := filepath.Join(root, "config"), filepath.Join(root, "data"), filepath.Join(root, "tools")
@@ -109,8 +112,26 @@ OTHER = "kept"
 			}
 			mustWrite(t, filepath.Join(install, core.ManifestFile), manifest, 0o600)
 
-			command := isolatedLoginCommand(t, root, config, data, programs,
-				"--instance", "vibe-login-test", "login", "--profile", "mistral")
+			args := []string{"login", "--profile", "mistral"}
+			if scenario != "dev-default" {
+				args = append([]string{"--instance", "vibe-login-test"}, args...)
+			}
+			command := isolatedLoginCommand(t, root, config, data, programs, args...)
+			staging := core.DataLayoutAt(data).StagingDir()
+			if scenario == "dev-default" {
+				// buildMJ marks the executable as a development build. Mirror
+				// the child's home so core resolves the platform's default store.
+				unsetEnv(command, "MJ_DATA_DIR")
+				t.Setenv("HOME", root)
+				t.Setenv("XDG_DATA_HOME", filepath.Join(root, "xdg-data"))
+				for _, name := range []string{"MJ_DATA_DIR", core.InstanceEnv} {
+					t.Setenv(name, "")
+					if err := os.Unsetenv(name); err != nil {
+						t.Fatal(err)
+					}
+				}
+				staging = core.CurrentDataLayout().Root() + "-dev-staging"
+			}
 			record := filepath.Join(root, "bridge-home")
 			setEnv(command, "TMPDIR", scratch)
 			setEnv(command, "VIBE_HOME", defaultHome)
@@ -136,7 +157,7 @@ OTHER = "kept"
 
 			keyFile := core.VibeSignInKeyPath(home)
 			files := []string{".env"}
-			if scenario == "complete" {
+			if scenario == "complete" || scenario == "dev-default" {
 				files = append(files, filepath.Base(keyFile))
 				if !output.Status.Success() || !strings.Contains(stdout, keyFile) {
 					t.Fatalf("sign-in failed: stdout=%q stderr=%q", stdout, stderr)
@@ -179,11 +200,21 @@ OTHER = "kept"
 				t.Fatalf("profile home holds %v, expected %v", names, files)
 			}
 			usedHome, err := os.ReadFile(record)
-			if err != nil || filepath.Dir(string(usedHome)) != scratch {
-				t.Fatalf("bridge did not use an isolated home: %q, %v", usedHome, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := filepath.Dir(string(usedHome))
+			if filepath.Dir(stage) != staging || !strings.HasPrefix(filepath.Base(stage), "p") || filepath.Base(string(usedHome)) != "data" {
+				t.Fatalf("bridge used %q, expected %s/p.../data", usedHome, staging)
 			}
 			if _, err := os.Lstat(string(usedHome)); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("temporary Vibe home still exists: %v", err)
+			}
+			if scenario == "dev-default" {
+				// The CLI writes its own diagnostic log before dispatching login.
+				if _, err := os.Lstat(core.CurrentDataLayout().StagingDir()); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("expected no staging in the default store, got %v", err)
+				}
 			}
 		})
 	}

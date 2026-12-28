@@ -475,7 +475,7 @@ func (p *WorkerControlPlan) ExecuteContext(ctx context.Context, executor core.Co
 		outputs = append(outputs, output)
 	}
 	if p.localCleanup != nil {
-		cleaned, err := p.localCleanup.run(executor, stager)
+		cleaned, err := p.localCleanup.run(ctx, executor, stager)
 		if err != nil {
 			return nil, err
 		}
