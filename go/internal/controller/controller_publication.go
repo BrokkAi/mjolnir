@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -56,7 +57,7 @@ func NeedsPublicationCheck(session *core.SessionRecord, checkout core.Checkout, 
 
 // AssessPublication dates inconclusive checks too. Only failures reading
 // the store itself should interrupt the archive pass.
-func AssessPublication(session *core.SessionRecord, checkout core.Checkout, config *core.Config) (core.PublicationAssessment, error) {
+func AssessPublication(ctx context.Context, session *core.SessionRecord, checkout core.Checkout, config *core.Config) (core.PublicationAssessment, error) {
 	mirror, err := store.LoadPublishedGeneration(session.ID)
 	if err != nil {
 		return core.PublicationAssessment{}, err
@@ -82,7 +83,7 @@ func AssessPublication(session *core.SessionRecord, checkout core.Checkout, conf
 		case len(copies) == 0:
 			reason = "no verified recovery copy"
 		default:
-			if err := checkPublicationCopies(session, checkout, copies, &result); err != nil {
+			if err := checkPublicationCopies(ctx, session, checkout, copies, &result); err != nil {
 				reason = err.Error()
 			} else if result.Dirty || result.Stashed {
 				result.State = core.PublicationStateUnpublished
@@ -256,7 +257,7 @@ func snapshotEvidence(m *core.WorkspaceSnapshotMetadata) (publicationEvidence, e
 	return e, nil
 }
 
-func checkPublicationCopies(session *core.SessionRecord, checkout core.Checkout, copies []restoreCandidate, result *core.PublicationAssessment) error {
+func checkPublicationCopies(ctx context.Context, session *core.SessionRecord, checkout core.Checkout, copies []restoreCandidate, result *core.PublicationAssessment) error {
 	clone := checkout.ManagedWorktree()
 	var bundle *core.ProjectBundle
 	if clone == nil {
@@ -307,7 +308,7 @@ func checkPublicationCopies(session *core.SessionRecord, checkout core.Checkout,
 			return errors.New("invalid Git object ID in recovery copy")
 		}
 	}
-	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second).WithCancellation(ctx)
 	if clone != nil {
 		return checkClonePublication(executor, clone, groups[HostCheckoutRepository], result)
 	}
@@ -323,7 +324,7 @@ func publicationProbeCommand(target core.ManagedWorktreeTarget, worker, reposito
 	} else if targets.ManagedTargetSSH(target) != nil {
 		args = append(args, "--host-ssh")
 	}
-	return targets.ManagedTargetCommand(core.SshTrafficClassControl, target, worker, args).WithSensitiveStdin([]byte(origin)).WithPurpose("refresh published Git refs")
+	return targets.ManagedTargetCommand(core.SshTrafficClassControl, target, worker, args).WithSensitiveStdin([]byte(origin + "\x00")).WithKeepStdinOpen().WithPurpose("refresh published Git refs")
 }
 
 func publicationWorker(executor core.CommandExecutor, target core.ManagedWorktreeTarget) (string, error) {
@@ -345,11 +346,16 @@ func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWor
 	if err := checkDestinations(evidence, origin, false); err != nil {
 		return err
 	}
-	worker, err := publicationWorker(executor, clone.Target)
+	// Staging can include a worker download. Reserve the deadline for Git.
+	worker, err := func() (string, error) {
+		staging := core.NewWithoutDeadline(executor)
+		defer staging.End()
+		return publicationWorker(staging, clone.Target)
+	}()
 	if err != nil {
 		return err
 	}
-	refs, err := advertisedPublicationRefs(executor, publicationProbeCommand(clone.Target, worker, clone.SourceRepository, origin, false))
+	refs, err := clonePublicationRefs(executor, publicationProbeCommand(clone.Target, worker, clone.SourceRepository, origin, false))
 	if err != nil {
 		return err
 	}
@@ -588,11 +594,22 @@ func workspacePublicationRefs(executor core.CommandExecutor, source core.Checkou
 	if err != nil {
 		return nil, err
 	}
-	return advertisedPublicationRefs(executor, cmd.WithPurpose("refresh workspace Git refs"))
+	cmd = cmd.WithPurpose("refresh workspace Git refs")
+	return advertisedPublicationRefs(executor.Execute(&cmd))
 }
 
-func advertisedPublicationRefs(executor core.CommandExecutor, cmd core.CommandSpec) (map[string]string, error) {
+func clonePublicationRefs(executor core.CommandExecutor, cmd core.CommandSpec) (map[string]string, error) {
 	remote, err := executor.Execute(&cmd)
+	if err != nil {
+		return nil, errors.New("could not read published Git refs")
+	}
+	if remote.Status != 0 {
+		return nil, core.PublicationRefusal(remote.Status)
+	}
+	return advertisedPublicationRefs(remote, nil)
+}
+
+func advertisedPublicationRefs(remote core.CommandOutput, err error) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}

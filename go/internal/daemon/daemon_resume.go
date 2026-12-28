@@ -1246,7 +1246,7 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 	// conditional write needs to hold daemon upgrade admission.
 	refreshed, err := runPublicationChecks(ctx, len(candidates), func(ctx context.Context, i int) (bool, error) {
 		candidate := candidates[i]
-		assessment, err := controller.AssessPublication(candidate.session, candidate.checkout, candidate.config)
+		assessment, err := controller.AssessPublication(ctx, candidate.session, candidate.checkout, candidate.config)
 		if err != nil || ctx.Err() != nil {
 			return false, err
 		}
@@ -1470,7 +1470,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				// Tags covered only by a separate source checkout can move
 				// while this archive is waiting. Do one last read before deletion.
 				current := loaded.State.Sessions.GetShared(sessionID)
-				if evidence := current.CurrentPublication(); evidence != nil && evidence.SourceTags != nil && !controller.RevalidateSourceTags(current) {
+				if evidence := current.CurrentPublication(); evidence != nil && evidence.SourceTags != nil && !controller.RevalidateSourceTags(ctx, current) {
 					invalid := *evidence
 					invalid.SourceTags = nil
 					invalid.State = core.PublicationStateUnknown

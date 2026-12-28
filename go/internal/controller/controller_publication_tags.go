@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,12 +14,12 @@ import (
 
 // RevalidateSourceTags runs under lifecycle exclusion before removing a
 // clone. The source checkout and its tags can change without an MJ write.
-func RevalidateSourceTags(session *core.SessionRecord) bool {
+func RevalidateSourceTags(ctx context.Context, session *core.SessionRecord) bool {
 	if !session.CanArchivePublishedWork() || session.Publication.SourceTags == nil {
 		return false
 	}
 	proof := session.Publication.SourceTags
-	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second).WithCancellation(ctx)
 	clone := session.ManagedWorktree
 	if !proof.Matches(clone) {
 		return false

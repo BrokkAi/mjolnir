@@ -255,31 +255,54 @@ func TestPublicationProbeRequiresOneActiveOriginURL(t *testing.T) {
 	check("origin", false)
 	const first, second = "https://example.org/first", "https://example.org/second"
 	runTestGit(t, checkout, "config", "--global", "remote.origin.url", first)
+	check(first, false)
+	runTestGit(t, checkout, "config", "--global", "--unset", "remote.origin.url")
+	runTestGit(t, checkout, "config", "--global", "url."+first+".insteadOf", "alias:repo")
+	runTestGit(t, checkout, "remote", "add", "origin", "alias:repo")
 	check(first, true)
 	runTestGit(t, checkout, "config", "--add", "remote.origin.url", second)
 	check(first, false)
 }
 
-func TestPublicationProbeRequiresAgreementAcrossOriginReset(t *testing.T) {
-	const expected, wrong = "https://example.org/saved", "https://example.org/other"
+type publicationObserver struct {
+	ProcessExecutor
+	advertised bool
+}
+
+func (e *publicationObserver) Execute(cmd *CommandSpec) (CommandOutput, error) {
+	if slices.Contains(cmd.Args, "ls-remote") && slices.Contains(cmd.Args, "--refs") {
+		e.advertised = true
+		return CommandOutput{}, nil
+	}
+	return e.ProcessExecutor.Execute(cmd)
+}
+
+func TestPublicationProbeUsesHostOriginList(t *testing.T) {
+	const saved, wrong = "https://example.org/saved", "https://example.org/other"
 	for _, tc := range []struct {
-		name string
-		urls []string
+		name, expected string
+		urls           []string
 	}{
-		{"saved after reset", []string{wrong, "", expected}},
-		{"saved before reset", []string{expected, "", wrong}},
-		{"leading reset", []string{"", expected}},
+		{"saved after reset", saved, []string{wrong, "", saved}},
+		{"saved before reset", saved, []string{saved, "", wrong}},
+		{"leading reset", saved, []string{"", saved}},
+		{"repeated URL", saved, []string{saved, "", saved}},
+		{"remote name", saved, []string{saved, "", "mirror"}},
+		{"literal path", "mirror", []string{saved, "", "mirror"}},
+		{"multiple after reset", saved, []string{wrong, "", saved, wrong}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout := initializedTestRepository(t)
+			runTestGit(t, checkout, "remote", "add", "mirror", saved)
 			for _, url := range tc.urls {
 				runTestGit(t, checkout, "config", "--add", "remote.origin.url", url)
 			}
-			live := GitOutputLine(readTestGit(t, checkout, "ls-remote", "--get-url", "origin"))
-			active := tc.urls[len(tc.urls)-1]
-			_, err := PublicationProbe{Repository: checkout, VerifyOnly: true}.Run(ProcessExecutor{}, expected)
-			if (err == nil) != (live == expected && active == expected) {
-				t.Fatalf("live origin %q, active URL %q, saved %q: probe returned %v", live, active, expected, err)
+			live := GitOutputLine(readTestGit(t, checkout, "remote", "get-url", "--all", "origin"))
+			want := live == tc.expected
+			observer := &publicationObserver{}
+			_, err := PublicationProbe{Repository: checkout}.Run(observer, tc.expected)
+			if (err == nil) != want || observer.advertised != want {
+				t.Fatalf("live URLs %q, saved %q: advertised=%v, err=%v", live, tc.expected, observer.advertised, err)
 			}
 		})
 	}
@@ -308,6 +331,8 @@ func TestVerifiedOriginRefsHonorsServedRepositoryConditionalConfig(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			checkout := initializedTestRepository(t)
 			runTestGit(t, checkout, "remote", "add", "origin", address)
+			// The client's local configuration must not reach the server.
+			runTestGit(t, checkout, "config", "uploadpack.hideRefs", "refs/heads/main")
 			if name == "alias" {
 				// With two upload-pack commands, using the second or failing to
 				// restore the global include gives a different advertisement.

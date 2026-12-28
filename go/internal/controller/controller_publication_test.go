@@ -71,6 +71,7 @@ func (e sshHostExecutor) local(command *core.CommandSpec) *core.CommandSpec {
 	if input, ok := command.SensitiveStdin(); ok {
 		line = line.WithSensitiveStdin(input)
 	}
+	line.KeepStdinOpen = command.KeepStdinOpen
 	return &line
 }
 
@@ -221,7 +222,7 @@ func TestPublicationRequiresEveryWorkspaceRepository(t *testing.T) {
 	check := func(want bool) {
 		t.Helper()
 		var result core.PublicationAssessment
-		err := checkPublicationCopies(&session, core.CheckoutManagedWorkspace{}, []restoreCandidate{{archive: archive}}, &result)
+		err := checkPublicationCopies(t.Context(), &session, core.CheckoutManagedWorkspace{}, []restoreCandidate{{archive: archive}}, &result)
 		if ok := err == nil && !result.Dirty && !result.Stashed && result.SourceTags == nil; ok != want {
 			t.Fatalf("workspace proof=%t, want %t, err=%v, result=%+v", ok, want, err, result)
 		}
@@ -277,7 +278,7 @@ func publicationClone(t *testing.T) core.SessionRecord {
 func checkPublication(t *testing.T, session *core.SessionRecord, want core.PublicationState) core.PublicationAssessment {
 	t.Helper()
 	config := core.DefaultConfig()
-	result, err := AssessPublication(session, session.RecordCheckout(), &config)
+	result, err := AssessPublication(t.Context(), session, session.RecordCheckout(), &config)
 	requireNoError(t, err)
 	if result.State != want || result.RecoverySHA256 != session.PublicationSHA256() || result.CheckedAt == "" {
 		reason := ""
@@ -598,6 +599,78 @@ func TestClonePublicationWorkerProbe(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Run("ssh", func(t *testing.T) {
 			check(t, sshHostExecutor{}, core.ManagedWorktreeTargetSsh{Destination: "host.test"})
+		})
+	}
+}
+
+type publicationProbeObserver struct {
+	core.CommandExecutor
+	t *testing.T
+}
+
+const publicationSecret = "publication-secret-sentinel"
+
+func (e publicationProbeObserver) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.CommandExecutor.Execute(cmd)
+	for _, value := range []string{strings.Join(cmd.Args, " "), string(out.Stdout), string(out.Stderr), fmt.Sprint(err)} {
+		if strings.Contains(value, publicationSecret) {
+			e.t.Fatal("publication worker exposed a credential")
+		}
+	}
+	return out, err
+}
+
+func TestPublicationProbeFailureReasons(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const credentialURL = "https://user:" + publicationSecret + "@example.invalid/repo"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"changed", []string{"config", "remote.origin.url", credentialURL}, "source origin changed since checkpoint"},
+		{"multiple", []string{"config", "--add", "remote.origin.url", credentialURL}, "source lacks a single origin URL"},
+		{"missing", []string{"config", "--unset-all", "remote.origin.url"}, "source lacks a single origin URL"},
+		{"unreadable", nil, "could not verify source origin"},
+		{"transport", []string{"config", "remote.origin.uploadpack", "echo " + credentialURL + " >&2; exit 1 #"}, "could not read published Git refs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := publicationClone(t)
+			source := session.ManagedWorktree.SourceRepository
+			origin := store.TestGit(source, []string{"remote", "get-url", "origin"})
+			PublicationTestDeltaArchive(t.TempDir(), &session)
+			if tc.args == nil {
+				// A malformed include fails even when the test runs as root.
+				bad := filepath.Join(t.TempDir(), publicationSecret)
+				requireNoError(t, os.WriteFile(bad, []byte("[broken\n"), 0o600))
+				store.TestGit(source, []string{"config", "include.path", filepath.ToSlash(bad)})
+			} else {
+				store.TestGit(source, tc.args)
+			}
+
+			result := checkPublication(t, &session, core.PublicationStateUnknown)
+			if result.Reason == nil {
+				t.Fatal("missing assessment reason")
+			}
+			if *result.Reason != tc.want {
+				t.Errorf("assessment reason = %q, want %q", *result.Reason, tc.want)
+			}
+			check := func(t *testing.T, executor core.CommandExecutor, target core.ManagedWorktreeTarget) {
+				cmd := publicationProbeCommand(target, core.TestWorkerExecutable(), source, origin, false)
+				_, err := clonePublicationRefs(publicationProbeObserver{executor, t}, cmd)
+				if err == nil || err.Error() != tc.want {
+					t.Errorf("probe error = %v, want %q", err, tc.want)
+				}
+			}
+			t.Run("local", func(t *testing.T) { check(t, core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}) })
+			if runtime.GOOS != "windows" {
+				t.Run("ssh", func(t *testing.T) {
+					check(t, sshHostExecutor{}, core.ManagedWorktreeTargetSsh{Destination: "host.test"})
+				})
+			}
 		})
 	}
 }

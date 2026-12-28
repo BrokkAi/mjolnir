@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -178,6 +179,38 @@ func (e *publicationConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOu
 
 func TestClonePublicationUsesVerifiedOrigin(t *testing.T) {
 	testPublicationEndpoint(t, true)
+}
+
+func TestClonePublicationTimeoutRemovesWorkerConfig(t *testing.T) {
+	checkout, origin, _, _ := transportOnlyCheckout(t, "local")
+	cmd := publicationProbeCommand(core.ManagedWorktreeTargetLocal{}, core.TestWorkerExecutable(), checkout, origin, false)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	// Even if the worker is killed without stopping Git, release the
+	// transport when the test removes its marker.
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, ".git", "fake-ssh"), []byte(`#!/bin/sh
+marker="$TMPDIR/started"
+: > "$marker" || exit 1
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    test -f "$marker" || exit 1
+    sleep 1
+done
+exit 1
+`), 0o755))
+	out, err := core.CancellableProcessExecutorWithTimeout(2 * time.Second).Execute(&cmd)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout, got %v, stderr %q", err, out.Stderr)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "started")); err != nil {
+		t.Fatalf("transport never started: %v", err)
+	}
+	entries, err := os.ReadDir(tmp)
+	requireNoError(t, err)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "publication-config-") {
+			t.Errorf("worker left %s after timeout", entry.Name())
+		}
+	}
 }
 
 func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing.T) {

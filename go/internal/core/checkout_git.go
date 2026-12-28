@@ -121,12 +121,9 @@ func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir string, fo
 			}
 			// The checkout's repository format and worktree layout do not
 			// describe the bare repository that receives the fetch.
-			entries = slices.DeleteFunc(entries, func(entry configEntry) bool {
-				key, _, _ := strings.Cut(entry.setting, "\n")
-				return key == "core.bare" || key == "core.worktree" || key == "core.repositoryformatversion" || strings.HasPrefix(key, "extensions.")
-			})
+			entries = slices.DeleteFunc(entries, checkoutLayout)
 		}
-		source, err := freezeCheckoutConfig(entries, root, fetchURL, dir)
+		source, err := freezeCheckoutConfig(entries, root, fetchURL, dir, false)
 		if err != nil {
 			return CheckoutSource{}, err
 		}
@@ -144,21 +141,50 @@ func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir string, fo
 	if err != nil {
 		return CheckoutSource{}, err
 	}
-	return freezeCheckoutConfig(entries, "", fetchURL, dir)
+	return freezeCheckoutConfig(entries, "", fetchURL, dir, false)
 }
 
-func freezeCheckoutConfig(entries []configEntry, root, fetchURL, dir string) (CheckoutSource, error) {
+func checkoutLayout(entry configEntry) bool {
+	key, _, _ := strings.Cut(entry.setting, "\n")
+	return key == "core.bare" || key == "core.worktree" || key == "core.repositoryformatversion" || strings.HasPrefix(key, "extensions.")
+}
+
+func freezeCheckoutConfig(entries []configEntry, root, fetchURL, dir string, repoScoped bool) (CheckoutSource, error) {
 	frozen := []string{"--git-dir=" + dir}
 	if root != "" {
 		frozen = append([]string{"-C", root}, frozen...)
 	}
 	user, checkout := filepath.Join(dir, "global.gitconfig"), filepath.Join(dir, "checkout.gitconfig")
-	users := func(entry configEntry) bool { return entry.scope == "system" || entry.scope == "global" }
-	if err := os.WriteFile(user, frozenGitConfig(slices.DeleteFunc(slices.Clone(entries), func(entry configEntry) bool { return !users(entry) })), 0o600); err != nil {
+	var users, local, command []configEntry
+	for _, entry := range entries {
+		switch {
+		case repoScoped && checkoutLayout(entry):
+			continue
+		case entry.scope == "system" || entry.scope == "global":
+			users = append(users, entry)
+		case repoScoped && (entry.scope == "local" || entry.scope == "worktree"):
+			local = append(local, entry)
+		default:
+			command = append(command, entry)
+		}
+	}
+	if err := os.WriteFile(user, frozenGitConfig(users), 0o600); err != nil {
 		return CheckoutSource{}, err
 	}
-	if err := os.WriteFile(checkout, frozenGitConfig(slices.DeleteFunc(entries, users)), 0o600); err != nil {
+	if err := os.WriteFile(checkout, frozenGitConfig(command), 0o600); err != nil {
 		return CheckoutSource{}, err
+	}
+	if repoScoped {
+		// remote get-url requires a repository-scoped remote. Keep the
+		// bare probe's own format and layout from init.
+		file, err := os.OpenFile(filepath.Join(dir, "config"), os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			return CheckoutSource{}, err
+		}
+		_, err = file.Write(frozenGitConfig(local))
+		if err := errors.Join(err, file.Close()); err != nil {
+			return CheckoutSource{}, err
+		}
 	}
 	source := CheckoutSource{
 		Checkout: root,
@@ -189,49 +215,58 @@ type PublicationProbe struct {
 	VerifyOnly bool
 }
 
+// PublicationRefusal is a worker exit status. Only these fixed reasons
+// may cross the source-host boundary, never a Git diagnostic or URL.
+type PublicationRefusal int
+
+const (
+	publicationConfig PublicationRefusal = 40 + iota
+	publicationURLs
+	publicationChanged
+)
+
+func (r PublicationRefusal) Error() string {
+	switch r {
+	case publicationConfig:
+		return "could not verify source origin"
+	case publicationURLs:
+		return "source lacks a single origin URL"
+	case publicationChanged:
+		return "source origin changed since checkpoint"
+	default:
+		return "could not read published Git refs"
+	}
+}
+
 func (p PublicationProbe) Run(executor CommandExecutor, expected string) ([]byte, error) {
 	entries, err := listCheckoutConfig(executor, p.Repository, []string{"-C", p.Repository})
 	if err != nil {
-		return nil, err
+		return nil, publicationConfig
 	}
-	// --get-url echoes a missing name and hides extra URLs. Read the
-	// active fetch list from the snapshot before asking Git to expand it.
-	const originURL = "remote.origin.url\n"
-	var raw CommandOutput
-	var rawCount int
-	for _, entry := range entries {
-		if url, ok := strings.CutPrefix(entry.setting, originURL); ok {
-			raw.Stdout = append(raw.Stdout, url...)
-			raw.Stdout = append(raw.Stdout, 0)
-			rawCount++
-		}
-	}
-	urls, err := ParseRemoteURLs(&raw)
-	if err != nil || len(urls) != 1 {
-		return nil, errors.New("source lacks a single origin URL")
+	// Git can echo the remote name for a remote with only a fetch refspec.
+	if !slices.ContainsFunc(entries, func(e configEntry) bool { return strings.HasPrefix(e.setting, "remote.origin.url\n") }) {
+		return nil, publicationURLs
 	}
 	dir, err := os.MkdirTemp("", "publication-config-")
 	if err != nil {
-		return nil, err
+		return nil, publicationConfig
 	}
 	defer RemoveAllLeftover(dir, LeftoverScratch)
-	// Freezing partitions its input in place. Keep the original entries
-	// for the local upload-pack command.
-	source, err := freezeCheckoutConfig(slices.Clone(entries), p.Repository, "origin", dir)
+	if _, err := checkoutGit(executor, readCheckoutConfig, ScratchCheckoutInitArgs("-q", dir)); err != nil {
+		return nil, publicationConfig
+	}
+	source, err := freezeCheckoutConfig(entries, p.Repository, "origin", dir, true)
 	if err != nil {
-		return nil, err
+		return nil, publicationConfig
 	}
-	url, err := source.EffectiveURL(executor, source.Address)
-	if err != nil || url == "" || strings.ContainsAny(url, "\r\n") || url != expected {
-		return nil, errors.New("source origin changed since checkpoint")
+	// Let the installed Git apply its own URL resets and insteadOf rules.
+	output, err := runCheckoutGit(executor, "verify source origin", source.Git("remote", "get-url", "--all", source.Address))
+	url := strings.TrimSuffix(GitOutputLine(string(output)), "\r")
+	if err != nil || url == "" || strings.ContainsAny(url, "\r\n") {
+		return nil, publicationURLs
 	}
-	if rawCount > 1 {
-		// Git before 2.46 may fetch from the first URL preceding a reset.
-		// Require the host and the active URL to agree after insteadOf.
-		activeURL, err := source.EffectiveURL(executor, urls[0])
-		if err != nil || activeURL != url {
-			return nil, errors.New("source origin URL reset is ambiguous")
-		}
+	if RedactOriginCredentials(url) != expected {
+		return nil, publicationChanged
 	}
 	if p.VerifyOnly {
 		return nil, nil

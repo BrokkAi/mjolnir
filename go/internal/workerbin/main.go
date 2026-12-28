@@ -22,11 +22,13 @@ import (
 	"iter"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -1014,6 +1016,9 @@ func workerMain(argv []string) int {
 		recordWorkerExit(owner, err)
 	}
 	shutdownWorkerRuntime()
+	if refusal, ok := err.(core.PublicationRefusal); ok {
+		return int(refusal)
+	}
 	if _, discovery := args.command.(workerCommandDiscoverConfig); discovery && err != nil {
 		// The caller reads stdout for the reason it may show; the log on
 		// stderr stays diagnostics. Discovery leaves with this reason alone,
@@ -1450,13 +1455,23 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return buildcache.RunGitCacheHelper(os.Stdin)
 	case workerCommandPublicationRefs:
 		const failure = "publication refs failed"
-		input, err := io.ReadAll(os.Stdin)
+		reader := bufio.NewReader(os.Stdin)
+		input, err := reader.ReadString(0)
 		if err != nil {
 			return errors.New(failure)
 		}
+		// After the origin, EOF means the controller stopped waiting.
+		ctx, stopInput := core.ContextUntilInputCloses(ctx, reader)
+		defer stopInput()
+		ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stopSignals()
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
-		refs, err := command.Run(executor, string(input))
+		refs, err := command.Run(executor, strings.TrimSuffix(input, "\x00"))
 		if err != nil {
+			var refusal core.PublicationRefusal
+			if errors.As(err, &refusal) {
+				return refusal
+			}
 			return errors.New(failure)
 		}
 		if err := writeStdout(refs); err != nil {
