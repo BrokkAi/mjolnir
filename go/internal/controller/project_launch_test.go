@@ -262,28 +262,14 @@ func TestLaunchProjectCanonicalCollision(t *testing.T) {
 }
 
 func TestLaunchProjectAdmissionWarnsOnlyAfterCommittedSettingsFailure(t *testing.T) {
-	checkRecoveryImage(t, false, "example/custom:latest", nil)
-}
-
-func TestLaunchProjectRecoveryPrefersCanonicalImage(t *testing.T) {
-	const newer = "example/updated:latest"
-	checkRecoveryImage(t, false, newer, func(config *core.Config, alias string) {
-		config.Bundles["original"] = config.Bundles[alias]
-		config.Images.Bundles["original"] = map[string]string{"linux/amd64": newer}
-	})
-}
-
-func TestLaunchProjectRecoveryIgnoresRedefinedAlias(t *testing.T) {
-	checkRecoveryImage(t, false, "example.invalid/hel-test:latest", func(config *core.Config, alias string) {
-		config.Bundles[alias] = config.Bundles["project"]
-	})
+	checkLaunchRecovery(t, false)
 }
 
 func TestLaunchProjectRecoveryPreservesURLAliasForLocalCheckout(t *testing.T) {
-	checkRecoveryImage(t, true, "example/custom:latest", nil)
+	checkLaunchRecovery(t, true)
 }
 
-func checkRecoveryImage(t *testing.T, local bool, expected string, edit func(*core.Config, string)) {
+func checkLaunchRecovery(t *testing.T, local bool) {
 	t.Helper()
 	if !inRegistrationChild(t, "MJ_TEST_PROJECT_SETTINGS_FAILURE") {
 		return
@@ -291,10 +277,6 @@ func checkRecoveryImage(t *testing.T, local bool, expected string, edit func(*co
 	installIsolatedWriter(t)
 	config := registrationConfig()
 	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
-	const platform, image = "linux/amd64", "example/custom:latest"
-	target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
-	target.ContainerTemplate.Platform = ctlStr(platform)
-	config.Targets["podman"] = target
 	sources := []string{"https://github.com/org/discovered.git"}
 	initial, err := PrepareLaunchProject(config, sources, true)
 	requireNoError(t, err)
@@ -303,7 +285,6 @@ func checkRecoveryImage(t *testing.T, local bool, expected string, edit func(*co
 	requireNoError(t, err)
 	config = initial.Config
 	alias := initial.BundleID
-	config.Images.Bundles = map[string]map[string]string{alias: {platform: image}}
 	requireNoError(t, config.SaveTo(core.ConfigPath()))
 	original, err := core.ConfigLoad()
 	requireNoError(t, err)
@@ -315,8 +296,8 @@ func checkRecoveryImage(t *testing.T, local bool, expected string, edit func(*co
 	}
 	p, err := PrepareLaunchProject(original, sources, !local)
 	requireNoError(t, err)
-	if p.BundleID != canonical || p.Config.Images.Bundles[canonical][platform] != image {
-		t.Fatal("expected admission to consolidate the alias image")
+	if p.BundleID != canonical {
+		t.Fatalf("expected canonical project, got %q", p.BundleID)
 	}
 	session := sampleSessionRecord(t, core.SessionStateProvisioning, nil)
 	session.NativeSessionID = nil
@@ -359,24 +340,22 @@ func checkRecoveryImage(t *testing.T, local bool, expected string, edit func(*co
 			t.Fatalf("expected saved URL alias, previous=%v aliases=%v", p.previous, aliases)
 		}
 	}
-	if edit != nil {
-		edit(&config, alias)
-		requireNoError(t, config.SaveTo(core.ConfigPath()))
+	intent, err := store.HasSessionCreateIntent(saved.ID)
+	requireNoError(t, err)
+	if !intent || saved.Project == nil || !saved.Project.Bundle.SameRepositoryDefinition(snapshot.Bundle) {
+		t.Fatal("expected committed launch intent and project snapshot")
 	}
 	loaded, err := ControllerLoad()
 	requireNoError(t, err)
+	if _, ok := loaded.Config.Bundles[canonical]; ok {
+		t.Fatal("expected canonical project to be missing from settings")
+	}
 	executor := provRecordingExecutorSucceeding()
 	err = store.WorkerTestScopeAsync(t.Context(), saved.ID, func(ctx context.Context) error {
 		return loaded.RunCreate(ctx, saved.ID, executor, false, true, func() error { panic("unexpected commit") }, func() bool { return false })
 	})
-	// The recording executor returns an empty Podman version. Inspect the
-	// recovered controller's image choice without creating a container.
+	// Reaching Podman preflight requires recovering the project from the snapshot.
 	if err == nil || !strings.Contains(err.Error(), "podman --version") {
 		t.Fatalf("expected Podman preflight failure, got %v", err)
-	}
-	resolved, err := SessionTarget(&loaded.Config, saved.BundleID, saved.TargetTemplateID, executor)
-	requireNoError(t, err)
-	if got := resolved.Container().Image; got != expected {
-		t.Fatalf("recovery selected image %q, want %q", got, expected)
 	}
 }

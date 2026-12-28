@@ -545,7 +545,6 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 		return nil
 	}
 	var bundleID string
-	var creating bool
 	bundleOf := func(sessionID string) string {
 		if session := snapshot.Sessions.Rows.GetShared(sessionID); session != nil {
 			return session.BundleID
@@ -559,7 +558,6 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 			return nil
 		}
 		bundleID = typed.BundleID
-		creating = true
 	case ControllerActionResume:
 		bundleID = bundleOf(typed.SessionID)
 	case ControllerActionMove:
@@ -573,7 +571,7 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		problem, err := check(target, bundleID, creating)
+		problem, err := check(target, bundleID)
 		answered <- answer{problem, err}
 	}()
 	var problem *string

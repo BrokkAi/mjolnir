@@ -113,16 +113,8 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
-// Only New provisions through RunCreate. Move and Resume resolve the
-// configured image directly, without applying pending catalog edits.
-func configuredWorkerSource(targetID, bundleID string, creating bool) (*string, error) {
-	var config core.Config
-	var err error
-	if creating && bundleID != "" {
-		config, err = controller.LoadCreateProjectConfig(bundleID, nil)
-	} else {
-		config, err = core.ConfigLoad()
-	}
+func configuredWorkerSource(targetID, bundleID string) (*string, error) {
+	config, err := core.ConfigLoad()
 	if err != nil {
 		return nil, err
 	}

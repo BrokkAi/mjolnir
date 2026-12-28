@@ -277,11 +277,6 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 					return nil, err
 				}
 			}
-			if ownsEnvironment {
-				if err := c.applyPendingProjectImages(sessionID); err != nil {
-					return nil, err
-				}
-			}
 			for {
 				var (
 					payload preparedWorkerPayload

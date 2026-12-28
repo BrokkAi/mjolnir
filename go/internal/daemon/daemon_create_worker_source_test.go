@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -83,7 +82,7 @@ func TestDirectoryLaunchWorkerSource(t *testing.T) {
 	}
 }
 
-func TestPendingAliasLaunchWorkerSource(t *testing.T) {
+func TestLaunchWorkerSourceIgnoresOtherPendingAlias(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -100,70 +99,37 @@ func TestPendingAliasLaunchWorkerSource(t *testing.T) {
 		config.Images.Bundles = map[string]map[string]string{"canonical": {"linux/arm64": "example/arm"}, "b-pending": {platform: "example/custom"}}
 	})
 	cacheRestoreOrigin(project)
-	load := func() core.Config {
-		config, err := core.ConfigLoad()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return config
-	}
-	config := load()
-	sources := []string{project}
-	initial, err := controller.PrepareLaunchProject(config, sources, false)
+	config, err := core.ConfigLoad()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if initial.BundleID != "a-selected" {
-		t.Fatalf("selected %q", initial.BundleID)
+	bundle := config.Bundles["b-pending"]
+	snapshot, err := mjimport.Snapshot(&bundle, core.ProcessExecutor{}, false)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, id := range []string{"canonical", "b-pending"} {
-		configured := config.Bundles[id]
-		snapshot, err := mjimport.Snapshot(&configured, core.ProcessExecutor{}, false)
-		if err != nil {
-			t.Fatal(err)
+		if canonical, err := store.StoreCatalogProject(id, &snapshot, true); err != nil || canonical != "canonical" {
+			t.Fatalf("register %s: canonical %q, error %v", id, canonical, err)
 		}
-		if _, err := store.StoreCatalogProject(id, &snapshot, true); err != nil {
-			t.Fatal(err)
-		}
+	}
+	if problem, err := configuredWorkerSource("podman", "b-pending"); err != nil || problem == nil {
+		t.Fatalf("expected the pending alias's own image to require a worker: %v", err)
+	}
+	if problem, err := configuredWorkerSource("podman", "canonical"); err != nil {
+		t.Fatal(err)
+	} else if problem != nil {
+		t.Errorf("pending alias affected the canonical project's worker check: %s", *problem)
 	}
 	executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
-	target, err := controller.SessionTarget(&config, "b-pending", "podman", executor)
+	launch, err := prepareLaunchProject(config, "podman", []string{project}, false, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	problem, found := workerstaging.WorkerSourceProblem(target, executor)
-	if !found {
-		t.Fatal("expected custom image to require a worker")
+	if _, kept := launch.Config.Bundles["a-selected"]; kept || launch.BundleID != "canonical" {
+		t.Fatal("expected the checkout to consolidate a-selected into canonical")
 	}
-	if _, err := prepareLaunchProject(config, "podman", sources, false, executor); err == nil || !strings.Contains(err.Error(), problem) {
-		t.Errorf("directory launch: want %q, got %v", problem, err)
+	if launch.Config.Images.Bundles["canonical"][platform] != "" || launch.Config.Images.Bundles["b-pending"][platform] != "example/custom" {
+		t.Fatal("directory admission moved another alias's image")
 	}
-	if got, err := configuredWorkerSource("podman", "canonical", true); err != nil || got == nil || *got != problem {
-		t.Errorf("saved bundle: want %q, got %v (%v)", problem, got, err)
-	}
-	if got, err := configuredWorkerSource("podman", "canonical", false); err != nil || got != nil {
-		t.Errorf("move or resume should still use its configured release image: %v (%v)", got, err)
-	}
-	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
-	p, err := prepareLaunchProject(config, "podman", sources, false, executor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := load()
-	if !reflect.DeepEqual(config.Images.Bundles, want.Images.Bundles) {
-		t.Errorf("worker check changed original images: %v", config.Images.Bundles)
-	}
-	delete(want.Bundles, "a-selected")
-	want.Bundles["canonical"].Repositories[0] = initial.Project.Bundle.Repositories[0]
-	check := func(got core.Config) {
-		t.Helper()
-		if !reflect.DeepEqual(got.Bundles, want.Bundles) || !reflect.DeepEqual(got.Images.Bundles, want.Images.Bundles) {
-			t.Errorf("unexpected consolidation: bundles %v images %v", got.Bundles, got.Images.Bundles)
-		}
-	}
-	check(p.Config)
-	if changed, err := p.Apply(&config); err != nil || !changed {
-		t.Fatalf("apply: changed=%v err=%v", changed, err)
-	}
-	check(config)
 }

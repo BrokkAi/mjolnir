@@ -22,7 +22,11 @@ func TestStandaloneOrchestratorReplayUsesAliasImage(t *testing.T) {
 	initial, err := PrepareLaunchProject(config, sources, true)
 	requireNoError(t, err)
 	const canonical = "original"
-	const platform = "linux/amd64"
+	const platform = "linux/arm64"
+	const donor, donorPlatform = "other-alias", "linux/amd64"
+	target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+	target.ContainerTemplate.Platform = ctlStr(donorPlatform)
+	initial.Config.Targets["podman"] = target
 	const image = "example/alias"
 	_, err = store.StoreCatalogProject(canonical, &initial.Project, true)
 	requireNoError(t, err)
@@ -34,6 +38,12 @@ func TestStandaloneOrchestratorReplayUsesAliasImage(t *testing.T) {
 	if launch.BundleID != canonical || launch.Config.Images.Bundles[canonical][platform] != image {
 		t.Fatal("expected alias image at admission")
 	}
+	// A second alias awaits catalog refresh on the launch platform.
+	original.Bundles[donor] = initial.Project.Bundle
+	original.Images.Bundles[donor] = map[string]string{donorPlatform: "example/unrelated"}
+	requireNoError(t, original.SaveTo(core.ConfigPath()))
+	_, err = store.StoreCatalogProject(donor, &initial.Project, true)
+	requireNoError(t, err)
 	parent := store.CheckpointTestSession("parent")
 	parent.BundleID = "parent-project"
 	parent.State = core.SessionStateRunning
@@ -53,24 +63,15 @@ func TestStandaloneOrchestratorReplayUsesAliasImage(t *testing.T) {
 	requireNoError(t, err)
 	pending, err := store.PendingProjectAliases()
 	requireNoError(t, err)
-	if len(pending) != 0 || first.ProjectNoticeWords != nil {
-		t.Fatal("successful settings publication did not complete the alias")
-	}
-	// Restore the crash boundary after committing the child but before consolidating settings.
-	requireNoError(t, original.SaveTo(core.ConfigPath()))
-	_, err = store.StoreCatalogProject(initial.BundleID, &initial.Project, true)
-	requireNoError(t, err)
-	pending, err = store.PendingProjectAliases()
-	requireNoError(t, err)
-	if len(pending) != 1 || pending[0].BundleID != initial.BundleID || pending[0].CanonicalID != canonical {
-		t.Fatal("expected a pending alias for the committed project")
+	if len(pending) != 1 || pending[0].BundleID != donor || pending[0].CanonicalID != canonical || first.ProjectNoticeWords != nil {
+		t.Fatalf("expected only the unrelated alias to remain pending: %v", pending)
 	}
 	fresh, err := core.ConfigLoad()
 	requireNoError(t, err)
 	state, err = store.LoadState()
 	requireNoError(t, err)
-	if fresh.Images.Bundles[initial.BundleID][platform] != image || fresh.Images.Bundles[canonical][platform] != "" {
-		t.Fatal("expected only the alias to have an image after restart")
+	if fresh.Images.Bundles[initial.BundleID][platform] != "" || fresh.Images.Bundles[canonical][platform] != image || fresh.Images.Bundles[canonical][donorPlatform] != "" {
+		t.Fatalf("expected only the selected alias image to move: %v", fresh.Images.Bundles)
 	}
 	restarted := &Controller{Config: fresh, State: state}
 	replay, err := restarted.RegisterOrchestratorWithManager(request, OrchestratorPlacement{}, nil)
@@ -88,7 +89,7 @@ func TestStandaloneOrchestratorReplayUsesAliasImage(t *testing.T) {
 	if got := restarted.Config.Images.Bundles[canonical][platform]; got != image {
 		t.Fatalf("replayed orchestrator image = %q, want %q (launch stopped: %v)", got, image, err)
 	}
-	if _, present := fresh.Bundles[canonical]; present || fresh.Images.Bundles[initial.BundleID][platform] != image {
-		t.Fatal("replay mutated the shared settings snapshot")
+	if got := restarted.Config.Images.Bundles[canonical][donorPlatform]; got != "" {
+		t.Fatalf("RunCreate inherited image %q from pending alias %q", got, donor)
 	}
 }

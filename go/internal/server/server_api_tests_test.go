@@ -220,7 +220,7 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&FakeBackend{})
-	server.options.SetWorkerSourceCheck(func(target, _ string, _ bool) (*string, error) {
+	server.options.SetWorkerSourceCheck(func(target, _ string) (*string, error) {
 		if target != "podman" {
 			return nil, nil
 		}
@@ -260,7 +260,7 @@ func TestARetryNamingAnotherTargetReachesTheDaemonBeforeAnyHostIsAsked(t *testin
 		if !firstSession(snapshot).FailedLaunchRetry {
 			t.Fatal("the failed launch is not retryable")
 		}
-	}, "", func(target, _ string, _ bool) (*string, error) {
+	}, "", func(target, _ string) (*string, error) {
 		probed <- target
 		reason := "the requested host has no worker"
 		return &reason, nil
@@ -436,7 +436,7 @@ func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *te
 func TestWorkerCheckWaitsForDirectoryBundle(t *testing.T) {
 	server := newTestServer(t, sampleSnapshot())
 	const missing = "missing custom worker"
-	server.options.SetWorkerSourceCheck(func(string, string, bool) (*string, error) { return ptr(missing), nil })
+	server.options.SetWorkerSourceCheck(func(string, string) (*string, error) { return ptr(missing), nil })
 	state := newServerState(server.options)
 	dir := t.TempDir()
 	for name, action := range map[string]ControllerActionNew{
