@@ -58,7 +58,15 @@ func (c *dashboardContext) beginMbxInstall(machineID string, machine core.Machin
 		dest = &mbxInstallDestination{host: host}
 		c.mbxInstalls = append(c.mbxInstalls, dest)
 	}
-	label := client.MachineLabel(machineID, machine)
+	var label string
+	if host.IsLocal() {
+		label = client.MachineLabel(machineID, machine)
+	} else {
+		label = host.SSH.DestinationLabel()
+		if machineID != label {
+			label = machineID + " (" + label + ")"
+		}
+	}
 	dest.mu.Lock()
 	dest.label = label
 	dest.inFlight++

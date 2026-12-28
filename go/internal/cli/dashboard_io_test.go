@@ -1249,17 +1249,30 @@ func TestQuitDuringMbxPreviewAfterSuccessfulRetry(t *testing.T) {
 	})
 }
 
+func mbxSSHMachine(port string) core.MachineSsh {
+	return core.MachineSsh{SSH: core.SshConnection{
+		Host: "builder", User: stringPointer("ops"), ExtraArgs: []string{"-p", port},
+	}}
+}
+
+func TestMbxExitIdentifiesFailedAndUnconfirmedSSHInstalls(t *testing.T) {
+	c := idleDrainContext(actionsPopulatedDashboard())
+	finishMbxInstall(c.beginMbxInstall("build-west", mbxSSHMachine("2222")), errors.New("disk full"))
+	c.beginMbxInstall("build-east", mbxSSHMachine("2223"))
+	got := mbxExitWarnings(t, c)
+	if !strings.Contains(got, "build-west (ops@builder:2222): mbx installation interrupted") ||
+		!strings.Contains(got, "Could not confirm the mbx installation on build-east (ops@builder:2223). Run Install again.") {
+		t.Fatalf("exit did not identify both SSH machines: %q", got)
+	}
+}
+
 func TestMbxSuccessOnAnotherSSHPortKeepsFailure(t *testing.T) {
 	c := idleDrainContext(actionsPopulatedDashboard())
-	begin := func(port string) *mbxInstallDestination {
-		return c.beginMbxInstall("builder", core.MachineSsh{SSH: core.SshConnection{
-			Host: "builder", ExtraArgs: []string{"-p", port},
-		}})
-	}
-	finishMbxInstall(begin("2222"), errors.New("disk full"))
-	finishMbxInstall(begin("2223"), nil)
-	if got := mbxExitWarnings(t, c); !strings.Contains(got, "builder") || !strings.Contains(got, "disk full") {
-		t.Fatalf("exit lost the failure on port 2222: %q", got)
+	finishMbxInstall(c.beginMbxInstall("build-west", mbxSSHMachine("2222")), errors.New("disk full"))
+	finishMbxInstall(c.beginMbxInstall("build-west", mbxSSHMachine("2223")), nil)
+	got := mbxExitWarnings(t, c)
+	if !strings.Contains(got, "build-west (ops@builder:2222)") || !strings.Contains(got, "disk full") || strings.Contains(got, "2223") {
+		t.Fatalf("exit did not identify the original port: %q", got)
 	}
 }
 

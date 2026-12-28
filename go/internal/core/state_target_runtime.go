@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -451,6 +452,23 @@ var sshAccessOptions = []string{
 	"preferredauthentications", "pubkeyauthentication", "serveraliveinterval",
 	"serveralivecountmax", "stricthostkeychecking", "tcpkeepalive", "updatehostkeys",
 	"userknownhostsfile",
+}
+
+// DestinationLabel shows the configured SSH destination with any explicit
+// user and port, without consulting SSH configuration or exposing other options.
+func (t SshTarget) DestinationLabel() string {
+	ssh := sshConnectionTo(t.Destination, t.SSHArgs)
+	place := readSSHPlace(ssh)
+	if !place.read {
+		return t.Destination
+	}
+	if place.user != "" {
+		ssh.User = &place.user
+	}
+	if place.port != "" {
+		ssh.Host = net.JoinHostPort(ssh.Host, place.port)
+	}
+	return sshDestination(&ssh)
 }
 
 // readSSHPlace reads a connection's arguments one at a time as ssh's getopt
