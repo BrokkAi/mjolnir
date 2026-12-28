@@ -1629,6 +1629,11 @@ func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executo
 	if stopped.SessionID != sessionID {
 		return false, nil, errors.New("stopped worker journal belongs to another session")
 	}
+	// Tool requests survive outside the relay journal. The destination
+	// must deliver them under the profile that accepted them.
+	if stopped.UnfinishedToolRequests > 0 {
+		return false, stopped.NativeSessionID, nil
+	}
 	if intent.ParkedAt != nil && stopped.LatestOrdinal > intent.ParkedAt.Cursor.Ordinal {
 		events, err := workerstaging.InspectStoppedWorkerEvents(executor, backend, sessionID, workerRoot)
 		if err != nil {

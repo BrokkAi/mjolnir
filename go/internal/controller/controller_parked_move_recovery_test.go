@@ -1127,6 +1127,37 @@ func TestUnclaimedParkedMoveLeavesDetachedJobRunning(t *testing.T) {
 	})
 }
 
+// The tool requests of a dead worker are durable in its root, outside the
+// journal. One that has an effect is work the agent may already have started.
+func TestUnclaimedParkedMoveKeepsUnfinishedToolRequest(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+		m.target.deadBeforeStart.Store(true)
+		// The stopped worker's inspection reads its own root, not the live
+		// stand-in's separate queue.
+		request := parkDecisionRequest()
+		queue, err := json.Marshal(map[string]any{
+			"requests": map[string]core.SubagentToolRequest{request.RequestID: request},
+			"results":  map[string]any{},
+		})
+		requireNoError(t, err)
+		requireNoError(t, core.AtomicWrite(filepath.Join(m.target.relayRoot, "subagents.json"), queue))
+		data, err := worker.InspectRoot(m.target.relayRoot, "summary", nil)
+		requireNoError(t, err)
+		var stopped struct {
+			UnfinishedToolRequests int `json:"unfinished_tool_requests"`
+		}
+		requireNoError(t, json.Unmarshal(data, &stopped))
+		if stopped.UnfinishedToolRequests != 1 {
+			t.Fatalf("expected one unfinished tool request, got %d", stopped.UnfinishedToolRequests)
+		}
+		m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
+		if !slices.Contains(m.target.recordedPurposes(), "inspect stopped worker") {
+			t.Fatalf("the stopped worker was not inspected: %v", m.target.recordedPurposes())
+		}
+	})
+}
+
 func TestUnclaimedParkedMoveRequiresAtomicParkCommit(t *testing.T) {
 	for _, protocol := range []uint32{129, 130, 131, 132, 133} {
 		version := strconv.FormatUint(uint64(protocol), 10)
