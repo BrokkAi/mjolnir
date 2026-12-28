@@ -1226,6 +1226,30 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, relativeRestored))
 }
 
+func TestCaptureRecordsAliasForGlobalHomeRelativeInsteadOf(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	r := newSnapRepoIn(home, "sha1")
+	snapMustDo(os.Rename(r.origin, filepath.Join(home, "mirror.git")))
+	const alias = "mirror:mirror.git"
+	snapGit(r.checkout, "remote", "set-url", "origin", alias)
+	snapGit(r.checkout, "config", "--global", "url.~/.insteadOf", "mirror:")
+	if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "~/mirror.git" {
+		t.Fatalf("Git resolved origin to %q", got)
+	}
+	snapGit(r.checkout, "ls-remote", "--exit-code", "origin", "refs/heads/main")
+	snapshot, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(home, "snapshot"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Metadata.OriginURL; got == nil {
+		t.Fatal("capture omitted origin")
+	} else if *got != alias {
+		t.Fatalf("capture recorded %q, want %q", *got, alias)
+	}
+}
+
 func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
 	t.Parallel()
 	for _, rewrite := range []string{"relative", "self", "redirect"} {

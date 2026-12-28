@@ -501,6 +501,13 @@ func cloneWithConfiguredOrigin(t *testing.T, source string) string {
 
 func cloneWithOriginOnTarget(t *testing.T, source string, target core.ManagedWorktreeTarget) string {
 	t.Helper()
+	clone, err := tryCloneWithOrigin(t, source, target)
+	requireNoError(t, err)
+	return clone
+}
+
+func tryCloneWithOrigin(t *testing.T, source string, target core.ManagedWorktreeTarget) (string, error) {
+	t.Helper()
 	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
 	checkout := core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
@@ -511,9 +518,43 @@ func cloneWithOriginOnTarget(t *testing.T, source string, target core.ManagedWor
 		Target:                 target,
 		BaseCommit:             &base,
 	}
-	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
+	return checkout.WorktreeRoot, createManagedClone(core.ProcessExecutor{}, &checkout, nil)
+}
 
-	return checkout.WorktreeRoot
+func TestManagedCloneRefusesRewrittenRelocatedOrigin(t *testing.T) {
+	for _, scope := range []string{"--local", "--global"} {
+		for _, scenario := range []string{"aliasFetch", "implicitPush", "explicitPush"} {
+			t.Run(strings.TrimPrefix(scope, "--")+"/"+scenario, func(t *testing.T) {
+				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+				source := CommittedRepository(t)
+				origin, destination, rule := "fetch.git", "fetch.git", "insteadOf"
+				switch scenario {
+				case "aliasFetch":
+					origin = "team:repo.git"
+					store.TestGit(source, []string{"config", scope, "url.fetch.git.insteadOf", origin})
+				case "implicitPush":
+					rule = "pushInsteadOf"
+				case "explicitPush":
+					destination = "push.git"
+					store.TestGit(source, []string{"config", "remote.origin.pushurl", destination})
+				}
+				store.TestGit(source, []string{"config", "remote.origin.url", origin})
+				// Only relocation makes the absolute path match this second rule.
+				anchored := core.AnchorGitURL(core.ThisMachineOS(), source, destination)
+				redirect := t.TempDir()
+				store.TestGit(source, []string{"config", scope, "url." + redirect + "." + rule, anchored})
+
+				_, err := tryCloneWithOrigin(t, source, core.ManagedWorktreeTargetLocal{})
+				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.Kind() != core.RefusalKindUnusable ||
+					!strings.Contains(refusal.Message(), "rewrites") ||
+					!strings.Contains(refusal.Message(), core.RustDebugString(core.DisplayURL(anchored))) ||
+					!strings.Contains(refusal.Message(), core.RustDebugString(core.DisplayURL(redirect))) {
+					t.Fatalf("expected refusal for Git rewrites from %q to %q, got %v", anchored, redirect, err)
+				}
+			})
+		}
+	}
 }
 
 func TestManagedClonePreservesRewriteFragments(t *testing.T) {

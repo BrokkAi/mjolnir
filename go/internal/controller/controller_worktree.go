@@ -3335,7 +3335,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if freshHead {
 				lent = ""
 			}
-			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, lent); err != nil {
+			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, recorded, lent); err != nil {
 				return nil, err
 			}
 		}
@@ -3424,7 +3424,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 // seedCloneFromCheckout makes staging a copy of the checkout's repository,
 // with the checkout's origin, its cached origin branches and its local
 // preferences, and the commit start when given (seedCloneFromSource).
-func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, start string) error {
+func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, recorded checkpoint.RecordedOrigin, start string) error {
 	clone := targets.ManagedTargetCommand(
 		core.SshTrafficClassBulk,
 		checkout.Target,
@@ -3449,15 +3449,24 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 	if err := discardSeedRemote(executor, checkout, staging); err != nil {
 		return err
 	}
+	var relocated relocatedCloneOrigin
 	if len(originURLs) != 0 {
-		if err := writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+		var err error
+		if relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	}
 	if err := seedCloneFromSource(executor, checkout, staging, len(originURLs) != 0, start); err != nil {
 		return err
 	}
-	return copyCloneLocalGitPreferences(executor, checkout, staging)
+	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
+		return err
+	}
+	if relocated != (relocatedCloneOrigin{}) {
+		_, err := relocated.settle(executor, checkout.Target, staging, recorded)
+		return err
+	}
+	return nil
 }
 
 // discardSeedRemote removes both the temporary URL and its tracking refs
@@ -3499,9 +3508,10 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 		return err
 	}
 	hasOrigin := len(originURLs) != 0
-	replaced := !hasOrigin
+	var relocated relocatedCloneOrigin
 	if hasOrigin {
-		if err := writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+		var err error
+		if relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	} else {
@@ -3519,9 +3529,10 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 	}
 	// A snapshot's clone fetches the origin the snapshot recorded, which the
 	// restore would give it anyway, rather than the checkout's current one.
-	if hasOrigin && recorded != nil {
+	replaced := !hasOrigin
+	if hasOrigin {
 		var err error
-		if replaced, err = checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: checkout.Target}, staging, recorded); err != nil {
+		if replaced, err = relocated.settle(executor, checkout.Target, staging, recorded); err != nil {
 			return err
 		}
 	}
@@ -4250,42 +4261,73 @@ func cloneOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTa
 	return core.GitOutputLine(url), err
 }
 
-func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) error {
+// Only destinations whose spelling changed can acquire a second rewrite.
+type relocatedCloneOrigin struct {
+	fetch, push string
+}
+
+// After copying the source's rules, ask Git where the clone will fetch
+// and push. A snapshot that replaces the seed discards both destinations.
+func (r relocatedCloneOrigin) settle(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string, recorded checkpoint.RecordedOrigin) (bool, error) {
+	if recorded != nil {
+		replaced, err := checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: target}, staging, recorded)
+		if err != nil || replaced {
+			return replaced, err
+		}
+	}
+	for i, want := range []string{r.fetch, r.push} {
+		if want == "" {
+			continue
+		}
+		got, err := cloneOriginURL(executor, target, staging, i == 1)
+		if err != nil {
+			return false, err
+		}
+		if got != want {
+			return false, core.RefusalUnusablef("Git rewrites the managed clone's origin from %s to %s. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.", core.RustDebugString(core.DisplayURL(want)), core.RustDebugString(core.DisplayURL(got)))
+		}
+	}
+	return false, nil
+}
+
+func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) (relocatedCloneOrigin, error) {
+	var relocated relocatedCloneOrigin
 	target, source := checkout.Target, checkout.SourceRepository
 	pushURLs, err := managedRemoteURLs(executor, target, source, core.LocalOriginPushURLArgs(), "read source push destinations")
 	if err != nil {
-		return err
+		return relocated, err
 	}
 	// Git's --all output cannot distinguish a line feed in a path from
 	// the next URL. Keep multi-destination lists exactly as configured.
 	if len(originURLs) == 1 && len(pushURLs) <= 1 {
 		fetch, err := cloneOriginURL(executor, target, source, false)
 		if err != nil {
-			return err
+			return relocated, err
 		}
 		push, err := cloneOriginURL(executor, target, source, true)
 		if err != nil {
-			return err
+			return relocated, err
 		}
 		anchoredFetch := anchoredCloneURL(target, source, fetch)
 		anchoredPush := anchoredCloneURL(target, source, push)
 		if anchoredFetch != fetch {
 			originURLs = core.RemoteURLs{anchoredFetch}
+			relocated.fetch = anchoredFetch
 		}
-		// Changing the fetch spelling can lose a pushInsteadOf match.
-		if len(pushURLs) == 1 {
-			if anchoredPush != push {
+		// Changing the fetch spelling can lose or introduce a pushInsteadOf
+		// match. Keep an implicit push implicit when it follows fetch.
+		if anchoredPush != push || (len(pushURLs) == 0 && anchoredFetch != fetch) {
+			relocated.push = anchoredPush
+			if len(pushURLs) != 0 || fetch != push {
 				pushURLs = core.RemoteURLs{anchoredPush}
 			}
-		} else if fetch != push && (anchoredFetch != fetch || anchoredPush != push) {
-			pushURLs = core.RemoteURLs{anchoredPush}
 		}
 	}
 	entries := cloneOriginConfig(originURLs)
 	for _, url := range pushURLs {
 		entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
 	}
-	return appendCloneGitConfig(executor, target, staging, entries)
+	return relocated, appendCloneGitConfig(executor, target, staging, entries)
 }
 
 // seedCloneFromSource fetches from the source into the clone the commit the

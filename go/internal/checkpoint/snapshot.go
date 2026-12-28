@@ -3350,7 +3350,7 @@ func captureOrigin(runner GitCommandRunner, checkout string) (*string, error) {
 		return nil, err
 	}
 	effective := core.GitOutputLine(string(output))
-	if relativeLocalRemote(effective) || relativeLocalRemote(*configured) {
+	if core.RelativeGitURL(core.ThisMachineOS(), effective) || core.RelativeGitURL(core.ThisMachineOS(), *configured) {
 		return &effective, nil
 	}
 	return configured, nil
@@ -5498,7 +5498,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		// The primary checkout records a relative destination independently
 		// of the checkout. Check the route restore will use, including its
 		// object providers. Submodules retain their own URL semantics.
-		if repository.path == checkout && relativeLocalRemote(effective) {
+		if repository.path == checkout && core.RelativeGitURL(core.ThisMachineOS(), effective) {
 			effective, err = recordedOrigin(checkout, effective)
 			if err != nil {
 				return err
