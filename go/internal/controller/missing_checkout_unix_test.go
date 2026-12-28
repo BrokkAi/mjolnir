@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Hard-won: #2416: a cancelled Suspend repeatedly restarted the harness in a deleted checkout.
@@ -1108,17 +1109,18 @@ func TestInterruptedClosePinnedHistoryOnlyLiveCheckout(t *testing.T) {
 }
 
 func TestSuspendMissingCheckoutWithoutOriginOrCheckpoint(t *testing.T) {
+	t.Parallel()
 	const child = "MJ_TEST_MISSING_RAW_NO_ORIGIN"
-	if !teInChild(t, child, []string{"running", "parked"}, nil) {
+	if !teInChild(t, child, []string{"running", "parked"}, func(test *targets.IsolatedTest, _, _ string) {
+		test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion)).
+			Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification)
+	}) {
 		return
 	}
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
-	t.Setenv(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification)
 	installIsolatedWriter(t)
 	ctx := t.Context()
 	const id = core.LatchRelaySession
 	ctl, channels, handle := unscopedCheckpointWorker(t, ctx)
-	defer shutdownLatchSessionManager(ctx, t, channels)
 	WaitUntilTheActorServesAgain(ctx, handle)
 	session := ctl.State.Sessions.IndexMut(id)
 	path := *session.ProjectDirectory
@@ -1135,7 +1137,7 @@ func TestSuspendMissingCheckoutWithoutOriginOrCheckpoint(t *testing.T) {
 	executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
 	executor.publishFiles = true
 	admission := store.SessionAdmission(id)
-	defer admission.Release()
+	t.Cleanup(admission.Release)
 	_, err := ctl.SuspendSessionManagedControlled(ctx, &admission, id, executor, &channels.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
 	if !errors.Is(err, errHistoryOnlyOrigin) {
 		t.Fatalf("want missing network origin, got %v", err)
