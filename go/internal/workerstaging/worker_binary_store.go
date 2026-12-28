@@ -300,7 +300,8 @@ func scriptArgv(body string, args []string) []string {
 	return append(argv, args...)
 }
 
-// collectScript is Rust's COLLECT.
+// collectScript takes STORE, a digest to keep, and optionally
+// "bytes" to count reclaimed published binaries for a dormant store.
 //
 // Rename an old entry out of the published namespace before deciding
 // whether it is unreferenced. A concurrent installer either pins it first,
@@ -332,7 +333,8 @@ for file in "$store"/*/hel; do
     retired="$store/.gc-$name-$$"
     mv -- "$dir" "$retired" 2>/dev/null || continue
     if [ -n "$(find "$retired/hel" -type f -links 1 -print)" ]; then
-        rm -f -- "$retired/hel"
+        if [ "${3-}" = bytes ]; then size=$(wc -c < "$retired/hel") || size=0; fi
+        if rm -f -- "$retired/hel" && [ "${3-}" = bytes ]; then freed=$((freed + size)); fi
     else
         mkdir -p -- "$dir"
         if [ ! -e "$dir/hel" ]; then

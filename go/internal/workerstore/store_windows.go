@@ -3,6 +3,7 @@
 package workerstore
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -225,11 +226,37 @@ func collectWindowsWorkers(store string, now time.Time) error {
 }
 
 func collectWindowsWorkersLocked(store string, now time.Time) error {
+	_, err := collectWindowsEntries(context.Background(), store, now)
+	return err
+}
+
+// CollectDormantWindowsStore skips the store on contention.
+func CollectDormantWindowsStore(ctx context.Context, store string) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	// The whole-file try-lock covers the first byte that publishers lock.
+	lock, ok, err := core.TryAcquireFileLock(filepath.Join(store, ".lock"))
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, errors.New("worker store busy")
+	}
+	defer lock.Drop()
+	return collectWindowsEntries(ctx, store, time.Now())
+}
+
+func collectWindowsEntries(ctx context.Context, store string, now time.Time) (uint64, error) {
+	var freed uint64
 	entries, err := os.ReadDir(store)
 	if err != nil {
-		return err
+		return freed, err
 	}
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return freed, err
+		}
 		if !e.IsDir() && strings.HasPrefix(e.Name(), ".retired-") {
 			path := filepath.Join(store, e.Name())
 			info, err := e.Info()
@@ -237,7 +264,7 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 				continue
 			}
 			if err != nil {
-				return err
+				return freed, err
 			}
 			if !info.ModTime().Before(now.Add(-24 * time.Hour)) {
 				continue
@@ -247,13 +274,15 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 				continue
 			}
 			if err != nil {
-				return err
+				return freed, err
 			}
 			if count != 1 {
 				continue
 			}
-			if err := removeWindowsStoreLink(path); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-				return err
+			if err := removeWindowsStoreLink(path); err == nil {
+				freed += uint64(info.Size())
+			} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+				return freed, err
 			}
 			continue
 		}
@@ -267,11 +296,11 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 				continue
 			}
 			if err != nil {
-				return err
+				return freed, err
 			}
 			if info.ModTime().Before(now.Add(-24 * time.Hour)) {
 				if err := os.RemoveAll(dir); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-					return err
+					return freed, err
 				}
 			}
 			continue
@@ -285,7 +314,7 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return freed, err
 		}
 		if !info.ModTime().Before(now.Add(-24 * time.Hour)) {
 			continue
@@ -295,7 +324,7 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return freed, err
 		}
 		if count != 1 {
 			continue
@@ -304,13 +333,14 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				continue
 			}
-			return err
+			return freed, err
 		}
+		freed += uint64(info.Size())
 		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return freed, err
 		}
 	}
-	return nil
+	return freed, nil
 }
 
 // PublishAndLinkWindowsWorker verifies and publishes an upload, then pins it.

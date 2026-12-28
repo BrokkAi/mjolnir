@@ -1233,3 +1233,16 @@ func TestInstallWorkerFilesUsesCutoverLayout(t *testing.T) {
 		t.Fatalf("legacy settings exist or cannot be inspected: %v", err)
 	}
 }
+
+func TestDormantStoreYieldsToPublisher(t *testing.T) {
+	store := t.TempDir()
+	local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	guard := StoreGateFor(&local, store).TryLock("test", "upload and collect worker builds")
+	if guard == nil {
+		t.Fatal("could not claim store")
+	}
+	defer guard.Release()
+	if n, err := collectDormantStore(t.Context(), store); n != 0 || err == nil {
+		t.Fatalf("collection during publication: %d bytes, %v", n, err)
+	}
+}
