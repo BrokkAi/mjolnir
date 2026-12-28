@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -483,4 +485,160 @@ func TestAnArchiveOfACheckoutWithFilesNamedLikeRevisions(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Mutate the live checkout after Git has answered a particular capture read.
+type mutateAfterGit struct {
+	checkout        string
+	argument        string
+	mutate          func()
+	once            sync.Once
+	beforeUntracked <-chan struct{}
+	context         context.Context
+}
+
+func (g *mutateAfterGit) Run(repository string, command *GitCommand) (GitOutput, error) {
+	if g.beforeUntracked != nil && slices.Contains(command.Arguments, "--others") {
+		select {
+		case <-g.beforeUntracked:
+		case <-g.context.Done():
+			return GitOutput{}, errors.New("untracked scan never saw the index tree written")
+		}
+	}
+	out, err := strictGit{}.Run(repository, command)
+	if err == nil && filepath.Base(repository) == filepath.Base(g.checkout) && slices.Contains(command.Arguments, g.argument) {
+		g.once.Do(g.mutate)
+	}
+	return out, err
+}
+
+// Hard-won: #2316. Once the operation has saved f, a second read of
+// the live index could archive f twice or lose a newly staged child.
+func TestCloneCaptureConflictDuringIndexChange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, relative string
+		child, stage   bool
+	}{
+		{"removed from index", "", false, false},
+		{"untracked child", "", true, false},
+		{"staged child", "", true, true},
+		{"linked staged child", "linked", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lab := newOperationLab(t)
+			source := filepath.Join(lab.source, tc.relative)
+			if tc.relative != "" {
+				git(lab.source, "worktree", "add", "-q", "--detach", source)
+			}
+			file := filepath.Join(source, "f")
+			archiveWriteFile(t, file, []byte("conflict bytes\n"))
+			conflictPaths(t, source, "f")
+			// Switch after reading the conflict stages, before scanning untracked files.
+			runner := &mutateAfterGit{checkout: source, argument: "--batch-check=%(objectname) %(objecttype)", mutate: func() {
+				git(source, "rm", "--cached", "-f", "f")
+				if tc.child {
+					if err := os.Remove(file); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(file, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					archiveWriteFile(t, filepath.Join(file, "child"), []byte("child bytes\n"))
+					if tc.stage {
+						git(source, "add", "f/child")
+					}
+				}
+			}}
+			root, snapshot := conflictRoundTrip(t, lab, runner)
+			operation := snapshot.Metadata.GitOperation
+			if tc.relative != "" {
+				operation = snapshot.LinkedWorktrees[0].Metadata.GitOperation
+			}
+			if operation == nil || len(operation.Unmerged) != 3 || operation.Unmerged[0].Path != "f" {
+				t.Fatalf("saved conflict: %+v", operation)
+			}
+			if got := gitLine(source, "ls-files", "--unmerged"); got != "" {
+				t.Fatalf("mutation did not run: %s", got)
+			}
+			restore := filepath.Join(root, tc.relative)
+			path := "f"
+			if tc.child {
+				path = "f/child"
+			}
+			requireSameFile(t, source, restore, path)
+			if got := gitLine(restore, "ls-files", "--others", "--exclude-standard", "--", "f"); got != path {
+				t.Fatalf("untracked paths %q, want %q", got, path)
+			}
+		})
+	}
+}
+
+func TestCloneCaptureHeadMovesAfterReadingIndex(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	// Git 2.45 introduced reftable. Exercise that backend when available.
+	if version, known := core.ParseGitVersion(gitLine(lab.source, "version")); known && slices.Compare(version[:], []uint32{2, 45, 0}) >= 0 {
+		lab.source = cloneRepository(t, lab.directory, lab.origin, "reftable", "--ref-format=reftable")
+	}
+	branch := gitLine(lab.source, "symbolic-ref", "HEAD")
+	git(lab.source, "checkout", "--detach")
+	head := operationCommitChanges(t, lab.source, "detached", []operationChange{{"a.txt", someText("detached\n")}})
+	archiveWriteFile(t, filepath.Join(lab.source, "a.txt"), []byte("staged\n"))
+	git(lab.source, "add", "a.txt")
+	archiveWriteFile(t, filepath.Join(lab.source, "a.txt"), []byte("working\n"))
+	runner := &mutateAfterGit{checkout: lab.source, argument: "--unmerged", mutate: func() {
+		git(lab.source, "symbolic-ref", "HEAD", branch)
+	}}
+	restore, snapshot := conflictRoundTrip(t, lab, runner)
+	if _, err := CheckpointBundlePrerequisites(&CheckpointRepositoryBundle{
+		Metadata: snapshot.Metadata, CommittedBundle: snapshot.CommittedBundle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitLine(lab.source, "rev-parse", "HEAD"); got != lab.base {
+		t.Fatal("HEAD mutation did not run")
+	}
+	if got := gitLine(restore, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD %s, want %s", got, head)
+	}
+	if got := gitLine(restore, "show", ":a.txt"); got != "staged" {
+		t.Fatalf("index holds %q", got)
+	}
+	requireSameFile(t, lab.source, restore, "a.txt")
+}
+
+func TestCloneCaptureFileStagedAfterReadingIndex(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	archiveWriteFile(t, filepath.Join(lab.source, "new"), []byte("new bytes\n"))
+	// Hold the parallel untracked scan until the live index differs from the scratch index.
+	added := make(chan struct{})
+	runner := &mutateAfterGit{checkout: lab.source, argument: "write-tree", beforeUntracked: added, context: t.Context(), mutate: func() {
+		defer close(added)
+		git(lab.source, "add", "new")
+	}}
+	restore, _ := conflictRoundTrip(t, lab, runner)
+	if got := gitLine(lab.source, "ls-files", "new"); got != "new" {
+		t.Fatal("git add did not run")
+	}
+	requireSameFile(t, lab.source, restore, "new")
+	if got := gitLine(restore, "ls-files", "--others", "--exclude-standard", "new"); got != "new" {
+		t.Fatalf("untracked paths %q", got)
+	}
+}
+
+// Git parses .gitmodules as configuration unless the index still records
+// its unmerged stages. Building the unstaged tree must not clear those
+// stages for any other reader.
+func TestCloneCaptureConflictedGitmodules(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	conflictPaths(t, lab.source, ".gitmodules")
+	archiveWriteFile(t, filepath.Join(lab.source, ".gitmodules"), []byte("<<<<<<< ours\n=======\n>>>>>>> theirs\n"))
+	archiveWriteFile(t, filepath.Join(lab.source, "a.txt"), []byte("edit\n"))
+	restore, _ := conflictRoundTrip(t, lab, strictGit{})
+	requireSameFile(t, lab.source, restore, ".gitmodules")
+	requireSameFile(t, lab.source, restore, "a.txt")
 }

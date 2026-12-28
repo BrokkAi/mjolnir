@@ -8,11 +8,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openForReading is Rust's File::open: read access that shares the file for
+// OpenForReading is Rust's File::open: read access that shares the file for
 // reading, writing and deletion. Go's os.Open leaves FILE_SHARE_DELETE out, so
 // a file it holds open cannot be renamed over or removed; a reader of a
 // record that is replaced by rename must not hold it that way.
-func openForReading(path string) (*os.File, error) {
+func OpenForReading(path string) (*os.File, error) {
 	return OpenWindowsFile(path, windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL)
 }
 

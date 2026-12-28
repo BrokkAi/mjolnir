@@ -15,7 +15,7 @@ import (
 // that with ERROR_ACCESS_DENIED, as it does for a destination another handle
 // holds open, it renames with POSIX semantics, which replaces a destination
 // that is open as long as its holders share it for deletion (Rust's
-// File::open and openForReading do). A failure of the second attempt reports
+// File::open and OpenForReading do). A failure of the second attempt reports
 // the first one's error, as Rust does.
 func replaceFile(from, to string) error {
 	renameErr := os.Rename(from, to)
