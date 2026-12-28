@@ -72,6 +72,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		{"DroppedSelectorAnnounced", []core.RelayCommand{plan}, "default"},
 		{"CodexDroppedSelectorAnnounced", []core.RelayCommand{codexPlan}, "default"},
 		{"Substitute", []core.RelayCommand{plan}, "auto"},
+		{"ClaudeUnchanged", []core.RelayCommand{plan}, "auto"},
 		{"CodexSubstitute", []core.RelayCommand{codexPlan}, "default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,6 +106,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				"DroppedSelector": "", "CodexDroppedSelector": "",
 				"DroppedSelectorAnnounced": "", "CodexDroppedSelectorAnnounced": "",
 				"Substitute": "acceptEdits", "CodexSubstitute": "acceptEdits",
+				"ClaudeUnchanged": "auto",
 			}[tc.name]
 			set := fmt.Sprintf("elif key == '%s':\n            mode = value", key)
 			switch strings.TrimPrefix(tc.name, "Codex") {
@@ -117,20 +119,30 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 def options():
     return [o for o in all_options() if o['id'] != DROP]
 def all_options():`).Replace(source)
+			case "ClaudeUnchanged":
+				source = strings.Replace(source, set, set+" if value != 'plan' else mode", 1)
 			case "Substitute":
-				source = strings.Replace(source, set, fmt.Sprintf("elif key == '%s':\n            mode = 'acceptEdits' if value == 'plan' else value", key), 1)
+				source = strings.Replace(source, set, fmt.Sprintf("elif key == '%s':\n            mode = %q if value == 'plan' else value", key, captured), 1)
 			}
 			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "plan.py", source), core.AcceptedSessionConfig{})
 			spec.Harness = harness
 			spec.ResumeSession = nil
 			journal := t.TempDir()
 			relay := sessionConfigOpenRelay(t, journal)
+			config := core.WorkerLaunchConfig{Harness: spec.Harness}
+			runtimeRelayMust(t, relay.AdoptLaunch(&config))
 			runtime := acpFeaturesStart(spec)
 			inFlight := map[string]core.RelayCommand{}
+			next := func() core.RuntimeEvent {
+				t.Helper()
+				event := sessionConfigNext(t, runtime.events)
+				runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
+				return event
+			}
 			wait := func(id string) {
+				t.Helper()
 				for {
-					event := sessionConfigNext(t, runtime.events)
-					runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
+					event := next()
 					switch e := event.(type) {
 					case core.RuntimeEventSessionConfigured:
 						if id == "" {
@@ -141,6 +153,10 @@ def all_options():`).Replace(source)
 							return
 						}
 					case core.RuntimeEventSessionModeApplied:
+						if e.RequestID == id {
+							return
+						}
+					case core.RuntimeEventPromptFinished:
 						if e.RequestID == id {
 							return
 						}
@@ -167,11 +183,64 @@ def all_options():`).Replace(source)
 				inFlight[claimed[0].CommandID] = claimed[0].Command
 				sendTestCommand(runtime.commands, acpCommand(&claimed[0]))
 			}
+			assertHeld := func() {
+				t.Helper()
+				claims, err := relay.ClaimPendingCommands(true)
+				runtimeRelayMust(t, err)
+				if len(claims) != 0 {
+					t.Fatalf("claimed %s before Plan recovery", claims[0].CommandID)
+				}
+			}
+			continueWithoutPlan := func(question string) {
+				t.Helper()
+				assertHeld()
+				sessionConfigAnswerRecovery(t, runtime.commands, question, planRecoveryChoice("continue"))
+			}
 			for i, command := range tc.commands {
 				id := fmt.Sprintf("change-%d", i)
 				submit(id, command)
 				dispatch()
-				wait(id)
+				if !checkCapture {
+					wait(id)
+					continue
+				}
+				submit("live-prompt", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("live-prompt")}})
+				configured, rejected := false, false
+				question := ""
+			recovery:
+				for {
+					switch e := next().(type) {
+					case core.RuntimeEventSessionConfigured:
+						got := core.ConfigCurrentValue(e.ConfigOptions, key)
+						if (got == nil) != (captured == "") || got != nil && *got != captured {
+							t.Fatalf("expected %s=%q in %+v", key, captured, e.ConfigOptions)
+						}
+						configured = true
+					case core.RuntimeEventCommandRejected:
+						if !configured || e.RequestID != id {
+							t.Fatalf("unexpected rejection before catalogue or for wrong command: %+v", e)
+						}
+						rejected = true
+						assertHeld()
+					case core.RuntimeEventElicitationRequested:
+						if !rejected {
+							t.Fatal("asked before rejecting unconfirmed Plan")
+						}
+						question = planRecoveryQuestionID(t, e.Request)
+						continueWithoutPlan(question)
+					case core.RuntimeEventElicitationResolved:
+						if question == "" || e.ElicitationID != question || e.Action != "accept" {
+							t.Fatalf("unexpected resolution %+v", e)
+						}
+						break recovery
+					case core.RuntimeEventConfigApplied, core.RuntimeEventStopped:
+						t.Fatalf("unexpected event during Plan recovery: %+v", e)
+					default:
+					}
+				}
+				dispatch()
+				wait("live-prompt")
+				runtimeRelayMust(t, os.Truncate(log, 0))
 			}
 			runtime.stop(t)
 			m := core.MaterializedSession{AppliedEventDigest: core.RelayEventGenesisDigest}
@@ -211,7 +280,6 @@ def all_options():`).Replace(source)
 			journal = t.TempDir()
 			runtimeRelayWriteSeed(t, journal, seed)
 			relay = sessionConfigOpenRelay(t, journal)
-			config := core.WorkerLaunchConfig{Harness: spec.Harness}
 			start := func(bridge string) {
 				t.Helper()
 				boot := acceptedConfigForBoot(&config, relay, nil)
@@ -219,12 +287,6 @@ def all_options():`).Replace(source)
 				spec.RestorePlan = boot.restorePlan
 				spec.Args = []string{sessionConfigScript(t, root, "restored.py", bridge)}
 				runtime = acpFeaturesStart(spec)
-			}
-			next := func() core.RuntimeEvent {
-				t.Helper()
-				event := sessionConfigNext(t, runtime.events)
-				runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
-				return event
 			}
 			freshOpen := func(bridge, wantWarning string) {
 				t.Helper()
@@ -274,13 +336,7 @@ def all_options():`).Replace(source)
 									}
 								}
 							}
-							claims, err := relay.ClaimPendingCommands(true)
-							runtimeRelayMust(t, err)
-							if len(claims) != 0 {
-								runtime.stop(t)
-								t.Fatalf("claimed %s outside Plan after %s", claims[0].CommandID, warning)
-							}
-							sessionConfigAnswerRecovery(t, runtime.commands, question, planRecoveryChoice("continue"))
+							continueWithoutPlan(question)
 							continue
 						}
 						dispatch()
@@ -883,6 +939,101 @@ func TestPlanAtBootWithoutNativeContinuity(t *testing.T) {
 				},
 			}
 			check(t, relay, launch)
+		})
+	}
+}
+
+func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
+	for _, tc := range []struct {
+		harness core.HarnessKind
+		want    string
+	}{
+		{core.HarnessKindClaude, "auto"},
+		{core.HarnessKindCodex, "default"},
+	} {
+		t.Run(string(tc.harness), func(t *testing.T) {
+			root := t.TempDir()
+			log := filepath.Join(root, "prompt-mode")
+			// Refuse the first exit so the same question must remain answerable.
+			source := strings.NewReplacer(
+				"__RESUME_PLAN__", "True", "__REFUSE_AUTO__", "True",
+				"value == 'auto' and REFUSE_AUTO:", "value != 'plan' and REFUSE_AUTO:\n            REFUSE_AUTO = value != 'default'",
+				"Cannot set permission mode to auto", "Cannot leave Plan",
+				"elif method == 'session/prompt':", fmt.Sprintf(`elif method == 'session/prompt':
+        with open(%q,'a') as f: print(mode,file=f)`, log),
+			).Replace(sessionConfigClaudeModeSource)
+			if tc.harness == core.HarnessKindCodex {
+				source = codexPlanSource(source)
+			}
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			config := core.WorkerLaunchConfig{Harness: tc.harness}
+			runtimeRelayMust(t, relay.AdoptLaunch(&config))
+			sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(core.AskPlan)})
+			boot := acceptedConfigForBoot(&config, relay, sessionConfigString("native"))
+			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "continue.py", source), boot.AcceptedSessionConfig)
+			spec.Harness, spec.RestorePlan = tc.harness, boot.restorePlan
+			if _, refusal, err := relay.submitCommand("queued-prompt", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued-prompt")}}); err != nil || refusal != nil {
+				t.Fatalf("submit: %v %v", err, refusal)
+			}
+			runtime := acpFeaturesStart(spec)
+			defer runtime.stop(t)
+			inFlight := map[string]core.RelayCommand{}
+			question := ""
+			key := tc.harness.PlanSelectorKey()
+			for {
+				event := sessionConfigNext(t, runtime.events)
+				runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
+				switch e := event.(type) {
+				case core.RuntimeEventSessionStarted:
+					if !e.Resumed || e.Plan != core.AskPlan {
+						t.Fatalf("unexpected open: %+v", e)
+					}
+				case core.RuntimeEventElicitationRequested:
+					question = planRecoveryQuestionID(t, e.Request)
+				case core.RuntimeEventSessionConfigured:
+					if question == "" || relay.snapshot.Config[key] != "plan" {
+						t.Fatalf("expected recovery in Plan, got %q %+v", question, relay.snapshot.Config)
+					}
+					answer := planRecoveryChoice("continue")
+					resolved := make(chan error, 1)
+					sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: answer, Resolved: resolved})
+					select {
+					case err := <-resolved:
+						if err == nil {
+							t.Fatal("accepted Continue despite bridge refusal")
+						}
+					case <-time.After(10 * time.Second):
+						t.Fatal("no recovery response")
+					}
+					claims, err := relay.ClaimPendingCommands(true)
+					runtimeRelayMust(t, err)
+					if len(claims) != 0 || relay.savedPlan(tc.harness) != core.AskPlan {
+						t.Fatalf("refusal released recovery: %+v", claims)
+					}
+					sessionConfigAnswerRecovery(t, runtime.commands, question, answer)
+				case core.RuntimeEventElicitationResolved:
+					if e.ElicitationID != question || e.Action != "accept" || relay.savedPlan(tc.harness) != "" {
+						t.Fatalf("unexpected resolution %+v, config %+v", e, relay.snapshot.Config)
+					}
+					claims, err := relay.ClaimPendingCommands(true)
+					runtimeRelayMust(t, err)
+					if len(claims) != 1 || claims[0].CommandID != "queued-prompt" {
+						t.Fatalf("claims after Continue: %+v", claims)
+					}
+					inFlight["queued-prompt"] = claims[0].Command
+					sendTestCommand(runtime.commands, acpCommand(&claims[0]))
+				case core.RuntimeEventPromptFinished:
+					got, err := os.ReadFile(log)
+					runtimeRelayMust(t, err)
+					if strings.TrimSpace(string(got)) != tc.want {
+						t.Fatalf("prompt mode %q, want %q", got, tc.want)
+					}
+					return
+				case core.RuntimeEventStopped, core.RuntimeEventCommandRejected:
+					t.Fatalf("unexpected event: %+v", event)
+				default:
+				}
+			}
 		})
 	}
 }

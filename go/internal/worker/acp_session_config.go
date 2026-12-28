@@ -315,6 +315,11 @@ func setSessionConfig(
 		return "", errors.New(core.MissingConfigSelectorRefusal(&harness, key))
 	}
 	optionID := option.ID
+	if harness.IsPlanSelection(key, value) {
+		// A generic selector may accept a substitute. Entering Plan must
+		// meet the same confirmation rules as restoring it at startup.
+		return selectConfirmed(ctx, connection, sessionID, harness, optionID, "Plan mode", value, options)
+	}
 	previous, hasPrevious := selectorCurrentValue(option)
 	sent := value
 	if isResolved {

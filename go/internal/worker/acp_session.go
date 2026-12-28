@@ -972,7 +972,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 				return nil, err
 			}
 		} else {
-			err = applyPlanControl(ctx, connection, sessionID, harness, &configOptions, modes, control)
+			_, err = applyPlanControl(ctx, connection, sessionID, harness, &configOptions, modes, control)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -1484,27 +1484,11 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestSetConfig:
 		return nil, false, s.setConfig(request)
 	case CommandRequestRestoreExecutionMode:
-		warning, hasWarning, err := leavePlanForPolicy(ctx, connection, s.sessionID, spec.Harness, s.enforcement, &s.configOptions, s.modes)
-		var value *string
-		if err == nil {
-			if value = currentSessionMode(s.configOptions, s.modes); value == nil {
-				err = errors.New("the policy mode was not reported")
-			}
+		refusal, err := s.restoreExecutionMode(request.RequestID)
+		if refusal != nil {
+			return nil, false, s.reject(core.OutcomeReasonCommandFailed, request.RequestID, "restore execution mode: "+refusal.Error())
 		}
-		if err != nil {
-			return nil, false, s.reject(core.OutcomeReasonCommandFailed, request.RequestID, "restore execution mode: "+err.Error())
-		}
-		if hasWarning {
-			if err := s.emit(core.RuntimeWarningOf(warning)); err != nil {
-				return nil, true, err
-			}
-		}
-		if err := s.sessionModesConfigured(); err != nil {
-			return nil, true, err
-		}
-		return nil, false, s.emit(core.RuntimeEventConfigApplied{
-			RequestID: request.RequestID, Key: "mode", Value: *value, ConfigOptions: cloneConfigOptions(s.configOptions),
-		})
+		return nil, err != nil, err
 	case CommandRequestSetSessionMode:
 		return nil, false, s.setSessionMode(request)
 	case CommandRequestCancelTurnFor:
@@ -1586,15 +1570,14 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	panic(fmt.Sprintf("unknown command request %T", request))
 }
 
-func applyPlanControl(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, control core.PlanControl) error {
+func applyPlanControl(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, control core.PlanControl) (string, error) {
 	switch plan := control.(type) {
 	case core.PlanControlSetConfig:
-		_, err := selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, options)
-		return err
+		return selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, options)
 	case core.PlanControlSetSessionMode:
-		return applySessionMode(ctx, connection, sessionID, harness, modes, plan.ModeID)
+		return plan.ModeID, applySessionMode(ctx, connection, sessionID, harness, modes, plan.ModeID)
 	case core.PlanControlRestoreExecutionMode:
-		return errors.New("the harness offered no control that enters Plan")
+		return "", errors.New("the harness offered no control that enters Plan")
 	}
 	panic("unknown Plan control")
 }
@@ -1642,6 +1625,70 @@ func (s *servedSession) askPlanRecovery() error {
 	return s.emit(core.RuntimeEventElicitationRequested{Request: request, Words: words})
 }
 
+// restoreExecutionMode serves both a live Plan exit and a recovery answer.
+// A refusal keeps the session usable. A publication error ends the bridge.
+func (s *servedSession) restoreExecutionMode(requestID string) (refusal, err error) {
+	options, modes := s.configOptions, cloneModes(s.modes)
+	warning, hasWarning, err := leavePlanForPolicy(s.ctx, s.connection, s.sessionID, s.spec.Harness, s.enforcement, &options, modes)
+	if err != nil {
+		return err, nil
+	}
+	value := currentSessionMode(options, modes)
+	if value == nil || *value == s.spec.Harness.PlanModeID() {
+		return errors.New("the policy mode was not reported"), nil
+	}
+	s.configOptions, s.modes = options, modes
+	if hasWarning {
+		if err := s.emit(core.RuntimeWarningOf(warning)); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.sessionModesConfigured(); err != nil {
+		return nil, err
+	}
+	return nil, s.emit(core.RuntimeEventConfigApplied{
+		RequestID: requestID, Key: "mode", Value: *value, ConfigOptions: cloneConfigOptions(s.configOptions),
+	})
+}
+
+func (s *servedSession) recoverPlan(enter bool) (refusal, err error) {
+	harness := s.spec.Harness
+	if !enter {
+		// Codex's permission mode is independent of collaboration_mode.
+		current := currentSessionMode(s.configOptions, s.modes)
+		if key := harness.PlanSelectorKey(); key != "mode" {
+			current = core.ConfigCurrentValue(s.configOptions, key)
+		}
+		if current == nil || *current != harness.PlanModeID() {
+			return nil, nil
+		}
+	}
+	facts := core.AcpSessionFactsFromOperational(harness, nil, s.configOptions, s.modes)
+	control, err := facts.PlanControl(enter)
+	if err != nil {
+		return err, nil
+	}
+	if _, policy := control.(core.PlanControlRestoreExecutionMode); policy {
+		return s.restoreExecutionMode("")
+	}
+	// Keep the last confirmed state on refusal, so a second answer cannot
+	// mistake a missing selector in a failed reply for an exit from Plan.
+	options := s.configOptions
+	value, err := applyPlanControl(s.ctx, s.connection, s.sessionID, harness, &options, s.modes, control)
+	if err != nil {
+		return err, nil
+	}
+	s.configOptions = options
+	if _, changed := control.(core.PlanControlSetSessionMode); changed {
+		if err := s.sessionModesConfigured(); err != nil {
+			return nil, err
+		}
+	}
+	return nil, s.emit(core.RuntimeEventConfigApplied{
+		Key: harness.PlanSelectorKey(), Value: value, ConfigOptions: cloneConfigOptions(s.configOptions),
+	})
+}
+
 // resolveIdle answers a recovery question or a harness form while no prompt runs.
 func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (error, error) {
 	if question := s.planRecovery; question != nil && question.ID == request.ElicitationID {
@@ -1652,30 +1699,12 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 		if response.Action != core.ElicitationResponseAccept {
 			return errors.New(question.Message), nil
 		}
-		switch response.Content["action"] {
-		case core.ElicitationValueString("retry"):
-			harness := s.spec.Harness
-			facts := core.AcpSessionFactsFromOperational(harness, nil, s.configOptions, s.modes)
-			control, err := facts.PlanControl(true)
-			if err != nil {
-				return err, nil
+		action := response.Content["action"]
+		switch action {
+		case core.ElicitationValueString("retry"), core.ElicitationValueString("continue"):
+			if refusal, err := s.recoverPlan(action == core.ElicitationValueString("retry")); refusal != nil || err != nil {
+				return refusal, err
 			}
-			if err := applyPlanControl(s.ctx, s.connection, s.sessionID, harness, &s.configOptions, s.modes, control); err != nil {
-				return err, nil
-			}
-			if _, changed := control.(core.PlanControlSetSessionMode); changed {
-				if err := s.sessionModesConfigured(); err != nil {
-					return nil, err
-				}
-			}
-			if err := s.emit(core.RuntimeEventConfigApplied{
-				Key:           harness.PlanSelectorKey(),
-				Value:         harness.PlanModeID(),
-				ConfigOptions: cloneConfigOptions(s.configOptions),
-			}); err != nil {
-				return nil, err
-			}
-		case core.ElicitationValueString("continue"):
 		default:
 			return errors.New(question.Message), nil
 		}
@@ -1760,7 +1789,13 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 			RequestID: request.RequestID, Key: key, Value: applied, ConfigOptions: cloneConfigOptions(s.configOptions),
 		})
 	}
-	if modelChange {
+	var mismatch *unconfirmedSelection
+	if errors.As(err, &mismatch) {
+		// Publish the returned catalogue without completing the command.
+		if err := s.sessionConfigured(); err != nil {
+			return err
+		}
+	} else if modelChange {
 		if err := reconcileExecutionPolicy(s.ctx, s.connection, s.sessionID, spec.Harness, s.enforcement,
 			&s.configOptions, s.modes, s.events); err != nil {
 			return err
