@@ -17,18 +17,25 @@ type dshPackages struct {
 }
 
 func (p dshPackages) stageBundles(sdkSource string) error {
-	data, err := readDshFile(p.source, filepath.Join(sdkSource, "package.json"))
-	if err != nil || data == nil {
-		return err
-	}
 	var manifest struct {
 		Dsh struct{ Profile struct{ Bundles []string } }
 	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return fmt.Errorf("read DSH sdk package.json: %w", err)
-	}
-	if err := p.destination.write("package.json", data); err != nil {
-		return err
+	for _, name := range core.DshSdkMetadataFiles() {
+		data, err := readDshFile(p.source, filepath.Join(sdkSource, name))
+		if err != nil {
+			return err
+		}
+		if data == nil {
+			continue
+		}
+		if name == "package.json" {
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				return fmt.Errorf("read DSH sdk package.json: %w", err)
+			}
+		}
+		if err := p.destination.write(name, data); err != nil {
+			return err
+		}
 	}
 	for _, name := range manifest.Dsh.Profile.Bundles {
 		if err := p.stageInsert(name); err != nil {

@@ -632,6 +632,12 @@ const DshHomeDirectory = "dsh-home"
 // DshSdkDirectory holds the SDK profile relative to a DSH home.
 const DshSdkDirectory = "profiles/sdk"
 
+// DshSdkMetadataFiles are independent SDK inputs. A compatibility grant
+// can exist before DSH creates a package manifest.
+func DshSdkMetadataFiles() []string {
+	return []string{"package.json", "compatibility.json"}
+}
+
 // DshSdkPatchFile is the person's patch of DSH's `sdk` profile, which dsh-acp
 // runs, relative to a DSH home. StagedUserPath is where a session's staged
 // home holds it, and DshSdkPatchSource which file of a profile home it is.

@@ -110,18 +110,33 @@ func TestDshProfileRejectsUnsafeInstalledPackage(t *testing.T) {
 	}
 }
 
+func TestDshStagesCompatibilityGrantsWithoutAManifest(t *testing.T) {
+	home := t.TempDir()
+	const grants = `{"mine@1.0.0":["0.2.2-rc.5"]}`
+	writeFixture(t, filepath.Join(home, core.DshSdkDirectory, "compatibility.json"), []byte(grants))
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFixture(t, filepath.Join(sdk, "compatibility.json")); got != grants {
+		t.Fatalf("staged grants = %q", got)
+	}
+}
+
 func TestDshProfileTakesPackagesFromTheSelectedLegacySDK(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte("[]"))
 	legacy := filepath.Join(home, core.DshHomeDirectory, core.DshSdkDirectory)
 	writeFixture(t, filepath.Join(legacy, core.DshHomePatchFile), []byte("- insert: [{name: mine}]"))
+	writeFixture(t, filepath.Join(home, core.DshSdkDirectory, "compatibility.json"), []byte(`{"mine@2.0.0":["0.2.2-rc.5"]}`))
+	writeFixture(t, filepath.Join(legacy, "compatibility.json"), []byte(`{"mine@1.0.0":["0.2.2-rc.5"]}`))
 	writeFixture(t, filepath.Join(legacy, "package.json"), []byte(`{"dependencies":{"mine":"*"}}`))
 	writeFixture(t, filepath.Join(legacy, "node_modules/mine/package.json"), []byte(`{"name":"mine"}`))
 	sdk, err := stageDshPackageFixture(t, home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"package.json", "node_modules/mine/package.json"} {
+	for _, path := range []string{"package.json", "compatibility.json", "node_modules/mine/package.json"} {
 		if readFixture(t, filepath.Join(sdk, path)) != readFixture(t, filepath.Join(legacy, path)) {
 			t.Errorf("legacy SDK lost %s", path)
 		}

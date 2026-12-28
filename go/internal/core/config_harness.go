@@ -1324,7 +1324,14 @@ func (k HarnessKind) CatalogInputPaths() []string {
 	case HarnessKindAntigravity:
 		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
 	case HarnessKindDsh:
-		return slices.Concat(dshSdkPatchSources[:], []string{DshHomePatchFile, DshSdkDirectory + "/package.json", DshHomeDirectory + "/" + DshSdkDirectory + "/package.json", k.AgentInstructionsFile()})
+		paths := slices.Clone(dshSdkPatchSources[:])
+		for _, patch := range dshSdkPatchSources {
+			dir := strings.TrimSuffix(patch, DshHomePatchFile)
+			for _, name := range DshSdkMetadataFiles() {
+				paths = append(paths, dir+name)
+			}
+		}
+		return append(paths, DshHomePatchFile, k.AgentInstructionsFile())
 	case HarnessKindMcode:
 		return []string{}
 	case HarnessKindVibe:
