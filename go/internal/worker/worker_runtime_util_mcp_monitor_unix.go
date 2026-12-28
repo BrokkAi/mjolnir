@@ -8,41 +8,54 @@ package worker
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func monitorProcess(command *exec.Cmd, group userShellTree) (wait func() error, closeGroup func(stopping bool)) {
-	return monitorExit(func() error {
-		return core.WaitForExitWithoutReaping(command.Process.Pid)
-	}, command.Wait, group.Close)
+	return monitorExit(command, group.Close, core.WaitForExitWithoutReaping)
 }
 
-// monitorExit lets cancellation and observed exit share one group signal.
-// If observation fails, only an explicit stop may signal while we wait.
-// Once reaped, the leader no longer reserves the group ID.
-func monitorExit(observe, reap func() error, stop func()) (wait func() error, closeGroup func(stopping bool)) {
-	var mu sync.Mutex
-	closeGroup = func(stopping bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		if stopping && stop != nil {
-			stop()
+// Cancellation and natural exit share one group signal. Both must finish
+// signalling before Wait releases the leader's process group ID.
+func monitorExit(command *exec.Cmd, closeGroup func(), observe func(int) error) (func() error, func(bool)) {
+	stopped := make(chan struct{})
+	stop := sync.OnceFunc(func() {
+		closeGroup()
+		close(stopped)
+	})
+	wait := func() error {
+		pid := command.Process.Pid
+		if err := observe(pid); err != nil {
+			slog.Warn("monitor exit watch failed, polling process state", "pid", pid, "error", err)
+			pollMonitorExit(uint32(pid), stopped)
 		}
-		stop = nil
+		stop()
+		return command.Wait()
 	}
-	wait = func() error {
-		if observe() == nil {
-			closeGroup(true)
+	return wait, func(bool) { stop() }
+}
+
+// A failed lookup cannot prove exit. Only a zombie or an explicit stop
+// lets us proceed to reap without abandoning a running monitor's group.
+func pollMonitorExit(pid uint32, stopped <-chan struct{}) {
+	tick := time.NewTicker(workerStopPollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stopped:
+			return
+		case <-tick.C:
+			if entry, found, err := processTableLookup(pid); err == nil && found && entry.zombie {
+				return
+			}
 		}
-		err := reap()
-		closeGroup(false)
-		return err
 	}
-	return wait, closeGroup
 }
 
 // utilMCPMonitorCommand retains the Unix monitor shell.
