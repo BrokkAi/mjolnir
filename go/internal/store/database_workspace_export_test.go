@@ -74,6 +74,10 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
  INSERT INTO history_sessions(session_id,source,tool) VALUES('history','mjolnir','codex');
  INSERT INTO history_messages(id,session_id,item_key,sort_pos,role,text) VALUES(75,'history','message',2,'user','recorded sample');
  INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status) VALUES('action','history',75,'call','completed');
+ INSERT INTO role_assignment_changes VALUES(51,0,'global');
+ INSERT INTO workspace_layouts VALUES('default','layout');
+ INSERT INTO workspace_pane_sizes VALUES('default','standard','standard','standard');
+ INSERT INTO session_unfinished_turns VALUES('a','stale');
  INSERT INTO api_events VALUES(12,'a',0,'{}'),(29,'other',0,'{}');
  INSERT INTO startup_steps(sequence,session_id,command_id,step_json) VALUES(3,'a','cmd','{}'),(36,'other','next','{}');
  INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,owner_pid,saved_at,text) VALUES('draft','keep','a','test',123,'2026-12-28T00:00:00Z','draft');
@@ -134,6 +138,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 		t.Fatal(blobToPath(archive))
 	}
 	assertRows(d, 3, "activity_feed_entries")
+	assertRows(d, 0, "sqlite_sequence WHERE name='role_assignment_changes' AND seq=51")
 	activity, err := loadActivityState(d)
 	if err != nil {
 		t.Fatal(err)
@@ -144,13 +149,15 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 	if err := PurgeExportedWorkspace(l.Database(), p); err != nil {
 		t.Fatal(err)
 	}
-	assertRows(c, 0, "history_sessions", "session_keep_s3",
+	assertRows(c, 0, "session_unfinished_turns", "history_sessions", "session_keep_s3",
 		"history_messages_fts WHERE history_messages_fts MATCH 'recorded'",
 		"prompt_history_text WHERE prompt_history_text MATCH 'drawn'",
 		"environments",
 		"decision_cards",
 		"client_session_state")
 	assertRows(c, 1, "workspaces WHERE workspace_id='default'",
+		"workspace_layouts WHERE workspace_id='default' AND layout='layout'",
+		"workspace_pane_sizes WHERE workspace_id='default'",
 		"sessions WHERE session_id='other'",
 		"session_contexts",
 		"activity_feed_entries WHERE seq=7",
@@ -181,21 +188,22 @@ func TestWorkspaceExportBlockers(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"running":     "UPDATE sessions SET state='running' WHERE session_id='a'",
-		"parked":      "UPDATE sessions SET state='parked' WHERE session_id='a'",
-		"error":       "UPDATE sessions SET state='error' WHERE session_id='a'",
-		"target":      "INSERT INTO session_targets(session_id,kind) VALUES('a','local')",
-		"lost":        "UPDATE sessions SET state='lost' WHERE session_id='a'; INSERT INTO session_targets(session_id,kind) VALUES('a','local')",
-		"subagent":    "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES('a','other','id','{}')",
-		"accounting":  "INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES('other','a','task')",
-		"environment": "INSERT INTO environments VALUES('env','other',NULL,'reclaimed','{}'); INSERT INTO environment_bindings VALUES('a','env')",
-		"retiring":    "INSERT INTO environments VALUES('env','a',NULL,'retiring','{}')",
-		"draft":       "INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,saved_at,text) VALUES('d','default','other','test','now','draft')",
-		"collision":   "INSERT INTO client_session_state VALUES('c','default','a','draft','now'),('c','keep','a','other','now')",
-		"restart":     "INSERT INTO session_restart_intents(session_id,operation_id,phase,updated_at) VALUES('a','op','stopping','now')",
-		"worker":      "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES('a','op','{}','build','prepared')",
-		"move":        "",
-		"ec2":         `INSERT INTO ec2_host_replacements(target_name,replacement_id,old_operation,old_instance_id,region,account,phase,started_at,updated_at,placements_json,sessions_to_resume_json,resumed_sessions_json,reap_timestamps_json) VALUES('host','id','op','instance','region','account','fencing','now','now','[]','[{"session_id":"a"}]','{}','[]')`,
+		"running":      "UPDATE sessions SET state='running' WHERE session_id='a'",
+		"parked":       "UPDATE sessions SET state='parked' WHERE session_id='a'",
+		"error":        "UPDATE sessions SET state='error' WHERE session_id='a'",
+		"target":       "INSERT INTO session_targets(session_id,kind) VALUES('a','local')",
+		"lost":         "UPDATE sessions SET state='lost' WHERE session_id='a'; INSERT INTO session_targets(session_id,kind) VALUES('a','local')",
+		"subagent":     "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES('a','other','id','{}')",
+		"accounting":   "INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES('other','a','task')",
+		"environment":  "INSERT INTO environments VALUES('env','other',NULL,'reclaimed','{}'); INSERT INTO environment_bindings VALUES('a','env')",
+		"orphanWorker": "INSERT INTO environments VALUES('env','missing',NULL,'active','{}');INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,target_template_id) VALUES('lease','env','a','local','local')",
+		"retiring":     "INSERT INTO environments VALUES('env','a',NULL,'retiring','{}')",
+		"draft":        "INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,saved_at,text) VALUES('d','default','other','test','now','draft')",
+		"collision":    "INSERT INTO client_session_state VALUES('c','default','a','draft','now'),('c','keep','a','other','now')",
+		"restart":      "INSERT INTO session_restart_intents(session_id,operation_id,phase,updated_at) VALUES('a','op','stopping','now')",
+		"worker":       "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES('a','op','{}','build','prepared')",
+		"move":         "",
+		"ec2":          `INSERT INTO ec2_host_replacements(target_name,replacement_id,old_operation,old_instance_id,region,account,phase,started_at,updated_at,placements_json,sessions_to_resume_json,resumed_sessions_json,reap_timestamps_json) VALUES('host','id','op','instance','region','account','fencing','now','now','[]','[{"session_id":"a"}]','{}','[]')`,
 	}
 	for name, query := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -213,6 +221,8 @@ func TestWorkspaceExportBlockers(t *testing.T) {
 			}
 			if _, err := InspectWorkspaceExport(tx, l, "default", false); err == nil {
 				t.Fatal("accepted blocked export")
+			} else if name == "orphanWorker" && !strings.Contains(err.Error(), "environment still owned") {
+				t.Fatal(err)
 			} else if name == "move" && !strings.Contains(err.Error(), "pending move") {
 				t.Fatal(err)
 			}
@@ -290,4 +300,55 @@ func TestWorkspaceExportManagedArchiveReferences(t *testing.T) {
 	if err := PurgeExportedWorkspace(l.Database(), p); err == nil || !strings.Contains(err.Error(), "membership changed") {
 		t.Fatal(err)
 	}
+}
+
+func TestWorkspaceExportEmpty(t *testing.T) {
+	l := core.DataLayoutAt(t.TempDir())
+	c, err := openWritableCheckingFence(l.Database(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	missing := "missing"
+	checkMissing := func(selector *string, want string) {
+		t.Helper()
+		if _, err := ResolveWorkspaceExportTarget(l.Database(), selector); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %q, got %v", want, err)
+		}
+	}
+	checkMissing(nil, "no workspace exists to export")
+	checkMissing(&missing, `workspace "missing" not found; no workspaces exist`)
+	schemaTestExec(t, c, `INSERT INTO workspaces VALUES('empty','Empty','empty','now','now');
+ INSERT INTO detached_drafts(draft_id,workspace_id,source,saved_at,text) VALUES('draft','empty','test','now','draft');`)
+	checkMissing(&missing, `workspace "missing" not found; available workspaces: Empty (empty)`)
+	w, err := ResolveWorkspaceExportTarget(l.Database(), nil)
+	if err != nil || w.ID != "empty" {
+		t.Fatal(w, err)
+	}
+	p, err := InspectWorkspaceExport(c, l, w.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := core.DataLayoutAt(t.TempDir()).Database()
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenConnectionReadOnly(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var count int
+	schemaTestRow(t, d, "SELECT count(*) FROM detached_drafts WHERE workspace_id='empty' AND session_id IS NULL", nil, &count)
+	if count != 1 {
+		t.Fatal(count)
+	}
+	schemaTestRow(t, d, "SELECT count(*) FROM sqlite_sequence WHERE name IN ('api_events','startup_steps')", nil, &count)
+	if count != 0 {
+		t.Fatal(count)
+	}
+	if err := PurgeExportedWorkspace(l.Database(), p); err != nil {
+		t.Fatal(err)
+	}
+	checkMissing(nil, "no workspace exists to export")
 }

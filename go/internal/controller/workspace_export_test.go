@@ -1,0 +1,256 @@
+package controller
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"unicode/utf16"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+type exportTestDaemon struct {
+	events     string
+	cancel     context.CancelFunc
+	restartErr error
+}
+
+func (d *exportTestDaemon) DaemonConfiguredForContainer(context.Context) bool { return false }
+func (d *exportTestDaemon) AcquireStartGuard(_ context.Context, path string) (any, error) {
+	d.events += "guard "
+	return core.AcquireFileLockBlocking(path)
+}
+func (d *exportTestDaemon) StopInstanceHolding(context.Context, any, bool) (bool, error) {
+	d.events += "stop "
+	if d.cancel != nil {
+		d.cancel()
+	}
+	return true, nil
+}
+func (d *exportTestDaemon) ConnectOrStartHolding(ctx context.Context, g any) error {
+	if ctx.Err() != nil || g.(*core.FileLock).File() == nil {
+		return errors.New("lost guard or context")
+	}
+	d.events += "restart"
+	return d.restartErr
+}
+
+func exportTestCheck(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func exportTestSQL(t *testing.T, l core.DataLayout, q string, args ...any) {
+	t.Helper()
+	c, err := store.OpenConnectionReadWrite(l.Database())
+	exportTestCheck(t, err)
+	_, err = c.Exec(q, args...)
+	exportTestCheck(t, errors.Join(err, c.Close()))
+}
+func exportTestSetup(t *testing.T) (core.DataLayout, WorkspaceExportOptions) {
+	t.Helper()
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv(core.SessionIndexEnv, t.TempDir())
+	l := core.CurrentDataLayout()
+	exportTestCheck(t, store.InitializeEmptyStoreAt(l.Database()))
+	exportTestSQL(t, l, `INSERT INTO workspaces VALUES('keep','Keep','keep','2026-12-28T00:00:00Z','2026-12-28T00:00:00Z');
+ INSERT INTO session_contexts(session_id,bundle_id,workspace_id,created_at) VALUES ('a','project','default','2026-12-28T00:00:00Z'),('b','project','default','2026-12-28T00:00:00Z'),('other','project','keep','2026-12-28T00:00:00Z');
+ INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at)
+ SELECT session_id,'title','codex','codex','local','stopped','2026-12-28T00:00:00Z' FROM session_contexts;`)
+	dest := filepath.Join(t.TempDir(), "dest")
+	id := "default"
+	return l, WorkspaceExportOptions{Workspace: &id, DestDataDir: &dest, Remove: true}
+}
+func exportTestBlob(path string) []byte {
+	if runtime.GOOS != "windows" {
+		return []byte(path)
+	}
+	var blob []byte
+	for _, unit := range utf16.Encode([]rune(path)) {
+		blob = binary.LittleEndian.AppendUint16(blob, unit)
+	}
+	return blob
+}
+
+func TestExportWorkspaceRemove(t *testing.T) {
+	l, o := exportTestSetup(t)
+	dst := core.DataLayoutAt(*o.DestDataDir)
+	data := []byte("sample")
+	hash := store.MirrorManifestSHA256(data)
+	managed := "a-3-archive-" + strings.Repeat("f", 32) + ".hel.zip"
+	ext := filepath.Join(t.TempDir(), "archive.zip")
+	detail := filepath.Join(l.ToolDetailsDir(), "a.mjtd")
+	other := filepath.Join(l.ToolDetailsDir(), "other.mjtd")
+	archive := filepath.Join(l.SessionsDir(), managed)
+	live := filepath.Join(l.SessionMirrorBuildDir("a", "live"), "file")
+	for _, path := range []string{other, archive, ext, live} {
+		exportTestCheck(t, core.AtomicWrite(path, data))
+	}
+	body, err := json.Marshal(core.TranscriptBodySystem{Text: "tool details"})
+	exportTestCheck(t, err)
+	frame, err := store.AppendToolDetail(l.Root(), "a", "spill", string(body))
+	exportTestCheck(t, err)
+	exportTestSQL(t, l, "INSERT INTO materialized_sessions(session_id) VALUES('a')")
+	exportTestSQL(t, l, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len) VALUES('a','spill',1,0,0,'{}',?,?)", frame.Offset, frame.Len)
+	exportTestSQL(t, l, `INSERT INTO session_checkpoints VALUES('a',?,?,'2026-12-28T00:00:00Z',3),('b',?,?,'2026-12-28T00:00:00Z',4)`, exportTestBlob(managed), hash, exportTestBlob(ext), hash)
+	m := checkpoint.Manifest{Git: core.GitCaptureCaptured{}, Files: []checkpoint.ManifestFile{{Path: "file", Storage: "live/file", SyncType: core.SyncTypeWholeFile, Len: uint64(len(data)), Sha256: &hash}}}
+	shared := m.Files[0]
+	shared.Path = "second"
+	m.Files = append(m.Files, shared)
+	raw, err := json.Marshal(m)
+	exportTestCheck(t, err)
+	exportTestCheck(t, core.AtomicWrite(filepath.Join(l.SessionMirrorBuildDir("a", "build"), "manifest.json"), raw))
+	exportTestSQL(t, l, `INSERT INTO session_mirrors VALUES('a',1,1,'2026-12-28T00:00:00Z','build','',?)`, store.MirrorManifestSHA256(raw))
+	a, err := core.AttachmentStoreControllerAt(l, "a")
+	exportTestCheck(t, err)
+	ref, err := core.NewFileAttachmentRef(data, "note.txt", "text/plain")
+	exportTestCheck(t, err)
+	exportTestCheck(t, a.InstallFile(&ref, data))
+	daemon := &exportTestDaemon{}
+	exportTestCheck(t, core.AtomicWrite(ext, []byte("bad")))
+	if _, err = ExportWorkspace(t.Context(), o, daemon); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("corrupt archive: %v", err)
+	}
+	exportTestCheck(t, core.AtomicWrite(ext, data))
+	daemon.events = ""
+	r, err := ExportWorkspace(t.Context(), o, daemon)
+	exportTestCheck(t, err)
+	if !r.RemovedFromSource || r.WorkspaceRemoved || !r.SourceDaemonRestarted || len(r.CleanupWarnings) > 0 || r.ToolDetailFiles != 1 || r.CheckpointArchives != 2 || r.AttachmentSessions != 1 || r.MirrorSessions != 1 || daemon.events != "guard stop restart" {
+		t.Fatalf("%+v %s", r, daemon.events)
+	}
+	for _, path := range []string{detail, archive, live, dst.InstanceIdentity(), filepath.Join(dst.Root(), "config.toml"), dst.SessionAttachmentsDir("a") + ".deleted"} {
+		exportTestCheck(t, exportAbsent(path))
+	}
+	_, err = os.Stat(l.SessionAttachmentsDir("a") + ".deleted")
+	exportTestCheck(t, err)
+	exportTestCheck(t, checkpoint.ValidatePublishedFiles(dst.SessionMirrorBuildDir("a", ""), &m))
+	b, err := core.AttachmentStoreControllerAt(dst, "a")
+	exportTestCheck(t, err)
+	got, err := b.ReadFile(&ref)
+	exportTestCheck(t, err)
+	if string(got) != string(data) {
+		t.Fatal("wrong attachment")
+	}
+	p, err := inspectExport(l, "keep", false)
+	exportTestCheck(t, err)
+	if strings.Join(p.SessionIDs, ",") != "other" {
+		t.Fatal(p)
+	}
+	p, err = inspectExport(dst, "default", false)
+	exportTestCheck(t, err)
+	if len(p.Checkpoints) != 2 || !p.Checkpoints[1].Managed || store.ParseManagedCheckpointArchiveName(filepath.Base(p.Checkpoints[1].Path)) == nil {
+		t.Fatal(p.Checkpoints)
+	}
+	_, err = store.ReadToolDetail(dst.Root(), "a", "spill", frame.Offset, frame.Len)
+	exportTestCheck(t, err)
+	for _, path := range []string{ext, other, filepath.Join(dst.SessionsDir(), managed), p.Checkpoints[1].Path} {
+		digest, e := core.FileSHA256(path)
+		if e != nil || digest != hash {
+			t.Fatalf("%s: %s %v", path, digest, e)
+		}
+	}
+}
+
+func TestExportWorkspaceRestart(t *testing.T) {
+	l, o := exportTestSetup(t)
+	d := &exportTestDaemon{}
+	exportTestSQL(t, l, "UPDATE sessions SET state='running' WHERE session_id='a'")
+	if _, err := ExportWorkspace(t.Context(), o, d); err == nil || d.events != "" {
+		t.Fatalf("active: %v %s", err, d.events)
+	}
+	exportTestSQL(t, l, `UPDATE sessions SET state='stopped';
+ INSERT INTO materialized_sessions(session_id) VALUES('a');
+ INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len) VALUES('a','spill',1,0,0,'{}',10,35)`)
+	exportTestCheck(t, core.AtomicWrite(filepath.Join(l.ToolDetailsDir(), "a.mjtd"), []byte("short")))
+	if _, err := ExportWorkspace(t.Context(), o, d); err == nil || !strings.Contains(err.Error(), "truncated") || d.events != "guard stop restart" {
+		t.Fatalf("short: %v %s", err, d.events)
+	}
+	exportTestCheck(t, exportAbsent(*o.DestDataDir))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d = &exportTestDaemon{cancel: cancel}
+	if _, err := ExportWorkspace(ctx, o, d); !errors.Is(err, context.Canceled) || d.events != "guard stop restart" {
+		t.Fatalf("cancel: %v %s", err, d.events)
+	}
+}
+
+func TestExportWorkspaceCollisions(t *testing.T) {
+	l, o := exportTestSetup(t)
+	d := &exportTestDaemon{}
+	existing := core.DataLayoutAt(t.TempDir())
+	exportTestCheck(t, core.AtomicWrite(existing.Database(), []byte("old")))
+	busy := core.DataLayoutAt(t.TempDir())
+	lock, err := core.AcquireFileLockBlocking(busy.DaemonStartLock())
+	exportTestCheck(t, err)
+	defer lock.Drop()
+	for _, path := range []string{existing.Root(), busy.Root(), l.Root(), filepath.Dir(l.Root())} {
+		o.DestDataDir = &path
+		if _, err = ExportWorkspace(t.Context(), o, d); err == nil || d.events != "" {
+			t.Fatalf("collision %s: %v %s", path, err, d.events)
+		}
+	}
+	nested := filepath.Join(l.Root(), "instances", "new")
+	o.DestDataDir = &nested
+	o.Remove = false
+	d.restartErr = errors.New("restart failed")
+	r, err := ExportWorkspace(t.Context(), o, d)
+	if !errors.Is(err, d.restartErr) || r == nil || r.SourceDaemonRestarted {
+		t.Fatalf("nested export: %+v %v", r, err)
+	}
+}
+
+func TestExportWorkspaceReconcile(t *testing.T) {
+	l, o := exportTestSetup(t)
+	for _, id := range []string{"a", "gone"} {
+		name := id + ".mjtd"
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(l.ToolDetailsDir(), name), []byte("sample")))
+		data, err := json.Marshal(exportCleanup{SessionIDs: []string{id}, ToolDetails: []string{name}})
+		exportTestCheck(t, err)
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(l.Root(), exportCleanupPrefix+id+".json"), data))
+	}
+	o.Remove = false
+	_, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	exportTestCheck(t, exportAbsent(filepath.Join(l.ToolDetailsDir(), "gone.mjtd")))
+	_, err = os.Stat(filepath.Join(l.ToolDetailsDir(), "a.mjtd"))
+	exportTestCheck(t, err)
+	for _, id := range []string{"a", "gone"} {
+		exportTestCheck(t, exportAbsent(filepath.Join(l.Root(), exportCleanupPrefix+id+".json")))
+	}
+}
+
+func TestExportWorkspaceCleanupReferencedArchive(t *testing.T) {
+	l, o := exportTestSetup(t)
+	name := "gone-1-archive-" + strings.Repeat("a", 32) + ".hel.zip"
+	archive := filepath.Join(l.SessionsDir(), name)
+	exportTestCheck(t, core.AtomicWrite(archive, []byte("checkpoint")))
+	intent := filepath.Join(l.Root(), exportCleanupPrefix+"gone.json")
+	data, err := json.Marshal(exportCleanup{SessionIDs: []string{"gone"}, ManagedArchives: []string{name}})
+	exportTestCheck(t, err)
+	exportTestCheck(t, core.AtomicWrite(intent, data))
+	exportTestSQL(t, l, `INSERT INTO session_checkpoints VALUES('other',?,lower(hex(zeroblob(32))),'2026-12-28T00:00:00Z',1)`, exportTestBlob(name))
+	o.Remove = false
+	if _, err = ExportWorkspace(t.Context(), o, &exportTestDaemon{}); err == nil || !strings.Contains(err.Error(), "still referenced") {
+		t.Fatalf("expected surviving checkpoint reference, got %v", err)
+	}
+	for _, path := range []string{intent, archive} {
+		_, err = os.Stat(path)
+		exportTestCheck(t, err)
+	}
+	exportTestSQL(t, l, "DELETE FROM session_checkpoints WHERE session_id='other'")
+	_, err = ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	for _, path := range []string{intent, archive} {
+		exportTestCheck(t, exportAbsent(path))
+	}
+}

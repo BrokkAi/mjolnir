@@ -82,7 +82,8 @@ func ResolveWorkspaceExportTarget(path string, selector *string) (core.Workspace
 		id = *selector
 		_, key, _ = core.NormalizeWorkspaceName(id)
 	}
-	rows, err := c.Query(`SELECT workspace_id,name,created_at,last_opened_at,name_key FROM workspaces w WHERE ? OR workspace_id!='default' OR EXISTS(SELECT 1 FROM session_contexts WHERE workspace_id=w.workspace_id) ORDER BY name_key`, selector != nil)
+	rows, err := c.Query(`SELECT workspace_id,name,created_at,last_opened_at,name_key FROM workspaces w WHERE workspace_id!='default' OR workspace_id=? OR name_key=?
+ OR EXISTS(SELECT 1 FROM session_contexts WHERE workspace_id=w.workspace_id) ORDER BY name_key`, id, key)
 	if err != nil {
 		return zero, err
 	}
@@ -108,6 +109,15 @@ func ResolveWorkspaceExportTarget(path string, selector *string) (core.Workspace
 	}
 	if match.ID != "" && (selector != nil || len(names) == 1) {
 		return match, nil
+	}
+	if selector != nil {
+		if len(names) == 0 {
+			return zero, fmt.Errorf("workspace %q not found; no workspaces exist", id)
+		}
+		return zero, fmt.Errorf("workspace %q not found; available workspaces: %s", id, strings.Join(names, ", "))
+	}
+	if len(names) == 0 {
+		return zero, errors.New("no workspace exists to export")
 	}
 	return zero, fmt.Errorf("specify a workspace by name or ID; available workspaces: %s", strings.Join(names, ", "))
 }
@@ -169,7 +179,8 @@ var workspaceExportTablePolicies = []exportPolicy{
 	{"blocker", `session_create_intents session_restart_intents worker_restart_intents checkpoint_operations
         pending_retired_logins retained_move_sources`, "session_id" + selected},
 	{"blocker", "ec2_host_replacements", ""},
-	{"derived", "session_unfinished_turns subagent_report_marks tool_detail_pending", ""},
+	{"derived", "subagent_report_marks tool_detail_pending", ""},
+	{"sourcePurgeOnly", "session_unfinished_turns", "session_id" + selected},
 	{"sourcePurgeOnly", "project_discovery_changes host_snapshot_cache", "session_id" + selected},
 	{"sourcePurgeOnly", "push_episodes push_episode_counters push_entries", "session" + selected},
 	{"sourcePurgeOnly", "push_deliveries", "episode IN (SELECT identity FROM push_episodes WHERE session" + selected + ")"},
@@ -284,7 +295,7 @@ func (p *WorkspaceExportPlan) checkRelations(q Queryer) error {
 		return err
 	}
 	for _, table := range []string{"client_session_state", "client_read_frontiers", "detached_drafts"} {
-		if err := reject(table+" belongs to an unrelated session", "SELECT session_id FROM "+table+" WHERE workspace_id=?1 AND session_id NOT IN "+workspaceSessions); err != nil {
+		if err := reject(table+" belongs to an unrelated session", "SELECT session_id FROM "+table+" WHERE workspace_id=?1 AND session_id IS NOT NULL AND session_id NOT IN "+workspaceSessions); err != nil {
 			return err
 		}
 		if table != "detached_drafts" {
@@ -305,7 +316,11 @@ func (p *WorkspaceExportPlan) checkRelations(q Queryer) error {
 	for _, edge := range []struct{ table, session, env string }{
 		{"environment_bindings", "session_id", "environment_id"}, {"environment_workers", "worker_session_id", "environment_id"}, {"environment_reports", "child_session_id", "environment_id"}, {"session_moves", "session_id", "source_environment_id"}, {"retained_move_sources", "session_id", "environment_id"},
 	} {
-		edges = append(edges, "SELECT e.owner_session_id,t."+edge.session+" FROM environments e JOIN "+edge.table+" t ON e.environment_id=t."+edge.env)
+		link := " FROM environments e JOIN " + edge.table + " t ON e.environment_id=t." + edge.env
+		if err := reject("environment still owned", "SELECT t."+edge.session+link+" WHERE e.phase!='reclaimed' AND t."+edge.session+" IN "+workspaceSessions); err != nil {
+			return err
+		}
+		edges = append(edges, "SELECT e.owner_session_id,t."+edge.session+link)
 	}
 	return reject("cross-workspace relationship", `SELECT a||' in '||coalesce(x.workspace_id,'unknown workspace')||' links to '||b||' in '||y.workspace_id
  FROM (`+strings.Join(edges, " UNION ALL ")+`) LEFT JOIN session_contexts x ON x.session_id=a JOIN session_contexts y ON y.session_id=b
@@ -341,6 +356,32 @@ func (p *WorkspaceExportPlan) checkLegacy(q Queryer) error {
 		}
 	}
 	return nil
+}
+
+// ReferencedCheckpointArchiveNames maps each archive basename to one session
+// outside excludeSessionIDs that still references it. A nil exclusion scans all sessions.
+func ReferencedCheckpointArchiveNames(q Queryer, excludeSessionIDs map[string]bool) (map[string]string, error) {
+	refs := map[string]string{}
+	err := migrateQueryRows(q, `SELECT session_id,archive_path,1 FROM session_checkpoints UNION ALL
+ SELECT session_id,j.atom,0 FROM session_moves,json_tree(operation_json) j WHERE j.key='archive_path' AND j.type='text'
+ UNION ALL SELECT session_id,j.atom,0 FROM session_restart_intents,json_tree(handoff_json) j WHERE j.key='archive_path' AND j.type='text' `, nil, func(scan func(...any) error) error {
+		var id string
+		var raw []byte
+		var blob bool
+		if err := scan(&id, &raw, &blob); err != nil {
+			return err
+		}
+		path := string(raw)
+		if blob {
+			path = blobToPath(raw)
+		}
+		name := filepath.Base(filepath.Clean(path))
+		if !excludeSessionIDs[id] {
+			refs[name] = id
+		}
+		return nil
+	})
+	return refs, err
 }
 
 func (p *WorkspaceExportPlan) inventory(q Queryer, layout core.DataLayout, ids map[string]bool) error {
@@ -412,27 +453,14 @@ func (p *WorkspaceExportPlan) inventory(q Queryer, layout core.DataLayout, ids m
 		return err
 	}
 	if len(managed) > 0 {
-		err := migrateQueryRows(q, `SELECT session_id,archive_path,1 FROM session_checkpoints UNION ALL
- SELECT session_id,j.atom,0 FROM session_moves,json_tree(operation_json) j WHERE j.key='archive_path' AND j.type='text'
- UNION ALL SELECT session_id,j.atom,0 FROM session_restart_intents,json_tree(handoff_json) j WHERE j.key='archive_path' AND j.type='text' `, nil, func(scan func(...any) error) error {
-			var id string
-			var raw []byte
-			var blob bool
-			if err := scan(&id, &raw, &blob); err != nil {
-				return err
-			}
-			path := string(raw)
-			if blob {
-				path = blobToPath(raw)
-			}
-			name := filepath.Base(filepath.Clean(path))
-			if !ids[id] && managed[name] {
-				return fmt.Errorf("checkpoint %s referenced by unrelated session %s", name, id)
-			}
-			return nil
-		})
+		refs, err := ReferencedCheckpointArchiveNames(q, ids)
 		if err != nil {
 			return err
+		}
+		for name := range managed {
+			if id, ok := refs[name]; ok {
+				return fmt.Errorf("checkpoint %s referenced by unrelated session %s", name, id)
+			}
 		}
 	}
 	return migrateQueryRows(q, "SELECT seq,entry_json FROM activity_feed_entries", nil, func(scan func(...any) error) error {
@@ -485,6 +513,15 @@ func (p *WorkspaceExportPlan) prepare(tx *Transaction, prefix string) error {
 }
 
 func copyWorkspaceTable(tx *Transaction, table, where string) (int64, error) {
+	from := " FROM src." + table + " WHERE " + strings.ReplaceAll(where, "@", "src.")
+	var expected int64
+	if err := tx.QueryRow("SELECT count(*)" + from).Scan(&expected); err != nil {
+		return 0, err
+	}
+	// Even an empty INSERT SELECT creates a zero sqlite_sequence entry.
+	if expected == 0 {
+		return 0, nil
+	}
 	columns, err := schemaStrings(tx, `SELECT '"' || replace(name,'"','""') || '"' FROM pragma_table_xinfo(?, 'main') WHERE hidden=0 ORDER BY cid`, table)
 	if err != nil {
 		return 0, err
@@ -500,11 +537,6 @@ func copyWorkspaceTable(tx *Transaction, table, where string) (int64, error) {
 				columns[i] = "NULL"
 			}
 		}
-	}
-	from := " FROM src." + table + " WHERE " + strings.ReplaceAll(where, "@", "src.")
-	var expected int64
-	if err := tx.QueryRow("SELECT count(*)" + from).Scan(&expected); err != nil {
-		return 0, err
 	}
 	result, err := tx.Exec("INSERT INTO main." + table + " (" + names + ") SELECT " + strings.Join(columns, ",") + from)
 	if err != nil {
@@ -588,6 +620,7 @@ func (p *WorkspaceExportPlan) copyDatabase(c *Connection, source string, rewrite
 		return nil, err
 	}
 	stats := &WorkspaceExportDBStats{}
+	var copied []string
 	for _, group := range workspaceExportTablePolicies {
 		if group.kind == "sourcePurgeOnly" || group.kind == "blocker" || group.where == "" {
 			continue
@@ -596,6 +629,9 @@ func (p *WorkspaceExportPlan) copyDatabase(c *Connection, source string, rewrite
 			n, err := copyWorkspaceTable(tx, table, group.where)
 			if err != nil {
 				return nil, fmt.Errorf("copy %s: %w", table, err)
+			}
+			if n > 0 {
+				copied = append(copied, table)
 			}
 			stats.Rows += n
 		}
@@ -621,9 +657,10 @@ func (p *WorkspaceExportPlan) copyDatabase(c *Connection, source string, rewrite
 			return nil, fmt.Errorf("no checkpoint for session %s", id)
 		}
 	}
-	if _, err := tx.Exec(`INSERT INTO history_meta VALUES('legacy_complete','1');
- UPDATE main.sqlite_sequence SET seq=max(seq,(SELECT seq FROM src.sqlite_sequence s WHERE s.name=main.sqlite_sequence.name)) WHERE name IN (SELECT name FROM src.sqlite_sequence);
- INSERT INTO main.sqlite_sequence SELECT * FROM src.sqlite_sequence WHERE name NOT IN (SELECT name FROM main.sqlite_sequence)`); err != nil {
+	if _, err := tx.Exec("INSERT INTO history_meta VALUES('legacy_complete','1')"); err != nil {
+		return nil, err
+	}
+	if err := advanceExportSequences(tx, copied); err != nil {
 		return nil, err
 	}
 	if err := commitWorkspace(tx); err != nil {
@@ -638,6 +675,23 @@ func (p *WorkspaceExportPlan) copyDatabase(c *Connection, source string, rewrite
 		}
 	}
 	return stats, nil
+}
+
+// SQLite creates sqlite_sequence with the first AUTOINCREMENT table. The
+// inserts already created entries for every copied table that uses it.
+func advanceExportSequences(tx *Transaction, copied []string) error {
+	var present bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='sqlite_sequence')
+ AND EXISTS(SELECT 1 FROM src.sqlite_schema WHERE name='sqlite_sequence')`).Scan(&present); err != nil || !present {
+		return err
+	}
+	names, err := json.Marshal(copied)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE main.sqlite_sequence AS d SET seq=s.seq FROM src.sqlite_sequence AS s
+ WHERE d.name=s.name AND d.seq<s.seq AND d.name IN (SELECT value FROM json_each(?))`, string(names))
+	return err
 }
 
 func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
@@ -668,8 +722,8 @@ func PurgeExportedWorkspace(source string, p *WorkspaceExportPlan) error {
 			switch table {
 			case "history_meta", "decision_card_sequence", "activity_read_frontier":
 				continue
-			case "workspaces":
-				if p.WorkspaceID == "default" {
+			case "workspaces", "workspace_layouts", "workspace_pane_sizes":
+				if p.WorkspaceID == core.DefaultWorkspaceID {
 					continue
 				}
 			}
