@@ -876,8 +876,8 @@ type RuntimeEventSessionStarted struct {
 	// replaced because the harness had no record of it and this session
 	// never used it.
 	ReplacedUnusedNativeSessionID *string `json:"replaced_unused_native_session_id,omitempty"`
-	// PlanCarried tells the worker that a fresh open retained the saved Plan.
-	PlanCarried bool `json:"-"`
+	// Plan is the outcome of restoring Plan, local to the worker.
+	Plan PlanRequirement `json:"-"`
 	// WorkLeftOpen is what the harness's own journal showed unfinished just
 	// before this harness process started, so an earlier process owned it. It
 	// is the worker's own value and never serialized.
@@ -1076,9 +1076,11 @@ type RuntimeEventSessionModeApplied struct {
 }
 
 type RuntimeEventCommandRejected struct {
-	Reason    OutcomeReason `json:"reason"`
-	RequestID string        `json:"request_id"`
-	Message   string        `json:"message"`
+	// Plan carries the local refusal decision to the worker's relay.
+	Plan      PlanRequirement `json:"-"`
+	Reason    OutcomeReason   `json:"reason"`
+	RequestID string          `json:"request_id"`
+	Message   string          `json:"message"`
 }
 
 type RuntimeEventCommandInterrupted struct {

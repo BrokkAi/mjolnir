@@ -629,10 +629,19 @@ func FindUndeliverableDshInstructions(path string) (UndeliverableDshInstructions
 // directory.
 const DshHomeDirectory = "dsh-home"
 
+// DshSdkDirectory holds the SDK profile relative to a DSH home.
+const DshSdkDirectory = "profiles/sdk"
+
+// DshSdkMetadataFiles are independent SDK inputs. A compatibility grant
+// can exist before DSH creates a package manifest.
+func DshSdkMetadataFiles() []string {
+	return []string{"package.json", "compatibility.json"}
+}
+
 // DshSdkPatchFile is the person's patch of DSH's `sdk` profile, which dsh-acp
 // runs, relative to a DSH home. StagedUserPath is where a session's staged
 // home holds it, and DshSdkPatchSource which file of a profile home it is.
-const DshSdkPatchFile = "profiles/sdk/cordis.patch.yml"
+const DshSdkPatchFile = DshSdkDirectory + "/" + DshHomePatchFile
 
 // dshSdkPatchSources are the places a profile home may hold that patch. A
 // profile home is DSH's own home, so the first is where DSH keeps it. Releases
@@ -649,30 +658,45 @@ func DshSdkPatchSource(home string) string {
 	return filepath.Join(home, dshSdkPatchPlace(home))
 }
 
-// dshSdkPatchPlace is DshSdkPatchSource relative to home, with `/` between
-// its parts: one of dshSdkPatchSources, which words for a client may name.
+// DshProfilePatchFiles lists the selected SDK and home patches in DSH
+// application order, slash-relative to home, even when absent.
+func DshProfilePatchFiles(home string) []string {
+	return []string{dshSdkPatchPlace(home), DshHomePatchFile}
+}
+
 func dshSdkPatchPlace(home string) string {
-	own, earlier := filepath.Join(home, dshSdkPatchSources[0]), filepath.Join(home, dshSdkPatchSources[1])
-	if _, err := os.Stat(earlier); errors.Is(err, fs.ErrNotExist) {
-		return dshSdkPatchSources[0]
+	own, earlier := dshSdkPatchSources[0], dshSdkPatchSources[1]
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return own // Validation reports unreadable homes.
 	}
-	kind, text, err := ReadRegularFile(own)
+	defer root.Close() //nolint:errcheck // read-only handle
+	if _, err := root.Stat(earlier); errors.Is(err, fs.ErrNotExist) {
+		return own
+	}
+	kind, text, err := ReadDshPatch(root, own)
 	if err != nil || kind == RegularFileNotRegular {
-		return dshSdkPatchSources[0]
+		return own
 	}
 	if kind == RegularFileBytes {
-		if entries, err := dshPatchEntries(text); err != nil || len(entries) > 0 {
-			return dshSdkPatchSources[0]
+		if entries, err := DshPatchEntries(text); err != nil || len(entries) > 0 {
+			return own
 		}
 	}
-	return dshSdkPatchSources[1]
+	return earlier
+}
+
+// ReadDshPatch follows relative links within the profile and checks the opened
+// file before reading so a concurrent replacement cannot substitute a FIFO.
+func ReadDshPatch(root *os.Root, name string) (RegularFileKind, []byte, error) {
+	return readRegularFile(name, root.OpenFile, root.Stat)
 }
 
 var errDshPatchNotAList = errors.New("not one YAML list of mappings")
 
-// dshPatchEntries are the entries of a DSH patch file. A file that is YAML but
+// DshPatchEntries are the entries of a DSH patch file. A file that is YAML but
 // not one list of mappings, which DSH refuses, is errDshPatchNotAList.
-func dshPatchEntries(text []byte) ([]*yaml.Node, error) {
+func DshPatchEntries(text []byte) ([]*yaml.Node, error) {
 	var documents []*yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(text))
 	for {
@@ -755,8 +779,8 @@ var DshNativeSubagentPluginRows = []string{
 // The row is on and has DshInstructionsBudget, because it is what shows the
 // model the staged AGENTS.md. DSH replaces a row's whole config with that of a
 // later patch, so the row also repeats what sdkPatch, the session's staged
-// DshSdkPatchFile, sets there. The patch is always complete; the error names
-// what it leaves out of sdkPatch.
+// DshSdkPatchFile, sets there. It contains the SDK rows followed by the
+// person's home patch rows. The error names what the launch patch omits.
 func DshSessionHomePatch(sdkPatch []byte, suppressNativeSubagents bool) (string, error) {
 	patch := fmt.Sprintf("- id: agent-instructions\n  disabled: false\n  config:\n    maxBytes: %d\n", DshInstructionsBudget)
 	settings, err := dshInstructionSettings(sdkPatch)

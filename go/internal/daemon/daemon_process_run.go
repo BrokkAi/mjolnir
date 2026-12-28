@@ -1200,19 +1200,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		}
 		id := sessionID
 		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
-			defer upgradeWork.Release()
-			recoverCtx, stopRecovering := context.WithCancel(ctx)
-			defer stopRecovering()
-			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
-			var recovered error
-			if deferred {
-				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverDestruction(ctx, id, nil) })
-			} else {
-				recovered = recoveryState.recoverDestruction(recoverCtx, id, upgradeWork)
-			}
-			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
-				(deferred && errors.Is(recovered, context.Canceled))) {
-				// A handoff leaves the durable operation for its successor.
+			report, recovered := recoveryState.recoverInterruptedDestroy(ctx, recoveryShutdown, id, deferred, upgradeWork)
+			if !report {
 				return struct{}{}
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
@@ -1759,44 +1748,55 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	return outcome.Err
 }
 
-// recoverInterruptedSuspend resumes an interrupted suspend found at startup.
-// It answers false when the durable Closing record is left for the next
-// daemon or recovery finds no pending close, and otherwise the outcome to report.
-//
-// A handoff refusal made no mutation. The gate decides what follows: once it
-// closes, the next daemon recovers the record; if the drain lapses, this
-// daemon still serves and tries again. Each refusal comes from a drain, so
-// every further attempt follows a drain that began and ended.
 func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
+	var skipped bool
+	report, err := runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
+		var err error
+		skipped, err = r.recoverSuspension(ctx, sessionID, hold)
+		return err
+	})
+	if skipped {
+		slog.Debug("startup recovery found no pending close", "session_id", sessionID)
+	}
+	return report && !skipped, err
+}
+
+func (r *RuntimeState) recoverInterruptedDestroy(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
+	var skipped bool
+	report, err := runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
+		var err error
+		skipped, err = r.recoverDestruction(ctx, sessionID, hold)
+		return err
+	})
+	return report && !skipped, err
+}
+
+// runStartupRecovery reports only the final outcome. A handoff refusal made
+// no mutation. If the drain lapses this daemon still owns the durable work.
+// Gate closure or shutdown leaves it for the next daemon without a report.
+func runStartupRecovery(ctx, shutdown context.Context, deferred bool, startupHold *core.UpgradeWork, attempt func(context.Context, *core.UpgradeWork) error) (bool, error) {
 	defer startupHold.Release()
-	recoverCtx, stopRecovering := context.WithCancel(ctx)
-	defer stopRecovering()
-	defer context.AfterFunc(shutdown, stopRecovering)()
-	// A deferred recovery holds no startup admission, so it starts once
-	// startup recovery has ended. Its Windows preparation stops on a drain
-	// itself (prepareWindowsBeforeAdmission) and answers with the refusal.
-	if deferred && core.UpgradeWaitForStartupRecovery(recoverCtx) != nil {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(shutdown, cancel)()
+	if deferred && core.UpgradeWaitForStartupRecovery(ctx) != nil {
 		return false, nil
 	}
-	for {
-		skipped, recovered := r.recoverSuspension(recoverCtx, sessionID, startupHold)
-		if skipped {
-			slog.Debug("startup recovery found no pending close", "session_id", sessionID)
+	for ctx.Err() == nil && shutdown.Err() == nil {
+		err := attempt(ctx, startupHold)
+		if err != nil && (ctx.Err() != nil || shutdown.Err() != nil) {
 			return false, nil
 		}
-		if recovered != nil && shutdown.Err() != nil && recoverCtx.Err() != nil {
-			return false, nil
+		if !isUpgradeHandoffRefusal(err) {
+			return true, err
 		}
-		if !isUpgradeHandoffRefusal(recovered) {
-			return true, recovered
-		}
-		// The handoff waits for every admission, so none may be held while
-		// this waits for it. A later attempt registers its own.
+		// A handoff waits for every startup hold. The next attempt takes
+		// its own lifecycle admission, as it does after deferred startup.
 		startupHold.Release()
 		startupHold = nil
-		slog.Debug("startup recovery of an interrupted close waits for a daemon upgrade handoff", "session_id", sessionID)
-		if !core.UpgradeGate().WaitAfterDraining(recoverCtx) || recoverCtx.Err() != nil {
-			return false, nil
+		if !core.UpgradeGate().WaitAfterDraining(ctx) {
+			break
 		}
 	}
+	return false, nil
 }

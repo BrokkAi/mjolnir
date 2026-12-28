@@ -4892,3 +4892,33 @@ func TestRuntimeReplayRetainsOnlyMatchingReplyWords(t *testing.T) {
 		t.Fatalf("literal reply = %+v", entry)
 	}
 }
+
+func TestPendingPlanDecisionSurvivesCatalogueReplacement(t *testing.T) {
+	session := core.MaterializedSessionEmpty("pending-plan")
+	projectionApplyObservation(t, &session, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: "pending"})
+	projectionApplyObservation(t, &session, core.RelayObservationSessionConfigured{})
+	update := projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":[{"id":"mj-plan-recovery","name":"Collision","type":"select","currentValue":"other","options":[{"value":"other","name":"Other"}]}]}`)
+	projectionApplyObservation(t, &session, update)
+	var baseline core.LiveSessionBaseline
+	baseline.State.SessionID = session.SessionID
+	baseline.State.LatestDigest = session.AppliedEventDigest
+	baseline.State.LatestOrdinal = session.AppliedEventOrdinal
+	baseline.State.Config = map[string]string{core.PlanRecoveryID: "pending"}
+	baseline.State.ConfigOptions = update.Update.ConfigOptionUpdate.ConfigOptions
+	recovered, err := MaterializedSessionFromLiveBaseline(&baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Configuration.Values[core.PlanRecoveryID] != "pending" {
+		t.Fatalf("catalogue shadowed pending decision: %v", recovered.Configuration.Values)
+	}
+	id := core.PlanRecoveryID + "-1"
+	projectionApplyObservation(t, &session, core.RelayObservationElicitationResolved{ElicitationID: id, Action: "cancel"})
+	if session.Configuration.Values[core.PlanRecoveryID] != "pending" {
+		t.Fatalf("lost pending decision: %v", session.Configuration.Values)
+	}
+	projectionApplyObservation(t, &session, core.RelayObservationElicitationResolved{ElicitationID: id, Action: "accept"})
+	if _, ok := session.Configuration.Values[core.PlanRecoveryID]; ok {
+		t.Fatal("accepted decision still pending")
+	}
+}

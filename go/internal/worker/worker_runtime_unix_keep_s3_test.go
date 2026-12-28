@@ -244,7 +244,7 @@ func TestKeepS3Symlinks(t *testing.T) {
 			if err := os.Symlink(t.TempDir(), link); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := core.ResolveSessionKeepDir(cwd, "session"); err == nil {
+			if _, err := core.ResolveSessionKeepDir(t.Context(), cwd, "session"); err == nil {
 				t.Fatal("accepted symlink")
 			}
 			if _, _, _, err := keepS3Scan(context.Background(), filepath.Join(cwd, ".mj", "keep", "session"), nil); err == nil {

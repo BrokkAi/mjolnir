@@ -142,7 +142,7 @@ func (d *ConfinedDir) setDirectoryPermissions(mode fs.FileMode) error {
 // setFilePermissions changes permissions on an opened regular file, never
 // through a link.
 func (d *ConfinedDir) setFilePermissions(name string, mode fs.FileMode) error {
-	file, err := d.openRegularFile(name)
+	file, _, err := d.openRegularFile(name)
 	if err != nil {
 		return err
 	}

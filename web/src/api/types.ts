@@ -1527,14 +1527,15 @@ export interface CheckoutKey {
   checkout_path: string;
 }
 
-/** Git paths use slashes regardless of the viewer's platform. */
-export function checkoutPath({ checkout, path }: UntrackedPath): string {
-  return checkout.checkout_path ? `${checkout.checkout_path}/${path}` : path;
+/** Match Go's CheckoutKey.ScopedPath before quoting the complete path. */
+export function checkoutPath({ repository_id, checkout_path }: CheckoutKey, path = ''): string {
+  return [repository_id, checkout_path, path].filter(Boolean).join(':');
 }
 
-/** Go's `CheckoutKey.DisplayLabel`: `label` is already visible. */
+/** Go's CheckoutKey.DisplayLabel: the label is already visible. */
 export function checkoutLabel(checkout: CheckoutKey, label: string): string {
-  return checkout.checkout_path ? `${visiblePath(checkout.checkout_path)}: ${label}` : label;
+  const name = checkoutPath(checkout);
+  return name ? `${visiblePath(name)}: ${label}` : label;
 }
 
 export type GitOperationKind = 'Merge' | 'Rebase' | 'CherryPick' | 'Revert' | 'Am' | 'Bisect';

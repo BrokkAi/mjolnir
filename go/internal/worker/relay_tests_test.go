@@ -786,6 +786,124 @@ func TestInitialFifoCompletesACrashedPrefixAndKeepsMailAfterTheBrief(t *testing.
 	rtEqual(t, relay.snapshot.HandledCommands["initial-brief"].AcceptedOrdinal, briefOrdinal)
 }
 
+func TestRejectedLivePlanHoldsQueuedPrompt(t *testing.T) {
+	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+	rtNoErr(relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}))
+	submitRelay(relay, "enable-plan", setConfig("collaboration_mode", "plan"))
+	submitRelay(relay, "after-plan", prompt("review the proposed changes"))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "enable-plan")
+	rtNoClaims(t, relay)
+	rtEqual(t, queuedCommandIDs(relay), []string{"after-plan"})
+
+	rtMust(relay.RecordCommandRejected("enable-plan", core.OutcomeReasonCommandFailed, "Plan unavailable"))
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("claimed work after Plan was rejected: %#v", claimed)
+	}
+	rtEqual(t, queuedCommandIDs(relay), []string{"after-plan"})
+}
+
+func TestInterruptedPlanRejectionKeepsLocalRefusal(t *testing.T) {
+	root := t.TempDir()
+	open := func() *DurableRelay {
+		return rtMust(openRelayForHarness(t, root, session, "test", core.HarnessKindCodex, nil))
+	}
+	relay := open()
+	rtNoErr(relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}))
+	submitRelay(relay, "enable-plan", setConfig("collaboration_mode", "plan"))
+	submitRelay(relay, "after-plan", prompt("review"))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "enable-plan")
+
+	// Stop between persisting the local refusal and recording its terminal event.
+	rtNoErr(relay.holdForPlanDecision(core.AskPlanUnavailable))
+	relay.Shutdown()
+	relay = open()
+	rtEqual(t, relay.savedPlan(core.HarnessKindCodex), core.AskPlanUnavailable)
+	rtNoClaims(t, relay)
+}
+
+func TestInterruptedPlanClaimSurvivesCatalogueLoss(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"WhitespaceAndCase", " PLAN "},
+		{"DisplayName", "Design first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			open := func() *DurableRelay {
+				return rtMust(openRelayForHarness(t, root, session, "test", core.HarnessKindCodex, nil))
+			}
+			relay := open()
+			rtNoErr(relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}))
+			const key = "collaboration_mode"
+			rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{{
+				Kind: schema.SessionConfigOptionKindSelect, ID: key, Name: "Collaboration",
+				Select: &schema.SessionConfigSelect{
+					CurrentValue: "default",
+					Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Design first"}},
+				},
+			}}}))
+			raw := setConfig(key, tc.value)
+			ordinal := submitRelay(relay, "enable-plan", raw)
+			claimed := rtMust(relay.ClaimPendingCommands(true))
+			rtEqual(t, len(claimed), 1)
+			rtEqual(t, claimed[0].CommandID, "enable-plan")
+			if got := claimed[0].Command; got != setConfig(key, "plan") {
+				t.Errorf("expected canonical Plan claim, got %#v", got)
+			}
+			submitRelay(relay, "after-plan", prompt("review"))
+
+			// The bridge drops the selector, then the worker exits before recording
+			// rejection. Restart must recover the intent from the in-flight dispatch.
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			relay.Shutdown()
+			relay = open()
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			rtEqual(t, submitRelay(relay, "enable-plan", raw), ordinal)
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+			rtEqual(t, relay.snapshot.PlanDecisionPending(), true)
+
+			id := core.PlanRecoveryID + "-test"
+			rtMust(relay.RecordObservation(core.RelayObservationElicitationRequested{Request: rtFormQuestion(id, "Retry Plan?")}))
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+			rtMust(relay.RecordObservation(core.RelayObservationElicitationResolved{ElicitationID: id, Action: "accept"}))
+			claimed = rtMust(relay.ClaimPendingCommands(true))
+			rtEqual(t, len(claimed), 1)
+			rtEqual(t, claimed[0].CommandID, "after-plan")
+		})
+	}
+}
+
+func TestPlanDecisionHoldsPendingPrompt(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	submitRelay(relay, "pending-prompt", prompt("review"))
+	_, _, err := relay.promoteNextQueuedCommand()
+	rtNoErr(err)
+	rtEqual(t, relay.snapshot.Dispatches["pending-prompt"].State, core.RelayDispatchStatePending)
+
+	relay.snapshot.Config[core.PlanRecoveryID] = string(core.AskPlan)
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	delete(relay.snapshot.Config, core.PlanRecoveryID)
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "pending-prompt")
+}
+
+func TestPlanDecisionDefersMailboxWake(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	relay.snapshot.Config[core.PlanRecoveryID] = string(core.AskPlan)
+	submitRelay(relay, "deliver-wake", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("wake", true)})
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	if relay.snapshot.ActivePrompt != nil || len(relay.snapshot.QueuedPrompts) != 0 {
+		t.Fatal("mailbox wake was promoted before the Plan decision")
+	}
+	delete(relay.snapshot.Config, core.PlanRecoveryID)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	if _, ok := claimed[0].Command.(core.RelayCommandMailboxWake); !ok {
+		t.Fatalf("expected a mailbox wake, got %#v", claimed)
+	}
+}
+
 func TestInitialFifoDoesNotReleaseTheBriefAfterRequiredConfigurationFails(t *testing.T) {
 	temp := t.TempDir()
 	commands := initialFifoCommands()
