@@ -63,6 +63,7 @@ case "$MJ_TEST_MODE $*" in
         esac
         case "$MJ_TEST_MODE" in
             parked-resize-error|parked-resize-disconnect-error|parked-resize-recover-error) echo "lost update reply" >&2; exit 125 ;;
+            parked-resize-removed-on-update) touch retired; echo "update failed" >&2; exit 125 ;;
             parked-resize-lost) echo "lost update reply" >&2; exit 1 ;;
         esac
         exit ;;

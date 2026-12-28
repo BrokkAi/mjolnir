@@ -1,6 +1,7 @@
 package targets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -137,9 +138,17 @@ func CheckContainerResizeMemory(plan *ContainerResize, executor core.CommandExec
 	return nil
 }
 
-// ApplyContainerResize cannot distinguish engine refusal from a lost reply.
+// ApplyContainerResize can confirm loss of the original container, but a
+// surviving container's limits cannot distinguish refusal from a lost reply.
 func ApplyContainerResize(plan *ContainerResize, executor core.CommandExecutor) error {
 	_, err := ExecuteChecked(executor, plan.update)
+	if err == nil || executor.CancellationRequested() || errors.Is(err, core.ErrOperationCancelled) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if record, inspectErr := inspect(&plan.host, plan.id, executor); inspectErr == nil && record == nil {
+		return ErrRetainedContainerMissing
+	}
 	return err
 }
 

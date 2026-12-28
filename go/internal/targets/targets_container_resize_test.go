@@ -185,6 +185,55 @@ func TestResizeUpdateFailure(t *testing.T) {
 	}
 }
 
+func TestResizeUpdateLosesContainer(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container-name"}
+	for _, tc := range []struct {
+		name       string
+		updateErr  error
+		inspectErr error
+		want       error
+	}{
+		{"missing", nil, nil, ErrRetainedContainerMissing},
+		{"inspect failed", nil, errors.New("transport failure"), nil},
+		{"cancelled", core.ErrOperationCancelled, nil, core.ErrOperationCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := false
+			executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Args[0] {
+				case "container":
+					if !updated {
+						return core.CommandOutput{Stdout: []byte(retainedInspection(nil))}, nil
+					}
+					if tc.updateErr != nil || !slices.Equal(cmd.Args, []string{"container", "inspect", "source-id"}) {
+						t.Fatalf("unexpected inspection %v", cmd.Args)
+					}
+					return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, tc.inspectErr
+				case "info":
+					return core.CommandOutput{Stdout: []byte(`{"ServerVersion":"27","OSType":"linux"}`)}, nil
+				case "update":
+					updated = true
+					return core.CommandOutput{Status: 1, Stderr: []byte("update failed")}, tc.updateErr
+				}
+				t.Fatalf("unexpected command %v", cmd)
+				return core.CommandOutput{}, nil
+			}}
+			plan, err := PrepareContainerResize(locator, "session-fixture", core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}, executor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = ApplyContainerResize(plan, executor)
+			if tc.want != nil {
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("got %v, want %v", err, tc.want)
+				}
+			} else if err == nil || err.Error() != "update failed" {
+				t.Fatalf("lost original update failure: %v", err)
+			}
+		})
+	}
+}
+
 func TestPendingResizeReplay(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container-name"}
 	const gib = 1 << 30
