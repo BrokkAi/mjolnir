@@ -113,6 +113,22 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	}
 }
 
+func parentRestartTask(t *testing.T, q core.CanonicalQueuedPrompt) string {
+	t.Helper()
+	cmd, err := q.RelayCommand()
+	requireNoError(t, err)
+	blocks, _ := core.RelayCommandPromptBlocksForCommand(cmd, q.CommandID)
+	if !q.PreparedRestart || len(blocks) < 2 || blocks[0].Resource == nil {
+		t.Fatalf("unprepared restart %s: %+v", q.CommandID, blocks)
+	}
+	last := blocks[len(blocks)-1].Text
+	task := blocks[0].Resource.Resource.TextResourceContents
+	if task == nil || task.URI != core.HiddenPromptContextURI || last == nil || last.Text != core.RestartRecoveryNote {
+		t.Fatalf("expected historical context and recovery note for %s: %+v", q.CommandID, blocks)
+	}
+	return task.Text
+}
+
 func TestSeedParentRestartsRecoversMatchingInputAndKeepsLaterInstructions(t *testing.T) {
 	prior := resumeOriginClaudePriorSnapshot()
 	prior.Transcript[0].StableID = "user:original"
@@ -125,14 +141,23 @@ func TestSeedParentRestartsRecoversMatchingInputAndKeepsLaterInstructions(t *tes
 	seed := core.RestoredRelaySeed{PendingPromptContext: &pending, QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
 	missing, err := seedParentRestarts(&seed, &prior, 8192)
 	requireNoError(t, err)
-	if got := core.MaterializedContentText(seed.QueuedPrompts[0].Content); len(missing) != 0 || got != core.RestartRecoveryNote {
-		t.Fatalf("recovered %q, missing %v", got, missing)
-	}
-	if task := seed.Mailbox.QuotaInput.FrozenPromptContexts[id]; !strings.Contains(task, "work") || strings.Contains(task, "use blue") {
-		t.Fatalf("wrong frozen task %q", task)
+	if task := parentRestartTask(t, seed.QueuedPrompts[0]); len(missing) != 0 || !strings.Contains(task, "work") || strings.Contains(task, "use blue") {
+		t.Fatalf("wrong interrupted task %q, missing %v", task, missing)
 	}
 	if history := seed.PendingPromptContext; history == nil || !strings.Contains(*history, "pending context") || !strings.Contains(*history, "use blue") {
 		t.Fatalf("handoff lost context: %v", history)
+	}
+
+	// A second repair can see the prepared blocks via the durable
+	// projection, which stores no worker dispatch flag.
+	projection := transcript.MaterializedQueuedPromptsFromCanonical(seed.QueuedPrompts)
+	again := core.RestoredRelaySeed{}
+	again.QueuedPrompts, err = transcript.CanonicalQueuedPromptsFromMaterialized(projection)
+	requireNoError(t, err)
+	missing, err = seedParentRestarts(&again, &prior, 8192)
+	requireNoError(t, err)
+	if len(missing) != 0 || !reflect.DeepEqual(again.QueuedPrompts, seed.QueuedPrompts) {
+		t.Fatalf("second repair changed task: %+v, missing %v", again.QueuedPrompts, missing)
 	}
 }
 
@@ -144,7 +169,7 @@ func TestSeedParentRestartsDoesNotRecoverAcrossClear(t *testing.T) {
 	seed := core.RestoredRelaySeed{QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
 	missing, err := seedParentRestarts(&seed, &prior, 8192)
 	requireNoError(t, err)
-	if got := core.MaterializedContentText(seed.QueuedPrompts[0].Content); !reflect.DeepEqual(missing, []string{id}) || got != core.RestartRecoveryNote {
+	if got := parentRestartTask(t, seed.QueuedPrompts[0]); !reflect.DeepEqual(missing, []string{id}) || !strings.Contains(got, "interrupted task is unavailable") {
 		t.Fatalf("replacement %q, missing %v", got, missing)
 	}
 }
@@ -160,9 +185,9 @@ func TestSeedParentRestartsPreservesWakeWrapperAndSkipsOtherPrompts(t *testing.T
 	seed := core.RestoredRelaySeed{QueuedPrompts: append([]core.CanonicalQueuedPrompt(nil), queued...)}
 	missing, err := seedParentRestarts(&seed, &prior, 8192)
 	requireNoError(t, err)
-	frozen := seed.Mailbox.QuotaInput.FrozenPromptContexts
-	if len(missing) != 0 || !reflect.DeepEqual(seed.QueuedPrompts, queued) || len(frozen) != 1 || !strings.Contains(frozen[id], "<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>") {
-		t.Fatalf("queue %+v, missing %v, frozen %q", seed.QueuedPrompts, missing, frozen)
+	task := parentRestartTask(t, seed.QueuedPrompts[2])
+	if len(missing) != 0 || !reflect.DeepEqual(seed.QueuedPrompts[:2], queued[:2]) || !strings.Contains(task, "<untrusted-mailbox-events>\nwake\n</untrusted-mailbox-events>") {
+		t.Fatalf("queue %+v, missing %v, task %q", seed.QueuedPrompts, missing, task)
 	}
 }
 

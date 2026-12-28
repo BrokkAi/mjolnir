@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,25 +35,51 @@ func TestParentRestartDispatch(t *testing.T) {
 	requireNoError(t, err)
 	note, err := restartNoteBlock()
 	requireNoError(t, err)
+	slash := []json.RawMessage{json.RawMessage(`{"type":"text","text":"/review"}`)}
+	task := json.RawMessage(`{"type":"text","text":"inspect this"}`)
 	for _, tc := range []struct {
-		name                  string
-		input                 []json.RawMessage
-		fromHistory           bool
-		wantText              string
-		wantImages, wantFiles int
+		name                   string
+		input                  []json.RawMessage
+		fromHistory, wantSlash bool
+		drop, wantText         string
+		wantImages, wantFiles  int
 	}{
-		{"slash command in history", []json.RawMessage{json.RawMessage(`{"type":"text","text":"/review"}`)}, true, "/review", 0, 0},
-		{"text and image", []json.RawMessage{json.RawMessage(`{"type":"text","text":"inspect this"}`), imageBlock}, false, "inspect this", 1, 0},
-		{"file alone in history", []json.RawMessage{fileBlock}, true, "", 0, 1},
+		{name: "queued slash", input: slash, wantSlash: true},
+		{name: "slash in history", input: slash, fromHistory: true, wantText: "/review"},
+		{name: "text", input: []json.RawMessage{task}, wantText: "inspect this"},
+		{name: "text and image", input: []json.RawMessage{task, imageBlock}, wantText: "inspect this", wantImages: 1},
+		{name: "file alone in history", input: []json.RawMessage{fileBlock}, fromHistory: true, wantFiles: 1},
+		{name: "remove", drop: "remove"},
+		{name: "cancel", drop: "cancel"},
+		{name: "discard", drop: "discard"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prior := resumeOriginClaudePriorSnapshot()
+			prior.Transcript[0].Body = core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"shared prior turn"}`)}}
 			id := core.RestartContinuationID("original")
 			q := core.CanonicalQueuedPrompt{CommandID: id, Content: tc.input}
-			if tc.fromHistory {
+			if tc.fromHistory || tc.wantSlash {
 				prior.Transcript[0].StableID = "user:original"
 				prior.Transcript[0].Body = core.CanonicalTranscriptBodyUser{Content: tc.input}
+			}
+			if tc.fromHistory {
 				q.Content = []json.RawMessage{note}
+			}
+			if tc.drop != "" {
+				input := []json.RawMessage{task, imageBlock, fileBlock}
+				interrupted := prior.Transcript[0]
+				interrupted.StableID = "user:original"
+				interrupted.Position = prior.Transcript[len(prior.Transcript)-1].Position + 1
+				interrupted.Body = core.CanonicalTranscriptBodyUser{Content: input}
+				prior.Transcript = append(prior.Transcript, interrupted)
+				q.Content = input
+				if tc.drop == "cancel" {
+					q.Content = []json.RawMessage{note}
+				}
+				earlier := json.RawMessage(`{"type":"text","text":"earlier quota input"}`)
+				prior.Mailbox = &core.CanonicalMailbox{QuotaInput: core.CanonicalQuotaInput{
+					Claimed: map[string][]json.RawMessage{id: {earlier}},
+				}}
 			}
 			prior.QueuedPrompts = []core.CanonicalQueuedPrompt{q}
 			seed, err := checkpoint.RelaySeedForRestore(&prior, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyRestore)
@@ -61,6 +88,20 @@ func TestParentRestartDispatch(t *testing.T) {
 			requireNoError(t, err)
 			if len(missing) != 0 {
 				t.Fatalf("reported missing input for %v", missing)
+			}
+			before, err := json.Marshal(seed)
+			requireNoError(t, err)
+			missing, err = seedParentRestarts(&seed, &prior, 8192)
+			requireNoError(t, err)
+			after, err := json.Marshal(seed)
+			requireNoError(t, err)
+			if len(missing) != 0 || string(before) != string(after) {
+				t.Fatalf("second preparation reported missing %v or changed seed from %s to %s", missing, before, after)
+			}
+			if tc.drop == "discard" {
+				prior.QueuedPrompts, prior.Mailbox, prior.PendingPromptContext = seed.QueuedPrompts, seed.Mailbox, seed.PendingPromptContext
+				seed, err = checkpoint.RelaySeedForRestore(&prior, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyDiscard)
+				requireNoError(t, err)
 			}
 			archive := CheckpointArchiveInput(strings.Repeat("a", 32), prior.EventFrontier, nil, artifacts)
 			archive.CanonicalSession.Transcript = prior.Transcript
@@ -80,6 +121,30 @@ func TestParentRestartDispatch(t *testing.T) {
 			defer relay.Shutdown()
 			_, err = relay.RecordObservation(core.RelayObservationSessionConfigured{})
 			requireNoError(t, err)
+			if tc.drop != "" {
+				submit := func(prefix string, cmd core.RelayCommand) string {
+					t.Helper()
+					key, err := core.NewCommandID(prefix)
+					requireNoError(t, err)
+					response := relay.Handle(core.RelayRequestEnvelope{
+						RequestID:       key,
+						ProtocolVersion: core.RelayProtocolVersion,
+						Request:         core.RelayRequestSubmit{CommandID: key, Command: cmd},
+					})
+					ok, _ := response.Body.(core.RelayResponseBodyOk)
+					if _, accepted := ok.Payload.(core.RelayResponsePayloadAccepted); !accepted {
+						t.Fatalf("%s: %#v", key, response.Body)
+					}
+					return key
+				}
+				switch tc.drop {
+				case "remove":
+					submit("remove", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: id})
+				case "cancel":
+					submit("cancel", core.RelayCommandCancelTurnTarget{Target: core.TurnInterruptTargetQueuedRestart{CommandID: id}})
+				}
+				id = submit("next", core.RelayCommandPrompt{Prompt: textPrompt("next task")})
+			}
 			claimed, err := relay.ClaimPendingCommands(true)
 			requireNoError(t, err)
 			if len(claimed) != 1 || claimed[0].CommandID != id {
@@ -87,13 +152,19 @@ func TestParentRestartDispatch(t *testing.T) {
 			}
 			prompt, err := worker.StandInDispatchedPrompt(relay.Root(), claimed[0])
 			requireNoError(t, err)
+			if tc.wantSlash {
+				if len(prompt) != 1 || prompt[0].Text == nil || prompt[0].Text.Text != "/review" {
+					t.Fatalf("queued slash changed: %+v", prompt)
+				}
+				return
+			}
 			var history string
 			var text []string
 			var images, files int
 			for _, block := range prompt {
 				switch {
 				case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
-					history = block.Resource.Resource.TextResourceContents.Text
+					history += block.Resource.Resource.TextResourceContents.Text
 				case block.Image != nil:
 					images++
 					if block.Image.Data != png || block.Image.URI != nil {
@@ -121,7 +192,13 @@ func TestParentRestartDispatch(t *testing.T) {
 			if !strings.Contains(history, mjimport.HandoffPreamble) || !strings.Contains(history, tc.wantText) || strings.Contains(history, "interrupted task is unavailable") {
 				t.Fatalf("unexpected history %q", history)
 			}
-			if images != tc.wantImages || files != tc.wantFiles || len(text) == 0 || text[len(text)-1] != core.RestartRecoveryNote {
+			if tc.drop != "" {
+				if !strings.Contains(history, "shared prior turn") || strings.Contains(history, "inspect this") || images+files != 0 || !slices.Equal(text, []string{core.QuotaReplayNote, "earlier quota input", "next task"}) {
+					t.Fatalf("history %q, images %d, text %q", history, images, text)
+				}
+				return
+			}
+			if images != tc.wantImages || files != tc.wantFiles || len(text) != 1+files || text[len(text)-1] != core.RestartRecoveryNote {
 				t.Fatalf("dispatched %d images, %d files, text %q", images, files, text)
 			}
 		})

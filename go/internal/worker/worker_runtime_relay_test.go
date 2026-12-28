@@ -3265,7 +3265,7 @@ func TestAClaimedPromptCarriesItsHiddenContextFirst(t *testing.T) {
 	}
 
 	if got, want := promptOf(claimed(runtimeRelayString("<mj-project-memory>notes</mj-project-memory>"))), []acpschema.ContentBlock{
-		hiddenContextBlock("<mj-project-memory>notes</mj-project-memory>"),
+		core.HiddenPromptContextBlock("<mj-project-memory>notes</mj-project-memory>"),
 		user,
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("prompt = %#v, want %#v", got, want)

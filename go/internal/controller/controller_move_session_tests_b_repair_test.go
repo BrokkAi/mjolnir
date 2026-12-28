@@ -845,8 +845,13 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	requireNoError(t, err)
 	requireNoError(t, store.SaveMaterializedSession(&projection))
 	seed, notices := recoverCrossHarnessParent(t, fixture)
-	if seed.Mailbox == nil || len(seed.Mailbox.QuotaInput.Claimed[id]) != 1 || strings.Contains(strings.Join(notices, "\n"), "missing its interrupted task") {
-		t.Fatalf("missing interrupted image: mailbox = %+v, notices = %v", seed.Mailbox, notices)
+	if len(seed.QueuedPrompts) != 1 || seed.QueuedPrompts[0].CommandID != id || strings.Contains(strings.Join(notices, "\n"), "missing its interrupted task") {
+		t.Fatalf("missing interrupted image: queue = %+v, notices = %v", seed.QueuedPrompts, notices)
+	}
+	images, _, err := queuedAttachments(&seed.QueuedPrompts[0], nil)
+	requireNoError(t, err)
+	if len(images) != 1 {
+		t.Fatalf("expected one interrupted image, got %v", images)
 	}
 	path := attachmentRecoveryPath(t, fixture)
 	if !core.PathStartsWith(path, core.CurrentDataLayout().MirrorArchiveTempDir()) {
@@ -1036,15 +1041,11 @@ func TestRecoveryOfFailedCrossHarnessMirrorWake(t *testing.T) {
 	}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
 	seed, notices := recoverCrossHarnessParent(t, fixture)
-	if seed.Mailbox == nil {
-		t.Fatal("restart contexts missing")
-	}
-	contexts := seed.Mailbox.QuotaInput.FrozenPromptContexts
-	if len(contexts) != 2 || !strings.Contains(contexts[user], "finish the test") || !strings.Contains(contexts[restarted], "mirror wake") {
-		t.Errorf("interrupted tasks = %v", contexts)
-	}
 	if len(seed.QueuedPrompts) != 3 || seed.QueuedPrompts[0].CommandID != held || !reflect.DeepEqual(seed.QueuedPrompts[0].Content, content) || seed.QueuedPrompts[1].CommandID != restarted || seed.QueuedPrompts[2].CommandID != user {
-		t.Errorf("restarted wake missing from recovered queue: %+v", seed.QueuedPrompts)
+		t.Fatalf("restarted wake missing from recovered queue: %+v", seed.QueuedPrompts)
+	}
+	if !strings.Contains(parentRestartTask(t, seed.QueuedPrompts[1]), "mirror wake") || !strings.Contains(parentRestartTask(t, seed.QueuedPrompts[2]), "finish the test") {
+		t.Errorf("interrupted tasks = %+v", seed.QueuedPrompts)
 	}
 	requireLostWakeNotices(t, notices, 1)
 }

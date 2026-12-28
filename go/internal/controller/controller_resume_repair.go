@@ -2160,106 +2160,105 @@ func interruptedInput(canonical *core.CanonicalSessionSnapshot, id string) []jso
 	return nil
 }
 
-// splitRestartInput separates historical context from the command to
-// execute. The bool reports whether this command accepts a handoff.
-func splitRestartInput(q *core.CanonicalQueuedPrompt, canonical *core.CanonicalSessionSnapshot) (string, []json.RawMessage, bool, error) {
-	// Transcript input is history. Putting it back in the command would
-	// make the worker execute a recovered slash command verbatim.
-	original := *q
-	fromHistory := !core.CarriesMailboxWake(q.CommandID) &&
-		(len(q.Content) == 0 || core.MaterializedContentText(q.Content) == core.RestartRecoveryNote)
-	if fromHistory {
-		original.Content = interruptedInput(canonical, q.CommandID)
+// A queued slash command keeps its routing. Text recovered from history,
+// even a slash command, is only context for the agent handling the note.
+func prepareParentRestart(q *core.CanonicalQueuedPrompt, canonical *core.CanonicalSessionSnapshot) (taskBytes int, missing bool, err error) {
+	command, err := q.RelayCommand()
+	if err != nil || !core.RelayCommandAcceptsPromptContext(command) {
+		return 0, false, err
 	}
-	command, err := original.RelayCommand()
-	if err != nil {
-		return "", nil, false, err
-	}
-	if !fromHistory && !core.RelayCommandAcceptsPromptContext(command) {
-		return "", nil, false, nil
-	}
-	// Preserve the untrusted-event wrapper on wakes. Preserve non-text
-	// blocks in their original ACP encoding for worker-side resolution.
 	blocks, _ := core.RelayCommandPromptBlocks(command)
+	content := q.Content
+	endsWithNote := len(blocks) != 0 && blocks[len(blocks)-1].Text != nil && blocks[len(blocks)-1].Text.Text == core.RestartRecoveryNote
+	// The materialized queue and the mirror's wake map keep only ACP
+	// blocks. A second repair may receive the prepared input without its flag.
+	if endsWithNote && blocks[0].Resource != nil {
+		if history := blocks[0].Resource.Resource.TextResourceContents; history != nil && history.URI == core.HiddenPromptContextURI {
+			q.PreparedRestart = true
+			return len(history.Text), false, nil
+		}
+	}
+	if !core.CarriesMailboxWake(q.CommandID) && (len(blocks) == 0 || (len(blocks) == 1 && endsWithNote)) {
+		original := *q
+		original.Content = interruptedInput(canonical, q.CommandID)
+		command, err = original.RelayCommand()
+		if err != nil {
+			return 0, false, err
+		}
+		blocks, _ = core.RelayCommandPromptBlocks(command)
+		content = original.Content
+	}
+	// Keep the untrusted-event wrapper on wakes and the original ACP
+	// encoding of non-text blocks for worker-side attachment resolution.
 	var parts []string
 	var media []json.RawMessage
 	for j, block := range blocks {
 		if block.Text == nil {
-			media = append(media, original.Content[j])
+			media = append(media, content[j])
 		} else if block.Text.Text != core.RestartRecoveryNote {
 			parts = append(parts, block.Text.Text)
 		}
 	}
-	// Claimed input follows this restart through dispatch and retries.
-	// Move media out of the command so a quota retry cannot retain it twice.
-	if len(q.Content) == 0 || len(media) != 0 {
-		note, err := restartNoteBlock()
-		if err != nil {
-			return "", nil, false, err
-		}
-		q.Content = []json.RawMessage{note}
+	task := strings.Join(parts, "\n")
+	switch {
+	case strings.TrimSpace(task) != "":
+		task = "Original input to the interrupted turn (later instructions take precedence):\n" + task
+	case len(media) != 0:
+		task = "The interrupted turn received the accompanying attachments. Later instructions take precedence."
+	default:
+		missing = true
+		task = "The interrupted task is unavailable. Ask the user for it before continuing."
 	}
-	return strings.Join(parts, "\n"), media, true, nil
+	history, err := json.Marshal(core.HiddenPromptContextBlock(task))
+	if err != nil {
+		return 0, false, err
+	}
+	note, err := restartNoteBlock()
+	if err != nil {
+		return 0, false, err
+	}
+	q.Content = slices.Concat([]json.RawMessage{history}, media, []json.RawMessage{note})
+	q.PreparedRestart = true
+	return len(task), missing, nil
 }
 
-// Install history once before dispatch. Each interrupted task belongs to its
-// own restart, even if a different prompt takes the shared handoff first.
+// Only recent history is shared. Keep the task and its attachments on
+// the restart itself so removing it cannot pass them to another prompt.
 func seedParentRestarts(seed *core.RestoredRelaySeed, canonical *core.CanonicalSessionSnapshot, budget int) ([]string, error) {
 	var missing []string
 	var longest int
 	for i := range seed.QueuedPrompts {
 		q := &seed.QueuedPrompts[i]
-		if !q.Kind.IsPrompt() || !core.IsRestartContinuation(q.CommandID) {
+		if q.PreparedRestart || !q.Kind.IsPrompt() || !core.IsRestartContinuation(q.CommandID) {
 			continue
 		}
-		task, media, accepts, err := splitRestartInput(q, canonical)
+		size, unavailable, err := prepareParentRestart(q, canonical)
 		if err != nil {
 			return nil, err
 		}
-		if !accepts {
-			continue
-		}
-		if seed.Mailbox == nil {
-			seed.Mailbox = &core.CanonicalMailbox{}
-		}
-		input := &seed.Mailbox.QuotaInput
-		if input.FrozenPromptContexts == nil {
-			input.FrozenPromptContexts = map[string]string{}
-		}
-		if len(media) != 0 {
-			if input.Claimed == nil {
-				input.Claimed = map[string][]json.RawMessage{}
-			}
-			// An archive can already hold this restart's recovered blocks.
-			prior := input.Claimed[q.CommandID]
-			if len(prior) < len(media) || !reflect.DeepEqual(prior[len(prior)-len(media):], media) {
-				input.Claimed[q.CommandID] = slices.Concat(prior, media)
-			}
-		}
-		switch {
-		case strings.TrimSpace(task) != "":
-			task = "Original input to the interrupted turn (later instructions take precedence):\n" + task
-		case len(input.Claimed[q.CommandID]) != 0:
-			task = "The interrupted turn received the accompanying attachments. Later instructions take precedence."
-		default:
+		if unavailable {
 			missing = append(missing, q.CommandID)
-			task = "The interrupted task is unavailable. Ask the user for it before continuing."
 		}
-		if prior := input.FrozenPromptContexts[q.CommandID]; prior != "" {
-			if strings.HasPrefix(prior, task) {
-				task = prior
-			} else {
-				task += "\n\n" + prior
-			}
-		}
-		input.FrozenPromptContexts[q.CommandID] = task
-		longest = max(longest, len(task))
+		longest = max(longest, size)
 	}
 	if seed.PendingPromptContext != nil {
 		budget -= len(*seed.PendingPromptContext)
 	}
 	if longest > 0 && len(canonical.Transcript) > 0 && budget > longest {
-		if recent := mjimport.RenderRecentSnapshot(canonical, budget-longest); recent != "" {
+		// A queued task may also have a user row. Sharing it here would
+		// undo cancellation even when the worker drops the whole command.
+		tasks := make(map[string]bool)
+		for _, q := range seed.QueuedPrompts {
+			if q.PreparedRestart {
+				tasks[core.CarriedCommand(q.CommandID)] = true
+			}
+		}
+		shared := *canonical
+		shared.Transcript = slices.DeleteFunc(slices.Clone(canonical.Transcript), func(item core.CanonicalTranscriptItem) bool {
+			id, user := strings.CutPrefix(item.StableID, "user:")
+			return user && tasks[core.CarriedCommand(id)]
+		})
+		if recent := mjimport.RenderRecentSnapshot(&shared, budget-longest); recent != "" {
 			prependRestoreContext(&seed.PendingPromptContext, recent)
 		}
 	}
