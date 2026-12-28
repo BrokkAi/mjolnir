@@ -1304,6 +1304,17 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
+	// published is a usable build another caller has filled into the
+	// empty key since this call read the snapshot. It is a populated pin
+	// like any other, so it wins over this call's own lookup.
+	published := func() (WorkerBinaryAvailability, bool) {
+		if !empty || ctx.Err() != nil {
+			return nil, false
+		}
+		var check workerFileProbe
+		pinned, err := PinnedWorkerBinarySources.Get().Resolve(arch, requirement)
+		return pinned, PinnedSourceIsUsable(pinned, err, check.isFile)
+	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
 	pin := snapshot != nil && pinReplacement
 	if pin {
@@ -1312,9 +1323,15 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 			return nil, err
 		}
 		defer shared.drop()
+		if winner, ok := published(); ok {
+			return winner, nil
+		}
 	}
 	resolved, err := probe.resolve(arch, requirement, current, core.VerifyWorkerBuild, cacheRoot)
 	if err != nil {
+		if winner, ok := published(); ok {
+			return winner, nil
+		}
 		// Report what the daemon found at startup as well: it may name a
 		// different, more useful absence than this attempt does.
 		if pinnedError != nil {
@@ -1334,17 +1351,18 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 	if isLocal {
 		path, err := CopyWorkerSourceToCache(local.Path, cacheRoot)
 		if err != nil {
+			if winner, ok := published(); ok {
+				return winner, nil
+			}
 			return nil, fmt.Errorf("pin the re-resolved worker source: %w", err)
 		}
 		local.Path = path
 		resolved = local
 	}
 	if empty {
-		winner, published := PinnedWorkerBinarySources.fill(key, resolved)
-		if !published {
-			// The winner is now a populated pin: like any other, an
-			// unusable one gets this call's replacement.
-			if PinnedSourceIsUsable(winner, nil, probe.isFile) {
+		if _, filled := PinnedWorkerBinarySources.fill(key, resolved); !filled {
+			// An unusable winner gets this call's replacement.
+			if winner, ok := published(); ok {
 				return winner, nil
 			}
 			return resolved, nil
