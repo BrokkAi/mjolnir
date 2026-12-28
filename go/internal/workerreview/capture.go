@@ -165,7 +165,8 @@ func CapturePushableCommitsWithMode(runner checkpoint.GitCommandRunner, root str
 }
 
 func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, sessionStartHead string, mode ReviewBaseMode) (PushCapture, error) {
-	status, err := CheckedGit(runner, root, []string{"status", "--porcelain", "--untracked-files=no", "-z"})
+	// Inspecting the worktree must not take the real index lock.
+	status, err := CheckedGit(runner, root, []string{"--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "-z"})
 	if err != nil {
 		return PushCapture{}, err
 	}
@@ -1174,17 +1175,9 @@ func RecordReviewBaseWithScope(runner checkpoint.GitCommandRunner, root, tree, c
 	if err != nil {
 		return err
 	}
-	output, err := runner.Run(root, &checkpoint.GitCommand{
-		Arguments: []string{"update-ref", "--stdin"},
-		Stdin:     []byte(fmt.Sprintf("update refs/mj/%s/%s %s\nupdate %s %s\n", tier, tree, commit, selected, commit)),
-	})
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
-		return fmt.Errorf("set the review base: %s", captureLossy(output.Stderr))
-	}
-	return nil
+	return checkpoint.UpdateReviewRefs(runner, root, "set the review base", commit,
+		checkpoint.ReviewRefEdit{Operation: "update", Ref: "refs/mj/" + tier + "/" + tree},
+		checkpoint.ReviewRefEdit{Operation: "update", Ref: selected})
 }
 
 func worktreeReviewBaseRef(runner checkpoint.GitCommandRunner, root string, remoteID *string) (string, error) {
@@ -1570,7 +1563,8 @@ func EnsureSessionStartHead(runner checkpoint.GitCommandRunner, root, session st
 		return nil, err
 	}
 	// An empty old value creates the ref only if it does not exist.
-	if _, err := CheckedGit(runner, root, []string{"update-ref", reference, *head, ""}); err != nil {
+	if err := checkpoint.UpdateReviewRefs(runner, root, "record the session-start ref", *head,
+		checkpoint.ReviewRefEdit{Operation: "create", Ref: reference}); err != nil {
 		// A concurrent initializer may have published the start first.
 		start, startErr := SessionStartHead(runner, root, session)
 		if startErr != nil || start != nil {
