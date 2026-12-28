@@ -659,6 +659,7 @@
     "Could not copy the code.": "Impossible de copier le code.",
     "Could not create a workspace: %s": "Impossible de créer un espace de travail : %s",
     "Could not create project: %s": "Impossible de créer le projet : %s",
+    "Could not dismiss launch failure: %s": "Impossible de fermer l'échec de lancement : %s",
     "Could not dismiss the notification: %s": "Impossible de fermer la notification : %s",
     "Could not download the Mjolnir installer (HTTP %d from %s).": "Impossible de télécharger le programme d'installation de Mjolnir (HTTP %d depuis %s).",
     "Could not download the Mjolnir installer: %s": "Impossible de télécharger le programme d'installation de Mjolnir : %s",

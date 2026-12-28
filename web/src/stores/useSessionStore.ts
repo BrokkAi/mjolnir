@@ -923,18 +923,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   dismissLaunchFailure: id => {
     // The daemon owns the dismissal: once it accepts, later frames omit the failure for every
-    // client and `pruneDismissedFailures` drops the local id. The local id hides the alert at
-    // once and stays the only hiding when the daemon refuses (an older daemon rejects the action).
-    set(state => {
-      if (state.dismissedLaunchFailureIds[id]) return state;
-      const dismissedLaunchFailureIds: Record<string, true> = {
-        ...state.dismissedLaunchFailureIds,
-        [id]: true,
-      };
-      return { dismissedLaunchFailureIds };
+    // client and `pruneDismissedFailures` drops the local id. The local id hides the alert while
+    // the request is in flight; a refusal removes it, so the alert returns and can be dismissed again.
+    if (get().dismissedLaunchFailureIds[id]) return;
+    set(state => ({ dismissedLaunchFailureIds: { ...state.dismissedLaunchFailureIds, [id]: true } }));
+    void get().dispatchAction({ action: 'dismiss-launch-failure', id }).catch(error => {
+      set(state => {
+        if (!state.dismissedLaunchFailureIds[id]) return state;
+        const { [id]: _failed, ...dismissedLaunchFailureIds } = state.dismissedLaunchFailureIds;
+        return { dismissedLaunchFailureIds };
+      });
+      useUiStore.getState().pushToast('error', tf('Could not dismiss launch failure: %s', error instanceof Error ? error.message : String(error)));
     });
-    void get().dispatchAction({ action: 'dismiss-launch-failure', id })
-      .catch(error => console.warn('Could not dismiss the launch failure on the daemon', error));
   },
 
   noteDestroyRequested: id => {
