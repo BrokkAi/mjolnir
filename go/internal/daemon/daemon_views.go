@@ -897,6 +897,17 @@ func (r *RuntimeState) pushNotice(sessionID string, text string) {
 	r.pushSurfaceNotice(sessionID, text, nil)
 }
 
+// Command diagnostics can include private paths and stderr.
+func (r *RuntimeState) sessionNotices(sessionID string) func(string) {
+	return func(text string) { r.pushNotice(sessionID, text) }
+}
+
+func (r *RuntimeState) cleanupExecutor(sessionID string) *core.ProcessExecutor {
+	executor := &core.ProcessExecutor{}
+	executor.OnNotice = r.sessionNotices(sessionID)
+	return executor
+}
+
 // Only safe, deliberately public text may cross the browser boundary.
 func (r *RuntimeState) pushPublicNotice(sessionID string, text string) {
 	r.pushSurfaceNotice(sessionID, text, &text)

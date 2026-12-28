@@ -113,6 +113,10 @@ func (c *crossHarnessProvisionExecutor[E]) NotifyNotice(notice string) {
 	c.inner.NotifyNotice(notice)
 }
 
+func (c *crossHarnessProvisionExecutor[E]) NotifySessionNotice(notice string) {
+	core.NotifySessionNotice(c.inner, notice)
+}
+
 // Rust: `CommandExecutor::execute_with_stdin`.
 func (c *crossHarnessProvisionExecutor[E]) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	if c.cancelled() {
