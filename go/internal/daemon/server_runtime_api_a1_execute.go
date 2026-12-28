@@ -439,7 +439,8 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 // profile with the projection's older live selection would
 // attribute one profile's model to another. Child relations are
 // read first so the filters and limit run before the category and
-// turn-selection reads.
+// turn-selection reads. A listing of several children omits successful
+// deliveries; an identity lookup keeps the latest three.
 func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string, action core.SubagentToolActionListAgents) (any, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -695,6 +696,11 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			return nil, err
 		}
 	}
+	const recentSuccesses = 3
+	keepSuccesses := 0
+	if identityFilter {
+		keepSuccesses = recentSuccesses
+	}
 	agents := make([]any, 0, len(prepared))
 	for index := range prepared {
 		item := &prepared[index]
@@ -741,7 +747,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		entry.Set("model", selection.Model)
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
-		compactDeliveredEntries(entry)
+		compactDeliveredEntries(entry, keepSuccesses)
 		if progress.accountHeld() && output != nil {
 			entry.Set("error", *output)
 		} else if state == "error" {

@@ -34,10 +34,11 @@ type OrchestratorPlacement struct {
 	// reused that project, checked under the config lock as the child is
 	// recorded (lockSavedBundle). It is nil when BundleID is the parent's,
 	// which may be a canonical ID that only a pending alias configures.
-	Bundle     *core.ProjectBundle
-	Project    *core.ProjectBundleSnapshot
-	Directory  *string
-	Allocation core.SessionResourceAllocation
+	Bundle             *core.ProjectBundle
+	Project            *core.ProjectBundleSnapshot
+	Directory          *string
+	Allocation         core.SessionResourceAllocation
+	MachineFingerprint string
 }
 
 func prepareReportDir(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, directory string, excludeIn *string) (string, error) {
@@ -430,6 +431,7 @@ func (c *Controller) registerSubagentAfterLookup(request sessiontypes.RegisterSu
 		session.BundleID = placement.BundleID
 		session.TargetTemplateID = placement.TargetID
 		runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, c.Config.Guardian)
+		runtime.MachineFingerprint = placement.MachineFingerprint
 		session.TargetRuntime = &runtime
 		session.MachineID = nil
 		if machine, ok := c.Config.TemplateMachineID(session.TargetTemplateID); ok {

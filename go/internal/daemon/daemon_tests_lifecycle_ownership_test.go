@@ -268,6 +268,7 @@ func TestMoveDestinationOwnershipIsTypedAndSurvivesCancellation(t *testing.T) {
 	_, result := async.NewWatch[*lifecycleResult](nil)
 	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.containerReservations["moving"] = containerCapacityReservation{placement: core.ContainerPlacement{MachineFingerprint: "destination"}}
 		owner.lifecycle["moving"] = &activeLifecycle{
 			origin:                core.LifecycleOriginPerson,
 			acceptance:            acceptance,
@@ -300,12 +301,10 @@ func TestMoveDestinationOwnershipIsTypedAndSurvivesCancellation(t *testing.T) {
 	if owned() {
 		t.Fatal("the worker is owned before a destination is reserved")
 	}
-	state.reserveMoveDestination("moving", "obsolete")
-	if owned() {
+	if fingerprint := state.reserveMoveDestination("moving", "obsolete"); fingerprint != "" || owned() {
 		t.Fatal("an obsolete operation reserved the destination")
 	}
-	state.reserveMoveDestination("moving", "current")
-	if !owned() {
+	if fingerprint := state.reserveMoveDestination("moving", "current"); fingerprint != "destination" || !owned() {
 		t.Fatal("the current operation did not reserve the destination")
 	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {

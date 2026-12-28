@@ -1656,40 +1656,28 @@ func (i *inputProgress) Annotate(child string, entry any) {
 	}
 }
 
-// compactDeliveredEntries is the `list_agents` compaction of api.rs: a model
-// reads this list and confirms its latest messages here, so the three most
-// recent final successes stay visible and older ones are omitted and
-// counted. Without a history there is nothing to compact, and the delivery
-// fields stay absent, as `Annotate` left them.
-func compactDeliveredEntries(entry *jsonvalue.Object) {
-	raw, found := entry.Get("message_deliveries")
-	if !found {
+// compactDeliveredEntries omits final successes from both aliases, except
+// for the most recent ones requested by an identity lookup. Deliveries are
+// oldest first. All other statuses remain visible.
+func compactDeliveredEntries(entry *jsonvalue.Object, keepRecent int) {
+	raw, _ := entry.Get("message_deliveries")
+	deliveries, ok := raw.([]any)
+	if !ok {
 		return
 	}
-	deliveries, isArray := raw.([]any)
-	if !isArray {
-		return
-	}
-	const recentSuccesses = 3
-	successes := 0
-	for _, delivery := range deliveries {
-		if deliveryIsFinalSuccess(delivery) {
-			successes++
+	cut := len(deliveries)
+	for cut > 0 && keepRecent > 0 {
+		cut--
+		if deliveryIsFinalSuccess(deliveries[cut]) {
+			keepRecent--
 		}
 	}
-	omitted := successes - recentSuccesses
-	if omitted <= 0 {
+	older := slices.DeleteFunc(deliveries[:cut], deliveryIsFinalSuccess)
+	omitted := cut - len(older)
+	if omitted == 0 {
 		return
 	}
-	remaining := omitted
-	kept := make([]any, 0, len(deliveries)-omitted)
-	for _, delivery := range deliveries {
-		if deliveryIsFinalSuccess(delivery) && remaining > 0 {
-			remaining--
-			continue
-		}
-		kept = append(kept, delivery)
-	}
+	kept := append(older, deliveries[cut:]...)
 	entry.Set("message_deliveries", kept)
 	if _, found := entry.Get("input_deliveries"); found {
 		entry.Set("input_deliveries", slices.Clone(kept))

@@ -2160,6 +2160,11 @@
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
+    "Container size change accepted": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Container size is committed on the host before the session starts.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -5482,6 +5487,7 @@
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/move/MoveView.tsx",
         "web/src/features/quota/QuotaView.tsx",
         "web/src/features/settings/GuardianStatsCard.tsx",
         "web/src/features/usage/UsageView.tsx"
@@ -5677,9 +5683,19 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
+    "Resize container": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Resize conversations": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Resize without interrupting work or stopping sub-agents.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Resource overrides": {

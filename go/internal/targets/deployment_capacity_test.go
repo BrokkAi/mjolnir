@@ -222,3 +222,61 @@ func TestAHostWithANitroTargetReadsItsPoolThroughEveryLogin(t *testing.T) {
 		}
 	}
 }
+
+// DeploymentCapacityRoutes gives each SSH connection an entry of its own, with
+// one connection and one probe each, named by host when the host has one
+// connection. A connection only a live session uses is sampled too, with no
+// targets, so the daemon can tell what machine the retained session is on.
+func TestRoutesGiveEachConnectionOneEntryAndOneProbe(t *testing.T) {
+	login := func(host, user string) core.SshConnection { return core.SshConnection{Host: host, User: &user} }
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"nitro": core.TargetTemplateSshNitro{SSH: login("shared.test", "alice")},
+		"bare":  core.TargetTemplateSshBare{SSH: login("shared.test", "bob")},
+		"solo":  core.TargetTemplateSshBare{SSH: login("solo.test", "alice")},
+	}
+	config.DisabledTargets = map[string]struct{}{"bare": {}}
+	carol := login("shared.test", "carol")
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: carol})
+	state := core.NewStateState()
+	state.Sessions.Insert("live", core.SessionRecord{
+		ID: "live", TargetTemplateID: "removed", State: core.SessionStateRunning,
+		Target:        core.TargetLocatorSshBare{Host: "shared.test", Workspace: "/srv/carol/ws/live"},
+		TargetRuntime: &runtime,
+	})
+	state.EnvironmentOwners.Insert("live", "live")
+
+	byDestination := map[string]core.DeploymentCapacityTarget{}
+	for _, entry := range DeploymentCapacityRoutes(&config, &state, func() ([]string, error) { return nil, nil }) {
+		if len(entry.StableIdentity.Connections) != 1 || len(entry.Probes) != 1 || len(entry.StorageProbes) != 1 {
+			t.Errorf("%s has %d connections, %d probes and %d storage probes, want one each", entry.ID, len(entry.StableIdentity.Connections), len(entry.Probes), len(entry.StorageProbes))
+			continue
+		}
+		byDestination[entry.StableIdentity.Connections[0].SSH.Destination] = entry
+	}
+	if len(byDestination) != 4 {
+		t.Fatalf("got entries for %d connections, want 4", len(byDestination))
+	}
+	reads := func(entry core.DeploymentCapacityTarget) bool {
+		return strings.Contains(entry.Probes[0].Args[len(entry.Probes[0].Args)-1], "memory.pool.total=")
+	}
+	solo := byDestination["alice@solo.test"]
+	if solo.ID != core.SSHCapacityHostID("solo.test") || !slices.Equal(solo.TargetIDs, []string{"solo"}) {
+		t.Errorf("the host's only connection is %s with targets %v", solo.ID, solo.TargetIDs)
+	}
+	nitro, bare, live := byDestination["alice@shared.test"], byDestination["bob@shared.test"], byDestination["carol@shared.test"]
+	for _, entry := range []core.DeploymentCapacityTarget{nitro, bare, live} {
+		if !strings.HasPrefix(entry.ID, "ssh-route:") {
+			t.Errorf("%s is one of several connections to %s, want an ssh-route ID", entry.ID, entry.Host)
+		}
+	}
+	if !reads(nitro) || reads(bare) || reads(live) {
+		t.Errorf("pool read by nitro %t, bare %t, live-only %t, want only the Nitro connection", reads(nitro), reads(bare), reads(live))
+	}
+	if !bare.StableIdentity.NitroPool || len(live.TargetIDs) != 0 {
+		t.Errorf("the disabled bare connection's NitroPool is %t and the live-only one has targets %v", bare.StableIdentity.NitroPool, live.TargetIDs)
+	}
+	if args := strings.Join(live.StorageProbes[0].Args, " "); !strings.Contains(args, "/srv/carol/ws/live") {
+		t.Errorf("the live-only probe does not measure the session's workspace: %s", args)
+	}
+}

@@ -1163,11 +1163,11 @@ func (r *RuntimeState) publishedQuotaProjections() []core.ProfileQuotaProjection
 	return slices.Clone(board.snapshot.Get().QuotaProjections)
 }
 
-func (r *RuntimeState) reserveMoveDestination(sessionID string, operationID string) {
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+func (r *RuntimeState) reserveMoveDestination(sessionID string, operationID string) string {
+	return withOwner(r, func(owner *runtimeStateOwner) string {
 		active, ok := owner.lifecycle[sessionID]
 		if !ok || active.operationID != operationID || active.kind != lifecycleKindMove {
-			return struct{}{}
+			return ""
 		}
 		switch active.phase.(type) {
 		case lifecyclePhaseExecuting:
@@ -1175,10 +1175,10 @@ func (r *RuntimeState) reserveMoveDestination(sessionID string, operationID stri
 		case lifecyclePhaseCancelling:
 			active.phase = lifecyclePhaseCancellingMoveDestination{}
 		default:
-			return struct{}{}
+			return ""
 		}
 		r.publishRevision()
-		return struct{}{}
+		return owner.containerReservations[sessionID].placement.MachineFingerprint
 	})
 }
 

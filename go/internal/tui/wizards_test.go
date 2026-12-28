@@ -3315,6 +3315,25 @@ func wzSpacedText(lines []string) string {
 	return strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
 }
 
+func TestMoveReviewLiveResize(t *testing.T) {
+	dashboard, _ := dashboardWithOneSubagent()
+	requestID := openMoveReview(t, dashboard)
+	preparation := movePreparation()
+	preparation.ContainerResize = true
+	preparation.Active = false
+	preparation.StopsSubagents = false
+	preparation.Selection.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	if !dashboard.ApplyMovePreparation(requestID, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	terminal := newWizardsTerminal(200, 44)
+	terminal.draw(dashboard)
+	review := wzSpacedText(terminal.lines())
+	wzContains(t, review, "Resize the container without restarting the session.")
+	wzNotContains(t, review, "will be interrupted")
+	wzNotContains(t, review, "harness and profile are replaced")
+}
+
 // A Move stops the parent's sub-agents as a suspend does. The review counts
 // only the ones still at their task; idle ones have handed back and are not
 // mentioned. An in-place Move that keeps its children says nothing.

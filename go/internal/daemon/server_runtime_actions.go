@@ -461,7 +461,7 @@ func finishPhoneLifecycle(reply client.LifecycleCompletion) error {
 	case client.LifecycleCompletionMoveOutcome:
 		outcome := reply.Outcome
 		switch outcome.Outcome {
-		case "completed", "unchanged", "interrupted":
+		case "completed", "unchanged", "interrupted", core.MoveContainerResizeDeferred:
 			return nil
 		case "cancelled", "failed":
 			// The daemon keeps detailed diagnostics in its durable
