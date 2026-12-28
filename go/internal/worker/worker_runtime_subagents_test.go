@@ -1806,7 +1806,6 @@ func TestSendInputAcknowledgesStorageWithoutCompletingTheRequest(t *testing.T) {
 	endpoint, err := SubagentEndpointOpen(directory)
 	subagentsMust(t, err)
 	input := subagentsTestRequest("input-1")
-	input.CreatedAtMs = core.EpochMillis()
 	input.Action = core.SubagentToolActionSendInput{ChildSessionID: "starting-child", Message: strings.Repeat("x", 128*1024)}
 	client, server := subagentsSocketPair(t)
 	defer client.Close()
@@ -1859,9 +1858,7 @@ func TestAResultThatLandsAtOnceAnswersTheSocketCall(t *testing.T) {
 	client, server := subagentsSocketPair(t)
 	defer client.Close()
 	served := subagentsServeOnce(server, endpoint.clone())
-	request := subagentsTestRequest("r1")
-	request.CreatedAtMs = core.EpochMillis()
-	body, err := json.Marshal(request)
+	body, err := json.Marshal(subagentsTestRequest("r1"))
 	subagentsMust(t, err)
 	_, err = client.Write(append(body, '\n'))
 	subagentsMust(t, err)
@@ -1929,12 +1926,7 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 		_, err = client.Write(append(body, '\n'))
 		subagentsMust(t, err)
 		started := time.Now()
-		for {
-			if queued, _ := endpoint.snapshot(); len(queued) != 0 {
-				break
-			}
-			time.Sleep(time.Millisecond)
-		}
+		localReportWaitForQueued(t, endpoint, request.RequestID)
 		if daemonReadsIt {
 			endpoint.recordCollection()
 		}
@@ -1985,16 +1977,6 @@ var subagentsReviewRules = [3]string{
 	"mcp__mj-review__set_baseline",
 }
 
-// Socket fixtures use fixed historical timestamps for ordering assertions.
-// Give those requests a live reply deadline without changing their identity.
-func subagentsLiveRequest(request core.SubagentToolRequest) core.SubagentToolRequest {
-	if request.ReplyDeadlineMs == nil {
-		ms := time.Now().Add(workermcp.ReplyTimeout).UnixMilli()
-		request.ReplyDeadlineMs = &ms
-	}
-	return request
-}
-
 // subagentsStartCall serves one socket call on its own goroutine and sends
 // request on it.
 func subagentsStartCall(t *testing.T, endpoint *SubagentEndpoint, request core.SubagentToolRequest) (<-chan error, net.Conn) {
@@ -2002,7 +1984,7 @@ func subagentsStartCall(t *testing.T, endpoint *SubagentEndpoint, request core.S
 	client, server := subagentsSocketPair(t)
 	t.Cleanup(func() { client.Close() })
 	served := subagentsServeOnce(server, endpoint.clone())
-	body, err := json.Marshal(subagentsLiveRequest(request))
+	body, err := json.Marshal(request)
 	subagentsMust(t, err)
 	_, err = client.Write(append(body, '\n'))
 	subagentsMust(t, err)
@@ -3039,8 +3021,8 @@ func checkSpawnUnderControlPressure(t *testing.T, endpoint *SubagentEndpoint) {
 	}
 }
 
-// A first frame can sit in the accept backlog. A retry can also age while
-// the relay is busy, after taking the lane but before durable admission.
+// Only retries carry a deadline. A retry can age while the relay is busy,
+// after taking the lane but before durable admission.
 func TestSubagentAdmissionDeadline(t *testing.T) {
 	root := t.TempDir()
 	endpoint, err := SubagentEndpointOpen(root)
@@ -3062,17 +3044,27 @@ func TestSubagentAdmissionDeadline(t *testing.T) {
 			t.Fatalf("expired during admission: %v %v", accepted, result)
 		}
 	}
-	// First frame from an old or new client has only created_at_ms.
-	request.ReplyDeadlineMs = nil
-	client, server := subagentsSocketPair(t)
-	defer client.Close()
-	served := subagentsServeOnce(server, endpoint)
-	subagentsMust(t, json.NewEncoder(client).Encode(request))
-	if reply := subagentsReadReply(t, client, nil); reply["accepted"] != false {
-		t.Fatalf("old frame: %v", reply)
-	}
-	subagentsJoin(t, served)
 	if queued, _ := endpoint.snapshot(); len(queued) != 0 {
-		t.Fatalf("queued %v", queued)
+		t.Fatalf("expired retries queued: %v", queued)
+	}
+	// The legacy first frame's creation timestamp is not a deadline.
+	request.ReplyDeadlineMs = nil
+	served, client := subagentsStartCall(t, endpoint, request)
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if queued, _ := endpoint.snapshot(); reply["accepted"] != true || !reflect.DeepEqual(queued, []core.SubagentToolRequest{request}) {
+		t.Fatalf("legacy request: reply %v queue %v", reply, queued)
+	}
+}
+
+func TestHandbackRefusesWithoutRetryOnFullControlLane(t *testing.T) {
+	endpoint, err := SubagentEndpointOpen(t.TempDir())
+	subagentsMust(t, err)
+	for range cap(endpoint.admission.control) {
+		endpoint.admission.control <- struct{}{}
+	}
+	reply := <-handbackCall(t, endpoint, handbackReport("busy"))
+	if reply["accepted"] != false || reply["control_lane_full"] != nil || subagentsGet(reply, "result", "is_error") != true {
+		t.Fatalf("handback refusal: %v", reply)
 	}
 }

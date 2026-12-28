@@ -1138,7 +1138,7 @@ func TestACloseAnswersOnlyOnceMjolnirConfirmsTheChildIsGone(t *testing.T) {
 	}
 }
 
-// Hard-won: #1917: only an explicit control-lane refusal makes replay safe.
+// Only an explicit control-lane refusal makes replay safe.
 func TestSubagentRetryRequiresExplicitControlLaneRefusal(t *testing.T) {
 	const refusal = `"result":{"is_error":true,"message":"Sub-agent request was not accepted: this operation's queue is full; retry later."}`
 	for _, tc := range []struct {

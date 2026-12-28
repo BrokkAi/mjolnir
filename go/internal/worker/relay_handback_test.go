@@ -62,7 +62,7 @@ func handbackRecord(t *testing.T, relay *DurableRelay, observation core.RelayObs
 // handbackPrepare is prepare_handback_check(..).unwrap().
 func handbackPrepare(t *testing.T, relay *DurableRelay, report string) (PreparedHandbackCheck, bool) {
 	t.Helper()
-	prepared, err := relay.prepareHandbackCheck(report, func() error { return nil })
+	prepared, err := relay.prepareHandbackCheck(report)
 	if err != nil {
 		t.Fatal(err)
 	}

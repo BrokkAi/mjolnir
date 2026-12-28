@@ -272,7 +272,6 @@ func TestSubagentDisconnectBeforeAdmission(t *testing.T) {
 	for _, request := range []core.SubagentToolRequest{
 		peerSendRequest("send_message", peerTestChildID, "hello"),
 		{RequestID: "close", Action: core.SubagentToolActionCloseAgent{ChildSessionID: peerTestChildID}},
-		localReportHandbackRequest("handback", "done"),
 	} {
 		t.Run(request.RequestID, func(t *testing.T) {
 			root := t.TempDir()
@@ -282,22 +281,13 @@ func TestSubagentDisconnectBeforeAdmission(t *testing.T) {
 			defer relay.Close()
 			endpoint.relay = relay
 
-			var release func()
-			var waiting func() bool
-			if _, ok := request.Action.(core.SubagentToolActionHandback); ok {
-				release, err = endpoint.handbackGate.lock(t.Context())
-				subagentsMust(t, err)
-				waiting = func() bool { return endpoint.handbackGate.references.Load() == 2 }
-			} else {
-				block := make(chan struct{})
-				started := make(chan struct{})
-				relay.WriteDetached(func(*DurableRelay) { close(started); <-block })
-				<-started
-				release = func() { close(block) }
-				q := relay.writer.queue
-				waiting = func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.items) > 0 }
-			}
-			release = sync.OnceFunc(release)
+			block := make(chan struct{})
+			started := make(chan struct{})
+			relay.WriteDetached(func(*DurableRelay) { close(started); <-block })
+			<-started
+			release := sync.OnceFunc(func() { close(block) })
+			q := relay.writer.queue
+			waiting := func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.items) > 0 }
 			defer release()
 			client, server := subagentsSocketPair(t)
 			conn := &disconnectServerConn{Conn: server, closed: make(chan struct{})}
@@ -305,7 +295,7 @@ func TestSubagentDisconnectBeforeAdmission(t *testing.T) {
 			defer cancel()
 			served := make(chan error, 1)
 			go func() { served <- subagentsServeOne(ctx, conn, endpoint) }()
-			subagentsMust(t, json.NewEncoder(client).Encode(subagentsLiveRequest(request)))
+			subagentsMust(t, json.NewEncoder(client).Encode(request))
 			timeout := time.After(10 * time.Second)
 			for !waiting() {
 				select {
@@ -336,5 +326,39 @@ func TestSubagentDisconnectBeforeAdmission(t *testing.T) {
 				t.Fatal("admitted a disconnected caller")
 			}
 		})
+	}
+}
+
+func TestSubagentLaneRefusalPreservesCheckpoint(t *testing.T) {
+	root := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(root)
+	subagentsMust(t, err)
+	relay := NewRelayCell(rtMust(openRelay(t, root, peerTestParentID, "test")))
+	defer relay.Close()
+	endpoint.relay = relay
+	lane := endpoint.admission.control
+	for range cap(lane) {
+		lane <- struct{}{}
+	}
+	cut := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayCursor {
+		return readyCheckpoint(guard, "barrier-1")
+	})
+	reply, err := subagentsExecuteRequest(t.Context(), core.SubagentToolRequest{
+		RequestID: "list", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionListAgents{},
+	}, endpoint)
+	subagentsMust(t, err)
+	if reply.Accepted || !reply.ControlLaneFull {
+		t.Fatalf("expected full control lane refusal, got %+v", reply)
+	}
+	relay.Write(func(guard *DurableRelay) {
+		if !guard.hasLiveCheckpointCut() || !guard.atCheckpointCut("barrier-1", &cut) {
+			t.Error("refused request spoiled the ready checkpoint")
+		}
+	})
+	gate := relay.mutationGate
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if gate.inFlight != 0 {
+		t.Errorf("%d mutations still in flight", gate.inFlight)
 	}
 }

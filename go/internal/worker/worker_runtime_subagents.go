@@ -1501,29 +1501,16 @@ func subagentReplyDeadline(request *core.SubagentToolRequest) time.Time {
 	return latest.Add(-workermcp.WorkerReplyMargin)
 }
 
-var errSubagentExpired = errors.New("sub-agent admission deadline elapsed")
-
-// Check under the owner of each new admission, after any wait for that owner.
-func subagentAdmissionError(ctx context.Context, request *core.SubagentToolRequest) error {
+// Recheck under the queue lock after any wait for the relay writer.
+func subagentAdmissionRefusal(ctx context.Context, request *core.SubagentToolRequest) (*core.SubagentToolResult, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if request.ReplyDeadlineMs != nil && !time.Now().Before(subagentReplyDeadline(request)) {
-		return errSubagentExpired
+	if request.ReplyDeadlineMs == nil || time.Now().Before(subagentReplyDeadline(request)) {
+		return nil, nil
 	}
-	return nil
-}
-
-func subagentAdmissionFailure(id string, err error) (socketReply, error) {
-	if errors.Is(err, errSubagentExpired) {
-		return socketReply{Result: expiredSubagentRequest(id)}, nil
-	}
-	return socketReply{}, err
-}
-
-func expiredSubagentRequest(id string) *core.SubagentToolResult {
-	return &core.SubagentToolResult{RequestID: id, CompletedAtMs: core.EpochMillis(), IsError: true,
-		Message: "Sub-agent request was not accepted: too little time remains to answer it. Retry the request."}
+	return &core.SubagentToolResult{RequestID: request.RequestID, CompletedAtMs: core.EpochMillis(), IsError: true,
+		Message: "Sub-agent request was not accepted: too little time remains to answer it. Retry the request."}, nil
 }
 
 // queueState is the durable sub-agent queue (serde deny_unknown_fields; its
@@ -2227,14 +2214,25 @@ func (e *SubagentEndpoint) clone() *SubagentEndpoint {
 // quiescence gate. An endpoint without a relay admits everything and holds
 // nothing.
 func (e *SubagentEndpoint) tryEnterQuiesceMutation() (*requestMutationGuard, error) {
+	guard, err := e.reserveQuiesceMutation()
+	if err != nil {
+		return nil, err
+	}
+	guard.spoilOnRelease(e.relay)
+	return guard, nil
+}
+
+// A reservation excludes a quiesce cut while the socket tries a lane.
+// If the lane is full, dropping it leaves the existing checkpoint intact.
+func (e *SubagentEndpoint) reserveQuiesceMutation() (*requestMutationGuard, error) {
 	if e.relay == nil {
 		return nil, nil
 	}
-	guard := e.relay.enterArchivedMutation()
+	guard := e.relay.mutationGate.tryEnter()
 	if guard == nil {
 		return nil, errors.New("relay session is quiescing")
 	}
-	return guard, nil
+	return &requestMutationGuard{refs: 1, guard: guard}, nil
 }
 
 // beginUnavailableMutation admits the outage recovery of a passive wait.
@@ -2350,9 +2348,6 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		if owner.isQuiesced() {
 			return preparation{}, errors.New("relay session is quiescing")
 		}
-		if err := subagentAdmissionError(ctx, request); err != nil {
-			return preparation{}, err
-		}
 		if err := owner.spoilCheckpointCut(); err != nil {
 			return preparation{}, err
 		}
@@ -2369,7 +2364,7 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		if client == nil {
 			return preparation{origin: origin}, nil
 		}
-		check, err := owner.prepareHandbackCheck(handback.Message, func() error { return subagentAdmissionError(ctx, request) })
+		check, err := owner.prepareHandbackCheck(handback.Message)
 		if err != nil || check == nil {
 			return preparation{}, err
 		}
@@ -2388,15 +2383,7 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 	if prepared == nil {
 		return nil, nil
 	}
-	// The assignment's single check is journaled. The reply margin can
-	// no longer refuse this report, but a disconnect still cancels admission.
-	// The caller already captured its separate deadline for waiting on a reply.
-	request.ReplyDeadlineMs = nil
 	attempt, answer, err := prepared.client.askHandbackLogged(ctx, prepared.session, prepared.generation, prepared.evidence)
-	if ctx.Err() != nil {
-		attempt.Close()
-		return nil, ctx.Err()
-	}
 	if err != nil {
 		reason := "request_failed"
 		var netError net.Error
@@ -2521,9 +2508,6 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 		if owner.isQuiesced() {
 			return originatingTurn{}, errors.New("relay session is quiescing")
 		}
-		if err := subagentAdmissionError(ctx, request); err != nil {
-			return originatingTurn{}, err
-		}
 		if err := owner.spoilCheckpointCut(); err != nil {
 			return originatingTurn{}, err
 		}
@@ -2580,9 +2564,7 @@ func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.S
 			defer releaseRecordGuard()
 			queue.mu.Lock()
 			defer queue.mu.Unlock()
-			// Leave a cancelled or expired report for the queue's refusal
-			// path instead of recording a local delivery.
-			return len(queue.state.pendingLocalReviewRequests) != 0 || subagentAdmissionError(ctx, request) != nil
+			return len(queue.state.pendingLocalReviewRequests) != 0
 		},
 	)
 	if err != nil {
@@ -3024,11 +3006,10 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(ctx context.Context, relay
 		}
 		// Recheck at the serialized admission decision after any relay,
 		// handback or queue wait. Already admitted work never expires.
-		if err := subagentAdmissionError(ctx, &request); err != nil {
-			if errors.Is(err, errSubagentExpired) {
-				return enqueueInnerOutcome{done: &enqueueDone{result: expiredSubagentRequest(requestID), mark: mark}}, nil
-			}
+		if refused, err := subagentAdmissionRefusal(ctx, &request); err != nil {
 			return enqueueInnerOutcome{}, err
+		} else if refused != nil {
+			return enqueueInnerOutcome{done: &enqueueDone{result: refused, mark: mark}}, nil
 		}
 		request.ReplyDeadlineMs = nil
 		if relay != nil {
@@ -4203,32 +4184,34 @@ func subagentsServeOne(workerCtx context.Context, stream net.Conn, endpoint *Sub
 	if err := json.Unmarshal([]byte(line), &request); err != nil {
 		return fmt.Errorf("parse sub-agent request: %w", err)
 	}
-	// The first frame retains the old strict wire shape. All MCP calls start
-	// with ReplyTimeout at creation, so even time in the accept backlog counts.
-	// The client and worker share the local socket's host clock.
-	if request.ReplyDeadlineMs == nil {
-		ms := time.UnixMilli(request.CreatedAtMs).Add(workermcp.ReplyTimeout).UnixMilli()
-		request.ReplyDeadlineMs = &ms
+	// A handback may already have spent the assignment's classifier
+	// check before queue admission. It is never retried and stays with
+	// the worker even if the caller disconnects.
+	admissionCtx := workerCtx
+	if _, handback := request.Action.(core.SubagentToolActionHandback); !handback {
+		admissionCtx = ctx
+		// One frame per connection. Until admission, a client disconnect
+		// cancels work even while the caller is waiting for the relay writer.
+		stopped = make(chan struct{})
+		go func() {
+			defer close(stopped)
+			if _, err := reader.ReadByte(); !subagentsSocketTimeout(err) {
+				cancel()
+			}
+		}()
 	}
-	// One frame per connection. Until admission, a client disconnect
-	// cancels work even while the caller is waiting for the relay writer.
-	stopped = make(chan struct{})
-	go func() {
-		defer close(stopped)
-		if _, err := reader.ReadByte(); !subagentsSocketTimeout(err) {
-			cancel()
-		}
-	}()
-	reply, err := subagentsExecuteCall(ctx, workerCtx, request, endpoint)
+	reply, err := subagentsExecuteCall(admissionCtx, workerCtx, request, endpoint)
 	if err != nil {
 		return err
 	}
 	// Stop the read before writing. The read deadline does not affect
 	// the reply, and no more reads are made on this connection.
-	if err := stream.SetReadDeadline(time.Now()); err != nil {
-		return err
+	if stopped != nil {
+		if err := stream.SetReadDeadline(time.Now()); err != nil {
+			return err
+		}
+		<-stopped
 	}
-	<-stopped
 	return subagentsWriteReply(ctx, stream, reply)
 }
 
@@ -4247,19 +4230,19 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 // The caller owns admission. Once the queue owns a request, only worker
 // shutdown can interrupt its delivery.
 func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
-	defer endpoint.callerLeft(request.RequestID)
 	// Enqueue and direct peer delivery share one admission with the cut.
 	// Even read-only tools persist a request in the daemon queue.
-	mutationGuard, err := endpoint.tryEnterQuiesceMutation()
+	mutationGuard, err := endpoint.reserveQuiesceMutation()
 	if err != nil {
 		return socketReply{}, err
 	}
 	defer func() { releaseRequestMutation(mutationGuard) }()
 	// Origin attribution belongs to this worker, never to the socket caller.
 	request.OriginatingCommandID = nil
-	if err := subagentAdmissionError(ctx, &request); err != nil && !endpoint.requestKnown(request.RequestID) {
-		return subagentAdmissionFailure(request.RequestID, err)
+	if refused, err := subagentAdmissionRefusal(ctx, &request); (err != nil || refused != nil) && !endpoint.requestKnown(request.RequestID) {
+		return socketReply{Result: refused}, err
 	}
+	_, handback := request.Action.(core.SubagentToolActionHandback)
 	lane := endpoint.admission.control
 	switch request.Action.(type) {
 	case core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator:
@@ -4271,7 +4254,7 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 		defer func() { <-lane }()
 	default:
 		return socketReply{
-			ControlLaneFull: lane == endpoint.admission.control,
+			ControlLaneFull: lane == endpoint.admission.control && !handback,
 			Accepted:        false,
 			Result: &core.SubagentToolResult{
 				RequestID:     request.RequestID,
@@ -4281,6 +4264,9 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 			},
 		}, nil
 	}
+	// A refusal before taking a lane changes no queue or receipt state.
+	mutationGuard.spoilOnRelease(endpoint.relay)
+	defer endpoint.callerLeft(request.RequestID)
 	requestID := request.RequestID
 	deadline := subagentReplyDeadline(&request)
 	var queuedInput *core.SubagentToolResult
@@ -4304,18 +4290,10 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 	// The gate makes an in-flight check the only decision for the child's
 	// assignment, so concurrent handbacks wait until that check completes.
 	var releaseGate func()
-	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
-		gateCtx, cancelGate := context.WithDeadlineCause(ctx, deadline, errSubagentExpired)
-		release, err := endpoint.handbackGate.lock(gateCtx)
+	if handback {
+		release, err := endpoint.handbackGate.lock(ctx)
 		if err != nil {
-			err = context.Cause(gateCtx)
-		}
-		cancelGate()
-		if errors.Is(err, errSubagentExpired) && endpoint.requestKnown(requestID) {
-			release, err = endpoint.handbackGate.lock(ctx)
-		}
-		if err != nil {
-			return subagentAdmissionFailure(requestID, err)
+			return socketReply{}, err
 		}
 		releaseGate = release
 	}
@@ -4329,10 +4307,10 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 	// A plain borrowed worker answers its own handback: its parent is a
 	// colocated sibling, and the report is durable in this worker's relay.
 	handbackChecked := false
-	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
+	if handback {
 		outcome, err := endpoint.tryLocalHandback(ctx, &request, mutationGuard)
 		if err != nil {
-			return subagentAdmissionFailure(requestID, err)
+			return socketReply{}, err
 		}
 		if outcome.handled != nil {
 			if err := endpoint.completeLocal(*outcome.handled); err != nil {
@@ -4347,7 +4325,7 @@ func subagentsExecuteCall(ctx, workerCtx context.Context, request core.SubagentT
 	if !handbackChecked {
 		bounced, err := endpoint.checkHandback(ctx, &request, mutationGuard)
 		if err != nil {
-			return subagentAdmissionFailure(requestID, err)
+			return socketReply{}, err
 		}
 		if bounced != nil {
 			if err := endpoint.completeLocal(*bounced); err != nil {
