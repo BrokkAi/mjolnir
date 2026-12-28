@@ -398,7 +398,7 @@ func RegisterSubagentWithProject(session *core.SessionRecord, subagent *core.Sub
 		durable := core.WorkspaceDurableOf(&committed.State, subagentCopy.ParentSessionID, capacity, poolKeys)
 		durable.ParentState = storedSessionState(parentState)
 		if !ownEnvironment {
-			upgrading, err := containerParentUpgrading(tx, subagentCopy.ParentSessionID)
+			upgrading, err := containerReplacementCommittedWith(tx, subagentCopy.ParentSessionID)
 			if err != nil {
 				return unitResult{}, err
 			}
@@ -576,19 +576,24 @@ func LoadSubagent(childSessionID string) (*core.SubagentRecord, error) {
 }
 
 func loadSubagentWith(connection Queryer, childSessionID string) (*core.SubagentRecord, error) {
+	record, _, err := loadSubagentWithSuppression(connection, childSessionID)
+	return record, err
+}
+func loadSubagentWithSuppression(connection Queryer, childSessionID string) (*core.SubagentRecord, bool, error) {
+	var suppressed bool
 	var stored string
-	err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id = ?1", childSessionID).Scan(&stored)
+	err := connection.QueryRow("SELECT record_json,parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id = ?1", childSessionID).Scan(&stored, &suppressed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	record, err := decodeSubagentRecord(stored)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &record, nil
+	return &record, suppressed, nil
 }
 
 func SetSubagentResumeWithParent(childSessionID string, resumeWithParent bool) error {
@@ -2178,7 +2183,7 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		}
 		// So does the Move that is starting a parked session: a failed start
 		// returns the session to its source.
-		if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil || owned {
+		if allowed, err := allowWorkerFailureWith(tx, sessionID, cause); err != nil || !allowed {
 			return nil, err
 		}
 		record.State = core.SessionStateError
@@ -3588,8 +3593,27 @@ func workspaceRecovery(sessionID string, owner *string, attached, hasCopy bool) 
 	}
 }
 
+// FailParkedMoveForMissingContainer keeps the destination settings in Error
+// when the container that held both sides of an in-place Move is gone.
+func FailParkedMoveForMissingContainer(ctx context.Context, sessionID string, target core.TargetLocator, observedUpdatedAt string) (bool, error) {
+	if _, err := Require(ctx, sessionID); err != nil {
+		return false, err
+	}
+	if target == nil || !target.OwnsContainer() {
+		return false, nil
+	}
+	_, changed, err := submitMarkedTarget("fail_parked_move_for_missing_container", func(connection *Connection) (core.SessionState, bool, error) {
+		state, _, ok, err := markSessionMissingWordedWith(connection, sessionID, core.ParkedMoveContainerMissingRefusal().Error(), nil, core.FormatChronoRFC3339(time.Now()), &observedUpdatedAt, core.SessionFailureTargetMissing,
+			func(state core.SessionState, _, _ bool) (core.SessionState, bool) {
+				return core.SessionStateError, state == core.SessionStateRunning
+			}, false, target)
+		return state, ok, err
+	})
+	return changed, err
+}
+
 func markSessionWorkspaceMissingWith(connection *Connection, sessionID string, detailFor func(WorkspaceRecovery) string, updatedAt string, observedUpdatedAt *string) (core.SessionState, string, bool, error) {
-	return markSessionMissingWordedWith(connection, sessionID, "", detailFor, updatedAt, observedUpdatedAt, core.SessionFailureTargetMissing, targetMissingOutcome(""), false)
+	return markSessionMissingWordedWith(connection, sessionID, "", detailFor, updatedAt, observedUpdatedAt, core.SessionFailureTargetMissing, targetMissingOutcome(""), false, nil)
 }
 
 // markSessionMissingWith records a placement found gone, as outcome decides.
@@ -3598,17 +3622,19 @@ func markSessionWorkspaceMissingWith(connection *Connection, sessionID string, d
 // failed, so its state, failure, fault history and the parent's report stay
 // as they are, and a loss already recorded is not recorded again.
 func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, canRecover bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, bool, error) {
-	state, _, ok, err := markSessionMissingWordedWith(connection, sessionID, detail, nil, updatedAt, observedUpdatedAt, kind, outcome, onlyPlacement)
+	state, _, ok, err := markSessionMissingWordedWith(connection, sessionID, detail, nil, updatedAt, observedUpdatedAt, kind, outcome, onlyPlacement, nil)
 	return state, ok, err
 }
 
-func markSessionMissingWordedWith(connection *Connection, sessionID, detail string, detailFor func(WorkspaceRecovery) string, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, canRecover bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, string, bool, error) {
+func markSessionMissingWordedWith(connection *Connection, sessionID, detail string, detailFor func(WorkspaceRecovery) string, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, canRecover bool) (core.SessionState, bool), onlyPlacement bool, parkedMoveTarget core.TargetLocator) (core.SessionState, string, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return "", "", false, err
 	}
 	defer tx.Rollback()
-	owned, err := containerUpgradeOwnsTargetWith(tx, sessionID)
+	// A committed container upgrade may have removed or renamed the container
+	// already. One that has not committed has not touched it.
+	owned, err := containerReplacementCommittedWith(tx, sessionID)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -3629,6 +3655,20 @@ func markSessionMissingWordedWith(connection *Connection, sessionID, detail stri
 	}
 	if onlyPlacement && (placementLost || !hasTarget) {
 		return "", "", false, nil
+	}
+	if parkedMoveTarget != nil {
+		move, err := startingParkedMoveWith(tx, sessionID)
+		if err != nil || move == nil {
+			return "", "", false, err
+		}
+		owner, err := sessionEnvironmentOwnerWith(tx, sessionID)
+		if err != nil || !core.RestoresFromRecoveryCopy(sessionID, owner) {
+			return "", "", false, err
+		}
+		targets, err := readTargets(tx, &sessionID)
+		if err != nil || !targetLocatorsEqual(targets[sessionID], parkedMoveTarget) {
+			return "", "", false, err
+		}
 	}
 	previous := storedSessionState(stored)
 	relation, err := loadSubagentWith(tx, sessionID)
@@ -3679,6 +3719,11 @@ func markSessionMissingWordedWith(connection *Connection, sessionID, detail stri
 		// The removal explains why nothing more will be tried. It is not why
 		// the session failed.
 		recorded = *previousError + "\n" + detail
+	}
+	// A parked Move starts in place. Once this target or workspace is
+	// confirmed gone, the source settings cannot restore it either.
+	if err := failParkedMoveWith(tx, sessionID, recorded); err != nil {
+		return "", "", false, err
 	}
 	// Only a confirmed missing target is stored as a placement loss. A
 	// removed host is decided from configuration, and a reconfirmation of

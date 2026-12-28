@@ -105,7 +105,7 @@ func (c *dashboardContext) cancelBackgroundWork() {
 	c.criticalOperations.CancelAll()
 	// CancelAll stopped any path completion and project discovery in flight;
 	// without their handles, their cancelled answers are dropped.
-	c.completionJob = nil
+	c.completions = nil
 	c.discoveryJob = nil
 	c.cancelSessionPreflight()
 	if active := c.activeImport; active != nil {
@@ -687,6 +687,10 @@ func (c *dashboardContext) drainRuntimeConfig() {
 	if !arrived {
 		return
 	}
+	c.installRuntimeConfig(latest)
+}
+
+func (c *dashboardContext) installRuntimeConfig(latest daemonfeed.RuntimeLaunchConfig) {
 	config := latest.Config
 	c.dashboard.SetRuntimeConfigWithKeys(config, latest.Availability, latest.ProfileCapabilityKeys)
 	c.autoAfk.setEnabled(config.Advanced.AutoAfkMinutes > 0)
@@ -702,7 +706,12 @@ func (c *dashboardContext) drainRuntimeConfig() {
 	// A save from any surface reaches every terminal here, so this is where
 	// a changed `[daemon]` setting is carried out.
 	daemonChanged := !reflect.DeepEqual(config.Daemon, c.controller.Config.Daemon)
+	previous := c.controller.Config
 	c.controller.Config = config
+	if c.dashboard.RefreshResumeProfiles(c.importDiscoveryID+1, previous) {
+		c.importDiscoveryID++
+		c.scanResumeProfiles()
+	}
 	c.refreshChatContext()
 	if daemonChanged {
 		spawnDaemonPlacement(c)
@@ -932,7 +941,7 @@ func (c *dashboardContext) drainDashboardIo() bool {
 	pending := c.pendingRuntimeUpdates
 	c.pendingRuntimeUpdates = nil
 	for _, waiting := range pending {
-		if !awaitingRuntime(waiting.update, &c.controller.Config, &c.controller.State) {
+		if !c.awaitingRuntime(waiting.update) {
 			completed = true
 			c.dashboard.ClearNotice(waiting.notice)
 			c.applyDashboardIoUpdate(waiting.update)

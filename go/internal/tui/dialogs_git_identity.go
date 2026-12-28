@@ -263,10 +263,18 @@ func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err e
 		}
 		d.SetNotice(l10n.F("Git identity saved: %s <%s>", name, email))
 		if saving {
+			// If New would open Settings instead, resume on the visible
+			// screen so the existing editor keeps its draft and hydration.
+			covered := setupDialogMut(d.mode) != nil && d.missingNewWizardSection() != ""
 			d.inMode(isMode[ModeGitIdentity], func() {
 				d.mode = ModeDashboard{}
-				d.settleGitIdentity(open.resume)
+				if !covered {
+					d.settleGitIdentity(open.resume)
+				}
 			})
+			if covered {
+				d.settleGitIdentity(open.resume)
+			}
 		} else {
 			d.gitIdentityGate = GitIdentityGate{Kind: GitIdentityGateSettled}
 		}

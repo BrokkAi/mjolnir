@@ -521,6 +521,27 @@ func TestUnansweredKeysIgnoreFailedAndClearDiscardedFinishReports(t *testing.T) 
 	if !slices.Equal(advised["discarded"].deliveries, [][2]string{{"A", "unanswered"}, {"B", "unanswered"}, {"C", "unanswered"}}) {
 		t.Fatalf("%v", advised["discarded"].deliveries)
 	}
+	// A NULL item makes a history scan fail when scanned into a string.
+	// Only a finish with keys or unanswered deliveries should consult it.
+	_, err = submitDatabaseWrite("seed unreadable advice", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec(`INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES('subagent-finished-bad','parent','{"body":{"report":{"child_session_id":"queued","unanswered_event_keys":[null]}}}',1,0,'now')`)
+		return struct{}{}, err
+	})
+	delegationMust(t, err)
+	enqueue := func(n uint64, r core.SubagentFinishedReport) error {
+		return EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: seedIdentity(n), Report: r}}, nil)
+	}
+	delegationMust(t, enqueue(3, report("queued", nil, false)))
+	delegationMust(t, enqueue(1, report("queued", []string{"A"}, false)))
+	if err := enqueue(4, report("queued", []string{"A"}, false)); err == nil {
+		t.Fatal("keys alone must check earlier advice")
+	}
+	deliveryOnly := report("queued", []string{"A"}, true)
+	deliveryOnly.UnansweredEventKeys = nil
+	if err := enqueue(4, deliveryOnly); err == nil {
+		t.Fatal("unanswered deliveries alone must check earlier advice")
+	}
+
 }
 
 // Hard-won: #1302: an undelivered old wait owned reports that reconciliation skipped.

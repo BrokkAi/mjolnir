@@ -214,6 +214,7 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 		original := *record
 
 		engine := &busyEngine{cancel: new(atomic.Bool), name: name}
+		var sourceGone atomic.Bool
 		engine.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 			engine.mutex.Lock()
 			engine.commands = append(engine.commands, command.Purpose)
@@ -221,6 +222,9 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 			var stdout []byte
 			switch command.Purpose {
 			case "inspect retained session container":
+				if sourceGone.Load() {
+					return core.CommandOutput{Status: 1, Stderr: []byte("Error: no such container " + engine.name)}, nil
+				}
 				encoded, err := json.Marshal([]map[string]any{{
 					"Id": "source-container", "Name": engine.name, "Image": "sha256:source", "ImageName": "session-base:2.51.0",
 					"Config": map[string]any{
@@ -311,6 +315,25 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 		stored, err = store.LoadSessionRecord(core.LatchRelaySession)
 		requireNoError(t, err)
 		requireSameSessionRecord(t, stored, &original)
+
+		// Only a committed upgrade may go on without its source: before the
+		// commit nothing could replace it, and the upgrade must stay cancellable.
+		sourceGone.Store(true)
+		engine.cancel.Store(false)
+		engine.stageStarted = func(core.ProvisionStage) {}
+		_, err = store.BeginContainerUpgrade(core.LatchRelaySession, "upgrade-missing", engine.cancel, plan, nil)
+		requireNoError(t, err)
+		err = controller.UpgradeContainerWorker(ctx, &admission, core.LatchRelaySession, &plan, false, engine, &channels.Control,
+			func() (bool, error) { panic("a pending upgrade committed over a missing source") }, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, ImageWorker: true}, Request: errors.New("unexpected worker preparation")})
+		if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() || refusal.Message() != "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade." {
+			t.Fatalf("a pending upgrade without its source = %v, want a final refusal to cancel it", err)
+		}
+		restarts, err = store.LoadSessionRestarts()
+		requireNoError(t, err)
+		if len(restarts) != 1 || restarts[0].Phase != store.SessionRestartPhaseStopping {
+			t.Fatalf("restarts = %+v, want the upgrade still pending", restarts)
+		}
+		requireNoError(t, store.RequestSessionRestartCancel(core.LatchRelaySession, "upgrade-missing"))
 		shutdownLatchSessionManager(ctx, t, channels)
 	})
 }

@@ -1083,9 +1083,8 @@ func IsRuntimeContainerID(value string) bool {
 	return len(value) >= 12 && len(value) <= 128 && isSSHASCIIHex(value)
 }
 
-// SSHTransportExitStatus: `ssh` reserves exit status 255 for its own
-// transport failures; a remote command never produces it, so the remote
-// side provably never ran.
+// SSHTransportExitStatus is also returned when a connection breaks after
+// dispatch. Only an explicit refusal proves the remote command never ran.
 const SSHTransportExitStatus = 255
 
 // isPreAuthenticationHangup matches stderr lines OpenSSH prints only when

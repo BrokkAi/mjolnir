@@ -367,10 +367,7 @@ func renderCombinedWithThemeAndSymbols(frame *chat.Frame, dashboard *DashboardSt
 		dashboard.notices.Set(failure)
 	}
 	if providerReady {
-		dashboard.observeMoveWizardReturn()
-	}
-	if mode, ok := dashboard.mode.(ModeResume); providerReady && ok && mode.moving && (mode.picker.profile.ExpectedProvider != nil || mode.picker.focusedProvider != nil) {
-		dashboard.reconcileResumeWizard()
+		dashboard.observeMoveChoices()
 	}
 	clear(dashboard.renderedFailureDismissals)
 	var drawn []string

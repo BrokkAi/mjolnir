@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -580,6 +581,144 @@ func TestSetupTokenRotationPreservesConfiguredCapabilities(t *testing.T) {
 	}
 	if strings.Contains(firstKey, "setup-first") {
 		t.Fatal("the fingerprint carries the token")
+	}
+}
+
+// discoveryExecutor reads the login from the worker's actual probe spec
+// before the probe's private staging directory is removed.
+type discoveryExecutor struct {
+	*accounts.FakeKeychain
+	home  string
+	login []byte
+}
+
+func (e *discoveryExecutor) withDeadline(time.Duration) core.CommandExecutor { return e }
+
+func (e *discoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Program == "security" {
+		return e.FakeKeychain.Execute(command)
+	}
+	if len(command.Args) != 4 || !slices.Equal(command.Args[:3], []string{"worker", "discover-config", "--spec"}) {
+		return core.CommandOutput{}, errors.New("unexpected discovery command")
+	}
+	body, err := os.ReadFile(command.Args[3])
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	var spec core.ProfileProbeSpec
+	if err := json.Unmarshal(body, &spec); err != nil {
+		return core.CommandOutput{}, err
+	}
+	e.home = spec.ProfileHome
+	e.login, err = os.ReadFile(filepath.Join(e.home, ".credentials.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return core.CommandOutput{}, err
+	}
+	return core.CommandOutput{Stdout: []byte("{}")}, nil
+}
+
+func TestProfileProbeClaudeKeychain(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+	worker := filepath.Join(root, "worker")
+	if err := os.WriteFile(worker, workerstaging.StampedWorker(nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", worker)
+	const stale = `{"claudeAiOauth":{"accessToken":"old"}}`
+	const renewed = `{"claudeAiOauth":{"accessToken":"renewed","refreshToken":"private"}}`
+	const stripped = `{"claudeAiOauth":{"accessToken":"renewed"}}`
+	for _, tc := range []struct {
+		name      string
+		kind      core.HarnessKind
+		host      core.HarnessHost
+		token     string
+		keychain  *accounts.FakeKeychain
+		wantLogin string
+	}{
+		{"renewed", core.HarnessKindClaude, core.HarnessHostMacOs, "", accounts.FakeKeychainHolding([]byte(renewed)), stripped},
+		{"missing", core.HarnessKindClaude, core.HarnessHostMacOs, "", accounts.NewFakeKeychain(), ""},
+		{"locked", core.HarnessKindClaude, core.HarnessHostMacOs, "", accounts.NewFakeKeychain().Locked(), ""},
+		{"other host", core.HarnessKindClaude, core.HarnessHostOther, "", nil, stale},
+		{"setup token", core.HarnessKindClaude, core.HarnessHostMacOs, core.ClaudeOauthTokenEnv, nil, stale},
+		{"API key", core.HarnessKindClaude, core.HarnessHostMacOs, "ANTHROPIC_API_KEY", nil, stale},
+		{"auth token", core.HarnessKindClaude, core.HarnessHostMacOs, "ANTHROPIC_AUTH_TOKEN", nil, stale},
+		{"other harness", core.HarnessKindCodex, core.HarnessHostMacOs, "", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := configProfile(tc.kind, t.TempDir())
+			const fileLogin = `{"claudeAiOauth":{"accessToken":"old","refreshToken":"file-private"}}`
+			if err := os.WriteFile(filepath.Join(profile.Home, ".credentials.json"), []byte(fileLogin), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := map[string]string{}
+			if tc.token != "" {
+				env[tc.token] = "configured"
+			}
+			executor := &discoveryExecutor{FakeKeychain: tc.keychain}
+			if tc.keychain == nil {
+				executor.FakeKeychain = accounts.NewFakeKeychain()
+			}
+			if _, err := probeProfileOn("test", &profile, env, nil, tc.host, executor.withDeadline); err != nil {
+				t.Fatal(err)
+			}
+			if (len(executor.Calls()) != 0) != (tc.keychain != nil) {
+				t.Fatal("wrong login source for discovery")
+			}
+			if executor.home == "" || executor.home == profile.Home || string(executor.login) != tc.wantLogin {
+				t.Fatal("discovery worker did not receive the expected private login")
+			}
+			if _, err := os.Stat(executor.home); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("temporary login survived discovery")
+			}
+		})
+	}
+	t.Run("malformed", func(t *testing.T) {
+		profile := configProfile(core.HarnessKindClaude, t.TempDir())
+		executor := &discoveryExecutor{FakeKeychain: accounts.FakeKeychainHolding([]byte("malformed-private-login"))}
+		_, err := probeProfileOn("test", &profile, nil, nil, core.HarnessHostMacOs, executor.withDeadline)
+		if err == nil || !strings.Contains(err.Error(), "Keychain") || strings.Contains(err.Error(), "private-login") || executor.home != "" {
+			t.Fatal("invalid Keychain data should fail before worker launch without exposing the item")
+		}
+	})
+}
+
+type retiringKeychain struct {
+	core.CancellableProcessExecutor
+	retire context.CancelFunc
+}
+
+func (e retiringKeychain) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Program != "security" {
+		return core.CommandOutput{}, errors.New("unexpected worker launch")
+	}
+	e.retire()
+	for !e.CancellationRequested() {
+		time.Sleep(time.Millisecond)
+	}
+	if !e.IsCancelledWithoutDeadline() {
+		return core.CommandOutput{}, errors.New("probe retirement did not reach the Keychain")
+	}
+	return core.CommandOutput{}, core.ErrOperationCancelled
+}
+
+func TestProfileProbeClaudeKeychainRetirement(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+	profile := configProfile(core.HarnessKindClaude, t.TempDir())
+	ctx, retire := context.WithCancel(t.Context())
+	defer retire()
+	_, err := serializedUntil(t.Context(), "keychain-test", ctx, func(cancelled *atomic.Bool) (core.ProfileConfig, error) {
+		return probeProfileOn("keychain-test", &profile, nil, nil, core.HarnessHostMacOs, func(timeout time.Duration) core.CommandExecutor {
+			return retiringKeychain{core.NewCancellableProcessExecutor(cancelled).WithDeadline(timeout), retire}
+		})
+	})
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("retired probe returned %v", err)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -348,7 +349,7 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			branch := store.TestGit(directory, []string{"symbolic-ref", "HEAD"})
 			requireNoError(t, os.WriteFile(filepath.Join(directory, ".git", branch), nil, 0o666))
 		}},
-		{name: "missing tag", prepare: func(directory string) {
+		{name: "missing tag", refused: true, prepare: func(directory string) {
 			store.TestGit(directory, []string{"symbolic-ref", "HEAD", "refs/tags/missing"})
 		}},
 		{name: "not a repository", refused: true, prepare: func(directory string) {
@@ -369,11 +370,18 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 				t.Errorf("the session's own checkout: accepted = %t, want %t: %v", err == nil, test.existing, err)
 			}
 			err := controller.ValidateProjectDirectory("builder", directory, host)
-			if refusal, ok := core.RefusalOf(err); ok != test.refused || ok && refusal.Kind() != core.RefusalKindUnusable {
-				t.Errorf("unexpected refusal classification: %v", err)
+			refusal, ok := core.RefusalOf(err)
+			if ok != test.refused || ok && refusal.Kind() != core.RefusalKindUnusable {
+				t.Fatalf("unexpected refusal classification: %v", err)
+			}
+			if test.name == "missing tag" {
+				message := refusal.MessageIn(l10n.For("fr"))
+				if message == refusal.Message() || !strings.Contains(message, "HEAD") || strings.Contains(message, directory) || strings.Contains(message, "refs/tags/missing") {
+					t.Errorf("expected localized HEAD guidance without the private path or ref, got %q", message)
+				}
 			}
 			if test.refusal != "" {
-				if refusal, _ := core.RefusalOf(err); refusal.Message() != test.refusal {
+				if refusal.Message() != test.refusal {
 					t.Errorf("refusal = %q, want %q", refusal.Message(), test.refusal)
 				}
 			} else if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {

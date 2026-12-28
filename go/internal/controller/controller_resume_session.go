@@ -202,6 +202,20 @@ type directMoveSource struct {
 	keepDir    *string
 }
 
+// Resume must not start or replace a worker to find out whether Move still
+// owns it. Only a read-only confirmation of container loss ends the Move.
+func (c *Controller) settleMissingMoveContainer(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
+	starting, err := store.StartingParkedMoveID(sessionID)
+	if err != nil || starting == "" {
+		return err
+	}
+	missing, err := c.confirmedContainerMissing(ctx, sessionID, executor)
+	if err != nil || !missing {
+		return err
+	}
+	return c.recordMissingMoveContainer(ctx, sessionID)
+}
+
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
 // A Resume that launches a profile whose account is held (accountHolds) is
@@ -236,12 +250,20 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	transferringWorkspace := moveOperation != nil
+	if _, missing := classification.(TargetLossClassificationMissing); missing && !transferringWorkspace {
+		if err := c.settleMissingMoveContainer(ctx, sessionID, executor); err != nil {
+			return none, err
+		}
+	}
 	storedMove, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
 		return none, err
 	}
 	if !transferringWorkspace {
 		if err := ValidateResumeMove(storedMove); err != nil {
+			return none, err
+		}
+		if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 			return none, err
 		}
 	}
@@ -363,7 +385,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				settledReload = true
 				changed, err := c.settleCommittedInPlaceReload(sessionID, executor)
 				if err != nil {
-					return none, c.settleRepairFailure(sessionID, err)
+					return none, c.settleRepairFailure(sessionID, executor, err)
 				}
 				if changed {
 					previous = *c.State.Sessions.GetShared(sessionID)
@@ -375,7 +397,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					observation = resumeObservationOf(condition)
 					selection, err = selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(), pinnedGeneration)
 					if err != nil {
-						return none, c.settleRepairFailure(sessionID, err)
+						return none, c.settleRepairFailure(sessionID, executor, err)
 					}
 					selectedSource = selection.Source
 				}
@@ -385,7 +407,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if observation.repairsInPlace() && !live && !(awaitingReload && retainedContainerMissing) {
 				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
 					if settledReload {
-						return none, c.settleRepairFailure(sessionID, err)
+						return none, c.settleRepairFailure(sessionID, executor, err)
 					}
 					return none, err
 				}

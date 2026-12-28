@@ -177,9 +177,11 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 
 // observeMoveChoices updates an active Move and a Move left in Settings.
 func (d *DashboardState) observeMoveChoices() {
-	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
-		d.reconcileResumeWizard()
-	}
+	d.inMode(isMode[ModeResume], func() {
+		if d.mode.(ModeResume).moving {
+			d.reconcileResumeDestination()
+		}
+	})
 	d.observeMoveWizardReturn()
 }
 
@@ -383,7 +385,7 @@ func (d *DashboardState) skipTargetStep(wizard WizardDraft) bool {
 // keystrokes; they never replace typed values with a silently clamped
 // allocation.
 func (d *DashboardState) refreshWizardResourceLimits(affected []string) {
-	d.underConfirmations(func() { d.refreshOpenWizardLimits(affected) })
+	d.underOverlays(func() { d.refreshOpenWizardLimits(affected) })
 }
 
 func (d *DashboardState) refreshOpenWizardLimits(affected []string) {

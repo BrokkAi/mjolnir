@@ -8,7 +8,7 @@ package tui
 import (
 	"iter"
 	"maps"
-	"reflect"
+
 	"slices"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -212,7 +212,7 @@ func (d *DashboardState) switchChildScope(next *ChildWorkspace) {
 // is still there, and it is being suspended or already is.
 func (d *DashboardState) subagentsStoppedBySuspend(next *core.StateState) []SubagentStoppedBySuspend {
 	current := d.state.Get()
-	equal := func(left, right *core.SessionRecord) bool { return reflect.DeepEqual(left, right) }
+	equal := func(_, _ *core.SessionRecord) bool { return true }
 	candidates := map[string]struct{}{}
 	for id := range d.durableRecords.Changes(next.Sessions, equal) {
 		candidates[id] = struct{}{}
@@ -349,7 +349,7 @@ func (d *DashboardState) workspaceDisplayName(workspaceID string) string {
 // caller should save any open chat draft before invoking this setter; the
 // setter itself performs no external work.
 func (d *DashboardState) SetActiveWorkspace(workspaceID *string) {
-	if manager, ok := d.mode.(ModeWorkspaceManager); ok {
+	if manager := d.workspaceManagerForResults(); manager != nil {
 		manager.activeWorkspaceID = workspaceCopyID(workspaceID)
 	}
 	current := *d.activeWorkspaceID.Get()

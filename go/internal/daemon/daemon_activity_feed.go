@@ -25,10 +25,12 @@ type activityOwner struct {
 	incarnation string
 	mu          sync.Mutex
 	current     atomic.Pointer[activityPublication]
+	reconciled  *activityReconciliation // protected by mu, invalidated by every publication
 }
 type activityPublication struct {
-	state *store.ActivityState
-	feed  *core.ActivityFeed
+	state               *store.ActivityState
+	feed                *core.ActivityFeed
+	sessions, decisions map[string]struct{}
 }
 
 func pendingAnswer(r store.ActivityRow) bool {
@@ -37,7 +39,19 @@ func pendingAnswer(r store.ActivityRow) bool {
 
 func (o *activityOwner) publish(s *store.ActivityState) {
 	f := &core.ActivityFeed{Incarnation: o.incarnation, Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
+	c := &activityPublication{state: s, feed: f, sessions: map[string]struct{}{}, decisions: map[string]struct{}{}}
+	for id := range s.DismissedReplies {
+		c.sessions[id] = struct{}{}
+	}
 	for _, r := range s.Rows {
+		c.sessions[r.SessionID] = struct{}{}
+		if r.Kind == core.ActivityForm {
+			c.sessions[r.Holder] = struct{}{}
+		}
+		if r.Kind == core.ActivityDecision {
+			c.decisions[r.DecisionID] = struct{}{}
+		}
+
 		if r.State == store.ActivityRetained {
 			f.Entries = append(f.Entries, r.ActivityFeedEntry)
 		}
@@ -48,7 +62,8 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 	bySeq := func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) }
 	slices.SortFunc(f.Entries, bySeq)
 	slices.SortFunc(f.Answers, bySeq)
-	o.current.Store(&activityPublication{s, f})
+	o.reconciled = nil
+	o.current.Store(c)
 }
 
 // initActivity seeds the runtime feed and Activity owner with one shared
@@ -134,52 +149,83 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 	for _, c := range p.DecisionCards.All() {
 		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: c.Headline, CreatedAtMs: c.CreatedAtMs})
 	}
-	for id, record := range p.Records.All() {
-		if record.Archived {
-			continue
+	if !p.ActivityIndexed {
+		for id, record := range p.Records.All() {
+			events = appendRecordLiveActivity(events, p, id, record)
 		}
-		muted := record.NotificationsIgnored
-		attention, _ := p.Metadata.SessionAttention.Get(id)
-		if attention == core.SessionAttentionFailed || attention == core.SessionAttentionUnreachable {
-			// A lifecycle failure has a recorded transition. A live condition
-			// (for example a disconnect) starts when the daemon observes it.
-			raised, _ := p.ActivityFailureTimes.Get(id)
-			generation, hasFailureDismissal := currentFailureGeneration(p, id)
-			if hasFailureDismissal {
-				if changed, ok := core.ParseChronoRFC3339(record.UpdatedAt); ok {
-					raised = changed.UnixMilli()
-				}
+		return events
+	}
+	// Capture indexes failures by transition time and stamps verdicts
+	// exclusively from ActivityWork. Preserve Records.All's key order.
+	ids := map[string]struct{}{}
+	for id := range p.ActivityFailureTimes.Keys() {
+		ids[id] = struct{}{}
+	}
+	for id := range p.ActivityWork {
+		ids[id] = struct{}{}
+	}
+	for id := range p.ActivityMutedCards.Keys() {
+		ids[id] = struct{}{}
+	}
+	if p.Metadata.NotificationCards != nil {
+		for id := range p.Metadata.NotificationCards.Keys() {
+			ids[id] = struct{}{}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if record := p.Records.GetShared(id); record != nil {
+			events = appendRecordLiveActivity(events, p, id, record)
+		}
+	}
+	return events
+}
+
+func appendRecordLiveActivity(events []core.ActivityFeedEntry, p *wiretypes.RuntimeProjection, id string, record *core.SessionRecord) []core.ActivityFeedEntry {
+	add := func(e core.ActivityFeedEntry) { events = append(events, e) }
+	if record.Archived {
+		return events
+	}
+	muted := record.NotificationsIgnored
+	attention, _ := p.Metadata.SessionAttention.Get(id)
+	if attention == core.SessionAttentionFailed || attention == core.SessionAttentionUnreachable {
+		// A lifecycle failure has a recorded transition. A live condition
+		// (for example a disconnect) starts when the daemon observes it.
+		raised, _ := p.ActivityFailureTimes.Get(id)
+		generation, hasFailureDismissal := currentFailureGeneration(p, id)
+		if hasFailureDismissal {
+			if changed, ok := core.ParseChronoRFC3339(record.UpdatedAt); ok {
+				raised = changed.UnixMilli()
 			}
-			var detail string
-			if record.LastError != nil {
-				detail = *record.LastError
-			}
-			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail})
 		}
-		if w, ok := p.ActivityWork[id]; ok && muted {
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
-		} else if v := p.Verdicts.GetShared(id); v != nil && v.WorkComplete != nil {
-			w := v.WorkComplete
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
+		var detail string
+		if record.LastError != nil {
+			detail = *record.LastError
 		}
-		// A parked root's card is a view of this very feed.
-		if parkedRoot(record, &p.Subagents) {
-			continue
+		add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail})
+	}
+	if w, ok := p.ActivityWork[id]; ok && muted {
+		add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
+	} else if v := p.Verdicts.GetShared(id); v != nil && v.WorkComplete != nil {
+		w := v.WorkComplete
+		add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
+	}
+	// A parked root's card is a view of this very feed.
+	if parkedRoot(record, &p.Subagents) {
+		return events
+	}
+	card := p.ActivityMutedCards.GetShared(id)
+	if card == nil && p.Metadata.NotificationCards != nil {
+		card = p.Metadata.NotificationCards.GetShared(id)
+	}
+	if card == nil {
+		return events
+	}
+	for _, e := range card.Entries {
+		e.Kind = core.NotificationKindImportant
+		if _, locating := e.Message.(core.EntryMessageLocating); locating || e.Message == nil {
+			e.Message = core.EntryMessageNone{}
 		}
-		card := p.ActivityMutedCards.GetShared(id)
-		if card == nil && p.Metadata.NotificationCards != nil {
-			card = p.Metadata.NotificationCards.GetShared(id)
-		}
-		if card == nil {
-			continue
-		}
-		for _, e := range card.Entries {
-			e.Kind = core.NotificationKindImportant
-			if _, locating := e.Message.(core.EntryMessageLocating); locating || e.Message == nil {
-				e.Message = core.EntryMessageNone{}
-			}
-			add(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: id, CreatedAtMs: e.CompletedAtMs, Completion: &e})
-		}
+		add(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: id, CreatedAtMs: e.CompletedAtMs, Completion: &e})
 	}
 	return events
 }
@@ -271,7 +317,7 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 	return result, keys
 }
 
-func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool {
+func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow, lifecycles map[string]struct{}) bool {
 	// A routed request belongs to the worker holding it. The display
 	// session may already be connected while the holder has no view yet.
 	id := r.SessionID
@@ -304,10 +350,8 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 	if record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked || p.Moves.ContainsKey(id) {
 		return false
 	}
-	for _, op := range p.Metadata.Lifecycles {
-		if op.SessionID == id {
-			return false
-		}
+	if _, active := lifecycles[id]; active {
+		return false
 	}
 	return !record.State.IsActive() || v != nil && v.Connected
 }
@@ -354,6 +398,13 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
 	fresh, keys := activityCandidates(s, p, arrivals)
+	var lifecycles map[string]struct{}
+	if len(p.Metadata.Lifecycles) > 0 {
+		lifecycles = make(map[string]struct{}, len(p.Metadata.Lifecycles))
+		for _, op := range p.Metadata.Lifecycles {
+			lifecycles[op.SessionID] = struct{}{}
+		}
+	}
 	for key, r := range s.Rows {
 		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
 			r.AnswerDismissed = true
@@ -436,7 +487,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 				r.State = store.ActivitySuppressed
 			}
 			s.Rows[key] = r
-		} else if activityResolved(p, r) {
+		} else if activityResolved(p, r, lifecycles) {
 			finishActivity(s, p, key, r)
 		} else if record := p.Records.GetShared(r.SessionID); record != nil && record.NotificationsIgnored && !r.ExemptFromMute() {
 			r.State = store.ActivitySuppressed
@@ -560,8 +611,58 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 	}
 }
 
+// Cache only a fixed point. A commit (including a read or dismissal)
+// can change cutoffs and tombstones used by the next reconciliation.
+type activityReconciliation struct {
+	projection wiretypes.RuntimeProjection
+	live       []core.ActivityFeedEntry
+}
+
+func trackedActivityChanged[T any](before, after core.SnapshotMap[string, T], ids map[string]struct{}) bool {
+	for id := range before.Changes(after, func(a, b *T) bool { return a == b }) {
+		if _, ok := ids[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *activityReconciliation) unchanged(current *activityPublication, p *wiretypes.RuntimeProjection, live []core.ActivityFeedEntry) bool {
+	prev := &c.projection
+	// A missing or archived record can exclude an otherwise live candidate.
+	for _, event := range live {
+		if prev.Records.GetShared(event.SessionID) != p.Records.GetShared(event.SessionID) {
+			return false
+		}
+	}
+	s := current.state
+	return p.ActivityDecisionSeq <= s.DecisionSeq && p.ActivityNativeSeq <= s.NativeSeq &&
+		reflect.DeepEqual(c.live, live) && maps.Equal(prev.ActivityWork, p.ActivityWork) &&
+		slices.EqualFunc(prev.Metadata.Lifecycles, p.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool { return a.SessionID == b.SessionID }) &&
+		!trackedActivityChanged(prev.Records, p.Records, current.sessions) &&
+		!trackedActivityChanged(prev.Sessions, p.Sessions, current.sessions) &&
+		!trackedActivityChanged(prev.Moves, p.Moves, current.sessions) &&
+		!trackedActivityChanged(prev.ActivityOpenCards, p.ActivityOpenCards, current.decisions)
+}
+
 func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *core.ActivityFeed, through uint64, pending ...wiretypes.RuntimeProjection) (*core.ActivityFeed, error) {
-	return r.editActivity(expected, func(after *store.ActivityState) error {
+	o := &r.activity
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	current, err := o.forEdit(expected)
+	if current == nil {
+		return nil, err
+	}
+	plain := p != nil && through == 0 && len(pending) == 0
+	var live []core.ActivityFeedEntry
+	if plain {
+		live = liveActivity(p)
+		if c := o.reconciled; c != nil && c.unchanged(current, p, live) {
+			c.projection = *p
+			return current.feed, nil
+		}
+	}
+	feed, err := r.editActivityLocked(current, func(after *store.ActivityState) error {
 		if p != nil {
 			for i := 0; i <= len(pending); i++ {
 				snapshot := p
@@ -601,6 +702,7 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *
 				}
 			}
 			if len(stale) > 0 {
+				plain = false // The store may change independently of this projection.
 				active, err := store.ActiveSessionIDs(stale)
 				if err != nil {
 					return err
@@ -615,6 +717,10 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *
 		advanceActivity(after, through)
 		return nil
 	})
+	if plain && err == nil && feed == current.feed {
+		o.reconciled = &activityReconciliation{projection: *p, live: live}
+	}
+	return feed, err
 }
 
 func (r *RuntimeState) dismissAnswer(sessionID string, target core.NotificationDismissalAnswer) error {
@@ -649,6 +755,14 @@ func (r *RuntimeState) editActivity(expected *core.ActivityFeed, edit func(*stor
 	o := &r.activity
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	current, err := o.forEdit(expected)
+	if current == nil {
+		return nil, err
+	}
+	return r.editActivityLocked(current, edit)
+}
+
+func (o *activityOwner) forEdit(expected *core.ActivityFeed) (*activityPublication, error) {
 	current := o.current.Load()
 	if current == nil {
 		return nil, fmt.Errorf("Activity unavailable")
@@ -656,6 +770,11 @@ func (r *RuntimeState) editActivity(expected *core.ActivityFeed, edit func(*stor
 	if expected != nil && (expected.Revision != current.feed.Revision || expected.Incarnation != current.feed.Incarnation) {
 		return nil, nil
 	} // a read already woke the follower
+	return current, nil
+}
+
+func (r *RuntimeState) editActivityLocked(current *activityPublication, edit func(*store.ActivityState) error) (*core.ActivityFeed, error) {
+	o := &r.activity
 	before := current.state
 	after := cloneActivityState(before)
 	if err := edit(&after); err != nil {

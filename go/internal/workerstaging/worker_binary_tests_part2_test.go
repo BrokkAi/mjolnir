@@ -53,6 +53,25 @@ func drainArchive(input io.Reader) error {
 	}
 }
 
+// A sibling entry can fail after the login was copied. Even a partial
+// staging directory must never hold the host's refresh token.
+func TestFailedClaudeProfileStageOmitsRefreshToken(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	stage := t.TempDir()
+	writeFixture(t, filepath.Join(profile.Home, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"access","refreshToken":"private"}}`))
+	makeFixtureDir(t, filepath.Join(profile.Home, "CLAUDE.md"))
+	if _, err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil); err == nil {
+		t.Fatal("staging a directory as Claude instructions succeeded")
+	}
+	login, err := os.ReadFile(filepath.Join(stage, ".credentials.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if bytes.Contains(login, []byte("private")) {
+		t.Fatal("failed staging left a refresh token in the temporary home")
+	}
+}
+
 func TestMacsClaudeKeychainLoginIsTheOnlyStagedLoginAndHasNoRefreshToken(t *testing.T) {
 	keychainLogin := []byte(`{"claudeAiOauth":{"accessToken":"keychain","refreshToken":"keychain-refresh","expiresAt":100}}`)
 	stagedLoginBytes := `{"claudeAiOauth":{"accessToken":"keychain","expiresAt":100}}`

@@ -6,14 +6,9 @@
 package worker
 
 import (
-	"context"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"syscall"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // monitorProcess uses the job handle even if the leader exits first.
@@ -28,21 +23,11 @@ func monitorProcess(command *exec.Cmd, group userShellTree) (wait func() error, 
 }
 
 // utilMCPMonitorCommand uses the Git for Windows bash that runs agent shell
-// commands, found beside the Git for Windows sh used by our fixtures.
-func utilMCPMonitorCommand(ctx context.Context, environment map[string]string, text string) (*exec.Cmd, error) {
-	git, err := resolveCommand("git.exe", environment)
+// commands, found from the session's git.exe without running it.
+func utilMCPMonitorCommand(environment map[string]string, text string) (*exec.Cmd, error) {
+	bash, err := monitorGitBash(environment)
 	if err != nil {
-		return nil, fmt.Errorf("find Git for Windows bash for monitor: %w", err)
-	}
-	shell, err := core.POSIXShellFromGit(ctx, childCommand(git, []string{"--exec-path"}, environment))
-	if err != nil {
-		return nil, fmt.Errorf("find Git for Windows bash for monitor: %w", err)
-	}
-	bash := filepath.Join(filepath.Dir(shell), "bash.exe")
-	if info, err := os.Stat(bash); err != nil {
-		return nil, fmt.Errorf("find Git for Windows bash for monitor: %w", err)
-	} else if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("Git for Windows bash is not a regular file: %s", bash)
+		return nil, err
 	}
 	return childCommand(bash, []string{"-c", text}, environment), nil
 }

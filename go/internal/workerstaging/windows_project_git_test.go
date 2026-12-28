@@ -82,7 +82,7 @@ func TestWindowsProjectGitUsesPinnedHelperAndDoesNotPublish(t *testing.T) {
 		if line == "echo %PROCESSOR_ARCHITECTURE%" {
 			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 		}
-		return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}}
 	_, err = ProjectGitExecutor(fail, &ssh).Execute(&git)
 	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
@@ -129,7 +129,7 @@ func TestProjectPreparationDoesNotConsumeValidationDeadline(t *testing.T) {
 		case "detect target platform":
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		case "verify shared Mjolnir worker":
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		case "publish and link Mjolnir worker":
 			published++
 		}
@@ -224,7 +224,9 @@ func TestWindowsProjectGitSensitiveOutput(t *testing.T) {
 		{"incomplete", refused + start + "SECRET", "Windows worker started but did not report completion: " + refused, 255, true},
 		{"incomplete without diagnostics", start + "SECRET", "Windows worker started but did not report completion", 255, true},
 		{"invalid", start + "\nhel-run-exit: SECRET\n", "Windows worker reported an invalid exit status", 128, true},
-		{"transport", refused, "Windows worker transport failed with status 255: " + refused, 255, true},
+		{"unframed", "SECRET", "Windows worker outcome unknown (status 1)", 1, true},
+		{"lost reply", "SECRET", "Windows worker outcome unknown (status 255)", 255, true},
+		{"transport", refused, "Windows worker outcome unknown (status 255): " + refused, 255, false},
 		{"ordinary", start + "SECRET", "Windows worker started but did not report completion: SECRET", 255, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

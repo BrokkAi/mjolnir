@@ -737,7 +737,7 @@ func adoptBranchPushEnvironment(ctx context.Context, push workerCommandPushBranc
 	if err := applyBranchPushSettings(environment, push, os.Stdin); err != nil {
 		return err
 	}
-	removePrivateSettings(environment)
+	worker.RemovePrivateLaunchSettings(environment)
 	keepTestHookEnvironment(environment)
 	os.Clearenv()
 	for name, value := range environment {
@@ -815,15 +815,6 @@ func applyLaunchSettings(environment harnessinstall.LoginEnvironmentEnvironment,
 	}
 }
 
-// removePrivateSettings removes the settings the worker consumes from its
-// launch config. They never enter the environment its subprocesses inherit.
-func removePrivateSettings(environment harnessinstall.LoginEnvironmentEnvironment) {
-	for _, name := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.SessionGitConfigIncludePath},
-		core.JevPrivateEnvironment...) {
-		core.RemoveEnvironmentForTarget(environment, name, core.ThisMachineOS())
-	}
-}
-
 // initializeWindowsEnvironment gives a Windows worker the environment a Unix
 // worker gets from its login re-exec: the account's, with launch's settings.
 // Without the settings, what a target says about XDG_CONFIG_HOME and
@@ -837,7 +828,7 @@ func initializeWindowsEnvironment(ctx context.Context, launch *core.WorkerLaunch
 	environment, err := harnessinstall.Discover(ctx)
 	if err == nil {
 		applyLaunchSettings(environment, launch, "")
-		removePrivateSettings(environment)
+		worker.RemovePrivateLaunchSettings(environment)
 		err = harnessinstall.Initialize(environment)
 	}
 	if err != nil {
@@ -887,7 +878,9 @@ func Main() int {
 	}
 	args := os.Args
 	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
-		fmt.Fprintln(os.Stderr, "hel-run-start")
+		if _, err := fmt.Fprintln(os.Stderr, "hel-run-start"); err != nil {
+			return 1
+		}
 		args = append(append([]string{}, args[:2]...), args[3:]...)
 		status := workerMain(args)
 		fmt.Fprintf(os.Stderr, "\nhel-run-exit: %d\n", status)

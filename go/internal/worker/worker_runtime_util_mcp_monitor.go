@@ -132,32 +132,22 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			timeout = 300_000
 		}
 	}
-	// Track discovery independently so shutdown cancels and joins its subprocess.
-	s.monitorDiscoveryMu.Lock()
-	if s.ctx.Err() != nil {
-		s.monitorDiscoveryMu.Unlock()
-		return nil, errors.New("service is shutting down")
-	}
-	s.monitorDiscovery.Add(1)
-	s.monitorDiscoveryMu.Unlock()
-	defer s.monitorDiscovery.Done()
-	// Resolve without holding the mutation admission or monitorsMu.
+	// A stalled PATH entry must not hold the client through shutdown.
+	// Only read private inputs here. Registration and spawn stay below.
+	environment := s.environmentSnapshot()
 	s.monitorBeforeResolveMu.Lock()
 	resolveGate := s.monitorBeforeResolve
 	s.monitorBeforeResolve = nil
 	s.monitorBeforeResolveMu.Unlock()
-	if resolveGate != nil {
-		close(resolveGate.reached)
-		select {
-		case _, open := <-resolveGate.release:
-			if !open {
+	child, err := fileReadOffRuntime(starting, "monitor shell lookup", func() (*exec.Cmd, error) {
+		if resolveGate != nil {
+			close(resolveGate.reached)
+			if _, open := <-resolveGate.release; !open {
 				return nil, errors.New("monitor resolution test gate closed")
 			}
-		case <-s.ctx.Done():
-			return nil, s.ctx.Err()
 		}
-	}
-	child, err := utilMCPMonitorCommand(starting, s.environmentSnapshot(), command)
+		return utilMCPMonitorCommand(environment, command)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +161,11 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 	if s.ctx.Err() != nil {
 		s.monitorsMu.Unlock()
 		return nil, errors.New("service is shutting down")
+	}
+	// The lookup result and cancellation can be ready together.
+	if err := starting.Err(); err != nil {
+		s.monitorsMu.Unlock()
+		return nil, err
 	}
 	registered, err := RelayWriteResult(s.relay, func(relay *DurableRelay) (bool, error) {
 		return relay.registerMonitor(taskID, description)
