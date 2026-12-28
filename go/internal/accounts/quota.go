@@ -501,8 +501,8 @@ func (m *QuotaManager) Seed(report wiretypes.ProfileQuota) {
 func (m *QuotaManager) Forget(ctx context.Context, profileID string) {
 	delete(m.reports, profileID)
 	if client, ok := m.codexClients[profileID]; ok {
-		delete(m.codexClients, profileID)
 		client.Shutdown(ctx, slog.Default())
+		delete(m.codexClients, profileID)
 	}
 }
 
@@ -542,12 +542,6 @@ func (m *QuotaManager) StartProbe(request QuotaRefreshRequest) func(ctx context.
 // a rate-limited profile at its last reading, and records the report.
 func (m *QuotaManager) FinishProbe(result ProbeResult) QuotaRefreshOutcome {
 	outcome := result.outcome
-	if result.client != nil {
-		if m.codexClients == nil {
-			m.codexClients = map[string]*CodexUsageClient{}
-		}
-		m.codexClients[outcome.Report.ProfileID] = result.client
-	}
 	previous := m.Report(outcome.Report.ProfileID)
 	if outcome.Report.RateLimitedUntilEpochSeconds != nil {
 		outcome = QuotaRefreshOutcome{
@@ -556,8 +550,16 @@ func (m *QuotaManager) FinishProbe(result ProbeResult) QuotaRefreshOutcome {
 			CredentialsChanged: outcome.CredentialsChanged,
 		}
 	}
+	// The poller can retry this result after a panic. Leave the client
+	// with the result until the report is ready to commit.
 	logQuotaChange(previous, &outcome.Report)
 	m.Seed(outcome.Report)
+	if result.client != nil {
+		if m.codexClients == nil {
+			m.codexClients = map[string]*CodexUsageClient{}
+		}
+		m.codexClients[outcome.Report.ProfileID] = result.client
+	}
 	return outcome
 }
 
@@ -577,17 +579,11 @@ func (m *QuotaManager) FailProbe(request *QuotaRefreshRequest, failure string) Q
 // has. Each one owns a live `codex app-server` child that nothing would ever
 // hand back to a refresh again, so it would run until the controller exits.
 func (m *QuotaManager) stopClientsOutsideBatch(ctx context.Context, keep map[string]struct{}) {
-	var stranded []string
 	for profileID := range m.codexClients {
 		if _, kept := keep[profileID]; !kept {
-			stranded = append(stranded, profileID)
+			slog.Info("stopping the quota client of a removed profile", "profile_id", profileID)
+			m.Forget(ctx, profileID)
 		}
-	}
-	for _, profileID := range stranded {
-		client := m.codexClients[profileID]
-		delete(m.codexClients, profileID)
-		slog.Info("stopping the quota client of a removed profile", "profile_id", profileID)
-		client.Shutdown(ctx, slog.Default())
 	}
 }
 
