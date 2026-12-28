@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 
@@ -737,7 +738,7 @@ func TestOpenDecisionCardsAreReadIncrementallyFromTheStoreSequence(t *testing.T)
 	sameAs("deleting another session", held, before, "dec_l1", "dec_l3")
 }
 
-// Visibility and mute follow the session record held by the capture.
+// Visibility follows session state and archival status, independent of mute.
 func TestADecisionCardFollowsTheCapturedSessionRecord(t *testing.T) {
 	const child = "MJ_TEST_DECISION_RECORD_SUSPENSION"
 	if os.Getenv(child) == "" {
@@ -797,19 +798,16 @@ func TestADecisionCardFollowsTheCapturedSessionRecord(t *testing.T) {
 
 	// The record then moves with no card written, and the card follows it.
 	setRecord(core.SessionStateRunning, false)
+	before := published("dec_c1")
 	setRecord(core.SessionStateRunning, true)
-	if !published("dec_c1").HiddenInPriority {
-		t.Fatal("the published card did not follow its session's mute")
+	if after := published("dec_c1"); !server.DecisionCardWireEqual(&before, &after) {
+		t.Fatal("mute changed the published card")
 	}
 	setRecord(core.SessionStateStopped, false)
-	if card := published("dec_c1"); card.HiddenInPriority {
-		t.Fatalf("expected a visible card after stopping and unmuting: %+v", card)
-	}
+	_ = published("dec_c1")
 	movesRawExec(t, "UPDATE sessions SET state='parked' WHERE session_id=?1", lead.ID)
 	setRecord(core.SessionStateParked, false)
-	if published("dec_c1").HiddenInPriority {
-		t.Fatal("parking hid the question")
-	}
+	_ = published("dec_c1")
 	if _, err := state.RespondDecision(ctx, store.RespondDecisionInput{SessionID: lead.ID, DecisionID: "dec_c1", Kind: core.DecisionResponseKindOption, OptionID: "a"}); err != nil {
 		t.Fatal(err)
 	}

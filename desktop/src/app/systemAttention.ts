@@ -61,6 +61,7 @@ async function performAction(event: NotificationAction, context: AttentionContex
   const options = { headers, retryOnUpgrade: false };
   try {
     if (intent.kind === 'mute') {
+      if (item.kind !== 'follow_up') return stale();
       await state.dispatchAction({ action: 'set-session-notifications-ignored', session_id: row.id, ignored: true }, options);
       return;
     }

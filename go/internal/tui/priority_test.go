@@ -846,12 +846,9 @@ func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
 	}
 }
 
-// Muting hides a session's ordinary cards, never its review check-in: that
-// gate can only be answered here.
 func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 	dashboard := priorityDashboard()
 	ordinary := decisionAt("dec_plain", "d1", 70)
-	ordinary.HiddenInPriority = true
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{ordinary, reviewCheckinCard()})
 	for _, id := range []string{"d1", "q1"} {
 		dashboard.state.Mut().Sessions.GetMut(id).NotificationsIgnored = true
@@ -859,7 +856,7 @@ func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 	projectTestPriority(dashboard)
 	// d1 is muted and holds both an ordinary decision and the check-in; q1 is
 	// muted and holds a prose question.
-	if got, want := entryIDs(dashboard), []string{"i1", "q2", "dec_review"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"i1", "q2", "dec_plain", "dec_review"}; !slices.Equal(got, want) {
 		t.Fatalf("All %q, want %q", got, want)
 	}
 	newRatatuiTestTerminal(120, 30).drawPriority(dashboard, nil)
@@ -868,7 +865,7 @@ func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 		t.Fatalf("waiting %d", dashboard.PriorityWaiting())
 	}
 	dashboard.SetPriorityTab(PriorityTabNotifications)
-	if got, want := entryIDs(dashboard), []string{"dec_review"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"dec_plain", "dec_review"}; !slices.Equal(got, want) {
 		t.Fatalf("Notifications %q, want %q", got, want)
 	}
 }
@@ -2994,9 +2991,7 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	dashboard.submitNotificationTarget("pending", core.NotificationDismissalReadThrough{Value: 1})
 	checkin := reviewCheckinCard()
 	checkin.SessionID = "d2"
-	// d2 is muted: its plain decision hides, its check-in stays.
 	muted := decisionAt("dec_muted", "d2", 60)
-	muted.HiddenInPriority = true
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{decisionAt("dec_plain", "d1", 70), muted, checkin, decisionAt("dec_orphan", "nowhere", 50)})
 	all, decisions := dashboard.priorityCounts()
 	if want := len(dashboard.priorityEntries(PriorityTabActivity)); all != want {
@@ -3005,10 +3000,10 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	if want := len(dashboard.priorityEntries(PriorityTabNotifications)); decisions != want {
 		t.Fatalf("decisions %d, the deck has %d", decisions, want)
 	}
-	// Two decisions (including the muted session's check-in), q1's form,
+	// Three decisions, q1's form,
 	// two completions, two failures and one unreachable session. The pending
 	// read leaves its failure visible. The muted failure and orphan stay hidden.
-	if all != 8 || decisions != 3 {
+	if all != 9 || decisions != 4 {
 		t.Fatalf("counts %d and %d: %q", all, decisions, entryIDs(dashboard))
 	}
 	newRatatuiTestTerminal(120, 30).drawPriority(dashboard, nil)
