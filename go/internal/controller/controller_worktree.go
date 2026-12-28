@@ -685,28 +685,8 @@ func archiveHasSessionCheckout(executor core.CommandExecutor, worktree *core.Man
 	if !matchesRoot {
 		return false, nil
 	}
-	branchCommand := managedGitCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.WorktreeRoot,
-		[]string{"symbolic-ref", "--quiet", "HEAD"},
-		"verify archive checkout branch",
-	)
-	branch, err := executor.Execute(&branchCommand)
-	if err != nil {
-		return false, err
-	}
-	switch branch.Status {
-	case 0:
-		text, err := stringFromUTF8(branch.Stdout)
-		if err != nil {
-			return false, err
-		}
-		return strings.TrimSpace(text) == "refs/heads/"+worktree.Branch, nil
-	case 1:
-		return false, nil
-	}
-	return false, fmt.Errorf("verify archive checkout branch failed with status %d: %s", branch.Status, strings.TrimSpace(lossyText(branch.Stderr)))
+	_, branch, err := managedCheckoutHead(executor, worktree.Target, worktree.WorktreeRoot, "verify archive checkout branch")
+	return branch != "" && branch == worktree.Branch, err
 }
 
 type rawProjectInspection struct {
@@ -849,17 +829,14 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		}
 		return branch, reference, nil
 	}
-	branch, err := managedGitStdout(
-		executor,
-		target,
-		repository,
-		[]string{"symbolic-ref", "--quiet", "--short", "HEAD"},
-		"resolve source checkout branch",
-	)
+	ref, branch, err := managedCheckoutHead(executor, target, repository, "resolve source checkout branch")
 	if err != nil {
-		return "", "", fmt.Errorf("source checkout is detached; select a starting branch explicitly: %w", err)
+		return "", "", err
 	}
-	return branch, "refs/heads/" + branch, nil
+	if branch == "" {
+		return "", "", errors.New("source checkout is detached; select a starting branch explicitly")
+	}
+	return branch, ref, nil
 }
 
 // unfetchableOriginBranch refuses to start from origin's branch, which origin
@@ -2347,6 +2324,38 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 	return total, nil
 }
 
+// Always ask for the full ref. With a tag named topic, --short can call
+// branch topic "heads/topic", which may itself name another branch.
+func symbolicHeadArgs() []string {
+	return []string{"symbolic-ref", "--quiet", "HEAD"}
+}
+
+// checkoutHead keeps the full symbolic ref for origin-delta comparisons.
+// A detached HEAD has neither value. Only refs/heads/ names a branch.
+func checkoutHead(output core.CommandOutput, purpose string) (ref, branch string, err error) {
+	if output.Status == 1 {
+		return "", "", nil
+	}
+	ref, err = commandStdout(output, purpose)
+	if err != nil {
+		return "", "", err
+	}
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok {
+		return ref, "", nil
+	}
+	return ref, branch, nil
+}
+
+func managedCheckoutHead(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory, purpose string) (string, string, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, symbolicHeadArgs(), purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", "", err
+	}
+	return checkoutHead(output, purpose)
+}
+
 // Where a checkout stands: its head commit and, unless detached, its branch. A
 // branch with no commits yet has an empty head commit.
 type checkoutPosition struct {
@@ -2377,41 +2386,29 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 			return checkoutPosition{}, err
 		}
 	}
-	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
-	if fullBranchRef || headCommit == "" {
-		branchArgs = []string{"symbolic-ref", "--quiet", "HEAD"}
-	}
-	branchOutput, err := run(branchArgs, "resolve checkout branch")
+	const purpose = "resolve checkout branch"
+	branchOutput, err := run(symbolicHeadArgs(), purpose)
 	if err != nil {
 		return checkoutPosition{}, err
 	}
-	var branch *string
-	switch branchOutput.Status {
-	case 0:
-		text, err := stringFromUTF8(branchOutput.Stdout)
-		if err != nil {
-			return checkoutPosition{}, fmt.Errorf("checkout branch was not UTF-8: %w", err)
-		}
-		trimmed := strings.TrimSpace(text)
-		if headCommit == "" {
-			name, isBranch := strings.CutPrefix(trimmed, "refs/heads/")
-			if !isBranch {
-				return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, trimmed)
-			}
-			if !fullBranchRef {
-				trimmed = name
-			}
-		}
-		branch = &trimmed
-	// A detached head reports no branch rather than failing.
-	case 1, 128:
-		if headCommit == "" {
-			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD: %s", directory, strings.TrimSpace(lossyText(branchOutput.Stderr)))
-		}
-	default:
-		return checkoutPosition{}, fmt.Errorf("resolve checkout branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
+	ref, branch, err := checkoutHead(branchOutput, purpose)
+	if err != nil {
+		return checkoutPosition{}, err
 	}
-	return checkoutPosition{headCommit: headCommit, branch: branch}, nil
+	if headCommit == "" && branch == "" {
+		if ref == "" {
+			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD", directory)
+		}
+		return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, ref)
+	}
+	if fullBranchRef {
+		branch = ref
+	}
+	position := checkoutPosition{headCommit: headCommit}
+	if branch != "" {
+		position.branch = &branch
+	}
+	return position, nil
 }
 
 // The commit the session branch was created at, as the base for diffs and
@@ -2546,13 +2543,15 @@ const rawProjectProbes = `probe toplevel git -C "$1" rev-parse --show-toplevel |
 probe prefix git -C "$1" rev-parse --show-prefix || exit 0
 probe git_dir git -C "$1" rev-parse --absolute-git-dir || exit 0
 probe common_git_dir git -C "$1" rev-parse --path-format=absolute --git-common-dir || exit 0
-if probe branch git -C "$1" symbolic-ref --quiet --short HEAD && [ -n "$out" ]; then
-    probe upstream git -C "$1" for-each-ref --format='%(upstream:short)' "refs/heads/$out"
+if probe branch git -C "$1" symbolic-ref --quiet HEAD; then
+    probe upstream git -C "$1" for-each-ref --format='%(upstream:short)' "$out"
 fi
 exit 0
 `
 
-func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
+const inspectRawProjectOverSSHPurpose = "inspect raw project Git state"
+
+func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (map[string]core.CommandOutput, error) {
 	command := targets.ManagedTargetCommand(
 		core.SshTrafficClassControl,
 		target,
@@ -2561,22 +2560,44 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	).WithPurpose(inspectRawProjectOverSSHPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return rawProjectInspection{}, err
+		return nil, err
 	}
 	// The script exits 0 whatever its probes did, so another status means the
 	// shell or the connection failed before the probes could speak.
 	if output.Status != 0 {
-		return rawProjectInspection{}, fmt.Errorf("%s failed with status %d: %s", inspectRawProjectOverSSHPurpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return nil, fmt.Errorf("%s failed with status %d: %s", inspectRawProjectOverSSHPurpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
-	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
-	stdout := func(name string, purpose string) (string, error) {
-		answer, err := inspectRawProjectOverSSHAnswer(probes, name, purpose)
+	return targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames), nil
+}
+
+func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
+	var probes map[string]core.CommandOutput
+	if _, ssh := target.(core.ManagedWorktreeTargetSsh); ssh {
+		var err error
+		probes, err = inspectRawProjectOverSSH(executor, target, selected)
+		if err != nil {
+			return rawProjectInspection{}, err
+		}
+	}
+	run := func(name, purpose string, args ...string) (core.CommandOutput, error) {
+		if probes != nil {
+			answer, ok := probes[name]
+			if !ok {
+				return core.CommandOutput{}, fmt.Errorf("%s returned no answer", purpose)
+			}
+			return answer, nil
+		}
+		command := managedGitCommand(core.SshTrafficClassControl, target, selected, args, purpose)
+		return executor.Execute(&command)
+	}
+	stdout := func(name, purpose string, args ...string) (string, error) {
+		answer, err := run(name, purpose, args...)
 		if err != nil {
 			return "", err
 		}
 		return commandStdout(answer, purpose)
 	}
-	toplevel, err := stdout("toplevel", "resolve raw project repository root")
+	toplevel, err := stdout("toplevel", "resolve raw project repository root", "rev-parse", "--show-toplevel")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
@@ -2584,11 +2605,11 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	prefix, err := stdout("prefix", "resolve raw project relative directory")
+	prefix, err := stdout("prefix", "resolve raw project relative directory", "rev-parse", "--show-prefix")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	gitDirText, err := stdout("git_dir", "resolve raw project Git directory")
+	gitDirText, err := stdout("git_dir", "resolve raw project Git directory", "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
@@ -2596,7 +2617,7 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	commonText, err := stdout("common_git_dir", "resolve raw project common Git directory")
+	commonText, err := stdout("common_git_dir", "resolve raw project common Git directory", "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
@@ -2608,151 +2629,23 @@ func inspectRawProjectOverSSH(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	branch, err := inspectRawProjectOverSSHAnswer(probes, "branch", "resolve raw project branch")
+	const purpose = "resolve raw project branch"
+	output, err := run("branch", purpose, symbolicHeadArgs()...)
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	namedBranch := false
-	switch branch.Status {
-	case 0:
-		text, err := stringFromUTF8(branch.Stdout)
-		if err != nil {
-			return rawProjectInspection{}, fmt.Errorf("raw project branch was not UTF-8: %w", err)
-		}
-		namedBranch = strings.TrimSpace(text) != ""
-	case 1, 128:
-	default:
-		return rawProjectInspection{}, fmt.Errorf("resolve raw project branch failed with status %d: %s", branch.Status, strings.TrimSpace(lossyText(branch.Stderr)))
+	ref, branch, err := checkoutHead(output, purpose)
+	if err != nil {
+		return rawProjectInspection{}, err
 	}
 	var upstream *string
-	if namedBranch {
-		value, err := stdout("upstream", "resolve raw project upstream")
+	if branch != "" {
+		value, err := stdout("upstream", "resolve raw project upstream", "for-each-ref", "--format=%(upstream:short)", ref)
 		if err != nil {
 			return rawProjectInspection{}, err
 		}
 		if value != "" {
 			upstream = &value
-		}
-	}
-	return rawProjectInspection{
-		sourceProjectDirectory: core.Join(repository, prefix),
-		sourceRepository:       repository,
-		primaryCheckout:        gitDir == commonGitDir,
-		upstream:               upstream,
-	}, nil
-}
-
-// Nested in `inspect_raw_project_over_ssh` in Rust.
-const inspectRawProjectOverSSHPurpose = "inspect raw project Git state"
-
-// Nested in `inspect_raw_project_over_ssh` in Rust.
-func inspectRawProjectOverSSHAnswer(probes map[string]core.CommandOutput, name string, purpose string) (core.CommandOutput, error) {
-	answer, ok := probes[name]
-	if !ok {
-		return core.CommandOutput{}, fmt.Errorf("%s returned no answer", purpose)
-	}
-	delete(probes, name)
-	return answer, nil
-}
-
-func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktreeTarget, selected string) (rawProjectInspection, error) {
-	if _, ssh := target.(core.ManagedWorktreeTargetSsh); ssh {
-		return inspectRawProjectOverSSH(executor, target, selected)
-	}
-	toplevel, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--show-toplevel"},
-		"resolve raw project repository root",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	repository, err := gitOutputPath(target, toplevel)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	prefix, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--show-prefix"},
-		"resolve raw project relative directory",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	gitDirText, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--absolute-git-dir"},
-		"resolve raw project Git directory",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	gitDir, err := gitOutputPath(target, gitDirText)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	commonText, err := managedGitStdout(
-		executor,
-		target,
-		selected,
-		[]string{"rev-parse", "--path-format=absolute", "--git-common-dir"},
-		"resolve raw project common Git directory",
-	)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	resolvedCommon, err := core.ResolveGitPath(repository, commonText)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	commonGitDir, err := gitOutputPath(target, resolvedCommon)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	branchCommand := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		selected,
-		[]string{"symbolic-ref", "--quiet", "--short", "HEAD"},
-		"resolve raw project branch",
-	)
-	branchOutput, err := executor.Execute(&branchCommand)
-	if err != nil {
-		return rawProjectInspection{}, err
-	}
-	var branch *string
-	switch branchOutput.Status {
-	case 0:
-		text, err := stringFromUTF8(branchOutput.Stdout)
-		if err != nil {
-			return rawProjectInspection{}, fmt.Errorf("raw project branch was not UTF-8: %w", err)
-		}
-		trimmed := strings.TrimSpace(text)
-		branch = &trimmed
-	case 1, 128:
-	default:
-		return rawProjectInspection{}, fmt.Errorf("resolve raw project branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
-	}
-	var upstream *string
-	if branch != nil {
-		upstreamText, err := managedGitStdout(
-			executor,
-			target,
-			selected,
-			[]string{"for-each-ref", "--format=%(upstream:short)", "refs/heads/" + *branch},
-			"resolve raw project upstream",
-		)
-		if err != nil {
-			return rawProjectInspection{}, err
-		}
-		if upstreamText != "" {
-			upstream = &upstreamText
 		}
 	}
 	return rawProjectInspection{
