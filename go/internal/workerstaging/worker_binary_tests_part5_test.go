@@ -445,14 +445,15 @@ func TestSSHPreflightWorkerSourceError(t *testing.T) {
 		return core.CommandOutput{Stdout: []byte("Linux x86_64\n")}, nil
 	}}
 	var missing *WorkerSourceError
-	err := PreflightWorkerBinary(template, executor)
+	target := WorkerTarget{Template: template}
+	err := target.Preflight(executor)
 	if probes != 1 || !errors.As(err, &missing) || missing.Reason != WorkerSourceInvalidOverride || !strings.Contains(missing.Error(), "MJ_WORKER_BINARY") {
 		t.Fatalf("expected missing worker after one SSH probe, got %d probes and %v", probes, err)
 	}
 	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
 		return core.CommandOutput{}, errors.New("SSH unavailable")
 	}
-	if err := PreflightWorkerBinary(template, executor); err == nil || errors.As(err, &missing) {
+	if err := target.Preflight(executor); err == nil || errors.As(err, &missing) {
 		t.Fatalf("expected SSH probe failure, got %v", err)
 	}
 }
@@ -465,11 +466,17 @@ func TestMixedWorkerSourceFailures(t *testing.T) {
 			EnvRemove("MJ_WORKER_BINARY").EnvRemove("MJ_WORKER_URL").EnvRemove("MJ_WORKER_DIR").Run(t)
 		return
 	}
-	template := core.TargetTemplateSshPodman{}
+	template := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder", Os: core.SshHostOsPosix}}
+	target := WorkerTarget{Template: template}
+	arch := "x86_64"
+	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte(arch + "\n")}, nil
+	}}
 	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{})
 	checks := []func() error{
 		func() error { return CheckWorkerSourceReadOnly(template) },
-		func() error { return PreflightHostWorkerBinary(template, &workerTestExecutor{}) },
+		func() error { return target.Preflight(executor) },
+		func() error { return target.CheckSource(executor) },
 	}
 	var missing *WorkerSourceError
 	for _, check := range checks {
@@ -493,6 +500,14 @@ func TestMixedWorkerSourceFailures(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("MJ_WORKER_DIR", dir)
 	writeFixture(t, PackagedWorkerBinaryPath(dir, req.Triple("aarch64")), StampedWorker([]byte("worker")))
+	// A usable arm worker cannot mask the x86 engine's pin error.
+	for _, check := range checks[1:] {
+		var pathErr *os.PathError
+		if err := check(); !errors.As(err, &pathErr) || pathErr.Path != entry {
+			t.Fatalf("expected x86 pin read failure, got %v", err)
+		}
+	}
+	arch = "aarch64"
 	for _, check := range checks {
 		if err := check(); err != nil {
 			t.Fatal(err)
@@ -535,7 +550,7 @@ func TestReadOnlyWorkerSourceProblem(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFixture(t, filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest), []byte("blocked"))
-	err = PreflightHostWorkerBinary(core.TargetTemplateLocalBare{}, &workerTestExecutor{})
+	err = WorkerTarget{Template: core.TargetTemplateLocalBare{}}.Preflight(&workerTestExecutor{})
 	if err == nil || errors.As(err, &missing) || !strings.Contains(err.Error(), "pin the re-resolved worker source") {
 		t.Fatalf("expected an operational error pinning the replacement, got %v", err)
 	}

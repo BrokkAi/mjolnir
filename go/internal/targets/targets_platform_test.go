@@ -3,6 +3,8 @@
 package targets
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -92,5 +94,58 @@ func TestWindowsPlatformProbeRefusesNonCmdShell(t *testing.T) {
 	_, err := ProbeSSHPlatform(host, &ssh)
 	if err == nil || !strings.Contains(err.Error(), "reg delete") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestSessionImageArchitectureProbe(t *testing.T) {
+	const private = "/private/socket"
+	var output core.CommandOutput
+	var failure error
+	calls := 0
+	executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		calls++
+		return output, failure
+	}}
+	docker := core.TargetTemplateLocalDocker{}
+	output.Stdout = []byte("AMD64\n")
+	if platform, err := SessionImagePlatform(docker, executor); err != nil || platform != "linux/amd64" || calls != 1 {
+		t.Fatalf("platform %q after %d probes: %v", platform, calls, err)
+	}
+	for _, result := range []core.CommandOutput{
+		{Status: 1, Stderr: []byte(private)},
+		{Stdout: []byte(private)},
+	} {
+		output = result
+		_, err := SessionImageArchitecture(docker, executor)
+		if _, ok := core.RefusalOf(err); !ok || !strings.Contains(err.Error(), "Docker") || strings.Contains(err.Error(), private) || !strings.Contains(errors.Unwrap(err).Error(), private) {
+			t.Fatalf("expected safe Docker refusal with private cause, got %v", err)
+		}
+	}
+	failure = errors.New(private)
+	_, err := SessionImageArchitecture(core.TargetTemplateLocalPodman{}, executor)
+	if _, ok := core.RefusalOf(err); !ok || !errors.Is(err, failure) || !strings.Contains(err.Error(), "Podman") || strings.Contains(err.Error(), private) {
+		t.Fatalf("expected safe Podman refusal wrapping executor failure, got %v", err)
+	}
+	for _, cancel := range []error{core.OperationCancelled("cancelled"), context.Canceled, context.DeadlineExceeded} {
+		failure = cancel
+		_, err := SessionImageArchitecture(docker, executor)
+		if _, ok := core.RefusalOf(err); ok || !errors.Is(err, cancel) {
+			t.Fatalf("cancellation became %v", err)
+		}
+	}
+}
+
+func TestSessionImageArchitectureWithoutProbe(t *testing.T) {
+	platform := "linux/ ARM64 /v8"
+	docker := core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Platform: &platform}}
+	for _, template := range []core.TargetTemplate{docker, core.TargetTemplateAppleContainer{}} {
+		if arch, err := SessionImageArchitecture(template, nil); arch != "aarch64" || err != nil {
+			t.Fatalf("architecture %q: %v", arch, err)
+		}
+	}
+	platform = "linux/unknown"
+	_, err := SessionImageArchitecture(docker, nil)
+	if _, ok := core.RefusalOf(err); ok || err == nil {
+		t.Fatalf("expected distinct configuration error, got %v", err)
 	}
 }

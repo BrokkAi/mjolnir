@@ -20,7 +20,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // AccountHolds is why no launch may use a profile's account, wherever it
@@ -430,12 +429,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// bare target needs a host worker. Only after starting a retained
 	// container can PrepareWake check the worker its image carries.
 	if !keepsWorkspace || crossHarness || retry {
-		workerTarget, err := SessionTarget(&c.Config, sourceRecord.BundleID, targetID, executor)
-		if err != nil {
+		if err := c.preflightLaunchWorker(targetID, sourceRecord.BundleID, executor); err != nil {
 			return none, err
-		}
-		if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
-			return none, WorkerSourceRefusal(targetID, err)
 		}
 		if _, _, err := preflightTarget(target, executor, targetCheckLaunch); err != nil {
 			return none, err

@@ -146,7 +146,9 @@ func TestLaunchWorkerSourceSeparatesReplacedControllerFromPinIO(t *testing.T) {
 	// diagnostic context, never a caller refusal.
 	dir := t.TempDir()
 	entries := map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}
-	for _, arch := range workerstaging.PreflightArchitectures(controller.ResumeCompatibilityConfig().Targets[target]) {
+	arches, err := workerstaging.PreflightArchitectures(controller.ResumeCompatibilityConfig().Targets[target])
+	resumeMust(t, err)
+	for _, arch := range arches {
 		entries[workerstaging.WorkerBinarySourceKey{Arch: arch, Requirement: req}] = workerstaging.WorkerBinarySourceResult{
 			Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: dir},
 		}

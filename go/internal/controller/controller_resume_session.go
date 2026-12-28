@@ -992,12 +992,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// requests, including probing the platform of an existing SSH host. A resume
 	// that could never install a worker fails here rather than after all
 	// that work has been thrown away.
-	workerTarget, err := SessionTarget(&c.Config, previous.BundleID, targetID, executor)
-	if err != nil {
+	if err := c.preflightLaunchWorker(targetID, previous.BundleID, executor); err != nil {
 		return none, err
-	}
-	if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
-		return none, WorkerSourceRefusal(targetID, err)
 	}
 	nativeContinuity, err := c.Config.NativeContinuity(archiveManifest.Session.HarnessKind, archiveManifest.Session.ProfileID, profileID)
 	if err != nil {

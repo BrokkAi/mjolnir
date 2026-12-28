@@ -466,28 +466,42 @@ func containerOverridesForSession(session *core.SessionRecord) containerOverride
 // Resolve the project assignment before preflight, creation, or recreation.
 // A target without project images does not require an additional host probe.
 func SessionTarget(config *core.Config, bundleID string, targetID string, executor core.CommandExecutor) (core.TargetTemplate, error) {
-	template, ok := config.Targets[targetID]
-	if !ok {
-		return nil, errors.New("session target configuration is missing")
-	}
-	if template.Container() == nil || len(config.Images.Bundles[bundleID]) == 0 {
-		return template, nil
-	}
-	platform, err := targets.SessionImagePlatform(template, executor)
-	if err != nil {
-		return nil, err
-	}
-	return config.SessionTarget(&bundleID, targetID, platform)
+	target, err := sessionWorkerTarget(config, bundleID, targetID, executor)
+	return target.Template, err
 }
 
-// CheckLaunchWorkerSource checks availability for New and parked Moves
+func sessionWorkerTarget(config *core.Config, bundleID, targetID string, executor core.CommandExecutor) (workerstaging.WorkerTarget, error) {
+	template, ok := config.Targets[targetID]
+	if !ok {
+		return workerstaging.WorkerTarget{}, errors.New("session target configuration is missing")
+	}
+	if template.Container() == nil || len(config.Images.Bundles[bundleID]) == 0 {
+		return workerstaging.WorkerTarget{Template: template}, nil
+	}
+	arch, err := targets.SessionImageArchitecture(template, executor)
+	if err != nil {
+		return workerstaging.WorkerTarget{}, err
+	}
+	template, err = config.SessionTarget(&bundleID, targetID, arch)
+	return workerstaging.WorkerTarget{Template: template, Architecture: arch}, err
+}
+
+// CheckLaunchWorkerSource checks availability for New and parked bare Moves
 // without downloading the worker before admission.
 func (c *Controller) CheckLaunchWorkerSource(targetID, bundleID string, executor core.CommandExecutor) error {
-	template, err := SessionTarget(&c.Config, bundleID, targetID, executor)
+	target, err := sessionWorkerTarget(&c.Config, bundleID, targetID, executor)
 	if err != nil {
 		return err
 	}
-	return WorkerSourceRefusal(targetID, workerstaging.WorkerSourceProblem(template, executor))
+	return WorkerSourceRefusal(targetID, target.CheckSource(executor))
+}
+
+func (c *Controller) preflightLaunchWorker(targetID, bundleID string, executor core.CommandExecutor) error {
+	target, err := sessionWorkerTarget(&c.Config, bundleID, targetID, executor)
+	if err != nil {
+		return err
+	}
+	return WorkerSourceRefusal(targetID, target.Preflight(executor))
 }
 
 // WorkerSourceRefusal gives New, Move and Resume the same recovery guidance.

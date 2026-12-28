@@ -541,19 +541,13 @@ func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
 		// Destination validation owns unavailable runtimes.
 		return nil
 	}
-	if host, container, ok := core.TargetTemplateImageHost(template); ok && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
-		// Without probing the engine, refuse only if neither possible
-		// project image supplies a worker.
-		platform, err := targets.ConfiguredSessionImagePlatform(host, container)
+	if template.Container() != nil && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
+		arches, err := workerstaging.PreflightArchitectures(template)
 		if err != nil {
 			return err
 		}
-		platforms := []string{platform}
-		if platform == "" {
-			platforms = []string{"linux/amd64", "linux/arm64"}
-		}
-		for _, platform := range platforms {
-			candidate, err := c.Config.SessionTarget(&session.BundleID, targetID, platform)
+		for _, arch := range arches {
+			candidate, err := c.Config.SessionTarget(&session.BundleID, targetID, arch)
 			if err != nil {
 				return err
 			}
