@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"math"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,12 +125,32 @@ func sanitizeJSONValueStrings(value any, redact bool) (any, bool) {
 	return value, changed
 }
 
-// Preserve the original JSON formatting unless a decoded string changed.
-func sanitizedErrorJSON(original string, value any) string {
-	if cleaned, changed := sanitizeJSONValueStrings(value, true); changed {
-		return string(mustMarshalJSONValue(cleaned))
+var (
+	unterminatedDiagnosticString = regexp.MustCompile(`(?s)^"([^"\\]|\\.)*\\?$`)
+	diagnosticUnicodeEscape      = regexp.MustCompile(`\\u[[:xdigit:]]{4}`)
+)
+
+// safeToolDiagnostic protects both new and already clipped diagnostics.
+// Pass a freshly parsed value when available. Only re-encode changed JSON.
+func safeToolDiagnostic(text string, parsed any) string {
+	text = core.SanitizeTerminalText(text)
+	if parsed == nil && strings.Contains(text, `\`) {
+		trimmed := strings.TrimSpace(text)
+		var err error
+		parsed, err = jsonvalue.Parse([]byte(trimmed))
+		// Older snippets and native byte cuts can end inside escaped JSON.
+		// Plain prose such as a quoted Windows filename is still useful.
+		if err != nil && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") ||
+			unterminatedDiagnosticString.MatchString(trimmed) || diagnosticUnicodeEscape.MatchString(trimmed)) {
+			return "[omitted]"
+		}
 	}
-	return original
+	if parsed != nil {
+		if cleaned, changed := sanitizeJSONValueStrings(parsed, true); changed {
+			text = string(mustMarshalJSONValue(cleaned))
+		}
+	}
+	return core.RedactHistorySecrets(text)
 }
 
 // ToolErrorSnippet is the one-line error text a failed tool's output
@@ -145,27 +166,26 @@ func ToolErrorSnippet(output string) (string, bool) {
 	}
 	if value, err := jsonvalue.Parse([]byte(trimmed)); err == nil {
 		switch value.(type) {
+		case string:
+			return OneLine(safeToolDiagnostic(trimmed, value), ToolErrorLineMaxRunes), true
 		case jsonvalue.Object, []any:
 			for _, key := range []string{"message", "error"} {
 				text, ok := transcriptGetString(value, key)
 				if !ok {
 					continue
 				}
-				// Decoding restores escaped controls (ANSI, NUL) the
-				// raw output path sanitized before encoding them.
-				text = core.SanitizeTerminalText(text)
+				text = safeToolDiagnostic(text, nil)
 				if strings.TrimSpace(text) != "" {
-					return OneLine(core.RedactHistorySecrets(text), toolErrorMessageMaxRunes), true
+					return OneLine(text, toolErrorMessageMaxRunes), true
 				}
 			}
-			trimmed = sanitizedErrorJSON(trimmed, value)
-			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
+			return OneLine(safeToolDiagnostic(trimmed, value), toolErrorJSONMaxRunes), true
 		}
 	}
 	for _, line := range rustLines(output) {
-		line = core.SanitizeTerminalText(line)
+		line = safeToolDiagnostic(line, nil)
 		if strings.TrimSpace(line) != "" {
-			return OneLine(core.RedactHistorySecrets(line), ToolErrorLineMaxRunes), true
+			return OneLine(line, ToolErrorLineMaxRunes), true
 		}
 	}
 	return "", false
@@ -2289,27 +2309,20 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 	if !failed {
 		return details
 	}
+	if _, protected := HistoryToolName(call); protected {
+		return details
+	}
 	diagnostic := p.ErrorSnippet
 	if diagnostic == nil && !p.DetailTrimmed {
 		diagnostic = settledToolErrorSnippet(call, terminals, true)
 	}
 	if diagnostic == nil && p.FirstErrorLine != nil {
-		if _, protected := HistoryToolName(call); !protected {
-			diagnostic = toolErrorSnippet(*p.FirstErrorLine)
-		}
+		diagnostic = toolErrorSnippet(*p.FirstErrorLine)
 	}
 	if diagnostic == nil {
 		return details
 	}
-	// Older snippets could contain credentials split by terminal escapes.
-	// Redact the visible text without cutting a stored JSON message again.
-	display := core.SanitizeTerminalText(*diagnostic)
-	if strings.Contains(display, `\`) {
-		if value, err := jsonvalue.Parse([]byte(display)); err == nil {
-			display = sanitizedErrorJSON(display, value)
-		}
-	}
-	display = core.RedactHistorySecrets(display)
+	display := safeToolDiagnostic(*diagnostic, nil)
 	if strings.TrimSpace(display) == "" {
 		return details
 	}

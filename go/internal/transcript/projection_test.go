@@ -5564,3 +5564,61 @@ func TestNestedToolErrorJSONRedaction(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyDiagnosticProtectedTool(t *testing.T) {
+	item := core.TranscriptItem{Body: core.TranscriptBodyTool{
+		Call: core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+			ToolCallID: "send", Title: "mj-agents.send_message", Status: projectionStatus(schema.ToolCallStatusFailed),
+		})),
+		Presentation:    &core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: new("private message")},
+		TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "term", Output: core.NewPackedText("terminal output"), ExitCode: new(uint32(7))}},
+	}}
+	if got := TranscriptItemDrawnText(&item); strings.Contains(got, "private") || !strings.Contains(got, "terminal output") || !strings.Contains(got, "exited 7") {
+		t.Errorf("expected only terminal details in %q", got)
+	}
+}
+
+func TestEscapedDiagnostic(t *testing.T) {
+	const token = "sk-abc\x1b[31mdef012345678901234567890123\x1b[0m"
+	scalar := projectionJSONText(t, token)
+	pad := strings.Repeat("界", 150)
+	long := strings.Repeat("x", 8192)
+	object := `{"cause":` + scalar + `,"tail":"` + long + `"}`
+	array := `["` + long[:8130] + `",` + scalar + `,"` + long + `"]`
+	quoted := projectionJSONText(t, token+long)
+	const path = `"C:\Users\dev\foo.go": syntax error`
+	const plain = `{"cause":"missing line…`
+	for _, tc := range []struct{ name, input, want, source string }{
+		{"scalar", scalar, `"[redacted:openai]"`, "output"},
+		{"long scalar", projectionJSONText(t, token+pad), OneLine(`"[redacted:openai]`+pad+`"`, 120), "output"},
+		{"object ellipsis", OneLine(object, toolErrorJSONMaxRunes), "[omitted]", "stored"},
+		{"quoted ellipsis", OneLine(quoted, ToolErrorLineMaxRunes), "[omitted]", "stored"},
+		{"first error line", *firstErrorLine(object, true), "[omitted]", "legacy"},
+		{"array near cut", array[:8192], "[omitted]", "output"},
+		{"quoted native cut", quoted[:8192], "[omitted]", "output"},
+		{"escape in partial line", `"cause":` + scalar + ",", "[omitted]", "stored"},
+		{"escaped final quote", `"unfinished \"`, "[omitted]", "stored"},
+		{"Windows path", path, path, "stored"},
+		{"plain truncated", plain, plain, "stored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := ToolErrorSnippet(tc.input); !ok || got != tc.want {
+				t.Errorf("snippet %.150q, want %q", got, tc.want)
+			}
+			call := schema.ToolCall{ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
+			p := core.ToolCallPresentation{DetailTrimmed: tc.source != "output"}
+			switch tc.source {
+			case "stored":
+				p.ErrorSnippet = &tc.input
+			case "legacy":
+				p.FirstErrorLine = &tc.input
+			case "output":
+				call.Content = []schema.ToolCallContent{{Kind: schema.ToolCallContentKindContent, Content: &schema.Content{Content: textBlock(tc.input)}}}
+			}
+			item := core.TranscriptItem{Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(transcriptTestJSON(call)), Presentation: &p}}
+			if got := TranscriptItemDrawnText(&item); got != "apply_patch\n"+tc.want {
+				t.Errorf("row %.150q, want diagnostic %q", got, tc.want)
+			}
+		})
+	}
+}
