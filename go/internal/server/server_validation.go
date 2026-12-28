@@ -1011,14 +1011,11 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		}))
 	}
 	if err := targets.ValidateResourceAllocation(target.ResourceAllocationKind, allocation); err != nil {
-		if refusal, ok := core.RefusalOf(err); ok {
-			return apiErrorFromRefusal(http.StatusBadRequest, refusal)
-		}
-		return apiErrorBadRequest(err.Error())
+		return err
 	}
 	if allocation != nil {
 		if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
-			return apiErrorBadRequest(err.Error())
+			return err
 		}
 	}
 	if allocation != nil && target.ContainerCapacity != nil && target.ContainerMemoryHardLimitReason != nil &&

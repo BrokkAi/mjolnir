@@ -787,7 +787,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		allocation = core.SessionResourceAllocationContainer(size)
 		// Clamping to a tiny host's totals can produce a size no launch may
 		// use, so the result faces the same minimum an explicit size does.
-		if err := validateMinimumContainerAllocation(allocation); err != nil {
+		if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
 			return err
 		}
 		if limits != nil && (size.Cpus > limits.Cpus || size.MemoryBytes > limits.MemoryBytes) {

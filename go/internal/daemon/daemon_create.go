@@ -321,7 +321,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		// selection; admission re-resolves against its own capacity sample
 		// and re-checks the clamped result there.
 		published := core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
-		if err := validateMinimumContainerAllocation(published); err != nil {
+		if err := published.ValidateMinimumUsefulContainer(); err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
 	}
@@ -1005,7 +1005,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}
 	}
 	if request.ResourceAllocation != nil {
-		if err := validateMinimumContainerAllocation(request.ResourceAllocation); err != nil {
+		if err := request.ResourceAllocation.ValidateMinimumUsefulContainer(); err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
@@ -2064,13 +2064,6 @@ type createWaitFailed struct {
 
 func (createWaitFinished) isCreateWait() {}
 func (createWaitFailed) isCreateWait()   {}
-
-func validateMinimumContainerAllocation(allocation core.SessionResourceAllocation) error {
-	if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
-		return core.RefusalUnusable(err.Error()).WithCode("container-size-too-small")
-	}
-	return nil
-}
 
 func plainDirectoryNotice(reason core.PlainDirectoryReason) l10n.Message {
 	switch reason {

@@ -738,6 +738,7 @@ func TestAResumeRefusedForAMoveHeldEnvironmentNamesTheMove(t *testing.T) {
 // with that reason, the way it refuses every other resume that cannot work.
 // Hard-won: 78245c3a: resume without a checkpoint was accepted and then failed silently.
 func TestResumingAFailedSessionWithoutACheckpointIsRefusedAtOnce(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	for _, priorUse := range []string{"native session", "archived", "sub-agent"} {
 		app, server := apiApp(t, backendHoldingTheSessionWorkspace(), func(snapshot *ViewerSnapshot) {
 			config, state := sampleConfigState()
