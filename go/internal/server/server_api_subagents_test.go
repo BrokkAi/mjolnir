@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -148,7 +149,7 @@ func pendingUntilDone[T any](ctx context.Context) (T, error) {
 	return zero, ctx.Err()
 }
 
-func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, filter SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	if b.candidatesErr != nil {
 		return accounts.SubagentCandidates{}, b.candidatesErr
 	}
@@ -1564,7 +1565,7 @@ func TestTheSubagentListApiExcludesReviewerChildren(t *testing.T) {
 
 type copiedFailBackend struct{ *fakeSelectionBackend }
 
-func (b copiedFailBackend) SessionProfileCandidates(context.Context, CandidateHost, []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b copiedFailBackend) SessionProfileCandidates(context.Context, CandidateHost, SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("discovery failed")
 }
 
@@ -1726,32 +1727,30 @@ func TestCopiedOpenCodePlacementTreatsUnreadableProviderAsUnresolved(t *testing.
 
 type countingCandidatesBackend struct {
 	*fakeSelectionBackend
-	calls int
+	pools []map[string]struct{}
 }
 
-func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
-	b.calls++
-	return b.fakeSelectionBackend.SessionProfileCandidates(ctx, host, harnesses)
+func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context, host CandidateHost, filter SessionProfileFilter) (accounts.SubagentCandidates, error) {
+	b.pools = append(b.pools, filter.ProfileIDs)
+	none := &NoAvailableProfilesError{Message: l10n.Msg("%s", "no configured profile is available")}
+	for id := range filter.ProfileIDs {
+		none.Unavailable = append(none.Unavailable, accounts.UnavailableProfile{ProfileID: id, Reason: l10n.Msg("%s", "not logged in")})
+	}
+	return accounts.SubagentCandidates{}, none
 }
 
-func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
+func TestCopiedPlacementLoadsCandidatesOncePerPoolAcrossWidening(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
-	backend := &countingCandidatesBackend{
-		fakeSelectionBackend: &fakeSelectionBackend{
-			candidatesErr: &NoAvailableProfilesError{
-				Unavailable: []accounts.UnavailableProfile{{ProfileID: "source", Reason: l10n.Msg("%s", "not logged in")}, {ProfileID: "other", Reason: l10n.Msg("%s", "not logged in")}},
-				Message:     l10n.Msg("%s", "no configured profile is available"),
-			},
-		},
-	}
+	backend := &countingCandidatesBackend{fakeSelectionBackend: &fakeSelectionBackend{}}
 	policy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	if _, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", policy, CandidateHost{}); err == nil {
-		t.Fatal("expected conflict when every profile is unavailable")
+	_, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", policy, CandidateHost{})
+	if err == nil || !strings.Contains(err.Error(), "source: not logged in") || !strings.Contains(err.Error(), "other: not logged in") {
+		t.Fatalf("expected both profiles' refusals, got %v", err)
 	}
-	if backend.calls != 1 {
-		t.Fatalf("SessionProfileCandidates called %d times, want 1", backend.calls)
+	if len(backend.pools) != 2 || !maps.Equal(backend.pools[0], map[string]struct{}{"source": {}}) || !maps.Equal(backend.pools[1], map[string]struct{}{"other": {}}) {
+		t.Fatalf("discovery pools = %v, want source then only other", backend.pools)
 	}
 }
 
@@ -1868,9 +1867,9 @@ type recordingFilterBackend struct {
 	filter []core.HarnessKind
 }
 
-func (b *recordingFilterBackend) SessionProfileCandidates(_ context.Context, _ CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (b *recordingFilterBackend) SessionProfileCandidates(_ context.Context, _ CandidateHost, filter SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	b.calls++
-	b.filter = slices.Clone(harnesses)
+	b.filter = slices.Clone(filter.Harnesses)
 	return b.candidates, nil
 }
 

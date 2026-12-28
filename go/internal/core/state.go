@@ -4140,7 +4140,11 @@ func defaultSessionWorkspaceID() string { return DefaultWorkspaceID }
 // were stored.
 const DestructionFailurePrefix = "the destruction did not finish"
 
-const CloseFailurePrefix = "the suspension did not finish"
+const CloseFailurePrefix = "stopping the session did not finish"
+
+// The migration for rows without a failure kind still recognizes this
+// prefix. Older failures also store it as a translatable message.
+var _ = l10n.Msg("the suspension did not finish")
 
 const RestartFailurePrefix = "Restart failed"
 

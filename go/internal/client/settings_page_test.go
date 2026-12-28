@@ -483,3 +483,104 @@ func TestSettingsEc2KeepDefaultsAndOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
+	for _, tc := range []struct {
+		before, after string
+		want          []string
+	}{
+		{"./", "~/work", []string{"builder", "builder-docker"}},
+		{"~/work", "./", []string{"builder-docker"}},
+	} {
+		t.Run(tc.before+" to "+tc.after, func(t *testing.T) {
+			ssh := core.SshConnection{Host: "builder.example.test"}
+			machine := core.MachineSsh{SSH: ssh, WorkspacePrefix: tc.before}
+			cfg := core.DefaultConfig()
+			cfg.Machines["builder"] = machine
+			_, draft := DraftOpen(&cfg)
+			// The cached answer describes what the host runs. Its bare
+			// template still carries the prefix from before the edit.
+			probe := wiretypes.MachineRuntimeProbe{
+				MachineID: "builder",
+				Machine:   machine,
+				Finding: wiretypes.MachineFindingAnswered{
+					Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+						{First: "builder", Second: core.TargetTemplateSshBare{SSH: ssh, WorkspacePrefix: tc.before, Permissions: core.PermissionModeGuardian}},
+						{First: "builder-docker", Second: core.TargetTemplateSshDocker{
+							SSH: ssh,
+							ContainerTemplate: core.ContainerTemplate{
+								Image:            DefaultImage,
+								PullPolicy:       core.ImagePullPolicyAuto,
+								WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+							},
+						}},
+					},
+				},
+			}
+			edit := func(prefix string) core.Config {
+				t.Helper()
+				if err := Stage(&draft, []string{"machines", "builder", "workspace_prefix"}, prefix); err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := ConfigFromDraft(draft)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cfg
+			}
+			current := edit(tc.after)
+			machines := len(current.Machines)
+			added, err := AddProbedRuntimes(&draft, &current, &probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(added)
+			if got := MachineRuntimeIDs(draft, "builder"); !slices.Equal(added, tc.want) || !slices.Equal(got, tc.want) {
+				t.Fatalf("added %v, draft on builder %v, want %v", added, got, tc.want)
+			}
+			saved, err := ConfigFromDraft(draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, config := range map[string]core.Config{"current": current, "draft": saved} {
+				if len(config.Machines) != machines || len(config.Targets) != len(tc.want) {
+					t.Errorf("%s machines %v, targets %v", name, config.Machines, config.Targets)
+				}
+				bare, ok := config.Targets["builder"].(core.TargetTemplateSshBare)
+				if slices.Contains(tc.want, "builder") && (!ok || bare.WorkspacePrefix != tc.after) {
+					t.Errorf("%s builder = %+v, want bare with prefix %q", name, config.Targets["builder"], tc.after)
+				}
+			}
+
+			if tc.after != "./" {
+				// A later edit must not leave the cached answer advertising
+				// a configured Bare runtime that can no longer be used.
+				edit("./")
+				if got := MachineRuntimeIDs(draft, "builder"); !slices.Equal(got, []string{"builder-docker"}) {
+					t.Fatalf("after changing the directory again, reported %v", got)
+				}
+				return
+			}
+			// Detect again with just the cached Bare candidate. It must
+			// count as found only once the directory has been repaired.
+			host := probe.Finding.(wiretypes.MachineFindingAnswered)
+			host.Runtimes = host.Runtimes[:1]
+			host.Rejected = []wiretypes.RejectedRuntime{{Kind: "podman", Label: "Podman", Detail: "not installed"}}
+			probe.Finding = host
+			detection := SetupDetection{Scope: DetectScopeRuntimes, Config: core.DefaultConfig(), Machines: []wiretypes.MachineRuntimeProbe{probe}}
+			merge, err := MergeDetection(&draft, saved, detection, nil)
+			if err != nil || merge.FoundAny || len(merge.Added) != 0 || len(merge.Rejected) != 2 ||
+				merge.Rejected[0].Kind != "podman" || merge.Rejected[1].Kind != "bare" || !strings.Contains(merge.Rejected[1].Detail, "workspace_prefix") {
+				t.Fatalf("invalid directory: merge=%+v err=%v", merge, err)
+			}
+			repaired := edit("~/repaired")
+			merge, err = MergeDetection(&draft, repaired, detection, nil)
+			if err != nil || !merge.FoundAny || !slices.Equal(merge.Added, []string{"builder"}) || len(merge.Rejected) != 1 || merge.Rejected[0].Kind != "podman" {
+				t.Fatalf("repaired directory: merge=%+v err=%v", merge, err)
+			}
+			if bare, ok := host.Runtimes[0].Second.(core.TargetTemplateSshBare); !ok || bare.WorkspacePrefix != tc.before {
+				t.Errorf("cached Bare candidate changed to %+v", host.Runtimes[0])
+			}
+		})
+	}
+}
