@@ -17,12 +17,15 @@ import (
 	"syscall"
 )
 
-// childGuardVariable marks the guard process of CaptureUntilOwnerExits: a copy
+// childGuardVariable marks the subprocess guard: a copy
 // of this program that never reaches main, as spawnDetached's intermediate is.
 const childGuardVariable = "MJ_GO_CHILD_GUARD"
 
 // childGuardReportFD is where the guard says whether the command started.
 const childGuardReportFD = 3
+
+// Keep the control pipe separate from the command's stdin.
+const childGuardLifelineFD = 4
 
 // childGuardStarted is the guard's report for a command that started. Any
 // other report is a failure, as reportSpawnFailure writes it.
@@ -62,9 +65,50 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	if err := ctx.Err(); err != nil {
 		return ProcessOutput{}, err
 	}
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	stdout := limitedOutput{max: maxBytes, stop: stop}
+	stderr := limitedOutput{max: maxBytes, stop: stop}
+	guard, lifeline, err := startChildGuard(command, nil, &stdout, &stderr)
+	if err != nil {
+		return ProcessOutput{}, err
+	}
+	defer lifeline.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	waited := make(chan waitResult, 1)
+	go func() { waited <- waitForExit(guard) }()
+
+	select {
+	case outcome := <-waited:
+		if err := cmp.Or(stdout.err, stderr.err, outcome.err); err != nil {
+			return ProcessOutput{}, fmt.Errorf("capture subprocess output: %w", err)
+		}
+		return ProcessOutput{Status: outcome.state, Stdout: stdout.buffer.Bytes(), Stderr: stderr.buffer.Bytes()}, nil
+	case <-running.Done():
+		_ = lifeline.Close()
+		<-waited
+		return ProcessOutput{}, cmp.Or(ctx.Err(), stdout.err, stderr.err)
+	}
+}
+
+// SupervisedPipeChildSpawnUntilOwnerExits also stops the command's group
+// if this process exits without running cleanup.
+func SupervisedPipeChildSpawnUntilOwnerExits(command *exec.Cmd) (*SupervisedPipeChild, error) {
+	return spawnPipeChild(command, startGuardedPipeChild)
+}
+
+func startGuardedPipeChild(command *exec.Cmd) (*exec.Cmd, func(bool), error) {
+	guard, lifeline, err := startChildGuard(command, command.Stdin, command.Stdout, command.Stderr)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Only the guard can reap the group. Never signal the guard itself.
+	return guard, func(bool) { _ = lifeline.Close() }, nil
+}
+
+func startChildGuard(command *exec.Cmd, stdin io.Reader, stdout, stderr io.Writer) (*exec.Cmd, *os.File, error) {
 	if command.Err != nil {
 		// As Start would return it, and as SpawnChild marks it.
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", ClassifyStartFailure(command, command.Err))
+		return nil, nil, fmt.Errorf("start guarded subprocess: %w", ClassifyStartFailure(command, command.Err))
 	}
 	environment := command.Env
 	if environment == nil {
@@ -72,26 +116,23 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	}
 	input, lifeline, err := os.Pipe()
 	if err != nil {
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+		return nil, nil, fmt.Errorf("start guarded subprocess: %w", err)
 	}
-	defer lifeline.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+
 	reportRead, reportWrite, err := os.Pipe()
 	if err != nil {
 		_ = input.Close()
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+		_ = lifeline.Close()
+		return nil, nil, fmt.Errorf("start guarded subprocess: %w", err)
 	}
 	defer reportRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
-	running, stop := context.WithCancel(ctx)
-	defer stop()
-	stdout := limitedOutput{max: maxBytes, stop: stop}
-	stderr := limitedOutput{max: maxBytes, stop: stop}
 	guard := exec.Command(RunningProgram())
 	guard.Args = []string{"mj-child-guard", command.Dir}
 	// The command's environment can hold credentials, so it goes through the
 	// pipe and never into the guard's own.
 	guard.Env = reexecHelperEnv(childGuardVariable + "=1")
-	guard.Stdin, guard.Stdout, guard.Stderr = input, &stdout, &stderr
-	guard.ExtraFiles = []*os.File{reportWrite}
+	guard.Stdin, guard.Stdout, guard.Stderr = stdin, stdout, stderr
+	guard.ExtraFiles = []*os.File{reportWrite, input}
 	// A descendant that left the group can hold the output pipes for as long
 	// as it runs.
 	guard.WaitDelay = ioDrainTimeout
@@ -101,13 +142,11 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	_ = input.Close()
 	_ = reportWrite.Close()
 	if err != nil {
+		_ = lifeline.Close()
 		// Not wrapped: a caller must not take a missing guard program for a
 		// missing command.
-		return ProcessOutput{}, fmt.Errorf("start the subprocess guard: %v", err)
+		return nil, nil, fmt.Errorf("start the subprocess guard: %v", err)
 	}
-	waited := make(chan waitResult, 1)
-	go func() { waited <- waitForExit(guard) }()
-
 	// gob keeps every byte of a path, an argument or a variable; JSON would
 	// replace those that are not UTF-8. The guard reads the whole request
 	// before it writes anything.
@@ -124,20 +163,10 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	}
 	if err = errors.Join(err, sendErr); err != nil {
 		_ = lifeline.Close()
-		<-waited
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+		_ = guard.Wait()
+		return nil, nil, fmt.Errorf("start guarded subprocess: %w", err)
 	}
-	select {
-	case outcome := <-waited:
-		if err := cmp.Or(stdout.err, stderr.err, outcome.err); err != nil {
-			return ProcessOutput{}, fmt.Errorf("capture subprocess output: %w", err)
-		}
-		return ProcessOutput{Status: outcome.state, Stdout: stdout.buffer.Bytes(), Stderr: stderr.buffer.Bytes()}, nil
-	case <-running.Done():
-		_ = lifeline.Close()
-		<-waited
-		return ProcessOutput{}, cmp.Or(ctx.Err(), stdout.err, stderr.err)
-	}
+	return guard, lifeline, nil
 }
 
 // runChildGuard is the guard. It starts the command its input describes, and
@@ -151,7 +180,8 @@ func runChildGuard() {
 		reportSpawnFailure(report, err)
 		os.Exit(1)
 	}
-	input := bufio.NewReader(os.Stdin)
+	syscall.CloseOnExec(childGuardLifelineFD)
+	input := bufio.NewReader(os.NewFile(childGuardLifelineFD, "subprocess guard lifeline"))
 	var target spawnDetachedSpec
 	if err := gob.NewDecoder(input).Decode(&target); err != nil {
 		// The owner died before it had sent the whole request.
@@ -167,12 +197,15 @@ func runChildGuard() {
 	}
 	command := &exec.Cmd{
 		Path: target.Path, Args: target.Args, Dir: target.Dir, Env: target.Env,
-		Stdout: os.Stdout, Stderr: os.Stderr,
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 	}
 	prepareOwnedGroup(command)
 	if err := command.Start(); err != nil {
 		fail(ClassifyStartFailure(command, err))
 	}
+	// Only the command should hold the protocol pipes open.
+	_ = os.Stdin.Close()
+	_ = os.Stdout.Close()
 	_, _ = io.WriteString(report, childGuardStarted)
 	_ = report.Close()
 

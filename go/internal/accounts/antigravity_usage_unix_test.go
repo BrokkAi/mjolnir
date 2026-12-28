@@ -99,12 +99,13 @@ func TestNothingAnAntigravityQuotaCheckStartedOutlivesIt(t *testing.T) {
 			}()
 			started := startedByAntigravityCheck(t, root)
 			started.expectRunning(t)
-			staged, err := os.ReadDir(filepath.Join(root, "data", "staging"))
+			staging := core.DataLayoutAt(filepath.Join(root, "data")).StagingDir()
+			staged, err := os.ReadDir(staging)
 			if err != nil || len(staged) != 1 {
 				t.Fatalf("staged = %v, error = %v", staged, err)
 			}
 			arguments, err := exec.Command("ps", "-ww", "-o", "args=", "-p", strconv.Itoa(started.guard)).Output()
-			if err != nil || !strings.Contains(string(arguments), filepath.Join("staging", staged[0].Name())) {
+			if err != nil || !strings.Contains(string(arguments), filepath.Join(filepath.Base(staging), staged[0].Name())) {
 				t.Fatalf("%q does not name the staged login %s: %v", arguments, staged[0].Name(), err)
 			}
 
@@ -238,7 +239,7 @@ func queryFakeAntigravity(ctx context.Context, root string) (int, error) {
 // expectNothingStaged checks that no late write brought a staged login back.
 func expectNothingStaged(t *testing.T, root string) {
 	t.Helper()
-	if staged, err := os.ReadDir(filepath.Join(root, "data", "staging")); err != nil || len(staged) != 0 {
+	if staged, err := os.ReadDir(core.DataLayoutAt(filepath.Join(root, "data")).StagingDir()); err != nil || len(staged) != 0 {
 		t.Fatalf("staged = %v, error = %v", staged, err)
 	}
 }

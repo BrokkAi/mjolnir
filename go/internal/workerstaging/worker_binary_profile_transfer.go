@@ -181,12 +181,10 @@ func (m *ProfileContentManifest) privateBundle() (*os.File, error) {
 	if len(m.private) == 0 {
 		return nil, nil
 	}
-	file, err := os.CreateTemp("", ".tmp")
+	file, err := profileArchiveSpool()
 	if err != nil {
 		return nil, fmt.Errorf("create private profile bundle spool: %w", rustIOError(err))
 	}
-	// An anonymous spool, as tempfile::tempfile is.
-	core.RemoveLeftover(file.Name(), core.LeftoverSecret)
 	fail := func(err error) (*os.File, error) {
 		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
@@ -292,13 +290,10 @@ func (m *ProfileContentManifest) batch(negotiation *negotiation, materialize boo
 // archive spools what populate writes into a gzip tar, following symlinks
 // as the Rust builder does, and returns the spool rewound.
 func archive(populate func(archive *tar.Writer) error) (*os.File, error) {
-	file, err := os.CreateTemp("", ".tmp")
+	file, err := profileArchiveSpool()
 	if err != nil {
 		return nil, fmt.Errorf("create private profile transfer spool: %w", rustIOError(err))
 	}
-	// An anonymous spool, as tempfile::tempfile is: the open file outlives
-	// its name.
-	core.RemoveLeftover(file.Name(), core.LeftoverSecret)
 	fail := func(err error) (*os.File, error) {
 		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
