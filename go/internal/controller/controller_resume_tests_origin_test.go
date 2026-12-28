@@ -553,6 +553,7 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"tag", "2", false},
 		{"detached", "2", false},
 		{"detached with branch", "2", false},
+		{"hidden HEAD branch", "2", false},
 		{"tag only", "2", false},
 		{"tree filter denied", "2", false},
 		{"reset", "2", true},
@@ -592,6 +593,9 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 				if tc.name == "detached with branch" {
 					git("branch", "other", "HEAD^")
 				}
+			case "hidden HEAD branch":
+				git("branch", "other", "HEAD^")
+				git("config", "uploadpack.hideRefs", "refs/heads/main")
 			case "tag only":
 				git("tag", "saved")
 				git("update-ref", "-d", "refs/heads/main")

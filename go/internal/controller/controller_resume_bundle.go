@@ -153,30 +153,19 @@ func (p *checkpointSourceProbe) fetch(refspecs ...string) error {
 	return err
 }
 
-// A clone also fetches an advertised HEAD outside the branches and tags.
-// Asking fetch for HEAD unconditionally would fail on an unborn branch.
+// A clone also gets HEAD when it is detached or its branch is hidden.
+// Fetching HEAD unconditionally would fail on an unborn branch.
 func (p *checkpointSourceProbe) fetchExtraHead() (bool, error) {
-	out, err := p.run("ls-remote", "--symref", "--", p.prepared.Address, "HEAD")
+	out, err := p.run("ls-remote", "--", p.prepared.Address, "HEAD")
 	if err != nil {
 		return false, err
 	}
-	advertised := false
 	for _, line := range rustLines(string(out)) {
-		value, ok := strings.CutSuffix(line, "\tHEAD")
-		if !ok {
-			continue
-		}
-		if strings.HasPrefix(value, "ref: refs/heads/") || strings.HasPrefix(value, "ref: refs/tags/") {
-			return false, nil
-		}
-		if core.IsObjectID(value) {
-			advertised = true
+		if oid, ok := strings.CutSuffix(line, "\tHEAD"); ok && core.IsObjectID(oid) {
+			return true, p.fetch("HEAD:refs/remotes/origin/HEAD")
 		}
 	}
-	if !advertised {
-		return false, nil
-	}
-	return true, p.fetch("HEAD:refs/remotes/origin/HEAD")
+	return false, nil
 }
 
 func checkedPreflightGit(executor core.CommandExecutor, command core.CommandSpec) (core.CommandOutput, error) {
