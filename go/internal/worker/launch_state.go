@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -98,6 +99,12 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 			}
 			record.IncludedReloadID = pending.OperationID
 		} else {
+			if record.OperationID != "" {
+				input, err = preserveStartedMove(o.root, settings, launch, input)
+				if err != nil {
+					return "", fmt.Errorf("preserve parked Move: %w", err)
+				}
+			}
 			if err := atomicPrivateWrite(settings, input); err != nil {
 				return "", fmt.Errorf("apply worker settings: %w", err)
 			}
@@ -132,6 +139,55 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		}
 		return LaunchPublished, nil
 	})
+}
+
+// The destination owns a Move from its first receipt until it finishes
+// applying the launch payload. Before that claim, rollback can replace it.
+func preserveStartedMove(root, settings string, launch core.WorkerLaunchConfig, input []byte) ([]byte, error) {
+	body, err := core.ReadSharedFile(settings)
+	if errors.Is(err, os.ErrNotExist) {
+		return input, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var prior struct {
+		SessionID string                 `json:"session_id"`
+		Move      *core.ParkedMoveLaunch `json:"parked_move"`
+	}
+	if err := json.Unmarshal(body, &prior); err != nil {
+		return nil, err
+	}
+	move := prior.Move
+	if move == nil || prior.SessionID != launch.SessionID || reflect.DeepEqual(move, launch.ParkedMove) {
+		return input, nil
+	}
+	image, err := inspectRelayLocked(root, "receipt-check", true)
+	if err != nil {
+		return nil, err
+	}
+	if image == nil || image.snapshot.SessionID != launch.SessionID {
+		return input, nil
+	}
+	receipts := image.snapshot.HandledCommands
+	_, started := receipts["parked-move-started:"+move.OperationID]
+	_, done := receipts["parked-move:"+move.OperationID]
+	if !started || done {
+		return input, nil
+	}
+	if launch.ParkedMove != nil {
+		return nil, fmt.Errorf("launch conflicts with unfinished Move %s", move.OperationID)
+	}
+	// Preserve fields that WorkerLaunchConfig omits when marshaling.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(input, &fields); err != nil {
+		return nil, err
+	}
+	fields["parked_move"], err = json.Marshal(move)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
 }
 
 // Keep the record's launch log until its replacement is durable. Sweep first

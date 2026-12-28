@@ -955,8 +955,15 @@ func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *cor
 	if err != nil {
 		return err
 	}
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindParkedMoveCompleted})
-	operation.UpdatedAt = now()
-	return store.CompleteInPlaceMove(operation)
+	// Activation settles the Move. An absent boot alone proves nothing:
+	// the actor also retires a boot before it records startup failure.
+	saved, err := store.LoadMoveOperation(id)
+	if err != nil {
+		return err
+	}
+	if saved == nil || saved.OperationID != operation.OperationID || saved.Phase != core.MovePhaseCompleted {
+		return errors.New("the destination worker has not reported readiness")
+	}
+	*operation = *saved
+	return nil
 }

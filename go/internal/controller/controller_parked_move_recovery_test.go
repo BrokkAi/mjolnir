@@ -7,9 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -121,6 +124,16 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 		launch, err := moved.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 		requireNoError(t, err)
 		launch.ParkedMove = &core.ParkedMoveLaunch{OperationID: operation.OperationID}
+		if marker == failedBootMarkerStarted {
+			handoff := "continue testing the previous implementation"
+			launch.ParkedMove.PromptContext = &handoff
+			launch.ParkedMove.DiscardNativeSessionID = &thread
+			launch.ParkedMove.DiscardQueuedPrompts = true
+			launch.ParkedMove.QuotaContinuation = &core.InitialWorkerCommand{
+				CommandID: "saved-quota-continuation",
+				Command:   core.RelayCommandPrompt{Prompt: core.PromptBlocks()},
+			}
+		}
 		settings, err := json.Marshal(launch)
 		requireNoError(t, err)
 		published := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending, BuildID: core.WorkerBuildID(), BootInputs: "/fixture/boot.json"}
@@ -476,22 +489,113 @@ func TestSessionActorLeavesAPendingParkedMoveToMoveRecovery(t *testing.T) {
 	}
 }
 
-// Once the journal shows the Move, the destination owns the session. Its worker
-// is then an ordinary one, which the session actor starts again when it dies.
+// actorLaunchTarget runs fencing and publication against the same root
+// that Move recovery left behind, including the started-only journal.
+type actorLaunchTarget struct {
+	core.CommandExecutor
+	target *wakeTarget
+}
+
+func (a actorLaunchTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "read the Mjolnir worker's exit record" {
+		root := filepath.Dir(a.target.failedBootJournal.path)
+		data, err := os.ReadFile(filepath.Join(root, core.FencedWorkerExitFile))
+		if errors.Is(err, os.ErrNotExist) {
+			return core.CommandOutput{Stdout: []byte("null")}, nil
+		}
+		return core.CommandOutput{Stdout: data}, err
+	}
+	if slices.Contains(command.Args, "revoke-launch") {
+		return a.launchCommand(command, nil)
+	}
+	return a.CommandExecutor.Execute(command)
+}
+
+func (a actorLaunchTarget) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if !slices.Contains(command.Args, "publish-launch") {
+		return a.CommandExecutor.ExecuteWithStdin(command, input)
+	}
+	return a.launchCommand(command, input)
+}
+
+func (a actorLaunchTarget) launchCommand(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	arg := func(name string) string { return command.Args[slices.Index(command.Args, name)+1] }
+	root := filepath.Dir(a.target.failedBootJournal.path)
+	revision, err := strconv.ParseUint(arg("--expected-revision"), 10, 64)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	state, id := worker.LaunchState(arg("--expected-state")), arg("--operation-id")
+	var result worker.LaunchResult
+	if input == nil {
+		result, err = worker.RevokeLaunch(root, revision, state, id)
+	} else {
+		data, readErr := io.ReadAll(input)
+		if readErr != nil {
+			return core.CommandOutput{}, readErr
+		}
+		result, err = worker.PublishSettingsLaunch(root, revision, state, id, arg("--build-id"), data, arg("--settings-digest"))
+	}
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	record, err := worker.ReadLaunchRecord(root)
+	a.target.launch.With(func(current *worker.LaunchRecord) { *current = record })
+	return core.CommandOutput{Stdout: []byte(result)}, err
+}
+
+// Hard-won: #2324: the started receipt transfers ownership before the worker
+// applies the handoff, queue disposition and quota continuation. The actor
+// lost all three when the replacement worker also died before completion.
 func TestSessionActorRestartsADestinationThatTookTheMove(t *testing.T) {
 	eachParkedRole(t, func(t *testing.T, topLevel bool) {
 		move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerStarted)
 		requireNoError(t, os.Remove(filepath.Join(parkWorkerRootOnHost(t, &move.controller), core.FencedWorkerExitFile)))
-		var down atomic.Bool
-		move.executor = unreachableTarget{move.executor, &down}
 		if outcome := move.recoverMove(t); outcome.Outcome != "interrupted" {
 			t.Fatalf("outcome = %+v", outcome)
+		}
+		root := filepath.Dir(move.target.failedBootJournal.path)
+		publishedMove := func(path string) *core.ParkedMoveLaunch {
+			t.Helper()
+			data, err := os.ReadFile(path)
+			requireNoError(t, err)
+			var launch core.WorkerLaunchConfig
+			requireNoError(t, json.Unmarshal(data, &launch))
+			return launch.ParkedMove
+		}
+		// The replacement accepted the launch before dying. A pending launch
+		// would just be dispatched again with the original settings.
+		record, err := worker.ReadLaunchRecord(root)
+		requireNoError(t, err)
+		owner, err := worker.WorkerRootOwnerAcquire(root)
+		requireNoError(t, err)
+		result, err := owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+		owner.Release()
+		requireNoError(t, err)
+		if result != worker.LaunchDidAccept {
+			t.Fatalf("accept replacement: %s", result)
+		}
+		record, err = worker.ReadLaunchRecord(root)
+		requireNoError(t, err)
+		move.target.launch.With(func(current *worker.LaunchRecord) { *current = record })
+		settings := filepath.Join(root, core.FencedWorkerSettingsFile)
+		want := publishedMove(settings)
+		if want == nil || want.PromptContext == nil || want.DiscardNativeSessionID == nil || !want.DiscardQueuedPrompts || want.QuotaContinuation == nil {
+			t.Fatalf("Move recovery lost the launch inputs: %+v", want)
 		}
 		before := move.workerStarts()
 		move.target.deadBeforeStart.Store(true)
 		move.target.failedBootJournal.nextBootStarts = true
+		move.executor = actorLaunchTarget{move.executor, move.target}
 		if outcome := move.recoverAsActor(t); outcome.Kind == sessionruntime.WorkerRecoveryOutcomeKindMoveOwnsBoot || move.workerStarts() != before+1 {
 			t.Fatalf("the session actor's recovery = %+v after %d more starts", outcome, move.workerStarts()-before)
+		}
+		actor, err := worker.ReadLaunchRecord(root)
+		requireNoError(t, err)
+		for _, path := range []string{settings, actor.BootInputs} {
+			if got := publishedMove(path); !reflect.DeepEqual(got, want) {
+				t.Errorf("actor published parked Move %+v in %s, want %+v", got, filepath.Base(path), want)
+			}
 		}
 	})
 }

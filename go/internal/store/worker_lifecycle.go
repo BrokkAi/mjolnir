@@ -137,7 +137,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	sessionID := owner.SessionID()
 	ctx := owner.ScopeBlocking(context.Background())
 	intent, err := LoadWorkerRestart(sessionID)
-	if err != nil || intent == nil {
+	if err != nil {
 		return nil, err
 	}
 	operational := snapshot.Operational.Get()
@@ -145,6 +145,29 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 		operational = &core.RelayOperationalState{}
 	}
 	ready, failed := core.SnapshotReadiness(operational)
+	nativeReady := operational.NativeSessionIsReady() && !failed
+	if intent == nil {
+		// Earlier daemons could activate the destination and then fail
+		// to save the Move. Require a fresh native readiness observation.
+		if !nativeReady {
+			return nil, nil
+		}
+		if err := owner.VerifyTarget(target); err != nil {
+			return nil, err
+		}
+		_, err := submitDatabaseWrite("settle parked Move on reconnect", func(connection *Connection) (struct{}, error) {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return struct{}{}, err
+			}
+			defer tx.Rollback()
+			if err := settleParkedMoveWith(tx, sessionID, nil); err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, tx.Commit()
+		})
+		return nil, err
+	}
 	// Preserve the early return: a foreign or incomplete snapshot must not
 	// trigger a phase read or settle another target's intent.
 	if !core.WorkerRestartMachineIsObservable(workerLifecycleSameTarget(intent.Target, target), ready, failed) {
@@ -180,7 +203,7 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 				return nil, err
 			}
 		}
-		aws, err := ActivateWorkerRestart(ctx, sessionID, intent.OperationID)
+		aws, err := activateWorkerRestart(ctx, sessionID, intent.OperationID, nativeReady)
 		if err != nil {
 			return nil, err
 		}

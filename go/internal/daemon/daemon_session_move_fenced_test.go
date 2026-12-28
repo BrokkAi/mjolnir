@@ -1841,3 +1841,120 @@ func TestDestroyStopsFencedMoveRecovery(t *testing.T) {
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(t.Context()))
 }
+
+// Hard-won: #2324: after the destination took over, the actor could retire
+// its boot intent and leave the parked Move in destination_starting forever.
+func TestParkedMoveAfterActorRecovery(t *testing.T) {
+	for _, scenario := range []string{"relaunch", "completion-save", "startup-failure", "restart", "target-missing", "checkpoint-only"} {
+		t.Run(scenario, func(t *testing.T) {
+			if !fencedIsolated(t) {
+				return
+			}
+			installFencedWriter(t)
+			const id = core.LatchRelaySession
+			loaded := fencedRecordedSource(t)
+			record := loaded.State.Sessions.GetMut(id)
+			record.State = core.SessionStateParked
+			fencedSaveSession(t, record)
+			operation := controller.InPlaceOperation(&loaded, controller.InPlaceDestinationProfile)
+			operation.Phase = core.MovePhaseDestinationStarting
+			fencedSaveMove(t, &operation)
+			owner, err := store.WorkerTestPermit(t.Context(), id, "wake parked Move")
+			fencedMustNoError(t, "own worker", err)
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(t.Context())
+			destination := *record
+			destination.LastProfile = controller.InPlaceDestinationProfile
+			fencedMustNoError(t, "wake destination", owner.BeginUnpark(ctx, record.Target, &destination, nil))
+			// The worker has recorded the started receipt. Move recovery retires
+			// the original boot before attempting to launch the destination again.
+			fencedMustNoError(t, "retire wake", owner.SettleDeadRestart(ctx, record.Target))
+			startReplacement := func() {
+				t.Helper()
+				fencedMustNoError(t, "start replacement", owner.BeginRestart(ctx, record.Target, core.WorkerBuildID()))
+				for _, phase := range []store.WorkerRestartPhase{store.WorkerRestartPhaseSwapping, store.WorkerRestartPhaseAwaitingReadiness} {
+					fencedMustNoError(t, "advance boot", store.AdvanceWorkerRestart(ctx, id, owner.BootID(), phase))
+				}
+			}
+			startReplacement()
+			current, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "read destination", err)
+			wantState, wantPhase := core.SessionStateRunning, core.MovePhaseCompleted
+			switch scenario {
+			case "target-missing":
+				state, changed, err := store.MarkSessionTargetMissingIfCurrent(id, "gone", core.FormatChronoRFC3339(time.Now()), current.UpdatedAt)
+				fencedMustNoError(t, "record lost target", err)
+				if !changed || (state != core.SessionStateLost && state != core.SessionStateError) {
+					t.Fatalf("missing target left state %s", state)
+				}
+				wantState, wantPhase = state, core.MovePhaseFailed
+			case "checkpoint-only":
+				_, err := store.ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{
+					WorkerBuild: fencedString(core.WorkerBuildID()),
+					Operational: core.NewSharedSnapshot(core.RelayOperationalState{CheckpointOnly: true}),
+				})
+				fencedMustNoError(t, "observe checkpoint worker", err)
+				if pending, err := store.WorkerReadinessPending(id); err != nil || !pending {
+					t.Fatalf("checkpoint worker falsely settled the Move: %v", err)
+				}
+				fallthrough
+			case "startup-failure":
+				fencedMustNoError(t, "retire failed boot", owner.SettleDeadRestart(ctx, record.Target))
+				_, err := store.FailUnreadySession(id, "harness failed to start", current.State, current.UpdatedAt)
+				fencedMustNoError(t, "fail destination", err)
+				wantState, wantPhase = core.SessionStateError, core.MovePhaseFailed
+			case "restart":
+				// Restart can intervene before the actor records Error.
+				fencedMustNoError(t, "retire failed boot", owner.SettleDeadRestart(ctx, record.Target))
+				fencedMustNoError(t, "admit Restart alongside Move", refuseRestartDuringMove(id))
+				current, err = store.ReadDurableSessionRecord(id)
+				fencedMustNoError(t, "read session before Restart", err)
+				fencedMustNoError(t, "admit Restart on destination", controller.RefuseRestartOfState(current))
+				startReplacement()
+				_, err = store.ActivateWorkerRestart(ctx, id, owner.BootID())
+				fencedMustNoError(t, "activate Restart", err)
+			case "relaunch", "completion-save":
+				if scenario == "completion-save" {
+					db, err := store.OpenConnection(store.DatabasePath())
+					fencedMustNoError(t, "open store", err)
+					_, err = db.Exec(`CREATE TRIGGER reject_move_completion BEFORE UPDATE ON session_moves
+						BEGIN SELECT RAISE(ABORT, 'injected'); END;`)
+					fencedMustNoError(t, "inject Move save failure", err)
+					_, activationErr := store.ActivateWorkerRestart(ctx, id, owner.BootID())
+					_, err = db.Exec("DROP TRIGGER reject_move_completion")
+					fencedMustNoError(t, "close store", db.Close())
+					fencedMustNoError(t, "remove Move save failure", err)
+					if activationErr == nil || !strings.Contains(activationErr.Error(), "injected") {
+						t.Fatalf("activation error = %v, want injected Move save failure", activationErr)
+					}
+					pending, err := store.LoadWorkerRestart(id)
+					fencedMustNoError(t, "read boot after rollback", err)
+					if pending == nil || pending.OperationID != owner.BootID() {
+						t.Fatalf("boot after rollback = %+v, want %s", pending, owner.BootID())
+					}
+				}
+				_, err = store.ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{
+					WorkerBuild: fencedString(core.WorkerBuildID()),
+					Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: fencedString("destination-thread")}),
+				})
+				fencedMustNoError(t, "observe ready worker", err)
+			}
+			intent, err := store.LoadWorkerRestart(id)
+			fencedMustNoError(t, "read boot", err)
+			if intent != nil {
+				t.Fatalf("boot still pending: %+v", intent)
+			}
+			_, retry, err := currentUnsettledMove(id)
+			fencedMustNoError(t, "check for retry", err)
+			if retry {
+				t.Error("daemon would retry a Move after the destination took over")
+			}
+			stored := fencedMustLoadMove(t)
+			current, err = store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "read settled session", err)
+			if stored.OperationID != operation.OperationID || stored.Phase != wantPhase || (wantPhase == core.MovePhaseCompleted && !stored.QueueAdmissionFinished) || current.State != wantState || current.LastProfile != destination.LastProfile {
+				t.Fatalf("Move %s in %s (queue finished %t), session %s on %s, want %s and %s on %s", stored.OperationID, stored.Phase, stored.QueueAdmissionFinished, current.State, current.LastProfile, wantPhase, wantState, destination.LastProfile)
+			}
+		})
+	}
+}

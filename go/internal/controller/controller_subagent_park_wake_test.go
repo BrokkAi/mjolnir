@@ -982,9 +982,22 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		recovery := store.SessionAdmission(core.LatchRelaySession)
 		outcome, err := controller.RecoverMoveManagedControlled(ctx, &recovery, operation, newWakeTarget(t), &channels.Control, LifecycleWorker{})
 		requireNoError(t, err)
-		if outcome.Outcome != "completed" {
-			t.Fatalf("%+v", outcome)
+		if outcome.Outcome != "interrupted" {
+			t.Fatalf("missing intent was mistaken for readiness: %+v", outcome)
 		}
+		pending, err := store.WorkerReadinessPending(core.LatchRelaySession)
+		requireNoError(t, err)
+		if !pending {
+			t.Fatal("actor cannot observe the destination without an intent")
+		}
+		owner, err := store.WorkerTestPermit(ctx, core.LatchRelaySession, "observe the destination")
+		requireNoError(t, err)
+		thread := "destination-thread"
+		_, err = store.ObserveWorkerRestartOutcome(owner, previous.Target, &core.ManagedSessionSnapshot{
+			Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: &thread}),
+		})
+		owner.Release()
+		requireNoError(t, err)
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	saved, err := store.LoadMoveOperation(core.LatchRelaySession)

@@ -295,6 +295,32 @@ func AdvanceWorkerRestart(ctx context.Context, sessionID, operationID string, ph
 	return err
 }
 
+// WorkerReadinessPending is the actor's cheap admission check. Include
+// interrupted Moves even between intent retirement and failure publication.
+// The observer rechecks ownership under the permit before acting.
+func WorkerReadinessPending(sessionID string) (bool, error) {
+	intent, err := LoadWorkerRestart(sessionID)
+	if err != nil || intent != nil {
+		return intent != nil, err
+	}
+	committed, err := WriterCommittedState()
+	if err != nil {
+		return false, err
+	}
+	if committed != nil {
+		operation := committed.Moves.GetShared(sessionID)
+		session := committed.State.Sessions.GetShared(sessionID)
+		return operation != nil && session != nil && operation.StartsParkedSession(session.State), nil
+	}
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	operation, err := startingParkedMoveWith(conn, sessionID)
+	return operation != nil, err
+}
+
 func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -340,16 +366,53 @@ func parkedMoveOwnsBootWith(conn Queryer, sessionID string) (bool, error) {
 	if err != nil || intent == nil || !intent.HasParkedSource {
 		return false, err
 	}
+	operation, err := startingParkedMoveWith(conn, sessionID)
+	return operation != nil, err
+}
+
+func startingParkedMoveWith(conn Queryer, sessionID string) (*core.MoveOperation, error) {
 	operation, err := loadMoveOperationWith(conn, sessionID)
 	if err != nil || operation == nil {
-		return false, err
+		return nil, err
 	}
 	var state string
 	found, err := valuesOptional(conn.QueryRow("SELECT state FROM sessions WHERE session_id=?1", sessionID).Scan(&state))
-	if err != nil || !found {
+	if err != nil || !found || !operation.StartsParkedSession(storedSessionState(state)) {
+		return nil, err
+	}
+	return operation, nil
+}
+
+// Settle the Move in the same transaction as its worker's outcome. Only
+// activation proves readiness. Retiring an intent alone also happens before
+// a failure or a replacement, and leaves the Move pending.
+func settleParkedMoveWith(tx *Transaction, sessionID string, failure *string) error {
+	operation, err := startingParkedMoveWith(tx, sessionID)
+	if err != nil || operation == nil {
+		return err
+	}
+	operation.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+	operation.Error = failure
+	if failure != nil {
+		// A missing target can end recovery before the actor retires its boot.
+		if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1 AND parked_source_json IS NULL", sessionID); err != nil {
+			return err
+		}
+		core.MoveMachineStep(operation, core.MoveMachineEventFailed(false))
+		return saveMoveAndNoticeWith(tx, operation, core.InPlaceMoveFailedAfterSwitch)
+	}
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindParkedMoveCompleted})
+	return saveMoveAndNoticeWith(tx, operation, core.InPlaceMoveFinished)
+}
+
+// A failure on the destination belongs to the actor only once the Move
+// no longer owns a possible rollback. Decide before changing session state.
+func allowWorkerFailureWith(tx *Transaction, sessionID, cause string) (bool, error) {
+	if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil || owned {
 		return false, err
 	}
-	return operation.StartsParkedSession(storedSessionState(state)), nil
+	return true, settleParkedMoveWith(tx, sessionID, &cause)
 }
 
 // RecordWorkerRestartBuild binds the installed image to the current intent.
@@ -434,6 +497,10 @@ func RecordWorkerRestartAWS(ctx context.Context, sessionID, operationID string, 
 // ActivateWorkerRestart publishes the ready worker's AWS settings and
 // retires its intent in the same transaction.
 func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string) (core.WorkerAWS, error) {
+	return activateWorkerRestart(ctx, sessionID, operationID, true)
+}
+
+func activateWorkerRestart(ctx context.Context, sessionID, operationID string, nativeReady bool) (core.WorkerAWS, error) {
 	if _, err := Require(ctx, sessionID); err != nil {
 		return core.WorkerAWS{}, err
 	}
@@ -447,8 +514,12 @@ func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string) (
 		if err != nil {
 			return core.WorkerAWS{}, err
 		}
-		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
+		if changed, err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
 			return core.WorkerAWS{}, err
+		} else if changed == 1 && nativeReady {
+			if err := settleParkedMoveWith(tx, sessionID, nil); err != nil {
+				return core.WorkerAWS{}, err
+			}
 		}
 		return aws, tx.Commit()
 	})
@@ -479,14 +550,18 @@ func FinishWorkerRestart(ctx context.Context, sessionID, operationID string) err
 		return err
 	}
 	_, err := submitDatabaseWrite("finish_worker_restart", func(connection *Connection) (struct{}, error) {
-		return struct{}{}, finishWorkerRestartWith(connection, sessionID, operationID)
+		_, err := finishWorkerRestartWith(connection, sessionID, operationID)
+		return struct{}{}, err
 	})
 	return err
 }
 
-func finishWorkerRestartWith(conn Queryer, sessionID, operationID string) error {
-	_, err := conn.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
-	return err
+func finishWorkerRestartWith(conn Queryer, sessionID, operationID string) (int64, error) {
+	result, err := conn.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 // SessionUnparkFailure is why the wake of a parked session failed.
@@ -577,7 +652,7 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 				return struct{}{}, err
 			}
 		}
-		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
+		if _, err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()

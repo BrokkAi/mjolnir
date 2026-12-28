@@ -107,6 +107,11 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		return core.MoveOutcome{}, err
 	}
 	if saved != nil && saved.OperationID == operation.OperationID {
+		// A reload error after activation cannot undo a committed wake.
+		if committedParkedBoot && saved.Phase == core.MovePhaseCompleted {
+			*operation = *saved
+			result.Err = nil
+		}
 		operation.PreparedDestination = saved.PreparedDestination
 		operation.CancellationRequested = operation.CancellationRequested || saved.CancellationRequested
 	}

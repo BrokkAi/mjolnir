@@ -3784,13 +3784,12 @@ func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, targ
 			startupOwned bool
 		}
 		admitting := core.SpawnBlocking(func() async.Result[admitted] {
-			// If there is no intent, a snapshot cannot complete one. Skip
-			// ownership so ordinary actor sync never competes with a swap.
-			intent, err := store.LoadWorkerRestart(id)
+			// Skip ownership when this snapshot has nothing to settle.
+			pending, err := store.WorkerReadinessPending(id)
 			if err != nil {
 				return async.Result[admitted]{Err: err}
 			}
-			if intent == nil {
+			if !pending {
 				return async.Result[admitted]{}
 			}
 			attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerObservation)
