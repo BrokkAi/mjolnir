@@ -13,15 +13,15 @@ import (
 func TestResizeStoppedContainer(t *testing.T) {
 	ssh := testSSH()
 	for _, tc := range []struct {
-		kind       core.TargetsTargetLocatorKind
-		engine     string
-		remote     bool
-		swap, flag string
+		kind               core.TargetsTargetLocatorKind
+		engine             string
+		remote             bool
+		memory, swap, flag string
 	}{
-		{core.TargetsTargetLocatorLocalDocker, "docker", false, "123", " --memory-swap 8589934592"},
-		{core.TargetsTargetLocatorSshDocker, "docker", true, "-1", ""},
-		{core.TargetsTargetLocatorLocalPodman, "podman", false, "0", ""},
-		{core.TargetsTargetLocatorSshPodman, "podman", true, "123", " --memory-swap 8589934592"},
+		{core.TargetsTargetLocatorLocalDocker, "docker", false, "2147483648", "3221225472", " --memory-swap 8589934592"},
+		{core.TargetsTargetLocatorSshDocker, "docker", true, "0", "-1", ""},
+		{core.TargetsTargetLocatorLocalPodman, "podman", false, "0", "0", ""},
+		{core.TargetsTargetLocatorSshPodman, "podman", true, "4294967296", "12884901888", " --memory-swap 12884901888"},
 	} {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			locator := &core.TargetsTargetLocator{Kind: tc.kind, ContainerID: "container-name"}
@@ -30,7 +30,7 @@ func TestResizeStoppedContainer(t *testing.T) {
 			}
 			size := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
 			stopped := strings.Replace(retainedInspection(nil), `"Running":true`, `"Running":false`, 1)
-			stopped = strings.Replace(stopped, `"Memory":0`, `"Memory":0,"MemorySwap":`+tc.swap, 1)
+			stopped = strings.Replace(stopped, `"Memory":0`, `"Memory":`+tc.memory+`,"MemorySwap":`+tc.swap, 1)
 			updated := false
 			executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 				if cmd.Purpose == "inspect retained session container" {
@@ -49,6 +49,9 @@ func TestResizeStoppedContainer(t *testing.T) {
 			plan, err := PrepareContainerResize(locator, "session-fixture", size, executor)
 			if err != nil || updated {
 				t.Fatalf("prepare updated %v, err %v", updated, err)
+			}
+			if err := CheckContainerResizeMemory(plan, executor); err != nil {
+				t.Fatal(err)
 			}
 			if uncertain, err := ApplyContainerResize(plan, executor); uncertain || err != nil || !updated {
 				t.Fatalf("updated %v, err %v", updated, err)
@@ -88,6 +91,12 @@ func TestResizeRunningContainerChecksBeforeShrinking(t *testing.T) {
 			return core.CommandOutput{}, errors.New("unexpected command")
 		}}
 		plan, err := PrepareContainerResize(locator, tc.session, size, executor)
+		if checked {
+			t.Error("sampled memory before dispatch")
+		}
+		if err == nil {
+			err = CheckContainerResizeMemory(plan, executor)
+		}
 		if err == nil {
 			_, err = ApplyContainerResize(plan, executor)
 		}

@@ -4014,7 +4014,7 @@ func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSe
 	})
 }
 
-// RecordContainerResize reserves a resize or records a rejected update's
+// RecordContainerResize sets or releases a reservation and optionally records
 // observed limits without accepting edits to the saved settings.
 func RecordContainerResize(sessionID string, baseline ContainerSettingsBaseline, observed core.SessionResourceAllocation, unconfirmed *core.SessionResourceAllocationContainer) error {
 	settings := ValidatedContainerSettings{Baseline: baseline, AppliedSize: observed, UnconfirmedResize: unconfirmed}
@@ -4063,7 +4063,7 @@ func updateSessionContainerSettingsTo(path string, sessionID string, settings *V
 	if err != nil {
 		return nil, err
 	}
-	if settings.AppliedSize != nil || settings.UnconfirmedResize != nil {
+	if updatedAt == nil || settings.AppliedSize != nil {
 		if record.TargetRuntime == nil || record.TargetRuntime.ContainerSettings == nil {
 			return nil, errors.New("the container no longer has recorded settings")
 		}

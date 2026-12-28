@@ -716,7 +716,8 @@ func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operatio
 	if err != nil || applied == nil {
 		return targets.RetainedContainer{}, false, err
 	}
-	if (reflect.DeepEqual(applied.ResourceAllocation, effectiveContainerSize(template, settings.ResourceAllocation)) && slices.Equal(applied.AdditionalMounts, settings.Mounts)) ||
+	if (applied.UnconfirmedResize == nil && reflect.DeepEqual(applied.ResourceAllocation, effectiveContainerSize(template, settings.ResourceAllocation)) &&
+		slices.Equal(applied.AdditionalMounts, settings.Mounts)) ||
 		slices.ContainsFunc(settings.Mounts, func(mount core.AdditionalMount) bool { return mount.Access == core.MountAccessCow }) {
 		return targets.RetainedContainer{}, false, nil
 	}

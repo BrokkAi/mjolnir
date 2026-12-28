@@ -201,7 +201,13 @@ func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.
 	defer cancel()
 	_, stop := cancelOnDrain(run, cancel)
 	defer stop()
-	uncertain, err := targets.ApplyContainerResize(update, executor.WithCancellation(run).WithShutdownCancellation(r.shutdown))
+	engine := executor.WithCancellation(run).WithShutdownCancellation(r.shutdown)
+	if err := targets.CheckContainerResizeMemory(update, engine); err != nil {
+		// No update was dispatched. Restore the previous reservation even
+		// if the requester or a handoff cancelled the sample.
+		return errors.Join(err, store.RecordContainerResize(sessionID, baseline, nil, prior))
+	}
+	uncertain, err := targets.ApplyContainerResize(update, engine)
 	if err == nil {
 		return nil
 	}

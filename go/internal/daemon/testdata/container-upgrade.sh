@@ -38,6 +38,10 @@ case "$MJ_TEST_MODE $*" in
     parked-resize-*" info --format {{json .Host}}")
         echo '{"cgroupVersion":"v2","cgroupControllers":["cpu","memory"]}'
         exit ;;
+    parked-resize-sample*" exec source-container sh -c "*memory.current*)
+        touch sampling; hold unstall
+        echo 9663676416
+        exit ;;
     parked-resize-*" exec source-container sh -c "*memory.current*)
         echo 1048576
         exit ;;
@@ -73,7 +77,7 @@ case "$MJ_TEST_MODE $*" in
                 if [ "$MJ_TEST_MODE" = parked-resize-retry ]; then cpu=2000000000; fi
                 case "$MJ_TEST_MODE" in
                     parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
-                    parked-resize-shrink) cpu=3000000000 memory=17179869184 ;;
+                    parked-resize-shrink|parked-resize-sample*) cpu=3000000000 memory=17179869184 ;;
                 esac
                 if [ -f retry ]; then
                     touch rechecked

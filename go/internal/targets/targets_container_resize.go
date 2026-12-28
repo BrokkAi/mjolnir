@@ -12,9 +12,11 @@ import (
 
 // ContainerResize binds the update and any subsequent readback to the same container.
 type ContainerResize struct {
-	host          core.ImageHost
-	id, sessionID string
-	update        core.CommandSpec
+	host              core.ImageHost
+	id, sessionID     string
+	update            core.CommandSpec
+	checkShrinkMemory bool
+	memoryBytes       uint64
 }
 
 func (h inspectHost) containerSize() (core.SessionResourceAllocationContainer, bool) {
@@ -68,33 +70,46 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 		return nil, fmt.Errorf("%s cannot enforce both CPU and memory limits on %s. %s", host.Engine(), host.Label(), cgroupDelegationRemediation)
 	}
 
-	// A cgroup v2 shrink can invoke the OOM killer. Check the current
-	// charge (engine stats round and subtract cache). Usage may still grow
-	// between the sample and the update.
-	if old := record.HostConfig.Memory; record.State.mayRunProcesses() && (old <= 0 || uint64(old) > size.MemoryBytes) {
-		command := host.Command([]string{host.Engine(), "exec", record.ID, "sh", "-c", containerMemorySample}, "read container memory usage")
-		output, err := ExecuteChecked(executor, command)
-		if err != nil {
-			return nil, fmt.Errorf("check container memory usage: %w", err)
-		}
-		usage, err := strconv.ParseUint(strings.TrimSpace(string(output.Stdout)), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("read container memory usage: %w", err)
-		}
-		if usage >= size.MemoryBytes {
-			return nil, core.RefusalPreconditionf("The container is using %d bytes. Free memory or choose a higher limit.", usage)
-		}
-	}
-
 	// Both engines default memory+swap to twice memory at creation. Docker
 	// rejects growth past the old ceiling unless both change together.
 	args := []string{host.Engine(), "update", "--cpus", strconv.FormatUint(size.Cpus, 10),
 		"--memory", strconv.FormatUint(size.MemoryBytes, 10)}
-	if record.HostConfig.MemorySwap > 0 {
-		args = append(args, "--memory-swap", strconv.FormatUint(2*size.MemoryBytes, 10))
+	old := record.HostConfig.Memory
+	if swap := record.HostConfig.MemorySwap; swap > 0 {
+		ceiling := 2 * size.MemoryBytes
+		if old > 0 && uint64(old) == size.MemoryBytes && uint64(swap) >= size.MemoryBytes {
+			ceiling = uint64(swap)
+		}
+		args = append(args, "--memory-swap", strconv.FormatUint(ceiling, 10))
 	}
-	command := host.Command(append(args, record.ID), "resize container")
-	return &ContainerResize{host: host, id: record.ID, sessionID: sessionID, update: command}, nil
+	return &ContainerResize{
+		host: host, id: record.ID, sessionID: sessionID,
+		update:            host.Command(append(args, record.ID), "resize container"),
+		checkShrinkMemory: record.State.mayRunProcesses() && (old <= 0 || uint64(old) > size.MemoryBytes),
+		memoryBytes:       size.MemoryBytes,
+	}, nil
+}
+
+// CheckContainerResizeMemory samples the charge immediately before dispatch.
+// A cgroup v2 shrink can invoke the OOM killer. Usage may still grow between
+// this sample and the engine enforcing the limit.
+func CheckContainerResizeMemory(plan *ContainerResize, executor core.CommandExecutor) error {
+	if !plan.checkShrinkMemory {
+		return nil
+	}
+	command := plan.host.Command([]string{plan.host.Engine(), "exec", plan.id, "sh", "-c", containerMemorySample}, "read container memory usage")
+	output, err := ExecuteChecked(executor, command)
+	if err != nil {
+		return fmt.Errorf("check container memory usage: %w", err)
+	}
+	usage, err := strconv.ParseUint(strings.TrimSpace(string(output.Stdout)), 10, 64)
+	if err != nil {
+		return fmt.Errorf("read container memory usage: %w", err)
+	}
+	if usage >= plan.memoryBytes {
+		return core.RefusalPreconditionf("The container is using %d bytes. Free memory or choose a higher limit.", usage)
+	}
+	return nil
 }
 
 // ApplyContainerResize reports uncertainty when the update may have run

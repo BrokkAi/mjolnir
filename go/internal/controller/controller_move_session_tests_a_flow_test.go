@@ -371,6 +371,23 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		}
 		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
 	}}
+	t.Run("clear unconfirmed resize on unlimited target", func(t *testing.T) {
+		live := session
+		live.State = core.SessionStateRunning
+		recorded := runtime
+		recorded.ContainerSettings = &core.ContainerSettings{
+			UnconfirmedResize: &core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+		}
+		live.TargetRuntime = &recorded
+		controller := Controller{Config: config, State: core.NewStateState()}
+		controller.State.EnvironmentOwners.Insert(live.ID, live.ID)
+		controller.State.Sessions.Insert(live.ID, live)
+		_, replace, err := controller.PlanContainerSettingsReplacement(live.ID, "op", &core.ContainerSettingsChange{}, executor, nil)
+		requireNoError(t, err)
+		if !replace {
+			t.Fatal("clearing a possibly applied limit requires replacing the container")
+		}
+	})
 	// The replacement relaunches the current profile in the retained runtime,
 	// and the planner refuses it when that profile cannot log in there: its
 	// key is set in neither the retained runtime nor the host.
