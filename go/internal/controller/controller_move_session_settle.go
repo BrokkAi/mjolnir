@@ -150,6 +150,41 @@ func (c *Controller) settleRecoveredReloadFailure(operation *core.MoveOperation,
 	return c.settleInPlaceReloadFailure(operation, failure)
 }
 
+// Publish the new profile and the worker's commitment together. Recovery
+// must know the switch happened even if the worker disappears immediately.
+func (c *Controller) adoptInPlaceDestination(operation *core.MoveOperation, previous *core.SessionRecord, nativeContinuity bool) error {
+	adopted := *operation
+	event := core.MoveMachineEventKindReloadCommitted
+	if nativeContinuity {
+		event = core.MoveMachineEventKindHandoffInstalled
+	}
+	core.MoveMachineStep(&adopted, core.MoveMachineEvent{Kind: event})
+	adopted.UpdatedAt = now()
+	id := operation.Selection.SessionID
+	if err := store.AdoptMoveDestination(&adopted, c.State.Sessions.Index(id)); err != nil {
+		// Repair can save this session again when it reports the failure.
+		c.State.Sessions.Insert(id, *previous)
+		return err
+	}
+	*operation = adopted
+	return nil
+}
+
+// Keep the cross-harness handoff pending until the relay accepts the context.
+func installInPlaceHandoff(ctx context.Context, operation *core.MoveOperation, conn *sessionruntime.StandaloneSession, handoff string) error {
+	if err := conn.Client.InstallPromptContext(ctx, handoff); err != nil {
+		return err
+	}
+	installed := *operation
+	core.MoveMachineStep(&installed, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
+	installed.UpdatedAt = now()
+	if err := store.SaveMoveOperation(&installed); err != nil {
+		return err
+	}
+	*operation = installed
+	return nil
+}
+
 func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, failure committedReloadFailure) error {
 	sessionID := operation.Selection.SessionID
 	current := c.State.Sessions.GetShared(sessionID)
@@ -172,12 +207,23 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 		c.State.Sessions.Insert(sessionID, previous)
 		return err
 	}
+	// Only the first settlement after dispatch release closes queue admission.
+	notice := core.NoInPlaceMoveNotice
+	if operation.QueueAdmissionIncomplete() {
+		notice = core.InPlaceMoveReloadFailed
+	}
 	// Unfence only after the row names the same account as committed disk.
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
-	message := failure.message
-	operation.Error = &message
-	operation.UpdatedAt = now()
-	return store.SaveMoveOperation(operation)
+	// Keep finishMoveResult from saving the settlement without its notice
+	// if this transaction fails.
+	settled := *operation
+	core.MoveMachineStep(&settled, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
+	settled.Error = &failure.message
+	settled.UpdatedAt = now()
+	if err := store.SaveMoveOperationWithNotice(&settled, notice); err != nil {
+		return err
+	}
+	*operation = settled
+	return nil
 }
 
 func pendingMoveReload(backend *core.TargetsTargetLocator, id, root string, layout core.WorkerRootLayout, executor core.CommandExecutor) (core.PendingInPlaceReload, bool, error) {

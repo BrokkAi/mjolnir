@@ -473,7 +473,11 @@ func releaseInPlaceMoveSources(state *core.StateState, operations []core.MoveOpe
 			operation.QueueAdmissionIncomplete() && !operation.CheckpointRetained() && !workerLive {
 			operation.RecoverySession = nil
 			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
-			if err := RecordFinishedMoveRecovery(state, operation); err != nil {
+			notice := core.NoInPlaceMoveNotice
+			if record != nil && record.LastProfile == moveDestinationProfile(operation) {
+				notice = core.InPlaceMoveReloadFailed
+			}
+			if err := recordFinishedMoveRecovery(state, operation, notice); err != nil {
 				return err
 			}
 			continue
@@ -516,6 +520,10 @@ func recordMissingMoveArchives(state *core.StateState, operations []core.MoveOpe
 // Settle a finished Move after a durable background cleanup, and refresh the
 // recovery guidance the cleanup changes.
 func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOperation) error {
+	return recordFinishedMoveRecovery(state, operation, core.NoInPlaceMoveNotice)
+}
+
+func recordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOperation, notice core.InPlaceMoveNotice) error {
 	record := state.Sessions.GetShared(operation.Selection.SessionID)
 	operation.UpdatedAt = now()
 	generation, err := store.LoadSuspendGeneration(operation.Selection.SessionID)
@@ -530,10 +538,10 @@ func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOper
 		message, _ := failedMoveSentence(operation, state, generation != nil, nil, operation.Phase == core.MovePhaseCancelled)
 		published := core.SessionRecord{}
 		published.SetLastFailureWords(core.SessionFailureMove, message)
-		_, err = store.SaveMoveOutcome(operation, published.LastError, published.LastFailureFact(), false)
+		_, err = store.SaveMoveOutcome(operation, published.LastError, published.LastFailureFact(), false, notice)
 		return err
 	}
-	return store.SaveMoveOperation(operation)
+	return store.SaveMoveOperationWithNotice(operation, notice)
 }
 
 func moveCheckpointRetained(operation *core.MoveOperation) (bool, error) {
