@@ -575,7 +575,10 @@ func TestLiveSyncGitWithoutCredentials(t *testing.T) {
 	config := filepath.Join(home, "host-config")
 	runtimeRelayWriteFile(t, config, []byte("[credential]\n helper = host-helper\n"))
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
-	runner := liveSyncGitRunner(t.Context(), root, &core.WorkerLaunchConfig{})
+	runner, err := liveSyncGitRunner(t.Context(), root, t.TempDir(), &core.WorkerLaunchConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if runner.Env != nil {
 		t.Fatal("expected worker Git without a published setup")
 	}
@@ -588,7 +591,10 @@ func TestLiveSyncGitWithoutCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		runner = liveSyncGitRunner(t.Context(), root, &core.WorkerLaunchConfig{NoGithubCredentials: true})
+		runner, err = liveSyncGitRunner(t.Context(), root, t.TempDir(), &core.WorkerLaunchConfig{NoGithubCredentials: true})
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 			if _, ok := core.LookupEnvironment(runner.Env, key); ok {
 				t.Fatalf("setup %t leaked %s", setup, key)

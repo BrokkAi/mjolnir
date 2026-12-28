@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,7 +161,13 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		}
 	}
 	// Every Git command of the capture ends when ctx does.
-	gitRunner := liveSyncGitRunner(ctx, root, &launch)
+	var gitRunner checkpoint.SystemGit
+	if slices.ContainsFunc(repositories, func(repo core.SyncRepository) bool { return !repo.Borrowed }) {
+		gitRunner, err = liveSyncGitRunner(ctx, root, prepared.directory, &launch)
+		if err != nil {
+			return nil, err
+		}
+	}
 	git := []core.RepositoryGitCapture{}
 	for _, repository := range repositories {
 		if err := ctx.Err(); err != nil {
@@ -421,34 +429,32 @@ func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePaylo
 }
 
 // Use the same target settings and published Git setup as branch export.
-func liveSyncGitRunner(ctx context.Context, root string, launch *core.WorkerLaunchConfig) checkpoint.SystemGit {
+func liveSyncGitRunner(ctx context.Context, root, stagingDir string, launch *core.WorkerLaunchConfig) (checkpoint.SystemGit, error) {
 	env := core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS(), launch.TargetEnvironment)
-	if _, err := AttachSessionGitEnvironment(root, env, launch.NoGithubCredentials); err != nil {
-		level := slog.LevelWarn
-		if errors.Is(err, os.ErrNotExist) {
-			level = slog.LevelDebug
-		}
-		slog.Log(ctx, level, "could not attach session Git environment for live sync; continuing with worker environment", "error", err)
-		if !launch.NoGithubCredentials {
-			return checkpoint.SystemGit{Context: ctx}
-		}
-		// A checkpoint-only root may never have published a setup. Suppress
-		// host helpers without disabling SSH for unrelated origins.
-		core.RemoveHarnessWithheldEnvironment(env)
-		credentialFreeEnvironment(root, env)
-		for name := range env {
-			if isInheritedGitConfigName(name) {
-				delete(env, name)
-			}
-		}
-		var resets []string
-		for _, entry := range githubAuthenticationResets(true) {
-			resets = append(resets, core.PosixQuote(entry.key+"="))
-		}
-		applyEnvOverrides(env, map[string]string{
-			"GIT_CONFIG_GLOBAL":     os.DevNull,
-			"GIT_CONFIG_PARAMETERS": strings.Join(resets, " "),
-		})
+	_, err := AttachSessionGitEnvironment(root, env, launch.NoGithubCredentials)
+	if err == nil {
+		return checkpoint.SystemGit{Context: ctx, Env: env}, nil
 	}
-	return checkpoint.SystemGit{Context: ctx, Env: env}
+	level := slog.LevelWarn
+	if errors.Is(err, os.ErrNotExist) {
+		level = slog.LevelDebug
+	}
+	if !launch.NoGithubCredentials {
+		slog.Log(ctx, level, "could not attach session Git environment for live sync; continuing with worker environment", "error", err)
+		return checkpoint.SystemGit{Context: ctx}, nil
+	}
+	// A checkpoint-only root may never have published a setup. Stage the
+	// same launchers to enforce repository-specific Git and SSH policy.
+	slog.Log(ctx, level, "could not attach session Git environment for live sync; staging credential-free Git setup", "error", err)
+	setupDir := filepath.Join(stagingDir, "git-setup")
+	if err = core.CreateOwnerOnlyDirectory(setupDir); err == nil {
+		err = configureGitSetupWithInstaller(ctx, setupDir, filepath.Join(root, "github-token"), maps.Clone(env), nil, nil, true, installLaunchers)
+	}
+	if err == nil {
+		_, err = AttachSessionGitEnvironment(setupDir, env, true)
+	}
+	if err != nil {
+		return checkpoint.SystemGit{}, fmt.Errorf("prepare credential-free live sync Git environment: %w", err)
+	}
+	return checkpoint.SystemGit{Context: ctx, Env: env}, nil
 }

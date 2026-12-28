@@ -84,3 +84,59 @@ done
 		})
 	}
 }
+
+func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
+	root, home, repo, stage := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	testSupportGit(repo, "init", "-b", "main")
+	const header = "http.https://github.com/org/repo.extraheader"
+	testSupportGit(repo, "config", header, "host-header")
+	runner, err := liveSyncGitRunner(t.Context(), root, stage, &core.WorkerLaunchConfig{NoGithubCredentials: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The final value resets any headers set by the repository.
+	for key, want := range map[string]string{header: "", "core.sshCommand": sshCommandFor(filepath.Join(stage, "git-setup", "bin"))} {
+		got, err := runner.Run(repo, &checkpoint.GitCommand{Arguments: []string{"config", "--get", key}})
+		if err != nil || got.Status != 0 || string(got.Stdout) != want+"\n" {
+			t.Fatalf("%s: got %q, want %q: %v %s", key, got.Stdout, want, err, got.Stderr)
+		}
+	}
+	launch, err := json.Marshal(map[string]any{
+		"session_id": "sync", "harness": "codex", "harness_home": home, "cwd": repo,
+		"bridge_command": "bridge", "bridge_args": []string{}, "environment": map[string]string{},
+		"execution_policy": true, "no_github_credentials": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeRelayWriteFile(t, filepath.Join(root, "launch.json"), launch)
+	for _, release := range []bool{false, true} {
+		lock := &sync.Mutex{}
+		lock.Lock()
+		prepared, _, err := prepareLiveSync(t.Context(), root, nil, []core.SyncRepository{{Checkout: repo, Primary: true}}, nil, core.SyncWorkerFields{}, nil, newLiveSyncPermit(lock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(prepared.drop)
+		setup := filepath.Join(prepared.directory, "git-setup")
+		if _, err := os.Stat(filepath.Join(setup, "bin", "git-ssh")); err != nil {
+			t.Fatal(err)
+		}
+		for name, source := range prepared.paths {
+			if core.PathStartsWith(source, setup) || core.PathStartsWith(name, "git-setup") {
+				t.Fatalf("exposed setup: %s", name)
+			}
+		}
+		if release {
+			if _, err := releaseLiveSync(prepared, prepared.id); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			prepared.drop()
+		}
+		if _, err := os.Stat(setup); !os.IsNotExist(err) {
+			t.Fatalf("setup survived release=%t: %v", release, err)
+		}
+	}
+}
