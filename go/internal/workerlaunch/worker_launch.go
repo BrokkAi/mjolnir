@@ -59,7 +59,7 @@ func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessio
 	}
 	session := state.Sessions.Index(sessionID)
 	site := core.LaunchSite{OS: backend.HostOS(), Environment: environment, NoGithubCredentials: session.NoGithubCredentials}
-	source, err := targets.SyncSource(profile, &backend, environment, session.StagedAwsProfile)
+	source, err := targets.SyncSource(profile, &backend, environment, session.WorkerAWS())
 	return source, site, err
 }
 

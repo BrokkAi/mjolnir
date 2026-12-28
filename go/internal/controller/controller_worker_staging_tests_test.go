@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -1013,7 +1014,6 @@ func TestLaunchingWhereTheRoleCannotApplyAnnouncesWhy(t *testing.T) {
 }
 
 func TestWorkerStagingAwsProfileIsPublishedOnlyOnActivation(t *testing.T) {
-	skipLocalBareOnWindows(t)
 	const marker = "MJ_TEST_AWS_ACTIVATION"
 	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
@@ -1021,65 +1021,92 @@ func TestWorkerStagingAwsProfileIsPublishedOnlyOnActivation(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	skipWhenUnported(t, func() {
-		ctx := context.Background()
-		root := t.TempDir()
-		const id = "44444444444444444444444444444444"
+	ctx := context.Background()
+	const bedrock, mantle = "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE"
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	// The config has changed to Mantle, but the running worker still uses Bedrock.
+	profile.Environment.Insert(mantle, "1")
+	profile.Environment.Insert("AWS_PROFILE", "source")
+	profile.AWS = &core.AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/mj-bedrock"}
+	config := core.DefaultConfig()
+	config.Profiles["claude"] = profile
+	config.Targets["docker"] = core.TargetTemplateLocalDocker{}
+
+	for i, tc := range []struct {
+		outcome                   string
+		restage                   bool
+		wantProfile, wantProvider string
+	}{
+		{"abort", false, "source", bedrock},
+		{"abort", true, "source", bedrock},
+		{"restart", false, "source", mantle},
+		{"connect", false, "source", mantle},
+		{"connect", true, "destination", mantle},
+	} {
+		id := fmt.Sprintf("%032x", i+1)
 		record := store.CheckpointTestSession(id)
-		target := core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, id)}
+		target := core.TargetLocatorLocalDocker{ContainerID: id}
 		record.Target = target
-		source := "source"
-		record.StagedAwsProfile = &source
+		record.TargetTemplateID = "docker"
+		record.HarnessKind = core.HarnessKindClaude
+		record.LastProfile = "claude"
+		record.StagedAwsProfile = new("source")
+		record.LaunchedAwsProvider = new(bedrock)
 		requireNoError(t, store.SaveSession(&record))
-		readPin := func() *string {
-			loaded, err := store.LoadSessionRecord(id)
+		state, err := store.LoadState()
+		requireNoError(t, err)
+		controller := Controller{Config: config, State: state}
+		check := func(stage, wantProfile, wantProvider string) {
+			t.Helper()
+			reloaded, err := store.LoadState()
 			requireNoError(t, err)
-			if loaded == nil {
-				t.Fatal("the session is missing")
-			}
-			return loaded.StagedAwsProfile
-		}
-		for _, success := range []bool{false, true} {
-			state, err := store.LoadState()
-			requireNoError(t, err)
-			controller := Controller{Config: core.DefaultConfig(), State: state}
-			err = store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
-				owner, err := store.Require(ctx, id)
-				if err != nil {
-					return err
+			scheme, _ := core.ClaudeAWSProvider(wantProvider)
+			for view, sessions := range map[string]*core.StateState{"live": &controller.State, "reloaded": &reloaded} {
+				session := sessions.Sessions.GetShared(id)
+				if session == nil || session.StagedAwsProfile == nil || *session.StagedAwsProfile != wantProfile || session.LaunchedAwsProvider == nil || *session.LaunchedAwsProvider != wantProvider {
+					t.Fatalf("%s %s %s: expected staged profile %q and launched provider %q", tc.outcome, stage, view, wantProfile, wantProvider)
 				}
-				if err := owner.BeginRestart(ctx, target, ""); err != nil {
-					return err
+				source, _, err := workerlaunch.AwsCredentialSyncSource(&config, sessions, id)
+				requireNoError(t, err)
+				if source == nil || !source.Mints || source.Role == nil || source.Role.SessionPolicy == nil {
+					t.Fatalf("%s %s %s: missing AWS role policy in %+v", tc.outcome, stage, view, source)
 				}
-				if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
-					return err
+				if got := source.Environment["AWS_PROFILE"]; got != wantProfile || *source.Role.SessionPolicy != scheme.DefaultPolicy {
+					t.Fatalf("%s %s %s: AWS_PROFILE=%q policy=%s, want %q and %s default", tc.outcome, stage, view, got, *source.Role.SessionPolicy, wantProfile, wantProvider)
 				}
-				destination := "destination"
-				if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.OperationID(), &destination); err != nil {
-					return err
-				}
-				if pin := readPin(); pin == nil || *pin != "source" {
-					t.Fatalf("the pin was published before activation: %v", pin)
-				}
-				if success {
-					native := "new-native"
-					if err := controller.MarkWorkerConnected(ctx, id, &native); err != nil {
-						return err
-					}
-					if pin := controller.State.Sessions.GetShared(id).StagedAwsProfile; pin == nil || *pin != "destination" {
-						t.Fatalf("pin of the connected session = %v", pin)
-					}
-				}
-				return store.FinishWorkerRestart(ctx, id, owner.OperationID())
-			})
-			requireNoError(t, err)
-			want := "source"
-			if success {
-				want = "destination"
-			}
-			if pin := readPin(); pin == nil || *pin != want {
-				t.Fatalf("success=%v: pin = %v, want %q", success, pin, want)
 			}
 		}
-	})
+		var staged **string
+		if tc.restage {
+			staged = new(new("destination"))
+		}
+		err = store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+			owner, err := store.Require(ctx, id)
+			if err != nil {
+				return err
+			}
+			if err := owner.BeginRestart(ctx, target, ""); err != nil {
+				return err
+			}
+			if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+				return err
+			}
+			if err := store.RecordWorkerRestartAWS(ctx, id, owner.OperationID(), staged, mantle); err != nil {
+				return err
+			}
+			check("before activation", "source", bedrock)
+			switch tc.outcome {
+			case "connect":
+				if err := controller.MarkWorkerConnected(ctx, id, new("new-native")); err != nil {
+					return err
+				}
+				check("connected", tc.wantProfile, tc.wantProvider)
+			case "restart":
+				return controller.activateWorkerRestart(ctx, id, owner.OperationID())
+			}
+			return store.FinishWorkerRestart(ctx, id, owner.OperationID())
+		})
+		requireNoError(t, err)
+		check("finished", tc.wantProfile, tc.wantProvider)
+	}
 }

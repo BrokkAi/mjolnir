@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -959,7 +960,12 @@ func (c *apiClient) export(ctx context.Context, sessionID string, request *serve
 	contentType := headerText(response.Header, "Content-Type")
 	var notice *string
 	if values := response.Header.Values(server.ExportNoticeHeader); len(values) > 0 && headerValueIsVisible(values[0]) {
-		notice = &values[0]
+		line, err := (&mime.WordDecoder{}).DecodeHeader(values[0])
+		if err != nil {
+			// Keep the original visible notice and the download on an unknown charset.
+			line = values[0]
+		}
+		notice = &line
 	}
 	bytes, err := io.ReadAll(response.Body)
 	if err != nil {
