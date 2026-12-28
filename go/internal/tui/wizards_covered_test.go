@@ -49,10 +49,10 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 	}
 	answers := map[string]coveredAnswer{
 		"new: repositories": {checking("new session"), func(d *DashboardState) {
-			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), wzRemoteHel(), nil)
+			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), wzRemoteHel(), nil, nil)
 		}},
 		"new: repositories failed": {checking("new session"), func(d *DashboardState) {
-			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), nil, &unavailable)
+			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), nil, nil, &unavailable)
 		}},
 		"new: repositories asked": {attached("new session"), func(d *DashboardState) {
 			d.BeginRemoteSessionPreflight(d.SessionPreflightGeneration())

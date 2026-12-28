@@ -158,9 +158,9 @@ func TestWebPushDecisionCardsStableAcrossContext(t *testing.T) {
 	if _, ok := after["decision:dec_a"]; !ok || len(after) != len(before) {
 		t.Fatalf("identity changed: %#v", after)
 	}
-	runtime.DecisionCards.GetMut("dec_a").HiddenInPriority = true
+	runtime.Records.Insert("session", core.SessionRecord{NotificationsIgnored: true})
 	after, _ = CardEntries(&runtime)
-	if len(after) != 0 {
-		t.Fatalf("ignored card emitted: %#v", after)
+	if entry, ok := after["decision:dec_a"]; !ok || !entry.PhoneEligible || !entry.SuppressAlert {
+		t.Fatalf("muted decision: %#v", after)
 	}
 }

@@ -1237,3 +1237,35 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 		}
 	}
 }
+
+func TestPriorityMutedParentAndChildKeepOnlyHumanRequests(t *testing.T) {
+	var prev wiretypes.RuntimeProjection
+	p := attnRuntime()
+	p.Subagents.Insert("child", attnSubagent("child", "parent"))
+	p.Records.GetMut("parent").NotificationsIgnored = true
+	p.Records.GetMut("child").NotificationsIgnored = true
+	p.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "parent"})
+	m := core.MaterializedSessionEmpty("child")
+	permission := attnRequest("permission", "Allow?")
+	permission.ToolPermission = &core.ToolPermissionForm{}
+	m.PendingElicitations = []core.ElicitationRequest{permission, attnRequest("agent", "Which file?")}
+	p.Transcripts.Insert("child", attnTail(&m, 0))
+	attnUpdate(&prev, &p)
+	p.Verdicts.GetMut("parent").WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 10}
+	feed := &core.ActivityFeed{Answers: []core.ActivityFeedEntry{{SessionID: "parent", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}}}}}
+	h := runtimeHistory{incarnation: "i"}
+	h.projectPriority(&p, feed)
+	var decision, form bool
+	for _, item := range p.PriorityNotifications.Items {
+		if item.Kind == core.PriorityKindDecision {
+			decision = item.SessionID == "parent" && item.DecisionID == "d"
+		} else if item.Kind == core.PriorityKindElicitation {
+			form = item.SessionID == "child" && item.TargetSessionID == "child" && item.Form.RequestID == "permission"
+		} else {
+			t.Fatalf("unexpected muted item: %+v", item)
+		}
+	}
+	if p.PriorityNotifications.Count != 2 || !decision || !form {
+		t.Fatalf("muted requests: %+v", p.PriorityNotifications)
+	}
+}

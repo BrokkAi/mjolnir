@@ -561,12 +561,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
      In                                              5).
          ╭ × Edit container size and mounts ──────╮
          │Session: ACP pretty name                │
-         │Replace the container where supported,  │
-         │or save for its next creation.          │
+         │Size changes can apply live. Changing   │
+         │mounts or removing limits may replace   │
+         │the container. Other changes may wait   │
+         │until recreation.                       │
          │                                        │
          │CPUs:                                   │
-         │Memory (GiB):                           │
-         │Empty keeps the target's value.         │
          │Enter attaches/accepts · Space edits · d│
          │  Cancel     Save                       │
          ╰ PgUp/PgDn scroll ──────────────────────╯
@@ -646,12 +646,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
      In                                              5).
          ╭ × Edit container size and mounts ──────╮
          │Session: ACP pretty name                │
-         │Replace the container where supported,  │
-         │or save for its next creation.          │
+         │Size changes can apply live. Changing   │
+         │mounts or removing limits may replace   │
+         │the container. Other changes may wait   │
+         │until recreation.                       │
          │                                        │
          │CPUs:                                   │
-         │Memory (GiB):                           │
-         │Empty keeps the target's value.         │
          │Enter attaches/accepts · Space edits · d│
          │  Cancel     Save                       │
          ╰ PgUp/PgDn scroll ──────────────────────╯
@@ -707,7 +707,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
          │Saving container size and mounts…       │
          │                                        │
          │Session: ACP pretty name                │
-         │Replace the container where supported,  │
+         │Size changes can apply live. Changing   │
          │Enter attaches/accepts · Space edits · d│
          │  Cancel     Working…                   │
          ╰ PgUp/PgDn scroll ──────────────────────╯
@@ -721,7 +721,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
          │Saving container size and mounts…       │
          │                                        │
          │Session: ACP pretty name                │
-         │Replace the container where supported,  │
+         │Size changes can apply live. Changing   │
          │Enter attaches/accepts · Space edits · d│
          │  Cancel     Working…                   │
          ╰ PgUp/PgDn scroll ──────────────────────╯
@@ -732,10 +732,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
      In                                              2).
          ╭ × Edit container size and mounts ──────╮
-         │or save for its next creation.          │
+         │mounts or removing limits may replace   │
+         │the container. Other changes may wait   │
+         │until recreation.                       │
          │                                        │
-         │CPUs:                                   │
-         │Memory (GiB):                           │
          │Enter attaches/accepts · Space edits · d│
          │  Cancel     Working…                   │
          ╰ PgUp/PgDn scroll ──────────────────────╯
@@ -753,9 +753,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │           │Saving container size and mounts…                     │           │
 │hel ─────  │                                                      │           │
 │› · ACP p  │Session: ACP pretty name                              │           │
-│  Idle  p  │Replace the container where supported, or save for its│           │
-│  │ No me  │next creation.                                        │           │
-│  │        │                                                      │  conversat│
+│  Idle  p  │Size changes can apply live. Changing mounts or       │           │
+│  │ No me  │removing limits may replace the container. Other      │           │
+│  │        │changes may wait until recreation.                    │  conversat│
+│           │                                                      │           │
 │           │CPUs:                                                 │           │
 │           │Memory (GiB):                                         │           │
 │           │Empty keeps the target's value.                       │           │
@@ -767,18 +768,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │           │Container destination:                                │           │
 │           │Access: ro · read-only ▾                              │           │
 │           │                                                      │           │
-│           │Remembered directories                                │           │
-│           │/srv/models                                           │  ─────────╯
-│           │                                                      │  ─────────╮
-│           │Build cache                                           │           │
-│           │  none for this session                               │  Enter on │
-╰─────────  │                                                      │  ─────────╯
-╭ Targets   │Enter attaches/accepts · Space edits · d removes · Tab│  ── ▁   ▄ ╮
-│  Host /   │  Cancel     Working…                                 │   machine │
-╰─────────  ╰──────────────────────────────────────────────────────╯  ─────────╯
-╭ Profiles                                                            ── ▁   ▄ ╮
+│           │Remembered directories                                │  ─────────╯
+│           │/srv/models                                           │  ─────────╮
+│           │                                                      │           │
+│           │Build cache                                           │  Enter on │
+╰─────────  │  none for this session                               │  ─────────╯
+╭ Targets   │                                                      │  ── ▁   ▄ ╮
+│  Host /   │Enter attaches/accepts · Space edits · d removes · Tab│   machine │
+╰─────────  │  Cancel     Working…                                 │  ─────────╯
+╭ Profiles  ╰──────────────────────────────────────────────────────╯  ── ▁   ▄ ╮
 │ANTHROPIC                                                                     │
-│ + refreshing…                                                                │
+│ + refres                                                                     │
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -801,18 +801,18 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 === container: the failed save (80x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ default                            ≡ ││                                      │
-╰──────────────────────────────────────╯│                                      │
+╰─────────                                                                     │
 ╭ Sessions                                                                     │
-│ Create                                                                       │
-│           ╭ × Edit container size and mounts ────────────────────╮           │
-│  Priorit  │Could not save: could not lock config file            │           │
-│           │/home/ada/.config/git/config: Permission denied       │           │
-│hel ─────  │fatal: unable to write the new configuration because  │           │
-│› · ACP p  │the directory is owned by another user                │           │
-│  Idle  p  │                                                      │           │
-│  │ No me  │Session: ACP pretty name                              │           │
-│  │        │Replace the container where supported, or save for its│  conversat│
-│           │next creation.                                        │           │
+│ Create    ╭ × Edit container size and mounts ────────────────────╮           │
+│           │Could not save: could not lock config file            │           │
+│  Priorit  │/home/ada/.config/git/config: Permission denied       │           │
+│           │fatal: unable to write the new configuration because  │           │
+│hel ─────  │the directory is owned by another user                │           │
+│› · ACP p  │                                                      │           │
+│  Idle  p  │Session: ACP pretty name                              │           │
+│  │ No me  │Size changes can apply live. Changing mounts or       │           │
+│  │        │removing limits may replace the container. Other      │  conversat│
+│           │changes may wait until recreation.                    │           │
 │           │                                                      │           │
 │           │CPUs:                                                 │           │
 │           │Memory (GiB):                                         │           │

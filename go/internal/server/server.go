@@ -98,7 +98,7 @@ const (
 func DefaultSessionTTL() time.Duration { return defaultSessionTTL }
 
 // WorkerSourceCheck reports why a target cannot supply a worker for a bundle.
-// New always names a bundle. The check may probe a bare SSH host, so callers
+// The check may probe a bare SSH host, so callers
 // run it off the request goroutine.
 type WorkerSourceCheck func(targetID, bundleID string) error
 

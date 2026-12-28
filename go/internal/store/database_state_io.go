@@ -1279,7 +1279,10 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              last_profile = excluded.last_profile,
              target_template_id = excluded.target_template_id,
              state = excluded.state,
-             closing_consent = CASE WHEN excluded.state = 'closing' THEN sessions.closing_consent ELSE NULL END,
+             closing_consent = CASE
+                 WHEN excluded.state = 'closing' AND sessions.state <> 'stopped' THEN sessions.closing_consent
+                 WHEN excluded.state = 'stopped' AND sessions.state = 'stopped' AND ?39 THEN sessions.closing_consent
+             END,
              close_kind = CASE WHEN excluded.state IN ('destroying', 'stopped') THEN sessions.close_kind ELSE NULL END,
              native_session_id = excluded.native_session_id,
              acp_session_title = excluded.acp_session_title,
@@ -1351,6 +1354,7 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 		session.WorkCompleteIgnored,
 		session.DecisionsDiscardedThroughOrdinal,
 		session.LaunchedAwsProvider,
+		session.Target != nil,
 	); err != nil {
 		return err
 	}
@@ -1392,6 +1396,10 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 // review and GitHub choices (chosen once, at creation), the target
 // (replaceTargets below) and the checkpoint (replaceCheckpoint).
 func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
+	return updateLifecycleFieldsWithDiscard(tx, session, false)
+}
+
+func updateLifecycleFieldsWithDiscard(tx *Transaction, session *core.SessionRecord, confirmedDiscard bool) error {
 	previousError, err := previousSessionError(tx, session.ID)
 	if err != nil {
 		return err
@@ -1445,7 +1453,10 @@ func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
              staged_aws_profile = ?18,
              launched_aws_provider = ?19,
              close_kind = CASE WHEN ?6 IN ('destroying', 'stopped') THEN close_kind ELSE NULL END,
-             closing_consent = CASE WHEN ?6 = 'closing' THEN closing_consent ELSE NULL END
+             closing_consent = CASE
+                 WHEN ?6 = 'closing' AND state <> 'stopped' THEN closing_consent
+                 WHEN ?6 = 'stopped' AND ?20 AND (state = 'stopped' OR (?21 AND close_kind = 'suspend')) THEN closing_consent
+             END
          WHERE session_id = ?1`,
 		session.ID,
 		session.Title,
@@ -1466,6 +1477,8 @@ func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
 		oracleChoice,
 		session.StagedAwsProfile,
 		session.LaunchedAwsProvider,
+		session.Target != nil,
+		confirmedDiscard,
 	)
 	if err != nil {
 		return err
