@@ -2125,14 +2125,14 @@ func (runner *frozenCheckout) workingState() (*string, []string, error) {
 		return trimOutput(output, "decode the working state commit id")
 	}
 	// A tree cannot hold more than one entry per path. Give the index
-	// commit a second parent whose tree holds the .gitmodules blobs under
+	// commit a second parent whose tree holds the .gitmodules entries under
 	// their stage numbers. This keeps even blobs absent from the saved refs
 	// in the pack, without using a stash's untracked-files parent.
 	parents := []string{head}
 	if len(stages) > 0 {
 		var listing strings.Builder
 		for _, entry := range stages {
-			fmt.Fprintf(&listing, "%s blob %s\t%d\n", entry.Mode, entry.Object, entry.Stage)
+			fmt.Fprintf(&listing, "%s %s %s\t%d\n", entry.Mode, conflictObjectType(entry.Mode), entry.Object, entry.Stage)
 		}
 		tree, err := gitBytes(runner, checkout, []string{"mktree"}, []byte(listing.String()), "save the .gitmodules conflict")
 		if err != nil {
@@ -2153,6 +2153,14 @@ func (runner *frozenCheckout) workingState() (*string, []string, error) {
 		return nil, nil, err
 	}
 	return &state, conflicts, nil
+}
+
+// A gitlink stage names a commit in another repository.
+func conflictObjectType(mode string) string {
+	if mode == "160000" {
+		return "commit"
+	}
+	return "blob"
 }
 
 // gitmodulesStages returns the one conflict that cannot safely be restored
@@ -2200,7 +2208,7 @@ func restoreWorkingConflict(runner GitCommandRunner, checkout string, state stri
 	var stages []core.SavedUnmergedEntry
 	for _, line := range gitLines(listing) {
 		fields := strings.Fields(line)
-		if len(fields) != 4 || fields[1] != "blob" || len(fields[3]) != 1 || fields[3][0] < '1' || fields[3][0] > '3' {
+		if len(fields) != 4 || fields[1] != conflictObjectType(fields[0]) || len(fields[3]) != 1 || fields[3][0] < '1' || fields[3][0] > '3' {
 			return fmt.Errorf("invalid .gitmodules conflict entry %q", line)
 		}
 		stages = append(stages, core.SavedUnmergedEntry{Mode: fields[0], Object: fields[2], Stage: fields[3][0] - '0', Path: ".gitmodules"})

@@ -568,6 +568,37 @@ func TestALiveRestoreKeepsAConflictedGitmodulesConflicted(t *testing.T) {
 	}
 }
 
+func TestGitmodulesConflictWithAGitlink(t *testing.T) {
+	t.Parallel()
+	// The gitlink names a commit that only the library has.
+	theirs := gitLine(submoduleLibrary(t), "rev-parse", "HEAD")
+	lab := removedLab(t, map[string]string{".gitmodules": "# working copy\n"}, func(checkout string) {
+		ours := gitWithInput(t, checkout, "# ours\n", "hash-object", "-w", "--stdin")
+		recordIndexEntries(t, checkout, []stageEntry{
+			{path: ".gitmodules"}, {"100644", ours, 2, ".gitmodules"}, {"160000", theirs, 3, ".gitmodules"},
+		})
+	})
+	check := func(t *testing.T, restored string) {
+		t.Helper()
+		requireSameRemovals(t, lab, restored, []string{".gitmodules"})
+		for _, relative := range []string{"", "linked"} {
+			operationStepOK(t, filepath.Join(restored, relative), "cat-file", "blob", ":2:.gitmodules")
+		}
+	}
+	t.Run("archive", func(t *testing.T) {
+		restored, _ := conflictRoundTrip(t, lab, fileGit{})
+		check(t, restored)
+	})
+	t.Run("live", func(t *testing.T) {
+		snapshot := checkpointMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, lab.source, filepath.Join(lab.directory, "live"),
+			nil, nil, nil, false, true))(t)
+		restored := filepath.Join(lab.directory, "live-restored")
+		git(lab.directory, "clone", "-q", "--no-checkout", lab.origin, restored)
+		checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))(t)
+		check(t, restored)
+	})
+}
+
 func TestLiveCaptureKeepsGitmodulesStagesWhenTheFileMatchesHEAD(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)
