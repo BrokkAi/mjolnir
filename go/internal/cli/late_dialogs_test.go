@@ -74,9 +74,10 @@ func TestSettingsOnAFailedLaunchKeepsTheImportQuestion(t *testing.T) {
 			c.dashboard.ShowLaunchFailure("failed", tui.DashboardActionNone{})
 		}
 		c.dashboard.HandleKey(tea.KeyPressMsg{Code: 's', Text: "s"})
-		if notice, _ := c.dashboard.Notice(); !strings.Contains(notice, "then open Settings") {
-			t.Errorf("failure first %v: notice %q", failureFirst, notice)
+		if got := importDialogText(t, c.dashboard); !strings.Contains(got, "Save and Close") {
+			t.Errorf("failure first %v: Settings editor did not appear:\n%s", failureFirst, got)
 		}
+		c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 		answer := c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 		if _, ok := answer.(tui.DashboardActionConfirmImportBundle); !ok {
 			t.Fatalf("failure first %v: the question is gone: %T", failureFirst, answer)
