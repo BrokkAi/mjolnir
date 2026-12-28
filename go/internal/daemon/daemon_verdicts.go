@@ -273,11 +273,12 @@ func lifecycleTransition(kind wiretypes.RuntimeLifecycleKind) core.SessionTransi
 	panic(fmt.Sprintf("unknown lifecycle kind %q", kind))
 }
 
-func transitionKind(record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, moveOp *core.MoveOperation) (core.SessionTransitionKind, bool) {
+func transitionKind(record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, moveOp *core.MoveOperation, hold core.RecoveryHold) (core.SessionTransitionKind, bool) {
 	if lifecycle != nil {
 		return lifecycleTransition(*lifecycle), true
 	}
-	if moveOp != nil && moveOp.IsActive() {
+	// Destroy retains the Move for cleanup, but startup will not replay it.
+	if !hold.DestroyOnly() && moveOp != nil && moveOp.IsActive() {
 		return core.SessionTransitionKindMoving, true
 	}
 	if record.LastError == nil {
@@ -407,8 +408,8 @@ func sessionUnreachable(record *core.SessionRecord, view *wiretypes.RuntimeSessi
 	return view != nil && client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) == client.RelayUnreachable
 }
 
-func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind) core.DashboardIdleResult {
-	if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
+func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, transitioning bool) core.DashboardIdleResult {
+	if transitioning {
 		return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 	}
 	if record.State == core.SessionStateParked {
@@ -480,12 +481,8 @@ func pushBranchOffer(runtime *wiretypes.RuntimeProjection, id string, liveChecko
 	return wiretypes.SessionOfferReady
 }
 
-func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool, hold core.RecoveryHold) wiretypes.SessionVerdict {
+func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, transition *core.SessionTransitionKind, dashboard core.DashboardIdleResult, held bool, hold core.RecoveryHold) wiretypes.SessionVerdict {
 	moveOp := runtimeArg.Moves.GetShared(id)
-	var transition *core.SessionTransitionKind
-	if kind, ok := transitionKind(record, lifecycle, moveOp); ok {
-		transition = &kind
-	}
 	var transitionFailure *core.SessionTransitionKind
 	if transition == nil && record.LastError != nil &&
 		(record.State == core.SessionStateClosing || record.State == core.SessionStateDestroying) {
@@ -833,20 +830,23 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			if kind, ok := lifecycles[id]; ok {
 				lifecycle = &kind
 			}
-			dashboard := ownDashboardIdle(runtimeArg, id, record, lifecycle)
+			var hold core.RecoveryHold
+			if committed != nil {
+				hold, _ = committed.RecoveryHolds.Get(id)
+			}
+			var transition *core.SessionTransitionKind
+			if kind, ok := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id), hold); ok {
+				transition = &kind
+			}
+			dashboard := ownDashboardIdle(runtimeArg, id, record, transition != nil)
 			view := runtimeArg.Sessions.GetShared(id)
 			var live *core.RelayOperationalState
 			if view != nil && view.Operational != nil {
 				live = view.Operational.Get()
 			}
 			held := record.State == core.SessionStateRunning && view != nil && view.Connected && subagentWaitingForBackground(runtimeArg, committed, id, live, nowMs)
-			_, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id))
-			var hold core.RecoveryHold
-			if committed != nil {
-				hold, _ = committed.RecoveryHolds.Get(id)
-			}
-			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held, hold), dashboard: dashboard, held: held, present: true,
-				unreachable: sessionUnreachable(record, view, transitioning)}
+			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, transition, dashboard, held, hold), dashboard: dashboard, held: held, present: true,
+				unreachable: sessionUnreachable(record, view, transition != nil)}
 		} else if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
 			running := native.Agent.State == core.NativeAgentStateRunning
 			state := core.DashboardIdleIdle

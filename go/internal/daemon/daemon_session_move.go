@@ -1943,6 +1943,9 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				continue
 			}
 			id := operation.Selection.SessionID
+			if hold, _ := committed.RecoveryHolds.Get(id); hold.DestroyOnly() {
+				continue
+			}
 			retry := owner.moveCleanups[id]
 			if retry == nil {
 				retry = &cleanupRetry{}

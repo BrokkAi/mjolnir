@@ -618,6 +618,53 @@ func captureLifecycleLogs(t *testing.T) *lifecycleLogBuffer {
 	return logs
 }
 
+func TestMoveDestinationCleanupSkipsFailedDestroy(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	session := runtimeTestSession("move-failed-destroy", core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&session))
+	instance := savePendingMoveCleanup(t, session)
+	_, err := store.BeginSessionDestroy(session.ID)
+	resumeMust(t, err)
+	session.State = core.SessionStateError
+	session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	resumeMust(t, store.SaveLifecycleSession(&session))
+
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	resumeMust(t, err)
+	state.committed = committed
+	checkPending := func() {
+		t.Helper()
+		snapshot := withOwner(state, (*runtimeStateOwner).committed)
+		if hold, _ := snapshot.RecoveryHolds.Get(session.ID); hold != core.RecoveryHoldFailedDestroy {
+			t.Fatalf("recovery hold = %v", hold)
+		}
+		move, ok := snapshot.Moves.Get(session.ID)
+		if !ok || move.PreparedDestination == nil {
+			t.Fatal("missing Move destination")
+		}
+		pending, ok := move.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending)
+		if !ok || pending.InstanceID == nil || *pending.InstanceID != instance {
+			t.Fatalf("destination state = %#v", move.PreparedDestination.State)
+		}
+	}
+	checkPending()
+	logs := captureLifecycleLogs(t)
+	state.resumeMoveDestinationCleanups(t.Context(), true)
+	if withOwner(state, func(owner *runtimeStateOwner) bool {
+		retry := owner.moveCleanups[session.ID]
+		return retry != nil && !retry.tried.IsZero()
+	}) {
+		t.Error("attempted Move destination cleanup after failed Destroy")
+	}
+	if text := logs.String(); strings.Contains(text, "EC2 Move destination cleanup could not start") {
+		t.Errorf("unexpected cleanup refusal: %s", text)
+	}
+	checkPending()
+}
+
 func TestMoveDestinationCleanupClosedGate(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return

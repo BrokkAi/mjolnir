@@ -396,10 +396,12 @@ func (r *RuntimeState) SessionTransitioning(sessionID string) (bool, error) {
 		record.State, _ = owner.sessionState(sessionID)
 		lifecycle, _ := owner.projectedLifecycleKind(sessionID)
 		var move *core.MoveOperation
+		var hold core.RecoveryHold
 		if committed := owner.committed(); committed != nil {
 			move = committed.Moves.GetShared(sessionID)
+			hold, _ = committed.RecoveryHolds.Get(sessionID)
 		}
-		_, transitioning := transitionKind(&record, lifecycle, move)
+		_, transitioning := transitionKind(&record, lifecycle, move, hold)
 		return transitioning, nil
 	})
 }
