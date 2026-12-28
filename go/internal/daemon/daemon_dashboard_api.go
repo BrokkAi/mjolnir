@@ -151,30 +151,20 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 				return "", controller.ContainerSettingsWithProfileMoveRefusal()
 			}
 		}
-		keeps := resolved.InPlace || plan.Resize || plan.Upgrade != nil
-		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, keeps)
-		if err != nil {
-			return "", err
-		}
-		var bundle *core.ProjectBundle
-		host.HasAdditionalMounts = resolved.AttachesDirectories
-		if !bare && keeps {
-			bundle = current.bundle
-		}
-		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)
 		for id, profile := range config.EnabledProfiles() {
 			if current.eligibility.Allows(profile.Kind) {
 				profiles[id] = profile
 			}
 		}
-		config.Profiles = profiles
+		var pinned core.HarnessProfile
 		if request.ProfileID != nil {
-			profile, ok := config.EnabledProfile(*request.ProfileID)
+			var ok bool
+			pinned, ok = profiles[*request.ProfileID]
 			if !ok {
 				return "", core.RefusalPreconditionf("profile %s is not eligible for this Move", *request.ProfileID)
 			}
-			provider, err := providerOf(profile)
+			provider, err := providerOf(pinned)
 			if err != nil {
 				return "", err
 			}
@@ -184,14 +174,28 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if plan.Resize {
 				return *request.ProfileID, nil // No launch to check.
 			}
-			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
+		}
+		keeps := resolved.InPlace || plan.Upgrade != nil
+		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, keeps)
+		if err != nil {
+			return "", err
+		}
+		if request.ProfileID != nil {
+			if reason, refused := current.eligibility.WorkspaceRefusal(pinned.Kind, resolved.AttachesDirectories); refused {
 				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
 			}
-			if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
+			if refusal, refused := core.TargetLaunchRefusal(pinned.Kind, site.OS); refused {
 				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
 			}
 			return *request.ProfileID, nil
 		}
+		var bundle *core.ProjectBundle
+		host.HasAdditionalMounts = resolved.AttachesDirectories
+		if !bare && keeps {
+			bundle = current.bundle
+		}
+		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
+		config.Profiles = profiles
 	}
 	apiBackend := r.quotaReportBackend()
 	if apiBackend == nil {

@@ -1269,6 +1269,9 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
 	config.Profiles["second"] = second
+	disabled := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "disabled"))
+	disabled.Enabled = false
+	config.Profiles["disabled"] = disabled
 	config.Targets["second"] = container(map[string]string{"SECOND_KEY": "key"})
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
@@ -1346,7 +1349,12 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	alternate.TargetRuntime.ContainerSettings.UnconfirmedResize = &size
 	keyless.TargetRuntime.ContainerSettings.UnconfirmedResize = &size
 	live := resize("resize-keyless", "second", map[string]string{"SECOND_KEY": "key"})
-	for _, session := range []*core.SessionRecord{&live, &lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+	// The launch-time variable is no longer available to the daemon.
+	t.Setenv("RESIZE_LAUNCH_KEY", "")
+	live.TargetRuntime.EnvironmentReferences = map[string]core.EnvironmentValue{"MY_KEY": core.EnvironmentValueFromEnv{Value: "RESIZE_LAUNCH_KEY"}}
+	ineligible := resize("resize-disabled", "second", both)
+	ineligible.LastProfile = "disabled"
+	for _, session := range []*core.SessionRecord{&live, &ineligible, &lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1402,6 +1410,8 @@ esac
 		}{
 			{"live resize without a login", &live, "codex-proxy", "no replacement probe", "codex-proxy", "", false, false},
 			{"pinned live resize", &live, "codex-proxy", "no replacement probe", "codex-proxy", "", true, false},
+			{"live resize with wrong provider", &live, "dsh", "no replacement probe", "", "does not belong to the selected provider", true, false},
+			{"live resize with disabled account", &ineligible, "disabled", "no replacement probe", "", "not eligible for this Move", true, false},
 			{"lost key", &lost, "codex-proxy", "", "codex-proxy", "", false, false},
 			{"another account", &alternate, "codex-proxy", "", "codex-proxy", "", false, false},
 			{"another provider", &alternate, "dsh", "", "", "", false, false},
@@ -1432,7 +1442,7 @@ esac
 				}
 				got, err := runtime.SelectProviderProfile(t.Context(), request)
 				switch {
-				case tc.provider == "dsh":
+				case tc.provider == "dsh" && !tc.pinned:
 					refusal, _ := core.RefusalOf(err)
 					if code, _ := refusal.Code(); code != "container-settings-with-profile-move" {
 						t.Fatalf("got %q, %v (code %q)", got, err, code)
