@@ -111,7 +111,7 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 			checkGuidance := func(text string) {
 				t.Helper()
 				for _, kindArg := range []string{"patch", "bundle"} {
-					cmd := "mj export --session " + l.session + " --kind " + kindArg
+					cmd := "mj --instance=local-session export --session " + l.session + " --kind " + kindArg
 					if strings.Contains(text, cmd) != (kind == "worktree") {
 						t.Fatalf("unexpected export advice: %s", text)
 					}
