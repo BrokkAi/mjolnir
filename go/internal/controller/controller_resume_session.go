@@ -443,8 +443,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				alternateErrorText(environment.value),
 			)
 		case resumeEnvironmentAbsent:
-			if _, noSource := selection.Source.(restoreSourceNone); noSource && len(selection.Failures) > 0 {
-				return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+			if _, err := selection.intoSource(); err != nil {
+				return none, err
 			}
 			if _, mirror := selectedSource.(restoreSourceMirror); mirror {
 				// A published mirror is a recovery copy even when no legacy
@@ -459,7 +459,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				record.Target = nil
 				record.State = core.SessionStateLost
 				record.UpdatedAt = now()
-				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.", sessionID).Final()
+				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.", core.MjCommand("destroy --session "+sessionID)).Final()
 				reason := refusal.Message()
 				record.LastError = &reason
 				saved, err := store.SaveLostIfNoCheckpoint(record)
@@ -480,8 +480,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 		}
 	}
-	if _, noSource := selection.Source.(restoreSourceNone); (moveOperation == nil || moveOperation.SourceSnapshot == nil) && noSource && len(selection.Failures) > 0 {
-		return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+	if moveOperation == nil || moveOperation.SourceSnapshot == nil {
+		if _, err := selection.intoSource(); err != nil {
+			return none, err
+		}
 	}
 	if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 		return none, err
@@ -2108,7 +2110,15 @@ func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, target
 
 // An attached Resume uses the files already in the directory.
 func attachedGitGuidance(sessionID string) l10n.Message {
-	return l10n.Msg("Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.", sessionID, sessionID)
+	return l10n.Msg("Resume does not restore these Git changes. Before resuming, export uncommitted edits with `%s` and unpushed commits with `%s`.",
+		core.MjCommand("export --session "+sessionID+" --kind patch --out edits.patch"),
+		core.MjCommand("export --session "+sessionID+" --kind bundle --out edits.bundle"))
+}
+
+// Keep translations for stored guidance from before instance-aware commands.
+var _ = []l10n.Message{
+	l10n.Msg("Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.", "", ""),
+	l10n.Msg("The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.", ""),
 }
 
 // A failed replacement must not offer the synthetic prompt to a later manual resume.

@@ -28,6 +28,7 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
 	}
+	t.Setenv(core.InstanceEnv, "-work")
 	installIsolatedWriter(t)
 	// One of the raw-to-workspace refusals, over the Git failure it explains.
 	refusal := core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it")
@@ -62,10 +63,10 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 			id:        "refused-stopped",
 			source:    core.SessionStateStopped,
 			err:       fmt.Errorf("validate the Move checkpoint: %w", refused),
-			published: []string{refusal.Message(), "Source is stopped with a verified checkpoint."},
+			published: []string{refusal.Message(), "Source is stopped with a verified checkpoint.", "mj --instance=-work resume --session move-refused-stopped"},
 			hidden:    []string{"rev-parse"},
 			rewrite:   rewriteMissingArchive,
-			rewritten: []string{refusal.Message(), "Source is stopped with a verified checkpoint."},
+			rewritten: []string{refusal.Message(), "Source is stopped with a verified checkpoint.", "mj --instance=-work resume --session move-refused-stopped"},
 		},
 		{
 			name:      "missing checkout",
@@ -230,5 +231,21 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMissingMoveArchiveKeepsCheckoutPathPrivate(t *testing.T) {
+	state := core.NewStateState()
+	session := store.CheckpointTestSession("missing-archive")
+	checkout := filepath.Join(t.TempDir(), "private-checkout")
+	session.ProjectDirectory = &checkout
+	state.Sessions.Insert(session.ID, session)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	operation := SourceRecoveryOperation(&session)
+	operation.Phase = core.MovePhaseFailed
+	operation.RecoverySession = &session
+	words := failedMoveRecovery(&operation, &state, false).English()
+	if strings.Contains(words, checkout) || !strings.Contains(words, "checkout") || !strings.Contains(words, "copy out") {
+		t.Errorf("unexpected missing archive guidance: %s", words)
 	}
 }

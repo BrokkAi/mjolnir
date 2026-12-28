@@ -581,6 +581,7 @@ func TestSuspendPreflightReportsTheUnsealedCancelledMoveTheCloseRefuses(t *testi
 	if !inIsolatedStore(t) {
 		return
 	}
+	t.Setenv(core.InstanceEnv, "-work")
 	installIsolatedWriter(t)
 	sessionID := "preflight-unsealed-move"
 	session := store.CheckpointTestSession(sessionID)
@@ -619,7 +620,7 @@ func TestSuspendPreflightReportsTheUnsealedCancelledMoveTheCloseRefuses(t *testi
 	if len(preflight.Blockers) != 1 || preflight.Blockers[0].Kind != core.SuspendBlockerUnsealedMoveSource {
 		t.Fatalf("blockers = %+v, want the unsealed Move", preflight.Blockers)
 	}
-	if preflight.Blockers[0].Remedy != sessiontypes.UnsealedMoveSourceRemedy {
+	if remedy := preflight.Blockers[0].Remedy; !strings.Contains(remedy, "mj --instance=-work resume") || !strings.Contains(remedy, "mj --instance=-work destroy --session <id>") {
 		t.Fatalf("remedy = %q", preflight.Blockers[0].Remedy)
 	}
 	admission := store.SessionAdmission(sessionID)

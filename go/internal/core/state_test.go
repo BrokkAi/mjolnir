@@ -2450,6 +2450,21 @@ func TestOperationOwnershipHidesIntermediateMoveStatesButNotOrdinaryLiveWork(t *
 	}
 }
 
+func TestCloseFailurePrefixCoversEveryStop(t *testing.T) {
+	words := SessionFailureClose.PrefixWords()
+	if got := words.English(); got != "stopping the session did not finish" {
+		t.Errorf("shared stop failure = %q", got)
+	}
+	// The migration and previously saved messages still use the old prefix.
+	var saved l10n.Message
+	if err := json.Unmarshal([]byte(`{"format":"the suspension did not finish"}`), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if got := saved.In(l10n.For("fr")); got != "la suspension ne s'est pas terminée" {
+		t.Errorf("stored failure in French = %q", got)
+	}
+}
+
 func TestStoredRecoveryAdviceStillTranslates(t *testing.T) {
 	// A session failure saved before the entire command became an argument.
 	const saved = "{\"format\":\"Destroy has already begun. Finish removing this session with `mj destroy --session %s`.\",\"args\":[{\"s\":\"session-1\"}]}"

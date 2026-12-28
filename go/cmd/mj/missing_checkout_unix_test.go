@@ -170,7 +170,7 @@ func TestRecoverSuspendMissingCheckout(t *testing.T) {
 			}
 			recoverMissingCheckout(t, l, phase)
 			history := string(l.succeed("transcript", "--session", l.session, "--json"))
-			if !strings.Contains(history, "before interruption") || !strings.Contains(history, "no longer exists, so Suspend is saving the conversation") || strings.Contains(history, l.project) {
+			if !strings.Contains(history, "before interruption") || !strings.Contains(history, "no longer exists, so Mjolnir is saving the conversation") || strings.Contains(history, l.project) {
 				t.Fatalf("missing conversation or notice, or the notice names the path: %s", history)
 			}
 		})

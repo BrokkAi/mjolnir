@@ -4661,7 +4661,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
+    "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `%s`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -6246,12 +6246,12 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `mj doctor`.": {
+    "Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
     },
-    "Check access to the local session store, then rerun `mj doctor`.": {
+    "Check access to the local session store, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -6609,7 +6609,7 @@
         "internal/daemon/daemon_ec2_replace_swap_clean.go"
       ]
     },
-    "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": {
+    "Cleanup of retired-harness session %s is incomplete. Check the daemon log and resolve the failure before running `%s`.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -9984,7 +9984,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "Fix config.toml, then rerun `mj doctor`.": {
+    "Fix config.toml, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -10019,7 +10019,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Fix the configured image or container runtime, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or container runtime, then run `%s` again.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -10049,7 +10049,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Fix the reported error in config.toml, then rerun `mj doctor`.": {
+    "Fix the reported error in config.toml, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -11258,7 +11258,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.": {
+    "Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -11425,9 +11425,24 @@
         "internal/client/settings_page.go"
       ]
     },
+    "Its checkout was kept because it has uncommitted changes or a submodule has commits or stashes that are nowhere else.": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
+      ]
+    },
     "Its new size": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "Its owned clone still exists, so the session record was kept for inspection.": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "Its record was removed.": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
       ]
     },
     "Its transcript is readable either way; opening it changes nothing.": {
@@ -12342,6 +12357,26 @@
         "internal/sessionruntime/session_manager_actor.go"
       ]
     },
+    "Mjolnir could not contact the worker. Resume the session to repair its runtime, then try again.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Mjolnir could not establish a sealed Move checkpoint. %s Existing environments and recovery data were kept.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Mjolnir could not finish observing the accepted work. Try again to continue.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Mjolnir could not finish removing the session's target. Try again to finish cleanup; retained environments and recovery data were kept.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -12355,6 +12390,11 @@
     "Mjolnir could not run Git, so the session cannot have a managed worktree, `branch` or `base`. Install Git on the computer that runs the Mjolnir daemon or put it on the daemon's PATH, then retry; or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "Mjolnir could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
       ]
     },
     "Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
@@ -13455,6 +13495,11 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "No recovery copy could be verified. Check the daemon log for details, then try again.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
@@ -13823,7 +13868,7 @@
         "internal/cli/ui_command.go"
       ]
     },
-    "Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.": {
+    "Only active sessions can move. Run `%s` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.": {
       "in": [
         "internal/controller/controller_move_session_prepare.go"
       ]
@@ -16467,6 +16512,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "Resume does not restore these Git changes. Before resuming, export uncommitted edits with `%s` and unpushed commits with `%s`.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.": {
       "in": [
         "internal/controller/controller_resume_session.go"
@@ -16505,6 +16555,11 @@
     "Resume the existing goal with its remaining budget, or keep it paused.": {
       "in": [
         "internal/worker/acp_goal.go"
+      ]
+    },
+    "Resume the session with `%s` using its current profile and target, then try again, or run `%s` to discard the session.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
       ]
     },
     "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session.": {
@@ -16942,6 +16997,31 @@
         "internal/tui/palette.go"
       ]
     },
+    "Run `%s` and add an agent profile; that writes config.toml. Then rerun `%s`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `%s` from this build if rebuilt code is not taking effect.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `%s` from this build. It now fails rather than reporting success if another client's build wins.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `%s` if rebuilt worker code is not taking effect.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `%s` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Run `%s` to sign in to Mistral and save a key in the profile home.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -16962,26 +17042,6 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Run `mj daemon restart` from this build if rebuilt code is not taking effect.": {
-      "in": [
-        "internal/setup/doctor.go"
-      ]
-    },
-    "Run `mj daemon restart` from this build. It now fails rather than reporting success if another client's build wins.": {
-      "in": [
-        "internal/setup/doctor.go"
-      ]
-    },
-    "Run `mj daemon restart` if rebuilt worker code is not taking effect.": {
-      "in": [
-        "internal/setup/doctor.go"
-      ]
-    },
-    "Run `mj daemon restart` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
-      "in": [
-        "internal/setup/doctor.go"
-      ]
-    },
     "Run `mj doctor --json --smoke` to verify remote attachments.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -16990,11 +17050,6 @@
     "Run `mj doctor` for non-interactive validation.": {
       "in": [
         "internal/cli/main.go"
-      ]
-    },
-    "Run `mj` and add an agent profile; that writes config.toml. Then rerun `mj doctor`.": {
-      "in": [
-        "internal/setup/doctor.go"
       ]
     },
     "Run `ssh %s true` by hand and resolve the error it reports: %s": {
@@ -17725,11 +17780,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection": {
-      "in": [
-        "internal/daemon/daemon_resume.go"
-      ]
-    },
     "Session %s returned no response; credential reconciliation for profile %s failed: %s. The failure is recorded in the transcript.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
@@ -17750,12 +17800,7 @@
         "internal/daemon/pollers_lifecycle.go"
       ]
     },
-    "Session %s was lost because its managed target no longer exists; its record was removed.": {
-      "in": [
-        "internal/daemon/daemon_resume.go"
-      ]
-    },
-    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.": {
+    "Session %s was lost because its target or working directory no longer exists.": {
       "in": [
         "internal/daemon/daemon_resume.go"
       ]
@@ -20793,6 +20838,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "The stop interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then try again.": {
+      "in": [
+        "internal/sessiontypes/lib.go"
+      ]
+    },
     "The store is fenced. %s": {
       "in": [
         "internal/cli/main.go"
@@ -20812,6 +20862,11 @@
       "in": [
         "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
       ]
     },
     "The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.": {
@@ -21580,6 +21635,21 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "This session's working directory no longer exists, so Mjolnir is saving the conversation and the Git changes captured at %s.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists, so Mjolnir is saving the conversation and the Git changes from an earlier checkpoint.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory no longer exists, so Mjolnir is saving the conversation without it.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -22042,7 +22112,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Update Mjolnir to the build that wrote config.toml or newer, then rerun `mj doctor`.": {
+    "Update Mjolnir to the build that wrote config.toml or newer, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -22147,7 +22217,7 @@
       ],
       "other": "Use %d repositories"
     },
-    "Use %s to remove the selected session and its owned environment. To look for orphan workers, run `mj recover scan`.": {
+    "Use %s to remove the selected session and its owned environment. To look for orphan workers, run `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -22317,7 +22387,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Verify the Nitro host's instance profile and its S3 read permissions, then rerun `mj doctor`.": {
+    "Verify the Nitro host's instance profile and its S3 read permissions, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -28355,7 +28425,7 @@
         "internal/cli/api_client.go"
       ]
     },
-    "reach the daemon API; check `mj daemon status`: %w": {
+    "reach the daemon API; check `%s`: %w": {
       "in": [
         "internal/cli/api_client.go"
       ]
@@ -29793,6 +29863,11 @@
         "internal/client/daemon.go"
       ]
     },
+    "stopping the session did not finish": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "storage-preserving container upgrades support owned Podman, Docker and Nitro sandbox containers; this target is unsupported": {
       "in": [
         "internal/targets/targets_container_upgrade.go"
@@ -29901,11 +29976,6 @@
     "suspend": {
       "in": [
         "internal/daemon/daemon.go"
-      ]
-    },
-    "suspend requested before the upgrade needs consent: %s": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
       ]
     },
     "suspension accepted for %s": {
@@ -30493,7 +30563,7 @@
         "internal/core/recovery_gate.go"
       ]
     },
-    "the daemon API is unavailable (%s); check `mj daemon status`": {
+    "the daemon API is unavailable (%s); check `%s`": {
       "in": [
         "internal/cli/api_client.go"
       ]
@@ -30924,6 +30994,11 @@
         "internal/daemon/daemon_session_terminal.go"
       ]
     },
+    "the stop requested before the upgrade needs consent: %s": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "the stored value for %s cannot be used; run `%s` to see why": {
       "in": [
         "internal/core/config_secrets.go"
@@ -31094,7 +31169,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "this daemon predates the Mjolnir API; run `mj daemon restart`": {
+    "this daemon predates the Mjolnir API; run `%s`": {
       "in": [
         "internal/cli/api_client.go"
       ]
@@ -31114,7 +31189,7 @@
         "internal/cli/main.go"
       ]
     },
-    "this instance has no workspace yet. Create one with POST /api/v1/workspaces or `mj workspaces create NAME`, then name it in workspace_id": {
+    "this instance has no workspace yet. Create one with POST /api/v1/workspaces or `%s`, then name it in workspace_id": {
       "in": [
         "internal/server/server_api_workspaces.go"
       ]

@@ -1175,3 +1175,12 @@ func TestPushEnrollmentCarriesTheLanguageOfItsRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyWorkspaceAdviceNamesInstance(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	backend := &FakeBackend{workspaces: fakeWorkspacesEmpty()}
+	_, err := workspaceForNewSession(t.Context(), backend, nil)
+	if err == nil || !strings.Contains(err.Error(), "`mj --instance=-work workspaces create NAME`") {
+		t.Fatalf("unexpected workspace error: %v", err)
+	}
+}

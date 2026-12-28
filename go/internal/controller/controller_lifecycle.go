@@ -1065,13 +1065,13 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	if missing != nil {
 		// The notice is stored for every client, so it names no path; this
 		// line keeps it in the daemon log.
-		slog.Info("Suspend is saving a session whose working directory is missing", "session_id", sessionID, "path", missing.path, "ssh_host", missing.sshHost)
-		words := l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation without it.")
+		slog.Info("saving a session whose working directory is missing", "session_id", sessionID, "path", missing.path, "ssh_host", missing.sshHost)
+		words := l10n.Msg("This session's working directory no longer exists, so Mjolnir is saving the conversation without it.")
 		if prior := selection.Prior; prior != nil {
 			if prior.Oldest.IsZero() {
-				words = l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.")
+				words = l10n.Msg("This session's working directory no longer exists, so Mjolnir is saving the conversation and the Git changes from an earlier checkpoint.")
 			} else {
-				words = l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.", core.FormatChronoRFC3339(prior.Oldest))
+				words = l10n.Msg("This session's working directory no longer exists, so Mjolnir is saving the conversation and the Git changes captured at %s.", core.FormatChronoRFC3339(prior.Oldest))
 			}
 			words = l10n.Msg("%s %s", words, attachedGitGuidance(sessionID))
 		}
@@ -1515,7 +1515,7 @@ func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutChec
 		preflight.Blockers = append(preflight.Blockers, core.SuspendBlocker{
 			Kind:   core.SuspendBlockerUnsealedMoveSource,
 			Paths:  []string{},
-			Remedy: sessiontypes.UnsealedMoveSourceRemedy,
+			Remedy: sessiontypes.UnsealedMoveSourceRemedy().English(),
 		})
 	}
 	return preflight, nil
@@ -2217,7 +2217,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			failure := preflightErr
 			if legacyClosingIntent {
 				failure = core.RefusalPreconditionf(
-					"suspend requested before the upgrade needs consent: %s", alternateErrorText(preflightErr),
+					"the stop requested before the upgrade needs consent: %s", alternateErrorText(preflightErr),
 				)
 			}
 			if previous.State == core.SessionStateClosing {
@@ -4325,7 +4325,7 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 	}()
 	if destroyed != nil {
 		return core.RefusalPreconditionf(
-			"Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.", id, sessionID,
+			"Cleanup of retired-harness session %s is incomplete. Check the daemon log and resolve the failure before running `%s`.", id, core.MjCommand("destroy --session "+sessionID),
 		).Final().Wrap(destroyed)
 	}
 	return nil
@@ -4880,9 +4880,13 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	return nil
 }
 
-// Suspend notices stored before #3290 named the missing directory. Their
-// keys stay in the catalogs so stored notices keep their translations.
+// Suspend notices stored before #3290 named the missing directory, and
+// before #2874 named Suspend. Their keys stay in the catalogs so stored
+// notices keep their translations.
 var _ = []l10n.Message{
+	l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation without it."),
+	l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint."),
+	l10n.Msg("This session's working directory no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.", ""),
 	l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation without it.", ""),
 	l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.", ""),
 	l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.", "", ""),

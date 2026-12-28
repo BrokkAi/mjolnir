@@ -528,9 +528,17 @@ func TestRefusedResumeKeepsSessionAndDraftInOriginalWorkspace(t *testing.T) {
 	resumeSaveSession(t, &session)
 	resumeMust(t, store.SaveTerminalDraft(session.ID, "terminal-a", 42, 1, core.DetachedSessionDraft{Text: "unfinished draft"}))
 	state := testRuntimeStateLoadingTheStore(t)
+	logs := captureLifecycleLogs(t)
 	err = state.ResumeSession(ctx, resumeRequest(session.ID, destination.ID, session.LastProfile, session.TargetTemplateID))
-	if err == nil || !strings.Contains(errorChainText(err), "no recovery copy verifies") {
+	if !strings.Contains(logs.String(), filepath.Base(missingArchive.ArchivePath)) {
+		t.Errorf("archive path missing from daemon diagnostics: %s", logs.String())
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.Words().IsZero() {
 		t.Fatalf("resume with an unverifiable recovery copy: %v", err)
+	}
+	if public := refusal.Words().In(l10n.For("fr")); public == refusal.Message() || strings.Contains(public, missingArchive.ArchivePath) || strings.Contains(errorChainText(err), missingArchive.ArchivePath) {
+		t.Fatalf("expected translated refusal without archive details, got %q (%v)", public, err)
 	}
 	stored := resumeDurableRecord(t, session.ID)
 	if stored == nil {
@@ -919,7 +927,7 @@ func resumePublicNotices(state *RuntimeState) []wiretypes.RuntimeNotice {
 // action but Destroy, so the daemon removes its record rather than leaving a
 // tombstone for the person to find in the resume dialog. Nothing on that
 // automatic path may discard work: a checkout with uncommitted changes stays,
-// with its branch, and the notice says where it is.
+// with its branch, and only the log says where it is.
 func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_DISCARD_LOST_CHILD"
@@ -947,6 +955,7 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 	resumeMust(t, os.WriteFile(filepath.Join(dirtyCheckout, "unsaved.txt"), []byte("work in progress\n"), 0o666))
 
 	state, _ := resumeStoreRuntimeWithManager(t, cleanID, dirtyID)
+	logs := captureLifecycleLogs(t)
 	for _, session := range lost {
 		state.discardLostSession(t.Context(), session.ID)
 	}
@@ -970,7 +979,7 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 	}
 	notices := resumeNoticeTexts(state)
 	for _, sessionID := range []string{cleanID, dirtyID} {
-		expected := "Session " + core.ShortID(sessionID) + " was lost because its managed target no longer exists; its record was removed."
+		expected := "Session " + core.ShortID(sessionID) + " was lost because its target or working directory no longer exists. Its record was removed."
 		count := 0
 		for _, notice := range notices {
 			if strings.HasPrefix(notice, expected) {
@@ -981,8 +990,13 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 			t.Fatalf("each discard reports itself exactly once (%d): %v", count, notices)
 		}
 	}
-	if !slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, dirtyCheckout) }) {
-		t.Fatalf("the retained checkout must be named where the person will see it: %v", notices)
+	if strings.Contains(strings.Join(notices, "\n"), dirtyCheckout) || !strings.Contains(logs.String(), dirtyCheckout) {
+		t.Errorf("retained checkout path belongs only in logs: notices %v, logs %s", notices, logs.String())
+	}
+	if !slices.ContainsFunc(notices, func(notice string) bool {
+		return strings.Contains(notice, core.ShortID(dirtyID)) && strings.Contains(notice, "checkout") && strings.Contains(notice, "kept")
+	}) {
+		t.Errorf("no notice about the kept checkout: %v", notices)
 	}
 }
 

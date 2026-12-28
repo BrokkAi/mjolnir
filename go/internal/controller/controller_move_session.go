@@ -277,12 +277,12 @@ func stoppedSourceRecovery(sessionID string, destinationProfile *string, destina
 		}
 		return fmt.Sprintf(" --%s %s", name, *value)
 	}
-	command := fmt.Sprintf("mj resume --session %s%s%s --queue start",
+	arguments := fmt.Sprintf("resume --session %s%s%s --queue start",
 		sessionID,
 		flag("profile", destinationProfile),
 		flag("target", destinationTarget),
 	)
-	return l10n.Msg("Source is stopped with a verified checkpoint. Bring it back with `%s`.", command)
+	return l10n.Msg("Source is stopped with a verified checkpoint. Bring it back with `%s`.", core.MjCommand(arguments))
 }
 
 // failedMoveSentence leads with the refusal when present. Keep the recovery
@@ -329,7 +329,7 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 	sourceLive := record != nil &&
 		(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected)
 	if operation.HoldsSourceEnvironment() && !operation.CheckpointRetained() && !hasGeneration {
-		return missingMoveCheckpointRecovery(state, operation.Selection.SessionID)
+		return missingMoveCheckpointRecovery()
 	}
 	if operation.InPlace && record != nil && record.Target != nil {
 		switch {
@@ -352,30 +352,10 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 	return l10n.Msg("Source or partial destination is retained. Retry move after resolving the reported error.")
 }
 
-// The guidance for a Move that holds its source environment but has lost the
-// checkpoint a retry would restore. Neither a retry nor Resume can bring the
-// conversation back, and Destroy removes the checkout, so the text says where
-// the files are first.
-func missingMoveCheckpointRecovery(state *core.StateState, sessionID string) l10n.Message {
-	var checkoutPath *string
-	if checkout, err := state.Checkout(sessionID); err == nil {
-		switch variant := checkout.(type) {
-		case core.CheckoutManagedWorktree:
-			path := variant.Worktree.WorktreeRoot
-			checkoutPath = &path
-		case core.CheckoutAttached:
-			path := variant.Path
-			checkoutPath = &path
-		case core.CheckoutBorrowed:
-			if path, ok := checkout.ProjectDirectory(); ok {
-				checkoutPath = &path
-			}
-		case core.CheckoutManagedWorkspace:
-		}
-	}
-	if checkoutPath != nil {
-		return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout in %s are retained; copy out anything you need, then destroy the session.", *checkoutPath)
-	}
+// Keep the translation of older stored Move guidance that named the checkout.
+var _ = l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout in %s are retained; copy out anything you need, then destroy the session.", "")
+
+func missingMoveCheckpointRecovery() l10n.Message {
 	return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.")
 }
 
@@ -415,10 +395,14 @@ func forgetMissingMoveArchives(operation *core.MoveOperation) bool {
 	}
 	lost := operation.Checkpoint
 	operation.Checkpoint = nil
+	var checkout string
+	if source := operation.RecoverySession; source != nil {
+		checkout, _ = source.RecordCheckout().ProjectDirectory()
+	}
 	slog.Warn("a Move's checkpoint archive is missing; recording that the Move cannot restore it",
 		"session_id", operation.Selection.SessionID,
 		"reference", operation.OperationID,
-		"path", lost.ArchivePath)
+		"path", lost.ArchivePath, "checkout", checkout)
 	return true
 }
 
