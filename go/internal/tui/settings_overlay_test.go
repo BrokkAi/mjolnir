@@ -175,6 +175,84 @@ func TestRawConversionUnderSettings(t *testing.T) {
 	}
 }
 
+func acceptedHelProject(cfg core.Config) *core.ProjectBundleSnapshot {
+	return &core.ProjectBundleSnapshot{
+		Bundle:     cfg.Bundles["hel"],
+		Identities: map[string]core.RepositoryIdentity{"hel": core.RepositoryIdentityGithub{Owner: "BrokkAi", Repository: "hel"}},
+	}
+}
+
+func TestRawConversionProjectChangesUnderSettings(t *testing.T) {
+	for _, scenario := range []string{"already open", "arrives under Settings", "covered by confirmation", "skipped Review", "unchanged", "sizing only", "unrelated project", "pinned project"} {
+		t.Run(scenario, func(t *testing.T) {
+			session := stoppedSession()
+			before, after := config(), config()
+			keep := true
+			switch scenario {
+			case "unchanged":
+			case "sizing only":
+				b := after.Bundles["hel"]
+				b.CPUs, b.Memory = new("6"), new("12g")
+				after.Bundles["hel"] = b
+			case "unrelated project":
+				after = twoProjectConfig()
+			case "pinned project":
+				session.Project = acceptedHelProject(before)
+				after.Bundles["hel"].Repositories[0].Destination = "moved"
+			default:
+				after.Bundles["hel"].Repositories[0].Destination = "moved"
+				keep = false
+			}
+
+			d := dashboardWithSession(session)
+			d.SetConfig(before)
+			launch := resumeLaunch(t, pressResume(t, d))
+			draft := resumeWizard(d)
+			if scenario == "skipped Review" {
+				draft.step = WizardStepLaunching
+				draft.profileStepSkipped, draft.targetStepSkipped = true, true
+			}
+			if scenario == "arrives under Settings" {
+				openSettingsFromLaunchFailure(t, d)
+			}
+			d.ShowRawConversionConfirmation(launch, resumeReceipt(), rawConversionPreview())
+			generation := d.SessionPreflightGeneration()
+			if scenario == "covered by confirmation" {
+				d.ShowImportFailure("offline")
+			}
+			if scenario != "arrives under Settings" {
+				openSettingsFromLaunchFailure(t, d)
+			}
+			d.SetupSaved(d.mode.(ModeSetup).generation, after, false, nil)
+			if keep {
+				if !d.LaunchCheckCurrent(generation) {
+					t.Fatal("retired a current preview")
+				}
+				readyKey(d, key(tea.KeyTab))
+				wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionConfirmRawConversion{Launch: launch, Receipt: resumeReceipt()})
+				return
+			}
+			if d.SessionPreflightGeneration() == generation {
+				t.Error("stale preview generation survived")
+			}
+			if scenario == "covered by confirmation" {
+				mode, ok := d.mode.(ModeConfirm)
+				if !ok {
+					t.Fatalf("lost import failure, got %T", d.mode)
+				}
+				if failure, ok := mode.confirmation.(ConfirmationImportFailed); !ok || failure.Error != "offline" {
+					t.Fatalf("expected original import failure, got %#v", mode.confirmation)
+				}
+				d.HandleKey(key(tea.KeyEscape))
+			}
+			if d.openWizard() != draft || draft.SkipsReview() || draft.step != WizardStepReview {
+				t.Fatalf("expected original Resume at Review, got %T at %v", d.mode, draft.step)
+			}
+			resumeLaunch(t, readyKey(d, key(tea.KeyEnter)))
+		})
+	}
+}
+
 func TestResumeOriginSettings(t *testing.T) {
 	for _, exit := range []string{"Save", "Discard", "failed Save"} {
 		t.Run(exit, func(t *testing.T) {
@@ -413,10 +491,7 @@ func TestResumeOriginUnrelatedProjectChanges(t *testing.T) {
 				case "delete":
 					before.Bundles["other"] = other()
 				case "pinned", "pinned merged ID":
-					session.Project = &core.ProjectBundleSnapshot{
-						Bundle:     before.Bundles["hel"],
-						Identities: map[string]core.RepositoryIdentity{"hel": core.RepositoryIdentityGithub{Owner: "BrokkAi", Repository: "hel"}},
-					}
+					session.Project = acceptedHelProject(before)
 					if change == "pinned merged ID" {
 						session.BundleID = "merged"
 						before.Bundles["merged"], after.Bundles["merged"] = other(), other()

@@ -591,7 +591,7 @@ type wizardChoices struct {
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
-	origin, hasOrigin := openMode[ModeRepositoryOrigin](d.mode)
+	prompt := openLaunchPrompt(d.mode)
 	d.underOverlays(func() {
 		wizard := d.openWizard()
 		if wizard == nil {
@@ -611,14 +611,14 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 			if !mode.usesRepositoryPreflight() {
 				return
 			}
-			choices.checkingRepositories = d.resumePreflightInFlight() || hasOrigin
+			choices.checkingRepositories = d.resumePreflightInFlight() || prompt != nil
 			if !choices.checkingRepositories {
 				return
 			}
 			if bundle := d.resumeProjectBundle(mode.sessionID); bundle != nil {
 				choices.resumeBundle = new(*bundle)
 			}
-			if hasOrigin && origin.submitting {
+			if origin, ok := prompt.(ModeRepositoryOrigin); ok && origin.submitting {
 				choices.submittingOriginRepositoryID = origin.repositoryID
 			}
 		default:
@@ -641,6 +641,24 @@ type modeOverlay interface {
 
 func (s *SetupDialog) updatePrevious(update modeUpdate) {
 	s.previous = update(s.previous, nil)
+}
+
+// A completed check can still be waiting for consent. Follow the same
+// generation marker that visitModes uses to expire a draft's prompts.
+func openLaunchPrompt(mode Mode) (prompt modeOverlay) {
+	overlay, ok := mode.(modeOverlay)
+	if !ok {
+		return nil
+	}
+	overlay.updatePrevious(func(previous Mode, generation *uint64) Mode {
+		if generation != nil {
+			prompt = overlay
+		} else {
+			prompt = openLaunchPrompt(previous)
+		}
+		return previous
+	})
+	return prompt
 }
 
 // visitModes walks from the screen down until visit accepts a mode. The

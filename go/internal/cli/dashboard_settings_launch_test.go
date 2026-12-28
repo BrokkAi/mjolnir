@@ -27,6 +27,7 @@ func TestResumeAcrossSettingsSave(t *testing.T) {
 	}
 	t.Run("replacement/own write", func(t *testing.T) { testResumeSaveOrder(t, "replacement", "feed first", "own write") })
 	for _, order := range []string{"save first", "feed first"} {
+		t.Run("raw/"+order+"/destination", func(t *testing.T) { testResumeSaveOrder(t, "raw", order, "destination") })
 		for _, edit := range []string{"second origin", "both origins", "first origin only"} {
 			t.Run("replacement/"+order+"/"+edit, func(t *testing.T) { testResumeSaveOrder(t, "replacement", order, edit) })
 		}
@@ -144,6 +145,7 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	case "raw":
 		held.apply.preflight = core.ResumeRepositorySourcePreflightConvertingRawCheckout{Receipt: core.ResumeRepositorySourceReceipt{CheckpointSha256: "sha"}, Preview: &core.RawConversionPreview{}}
 		c.applyDashboardIoUpdate(held)
+		held.generation = d.SessionPreflightGeneration()
 	}
 
 	openSettingsFromLaunchFailure(d)
@@ -161,6 +163,9 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	receipt := &client.SetupSaveReceipt{Incarnation: initial.Incarnation, Revision: 2}
 	ack := dashboardIoUpdateSetupSaved{generation: save.Generation, config: machine("B"), receipt: receipt}
 	switch edit {
+	case "destination":
+		ack.config = settingsProject(initial.Config, "owner/project")
+		ack.config.Bundles[record.BundleID].Repositories[0].Destination = "new-directory"
 	case "origin":
 		ack.config = settingsProject(initial.Config, "owner/changed")
 	case "second origin", "both origins":
@@ -273,7 +278,7 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	if _, saving := d.SavingOverWizard(); saving || len(c.pendingRuntimeUpdates) != 0 || len(c.heldLaunchChecks) != 0 {
 		t.Fatal("save or launch check still pending")
 	}
-	if secondChanged || answer == "editable" || answer == "moved" {
+	if secondChanged || edit == "destination" || answer == "editable" || answer == "moved" {
 		if changes.Borrow() != 0 || c.lifecycleOperations[id] != nil {
 			t.Fatal("unexpected resume")
 		}
@@ -290,7 +295,7 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 		action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 		retry, ok := action.(tui.DashboardActionPreflightResumeRepositories)
 		if !ok {
-			t.Fatalf("expected Resume review instead of a stale origin prompt, got %T", action)
+			t.Fatalf("expected a fresh preflight from Resume review, got %T", action)
 		}
 		if launch, ok := retry.Launch.(tui.DashboardActionResumeSession); !ok || launch.SessionID != id {
 			t.Fatalf("lost original Resume: %#v", retry.Launch)
