@@ -6767,11 +6767,22 @@ func (a *ApiBackend) StartStatus(ctx context.Context, sessionID string) (session
 	return a.exports.StartupStatus(ctx, sessionID)
 }
 
-// Rust: `SubagentBackend::transcript`.
+func (a *ApiBackend) TranscriptHistory(ctx context.Context, sessionID string, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error) {
+	page, err := a.SubagentBackendDefaults.TranscriptHistory(ctx, sessionID, before)
+	if err == nil {
+		err = nameStoredMessages(page.Items)
+	}
+	return page, err
+}
+
 // Rust: `SubagentBackend::transcript`.
 func (a *ApiBackend) Transcript(ctx context.Context, sessionID string, afterSeq uint64, limit int, roles []core.TranscriptRole, finishedOnly bool) (*core.TranscriptPage, error) {
 	return apiBlocking(ctx, "load transcript page", func() (*core.TranscriptPage, error) {
-		return store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		page, err := store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		if err == nil && page != nil {
+			err = nameStoredMessages(page.Items)
+		}
+		return page, err
 	})
 }
 

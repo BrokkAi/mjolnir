@@ -423,6 +423,67 @@ func TestMjolnirSubscribeRetention(t *testing.T) {
 	}
 }
 
+func TestMessageNamesAfterRetention(t *testing.T) {
+	for _, tc := range []struct{ name, input, output, suffix string }{
+		{"single", `{"session_id":"0e37f2940123","message":"private"}`, `{"session_title":"Original"}`, ""},
+		{"mixed", `{"session_ids":["0e37f294","abcdef012345","123456789abc"],"message":"private"}`, `{"results":[{"accepted":true,"session_id":"0e37f2940123","session_title":"Original"},{"accepted":false,"session_title":"Refused","error":"failed"},{"accepted":true,"session_id":"123456789abc"}]}`, ", abcdef01 +1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := strings.Replace(tc.input, "private", strings.Repeat("private", 700), 1)
+			call := newTranscriptTestCall("x", "mj-agents.send_message").rawInput(input).status(acp.ToolCallStatusCompleted).build()
+			call.RawOutput = json.RawMessage(tc.output)
+			body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+			enrichSettledToolAt(&body, 0, 0)
+			if !CompactToolCallForRetention(&body) {
+				t.Fatal("not compacted")
+			}
+			stored := actionJSON(t, core.TranscriptItem{Body: body})
+			if strings.Contains(string(stored), "private") {
+				t.Fatal("compaction kept the message body")
+			}
+			item := new(core.TranscriptItem)
+			if err := json.Unmarshal(stored, item); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"First", "Second"} {
+				item = WithMessageNames(item, func(id string) string {
+					if id != "0e37f2940123" {
+						t.Fatalf("unexpected lookup %q", id)
+					}
+					return name
+				})
+				if got, want := item.Body.(core.TranscriptBodyTool).Presentation.Summary, "mj_send_message "+name+tc.suffix; got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestMessageNamesRefusalWithoutOutputID(t *testing.T) {
+	call := newTranscriptTestCall("x", "mj-agents.send_message").rawInput(`{"session_ids":["abcdef012345","0e37f2940123"]}`).status(acp.ToolCallStatusCompleted).build()
+	call.RawOutput = json.RawMessage(`{"results":[{"accepted":false,"session_title":"Refused","error":"failed"},{"accepted":true}]}`)
+	body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+	enrichSettledToolAt(&body, 0, 0)
+	if got := body.(core.TranscriptBodyTool).Presentation.Summary; strings.Contains(got, "Refused") {
+		t.Fatal(got)
+	}
+	for _, trimmed := range []bool{false, true} {
+		if trimmed && !CompactToolCallForRetention(&body) {
+			t.Fatal("not compacted")
+		}
+		item := WithMessageNames(&core.TranscriptItem{Body: body}, func(id string) string {
+			if id != "0e37f2940123" {
+				t.Fatalf("unexpected lookup %q", id)
+			}
+			return "Live"
+		})
+		if got := item.Body.(core.TranscriptBodyTool).Presentation.Summary; got != "mj_send_message abcdef01, Live" {
+			t.Fatal(got)
+		}
+	}
+}
+
 // A harness can deliver the result before identifying the MCP tool (#3197).
 func TestMjolnirResultBeforeIdentity(t *testing.T) {
 	for _, tc := range []struct{ name, server, tool, result, want string }{
