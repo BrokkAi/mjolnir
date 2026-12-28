@@ -572,13 +572,25 @@ func TestClaudeCompactionAWSOwnFilesKeepSSOCache(t *testing.T) {
 		"AWS_PROFILE": "host", "AWS_ACCESS_KEY_ID": "host", "AWS_SECRET_ACCESS_KEY": "secret",
 		"AWS_BEARER_TOKEN_BEDROCK": "bearer", "ANTHROPIC_AWS_API_KEY": "key",
 	}
+	configPath := filepath.Join(home, ".aws", "config")
+	bothFiles := map[string]string{config: configPath, credentials: host[credentials]}
+	const metadata, bedrock = "AWS_EC2_METADATA_DISABLED", "CLAUDE_CODE_USE_BEDROCK"
 	for _, tc := range []struct {
 		name      string
 		env, want map[string]string
+		sso       bool
 	}{
-		{"config", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace", config: "custom"}, map[string]string{credentials: host[credentials]}},
-		{"credentials", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "sso", credentials: "custom"}, map[string]string{config: filepath.Join(home, ".aws", "config")}},
-		{"both", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", config: "custom", credentials: "custom-creds"}, nil},
+		{"config", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace", config: "custom"}, map[string]string{credentials: host[credentials]}, true},
+		{"credentials", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "sso", credentials: "custom"}, map[string]string{config: configPath}, true},
+		{"both", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", config: "custom", credentials: "custom-creds"}, nil, true},
+		{"metadata only", map[string]string{bedrock: "1", metadata: "false"}, nil, false},
+		{"metadata and empty profile", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": ""}, nil, false},
+		{"metadata and role only", map[string]string{bedrock: "1", metadata: "false", "AWS_ROLE_ARN": "role"}, nil, false},
+		{"metadata and profile", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": "sso"}, bothFiles, true},
+		{"metadata and default profile", map[string]string{bedrock: "1", metadata: "false", "AWS_DEFAULT_PROFILE": "sso"}, bothFiles, true},
+		{"metadata and config", map[string]string{bedrock: "1", metadata: "false", config: "custom"}, map[string]string{credentials: host[credentials]}, true},
+		{"metadata and credentials", map[string]string{bedrock: "1", metadata: "false", credentials: "custom"}, map[string]string{config: configPath}, true},
+		{"metadata and profile with key", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": "sso", "AWS_BEARER_TOKEN_BEDROCK": "key"}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := tc.env
@@ -586,6 +598,12 @@ func TestClaudeCompactionAWSOwnFilesKeepSSOCache(t *testing.T) {
 				t.Errorf("inherited %v, want %v", got, tc.want)
 			}
 			source, ok := claudeSSOCacheSource(host, env)
+			if !tc.sso {
+				if ok || source != "" {
+					t.Fatalf("unexpected host SSO cache %q", source)
+				}
+				return
+			}
 			if !ok || source != cache {
 				t.Fatalf("SSO source = %q, %v, want %q", source, ok, cache)
 			}
