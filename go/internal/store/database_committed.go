@@ -417,8 +417,7 @@ type CommittedState struct {
 	// WaitRevisions: only this session's committed wait inputs advance this
 	// token.
 	WaitRevisions core.SnapshotMap[string, uint64]
-	// As before, session counts and default-row visibility refresh on
-	// workspace changes only. The published slice is read-only.
+	// Workspaces includes active session counts. The published slice is read-only.
 	Workspaces WorkspaceListing
 }
 
@@ -946,6 +945,12 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 				if err := interns.share(record); err != nil {
 					return nil, err
 				}
+			}
+			// Even a retired session with no typed record can keep the
+			// default workspace visible until its last stored row is gone.
+			if previousRecord == nil || record == nil || previousRecord.WorkspaceID != record.WorkspaceID ||
+				previousRecord.State.IsActive() != record.State.IsActive() {
+				refreshWorkspaces = true
 			}
 			membershipChanged := (previousRecord != nil) != (record != nil)
 			retentionChanged := SessionRuntimeStateRetained(previousRecord) != SessionRuntimeStateRetained(record)

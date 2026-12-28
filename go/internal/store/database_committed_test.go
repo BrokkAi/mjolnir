@@ -1392,39 +1392,85 @@ func TestWriterGenerationAcrossMigrationAndRestart(t *testing.T) {
 	}
 }
 
+func checkCommittedWorkspaceListing(t *testing.T, w *DatabaseWriter, path string) *CommittedState {
+	t.Helper()
+	got := committedSnapshot(t, w)
+	if want := dtMust(ListWorkspacesListingFrom(path)); !reflect.DeepEqual(got.Workspaces, want) {
+		t.Errorf("published listing = %+v, stored = %+v", got.Workspaces, want)
+	}
+	return got
+}
+
+func TestCommittedWorkspaceListingSessionMove(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	a := dtMust(CreateWorkspaceAt(path, "A"))
+	record := session("moving", "project")
+	record.State = core.SessionStateRunning
+	dtOK(t, SaveSessionTo(path, &record))
+	w := committedTestWriter(t, path).writer
+	dtOK(t, dtWrite(w, "move session", func(*Connection) error {
+		return SetSessionsWorkspaceAt(path, []string{record.ID}, a.ID)
+	}))
+	checkCommittedWorkspaceListing(t, w, path)
+	duplicate := dtMust(DatabaseWriterExecute(w, "get existing workspace", func(*Connection) (core.WorkspaceRecord, error) {
+		return CreateOrGetWorkspaceAt(path, "A")
+	}))
+	checkCommittedWorkspaceListing(t, w, path)
+	dtEqual(t, duplicate.ID, a.ID)
+}
+
+func TestCommittedWorkspaceListingSessionStop(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("stopping", "project")
+	record.State = core.SessionStateRunning
+	dtOK(t, SaveSessionTo(path, &record))
+	w := committedTestWriter(t, path).writer
+	record.State = core.SessionStateStopped
+	dtOK(t, dtWrite(w, "stop session", func(*Connection) error {
+		return SaveSessionTo(path, &record)
+	}))
+	checkCommittedWorkspaceListing(t, w, path)
+}
+
+func TestCommittedWorkspaceListingRetiredSessionRemoval(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	committedSaveSessions(t, path, "retired")
+	db := schemaTestWriter(t, path)
+	dtExec(t, db, "UPDATE sessions SET harness_kind='retired-harness'")
+	dtExec(t, db, "UPDATE environments SET phase='reclaimed'")
+	w := committedTestWriter(t, path).writer
+	// Neither snapshot has a typed session, but the last stored row kept default visible.
+	dtTrue(t, dtMust(DatabaseWriterExecute(w, "remove retired session", func(c *Connection) (bool, error) {
+		return retiredRemoveSessionWith(c, path, "retired")
+	})))
+	checkCommittedWorkspaceListing(t, w, path)
+}
+
 func TestCommittedWorkspaceListingPublishesMutations(t *testing.T) {
 	path := dtDatabase(t, "store.sqlite3")
 	w := committedTestWriter(t, path).writer
-	check := func() *CommittedState {
-		t.Helper()
-		got := committedSnapshot(t, w)
-		if want := dtMust(ListWorkspacesListingFrom(path)); !reflect.DeepEqual(got.Workspaces, want) {
-			t.Fatalf("published listing = %+v, stored = %+v", got.Workspaces, want)
-		}
-		return got
-	}
 	ws := dtMust(DatabaseWriterExecute(w, "create workspace", func(*Connection) (core.WorkspaceRecord, error) {
 		return CreateWorkspaceAt(path, "First")
 	}))
-	created := check()
+	created := checkCommittedWorkspaceListing(t, w, path)
 	dtOK(t, dtWrite(w, "rename workspace", func(*Connection) error {
 		return RenameWorkspaceAt(path, ws.ID, "Second")
 	}))
-	check()
+	checkCommittedWorkspaceListing(t, w, path)
 	// Make touch observable even when both calls land in the same millisecond.
 	dtOK(t, dtWrite(w, "backdate workspace", func(c *Connection) error {
 		_, err := c.Exec("UPDATE workspaces SET last_opened_at = '2000-01-01T00:00:00Z' WHERE workspace_id = ?", ws.ID)
 		return err
 	}))
-	backdated := check()
+	backdated := checkCommittedWorkspaceListing(t, w, path)
 	dtOK(t, dtWrite(w, "touch workspace", func(*Connection) error {
 		return TouchWorkspaceAt(path, ws.ID)
 	}))
-	touched := check()
+	touched := checkCommittedWorkspaceListing(t, w, path)
 	dtOK(t, dtWrite(w, "close workspace", func(*Connection) error {
 		return CloseWorkspaceAt(path, ws.ID)
 	}))
-	check()
+	checkCommittedWorkspaceListing(t, w, path)
 	if created.Workspaces.Workspaces[0].Name != "First" || backdated.Workspaces.Workspaces[0].LastOpenedAt == touched.Workspaces.Workspaces[0].LastOpenedAt {
 		t.Fatal("a later mutation changed a previously published workspace")
 	}
