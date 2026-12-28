@@ -1890,8 +1890,6 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 }
 
-// The owner supplies a canonical root. Resolve only the shared ancestor:
-// a link inside the staged profile layout can lead to a personal login.
 func clearUnusedClaudeLogin(root string, launch *core.WorkerLaunchConfig) error {
 	target := core.ThisMachineOS()
 	if launch.Harness != core.HarnessKindClaude || launch.HarnessHome == "" || launch.LaunchCredentials(target) == core.LaunchNativeLogin {
@@ -1914,34 +1912,53 @@ func clearUnusedClaudeLogin(root string, launch *core.WorkerLaunchConfig) error 
 		anchor, expected = filepath.Dir(anchor), filepath.Dir(workers)
 		parts = []string{"profiles", id}
 	}
-	dir, err := core.Canonicalize(anchor)
-	if errors.Is(err, os.ErrNotExist) {
+	err = removeStagedLogin(expected, anchor, parts, launch.Harness.CredentialFileName())
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	return err
+}
+
+// Ancestor links are allowed when both paths name the same directory.
+// Below it, keep removal bound to the directories we checked, even if a
+// profile is replaced with a link to the user's personal home.
+func removeStagedLogin(expected, anchor string, parts []string, filename string) error {
+	parent, err := os.OpenRoot(expected)
 	if err != nil {
 		return err
 	}
-	if !core.HostPathEqual(dir, expected) {
+	defer parent.Close() //nolint:errcheck // read-only directory handle
+	actual, err := os.OpenRoot(anchor)
+	if err != nil {
+		return err
+	}
+	defer actual.Close() //nolint:errcheck // read-only directory handle
+	want, err := parent.Stat(".")
+	if err != nil {
+		return err
+	}
+	got, err := actual.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(want, got) {
 		return nil
 	}
 	for _, part := range parts {
-		dir = filepath.Join(dir, part)
-		info, err := os.Lstat(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
+		info, err := parent.Lstat(part)
 		if err != nil {
 			return err
 		}
 		if !info.IsDir() || core.ModeIsLink(info.Mode()) {
 			return nil
 		}
+		parent, err = core.OpenCheckedDirectory(parent, part, info)
+		if err != nil {
+			return err
+		}
+		defer parent.Close() //nolint:errcheck // read-only directory handle
 	}
-	err = os.Remove(filepath.Join(dir, launch.Harness.CredentialFileName()))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return parent.Remove(filename)
 }
 
 func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) (runErr error) {

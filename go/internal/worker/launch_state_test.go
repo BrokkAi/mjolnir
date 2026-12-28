@@ -766,6 +766,8 @@ func TestClaudeOnlyClearsOwnedCloudLogin(t *testing.T) {
 		{"target cloud", nil, "owned", true},
 		{"bare profile resolved from cwd", nil, "relative", false},
 		{"linked common ancestor", nil, "ancestor", true},
+		{"owned bare profile through linked common ancestor", nil, "bare-ancestor", true},
+		{"profile linked within worker root", nil, "internal-link", false},
 		{"absolute container", nil, "container", true},
 		{"relative remote", nil, "remote", true},
 		{"linked profiles parent", nil, "parent", false},
@@ -799,9 +801,9 @@ func TestClaudeOnlyClearsOwnedCloudLogin(t *testing.T) {
 			personalLogin := writeLogin(personal)
 			var login string
 			switch tc.kind {
-			case "ancestor", "container", "remote", "parent", "sibling", "wrong", "layout", "invalid", "traversal":
+			case "ancestor", "bare-ancestor", "container", "remote", "parent", "sibling", "wrong", "layout", "invalid", "traversal":
 				base := filepath.Join(filepath.Dir(personal), "var", "lib", "hel")
-				if tc.kind == "ancestor" {
+				if tc.kind == "ancestor" || tc.kind == "bare-ancestor" {
 					dir := filepath.Dir(personal)
 					runtimeRelayMust(t, core.InstallDirectoryLink(t.TempDir(), filepath.Join(dir, "var")))
 				}
@@ -837,11 +839,20 @@ func TestClaudeOnlyClearsOwnedCloudLogin(t *testing.T) {
 					if err := core.InstallDirectoryLink(personal, home); err != nil {
 						t.Fatal(err)
 					}
+				case "bare-ancestor":
+					home = filepath.Join(root, "profile")
+					login = writeLogin(home)
 				case "traversal":
 					login = writeLogin(home)
 					home = profiles + filepath.FromSlash("/"+id+"/../"+id)
 				default:
 					login = writeLogin(home)
+				}
+			case "internal-link":
+				other := filepath.Join(root, "other")
+				login = writeLogin(other)
+				if err := core.InstallDirectoryLink(other, home); err != nil {
+					t.Fatal(err)
 				}
 			case "personal":
 				home = personal
@@ -855,6 +866,10 @@ func TestClaudeOnlyClearsOwnedCloudLogin(t *testing.T) {
 					home = "profile"
 				}
 			}
+			unrelated := filepath.Join(home, "unrelated.txt")
+			if err := os.WriteFile(unrelated, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			owner, err := WorkerRootOwnerAcquire(root)
 			runtimeRelayMust(t, err)
 			defer owner.Release()
@@ -865,6 +880,9 @@ func TestClaudeOnlyClearsOwnedCloudLogin(t *testing.T) {
 			runtimeRelayMust(t, clearUnusedClaudeLogin(owner.Root(), &launch))
 			if data, err := os.ReadFile(personalLogin); err != nil || string(data) != "native" {
 				t.Errorf("personal login = %q, %v", data, err)
+			}
+			if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep" {
+				t.Errorf("unrelated file = %q, %v", data, err)
 			}
 			if login == "" {
 				return
