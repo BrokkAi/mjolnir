@@ -347,16 +347,11 @@ func (d *DashboardState) reconcileResumeWizard() {
 	if profileGone {
 		mode.profileStepSkipped = false
 	}
-	// A check still running would launch the choice that is gone.
-	d.EndResumePreflight()
 	mode.choiceReplaced = true
 	if checking {
 		mode.step = WizardStepReview
 	}
-	mode.noteDestinationChange()
-	if mode.moving && profileGone {
-		mode.picker.profileSelectionRequest = nil
-	}
+	mode.noteDestinationChange(d)
 	if !mode.moving && profileGone && len(profiles) > 0 {
 		mode.picker.setProfileChoice(profileChoiceProfile(profiles[0]))
 	}
@@ -475,13 +470,16 @@ func (d *DashboardState) reconcileNewWizard(before wizardChoices) {
 		wizard.clearProjectErrors()
 		d.prepareWizardTarget(wizard)
 	}
-	projectGone := false
+	var projectGone, projectChanged bool
 	if wizard.goDirectory == "" {
 		projectGone = d.reseatMissingProject(wizard, before.projects)
-	} else if !reflect.DeepEqual(before.bundles, d.config.Get().Bundles) {
+		// A project can point at a different checkout under the same ID.
+		projectChanged = !core.IsBareProjectTarget(config.Targets[wizard.target]) &&
+			!reflect.DeepEqual(before.bundles[projectID], config.Bundles[projectID])
+	} else if !reflect.DeepEqual(before.bundles, config.Bundles) {
 		d.invalidateNewRemotePreflight(wizard)
 	}
-	changed := profileGone || resolvedStale || targetGone || projectGone
+	changed := profileGone || resolvedStale || targetGone || projectGone || projectChanged
 	if changed {
 		// A new-session draft in Launching has only skipped its review:
 		// creation is submitted by closing the wizard, so no launch has been
@@ -573,12 +571,22 @@ func (s *SetupDialog) updatePrevious(update func(Mode) Mode) {
 
 // visitModes walks from the screen down until visit accepts a mode. The
 // replacement it returns goes back in the same place in the stack.
-func visitModes(mode Mode, visit func(Mode) (Mode, bool)) Mode {
+// A read-only lookup passes nil for dashboard.
+func visitModes(mode Mode, dashboard *DashboardState, visit func(Mode) (Mode, bool)) Mode {
 	if next, found := visit(mode); found {
 		return next
 	}
 	if overlay, ok := mode.(modeOverlay); ok {
-		overlay.updatePrevious(func(previous Mode) Mode { return visitModes(previous, visit) })
+		overlay.updatePrevious(func(previous Mode) Mode {
+			next := visitModes(previous, dashboard, visit)
+			// A prompt about one launch cannot follow a changed draft.
+			// Unwind past it, retaining any unrelated dialogs above it.
+			if c, ok := overlay.(ModeConfirm); ok && dashboard != nil && c.preflightGeneration != nil &&
+				*c.preflightGeneration != dashboard.SessionPreflightGeneration() {
+				mode = next
+			}
+			return next
+		})
 	}
 	return mode
 }
@@ -592,7 +600,7 @@ func (d *DashboardState) underOverlays(run func()) {
 // inMode runs on the topmost matching mode. Use it when a background result
 // may close or replace the dialog that waits for it.
 func (d *DashboardState) inMode(match func(Mode) bool, run func()) (found bool) {
-	d.mode = visitModes(d.mode, func(mode Mode) (Mode, bool) {
+	d.mode = visitModes(d.mode, d, func(mode Mode) (Mode, bool) {
 		if !match(mode) {
 			return mode, false
 		}
@@ -606,7 +614,7 @@ func (d *DashboardState) inMode(match func(Mode) bool, run func()) (found bool) 
 
 // openMode finds a dialog for a result that only changes its contents.
 func openMode[M Mode](mode Mode) (dialog M, found bool) {
-	visitModes(mode, func(current Mode) (Mode, bool) {
+	visitModes(mode, nil, func(current Mode) (Mode, bool) {
 		dialog, found = current.(M)
 		return current, found
 	})

@@ -69,3 +69,105 @@ func TestSettingsOverlayDeliversResumeFailure(t *testing.T) {
 		t.Errorf("expected original Resume after closing Settings, got %T", d.mode)
 	}
 }
+
+func TestRemoteRepairUnderSettings(t *testing.T) {
+	for _, dialog := range []string{"confirmation", "failure"} {
+		for _, change := range []string{"unchanged", "target replaced", "project removed", "project edited", "no targets"} {
+			t.Run(dialog+"/"+change, func(t *testing.T) {
+				configuration := config()
+				configuration.Targets["podman"] = containerTarget("alpha", "image")
+				d := attachedWizards(t, configuration)["new session"]
+				draft := newWizard(d)
+				if check, _ := d.TakePrerequisiteCheck(); !isValidateSessionMounts(check) {
+					t.Fatalf("launch check %s", wzDebug(check))
+				}
+				generation := d.SessionPreflightGeneration()
+				d.BeginRemoteSessionPreflight(generation)
+				openSettingsFromLaunchFailure(t, d)
+				retry := DashboardActionPreflightCreateSession{Launch: d.createSessionActionWithoutClosing(draft)}
+				failure := "Git tracking needs repair"
+				d.ApplyRemoteSessionPreflight(generation, nil, nil, &failure)
+				if dialog == "confirmation" {
+					d.ShowRemoteRepairConfirmation("hel", []core.LocalRemoteRepair{dialogsTestRepair()}, retry)
+				} else {
+					d.ShowLaunchFailure("no remote", retry)
+				}
+				changed := configuration
+				switch change {
+				case "target replaced", "no targets":
+					changed = config()
+					delete(changed.Targets, "podman")
+					if change == "target replaced" {
+						changed.Targets["spare"] = containerTarget("", "image")
+					}
+				case "project removed":
+					changed = wzConfigWithoutBundle(&configuration, "hel")
+				case "project edited":
+					changed.Bundles = config().Bundles
+					changed.Bundles["hel"].Repositories[0].Github = new("someone/else")
+				}
+				d.SetConfig(changed)
+				if !isMode[ModeSetup](d.mode) {
+					t.Fatalf("lost Settings, got %T", d.mode)
+				}
+				if action := d.HandleKey(key(tea.KeyEscape)); !wizardActionIsNone(action) {
+					t.Fatalf("closing Settings dispatched %T", action)
+				}
+				if change == "unchanged" {
+					mode, ok := d.mode.(ModeConfirm)
+					if !ok || !d.LaunchCheckCurrent(generation) {
+						t.Fatalf("lost repair dialog or check, got %T", d.mode)
+					}
+					if dialog == "confirmation" {
+						if _, ok := mode.confirmation.(ConfirmationRepairRepositoryRemotes); !ok {
+							t.Fatalf("got %T", mode.confirmation)
+						}
+					} else if _, ok := mode.confirmation.(ConfirmationLaunchFailed); !ok {
+						t.Fatalf("got %T", mode.confirmation)
+					}
+					return
+				}
+				if d.LaunchCheckCurrent(generation) {
+					t.Error("obsolete launch check survived")
+				}
+				if change == "no targets" {
+					if d.ModalOpen() {
+						t.Fatalf("want dashboard, got %T", d.mode)
+					}
+					return
+				}
+				if mode, ok := d.mode.(ModeNew); !ok || mode.NewWizard != draft {
+					t.Fatalf("want original New draft, got %T", d.mode)
+				}
+				switch change {
+				case "target replaced":
+					if draft.Step() != WizardStepTarget || draft.TargetID(d) != "spare" {
+						t.Fatal("expected replacement target")
+					}
+				case "project removed":
+					if draft.Step() != WizardStepBundle || draft.bundle != "" {
+						t.Fatal("expected project selection without the removed project")
+					}
+				case "project edited":
+					if draft.Step() != WizardStepReview || draft.remotePreflightError != nil {
+						t.Fatal("expected a fresh check of the edited project")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRawConversionUnderSettings(t *testing.T) {
+	d := dashboardWithSession(stoppedSession())
+	launch := resumeLaunch(t, pressResume(t, d))
+	draft := resumeWizard(d)
+	openSettingsFromLaunchFailure(t, d)
+	d.ShowRawConversionConfirmation(launch, resumeReceipt(), rawConversionPreview())
+	changed := config()
+	changed.Targets["podman"] = containerTarget("elsewhere", "image")
+	d.SetupSaved(d.mode.(ModeSetup).generation, changed, false, nil)
+	if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != draft || draft.step != WizardStepTarget {
+		t.Fatalf("stale conversion after target change: got %T at step %v", d.mode, draft.step)
+	}
+}

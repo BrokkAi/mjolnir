@@ -61,7 +61,7 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 			d.ShowRemoteRepairConfirmation("hel", []core.LocalRemoteRepair{dialogsTestRepair()}, DashboardActionPreflightCreateSession{})
 		}},
 		"new: tracking repair failed": {checking("new session"), func(d *DashboardState) {
-			d.ShowRemoteRepairFailure("no remote", DashboardActionPreflightCreateSession{})
+			d.ShowLaunchFailure("no remote", DashboardActionPreflightCreateSession{})
 		}},
 		"new: directory failed": {checking("new session"), func(d *DashboardState) {
 			d.ApplySessionMountPreflightFailure("/opt/cache", "missing")

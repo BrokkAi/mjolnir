@@ -9536,6 +9536,12 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 			if !ok || !redraw.Request.HasAdditionalMounts {
 				t.Fatalf("redraw %#v", action)
 			}
+			checkDraft := func() {
+				t.Helper()
+				if w.step != WizardStepProfile || w.SelectionPending() || w.destinationProfile() != "codex-2" || w.ProfileAdvanceEnabled(d) || len(w.mounts.mounts) != 1 {
+					t.Fatalf("lost unavailable choice or draft: step %v picker %+v", w.step, w.picker)
+				}
+			}
 			if name == "covered" {
 				d.ShowLaunchFailure("failed", nil)
 				// A reviewer can only move to its own harness. The state update
@@ -9549,8 +9555,8 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 				state.Subagents.Insert(session.ID, relation)
 				state.EnvironmentOwners.Insert(session.ID, session.ID)
 				d.SetState(state)
-				if !w.drawCurrent(d, w.picker.profileSelectionRequest) || w.picker.providerOffered(d, redraw.Request.Provider) {
-					t.Fatal("expected current draw for missing provider")
+				if w.picker.providerOffered(d, redraw.Request.Provider) {
+					t.Fatal("OpenAI still offered to reviewer")
 				}
 			} else {
 				cfg := *d.config.Get()
@@ -9559,18 +9565,25 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 				delete(cfg.Profiles, "codex-2")
 				d.SetConfig(cfg)
 			}
+			checkDraft()
 			wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-1", nil), DashboardActionNone{})
 			if name == "covered" {
+				if _, ok := d.mode.(ModeConfirm); !ok {
+					t.Fatal("late draw dismissed launch failure")
+				}
+				checkDraft()
 				d.HandleKey(key(tea.KeyEsc))
 			}
-			if resumeWizard(d) != w || w.step != WizardStepProfile || w.SelectionPending() || w.destinationProfile() != "codex-2" || w.ProfileAdvanceEnabled(d) || len(w.mounts.mounts) != 1 {
-				t.Fatalf("lost unavailable choice or draft: step %v picker %+v", w.step, w.picker)
+			if resumeWizard(d) != w {
+				t.Fatal("replaced move wizard")
 			}
-			for range 2 {
+			checkDraft()
+			for _, profile := range []string{"codex-1", "codex-2"} {
 				if a, again := d.TakePrerequisiteCheck(); again {
 					t.Fatalf("unexpected action %#v", a)
 				}
-				wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-2", nil), DashboardActionNone{})
+				wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, profile, nil), DashboardActionNone{})
+				checkDraft()
 			}
 		})
 	}

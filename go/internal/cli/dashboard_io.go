@@ -1517,7 +1517,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				failure := tui.PrerequisiteFailure(update.err)
 				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, nil, &failure)
 			}
-			c.dashboard.ShowRemoteRepairFailure(client.FailureText(update.err), update.retry)
+			c.dashboard.ShowLaunchFailure(client.FailureText(update.err), update.retry)
 			return
 		}
 		if preflight, ok := update.retry.(tui.DashboardActionPreflightCreateSession); ok {

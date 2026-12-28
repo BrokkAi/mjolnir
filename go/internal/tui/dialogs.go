@@ -630,6 +630,8 @@ const (
 // state.
 type ConfirmDialog struct {
 	confirmation Confirmation
+	// Only prompts that can launch the draft beneath them expire with it.
+	preflightGeneration *uint64
 	// sessionName is the name the Sessions list shows for the session the
 	// confirmation is about. The body names the session by it, and falls back
 	// to the id when it is nil.
@@ -1433,9 +1435,10 @@ func (d *DashboardState) ShowFinalSessionLaunchFailure(message string) {
 
 func (d *DashboardState) showLaunchFailure(failure ConfirmationLaunchFailed) {
 	d.SetFailureNotice(l10n.T("The session could not start."))
-	failure.Previous = d.mode
-	dialog := newConfirmDialog(failure)
-	d.mode = ModeConfirm{&dialog}
+	d.openForRetry(failure.Retry, func(previous Mode) Confirmation {
+		failure.Previous = previous
+		return failure
+	})
 }
 
 // ShowImportFailure reports a failed import in a dialog that stays until
@@ -1454,29 +1457,26 @@ func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs [
 		Repairs:  slices.Clone(repairs),
 		Retry:    retry,
 	}
-	d.openForRetry(retry, func() {
-		dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: d.mode})
-		d.mode = ModeConfirm{&dialog}
+	d.openForRetry(retry, func(previous Mode) Confirmation {
+		return ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: previous}
 	})
 }
 
-// ShowRemoteRepairFailure reports a repair that failed. retry checks or
-// launches the session again.
-func (d *DashboardState) ShowRemoteRepairFailure(message string, retry DashboardAction) {
-	d.openForRetry(retry, func() { d.ShowLaunchFailure(message, retry) })
+// A submitted launch has no wizard left. Its prompt goes on top and
+// survives changes to any draft the person has opened since.
+func (d *DashboardState) openForRetry(retry DashboardAction, prompt func(Mode) Confirmation) {
+	if _, check := retry.(DashboardActionPreflightCreateSession); check {
+		d.underOverlays(func() { d.confirmPreflight(prompt(d.mode)) })
+		return
+	}
+	dialog := newConfirmDialog(prompt(d.mode))
+	d.mode = ModeConfirm{&dialog}
 }
 
-// openForRetry runs open, which opens a dialog about the launch that retry
-// repeats, where that launch waits. A wizard's check waits in the wizard, so
-// its dialog opens there, beneath the confirmations over it. A launch already
-// submitted has no screen, so its dialog opens on top: beneath a confirmation,
-// a button that does not return, such as discarding Settings, would lose it.
-func (d *DashboardState) openForRetry(retry DashboardAction, open func()) {
-	if _, check := retry.(DashboardActionPreflightCreateSession); check {
-		d.underOverlays(open)
-	} else {
-		open()
-	}
+func (d *DashboardState) confirmPreflight(prompt Confirmation) {
+	dialog := newConfirmDialog(prompt)
+	dialog.preflightGeneration = new(d.SessionPreflightGeneration())
+	d.mode = ModeConfirm{&dialog}
 }
 
 // ShowCloseFailure shows the recovery choices after a checkpointed close
@@ -1600,13 +1600,12 @@ func (d *DashboardState) ShowRawConversionConfirmation(launch DashboardAction, r
 		// generation on ends the check, so any other result sent under it is
 		// dropped instead of opening a second confirmation over this one.
 		d.invalidateSessionPreflight()
-		dialog := newConfirmDialog(ConfirmationConvertRawCheckout{
+		d.confirmPreflight(ConfirmationConvertRawCheckout{
 			Launch:   launch,
 			Receipt:  receipt,
 			Preview:  preview,
 			Previous: d.mode,
 		})
-		d.mode = ModeConfirm{&dialog}
 	})
 }
 
