@@ -925,6 +925,17 @@ func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID str
 	}
 }
 
+// Create and Move validate disk settings ahead of the delegation policy.
+// Publish the change so the policy can adopt it before the next request.
+func (r *RuntimeState) reloadAfterStaleConfiguration(ctx context.Context, err error) {
+	if !profilecatalog.IsStaleConfiguration(err) {
+		return
+	}
+	if reloadErr := r.ReloadController(ctx); reloadErr != nil {
+		slog.Warn("could not reload changed profiles, the next stale request will retry", "error", reloadErr)
+	}
+}
+
 func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
@@ -1001,6 +1012,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	downgraded := false
 	var delegationNotice *l10n.Message
 	if validation != nil {
+		r.reloadAfterStaleConfiguration(ctx, validation)
 		refusal, refused := core.RefusalOf(validation)
 		code, coded := refusal.Code()
 		if (explicitPolicy && !downgradeDelegation) || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {

@@ -400,6 +400,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits, r.accountHolds())
 	})
 	if err != nil {
+		r.reloadAfterStaleConfiguration(ctx, err)
 		return core.MovePreparation{}, err
 	}
 	if preparation.ContainerUpgrade != nil {

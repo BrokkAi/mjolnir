@@ -3342,6 +3342,7 @@
     "Producer idempotency key. Omit it to generate a unique key": "Clave de idempotencia del productor. Omítela para generar una clave única",
     "Profile": "Perfil",
     "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": "El perfil %s (%s) no admite la delegación de Mjolnir. Se usará el modo de subagentes %s para esta sesión.",
+    "Profile %s changed while this request was running. Try again.": "El perfil %s cambió durante la solicitud. Vuelve a intentarlo.",
     "Profile %s is no longer configured, so this session uses profile %s.": "El perfil %s ya no está configurado, por lo que esta sesión usa el perfil %s.",
     "Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.": "El proveedor %[2]s del perfil %[1]s no puede iniciar una sesión ahora (%[3]s), por lo que esta sesión usa el perfil %[4]s.",
     "Profile %s: %s": "Perfil %s: %s",

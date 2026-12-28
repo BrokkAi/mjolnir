@@ -15097,6 +15097,11 @@
         "internal/daemon/daemon_session_move.go"
       ]
     },
+    "Profile %s changed while this request was running. Try again.": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
     "Profile %s is no longer configured, so this session uses profile %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
