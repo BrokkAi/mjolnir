@@ -3495,3 +3495,17 @@ func TestEc2TerminatedResumeDespiteConnectedWorkers(t *testing.T) {
 		t.Fatalf("legacy borrower after commit: %+v", got)
 	}
 }
+
+func requirePrivateCacheWarning(t *testing.T, state *RuntimeState, sessionID, diagnostic string) {
+	t.Helper()
+	state.notices.With(func(entries *[]surfaceNotice) {
+		if len(*entries) != 1 {
+			t.Errorf("want one private cache warning, got %+v", *entries)
+			return
+		}
+		entry := (*entries)[0]
+		if entry.notice.SessionID != sessionID || !strings.Contains(entry.notice.Text, diagnostic) || entry.publicText != nil {
+			t.Errorf("want a private warning for %s containing %q, got %+v", sessionID, diagnostic, entry)
+		}
+	})
+}

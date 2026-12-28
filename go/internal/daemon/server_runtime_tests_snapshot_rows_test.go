@@ -10,6 +10,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -323,4 +325,28 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	runtimeArg.Moves.Remove("idle")
 	snapshot = publishFixture(t, &publisher, &controllerArg, &runtimeArg)
 	checkPush("idle", wiretypes.SessionOfferReady)
+}
+
+func TestBrowserOperationOmitsPrivateLifecycleNotice(t *testing.T) {
+	const diagnostic = "private-cache-diagnostic"
+	view := wiretypes.RuntimeLifecycleView{OperationID: "resume", SessionID: "one", Kind: wiretypes.RuntimeLifecycleKindResume, Notice: new(diagnostic)}
+	operation := viewerOperation(&view)
+	session := server.ViewerSession{ID: view.SessionID, Operation: &operation}
+	for _, detail := range []bool{false, true} {
+		session.Verdict.LiveDashboard = detail
+		session.Capabilities.Open = detail
+		wire, err := server.WireRowOf(&session, l10n.Localizer{})
+		requireNoError(t, err)
+		raw, _ := wire.Row.Get("operation")
+		op, ok := raw.(jsonvalue.Object)
+		if !ok {
+			t.Fatalf("missing operation in browser row: %v", raw)
+		}
+		if notice, found := op.Get("notice"); found {
+			t.Errorf("detail=%v leaked private lifecycle notice %v", detail, notice)
+		}
+	}
+	if view.Notice == nil || *view.Notice != diagnostic {
+		t.Fatal("browser projection changed the terminal's lifecycle notice")
+	}
 }

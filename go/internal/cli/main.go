@@ -3433,12 +3433,6 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	return setup.CatalogsRead{Value: catalogs}
 }
 
-type doctorSmokeExecutor struct{ core.ProcessExecutor }
-
-func (doctorSmokeExecutor) NotifyNotice(notice string) {
-	emitTerminalNotice(notice)
-}
-
 // doctor runs `mj doctor`'s prerequisite checks and reports them.
 func doctor(ctx context.Context, args doctorArgs) error {
 	if args.json {
@@ -3447,7 +3441,9 @@ func doctor(ctx context.Context, args doctorArgs) error {
 	var executor core.CommandExecutor
 	if args.smoke {
 		// A multi-gigabyte image pull can legitimately outlast the probe timeout.
-		executor = doctorSmokeExecutor{}
+		smoke := core.ProcessExecutor{}
+		smoke.OnNotice = emitTerminalNotice
+		executor = smoke
 	} else {
 		executor = setup.ProbeExecutor()
 	}

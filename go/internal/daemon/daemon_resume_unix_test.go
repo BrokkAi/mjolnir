@@ -5,12 +5,15 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -287,4 +290,51 @@ func TestUnparkRunningSessionWithHeldProfile(t *testing.T) {
 	if got := resumeDurableRecord(t, record.ID); got.State != core.SessionStateRunning {
 		t.Fatalf("Unpark left running session %s", got.State)
 	}
+}
+
+func TestRetainedMoveCleanupReportsPrivateCacheFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	root := t.TempDir()
+	const diagnostic = "private-cache-diagnostic"
+	core.InstallScriptOnlyFake(root, "mbx", `[ "$1" = --version ] && exit 0
+echo `+diagnostic+` >&2
+exit 1
+`)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(buildcache.EnableForTest())
+	state := testRuntimeState(t)
+	source := runtimeTestSession("moved-session", core.DefaultWorkspaceID, core.SessionStateStopped)
+	source.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "old", source.ID)}
+	clone := filepath.Join(root, ".mj", "clones", source.ID)
+	requireNoError(t, os.MkdirAll(clone, 0700))
+	source.ProjectDirectory = &clone
+	source.ManagedWorktree = &core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: root, SourceRepository: root, WorktreeRoot: clone, Branch: "main", Target: core.ManagedWorktreeTargetLocal{}}
+	requireNoError(t, store.SaveSession(&source))
+	env, err := store.SessionEnvironment(source.ID)
+	requireNoError(t, err)
+	if env == nil {
+		t.Fatal("missing source environment")
+	}
+	// Retain the old environment while binding the session to its destination.
+	body, err := json.Marshal(source)
+	requireNoError(t, err)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	op := "old-move"
+	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES (?,?,?,'[]','now',?)", op, source.ID, string(body), env.ID)
+	requireNoError(t, err)
+	_, err = db.Exec("DELETE FROM environment_bindings WHERE session_id=?", source.ID)
+	requireNoError(t, err)
+	current := runtimeTestSession(source.ID, core.DefaultWorkspaceID, core.SessionStateRunning)
+	current.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "new", source.ID)}
+	requireNoError(t, store.SaveResumedSession(&current, nil))
+	remaining, err := state.TerminalMoveSources(t.Context(), source.ID, client.MoveSourcesRequest{CleanupOperationID: &op})
+	requireNoError(t, err)
+	if len(remaining) != 0 {
+		t.Fatal("source still retained")
+	}
+	requirePrivateCacheWarning(t, state, source.ID, diagnostic)
 }

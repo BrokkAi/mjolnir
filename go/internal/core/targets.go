@@ -1690,12 +1690,20 @@ func ExecuteCommandToFile(executor CommandExecutor, command *CommandSpec, output
 
 // CommandExecutorDefaults provides the Rust trait's default methods that do
 // not call back into the implementer. Embed it in an executor.
-type CommandExecutorDefaults struct{}
+type CommandExecutorDefaults struct {
+	// OnNotice forwards decisions to the operation that owns this executor.
+	OnNotice func(string)
+}
+
+func (d CommandExecutorDefaults) NotifyNotice(notice string) {
+	if d.OnNotice != nil {
+		d.OnNotice(notice)
+	}
+}
 
 func (CommandExecutorDefaults) CancellationRequested() bool                            { return false }
 func (CommandExecutorDefaults) StageStarted(ProvisionStage)                            {}
 func (CommandExecutorDefaults) StageFinished(ProvisionStage)                           {}
-func (CommandExecutorDefaults) NotifyNotice(string)                                    {}
 func (CommandExecutorDefaults) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
 func (CommandExecutorDefaults) ReserveMoveDestination()                                {}
 func (CommandExecutorDefaults) BeginResumableWork() error                              { return nil }

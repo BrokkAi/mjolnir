@@ -127,6 +127,7 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 }
 
 // Turn one lifecycle operation into the projection a phone follows.
+// Leave out lifecycle notices, which can contain private paths and stderr.
 func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperation {
 	var kind server.ViewerOperationKind
 	switch view.Kind {
@@ -165,7 +166,6 @@ func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperatio
 		Kind:                  kind,
 		StartedAtEpochSeconds: view.StartedAtEpochSeconds,
 		Stages:                stages,
-		Notice:                clonedPointer(view.Notice),
 		Cancellable:           view.Cancellable,
 	}
 }

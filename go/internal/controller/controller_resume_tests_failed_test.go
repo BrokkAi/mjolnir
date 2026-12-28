@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -676,6 +677,20 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	_, err := store.PublishTestGeneration(sessionID, 1, 0, "bad", mirrorJSON, false)
 	requireNoError(t, err)
 
+	// The local mbx release runs through a POSIX shell.
+	var recorder noticeRecorder
+	executor.notice = recorder.NotifyNotice
+	if runtime.GOOS != "windows" {
+		bin := t.TempDir()
+		core.InstallScriptOnlyFake(bin, "mbx", `#!/bin/sh
+[ "$1" = --version ] && exit 0
+echo "rollback cache failure" >&2
+exit 1
+`)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Cleanup(buildcache.EnableForTest())
+	}
+
 	err = store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {
 		_, err := controller.ResumeSessionControlled(
 			ctx,
@@ -691,7 +706,7 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 		t.Fatal("a resume that stopped after recreating the checkout succeeded")
 	}
 
-	if !strings.Contains(alternateErrorText(err), "stop after recreating the checkout") {
+	if got := alternateErrorText(err); !strings.Contains(got, "stop after recreating the checkout") || strings.Contains(got, "rollback cache failure") {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
 	if _, err := os.Stat(worktree.WorktreeRoot); err == nil {
@@ -705,6 +720,17 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	requireNoError(t, err)
 	if !output.Status.Success() {
 		t.Fatalf("resume rollback must retain the branch: %s", core.LossyUTF8(output.Stderr))
+	}
+	if runtime.GOOS != "windows" {
+		failures := buildcache.RecentReleaseFailures()
+		if len(failures) != 1 || !strings.Contains(failures[0].Error, "rollback cache failure") {
+			t.Fatalf("expected failed mbx cleanup, got %+v", failures)
+		}
+		if !slices.ContainsFunc(recorder.notices, func(n string) bool {
+			return strings.Contains(n, "rollback cache failure") && strings.Contains(n, "mj doctor")
+		}) {
+			t.Fatalf("Resume lost the mbx cleanup warning: notices = %q", recorder.notices)
+		}
 	}
 }
 
@@ -802,7 +828,7 @@ func TestReplacementShutdownRollbackPreservesDurableSource(t *testing.T) {
 		requireNoError(t, store.SaveResumedSession(&current, nil))
 		c, err := ControllerLoad()
 		requireNoError(t, err)
-		failure, err := c.RollbackFailedResume(t.Context(), previous.ID, &previous, nil, false, errors.New("upload interrupted"), preserve)
+		failure, err := c.RollbackFailedResume(t.Context(), previous.ID, &previous, nil, false, errors.New("upload interrupted"), preserve, nil)
 		requireNoError(t, err)
 		got, err := store.ReadDurableSessionRecord(previous.ID)
 		requireNoError(t, err)

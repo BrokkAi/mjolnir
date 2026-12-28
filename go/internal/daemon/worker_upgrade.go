@@ -46,9 +46,10 @@ const workerUpgradeTimeout time.Duration = 15 * 60 * time.Second
 
 // One session view, reduced to what the upgrade decision reads.
 type WorkerUpgradeObservation struct {
-	runtime *RuntimeState
-	Session core.SessionRecord
-	Config  core.SharedSnapshot[core.Config]
+	runtime  *RuntimeState
+	skipPark bool
+	Session  core.SessionRecord
+	Config   core.SharedSnapshot[core.Config]
 	// Worker-input compatibility identity reported in hello, or `None` when
 	// it is too old to report one. `None` counts as outdated.
 	WorkerBuild *string
@@ -231,9 +232,7 @@ func superviseWorkerUpgrades(attemptUpgrade workerUpgradeAttempt, gate *core.Rec
 			}
 			inFlight++
 			policy.inFlight = true
-			if policy.parkRefused {
-				observation.runtime = nil
-			}
+			observation.skipPark = policy.parkRefused
 			// The supervisor reads until every attempt has finished.
 			go func() { events <- runWorkerUpgradeAttempt(attemptUpgrade, observation, attempt) }()
 		case upgradeAttemptFinished:
@@ -315,7 +314,10 @@ func attemptWorkerUpgrade(sessionManager sessionruntime.SessionManagerControl) w
 			State:  state,
 		}
 		executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithDeadline(workerUpgradeTimeout)
-		if observation.runtime != nil && !observation.Unverified && !controller.WorkerRunsInstalledBuild(observation.WorkerBuild, core.WorkerBuildID()) {
+		if observation.runtime != nil {
+			executor.OnNotice = observation.runtime.sessionNotices(sessionID)
+		}
+		if observation.runtime != nil && !observation.skipPark && !observation.Unverified && !controller.WorkerRunsInstalledBuild(observation.WorkerBuild, core.WorkerBuildID()) {
 			park := observation.runtime.offerReplacementPark(context.Background(), &upgradeController, sessionID, session.Target, controller.IdleParkInsteadOfUpgrade, executor)
 			if attempt.Cancelled() {
 				// What needs the session now decides about it: a check that was

@@ -6,7 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -744,4 +747,82 @@ func TestPublishSessionRetainsUnverifiedPolicy(t *testing.T) {
 	}) {
 		t.Fatal("an unreachable view must still delete the upgrade policy")
 	}
+}
+
+// Run the test binary as podman so multiline container commands also work on Windows.
+func init() {
+	if os.Getenv("MJ_TEST_CACHE_UPGRADE") == "" || strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "podman" {
+		return
+	}
+	if strings.Contains(strings.Join(os.Args, " "), "worker build-id") {
+		fmt.Println(core.WorkerBuildID())
+		os.Exit(0)
+	}
+	fmt.Fprintln(os.Stderr, "cache fixture unavailable")
+	os.Exit(1)
+}
+
+func TestAutomaticWorkerUpgradeReportsPrivateCacheWarning(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	dir := t.TempDir()
+	name := "podman"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := copyTestBinary(filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("MJ_TEST_CACHE_UPGRADE", "1")
+	session := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	session.TargetRuntime = &settings
+	session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: dir}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"verified", "unverified"} {
+		t.Run(name, func(t *testing.T) {
+			state := testRuntimeState(t)
+			observation := WorkerUpgradeObservation{runtime: state, Session: session, Config: core.NewSharedSnapshot(runtimeTestConfig()), WorkerBuild: buildOf("old"), Quiet: true, Unverified: name == "unverified"}
+			gate := core.NewRecoveryGate()
+			attempt, refusal := gate.TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
+			if refusal != nil {
+				t.Fatal(refusal)
+			}
+			defer attempt.Release()
+			outcome, _, err := attemptWorkerUpgrade(state.sessionManager)(observation, attempt)
+			if err == nil || !strings.Contains(err.Error(), "prepare the current managed harness") {
+				t.Fatalf("upgrade = %v, %v", outcome, err)
+			}
+			requirePrivateCacheWarning(t, state, session.ID, "Rust build cache is unavailable")
+		})
+	}
+}
+
+func TestRefusedParkKeepsTheUpgradeNoticeOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := core.NewRecoveryGate()
+		defer gate.Close()
+		tx, rx := core.NewObservationChannel[WorkerUpgradeObservation]()
+		results, _ := core.NewObservationChannel[WorkerUpgradeResult]()
+		observer := WorkerUpgradeObserver{observations: tx}
+		observation := upgradeObservation(buildOf("old"), true)
+		observation.runtime = &RuntimeState{}
+		var attempts []WorkerUpgradeObservation
+		go superviseWorkerUpgrades(func(got WorkerUpgradeObservation, _ *core.RecoveryAttempt) (controller.WorkerUpgradeOutcome, func(context.Context) bool, error) {
+			attempts = append(attempts, got)
+			return controller.WorkerUpgradeOutcomeDeferred{}, func(context.Context) bool { return true }, nil
+		}, gate, rx, results)
+		observer.Observe(observation)
+		synctest.Wait()
+		time.Sleep(workerUpgradeDeferredInterval)
+		observer.Observe(observation)
+		synctest.Wait()
+		if len(attempts) != 2 || attempts[0].skipPark || !attempts[1].skipPark || attempts[1].runtime != observation.runtime {
+			t.Fatal("after a refused park, retry must keep the session notice owner and skip another park")
+		}
+	})
 }

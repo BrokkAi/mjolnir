@@ -112,7 +112,7 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 		if err != nil {
 			return core.RecoveryDestroyOutcome{}, err
 		}
-		return loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, &core.ProcessExecutor{})
+		return loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, r.cleanupExecutor(request.SessionID))
 	})
 }
 
