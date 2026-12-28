@@ -125,7 +125,7 @@ func TestSeedParentRestartsRecoversMatchingInputAndKeepsLaterInstructions(t *tes
 	seed := core.RestoredRelaySeed{PendingPromptContext: &pending, QueuedPrompts: []core.CanonicalQueuedPrompt{{CommandID: id}}}
 	missing, err := seedParentRestarts(&seed, &prior, 8192)
 	requireNoError(t, err)
-	if got := core.MaterializedContentText(seed.QueuedPrompts[0].Content); len(missing) != 0 || got != "work" {
+	if got := core.MaterializedContentText(seed.QueuedPrompts[0].Content); len(missing) != 0 || got != core.RestartRecoveryNote {
 		t.Fatalf("recovered %q, missing %v", got, missing)
 	}
 	if task := seed.Mailbox.QuotaInput.FrozenPromptContexts[id]; !strings.Contains(task, "work") || strings.Contains(task, "use blue") {

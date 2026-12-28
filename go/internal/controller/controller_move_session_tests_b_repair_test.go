@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -828,10 +829,25 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	fixture := failedCrossHarnessParent(t)
 	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
 	publishVerifiedMirror(t, fixture, fields, "projects/claude-history.jsonl")
-	projection := core.MaterializedSessionEmpty(core.LatchRelaySession)
-	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{projectedImagePrompt()}
+	// Only the interrupted user row references the image. The restart
+	// command carries a note, but the worker still needs the archive.
+	original := projectedImagePrompt()
+	image, err := json.Marshal(original.Content[0])
+	requireNoError(t, err)
+	prior := resumeOriginClaudePriorSnapshot()
+	prior.Transcript[0].StableID = "user:" + original.CommandID
+	prior.Transcript[0].Body = core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{image}}
+	id := core.RestartContinuationID(original.CommandID)
+	note, err := restartNoteBlock()
+	requireNoError(t, err)
+	prior.QueuedPrompts = []core.CanonicalQueuedPrompt{{CommandID: id, Content: []json.RawMessage{note}}}
+	projection, err := transcript.MaterializedSessionFromCanonical(core.LatchRelaySession, &prior)
+	requireNoError(t, err)
 	requireNoError(t, store.SaveMaterializedSession(&projection))
-	_, _ = recoverCrossHarnessParent(t, fixture)
+	seed, notices := recoverCrossHarnessParent(t, fixture)
+	if seed.Mailbox == nil || len(seed.Mailbox.QuotaInput.Claimed[id]) != 1 || strings.Contains(strings.Join(notices, "\n"), "missing its interrupted task") {
+		t.Fatalf("missing interrupted image: mailbox = %+v, notices = %v", seed.Mailbox, notices)
+	}
 	path := attachmentRecoveryPath(t, fixture)
 	if !core.PathStartsWith(path, core.CurrentDataLayout().MirrorArchiveTempDir()) {
 		t.Fatalf("expected transient mirror archive, got %q", path)

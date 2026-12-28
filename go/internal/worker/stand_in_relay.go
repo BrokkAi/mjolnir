@@ -2093,3 +2093,15 @@ func MutateRelaySnapshot(root, sessionID string, mutate func(*core.RelaySnapshot
 	defer relay.Shutdown()
 	return relay.mutateSnapshotForStandIn(mutate)
 }
+
+// StandInDispatchedPrompt prepares a claimed prompt as the ACP session would.
+func StandInDispatchedPrompt(root string, claimed core.ClaimedRelayCommand) ([]acpschema.ContentBlock, error) {
+	request, ok := acpCommand(&claimed).(CommandRequestPrompt)
+	if !ok {
+		return nil, fmt.Errorf("expected a prompt, got %T", claimed.Command)
+	}
+	if dispatchPromptHasReferences(request.Prompt) {
+		return resolveAttachments(root, request.Prompt)
+	}
+	return request.Prompt, nil
+}
