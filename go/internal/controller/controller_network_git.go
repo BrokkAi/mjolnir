@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -188,6 +189,8 @@ func (c *Controller) initializeNetworkWorkspaces(ctx context.Context, sessionID 
 			defer wg.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
+					p := async.CapturePanic(recovered)
+					slog.Error("concurrent repository initialization panicked", "session_id", sessionID, "repository_index", i, "panic", p.Error(), "stack", p.Stack)
 					errs[i] = fmt.Errorf("concurrent repository initialization panicked: %s", core.CommandThreadPanicMessage(recovered))
 				}
 			}()

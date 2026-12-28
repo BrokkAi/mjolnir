@@ -549,6 +549,10 @@ func TestADiagnosisReportsAMissingControlWorkerAndInstallsNothing(t *testing.T) 
 	writeFixture(t, filepath.Join(root, "hel"), []byte("#!/bin/sh\nexit 2\n"))
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	before := dirEntryCount(t, filepath.Join(directory, "workers"))
+	output, probeErr := ProbeInstalledWorkerLiveness(core.ProcessExecutor{}, &locator, session, root)
+	if probeErr != nil || output.Status != targets.WorkerControlUnstagedStatus {
+		t.Fatalf("installed liveness probe: status %d, error %v", output.Status, probeErr)
+	}
 	_, err := DiagnoseWorkerReadOnly(core.ProcessExecutor{}, &locator, root)
 	requireErrorContains(t, err, fmt.Sprintf("no worker in %s serves 'worker holder'", root))
 	if fixtureExists(targets.ControlWorkerPath(root)) {

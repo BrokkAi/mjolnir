@@ -220,11 +220,11 @@ func TestAStartupStepThatCannotBeSettledReportsOnceAndSettlesLater(t *testing.T)
 	}
 	waitForSessionDraftToMatchStore(t, state, "session-1")
 	if got := sessionDraftInput(t, state); got != unreadableDraft {
-		t.Fatalf("the draft that could not be merged changed: %q", got)
+		t.Fatalf("the unreadable session draft changed: %q", got)
 	}
 	explained := false
 	for _, notice := range noticeTexts(state) {
-		explained = explained || strings.Contains(notice, "saved as a detached draft")
+		explained = explained || (strings.Contains(notice, "choose Drafts") && strings.Contains(notice, "the harness refused the prompt"))
 	}
 	if !explained {
 		t.Fatalf("nobody was told where the prompt went: %q", noticeTexts(state))

@@ -34,6 +34,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -4024,6 +4025,8 @@ func (p *CommandPlan) ExecuteConcurrent(executor CommandExecutor) ([]CommandOutp
 					defer wait.Done()
 					defer func() {
 						if payload := recover(); payload != nil {
+							panicked := async.CapturePanic(payload)
+							slog.Error("concurrent command thread panicked", "panic", panicked.Error(), "stack", panicked.Stack)
 							results[i] = result{err: fmt.Errorf("concurrent command thread panicked: %s", CommandThreadPanicMessage(payload))}
 						}
 					}()

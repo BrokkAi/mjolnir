@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -215,6 +216,8 @@ func spawnCrossHarnessLane[T any](ctx context.Context, owner *store.WorkerPermit
 		var result crossHarnessLaneResult[T]
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("cross-harness thread panicked", "lane", name, "panic", p.Error(), "stack", p.Stack)
 				result = crossHarnessLaneResult[T]{err: fmt.Errorf("%s thread panicked: %s", name, core.CommandThreadPanicMessage(recovered))}
 			}
 			lanePermit.Release()
@@ -408,6 +411,8 @@ func nativePriorSourceWhileCancellable(ctx context.Context, sessionID string, so
 		var result outcome
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("native compaction thread panicked", "session_id", sessionID, "panic", p.Error(), "stack", p.Stack)
 				result = outcome{err: fmt.Errorf("native compaction thread panicked: %s", core.CommandThreadPanicMessage(recovered))}
 			}
 			done <- result
@@ -468,6 +473,8 @@ func utilityHandoffWhileCancellable(ctx context.Context, sessionID string, confi
 		var result outcome
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("handoff compaction thread panicked", "session_id", sessionID, "panic", p.Error(), "stack", p.Stack)
 				result = outcome{err: fmt.Errorf("handoff compaction thread panicked: %s", core.CommandThreadPanicMessage(recovered))}
 			}
 			done <- result

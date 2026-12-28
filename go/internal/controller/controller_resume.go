@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type resumeRepositoryBundles struct {
@@ -239,11 +240,42 @@ const (
 	observationAbsent
 	observationRetained
 	observationMissingCheckout
+	observationMissingCheckoutUnresolved // Preflight knows the checkout is gone, but not whether the worker survives.
 )
+
+// A preflight needs only the placement and restore decisions. Admission
+// keeps the finer classification too, to execute the chosen repair.
+func resumeObservationOf(environment resumeEnvironment) resumeObservation {
+	if environment == nil {
+		return observationUnknown
+	}
+	switch environment.(type) {
+	case resumeEnvironmentCheckoutMissing:
+		return observationMissingCheckout
+	case resumeEnvironmentAbsent:
+		return observationAbsent
+	case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentRetainedContainerMissing:
+		return observationRetained
+	case resumeEnvironmentUnknown:
+		return observationUnknown
+	}
+	panic("unknown resume environment")
+}
+
+func (o resumeObservation) repairsInPlace() bool {
+	return o == observationRetained || o == observationMissingCheckout
+}
+
+func (o resumeObservation) restoreScope() restoreScope {
+	if o == observationMissingCheckout {
+		return restoreScopeGitOnly
+	}
+	return restoreScopeFullRestore
+}
 
 // Only positive evidence of retention can block a change. Resume resolves
 // uncertainty under its permit, where it can start containers and stage workers.
-func (c *Controller) observeResume(ctx context.Context, session *core.SessionRecord, targetID string, executor core.CommandExecutor, inspectCheckout, changingPlacement bool) resumeObservation {
+func (c *Controller) observeResume(ctx context.Context, session *core.SessionRecord, targetID string, executor core.CommandExecutor, changingPlacement bool) resumeObservation {
 	if !resumeClassifiesEnvironment(session) || c.resumeLeavesHostToDaemon(session, targetID) {
 		return observationUnknown
 	}
@@ -266,29 +298,22 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		return observationUnknown
 	}
 	if container == nil {
-		available, err := resumeCheckoutAvailable(ctx, c, session.ID, executor)
+		checkout, err := probeResumeCheckout(c, session.ID, &backend, root, executor)
 		if err != nil {
 			return observationUnknown
 		}
-		if available {
+		if checkout.present {
 			return observationRetained
 		}
-		if !inspectCheckout {
+		live, liveErr := resumeWorkerLive(workerstaging.ProbeInstalledWorkerLiveness(executor, &backend, session.ID, root))
+		environment, err := checkout.classify(c, session.ID, &backend, executor, live, liveErr)
+		if errors.Is(err, errResumeLivenessUnstaged) && session.State == core.SessionStateError && !changingPlacement {
+			return observationMissingCheckoutUnresolved
+		}
+		if err != nil {
 			return observationUnknown
 		}
-		// A missing bare checkout can require either Git-only repair or a
-		// full restore. Both must offer repository replacement before Resume.
-		switch classifyResumeEnvironment(ctx, c, session.ID, executor).(type) {
-		case resumeEnvironmentCheckoutMissing:
-			return observationMissingCheckout
-		case resumeEnvironmentAbsent:
-			return observationAbsent
-		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentRetainedContainerMissing:
-			return observationRetained
-		case resumeEnvironmentUnknown:
-			return observationUnknown
-		}
-		panic("unknown resume environment")
+		return resumeObservationOf(environment)
 	}
 	state, err := container.StateWithoutExec(executor)
 	if err != nil {
@@ -299,7 +324,7 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		return observationRetained
 	case targets.ContainerStateRunning:
 		// Only repository scope needs to enter the running container.
-		if inspectCheckout && !changingPlacement {
+		if !changingPlacement {
 			available, err := checkoutAvailableOnReachableTarget(c, session.ID, &backend, root, executor)
 			if err != nil {
 				return observationUnknown
@@ -335,7 +360,7 @@ func RequestedResumeProfile(session *core.SessionRecord, profileID *string) stri
 // target because it repairs the existing environment. It observes the
 // environment read-only when the placement changes.
 func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) error {
-	_, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor, false)
+	_, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
 	return err
 }
 
@@ -343,7 +368,7 @@ func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string
 // returns its probe, so the repository checks that follow reuse its
 // answer instead of probing again. It first checks target support, as
 // resumeSessionWithOrigin does, so both refuse with the same words.
-func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor, inspectCheckout bool) (func() resumeObservation, error) {
+func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) (func() resumeObservation, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
 		return nil, err
 	}
@@ -356,14 +381,10 @@ func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string
 		refusal = resumeRepairRefusal(session, RequestedResumeProfile(session, profileID), targetID)
 	}
 	observe := sync.OnceValue(func() resumeObservation {
-		return c.observeResume(ctx, session, targetID, executor, inspectCheckout, refusal != nil)
+		return c.observeResume(ctx, session, targetID, executor, refusal != nil)
 	})
-	if refusal != nil {
-		switch observe() {
-		case observationRetained, observationMissingCheckout:
-			return nil, refusal
-		case observationUnknown, observationAbsent:
-		}
+	if refusal != nil && observe().repairsInPlace() {
+		return nil, refusal
 	}
 	return observe, nil
 }
@@ -384,7 +405,7 @@ func (c *Controller) PreflightResumeRepositorySourcesWithToken(ctx context.Conte
 }
 
 func (c *Controller) preflightResumeSources(ctx context.Context, sessionID string, profileID *string, targetID string, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	observe, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor, true)
+	observe, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -392,8 +413,17 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 	if err != nil {
 		return nil, err
 	}
+	var common *restoreSelection
 	if ready {
-		return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+		if observe() == observationMissingCheckoutUnresolved {
+			common, err = c.commonResumeArchive(sessionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if common == nil {
+			return core.ResumeRepositorySourcePreflightReady{Value: receipt}, nil
+		}
 	}
 	if githubToken == nil {
 		// Raw-checkout preflight reads its selected recovery copy and does not
@@ -408,7 +438,39 @@ func (c *Controller) preflightResumeSources(ctx context.Context, sessionID strin
 			githubToken = c.lazySessionGithubToken(ctx, sessionID)
 		}
 	}
-	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe() == observationMissingCheckout, nil, executor)
+	if common != nil {
+		return c.preflightRepositorySourcesWithSource(sessionID, targetID, true, githubToken, executor, common)
+	}
+	return c.preflightRepositorySources(sessionID, targetID, githubToken, observe().restoreScope(), nil, executor)
+}
+
+// An old worker may need a staged control to distinguish Git-only repair
+// from full restore. Offer replacement only for an archive both would use.
+func (c *Controller) commonResumeArchive(sessionID string) (*restoreSelection, error) {
+	session := c.State.Sessions.Index(sessionID)
+	if session.Checkpoint == nil {
+		return nil, nil
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if _, raw := checkout.ProjectDirectory(); raw {
+		return nil, nil
+	}
+	full, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return nil, err
+	}
+	git, err := selectRestoreSource(session, &c.Config, restoreScopeGitOnly, nil)
+	if err != nil {
+		return nil, err
+	}
+	id, legacy := resumeRestoreSourceId(full.Source).(restoreSourceIdLegacyArchive)
+	if !legacy || resumeRestoreSourceId(git.Source) != id {
+		return nil, nil
+	}
+	return &full, nil
 }
 
 // Retained placements can repair without repository credentials or an
@@ -448,7 +510,7 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, o
 	switch observe() {
 	case observationAbsent, observationMissingCheckout:
 		return core.ResumeRepositorySourceReceipt{}, false, nil
-	case observationUnknown, observationRetained:
+	case observationUnknown, observationRetained, observationMissingCheckoutUnresolved:
 	}
 	return AdvisoryResumeRepositoryReceipt(session), true, nil
 }
@@ -473,23 +535,19 @@ func UnfinishedMoveResumeRefusal() core.Refusal {
 	return core.RefusalPreconditionf("Retry Move to recover this session.").Final()
 }
 
-func (c *Controller) preflightRepositorySources(sessionID string, targetID string, githubToken core.GithubTokenSource, checkoutMissing bool, observeCheckout func() resumeObservation, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
+func (c *Controller) preflightRepositorySources(sessionID string, targetID string, githubToken core.GithubTokenSource, scope restoreScope, observeCheckout func() resumeObservation, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, errors.New("session missing")
 	}
 
-	scope := restoreScopeFullRestore
-	if checkoutMissing {
-		scope = restoreScopeGitOnly
-	}
 	selection, err := selectRestoreSource(session, &c.Config, scope, nil)
 	if err != nil {
 		return nil, err
 	}
-	if checkoutMissing {
+	if scope == restoreScopeGitOnly {
 		// Resume would end in recoverMissingCheckout; answer as it does.
-		if err := missingCheckoutRestoreError(&selection); err != nil {
+		if err := c.missingCheckoutRestoreError(sessionID, &selection); err != nil {
 			return nil, err
 		}
 	}

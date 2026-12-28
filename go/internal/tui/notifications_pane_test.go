@@ -1847,6 +1847,24 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("q2 prompt %q", got)
 	}
 
+	// A refused reply saved by the daemon must not remain available for local retry.
+	saved := answersDashboard()
+	typeText(saved, "first")
+	submitted, ok := saved.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
+	if !ok {
+		t.Fatal("send first reply")
+	}
+	typeText(saved, " edited")
+	if !saved.NotificationReplySaved(submitted.SessionID, submitted.Prompt.CommandID) {
+		t.Fatal("saved reply was not pending")
+	}
+	if got := promptText(saved, "q1"); got != "first edited" {
+		t.Fatalf("newer edit after refusal = %q", got)
+	}
+	if text, found := saved.quickReplyMut("q1", "q1").restoreCandidate(); found {
+		t.Fatalf("daemon-saved text still available for retry: %q", text)
+	}
+
 	// Refusal A must survive edits to B and a later unrelated success.
 	recovery := answersDashboard()
 	typeText(recovery, "refused A")

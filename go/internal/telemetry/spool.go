@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -356,8 +357,8 @@ func StartSpool(ctx context.Context, s *Spool, destination string) context.Cance
 	go func() {
 		defer func() { active.CompareAndSwap(current, nil); cancel() }()
 		defer func() {
-			if failure := recover(); failure != nil {
-				slog.Error("telemetry spool writer panicked", "error", fmt.Sprint(failure))
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("telemetry spool writer panicked", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		if err := s.Run(writerCtx); err != nil {

@@ -789,8 +789,8 @@ func forwardChanged[T any](ctx context.Context, receiver *async.WatchReceiver[T]
 
 func (c *coordinatorLoop) run(ctx context.Context, triggers *async.Unbounded[core.SyncTrigger]) {
 	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Error("credential sync coordinator stopped", "panic", fmt.Sprint(recovered))
+		if p := async.CapturePanic(recover()); p != nil {
+			slog.Error("credential sync coordinator stopped", "panic", p.Error(), "stack", p.Stack)
 		}
 	}()
 	defer c.renewals.Close()

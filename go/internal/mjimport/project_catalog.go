@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -821,8 +822,9 @@ func (c *Catalog) View() (core.ProjectCatalogView, error) {
 
 // refreshOutcome is one refresh's result as its goroutine reports it.
 type refreshOutcome struct {
-	errors []string
-	err    error
+	panicMessage string
+	errors       []string
+	err          error
 }
 
 // runRefresh runs one refresh on its own goroutine and reports its outcome,
@@ -831,8 +833,9 @@ func runRefresh(executor core.CommandExecutor, retry bool) <-chan refreshOutcome
 	done := make(chan refreshOutcome, 1)
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				done <- refreshOutcome{err: fmt.Errorf("project discovery task panicked: %v", recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("project discovery task panicked", "panic", p.Error(), "stack", p.Stack)
+				done <- refreshOutcome{panicMessage: fmt.Sprintf("project discovery task panicked: %v", p)}
 			}
 		}()
 		errs, err := refresh(executor, retry)
@@ -896,12 +899,14 @@ func (c *Catalog) Run(ctx context.Context) {
 		}
 		status := core.ProjectCatalogStatus{State: core.ProjectCatalogStateReady}
 		switch {
+		case outcome.panicMessage != "":
+			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: []string{outcome.panicMessage}}
 		case outcome.err != nil:
 			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: []string{outcome.err.Error()}}
 		case len(outcome.errors) != 0:
 			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: outcome.errors}
 		}
-		if status.State == core.ProjectCatalogStateFailed {
+		if status.State == core.ProjectCatalogStateFailed && outcome.panicMessage == "" {
 			for _, message := range status.Errors {
 				slog.Warn("project discovery failed", "error", message)
 			}
