@@ -58,9 +58,20 @@ func (l *EntryList) Range(start, end int) []core.ChatEntry {
 	return slices.Clone(l.entries[start:end])
 }
 
-// Collapse is EntryCollapseStates for the list.
+// Collapse adds bounds for the runs a row walker can always skip. A group
+// member may be visible, so it splits a run even inside a single streak.
 func (l *EntryList) Collapse(mode TranscriptRenderMode, tools core.ToolOutput, expandedToolCalls map[uint64]struct{}) []EntryCollapse {
-	return EntryCollapseStates(l.entries, mode, tools, expandedToolCalls)
+	states := EntryCollapseStates(l.entries, mode, tools, expandedToolCalls)
+	start := 0
+	for i := range states {
+		if states[i].Kind == EntryCollapseHidden || states[i].Kind == EntryCollapseOmitted {
+			states[i].Start = start
+			states[start].End = i + 1
+		} else {
+			start = i + 1
+		}
+	}
+	return states
 }
 
 // CollapsedStreak returns the newest thought followed by all tools.

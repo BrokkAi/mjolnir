@@ -127,8 +127,8 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 			g.payloadBarrier.wait()
 		}
 		stdout = []byte("unstaged")
-	case first == "ls-files" && has("-v") && has("--stage"):
-		// The index the tracked scan reads first holds no gitlink.
+	case first == "ls-files" && has("-v"):
+		// The index holds no gitlink or hidden tracked file.
 		stdout = []byte{}
 	case first == "ls-files":
 		if g.payloadBarrier != nil {
