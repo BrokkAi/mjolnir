@@ -235,8 +235,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err != nil {
 		return none, err
 	}
-	if storedMove != nil && !transferringWorkspace && storedMove.HoldsSourceEnvironment() {
-		return none, UnfinishedMoveResumeRefusal()
+	if !transferringWorkspace {
+		if err := ValidateResumeMove(storedMove); err != nil {
+			return none, err
+		}
 	}
 	additionalMounts := options.AdditionalMounts
 	resourceAllocation := options.ResourceAllocation
@@ -909,15 +911,19 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if historyOnlyArchive && !isAttachedCheckout {
 		resumeNotices = append(resumeNotices, l10n.Msg("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved."))
 	}
+	var recorded *core.RepositoryMetadata
+	if len(archiveManifest.Repositories) > 0 {
+		recorded = &archiveManifest.Repositories[0].Metadata
+	}
 	// The raw-to-workspace notice is written where the conversion snapshot
 	// is taken, because it reports the branch the container arrives on.
 	if workspaceToRaw := worktreeResumeConversionWorkspaceToRaw(conversion); workspaceToRaw != nil {
-		if len(archiveManifest.Repositories) > 0 && archiveManifest.Repositories[0].Metadata.Branch != nil {
+		if branch := recorded.BranchName(); branch != nil {
 			resumeNotices = append(resumeNotices, l10n.Msg(
 				"This session moved out of its %s target and into %s. Its branch %s is now %s.",
 				previous.TargetTemplateID,
 				workspaceToRaw.worktree.WorktreeRoot,
-				*archiveManifest.Repositories[0].Metadata.Branch,
+				*branch,
 				workspaceToRaw.worktree.Branch,
 			))
 		} else {
@@ -962,17 +968,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if err != nil {
 			return none, err
 		}
-		var recorded *core.RepositoryMetadata
-		if len(archiveManifest.Repositories) > 0 {
-			recorded = &archiveManifest.Repositories[0].Metadata
-		}
 		live, err := rawCheckoutPositionWithCheckout(
 			&previous,
 			liveCheckout,
 			&c.Config,
 			*previousProjectDirectory,
-			// Origin-delta checkpoints store the full symbolic ref.
-			recorded != nil && recorded.OriginDelta != nil,
 			executor,
 		)
 		if err == nil {
@@ -990,11 +990,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// requests, including probing the platform of an existing SSH host. A resume
 	// that could never install a worker fails here rather than after all
 	// that work has been thrown away.
-	workerTarget, err := SessionTarget(&c.Config, previous.BundleID, targetID, executor)
-	if err != nil {
-		return none, err
-	}
-	if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
+	if err := c.preflightLaunchWorker(targetID, previous.BundleID, executor); err != nil {
 		return none, err
 	}
 	nativeContinuity, err := c.Config.NativeContinuity(archiveManifest.Session.HarnessKind, archiveManifest.Session.ProfileID, profileID)

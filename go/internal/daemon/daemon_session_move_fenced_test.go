@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -1135,18 +1136,20 @@ func TestDormantCancelStartsRecoveryAndReportsDispatchCompletion(t *testing.T) {
 		fencedSaveFencedMove(t, core.MovePhaseRestoring, false)
 		state, _, _ := fencedFailingRuntime(t)
 		id := core.LatchRelaySession
-		// A finished wake is kept for its outcome. It is not an operation that
-		// a cancel can find instead of the Move.
-		wake, err := state.startOrJoinLifecycle(t.Context(), id, lifecycleKindUnpark, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
-			return daemonLifecycleResultDone{}, nil
-		})
+		// The wake's receipt still answers after its waiter releases the
+		// session slot. Cancellation must find the dormant Move.
+		wake, err := state.admitPreparedLifecycle(t.Context(), id, lifecycleKindUnpark,
+			lifecycleStart{origin: core.LifecycleOriginAutomatic, phase: lifecyclePhaseExecuting{}}, nil, lifecycleDoneWork)
 		fencedMustNoError(t, "start the wake", err)
-		defer wake.Close()
-		_, err = runtimeStateWaitLifecycleResult(t.Context(), wake)
+		defer wake.acceptance.Close()
+		defer wake.result.Close()
+		_, err = runtimeStateWaitLifecycleResult(t.Context(), wake.result)
 		fencedMustNoError(t, "finish the wake", err)
-		state.removeCompletedLifecycle(wake)
-		if kind, kept := activeLifecycleKind(state, id); !kept || kind != lifecycleKindUnpark {
-			t.Fatalf("the finished wake was not kept: %v, %v", kind, kept)
+		state.removeCompletedLifecycle(wake.result)
+		completion, err := state.waitSessionLifecycle(t.Context(), wake.receipt)
+		fencedMustNoError(t, "observe the finished wake", err)
+		if _, done := completion.(client.LifecycleCompletionDone); !done {
+			t.Fatalf("wake completion = %#v, want Done", completion)
 		}
 		outcome, err := state.cancelLifecycleOrDormantMove(t.Context(), id)
 		fencedMustNoError(t, "cancel the dormant Move", err)

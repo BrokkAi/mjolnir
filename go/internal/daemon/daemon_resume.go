@@ -505,6 +505,57 @@ func resumeOptions(request client.ResumeSessionRequest, rebindWorkspaceID *strin
 	}
 }
 
+type resumeRoute int
+
+const (
+	resumeRestore resumeRoute = iota
+	resumeAlreadyRunning
+	resumeInspectLoss
+)
+
+// decideOrdinaryResume runs after the parked and failed-launch decisions.
+// Preflight supplies published attachment evidence. Admission asks the live
+// manager on every pass under the permit, including after preparation.
+func decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, targetID string, connected bool) (resumeRoute, error) {
+	remote := core.LocatorNeedsConnection(session.Target)
+	running := session.State == core.SessionStateRunning && (!remote || connected)
+	if running && remote {
+		// A relay can still publish Connected after AWS confirmed termination.
+		terminated, err := sessionConfirmedTerminatedEc2(session)
+		if err != nil {
+			return 0, err
+		}
+		running = !terminated
+	}
+	if !running {
+		// A held source must not be cleaned up or marked lost by Resume.
+		if err := controller.ValidateResumeMove(move); err != nil {
+			return 0, err
+		}
+	}
+	if err := c.EnsureSupportedOnWindowsTarget(session.ID, &targetID, "resume"); err != nil {
+		return 0, err
+	}
+	if running {
+		return resumeAlreadyRunning, nil
+	}
+	if remote && (session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) {
+		return resumeInspectLoss, nil
+	}
+	// Only a mirror-backed conversion needs its retained host classified.
+	if session.State == core.SessionStateStopped && session.Target == nil {
+		checkout, err := c.State.Checkout(session.ID)
+		if err != nil {
+			return 0, err
+		}
+		plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+		if err == nil && plan == client.ResumePlanNeedsDaemonDecision {
+			return resumeInspectLoss, nil
+		}
+	}
+	return resumeRestore, nil
+}
+
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
 	gate := r.workspaceResumeGate(request.WorkspaceID)
 	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
@@ -648,11 +699,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if err != nil {
 				return nil, err
 			}
-			if replacement == nil {
-				if err := checked.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
-					return nil, err
-				}
-			}
 			effectiveTarget := request.TargetTemplateID
 			if effectiveTarget == "" {
 				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
@@ -666,34 +712,28 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 				defer releaseEc2Guard()
 			}
-			attached := false
-			if session != nil && session.State == core.SessionStateRunning {
-				terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
-				if err != nil {
-					return nil, err
-				}
-				if !terminatedEc2 {
+			route := resumeRestore
+			if replacement == nil && session != nil {
+				var connected bool
+				if session.State == core.SessionStateRunning && core.LocatorNeedsConnection(session.Target) {
 					handle, err := state.sessionManager.FindSession(ctx, sessionID)
 					if err != nil {
 						return nil, err
 					}
-					attached = handle != nil && handle.CurrentView().Connected
+					connected = handle != nil && handle.CurrentView().Connected
 				}
-			}
-			// Only a mirror-backed conversion needs its retained host classified.
-			stoppedConversion := false
-			if session != nil && session.State == core.SessionStateStopped && session.Target == nil {
-				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
-					checkout, err := checked.State.Checkout(sessionID)
+				route, err = blocking(ctx, func() (resumeRoute, error) {
+					move, err := store.LoadMoveOperation(sessionID)
 					if err != nil {
-						return nil, err
+						return 0, err
 					}
-					plan, err := client.ResumeCompatibilityWithCheckout(current, checkout, &checked.Config, effectiveTarget)
-					stoppedConversion = err == nil && plan == client.ResumePlanNeedsDaemonDecision
+					return decideOrdinaryResume(&checked, session, move, effectiveTarget, connected)
+				})
+				if err != nil {
+					return nil, err
 				}
 			}
-			if session != nil && session.State == core.SessionStateRunning &&
-				(attached || !core.LocatorNeedsConnection(session.Target)) {
+			if route == resumeAlreadyRunning {
 				accept()
 				if !fromAutoSuspended {
 					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
@@ -714,9 +754,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}}
 			}
 			var loss controller.TargetLossClassification
-			if session != nil && !attached &&
-				(((session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) &&
-					core.LocatorNeedsConnection(session.Target)) || stoppedConversion) {
+			if route == resumeInspectLoss {
 				admitted, err := state.admitDisconnectedTargetLoss(ctx, session, &control)
 				if err != nil {
 					return nil, err
@@ -777,6 +815,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			if replacement == nil {
 				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
+					return nil, err
+				}
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					return struct{}{}, loaded.ValidateResumeWorker(sessionID, effectiveTarget)
+				}); err != nil {
 					return nil, err
 				}
 			}

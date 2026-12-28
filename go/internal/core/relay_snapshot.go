@@ -91,6 +91,9 @@ func RelayCommandPromptBlocksForCommand(command RelayCommand, commandID string) 
 	if !ok {
 		return nil, false
 	}
+	if p, ok := command.(RelayCommandPrompt); ok && p.PreparedRestart {
+		return prompt, true
+	}
 	if IsRestartContinuation(commandID) && !PromptIsSlashCommand(prompt) {
 		return []acpschema.ContentBlock{relayTextBlock(RestartRecoveryNote)}, true
 	}
@@ -2981,6 +2984,8 @@ func (v RelayCommandClearContext) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 type RelayCommandPrompt struct {
 	Prompt []acpschema.ContentBlock `json:"prompt"`
+	// PreparedRestart carries the complete recovery input, including the note.
+	PreparedRestart bool `json:"prepared_restart,omitempty"`
 }
 
 func (RelayCommandPrompt) isRelayCommand() {}

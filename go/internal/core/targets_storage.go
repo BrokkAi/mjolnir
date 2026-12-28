@@ -1126,22 +1126,24 @@ func (v *TargetStorageView) failedWriteWords() l10n.Message {
 	return l10n.Msg("A write on %s failed for lack of space. Free space there to continue.", v.Host)
 }
 
-// CapacityStorageHosts are the storage hosts a capacity row stands for: the
-// host itself, or each instance a fleet's last reading measured. A row with no
-// reading has none: storage is kept by host name, so what is known for that
-// name can be from another machine the name reached before.
-func CapacityStorageHosts(target *DeploymentCapacityTarget, usage *DeploymentCapacityUsage) []string {
+// CapacityStorageViews keeps the last measurements of a fleet's planned
+// connections across timeouts. Other logins to the same host may see
+// different filesystems and quotas.
+func CapacityStorageViews(target *DeploymentCapacityTarget, usage *DeploymentCapacityUsage, views []TargetStorageView) []*TargetStorageView {
 	if usage == nil {
 		return nil
 	}
 	if target.Kind == DeploymentCapacityKindHost {
-		return []string{target.Host}
+		return HostStorageViews(views, []string{target.Host})
 	}
-	hosts := make([]string, 0, len(usage.Storage))
-	for _, sample := range usage.Storage {
-		hosts = append(hosts, sample.Host)
+	type key struct{ host, connection string }
+	planned := make(map[key]bool, len(target.StorageProbes))
+	for _, probe := range target.StorageProbes {
+		planned[key{StorageHostOfDestination(probe.SSHDestination), probe.StorageConnection()}] = true
 	}
-	return hosts
+	return groupStorageViews(views, func(view *TargetStorageView) bool {
+		return planned[key{view.Host, view.Connection}]
+	})
 }
 
 // StorageViewFor is the one rule that picks the view a write or a session's
@@ -1167,13 +1169,19 @@ func StorageViewFor(views []TargetStorageView, host, connection string) *TargetS
 // connection's unattributed hold as its own, so Explanation reports it on the
 // host rather than on a mount.
 func HostStorageViews(views []TargetStorageView, hosts []string) []*TargetStorageView {
+	return groupStorageViews(views, func(view *TargetStorageView) bool {
+		return slices.Contains(hosts, view.Host)
+	})
+}
+
+func groupStorageViews(views []TargetStorageView, include func(*TargetStorageView) bool) []*TargetStorageView {
 	var order []string
 	byHost := map[string][]*TargetStorageView{}
 	for index := range views {
-		host := views[index].Host
-		if !slices.Contains(hosts, host) {
+		if !include(&views[index]) {
 			continue
 		}
+		host := views[index].Host
 		if _, known := byHost[host]; !known {
 			order = append(order, host)
 		}

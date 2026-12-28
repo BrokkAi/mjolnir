@@ -335,25 +335,31 @@ func inIsolatedWorkerExitChild(t *testing.T) bool {
 	})
 }
 
-// Observe a restarted worker that accepts the relay connection, answers
-// readiness once, and then exits while its harness starts, leaving refusal as
-// the harness startup failure in worker-exit.json under reason.
-func observeWorkerThatExitsDuringHarnessStartup(t *testing.T, reason string, refusal string) (*Controller, error) {
+func observeStartupExit(t *testing.T, directory, reason, refusal string, beforeConnect bool) (*Controller, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	directory := t.TempDir()
 	root := filepath.Join(directory, core.LatchRelaySession)
 	requireNoError(t, os.MkdirAll(root, 0o777))
-	requireNoError(t, os.WriteFile(filepath.Join(root, "resume-discard-before-ready"), nil, 0o666))
-	requireNoError(t, os.WriteFile(filepath.Join(root, "exit-while-waiting-for-native"), nil, 0o666))
+	target := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
+	exitFile := core.FencedWorkerExitFile
+	if beforeConnect {
+		target.Spec = core.NewCommandSpec("false", nil)
+	} else {
+		requireNoError(t, os.WriteFile(filepath.Join(root, "resume-discard-before-ready"), nil, 0o666))
+		// The relay publishes this evidence only when it exits on WaitForChange.
+		if err := os.Remove(filepath.Join(root, exitFile)); !errors.Is(err, os.ErrNotExist) {
+			requireNoError(t, err)
+		}
+		exitFile = "exit-while-waiting-for-native"
+	}
 	exit, err := json.Marshal(map[string]any{
 		"launch_id":               "fixture-launch",
 		"reason":                  reason,
 		"harness_startup_failure": map[string]any{"message": refusal},
 	})
 	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), exit, 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(root, exitFile), exit, 0o666))
 	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"fixture-launch","state":"accepted"}`), 0600))
 	requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte("#!/bin/sh\nif [ \"$2\" = read-launch ]; then printf '%s' '{\"revision\":1,\"operation_id\":\"fixture-launch\",\"state\":\"accepted\"}'; fi\n"), 0o755))
 	session := store.CheckpointTestSession(core.LatchRelaySession)
@@ -363,7 +369,6 @@ func observeWorkerThatExitsDuringHarnessStartup(t *testing.T, reason string, ref
 	state.EnvironmentOwners.Insert(core.LatchRelaySession, core.LatchRelaySession)
 	state.Sessions.Insert(core.LatchRelaySession, session)
 	controller := &Controller{Config: core.Config{}, State: state}
-	target := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	owner, err := store.WorkerTestPermit(ctx, core.LatchRelaySession, "test worker exit during harness startup")
 	requireNoError(t, err)
@@ -403,25 +408,36 @@ func TestARestartedWorkerThatDiesDuringHarnessStartupReportsWhy(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	_, err := observeWorkerThatExitsDuringHarnessStartup(t, noNativeHistory, noNativeHistory)
-	// The transport died after the worker had answered, so it left no worker,
-	// and the worker's own refusal leads the chain.
-	if !WorkerRestartLeftNoWorkerMarks(err) {
-		t.Fatalf("%s", alternateErrorText(err))
-	}
-	var failure core.WorkerHarnessStartupFailure
-	if !errors.As(err, &failure) {
-		t.Fatalf("%s", alternateErrorText(err))
-	}
-	if !strings.Contains(failure.Message, "has no native history") {
-		t.Fatalf("%s", failure.Message)
-	}
-	// The recorded failure leads; the probe's account of the exit follows it.
-	if outermost := core.ErrorChain(err)[0]; outermost != noNativeHistory {
-		t.Fatalf("outermost error text %q, want %q", outermost, noNativeHistory)
-	}
-	if !strings.Contains(alternateErrorText(err), "the worker exited: Claude Code has no native history") {
-		t.Fatalf("%s", alternateErrorText(err))
+	for _, tc := range []struct {
+		phase         string
+		beforeConnect bool
+	}{
+		{restartForCheckpoint.Connect, true},
+		{restartForCheckpoint.NativeSession, false},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			_, err := observeStartupExit(t, t.TempDir(), noNativeHistory, noNativeHistory, tc.beforeConnect)
+			if !strings.Contains(alternateErrorText(err), tc.phase) {
+				t.Fatalf("expected failure during %q, got %s", tc.phase, alternateErrorText(err))
+			}
+			if !WorkerRestartLeftNoWorkerMarks(err) {
+				t.Fatalf("%s", alternateErrorText(err))
+			}
+			var failure core.WorkerHarnessStartupFailure
+			if !errors.As(err, &failure) {
+				t.Fatalf("%s", alternateErrorText(err))
+			}
+			if !strings.Contains(failure.Message, "has no native history") {
+				t.Fatalf("%s", failure.Message)
+			}
+			// The recorded failure leads; the probe's account of the exit follows it.
+			if outermost := core.ErrorChain(err)[0]; outermost != noNativeHistory {
+				t.Fatalf("outermost error text %q, want %q", outermost, noNativeHistory)
+			}
+			if !strings.Contains(alternateErrorText(err), "the worker exited: Claude Code has no native history") {
+				t.Fatalf("%s", alternateErrorText(err))
+			}
+		})
 	}
 }
 
@@ -432,7 +448,7 @@ func TestRepairNamesTheMissingNativeHistoryADyingWorkerRecorded(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller, err := observeWorkerThatExitsDuringHarnessStartup(t, noNativeHistory, noNativeHistory)
+	controller, err := observeStartupExit(t, t.TempDir(), noNativeHistory, noNativeHistory, false)
 	err = controller.settleRepairFailure(core.LatchRelaySession, err)
 	if !isMissingNativeHistoryError(err) {
 		t.Fatalf("%s", alternateErrorText(err))
@@ -466,7 +482,7 @@ func TestRepairNamesAHarnessStartupRefusalWithoutPromisingARetry(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	refusal := "select required ACP execution mode auto: auto mode unavailable for this model"
-	controller, err := observeWorkerThatExitsDuringHarnessStartup(t, refusal, refusal)
+	controller, err := observeStartupExit(t, t.TempDir(), refusal, refusal, false)
 	err = controller.settleRepairFailure(core.LatchRelaySession, err)
 	var failure core.WorkerHarnessStartupFailure
 	if !errors.As(err, &failure) {
@@ -500,6 +516,9 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
+	// Keep one journal for the stored session so each restart can attach
+	// at the event cursor saved by its predecessor.
+	directory := t.TempDir()
 	storedLastError := func() string {
 		stored, err := store.LoadSessionRecord(core.LatchRelaySession)
 		requireNoError(t, err)
@@ -512,7 +531,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	// when the exit reason leads with something else.
 	fullDisk := "write the harness home: No space left on device (os error 28)"
 	reason := "ACP cleanup also failed\n" + fullDisk
-	controller, err := observeWorkerThatExitsDuringHarnessStartup(t, reason, fullDisk)
+	controller, err := observeStartupExit(t, directory, reason, fullDisk, false)
 	_ = controller.settleRepairFailure(core.LatchRelaySession, err)
 	lastError := storedLastError()
 	if !strings.Contains(lastError, fullDisk) {
@@ -526,7 +545,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	// under an exit reason whose header and bridge stderr say otherwise.
 	split := strings.Replace(noNativeHistory, ". The session", ".\nThe session", 1)
 	reason = "ACP cleanup also failed: No space left on device\n" + split
-	controller, err = observeWorkerThatExitsDuringHarnessStartup(t, reason, split)
+	controller, err = observeStartupExit(t, directory, reason, split, false)
 	err = controller.settleRepairFailure(core.LatchRelaySession, err)
 	if !isMissingNativeHistoryError(err) {
 		t.Fatalf("%s", alternateErrorText(err))
@@ -542,7 +561,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	// error must not reclassify a different recorded startup failure (either
 	// disk exhaustion or another refusal) as missing native history.
 	reasonWithMissingStderr := "ACP bridge stderr:\n" + noNativeHistory
-	controller, err = observeWorkerThatExitsDuringHarnessStartup(t, reasonWithMissingStderr, fullDisk)
+	controller, err = observeStartupExit(t, directory, reasonWithMissingStderr, fullDisk, false)
 	if isMissingNativeHistoryError(err) {
 		t.Fatalf("stderr must not reclassify a disk-full startup failure: %s", alternateErrorText(err))
 	}
@@ -556,7 +575,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 	}
 
 	otherRefusal := "select required ACP execution mode auto: auto mode unavailable"
-	controller, err = observeWorkerThatExitsDuringHarnessStartup(t, reasonWithMissingStderr, otherRefusal)
+	controller, err = observeStartupExit(t, directory, reasonWithMissingStderr, otherRefusal, false)
 	if isMissingNativeHistoryError(err) {
 		t.Fatalf("stderr must not reclassify an unrelated startup refusal: %s", alternateErrorText(err))
 	}
@@ -584,7 +603,7 @@ func TestRepairKeepsADiskFullHarnessStartupExitRetryable(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	refusal := "write the harness home: No space left on device (os error 28)"
-	controller, err := observeWorkerThatExitsDuringHarnessStartup(t, refusal, refusal)
+	controller, err := observeStartupExit(t, t.TempDir(), refusal, refusal, false)
 	err = controller.settleRepairFailure(core.LatchRelaySession, err)
 	stored, loadErr := store.LoadSessionRecord(core.LatchRelaySession)
 	requireNoError(t, loadErr)

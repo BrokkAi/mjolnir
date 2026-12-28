@@ -884,6 +884,7 @@ func TestTheWizardSaysDockerIsNotInstalledInTheLaunchOptionsWords(t *testing.T) 
 	}}
 	config := core.DefaultConfig()
 	config.Targets = map[string]core.TargetTemplate{"docker": template}
+	config.DisabledTargets["docker"] = struct{}{} // Testing a disabled runtime still checks the host.
 	controller := Controller{Config: config, State: core.NewStateState()}
 	_, err := controller.TestTarget("docker", noDockerExecutor())
 	if err == nil {
@@ -1123,4 +1124,79 @@ func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
 			t.Errorf("%d commands reached the %s %s session's target", commands, state, left.kind)
 		}
 	}
+}
+
+func TestRuntimeRefusals(t *testing.T) {
+	c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+	c.Config.Targets["retired"] = core.TargetTemplateAwsEc2{}
+	recorded := core.TargetRuntimeSettingsFromTemplate(lifecycleDPodmanTemplate())
+	session := core.SessionRecord{
+		ID: "running", State: core.SessionStateRunning, Target: core.TargetLocatorLocalPodman{},
+		TargetTemplateID: "removed", TargetRuntime: &recorded,
+	}
+	c.State.Sessions.Insert(session.ID, session)
+
+	check := func(name string, err, expected error) {
+		t.Run(name, func(t *testing.T) {
+			want, ok := core.RefusalOf(expected)
+			if !ok {
+				t.Fatalf("expected a refusal, got %v", expected)
+			}
+			if got, ok := core.RefusalOf(err); !ok || !got.Equal(want) || got.Words().IsZero() {
+				t.Fatalf("got %T %v, want translated refusal %v", err, err, want)
+			}
+		})
+	}
+	executor := noDockerExecutor()
+	_, missing := c.Config.EnsureTargetEnabled("removed")
+	_, legacy := c.Config.EnsureTargetEnabled("retired")
+	_, err := c.TestTarget("retired", executor)
+	check("legacy", err, legacy)
+	t.Run("malformed", func(t *testing.T) {
+		const path = "/private/host/path"
+		_, err := c.TestTarget(path, executor)
+		if got, ok := core.RefusalOf(err); !ok || strings.Contains(got.Message(), path) {
+			t.Fatalf("expected a refusal without the host path, got %T %v", err, err)
+		}
+	})
+	_, unknown := c.TestTarget("removed", executor)
+	_, preflight := c.PreflightNewSession("project", "removed", nil, executor)
+	_, resolve := c.ResolveInputPath("removed", ".", executor)
+	_, worktree := c.ManagedWorktreeOptions("removed", ".", executor)
+	_, complete := c.CompletePath(core.CompletionHostTarget{ID: "removed"}, ".", core.CompletionKindDirectories, executor)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"unknown", unknown}, {"preflight", preflight}, {"resolve", resolve},
+		{"directory", c.ValidateProjectDirectory("removed", ".", executor)},
+		{"worktree", worktree}, {"complete", complete},
+	} {
+		check(tc.name, tc.err, missing)
+	}
+	for _, id := range []string{session.ID, "missing"} {
+		_, upgrade := c.PlanContainerUpgrade(id, "op", executor, nil)
+		_, _, settings := c.PlanContainerSettingsReplacement(id, "op", &core.ContainerSettingsChange{}, executor, nil)
+		_, validate := c.ValidateSessionContainerSettings(id, nil, nil, executor)
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"upgrade", upgrade}, {"settings", settings}, {"validate", validate},
+		} {
+			name := tc.name + "/" + id
+			if id == session.ID {
+				check(name, tc.err, missing)
+				continue
+			}
+			t.Run(name, func(t *testing.T) {
+				if got, ok := core.RefusalOf(tc.err); !ok || got.Kind() != core.RefusalKindPrecondition {
+					t.Fatalf("expected a precondition, got %T %v", tc.err, tc.err)
+				}
+			})
+		}
+	}
+	session.TargetRuntime = nil
+	_, err = c.prepareProvisioningPlan(session.ID, &session, executor, core.FixedGithubToken(nil))
+	check("provision", err, missing)
 }

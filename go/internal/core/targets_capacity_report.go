@@ -192,6 +192,9 @@ type HostCapacityRow struct {
 	SampledAtEpochSeconds *uint64             `json:"sampled_at_epoch_seconds"`
 	ProbeError            *string             `json:"probe_error"`
 	OnDemand              bool                `json:"on_demand"`
+	// StorageViews lets the daemon render the same filesystems with their
+	// full explanations without selecting the connections a second time.
+	StorageViews []*TargetStorageView `json:"-"`
 }
 
 // MarshalJSON writes empty lists as [], as serde does.
@@ -210,9 +213,9 @@ func (r HostCapacityRow) MarshalJSON() ([]byte, error) {
 // storage views (Rust: HostCapacityRow::new).
 func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityState, storage []TargetStorageView) HostCapacityRow {
 	usage := state.Usage
-	hosts := CapacityStorageHosts(target, usage)
+	views := CapacityStorageViews(target, usage, storage)
 	filesystems := []HostFilesystemRow{}
-	for _, view := range HostStorageViews(storage, hosts) {
+	for _, view := range views {
 		for _, filesystem := range view.Filesystems {
 			filesystems = append(filesystems, HostFilesystemRow{
 				Host:           view.Host,
@@ -231,6 +234,7 @@ func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityS
 		Kind:                  target.Kind,
 		HasReading:            usage != nil,
 		Filesystems:           filesystems,
+		StorageViews:          views,
 		SampledAtEpochSeconds: state.SampledAtEpochSeconds,
 		ProbeError:            state.ProbeError,
 		OnDemand:              state.OnDemand,

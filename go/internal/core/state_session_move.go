@@ -220,8 +220,9 @@ type RawConversionPreview struct {
 	// DefaultBranch is the branch the remote's HEAD names, which is what a
 	// fresh clone starts on before the session's own branch is restored.
 	DefaultBranch string `json:"default_branch"`
-	// UnpushedCommits are commits reachable from HEAD that are on no origin
-	// ref, and so have to travel in the conversion archive.
+	// UnpushedCommits counts distinct commits reachable from the snapshot's
+	// heads, selected refs and stashes but from no known origin branch.
+	// Zero also covers a checkout with no usable origin branches.
 	UnpushedCommits uint64 `json:"unpushed_commits"`
 	StagedFiles     uint64 `json:"staged_files"`
 	UnstagedFiles   uint64 `json:"unstaged_files"`

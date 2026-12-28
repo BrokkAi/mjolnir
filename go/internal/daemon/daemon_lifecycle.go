@@ -1979,16 +1979,12 @@ func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string
 	return outcome, outcomeErr
 }
 
+// Release the session slot so another unkeyed request can run. This does
+// not consume the outcome kept for callers holding a receipt.
 func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		for id, active := range owner.lifecycle {
 			if !active.result.SameChannel(channel) || active.isVisible() {
-				continue
-			}
-			// A Restart or Resume that joined this wake asks for its outcome
-			// in a request of its own. The next operation replaces a wake, and
-			// completeLifecycle bounds how many finished ones are kept.
-			if active.kind == lifecycleKindUnpark {
 				continue
 			}
 			if completed, ok := active.phase.(lifecyclePhaseCompleted); ok && active.restartIntent != nil && completed.value.Err != nil {

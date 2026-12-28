@@ -217,6 +217,9 @@ type CheckpointRestoreSpec struct {
 	HarnessHome         string                    `json:"harness_home"`
 	RestoreRepositories bool                      `json:"restore_repositories"`
 	RestoreNative       bool                      `json:"restore_native"`
+	// RestoreAttachments requests the archive's relay blobs for a missing
+	// parent even when the controller supplies the seed and drops native history.
+	RestoreAttachments bool `json:"restore_attachments,omitempty" serde:"default"`
 	// QueuePolicy is also read from the legacy alias
 	// "discard_queued_prompts", as a policy or a boolean.
 	QueuePolicy QueueRestorePolicy `json:"queue_policy"`
@@ -562,9 +565,8 @@ func RestoreMissingParentCheckpoint(spec *CheckpointRestoreSpec, nativeState Nat
 	if !checkpointIsDir(spec.WorkspaceRoot) {
 		return ParentRecoveryOutcome{}, errors.New("current workspace is missing")
 	}
-	// Runtime reconstruction needs no archive when native history survives
-	// and the controller supplies the current durable queue/frontier.
-	if !spec.RestoreNative && currentSeed != nil {
+	// A seed-only request can name an incidental archive left by an earlier repair.
+	if !spec.RestoreNative && !spec.RestoreAttachments && currentSeed != nil {
 		restored, err := restoreMissingParentRelay(spec.RelayRoot, currentSeed)
 		if err != nil {
 			return ParentRecoveryOutcome{}, err

@@ -116,7 +116,8 @@ for line in sys.stdin:
         for name in ("aws", "aws-scope.json"):
             if os.path.exists(path(name)): os.remove(path(name))
         payload = {"type": "credential_state", "data": state("aws")}
-    elif method == "github_token_state":
+    elif method in ("github_token_state", "remove_github_token"):
+        if method == "remove_github_token": os.remove(path("github"))
         s = state("github")
         payload = {"type": "github_token_state", "data": {"present": s["present"], "fingerprint": s["fingerprint"]}}
     elif method == "install_github_token":

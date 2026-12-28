@@ -1065,7 +1065,7 @@ func (c *Controller) RestartFallbackContainerRefusal(record *core.SessionRecord,
 			return core.BorrowedRecoveryRefusal()
 		}
 		return removalInterruptedRefusal(record.HasRecoveryCopy())
-	case targets.ContainerStateStopped, targets.ContainerStateRunning:
+	case targets.ContainerStateStopped, targets.ContainerStateRunning, targets.ContainerStateStopping:
 		return containerKeptRefusal(record, borrowed)
 	}
 	return fmt.Errorf("check the session's container: unknown container state %d", state)
@@ -1177,6 +1177,9 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 	state, err := container.State(executor)
 	if err != nil {
 		return fmt.Errorf("check the parked session's container: %w", err)
+	}
+	if state == targets.ContainerStateStopping {
+		return targets.ErrContainerStopping
 	}
 	if state == targets.ContainerStateRunning {
 		// A committed upgrade may have started the replacement already. One

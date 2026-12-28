@@ -150,6 +150,12 @@ type GithubAppConfig struct {
 	TokenPermissions *GithubPermissionSet `json:"token_permissions,omitempty" toml:"token_permissions,omitempty"`
 }
 
+// IdentityKey identifies the complete App configuration without exposing
+// its private key path or installation and permission settings in logs.
+func (g GithubAppConfig) IdentityKey() string {
+	return sha256JSONHex(g, "GitHub App configuration serializes")
+}
+
 // UnmarshalJSON requires `app_id` and `private_key_path`, as serde does.
 func (g *GithubAppConfig) UnmarshalJSON(data []byte) error {
 	fields, err := decodeObject(data)
