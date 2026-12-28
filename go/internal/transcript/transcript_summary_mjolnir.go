@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -106,14 +107,7 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	var source string
 	var target string
 	if mjToolUsesOutput(tool) && toolCallStatus(call) != acp.ToolCallStatusFailed {
-		if state.TrackedOutput {
-			target = state.OutputTarget
-			if target == "" {
-				target = state.ContentTarget
-			}
-		} else {
-			target = mjolnirOutputTargetFor(call.RawOutput, call.Content, tool)
-		}
+		target = mjolnirOutputTargetFor(call, tool, state)
 	}
 	fromOutput := target != ""
 	if fromOutput && tool.CanonicalTitle() == "mj-util.gh_subscribe" && strings.HasPrefix(target, "#") {
@@ -182,20 +176,37 @@ func toolContentTextsEqual(a, b []acp.ToolCallContent) bool {
 	return slices.Equal(callContentTexts(a), callContentTexts(b))
 }
 
-// mjolnirOutputTargetFor is the summary target a tool's rawOutput or content
-// gives, empty when it gives none and the call's input is read instead.
-func mjolnirOutputTargetFor(rawOutput json.RawMessage, content []acp.ToolCallContent, tool core.MjolnirMCPTool) string {
-	if !mjToolUsesOutput(tool) {
-		return ""
+func mjolnirOutputTargetFor(call *acp.ToolCall, tool core.MjolnirMCPTool, state core.ToolUpdateState) string {
+	target := func(labels core.ToolOutputTargets, extract func([]map[string]any) string) string {
+		if state.TrackedOutput {
+			return cmp.Or(labels.RawOutput, labels.Content)
+		}
+		return extract(core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content)))
 	}
-	objects := core.UnwrapMCPResultObjects(rawOutput, callContentTexts(content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
-		return sendMessageOutputTarget(objects)
+		return target(state.SendMessage, sendMessageOutputTarget)
 	case "mj-util.gh_subscribe":
-		return ghSubscribeOutputTarget(objects)
+		return target(state.GHSubscribe, ghSubscribeOutputTarget)
 	}
 	return ""
+}
+
+// Result channels are replaced independently of status and identity.
+// Keep only detached, bounded labels. A later update decides which to show.
+func trackMjolnirOutput(state *core.ToolUpdateState, raw json.RawMessage, content []acp.ToolCallContent) bool {
+	beforeMessage, beforeSubscription := state.SendMessage, state.GHSubscribe
+	if raw != nil {
+		objects := core.UnwrapMCPResultObjects(raw, nil)
+		state.SendMessage.RawOutput = strings.Clone(sendMessageOutputTarget(objects))
+		state.GHSubscribe.RawOutput = strings.Clone(ghSubscribeOutputTarget(objects))
+	}
+	if content != nil {
+		objects := core.UnwrapMCPResultObjects(nil, callContentTexts(content))
+		state.SendMessage.Content = strings.Clone(sendMessageOutputTarget(objects))
+		state.GHSubscribe.Content = strings.Clone(ghSubscribeOutputTarget(objects))
+	}
+	return beforeMessage != state.SendMessage || beforeSubscription != state.GHSubscribe
 }
 
 func ghJSONNumber(value any) uint64 {
