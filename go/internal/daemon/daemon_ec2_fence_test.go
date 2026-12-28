@@ -802,10 +802,6 @@ func TestEc2ReplacementFencingHistoricalWorkers(t *testing.T) {
 }
 
 func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
-	testEc2QueuedSuspendAtSwap(t, false)
-}
-
-func testEc2QueuedSuspendAtSwap(t *testing.T, duringPrestage bool) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -866,14 +862,9 @@ func testEc2QueuedSuspendAtSwap(t *testing.T, duringPrestage bool) {
 		t.Fatal(ctx.Err())
 	}
 	// Suspend finishes without changing the parked placement.
-	finishSuspend := func() {
-		close(release)
-		if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !duringPrestage {
-		finishSuspend()
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
+		t.Fatal(err)
 	}
 	// Roll forward after the configuration was swapped to the new identity.
 	config := filepath.Join(root, "config.toml")
@@ -899,11 +890,7 @@ func testEc2QueuedSuspendAtSwap(t *testing.T, duringPrestage bool) {
 	if err != nil || !changed {
 		t.Fatalf("advance to swap: %v %v", changed, err)
 	}
-	deps := ec2SwapCleanDeps{recordsRoot: root, configPath: config}
-	if duringPrestage {
-		deps.prestageFunc = func(context.Context, core.Ec2HostReplacementRecord) { finishSuspend() }
-	}
-	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, deps)
+	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, ec2SwapCleanDeps{recordsRoot: root, configPath: config})
 	if err != nil || !cont || resuming.Phase != core.Ec2ReplacementPhaseResumingSessions || len(resuming.SessionsToResume) != 1 || resuming.SessionsToResume[0].SessionID != owner.ID {
 		t.Fatalf("resume after swap: %#v %v", resuming, err)
 	}
