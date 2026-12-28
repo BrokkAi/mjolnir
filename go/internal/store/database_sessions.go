@@ -2458,24 +2458,28 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				return SuspensionIntent{}, err
 			}
 		}
-		var stored *closingConsentRecord
-		if previous.State == core.SessionStateClosing && record.State == core.SessionStateClosing {
-			// The first acceptance owns the origins and cancellation decision.
-			stored, err = loadClosingConsentRecordWith(tx, record.ID)
-			if err != nil {
+		// A repeated Suspend cannot grant or revoke discard for a stopped
+		// target. The lifecycle write already preserved its original decision.
+		if record.State != core.SessionStateStopped {
+			var stored *closingConsentRecord
+			if previous.State == core.SessionStateClosing && record.State == core.SessionStateClosing {
+				// The first acceptance owns the origins and cancellation decision.
+				stored, err = loadClosingConsentRecordWith(tx, record.ID)
+				if err != nil {
+					return SuspensionIntent{}, err
+				}
+			} else if consent != nil {
+				stored = &closingConsentRecord{AcceptedOrigins: acceptedOrigins}
+			}
+			if consent != nil {
+				if stored == nil {
+					stored = &closingConsentRecord{}
+				}
+				stored.Consent = consent
+			}
+			if err := saveClosingConsentRecord(tx, record.ID, stored); err != nil {
 				return SuspensionIntent{}, err
 			}
-		} else if consent != nil {
-			stored = &closingConsentRecord{AcceptedOrigins: acceptedOrigins}
-		}
-		if consent != nil {
-			if stored == nil {
-				stored = &closingConsentRecord{}
-			}
-			stored.Consent = consent
-		}
-		if err := saveClosingConsentRecord(tx, record.ID, stored); err != nil {
-			return SuspensionIntent{}, err
 		}
 		if err := tx.Commit(); err != nil {
 			return SuspensionIntent{}, err
@@ -2664,8 +2668,8 @@ func loadClosingConsentRecordWith(q Queryer, sessionID string) (*closingConsentR
 	return &record, nil
 }
 
-// LoadClosingConsent reads the persisted suspend consent for a session
-// currently in Closing.
+// LoadClosingConsent reads the accepted suspend consent, including explicit
+// discard retained until deferred cleanup releases a stopped target.
 func LoadClosingConsent(sessionID string) (*core.SuspendConsent, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -3126,7 +3130,17 @@ func saveSuspendedSessionWith(session *core.SessionRecord, closeKind *core.Close
 		if err := settleCloseKindWith(tx, sessionCopy.ID, closeKind); err != nil {
 			return unitResult{}, err
 		}
-		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+		// Only the accepted Suspend can authorize deferred discard. A forced
+		// stop can skip verification without the person confirming discard.
+		confirmedDiscard := false
+		if (closeKind == nil || *closeKind == core.CloseKindSuspend) && sessionCopy.Target != nil {
+			stored, err := loadClosingConsentRecordWith(tx, sessionCopy.ID)
+			if err != nil {
+				return unitResult{}, err
+			}
+			confirmedDiscard = stored != nil && !stored.CancelRequested && stored.Consent.ConfirmsWorkspaceDiscard()
+		}
+		if err := updateLifecycleFieldsWithDiscard(tx, &sessionCopy, confirmedDiscard); err != nil {
 			return unitResult{}, err
 		}
 		if err := settleRecipientKeep(tx, sessionCopy.ID); err != nil {

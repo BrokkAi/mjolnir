@@ -480,6 +480,39 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	}
 }
 
+// Hard-won: #3184: Resume exposed an internal cleanup failure without saying where to recover the checkout.
+func TestResumeNamesTheStoppedCheckoutToCopyBeforeDestroy(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	var container core.ContainerTemplate
+	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
+	target := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test", ExtraArgs: []string{}}, ContainerTemplate: container}
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["remote"] = target
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := runtimeTestSession(strings.Repeat("1", 32), core.DefaultWorkspaceID, core.SessionStateStopped)
+	session.TargetTemplateID = "remote"
+	settings := core.TargetRuntimeSettingsFromTemplate(target)
+	session.TargetRuntime = &settings
+	containerID, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID))
+	if want := session.KeptCheckoutRefusal().Error(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Resume = %v, want guidance %q", err, want)
+	}
+	stored := resumeDurableRecord(t, session.ID)
+	if stored.State != core.SessionStateStopped || !reflect.DeepEqual(stored.Target, session.Target) {
+		t.Fatalf("Resume left %s with target %#v, want the stopped container retained", stored.State, stored.Target)
+	}
+}
+
 func TestDisconnectedLocalResumeDoesNotReturnEarly(t *testing.T) {
 	if !resumeInIsolatedParkedTest(t) {
 		return

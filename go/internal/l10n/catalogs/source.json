@@ -22668,6 +22668,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Without a checkpoint, work stored only in the deleted environment is lost forever.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "Without paths, print a diffstat and list untracked files. With paths, print a unified diff of the selected tracked files relative to the checkout root. Use `mj fetch` to read untracked files": {
       "in": [
         "internal/cli/api_commands.go"

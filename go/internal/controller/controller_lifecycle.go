@@ -3759,7 +3759,7 @@ const (
 
 // stoppedCleanupRouteOf is the route the deferred cleanup takes for a session.
 // The cleanup and StoppedCheckoutKept both ask it, so they agree on which
-// targets need a recovery copy before they are retired.
+// targets need a recovery copy or confirmed discard before retirement.
 func (c *Controller) stoppedCleanupRouteOf(sessionID string) (route stoppedCleanupRoute, environment *store.EnvironmentRecord, known bool, err error) {
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if known && !owns {
@@ -3776,8 +3776,8 @@ func (c *Controller) stoppedCleanupRouteOf(sessionID string) (route stoppedClean
 }
 
 // StoppedCheckoutKept reports whether a stopped session's target may still
-// hold a checkout that no verified recovery copy covers, so that this
-// checkout, not the checkpoint, may hold the only complete copy of the work.
+// hold the only complete copy of the work. Cleanup keeps that checkout
+// unless a verified copy covers it or the person confirmed its discard.
 // It asks what the deferred cleanup asks before it retires the target
 // (stoppedCleanupRouteOf, then deferredCleanupRecoveryCopy), whether the
 // cleanup has run yet or not and whatever its last failure says. Exports and
@@ -3802,28 +3802,35 @@ func (c *Controller) StoppedCheckoutKept(session *core.SessionRecord) (bool, err
 	return kept != "", nil
 }
 
-// deferredCleanupRecoveryCopy decides whether a deferred cleanup may retire the
-// session's checkout. It returns the prerequisite of the verified recovery copy
-// that covers the checkout, or in kept the reason the checkout must stay. The
-// cleanup and StoppedCheckoutKept both ask it, so exports and the retry gate
-// see the answer the cleanup would get.
+// deferredCleanupRecoveryCopy is the shared gate for cleanup, reads and
+// retry. Preserve a verified archive's clone prerequisite. Only an explicit
+// discard accepted for this stop can waive missing recovery coverage.
 func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Config) (prerequisite cloneRetirementPrerequisite, kept string, err error) {
 	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
 	if err != nil {
 		return cloneRetirementPrerequisiteNone, "", err
 	}
 	if len(selection.MissingRepositories) != 0 {
-		return cloneRetirementPrerequisiteNone, "recovery copy is missing repositories: " + strings.Join(selection.MissingRepositories, ", "), nil
+		kept = "recovery copy is missing repositories: " + strings.Join(selection.MissingRepositories, ", ")
+	} else {
+		switch source := selection.Source.(type) {
+		case restoreSourceLegacyArchive:
+			checkpointCopy := source.value
+			return cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy), "", nil
+		case restoreSourceMirror:
+			return cloneRetirementPrerequisiteNone, "", nil
+		default:
+			kept = "no verified recovery copy exists"
+		}
 	}
-	switch source := selection.Source.(type) {
-	case restoreSourceLegacyArchive:
-		checkpointCopy := source.value
-		return cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy), "", nil
-	case restoreSourceMirror:
-		return cloneRetirementPrerequisiteNone, "", nil
-	default:
-		return cloneRetirementPrerequisiteNone, "no verified recovery copy exists", nil
+	consent, err := store.LoadClosingConsent(session.ID)
+	if err != nil {
+		return cloneRetirementPrerequisiteNone, "", err
 	}
+	if consent.ConfirmsWorkspaceDiscard() {
+		kept = ""
+	}
+	return cloneRetirementPrerequisiteNone, kept, nil
 }
 
 // Finish cleanup for a stopped target: the worker of a borrower whose stop
@@ -3998,6 +4005,11 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			)
 			if persisted != nil {
 				return struct{}{}, fmt.Errorf("also failed to persist deferred target cleanup failure: %s: %w", alternateErrorText(persisted), cleanupErr)
+			}
+			// The failure record keeps the diagnostic. Give Resume and other
+			// callers the same recovery instructions as checkout reads.
+			if kind == core.SessionFailureDeferredCleanupKeptCheckout {
+				return struct{}{}, previous.KeptCheckoutRefusal()
 			}
 			return struct{}{}, cleanupErr
 		}
