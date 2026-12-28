@@ -110,6 +110,7 @@ type NotificationsPane struct {
 // wrappedText is one card text's wrapped rows, grouped by source line, with
 // the source line each group wraps.
 type wrappedText struct {
+	lines   []chat.MarkdownLine
 	logical []string
 	parts   []chat.SelectableText
 	rows    int
@@ -1102,16 +1103,38 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 
 // wrapNotificationText wraps text to width, with prefix before the first line.
 func wrapNotificationText(prefix, text string, width int) wrappedText {
-	var wrapped wrappedText
-	for i, md := range chat.MarkdownLines(core.SanitizeTerminalText(text), width, chat.Style{}) {
-		line := md.Line
-		if i == 0 && prefix != "" {
-			line.Spans = append([]chat.Span{chat.RawSpan(prefix)}, line.Spans...)
+	return rewrapNotificationText(prefix, text, width, nil)
+}
+
+// Parse the whole document, since even a single newline can change a block.
+// At the same width, identical styled logical lines keep their wrapped rows
+// and copy boundaries, even when a new error shifts them down the card.
+func rewrapNotificationText(prefix, text string, width int, old *wrappedText) wrappedText {
+	var byText map[string][]int
+	if old != nil {
+		byText = make(map[string][]int, len(old.logical))
+		for i, text := range old.logical {
+			byText[text] = append(byText[text], i)
 		}
-		part := chat.NewSelectableStyledText(line, width, md.ContinuationIndent)
-		wrapped.rows += len(part.Rows())
-		wrapped.parts = append(wrapped.parts, part)
-		wrapped.logical = append(wrapped.logical, line.String())
+	}
+	lines := chat.MarkdownLines(core.SanitizeTerminalText(text), width, chat.Style{})
+	if prefix != "" {
+		lines[0].Spans = append([]chat.Span{chat.RawSpan(prefix)}, lines[0].Spans...)
+	}
+	wrapped := wrappedText{lines: lines, parts: make([]chat.SelectableText, len(lines)), logical: make([]string, len(lines))}
+	for i, line := range lines {
+		text := line.String()
+		wrapped.logical[i] = text
+		for _, j := range byText[text] {
+			if line.Equal(old.lines[j]) {
+				wrapped.parts[i] = old.parts[j]
+				break
+			}
+		}
+		if wrapped.parts[i].Rows() == nil {
+			wrapped.parts[i] = chat.NewSelectableStyledText(line.Line, width, line.ContinuationIndent)
+		}
+		wrapped.rows += len(wrapped.parts[i].Rows())
 	}
 	return wrapped
 }

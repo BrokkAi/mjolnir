@@ -492,3 +492,85 @@ func TestPriorityCardReuseDrawsWhatAFreshLayoutDraws(t *testing.T) {
 		}
 	}
 }
+
+func TestPriorityKeepsUnchangedText(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	reused, fresh := newPriorityReuseRig(), newPriorityReuseRig()
+	draw := func(step string, change func(*DashboardState)) {
+		t.Helper()
+		change(reused.d)
+		change(fresh.d)
+		fresh.d.notifications.priority.current().layouts = nil
+		if reused.frame() != fresh.frame() {
+			t.Fatalf("%s: drawing, controls or copied text differ from fresh layout", step)
+		}
+	}
+	var key priorityCardKey
+	focus := func(id string) {
+		key = priorityCardKey(id)
+		draw("focus "+id, func(d *DashboardState) {
+			d.focusPriorityCard(key)
+			d.focus = FocusNotifications
+			d.notifications.priority.current().reveal = true
+		})
+	}
+	line := func(fragment string) *chat.Line {
+		for _, row := range reused.d.notifications.priority.current().layouts[key].rows {
+			if row.selectable != nil && strings.Contains(row.text, fragment) {
+				return &row.selectable.Rows()[0]
+			}
+		}
+		t.Fatalf("%s: missing selectable %q", key, fragment)
+		return nil
+	}
+	check := func(step, changed string, change func(*DashboardState), kept ...string) {
+		t.Helper()
+		before := make(map[string]*chat.Line)
+		for _, fragment := range kept {
+			before[fragment] = line(fragment)
+		}
+		draw(step, change)
+		line(changed)
+		for _, fragment := range kept {
+			if line(fragment) != before[fragment] {
+				t.Errorf("%s: rebuilt %q", step, fragment)
+			}
+		}
+	}
+
+	for _, r := range []*priorityReuseRig{reused, fresh} {
+		for i, item := range r.dec {
+			if item.ID == "p2" {
+				r.dec[i].Kind = core.PriorityKindForm
+				r.dec[i].Form = &core.PriorityFormRef{Holder: "d1", RequestID: "pending", Message: strings.Repeat("Long question ", 100)}
+			}
+		}
+		r.publish()
+	}
+	focus("p2")
+	check("status", "no link", func(d *DashboardState) {
+		msg := "no link"
+		d.SetNotificationFormError("d1", &msg)
+	}, "Long question")
+	focus("p3")
+	check("action error", "cannot dismiss", func(d *DashboardState) {
+		d.notifications.priorityActionErrors = map[string]string{"p3": "cannot dismiss"}
+	}, "Some words", "tail")
+	check("reply error", "send failed", func(d *DashboardState) {
+		msg := "send failed"
+		d.quickReplyMut("d2", "d2").error = &msg
+	}, "Some words", "tail")
+
+	focus(string(core.PriorityDecisionItemID("da")))
+	draw("pick", func(d *DashboardState) { d.toggleDecisionOption(d.decisionCard("da"), 0) })
+	static := []string{"Both pass", "on-call runbook", "Faster, but", "Can we roll back?"}
+	check("switch option", "Use Redis", func(d *DashboardState) {
+		d.toggleDecisionOption(d.decisionCard("da"), 1)
+	}, append(static, "Decide later")...)
+	check("disclose", "smallest HA pair", func(d *DashboardState) {
+		d.toggleDecisionContext(d.decisionCard("da"), 0)
+	}, append(static, "Use Redis")...)
+	check("blocked", "Use Redis", func(d *DashboardState) {
+		d.notifications.decisions.inFlight["da"] = decisionInFlight{question: true}
+	}, append(static, "smallest HA pair")...)
+}

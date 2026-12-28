@@ -58,14 +58,12 @@ type cardContent struct {
 type cardContentFacts struct {
 	cardSurface
 	prefix, text string
-	// An interactive Decision Card's client-local state. expanded has one
-	// byte for each context item, '1' when it is open.
-	selected, expanded string
-	blocked            bool
+	// Markdown before and after the message, including the joining newlines.
+	before, after string
 }
 
-// cardSurroundings are the inputs of everything around the content: the
-// header, status, form, quick reply and buttons. They are compared with ==.
+// cardSurroundings contains the controls and presentation state around the
+// retained text, including which decision controls are highlighted or open.
 type cardSurroundings struct {
 	shape cardShape
 	key   priorityCardKey
@@ -79,6 +77,11 @@ type cardSurroundings struct {
 	canReply     bool
 	canOpenInbox bool
 	canDismiss   bool
+
+	// An interactive Decision Card's client-local state. expanded has one
+	// byte for each context item, '1' when it is open.
+	selected, expanded string
+	blocked            bool
 
 	// The buttons of an interactive Decision Card.
 	canSend                  bool
@@ -136,20 +139,25 @@ type cardLayout struct {
 // laidContent is a card's content laid out: its message, or the rows of its
 // question or decision, and what they were made from.
 type laidContent struct {
-	from    cardContent
-	message wrappedText
-	rows    []streamRow
+	from     cardContent
+	message  wrappedText
+	decision *decisionBody
+	rows     []streamRow
 }
 
-func layoutContent(in *cardContent) *laidContent {
+func layoutContent(in *cardContent, previous *laidContent) *laidContent {
 	content := &laidContent{from: *in}
 	switch {
 	case in.decision != nil:
-		content.rows = decisionContentRows(in)
+		content.decision = &decisionBody{}
 	case in.request != nil:
 		content.rows = elicitationContentRows(in)
 	default:
-		content.message = wrapNotificationText(in.prefix, in.text, in.width)
+		var old *wrappedText
+		if previous != nil && previous.from.cardSurface == in.cardSurface && previous.from.text == in.text {
+			old = &previous.message
+		}
+		content.message = rewrapNotificationText(in.prefix, in.before+in.text+in.after, in.width, old)
 	}
 	return content
 }
@@ -158,7 +166,7 @@ func layoutContent(in *cardContent) *laidContent {
 // when that was made from the same inputs, else a new one.
 func (l *cardLayout) shownContent() *laidContent {
 	if l.content == nil || !l.content.from.equal(&l.inputs.cardContent) {
-		l.content = layoutContent(&l.inputs.cardContent)
+		l.content = layoutContent(&l.inputs.cardContent, l.content)
 	}
 	return l.content
 }
@@ -347,8 +355,8 @@ func (l *cardLayout) buildDecision() {
 		return SurfaceControlDecision{DecisionID: card.DecisionID, Kind: kind, Conversation: in.conversation}
 	}
 	l.add((*streamContext).drawDecisionHeader)
-	for _, row := range l.shownContent().rows {
-		l.appendRow(row)
+	for _, section := range l.shownContent().decision.sections(in) {
+		l.addDecisionRows(section)
 	}
 	l.add(func(c *streamContext, entry *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 		text, style := c.decisionStatusText(entry.decision, c.isActive(entry))
@@ -400,13 +408,11 @@ func (l *cardLayout) buildDecision() {
 	l.addButtonRows(buttons)
 }
 
-// decisionContentRows is everything a Decision Card says, with its options and
-// context items as controls.
-func decisionContentRows(in *cardContent) []streamRow {
-	var rows []streamRow
-	for _, body := range buildDecisionBody(in) {
-		enabled := body.control != nil && (body.control.Kind == decisionControlQA || !in.blocked)
-		rows = append(rows, streamRow{text: body.text, selectable: body.selectable, continuation: body.continuation, paint: func(c *streamContext, _ *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
+// addDecisionRows registers options and context items when drawn.
+func (l *cardLayout) addDecisionRows(rows []decisionRow) {
+	for _, body := range rows {
+		enabled := body.control != nil && (body.control.Kind == decisionControlQA || !l.inputs.blocked)
+		l.appendRow(streamRow{text: body.text, selectable: body.selectable, continuation: body.continuation, paint: func(c *streamContext, _ *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
 			if body.control != nil {
 				target := *body.control
@@ -415,7 +421,6 @@ func decisionContentRows(in *cardContent) []streamRow {
 			}
 		}})
 	}
-	return rows
 }
 
 // command is a button that runs a notification command on the card.
@@ -523,20 +528,19 @@ func (c *streamContext) drawDecisionReply(entry *NotificationEntry, frame *chat.
 	editor.DrawSingleLinePrompt(frame, row, editing && !blocked && c.isActive(entry) && c.focused && !dashboard.ModalOpen())
 }
 
-// notificationCardText is everything a notification card says above its
-// buttons: unsent replies and errors, then the message, then why a form is not
-// drawn here.
-func (c *streamContext) notificationCardText(entry *NotificationEntry, active, inlineForm, formOpen, replyNotes bool) string {
+// Keep the message separate until layout. Status and errors can change how
+// Markdown parses across the joining newlines.
+func (c *streamContext) notificationCardText(in *cardInputs, entry *NotificationEntry, active, formOpen bool) {
 	dashboard := c.dashboard
 	pane := &dashboard.notifications
-	text := dashboard.selectedNotificationText(entry)
+	in.text = dashboard.selectedNotificationText(entry)
 	draftKey, sessionID := dashboard.quickReplyKey(entry)
 	if dashboard.cardFormRequested(entry) {
 		sessionID = dashboard.notificationFormDestination(entry)
 	}
 	replyError := ""
 	// Unsent-reply notes are for a card that can be replied to.
-	if reply, ok := pane.replies[draftKey]; ok && replyNotes && dashboard.priorityCanQuickReply(entry) {
+	if reply, ok := pane.replies[draftKey]; ok && in.canReply {
 		var messages []string
 		if reply.error != nil {
 			messages = append(messages, *reply.error)
@@ -557,21 +561,19 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 		}
 		replyError = strings.Join(messages, "\n")
 	}
-	if errorText, ok := pane.priorityActionErrors[entry.item.ID]; ok {
-		text = l10n.F("Could not clear: %s", errorText) + "\n" + text
-	}
 	if replyError != "" {
-		text = fmt.Sprintf("%s\n%s", replyError, text)
+		in.before = replyError + "\n"
 	}
-	if !dashboard.cardFormRequested(entry) || inlineForm {
-		return text
+	if errorText, ok := pane.priorityActionErrors[entry.item.ID]; ok {
+		in.before += l10n.F("Could not clear: %s", errorText) + "\n"
 	}
-	if status, after := c.formStatusText(sessionID, active, formOpen); after {
-		text += "\n" + status
-	} else {
-		text = status + "\n" + text
+	if dashboard.cardFormRequested(entry) {
+		if status, after := c.formStatusText(sessionID, active, formOpen); after {
+			in.after = "\n" + status
+		} else {
+			in.before = status + "\n" + in.before
+		}
 	}
-	return text
 }
 
 // formStatusText says why a requested form is not drawn on this card, and
@@ -627,10 +629,10 @@ func (c *streamContext) notificationInputs(entry *NotificationEntry, active, cha
 			in.formMessage = entry.item.Form.Message
 		}
 	}
-	if in.formHeight == 0 {
-		in.text = c.notificationCardText(entry, active, false, formOpen, true)
-	}
 	in.canReply = dashboard.priorityCanQuickReply(entry)
+	if in.formHeight == 0 {
+		c.notificationCardText(&in, entry, active, formOpen)
+	}
 	in.canOpenInbox = dashboard.priorityCanOpenInNotifications(entry)
 	in.canDismiss = dashboard.priorityCanDismiss(entry)
 	in.actions.OpenInNotifications = in.actions.OpenInNotifications && entry.item.DecisionID != ""
@@ -776,7 +778,7 @@ func (c *streamContext) elicitationInputs(entry *NotificationEntry, active bool)
 			in.status, in.statusAfter = c.formStatusText(in.sessionID, true, formOpen)
 		}
 	default:
-		in.text = c.notificationCardText(entry, active, false, formOpen, false)
+		c.notificationCardText(&in, entry, active, formOpen)
 	}
 	return in
 }

@@ -527,6 +527,11 @@ type MarkdownLine struct {
 	ContinuationIndent int
 }
 
+// Equal compares the inputs to wrapping and copying a Markdown line.
+func (l MarkdownLine) Equal(other MarkdownLine) bool {
+	return l.ContinuationIndent == other.ContinuationIndent && lineEqual(&l.Line, &other.Line)
+}
+
 func MarkdownLines(source string, width int, body Style) []MarkdownLine {
 	lines := markdownLines(source, body, body.Foreground(ThemePalette().Accent), max(width, 1))
 	result := make([]MarkdownLine, max(1, len(lines)))
