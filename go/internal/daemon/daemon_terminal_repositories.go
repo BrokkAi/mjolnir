@@ -18,6 +18,24 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// A Go launch can ask about tracking before its project is saved. Resolve
+// the same candidate again on confirmation, then check each proposed repair
+// against the current checkout as for any saved project.
+func preflightProject(c *controller.Controller, bundleID string, directory *string, executor core.CommandExecutor) (string, error) {
+	if bundleID != "" || directory == nil {
+		return bundleID, nil
+	}
+	if err := core.ValidateAbsoluteInput(*directory); err != nil {
+		return "", err
+	}
+	p, err := controller.PrepareLaunchProjectWithExecutor(c.Config, []string{*directory}, false, executor)
+	if err != nil {
+		return "", err
+	}
+	c.Config = p.Config
+	return p.BundleID, nil
+}
+
 // Rust: `RepositoriesOperations::new_session_remote_repairs`.
 func (r *RuntimeState) NewSessionRemoteRepairs(ctx context.Context, request client.NewSessionRemoteRepairsRequest) ([]core.LocalRemoteRepair, error) {
 	configOnly := WithConfigOf(r, func(config *core.Config) controller.Controller {
@@ -25,7 +43,11 @@ func (r *RuntimeState) NewSessionRemoteRepairs(ctx context.Context, request clie
 	})
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) ([]core.LocalRemoteRepair, error) {
-		result, err := configOnly.PreflightNewSession(request.BundleID, request.TargetID, nil, executor)
+		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, executor)
+		if err != nil {
+			return nil, err
+		}
+		result, err := configOnly.PreflightNewSession(id, request.TargetID, nil, executor)
 		if err != nil {
 			return nil, err
 		}
@@ -39,11 +61,15 @@ func (r *RuntimeState) RepairRepositoryRemotes(ctx context.Context, request clie
 		return controller.ConfigOnlyController(*config)
 	})
 	if _, err := terminalBlocking(ctx, func() (struct{}, error) {
-		bundle, found := configOnly.Config.Bundles[request.BundleID]
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(30 * time.Second)
+		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, &executor)
+		if err != nil {
+			return struct{}{}, err
+		}
+		bundle, found := configOnly.Config.Bundles[id]
 		if !found {
 			return struct{}{}, errors.New("unknown bundle")
 		}
-		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(30 * time.Second)
 		return struct{}{}, core.ApplyRepositoryRemoteRepairs(&bundle, request.Repairs, &executor)
 	}); err != nil {
 		return err
@@ -74,25 +100,31 @@ func (r *RuntimeState) ScanRecovery(ctx context.Context, request client.ScanReco
 	})
 }
 
-// PrepareDestroyRecovery checks the destructive confirmation and prepares the
-// cleanup helper for the Windows host of the orphan the destroy will remove.
-// It runs before the destroy admission; DestroyRecovery repeats the checks
-// once admitted.
-func (r *RuntimeState) PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
+func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
 	if err := controller.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	if err := controller.ValidateRecoveryResource(request.Resource); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
 	if err := ensureNoActiveLifecycle(r); err != nil {
-		return err
+		return core.RecoveryDestroyOutcome{}, err
 	}
-	return prepareOrphanWindowsCleanupUnlessDraining(ctx, request.SessionID, request.TargetID)
+	if err := prepareOrphanWindowsCleanupUnlessDraining(ctx, request.SessionID, request.TargetID); err != nil {
+		return core.RecoveryDestroyOutcome{}, err
+	}
+	// A request cancelled before admission is still admitted, as one cancelled just after it is (#2125).
+	work, err := core.UpgradeDestroyActivityUnlessDraining(request.SessionID)
+	if err != nil {
+		return core.RecoveryDestroyOutcome{}, err
+	}
+	defer work.Release()
+	return r.destroyAdmittedRecovery(context.WithoutCancel(ctx), request)
 }
 
-// Rust: `RepositoriesOperations::destroy_recovery`.
-func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
+// destroyAdmittedRecovery is DestroyRecovery's work once it holds the destroy
+// admission. ctx does not end with the request.
+func (r *RuntimeState) destroyAdmittedRecovery(ctx context.Context, request client.DestroyRecoveryRequest) (core.RecoveryDestroyOutcome, error) {
 	if err := ensureNoActiveLifecycle(r); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
@@ -112,7 +144,7 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 		if err != nil {
 			return core.RecoveryDestroyOutcome{}, err
 		}
-		return loaded.DestroyOrphanWorker(owner.ScopeBlocking(context.WithoutCancel(ctx)), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, r.cleanupExecutor(request.SessionID))
+		return loaded.DestroyOrphanWorker(owner.ScopeBlocking(ctx), request.SessionID, request.TargetID, request.Resource, request.Confirmation, request.AllInstances, r.cleanupExecutor(request.SessionID))
 	})
 }
 

@@ -60,9 +60,9 @@ func TestOnlyTheClaudeLoginExchangeOutlivesAKilledDaemon(t *testing.T) {
 trap '' TERM HUP INT
 echo $$ > "%s.new"
 mv "%s.new" "%s"
-while [ ! -e "%s" ]; do sleep 0.01; done
+%s
 echo done > "%s.done"
-`, started, started, started, finish, finish)
+`, started, started, started, core.TestShellGate(t, core.PosixQuote(finish)), finish)
 				if err := os.WriteFile(filepath.Join(root, program), []byte(script), 0o700); err != nil {
 					t.Fatal(err)
 				}

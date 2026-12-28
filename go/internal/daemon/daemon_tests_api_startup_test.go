@@ -363,7 +363,7 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 			}
 			return row.Phase
 		}
-		state.startPersistedStartupDelivery(*first)
+		state.startPersistedStartupDelivery(first.SessionID)
 		// The drain runs in the bubble, so it stops there too.
 		t.Cleanup(state.stopStartupQueues)
 		// Let the drain see a live child with no projected receipts, then
@@ -713,7 +713,7 @@ esac
 	if err := os.WriteFile(exitRecord, exit, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	state.startPersistedStartupDelivery(row())
+	state.startPersistedStartupDelivery(row().SessionID)
 	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the step never started delivering", func() bool {
 		return row().Phase == "delivering"
 	})

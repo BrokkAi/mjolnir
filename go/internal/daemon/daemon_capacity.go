@@ -723,6 +723,8 @@ type containerLaunch struct {
 	// it names the session's bundle, whose configured size ranks first. Nil
 	// for a launch that must already have a size.
 	defaultForBundle *string
+	// A pending project may have inherited its size from an alias.
+	launchProject *controller.LaunchProject
 	// override replaces the fields of that default the caller named.
 	override  core.ContainerSizeOverride
 	sessionID *string
@@ -775,7 +777,11 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		if allocation != nil || launch.defaultForBundle == nil {
 			return nil
 		}
-		bundle := template.loaded.Config.BundleContainerSize(*launch.defaultForBundle)
+		config := &template.loaded.Config
+		if launch.launchProject != nil {
+			config = &launch.launchProject.Config
+		}
+		bundle := config.BundleContainerSize(*launch.defaultForBundle)
 		resolved, _ := core.DefaultContainerSize(template.template, bundle, template.loaded.State.ContainerSizes, limits)
 		size := launch.override.Apply(resolved.Size)
 		allocation = core.SessionResourceAllocationContainer(size)
@@ -957,7 +963,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		case before != nil && owner != nil &&
 			before.TargetTemplateID == owner.TargetTemplateID &&
 			sameContainerPlacement(before, owner) &&
-			reflect.DeepEqual(core.CountedContainerAllocation(before), core.CountedContainerAllocation(owner)):
+			core.SameContainerCapacityAllocation(before, owner):
 		case owner != nil:
 			c.owners.Insert(id, *owner)
 			changed = true

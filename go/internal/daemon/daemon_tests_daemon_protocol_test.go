@@ -189,7 +189,7 @@ func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, failFirstReload)
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), failFirstReload)
 	const detail = "the worker working directory is missing"
 
 	state.persistMissingTarget(t.Context(), session.ID, detail, session.UpdatedAt)
@@ -247,7 +247,7 @@ func TestMissingWorkspaceNoticeIsTheRecordedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 
 	state.persistMissingWorkspace(t.Context(), session.ID, session.UpdatedAt)
 

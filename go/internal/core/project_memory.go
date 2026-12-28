@@ -27,6 +27,23 @@ import (
 	"unicode"
 )
 
+// MemorySeedAttempt orders uploads across daemon restarts. Boot is the
+// SQLite writer generation encoded in the existing 16-hex-digit wire field.
+type MemorySeedAttempt struct {
+	Boot     string
+	Sequence uint64
+}
+
+// Fence compares bytewise in Go and the target shell's C locale. Fixed
+// widths preserve both uint64 ranges without shell integer arithmetic.
+func (a MemorySeedAttempt) Fence() string {
+	return fmt.Sprintf("%s%016x", a.Boot, a.Sequence)
+}
+
+// MemorySeedFenceFile is replaced atomically under .memory-seed.lock.
+// The lock inode stays put. Legacy random boot records have no ordering.
+const MemorySeedFenceFile = ".memory-seed.fence"
+
 const MemoryIndex = "MEMORY.md"
 const MaxVirtualPathBytes = 1024
 const StartupIndexLines = 200

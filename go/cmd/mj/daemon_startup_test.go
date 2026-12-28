@@ -224,9 +224,7 @@ if [ "$*" = "system status --format json" ]; then
 fi
 if [ "$1 $2" = "system start" ] && [ "$3" = "--enable-kernel-install" ]; then
   : > "$MJ_TEST_CONTAINER_STARTED"
-  while [ ! -f "$MJ_TEST_CONTAINER_RELEASE" ]; do
-    /bin/sleep 0.05
-  done
+  `+core.TestShellGate(t, `"$MJ_TEST_CONTAINER_RELEASE"`)+`
   : > "$MJ_TEST_CONTAINER_READY"
   exit 0
 fi

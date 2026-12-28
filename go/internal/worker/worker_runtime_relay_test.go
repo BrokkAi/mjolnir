@@ -9318,9 +9318,9 @@ func promptOutcomeFacts(relay *RelayCell) (facts *core.WorkFacts, published bool
 // the capture open.
 func gatedGit(t *testing.T, directory string, release bool) string {
 	t.Helper()
-	wait := `while true; do sleep 0.05; done`
+	wait := core.TestShellWait(t, "true")
 	if release {
-		wait = `while [ ! -f "$dir/release" ]; do sleep 0.01; done`
+		wait = core.TestShellGate(t, `"$dir/release"`)
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 dir="$2"; command="$3"

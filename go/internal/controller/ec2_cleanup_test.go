@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func ec2CleanupTestPaths(t *testing.T) (root, configPath string) {
@@ -284,5 +285,58 @@ func TestEc2CleanupListedTerminatedSpotStandbyWithoutPreWrite(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("standby directory survived cleanup: %v", err)
+	}
+}
+
+func TestEc2CleanupFirstBootDuringCloudCleanup(t *testing.T) {
+	root, cfg := ec2CleanupTestPaths(t)
+	record := &Ec2Record{Operation: strings.Repeat("b", 32), Target: "box", Region: "region", State: Ec2RecordStateActive, InstanceTerminated: true, DestroyRequested: true}
+	if err := record.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	cloud := ec2FixtureCloud(t, core.ProcessExecutor{}, func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			return nil, err
+		}
+		var response string
+		switch r.Form.Get("Action") {
+		case "DescribeInstances":
+			response = "<reservationSet/>"
+		case "DescribeAddresses":
+			response = "<addressesSet/>"
+		case "DescribeSecurityGroups":
+			response = "<securityGroupInfo/>"
+		case "DescribeKeyPairs":
+			if _, err := os.Stat(store.DatabasePath()); !os.IsNotExist(err) {
+				t.Fatalf("early proof created store: %v", err)
+			}
+			fence, locked, err := core.TryAcquireFileLock(core.CurrentDataLayout().DaemonStoreFenceLock())
+			if err != nil || !locked {
+				t.Fatalf("store fence unavailable during cloud call: %v", err)
+			}
+			defer fence.Drop()
+			writer := store.InstallIsolatedTestWriter()
+			t.Cleanup(func() {
+				if err := writer.Shutdown(); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := store.RecordEc2DestroyRequested(record.Operation, record.Target); err != nil {
+				return nil, err
+			}
+			response = "<keySet/>"
+		default:
+			t.Fatalf("unexpected AWS action %s", r.Form.Get("Action"))
+		}
+		return ec2FixtureResponse(r, 200, "<Response>"+response+"</Response>"), nil
+	})
+	if err := Ec2CleanupDestroyLocked(t.Context(), root, cfg, cloud, record, false); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.IsEc2OperationTerminated(record.Operation); err != nil || !ok {
+		t.Fatalf("missing SQLite proof: %v %v", ok, err)
+	}
+	if _, found, err := LoadEc2Record(root, record.Operation); err != nil || found {
+		t.Fatalf("retained record: %v %v", found, err)
 	}
 }

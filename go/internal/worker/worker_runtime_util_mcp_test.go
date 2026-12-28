@@ -607,8 +607,8 @@ func TestUtilMcpMonitorDeliversAllOutputWhenDeliveryOutlastsTheCommand(t *testin
 	monitor := utilMCPTestRPC(t, filepath.Join(root, UtilMCPSocket), "monitor", map[string]any{
 		"description": "held",
 		"command": `seq 15000
-while [ ! -e armed ]; do sleep 0.01; done; echo held
-while [ ! -e holding ]; do sleep 0.01; done; seq 15001 16200; touch exiting`,
+` + core.TestShellGate(t, "armed") + `; echo held
+` + core.TestShellGate(t, "holding") + `; seq 15001 16200; touch exiting`,
 	})
 	id := monitor["task_id"].(string)
 	var first, rest strings.Builder

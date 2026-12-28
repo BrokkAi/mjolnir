@@ -2094,6 +2094,7 @@ func dashboardCreateRequest(create tui.DashboardActionCreateSession) client.Crea
 		Provider:              provider,
 		BundleID:              create.BundleID,
 		ProjectDirectory:      create.ProjectDirectory,
+		DirectoryLaunch:       create.BundleID == "" && create.ProjectDirectory != nil,
 		TargetTemplateID:      create.TargetTemplateID,
 		AdditionalMounts:      create.AdditionalMounts,
 		// Local changes are never part of isolated creation;
@@ -2139,10 +2140,10 @@ func spawnDashboardCreateSession(
 			// The new-session preflight reads configuration and runs git in
 			// the environment that owns the project paths. A client in
 			// another placement cannot do that itself.
-			if create.ProjectDirectory == nil {
+			if create.ProjectDirectory == nil || create.BundleID == "" {
 				repairs, err := blockOnResult(func(ctx context.Context) ([]core.LocalRemoteRepair, error) {
 					return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) ([]core.LocalRemoteRepair, error) {
-						return daemonClient.NewSessionRemoteRepairs(ctx, create.BundleID, create.TargetTemplateID)
+						return daemonClient.NewSessionRemoteRepairs(ctx, create.BundleID, create.TargetTemplateID, create.ProjectDirectory)
 					})
 				})
 				if err != nil {

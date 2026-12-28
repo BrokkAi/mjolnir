@@ -134,6 +134,20 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
 
+  // Hard-won: #3182: suspend offered to delete the only copy without warning about lost work.
+  it('warns before suspending without a checkpoint when no recovery copy exists', async () => {
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () =>
+        jsonResponse({ ...preflight, existing_checkpoint: undefined }),
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Suspend without a checkpoint/ }));
+    expect(await screen.findByText(/deleted environment is lost forever/)).toBeInTheDocument();
+    expect(screen.queryByText(/Save a recovery copy and release the environment/)).toBeNull();
+  });
+
   it('runs suspend preflight and sends session-wide consent', async () => {
     const actions: ControllerAction[] = [];
     const fetchMock = mockFetch({

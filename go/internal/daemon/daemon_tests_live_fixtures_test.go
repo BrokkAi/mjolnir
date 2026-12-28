@@ -46,7 +46,7 @@ func serveLiveSession(t *testing.T, relayRoot string, running bool) (*sessionrun
 	if err != nil {
 		t.Fatalf("load the controller: %v", err)
 	}
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 	return channels, state
 }
 

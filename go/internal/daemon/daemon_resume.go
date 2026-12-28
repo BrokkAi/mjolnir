@@ -744,6 +744,13 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
+			if route == resumeRestore && effectiveTarget != "" {
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					return struct{}{}, store.Ec2PlacementRefusal(checked.Config.Ec2TargetOperation(effectiveTarget), effectiveTarget)
+				}); err != nil {
+					return nil, err
+				}
+			}
 			if route == resumeAlreadyRunning {
 				accept()
 				if !fromAutoSuspended {
@@ -857,7 +864,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			prep := controller.LifecycleWorker{Prepared: prepared}
 			if prepared == nil {
 				prep.Request = &lifecyclePreparation{prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
-					return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+					return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 						executor := newDaemonStageReportingExecutor(inner, state, sessionID)
 						return loaded.PrepareResumeWorker(ctx, sessionID, &executor), nil
 					})
@@ -1094,11 +1101,10 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		slog.Warn("could not inspect owned clone before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
+	loss := l10n.Msg("Session %s was lost because its target or working directory no longer exists.", short)
 	if owned.found {
-		r.pushNoticef(sessionID,
-			"Session %s lost its target, but its owned clone remains at %s; keeping the record for inspection",
-			short, owned.path,
-		)
+		slog.Warn("kept the lost session's owned clone and record for inspection", "session_id", sessionID, "path", owned.path)
+		r.pushNoticeMsg(sessionID, joinNotices([]l10n.Message{loss, l10n.Msg("Its owned clone still exists, so the session record was kept for inspection. Check the daemon log for the clone's location.")}))
 		return
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
@@ -1110,11 +1116,12 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainWords(err))
 		return
 	}
+	notice := []l10n.Message{loss, l10n.Msg("Its record was removed.")}
 	if kept {
-		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.", short, retained)
-	} else {
-		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
+		slog.Warn("kept the lost session's checkout after removing its record", "session_id", sessionID, "path", retained)
+		notice = append(notice, l10n.Msg("Its checkout was kept because it has uncommitted changes or a submodule has commits or stashes that are nowhere else. Check the daemon log for its location."))
 	}
+	r.pushNoticeMsg(sessionID, joinNotices(notice))
 }
 
 // Shutdown and a daemon handoff stop a discard without failing it, so
@@ -1541,12 +1548,12 @@ func checkPendingDestroy(sessionID string) error {
 // core.DestroyWaitBound, so a startup hold kept for the rest of the destroy
 // would make the handoff wait for all of it (#3374).
 func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) (bool, error) {
-	if err := startRecoveryUnlessDraining(ctx, func(ctx context.Context) error {
-		return prepareWindowsCleanupTree(ctx, sessionID)
-	}); err != nil {
-		return false, err
-	}
-	started, err := r.startDestroyIndexedTree(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, sessionID, destroyRequestRecovery, nil, nil)
+	var started startedLifecycle
+	err := startRecoveryUnlessDraining(ctx, func(ctx context.Context) error {
+		var err error
+		started, err = r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
+		return err
+	})
 	if errors.Is(err, errNoPendingDestroy) {
 		return true, nil
 	}
@@ -1559,21 +1566,10 @@ func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string,
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, request destroyRequest) (startedLifecycle, error) {
-	return r.startDestroySessionWithPreparation(ctx, sessionID, branch, kind, request, true, nil)
-}
-
-// Phone and web destroy accept immediately under their hold and skip helper
-// preparation. Their best-effort Windows cleanup can leave remote files when
-// the helper is missing. A caller-owned control is shared with the destroy's
-// lifecycle so the phone's user cancel and the running destroy have one owner.
-func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, request destroyRequest, prepare bool, control *LifecycleControl) (startedLifecycle, error) {
-	if prepare {
-		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
-			return startedLifecycle{}, err
-		}
+	if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+		return startedLifecycle{}, err
 	}
-	requestedSessionID := sessionID
-	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, request, nil, control)
+	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, sessionID, request, nil, nil)
 }
 
 // Destroys one finished reviewer child the way a parent's suspend stops
@@ -1581,13 +1577,12 @@ func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, s
 // review is over and retries this with backoff; a child already gone is
 // the caller's business, not an error here.
 func (r *RuntimeState) destroyReviewerChild(ctx context.Context, child string) error {
-	// The review host closes children outside lifecycle admission and worker
-	// permits, so the same preparation as Destroy can publish a newly pinned
-	// worker before the child's read-only cleanup runs.
-	if err := prepareWindowsCleanupTree(ctx, child); err != nil {
+	started, err := r.startDestroySession(ctx, child, controller.BranchDispositionKeep, lifecycleKindStopSubagent, destroyRequestAccepted)
+	if err != nil {
 		return err
 	}
-	return r.stopSubagents(ctx, []string{child}, lifecycleKindStopSubagent, nil)
+	_, err = waitStartedLifecycle(ctx, started)
+	return err
 }
 
 // Destroy a parent's sub-agents, each with its own subtree, all at once.
@@ -1669,6 +1664,9 @@ func (r *RuntimeState) destroyIndexedTree(ctx context.Context, sessionID string,
 	return err
 }
 
+// startDestroyIndexedTree never prepares. Cascades and phone/web Destroy
+// already hold admission and call it directly. Other roots must go through
+// startDestroySession to prepare before admission.
 func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, requestedSessionID string, request destroyRequest, inheritedLoss *controller.ConfirmedTargetLoss, control *LifecycleControl) (startedLifecycle, error) {
 
 	encodedKey, err := core.SerdeJSON([]any{kind.label(), branch == controller.BranchDispositionDelete, request == destroyRequestRecovery})

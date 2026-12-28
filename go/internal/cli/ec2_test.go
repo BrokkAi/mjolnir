@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -2022,4 +2023,198 @@ func TestEc2KeepBucketValidationBeforeProvision(t *testing.T) {
 			t.Fatalf("accepted %q", tc.bucket)
 		}
 	}
+}
+
+func TestEc2DestroySessionGuard(t *testing.T) {
+	for _, name := range []string{"force", "detached", "replacement", "record-terminated", "store-terminated", "missing-db", "forget", "preparing", "cleaned"} {
+		t.Run(name, func(t *testing.T) {
+			if ec2FixtureChild(t, "") {
+				return
+			}
+			root := core.Ec2RecordsDir()
+			check(t, ec2Create(ec2TestCreateArgs(), root))
+			record := ec2TestLatest(t, root)
+			args := ec2CommandDestroy{host: record.Operation}
+			if name == "missing-db" {
+				if _, err := os.Stat(store.DatabasePath()); !os.IsNotExist(err) {
+					t.Fatalf("expected missing database: %v", err)
+				}
+				check(t, ec2Destroy(args, root))
+				if _, err := os.Stat(store.DatabasePath()); !os.IsNotExist(err) {
+					t.Fatalf("destroy created store: %v", err)
+				}
+				return
+			}
+			operation := record.Operation
+			if name == "replacement" {
+				operation = strings.Repeat("b", 32)
+			}
+			identity := filepath.Join(root, operation, "id_ed25519")
+			states := []core.SessionState{"running", "parked", "closing"}
+			if name == "detached" {
+				states = []core.SessionState{"lost", "stopped"}
+			}
+			for _, state := range states {
+				s := store.TestSession(string(state)+"-session", "project")
+				s.State = state
+				s.AdditionalMounts = nil
+				s.TargetTemplateID = record.Target
+				s.Target = core.TargetLocatorSshPodman{Host: record.Target, ContainerID: s.ID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				if state == core.SessionStateStopped {
+					s.Target = nil
+				}
+				rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+				rt.Kind = "ssh-podman"
+				rt.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: record.Target, IdentityFile: &identity}}
+				s.TargetRuntime = &rt
+				check(t, store.SaveSessionTo(store.DatabasePath(), &s))
+			}
+			switch name {
+			case "force":
+				bin := filepath.Join(ec2FixtureDirectory(t), "bin")
+				err := ec2TestMustFail(t, ec2Destroy(args, root))
+				for _, part := range []string{record.Operation, record.Target, "running-  running", "parked-s  parked", "closing-  suspending", "test session", "--force"} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("missing %q in %v", part, err)
+					}
+				}
+				if ec2TestLatest(t, root).DestroyRequested {
+					t.Fatal("refusal disarmed replacement")
+				}
+				ec2TestExpectInstanceState(t, bin, "running")
+				args.force = true
+				check(t, ec2Destroy(args, root))
+				ec2TestExpectInstanceState(t, bin, "terminated")
+				return
+			case "record-terminated":
+				record.InstanceTerminated = true
+			case "store-terminated":
+				check(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: record.Operation}))
+			case "forget":
+				record.EipAllocationPending = true
+				args.forgetUncertain = true
+			case "preparing":
+				record.State = ec2RecordStatePreparing
+			case "cleaned":
+				record.State = ec2RecordStateCleanedUp
+			}
+			check(t, record.Save(root))
+			check(t, ec2Destroy(args, root))
+		})
+	}
+}
+
+func TestEc2DestroyClaimSurvivesTerminationFailure(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	bin := filepath.Join(ec2FixtureDirectory(t), "bin")
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
+	ec2FixtureWrite(t, filepath.Join(bin, "fail-terminate"), "")
+	err := ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
+	if !strings.Contains(err.Error(), "TerminateInstances") {
+		t.Fatal(err)
+	}
+	if err := store.Ec2LaunchBlockedRefusal(record.Operation, record.Target); err == nil || !strings.Contains(err.Error(), "being destroyed") {
+		t.Fatalf("launch after failed termination: %v", err)
+	}
+	ec2FixtureRemove(t, filepath.Join(bin, "fail-terminate"))
+	check(t, ec2TestDestroy(root, record.Operation, false))
+	if err := store.Ec2PlacementRefusal(record.Operation, record.Target); err == nil || !strings.Contains(err.Error(), "terminated or replaced") {
+		t.Fatalf("placement after termination: %v", err)
+	}
+}
+
+func TestEc2DestroyForceWithDamagedStore(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	bin := filepath.Join(ec2FixtureDirectory(t), "bin")
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	check(t, os.MkdirAll(filepath.Dir(store.DatabasePath()), 0700))
+	check(t, os.WriteFile(store.DatabasePath(), []byte("not sqlite"), 0600))
+	err := ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
+	if !strings.Contains(err.Error(), "--force") || ec2TestLatest(t, root).DestroyRequested {
+		t.Fatalf("damaged store: %v", err)
+	}
+	ec2TestExpectInstanceState(t, bin, "running")
+	guard, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	defer guard.Drop()
+	forced := ec2CommandDestroy{host: record.Operation, force: true}
+	err = ec2TestMustFail(t, ec2Destroy(forced, root))
+	if !strings.Contains(err.Error(), "daemon owns the store") || ec2TestLatest(t, root).DestroyRequested {
+		t.Fatalf("force bypassed live controller: %v", err)
+	}
+	ec2TestExpectInstanceState(t, bin, "running")
+	guard.Drop()
+	check(t, ec2Destroy(forced, root))
+	ec2TestExpectInstanceState(t, bin, "terminated")
+	saved := ec2TestLatest(t, root)
+	if !saved.InstanceTerminated || saved.State != ec2RecordStateCleanedUp || ec2FixtureExists(filepath.Join(root, record.Operation, "id_ed25519")) {
+		t.Fatalf("expected only termination evidence: %+v", saved)
+	}
+}
+
+func TestEc2DestroyFirstBootFence(t *testing.T) {
+	for _, bootFirst := range []bool{false, true} {
+		name := "destroy-first"
+		if bootFirst {
+			name = "daemon-first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("MJ_DATA_DIR", t.TempDir())
+			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+			root := core.Ec2RecordsDir()
+			record := ec2Record{Target: "box", Operation: strings.Repeat("e", 32), State: ec2RecordStateActive, Region: "region"}
+			if !bootFirst {
+				check(t, ec2BeginDestroy(&record, root, false, false))
+				if first, err := isFirstLaunch(); err != nil || !first {
+					t.Fatalf("destroy lost first launch: %v %v", first, err)
+				}
+			}
+			fence, err := controller.AcquireDaemonStoreFence()
+			check(t, err)
+			defer fence.Drop()
+			guard, err := controller.ControllerStoreGuardAcquire()
+			check(t, err)
+			defer guard.Drop()
+			done := make(chan error, 1)
+			if bootFirst {
+				go func() { done <- ec2BeginDestroy(&record, root, false, false) }()
+			}
+			writer, err := guard.StartDatabaseWriter()
+			check(t, err)
+			defer writer.Shutdown()
+			fence.Drop()
+			if bootFirst {
+				check(t, <-done)
+			} else {
+				saved := ec2TestLatest(t, root)
+				if !saved.DestroyRequested {
+					t.Fatal("missing destroy request at startup")
+				}
+				check(t, store.RecordEc2DestroyRequested(saved.Operation, saved.Target))
+			}
+			if err := store.Ec2PlacementRefusal(record.Operation, record.Target); err == nil || !strings.Contains(err.Error(), "being destroyed") {
+				t.Fatalf("placement after startup: %v", err)
+			}
+		})
+	}
+}
+
+func TestEc2DestroyValidatesDiscoveredOperationBeforeClaim(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	rec := ec2Record{Target: "box", Operation: "invalid", State: ec2RecordStateActive}
+	if err := ec2BeginDestroy(&rec, t.TempDir(), false, true); err == nil || rec.DestroyRequested {
+		t.Fatalf("invalid operation: %v", err)
+	}
+	check(t, store.Ec2PlacementRefusal(rec.Operation, rec.Target))
 }

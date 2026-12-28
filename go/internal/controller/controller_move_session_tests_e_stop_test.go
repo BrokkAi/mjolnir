@@ -228,7 +228,7 @@ func teRestartGate(t *testing.T, root, proxy string, cancel bool) (string, strin
 	if !cancel {
 		run += "; touch " + gatePath
 	}
-	return run, "until [ -e " + gatePath + " ]; do sleep 0.01; done; " + proxy
+	return run, core.TestShellGate(t, gatePath) + "; " + proxy
 }
 
 func teRecoverMoveSourceStopMode(t *testing.T, mode string) {

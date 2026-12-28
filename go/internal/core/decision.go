@@ -134,10 +134,6 @@ type DecisionCard struct {
 	Options        []DecisionOption        `json:"options"`
 	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
-
-	// HiddenInPriority is derived from the session in the runtime publication.
-	// Hidden cards stay published so clients retain drafts while muted.
-	HiddenInPriority bool `json:"hidden_in_priority,omitempty"`
 }
 
 // Drawn is the card as a terminal draws it: SanitizeTerminalText removes
@@ -492,11 +488,7 @@ func DecisionResponseMailboxEvent(c DecisionCard, kind DecisionResponseKind, opt
 // MailboxEventBodyParentMessage so handback and FromParent never claim a
 // decision response as parent work.
 func (e *MailboxEvent) IsDecisionResponse() bool {
-	if e == nil || e.Source != "decision" {
-		return false
-	}
-	body, ok := e.Body.(MailboxEventBodySessionMessage)
-	return ok && body.From.Type == SenderUser
+	return e != nil && e.Source == "decision" && e.IsFromUser()
 }
 
 // DecisionResponseSummary is the readable content of a decision-response

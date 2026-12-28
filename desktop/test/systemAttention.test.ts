@@ -175,7 +175,7 @@ test('a new decision waits for its card without delaying other items or replayin
   assert.deepEqual(app.list(rows, items), ids(added));
   assert.deepEqual(app.list(rows, items, []), []);
   assert.deepEqual(app.list(rows, items), []);
-  // An item that moves to another group needs an alert that opens and mutes that group.
+  // An item that moves to another group needs an alert that opens that group.
   assert.deepEqual(app.list(rows, [old, added, question('parent', 'q', 's')]), ids(form));
 });
 
@@ -183,13 +183,13 @@ test('waiting items keep their alert and do not repeat it while workers reconnec
   const app = await desktop();
   const live = [session('s', 'idle'), session('u', 'idle'), session('muted', 'idle')];
   app.list(live, []);
-  const waiting = [question('s', 'q1'), complete('u', 'r1'), question('muted', 'q1'), decision('stored', 's'), decision('answered', 's'), answer('s', 'dismissed')];
+  const waiting = [question('s', 'q1'), complete('u', 'r1'), complete('muted', 'r1'), question('muted', 'q1'), decision('stored', 's'), decision('answered', 's'), answer('s', 'dismissed')];
   assert.deepEqual(app.list(live, waiting), ids(...waiting));
   app.restart();
   // Decisions and answers do not come from a worker, so a missing one was settled.
   const muted = session('muted', 'unknown', { notifications_ignored: true });
   assert.deepEqual(app.list([...away('s', 'u'), muted], [decision('stored', 's')]), []);
-  assert.deepEqual(app.open(), ids(decision('stored', 's'), question('s', 'q1'), complete('u', 'r1')));
+  assert.deepEqual(app.open(), ids(decision('stored', 's'), question('s', 'q1'), complete('u', 'r1'), question('muted', 'q1')));
   // Each worker reports; the update was read elsewhere and a second question is new.
   const now = [question('s', 'q1'), question('s', 'q2'), decision('stored', 's')];
   assert.deepEqual(app.list(live, now), ids(question('s', 'q2')));
@@ -256,14 +256,14 @@ test('buttons of an alert raised before a restart act on the item that still wai
   const live = [session('d', 'idle'), session('m', 'idle')];
   app.list(live, []);
   const decisions = [decision('accept', 'd'), decision('note', 'd'), decision('drop', 'd')];
-  app.list(live, [...decisions, question('m', 'q1')]);
+  app.list(live, [...decisions, complete('m', 'r1')]);
   app.restart();
   // The new daemon has the stored decisions, but no worker has reconnected.
   app.list(away('d', 'm'), decisions);
   await app.press(decisions[0], { kind: 'accept', optionId: 'yes' });
   await app.press(decisions[1], { kind: 'reply', text: 'Later' });
   await app.press(decisions[2], { kind: 'dismiss-decision' });
-  await app.press(question('m', 'q1'), { kind: 'mute' });
+  await app.press(complete('m', 'r1'), { kind: 'mute' });
   assert.deepEqual(app.errors, []);
   assert.deepEqual(app.sent, [
     { action: 'respond-decision', session_id: 'd', decision_id: 'accept', kind: 'option', option_id: 'yes' },
@@ -277,17 +277,28 @@ test('buttons of an alert raised before a restart act on the item that still wai
   assert.deepEqual(app.errors, ['This notification is no longer current.']);
 });
 
+test('a mute press on a current question is stale', async () => {
+  const app = await desktop();
+  const rows = [session('m', 'needs_input')];
+  const form = question('m', 'q1');
+  app.list(rows, []);
+  app.list(rows, [form]);
+  await app.press(form, { kind: 'mute' });
+  assert.deepEqual(app.sent, []);
+  assert.deepEqual(app.errors, ['This notification is no longer current.']);
+});
+
 test('buttons refuse an item that was answered or changed, even before the page draws the new list', async () => {
   const app = await desktop();
   const rows = [session('d', 'idle'), session('m', 'idle'), session('gone', 'idle')];
   app.list(rows, []);
   const [answered, changed] = [decision('answered', 'd'), decision('changed', 'd')];
-  app.list(rows, [answered, changed, question('m', 'q1'), question('gone', 'q1')]);
+  app.list(rows, [answered, changed, complete('m', 'r1'), complete('gone', 'r1')]);
   app.arrive(rows.slice(0, 2), [changed], [card(changed, 'no')]);
   await app.press(answered, { kind: 'accept', optionId: 'yes' });
   await app.press(changed, { kind: 'accept', optionId: 'yes' });
-  await app.press(question('m', 'q1'), { kind: 'mute' });
-  await app.press(question('gone', 'q1'), { kind: 'mute' });
+  await app.press(complete('m', 'r1'), { kind: 'mute' });
+  await app.press(complete('gone', 'r1'), { kind: 'mute' });
   assert.deepEqual(app.sent, []);
   assert.deepEqual(app.errors, Array(4).fill('This notification is no longer current.'));
 });
@@ -327,19 +338,19 @@ test('an item alerts after the app opens only if the daemon recorded it since', 
 
 test('a button pressed while the connection is down acts when it returns, on the item that still waits', async () => {
   const app = await desktop();
-  const rows = [session('d', 'idle'), session('m', 'needs_input')];
+  const rows = [session('d', 'idle'), session('m', 'idle')];
   app.list(rows, []);
-  const [accept, answered, asked] = [decision('accept', 'd'), decision('answered', 'd'), question('m', 'q1')];
-  app.list(rows, [accept, answered, asked]);
+  const [accept, answered, remaining] = [decision('accept', 'd'), decision('answered', 'd'), complete('m', 'r1')];
+  app.list(rows, [accept, answered, remaining]);
   app.disconnect();
   await app.press(accept, { kind: 'accept', optionId: 'yes' });
   await app.press(answered, { kind: 'dismiss-decision' });
-  await app.press(asked, { kind: 'mute' });
+  await app.press(remaining, { kind: 'mute' });
   assert.deepEqual([app.sent, app.errors], [[], []]);
   // The last list still shows the answered decision when the connection returns.
   await app.reconnect();
   assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 1]);
-  app.list(rows, [accept, asked]);
+  app.list(rows, [accept, remaining]);
   await settle();
   assert.deepEqual(app.sent, [
     { action: 'respond-decision', session_id: 'd', decision_id: 'accept', kind: 'option', option_id: 'yes' },
@@ -348,51 +359,51 @@ test('a button pressed while the connection is down acts when it returns, on the
   assert.deepEqual(app.errors, ['This notification is no longer current.']);
   app.disconnect();
   await app.reconnect();
-  app.list(rows, [accept, asked]);
+  app.list(rows, [accept, remaining]);
   await settle();
   assert.deepEqual([app.sent.length, app.errors.length], [2, 1]);
 });
 
 test('a button pressed after the connection returns waits for the first list, even one that changed nothing', async () => {
   const app = await desktop();
-  const rows = [session('m', 'needs_input'), session('n', 'needs_input')];
+  const rows = [session('m', 'idle'), session('n', 'idle')];
   app.list(rows, []);
-  const [answered, asked] = [question('m', 'q1'), question('n', 'q1')];
-  app.list(rows, [answered, asked]);
+  const [cleared, remaining] = [complete('m', 'r1'), complete('n', 'r1')];
+  app.list(rows, [cleared, remaining]);
   app.disconnect();
   await app.reconnect();
-  // The first question was answered while disconnected, which the page has not heard yet.
-  await app.press(answered, { kind: 'mute' });
-  await app.press(asked, { kind: 'mute' });
+  // The first completion was cleared while disconnected, which the page has not heard yet.
+  await app.press(cleared, { kind: 'mute' });
+  await app.press(remaining, { kind: 'mute' });
   assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 1]);
-  app.list(rows, [asked]);
+  app.list(rows, [remaining]);
   await settle();
   const muted = { action: 'set-session-notifications-ignored', session_id: 'n', ignored: true };
   assert.deepEqual([app.sent, app.errors], [[muted], ['This notification is no longer current.']]);
   // Nothing changed this time, so only the list the press asks for arrives.
   app.disconnect();
   await app.reconnect();
-  await app.press(asked, { kind: 'mute' });
+  await app.press(remaining, { kind: 'mute' });
   assert.deepEqual([app.sent.length, app.requested()], [1, 2]);
-  app.list(rows, [asked]);
+  app.list(rows, [remaining]);
   await settle();
   // That list is current, so the next press needs no other.
-  await app.press(asked, { kind: 'mute' });
+  await app.press(remaining, { kind: 'mute' });
   assert.deepEqual([app.sent, app.errors.length, app.requested()], [[muted, muted, muted], 1, 2]);
 });
 
 test('a held button press does not depend on what the page has drawn', async () => {
   const app = await desktop();
-  const rows = [session('m', 'needs_input'), session('n', 'needs_input')];
+  const rows = [session('m', 'idle'), session('n', 'idle')];
   app.list(rows, []);
-  const [answered, asked] = [question('m', 'q1'), question('n', 'q1')];
-  app.list(rows, [answered, asked]);
+  const [cleared, remaining] = [complete('m', 'r1'), complete('n', 'r1')];
+  app.list(rows, [cleared, remaining]);
   app.reopen();
-  await app.press(answered, { kind: 'mute' });
-  await app.press(asked, { kind: 'mute' });
+  await app.press(cleared, { kind: 'mute' });
+  await app.press(remaining, { kind: 'mute' });
   assert.deepEqual([app.sent, app.errors, app.requested()], [[], [], 1]);
   // The list arrives, and the connection drops again at once and resumes with nothing new.
-  app.arrive(rows, [asked]);
+  app.arrive(rows, [remaining]);
   app.reopen();
   await settle();
   assert.deepEqual([app.sent, app.errors], [
