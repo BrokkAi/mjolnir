@@ -5592,7 +5592,7 @@ func TestEscapedDiagnostic(t *testing.T) {
 	const denied = `[ERROR] C:\project\file.go: access denied`
 	const quotedPath = `"C:\project\file.go": access denied`
 	const partialPath = `{"path":"C:\\u001b\\file.go…`
-	const partialLine = `{"cause":"first\nsecond…`
+	const newPath = `{"path":"C:\\Users\\new\\file…`
 	report := `{"path":"C:\\build\\file.go","cause":"first\nsecond","tail":"` + long + `"}`
 	for _, tc := range []struct{ name, input, want, source string }{
 		{"scalar", scalar, `"[redacted:openai]"`, "output"},
@@ -5603,7 +5603,7 @@ func TestEscapedDiagnostic(t *testing.T) {
 		{"array near cut", array[:8192], "[omitted]", "output"},
 		{"quoted native cut", quoted[:8192], "[omitted]", "output"},
 		{"escape in partial line", `"cause":` + scalar + ",", "[omitted]", "stored"},
-		{"escaped final quote", `"unfinished \"`, `"unfinished \"`, "stored"},
+		{"escaped final quote", `"unfinished \"`, "[omitted]", "stored"},
 		{"Windows path", path, path, "stored"},
 		{"clipped report", report, OneLine(report, toolErrorJSONMaxRunes), "clipped"},
 		{"password", `{"password":"winter-example"}`, `{"password":"[redacted:credential]"}`, "stored"},
@@ -5616,7 +5616,12 @@ func TestEscapedDiagnostic(t *testing.T) {
 		{"build prefix", build, build, "stored"},
 		{"quoted path", quotedPath, quotedPath, "stored"},
 		{"partial path", partialPath, partialPath, "stored"},
-		{"partial newline", partialLine, partialLine, "stored"},
+		{"partial new path", newPath, newPath, "stored"},
+		{"partial newline", `{"cause":"first\nsecond…`, "[omitted]", "stored"},
+		{"newline before Basic", `{"cause":"first\nBasic dGVzdDphYmM=…`, "[omitted]", "stored"},
+		{"carriage return before Basic", `{"cause":"first\rBasic dGVzdDphYmM=…`, "[omitted]", "stored"},
+		{"tab before Basic", `{"cause":"first\tBasic dGVzdDphYmM=…`, "[omitted]", "stored"},
+		{"escaped quoted token", `{"cause":"--token \"secret with spaces\"…`, "[omitted]", "stored"},
 		{"early unicode", `{"cause":"\u001b[31mfailed","tail":"…`, "[omitted]", "stored"},
 		{"cut after unicode", `{"cause":"failed\u001b`, "[omitted]", "stored"},
 		{"cut inside unicode", `{"cause":"failed\u00`, "[omitted]", "stored"},

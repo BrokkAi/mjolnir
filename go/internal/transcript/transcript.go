@@ -130,14 +130,14 @@ func sanitizeJSONValueStrings(value any, redact bool) (any, bool) {
 	return value, changed
 }
 
-// Consume escapes in pairs so a literal backslash in a path cannot start
-// another escape. Only these escapes could conceal controls or separators.
+// Only escaped backslashes in a clipped string are inert for terminal
+// sanitization and secret redaction. Other escapes can hide controls,
+// word boundaries, whitespace, slashes or quotes around arguments.
 func unsafeJSONTail(tail string) bool {
 	for i := 0; i+1 < len(tail); i++ {
 		if tail[i] == '\\' {
 			i++
-			switch tail[i] {
-			case 'u', 'b', 'f', '/':
+			if tail[i] != '\\' {
 				return true
 			}
 		}
