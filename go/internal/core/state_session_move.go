@@ -68,16 +68,18 @@ func (r TransferRoute) IsDirect() bool {
 
 func (r TransferRoute) IsPulled() bool { return r == TransferRouteDirectPull }
 
-func (r TransferRoute) Label() string {
+func (r TransferRoute) Label() string { return r.LabelMessage().In(l10n.Current()) }
+
+func (r TransferRoute) LabelMessage() l10n.Message {
 	switch r {
 	case TransferRouteSameHost:
-		return l10n.Tc("transfer route", "same-host pipe")
+		return l10n.MsgC("transfer route", "same-host pipe")
 	case TransferRouteDirectPush:
-		return l10n.Tc("transfer route", "direct push")
+		return l10n.MsgC("transfer route", "direct push")
 	case TransferRouteDirectPull:
-		return l10n.Tc("transfer route", "direct pull")
+		return l10n.MsgC("transfer route", "direct pull")
 	case TransferRouteDaemonStream:
-		return l10n.Tc("transfer route", "daemon stream")
+		return l10n.MsgC("transfer route", "daemon stream")
 	}
 	panic(fmt.Sprintf("unclassified transfer route %v", r))
 }

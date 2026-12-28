@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -96,7 +97,7 @@ type teDrainExecutor struct {
 	release string
 }
 
-func (e teDrainExecutor) NotifyNotice(string) {
+func (e teDrainExecutor) NotifyNotice(l10n.Message) {
 	if err := os.WriteFile(e.release, []byte("release"), 0o666); err != nil {
 		e.t.Error(err)
 	}

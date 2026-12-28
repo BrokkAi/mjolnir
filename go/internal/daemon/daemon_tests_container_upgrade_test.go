@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -951,6 +952,56 @@ func commitUpgradeForDestroy(t *testing.T, id string) func() {
 			if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("%s after destroy: %v", name, err)
 			}
+		}
+	}
+}
+
+func TestContainerUpgradeWaitingNoticeLocalizesBlockers(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	parent := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeMust(t, store.SaveSession(&parent))
+	child := runtimeTestSession("child-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/child-1")}
+	record := runtimeTestSubagent(child.ID, parent.ID)
+	resumeMust(t, store.SaveSubagentSession(&child, &record))
+	_, err := store.BeginContainerUpgrade(parent.ID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parent.ID), nil)
+	resumeMust(t, err)
+	move := retainedStartupTestMove(&child)
+	resumeMust(t, store.SaveMoveOperation(&move))
+	spawn := core.SubagentToolRequest{RequestID: "request-new-child", CreatedAtMs: 1, Action: core.SubagentToolActionSpawnOrchestrator{TaskName: "audit deps", Instructions: "work"}}
+	_, err = store.PrepareDelegation(parent.ID, store.PreparedDelegation{Request: spawn})
+	resumeMust(t, err)
+	state := testRuntimeState(t)
+	release := make(chan struct{})
+	upgrade, err := state.startOrJoinLifecycle(t.Context(), parent.ID, lifecycleKindUpgradeContainer, closeTestWaiter(release))
+	resumeMust(t, err)
+	defer func() {
+		close(release)
+		_, err := runtimeStateWaitLifecycleResult(t.Context(), upgrade)
+		resumeMust(t, err)
+	}()
+	if committed, err := state.tryCommitContainerUpgrade(parent.ID, "upgrade-test"); err != nil || committed {
+		t.Fatalf("commit = %v (%v), want it to wait", committed, err)
+	}
+	metadata := wiretypes.RuntimeMetadata{Lifecycles: state.ActiveLifecycles()}
+	frame := wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameDelta, Changes: &wiretypes.RuntimeDelta{Metadata: &metadata}}
+	for _, tc := range []struct {
+		language l10n.Language
+		want     string
+	}{
+		{"en", "Container upgrade waiting for moving session child-1, worker session child-1 (Running), accepted delegation requests"},
+		{"fr", "Mise à niveau du conteneur en attente de la session child-1 en cours de déplacement, la session de worker child-1 (En cours d'exécution), demandes de délégation acceptées"},
+		{"es", "La actualización del contenedor espera a la sesión child-1 en proceso de traslado, la sesión de worker child-1 (En ejecución), las solicitudes de delegación aceptadas"},
+		{"pt-BR", "A atualização do contêiner está aguardando a sessão child-1 em transferência, a sessão de worker child-1 (Em execução), as solicitações de delegação aceitas"},
+	} {
+		got := frame.In(l10n.For(tc.language)).Changes.Metadata.Lifecycles[0].Notice
+		if got == nil {
+			t.Fatalf("%s: missing notice", tc.language)
+		}
+		if *got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.language, *got, tc.want)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -21,8 +22,8 @@ type imageGateLaunch struct {
 	notices chan string
 }
 
-func (l *imageGateLaunch) NotifyNotice(notice string) {
-	l.notices <- notice
+func (l *imageGateLaunch) NotifyNotice(notice l10n.Message) {
+	l.notices <- notice.English()
 	l.waits.Add(1)
 	l.once.Do(func() { close(l.release) })
 }

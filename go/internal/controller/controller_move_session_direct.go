@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -238,11 +239,11 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 	if err := store.SaveMoveOperation(operation); err != nil {
 		return TransferReceipt{}, err
 	}
-	var notice string
+	var notice l10n.Message
 	if receipt.Route == core.TransferRouteDaemonStream {
-		notice = fmt.Sprintf("Transferred snapshot via %s (.mj/keep/: %s)", receipt.Route.Label(), formatTransferBytes(receipt.KeepBytes))
+		notice = l10n.Msg("Transferred snapshot via %s (.mj/keep/: %s)", receipt.Route.LabelMessage(), formatTransferBytes(receipt.KeepBytes))
 	} else {
-		notice = fmt.Sprintf("Transferred snapshot via %s", receipt.Route.Label())
+		notice = l10n.Msg("Transferred snapshot via %s", receipt.Route.LabelMessage())
 	}
 	executor.NotifyNotice(notice)
 	return receipt, nil

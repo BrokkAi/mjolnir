@@ -96,9 +96,9 @@ func (e *testExecutor) StageFinished(stage core.ProvisionStage) {
 	}
 }
 
-func (e *testExecutor) NotifyNotice(notice string) {
+func (e *testExecutor) NotifyNotice(notice l10n.Message) {
 	if e.notice != nil {
-		e.notice(notice)
+		e.notice(notice.English())
 	}
 }
 

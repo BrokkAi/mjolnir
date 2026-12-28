@@ -806,7 +806,7 @@ type activeLifecycle struct {
 	// Workspace deletion consults this so it cannot race the claim.
 	resumeWorkspaceID *string
 	resumeDestination *[2]string
-	notice            *string
+	notice            *l10n.Message
 	requestKey        *string
 	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard

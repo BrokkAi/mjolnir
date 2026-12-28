@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -232,7 +233,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 		if err != nil {
 			return false, err
 		}
-		failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, false, func(notice string) { core.NotifySessionNotice(executor, notice) })
+		failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, false, func(notice l10n.Message) { core.NotifySessionNotice(executor, notice) })
 		if err != nil {
 			return false, err
 		}
@@ -1043,7 +1044,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 		if executor.CancellationRequested() {
 			return core.OperationCancelled("Move cancelled before source interruption")
 		}
-		executor.NotifyNotice("Stopping source")
+		executor.NotifyNotice(l10n.Msg("Stopping source"))
 		err := func() error {
 			timing := newMovePhaseTimer(id, "checkpoint and source stop")
 			defer timing.Drop()
@@ -1108,7 +1109,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 		return err
 	}
 	executor.ReserveMoveDestination()
-	executor.NotifyNotice("Preparing destination")
+	executor.NotifyNotice(l10n.Msg("Preparing destination"))
 	// Provision from this attempt's admitted choices, not settings
 	// edited while the source was checkpointing or rolling back.
 	session := c.State.Sessions.IndexMut(id)

@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -87,24 +88,14 @@ func pathSetContains(set map[string]struct{}, path string) bool {
 	return false
 }
 
-const mainDbFile = "mj.sqlite3"
-
-const wikiDbFile = "index.db"
-
 // The size of the buffers around the migration stream.
 const streamBufferBytes = 256 * 1024
 
 // What the source's `mj migrate` hands to the transfer engine.
 type SenderPlan struct {
-	DataDir       string
-	ConfigDir     string
-	SessionwikiDb string
-	HomeCopies    []HomeCopy
-	// Credential symlinks inside the configuration directory, relative to it,
-	// sent as regular mode-0600 files.
-	DereferenceConfigPaths map[string]struct{}
-	IncludeLogs            bool
-	MigrateSessionwiki     bool
+	migrationSourceLayout
+	HomeCopies         []HomeCopy
+	MigrateSessionwiki bool
 	// Stream each database unpinned first when B holds none, so the pinned
 	// pass has little left to send.
 	WarmBasePass bool
@@ -120,7 +111,7 @@ type CutoverHooks interface {
 	StopAndLock(ctx context.Context) error
 	// Under those locks, check that nothing changed that blocks migration.
 	// `pinned_user_version` is the schema revision the pins saw.
-	Recheck(ctx context.Context, pinnedUserVersion int64) error
+	Recheck(ctx context.Context, pinnedUserVersion int64, layout *migrationSourceLayout) error
 	// Write the fence on A's store and return it.
 	Fence(ctx context.Context, stageID *string) (store.StoreFenceRecord, error)
 	// Remove the fence this migration wrote.
@@ -411,7 +402,7 @@ func (s *Sender[R, W]) Phase1WithHello(ctx context.Context, destination HelloAck
 	for _, entry := range manifest.V0 {
 		sent[scanKey{V0: entry.Scope, V1: entry.RelPath}] = entry.Kind
 	}
-	if err := s.syncFiles(ctx, sent, homeTargets); err != nil {
+	if err := s.syncFiles(ctx, destination, sent, homeTargets); err != nil {
 		return Phase1{}, err
 	}
 	// A WAL left by an earlier run belongs to that run's pin generation.
@@ -533,7 +524,7 @@ func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks Cutove
 		return CommitPublication{}, errors.New("no database is pinned")
 	}
 	userVersion := phase1.pins[0].handle.UserVersion()
-	if err := hooks.Recheck(ctx, userVersion); err != nil {
+	if err := hooks.Recheck(ctx, userVersion, &s.plan.migrationSourceLayout); err != nil {
 		return CommitPublication{}, err
 	}
 	fence, err := hooks.Fence(ctx, phase1.stageID)
@@ -558,13 +549,14 @@ func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks Cutove
 	if err != nil {
 		return CommitPublication{}, err
 	}
+	commit.RewriteSpec.SharedSourceRoot = s.plan.shared
 	// The WALs, then whatever else changed. Neither `-shm` is ever sent.
 	for index := range phase1.pins {
 		if err := s.sendWal(ctx, phase1.pins[index].target, phase1.pins[index].dbPath); err != nil {
 			return CommitPublication{}, err
 		}
 	}
-	if err := s.syncFiles(ctx, phase1.sent, phase1.homeTargets); err != nil {
+	if err := s.syncFiles(ctx, phase1.destination, phase1.sent, phase1.homeTargets); err != nil {
 		return CommitPublication{}, err
 	}
 	if err := s.link.drain(ctx); err != nil {
@@ -598,9 +590,9 @@ func (s *Sender[R, W]) cutover(ctx context.Context, phase1 *Phase1, hooks Cutove
 
 func (s *Sender[R, W]) dbPath(target DbTarget) string {
 	if target == DbTargetMain {
-		return core.DataLayoutAt(s.plan.DataDir).Database()
+		return core.DataLayoutAt(s.plan.dataDir).Database()
 	}
-	return s.plan.SessionwikiDb
+	return s.plan.sessionwikiDb
 }
 
 func (s *Sender[R, W]) homeTargets(destinationHome string) ([]HomeTarget, error) {
@@ -717,9 +709,9 @@ func (s *Sender[R, W]) patchPass(ctx context.Context, target DbTarget, staged *[
 
 // The complete WAL of a pinned database, or its removal when A has none.
 func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath string) error {
-	scope, name := TransferScopeData, "mj.sqlite3-wal"
+	scope, name := TransferScopeData, mainWal
 	if target == DbTargetSessionWiki {
-		scope, name = TransferScopeSessionWiki, "index.db-wal"
+		scope, name = TransferScopeSessionWiki, wikiWal
 	}
 	wal := WalPath(dbPath)
 	metadata, err := os.Lstat(wal)
@@ -744,8 +736,91 @@ func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath stri
 	return fmt.Errorf("inspect %s: %w", wal, err)
 }
 
+// Rebuild a shared source's internal links from their published locations.
+// Only links between separate destination roots need an absolute target.
+func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, source map[scanKey]sourceEntry, destination HelloAck) (FileKindSymlink, error) {
+	if key.V0 != TransferScopeData && key.V0 != TransferScopeConfig {
+		return link, nil
+	}
+	suffix := l.sharedLinkSuffix(key, link.Target)
+	if suffix == "" {
+		return link, nil
+	}
+	// A link to the root itself stays in its own tree if the destination splits.
+	owner := key.V0
+	if suffix != "." {
+		suffix = filepath.Clean(suffix)
+		owner = l.scope(core.PathComponents(suffix)[0])
+		if !publishesLinkTarget(owner, suffix, source) {
+			return link, nil
+		}
+	}
+	if owner == key.V0 || destination.sharedRoots() {
+		relative, err := filepath.Rel(filepath.Dir(key.V1), suffix)
+		if err != nil {
+			return link, fmt.Errorf("relocate migration link %s: %w", key.V1, err)
+		}
+		link.Target = filepath.ToSlash(relative)
+	} else if owner == TransferScopeData {
+		link.Target = core.PathPush(destination.DataDir, suffix)
+	} else {
+		link.Target = core.PathPush(destination.ConfigDir, suffix)
+	}
+	return link, nil
+}
+
+// Return "." for the root, or the suffix below its deepest alias. Keep a
+// named leaf intact even when it is itself a symlink to the root.
+func (l migrationSourceLayout) sharedLinkSuffix(key scanKey, target string) string {
+	if filepath.IsAbs(target) {
+		return ""
+	}
+	// Cleaning ".." can hide a missing or non-directory path component.
+	parent := core.PathPush(l.root(key.V0), filepath.Dir(key.V1))
+	raw := core.PathPush(parent, target)
+	rawInfo, err := os.Lstat(raw)
+	if err != nil {
+		return ""
+	}
+	root, err := os.Stat(l.dataDir)
+	if err != nil {
+		return ""
+	}
+	if os.SameFile(root, rawInfo) {
+		return "."
+	}
+	path := core.ResolveParentSteps(raw)
+	for dir, ok := core.HostPathParent(path); ok; dir, ok = core.HostPathParent(dir) {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(root, info) {
+			suffix, _ := core.StripNormalPrefix(path, dir)
+			return suffix
+		}
+	}
+	if rawInfo.Mode()&os.ModeSymlink != 0 {
+		if info, err := os.Stat(raw); err == nil && os.SameFile(root, info) {
+			return "."
+		}
+	}
+	return ""
+}
+
+// The main database is published separately from the scanned files. A
+// directory link is scanned only at its own name, never at its children.
+func publishesLinkTarget(scope TransferScope, suffix string, source map[scanKey]sourceEntry) bool {
+	if scope == TransferScopeData && suffix == mainDb {
+		return true
+	}
+	for name := suffix; name != "."; name = filepath.Dir(name) {
+		if entry, found := source[scanKey{scope, name}]; found {
+			_, alias := entry.kind.(FileKindSymlink)
+			return name == suffix || alias
+		}
+	}
+	return false
+}
+
 // Bring B's staged non-database files in line with the source now.
-func (s *Sender[R, W]) syncFiles(ctx context.Context, sent map[scanKey]FileKind, homeTargets []HomeTarget) error {
+func (s *Sender[R, W]) syncFiles(ctx context.Context, destination HelloAck, sent map[scanKey]FileKind, homeTargets []HomeTarget) error {
 	source, err := scanSource(ctx, &s.plan, homeTargets)
 	if err != nil {
 		return err
@@ -753,6 +828,12 @@ func (s *Sender[R, W]) syncFiles(ctx context.Context, sent map[scanKey]FileKind,
 	protected := protectedNames(&s.plan)
 	for _, key := range sortedScanKeys(source) {
 		entry := source[key]
+		if link, ok := entry.kind.(FileKindSymlink); ok && s.plan.shared {
+			entry.kind, err = s.plan.relocateLink(key, link, source, destination)
+			if err != nil {
+				return err
+			}
+		}
 		// A live SQLite file's newest pages can sit in its WAL without
 		// changing the file's size or time, so a snapshot is never skipped.
 		_, snapshot := entry.origin.(originSnapshot)
@@ -772,6 +853,9 @@ func (s *Sender[R, W]) syncFiles(ctx context.Context, sent map[scanKey]FileKind,
 			// Still changing while read: B holds a valid copy of some
 			// moment, but it is not recorded as current, so the next
 			// scan sends the file again.
+			if _, required := s.plan.RequiredFiles[key]; required && outcome == putOutcomeVanished {
+				return fmt.Errorf("required migration file disappeared: %s", origin.value)
+			}
 			if outcome == putOutcomeSentChangedSize || outcome == putOutcomeVanished {
 				continue
 			}
@@ -985,12 +1069,12 @@ func readFull(ctx context.Context, file io.Reader, buffer []byte) (int, error) {
 // Staged names the file sync must leave to the database transfer.
 func protectedNames(plan *SenderPlan) map[scanKey]struct{} {
 	names := map[scanKey]struct{}{
-		{V0: TransferScopeData, V1: mainDbFile}:       {},
-		{V0: TransferScopeData, V1: "mj.sqlite3-wal"}: {},
+		{V0: TransferScopeData, V1: mainDb}:  {},
+		{V0: TransferScopeData, V1: mainWal}: {},
 	}
 	if plan.MigrateSessionwiki {
-		names[scanKey{V0: TransferScopeSessionWiki, V1: wikiDbFile}] = struct{}{}
-		names[scanKey{V0: TransferScopeSessionWiki, V1: "index.db-wal"}] = struct{}{}
+		names[scanKey{V0: TransferScopeSessionWiki, V1: wikiDb}] = struct{}{}
+		names[scanKey{V0: TransferScopeSessionWiki, V1: wikiWal}] = struct{}{}
 	}
 	return names
 }
@@ -998,13 +1082,13 @@ func protectedNames(plan *SenderPlan) map[scanKey]struct{} {
 // Staged WAL and shared-memory files of the databases, removed before pinning.
 func databaseSideFiles(plan *SenderPlan) []scanKey {
 	names := []scanKey{
-		{V0: TransferScopeData, V1: "mj.sqlite3-wal"},
-		{V0: TransferScopeData, V1: "mj.sqlite3-shm"},
+		{V0: TransferScopeData, V1: mainWal},
+		{V0: TransferScopeData, V1: mainShm},
 	}
 	if plan.MigrateSessionwiki {
 		names = append(names,
-			scanKey{V0: TransferScopeSessionWiki, V1: "index.db-wal"},
-			scanKey{V0: TransferScopeSessionWiki, V1: "index.db-shm"})
+			scanKey{V0: TransferScopeSessionWiki, V1: wikiWal},
+			scanKey{V0: TransferScopeSessionWiki, V1: wikiShm})
 	}
 	return names
 }
@@ -1094,11 +1178,7 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 	if len(plan.HomeCopies) != len(homeTargets) {
 		return nil, errors.New("home copies and targets differ in number")
 	}
-	dataDir := plan.DataDir
-	configDir := plan.ConfigDir
-	sessionwikiDb := plan.SessionwikiDb
-	includeLogs := plan.IncludeLogs
-	dereference := plan.DereferenceConfigPaths
+	layout := plan.migrationSourceLayout
 	type home struct {
 		source  string
 		relPath string
@@ -1114,44 +1194,17 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 	}
 	joined, err := core.SpawnBlockingIn(ctx, func() scanned {
 		out := map[scanKey]sourceEntry{}
-		// The shared index is transferred as a database, never as a file.
-		excluded := map[string]struct{}{}
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			excluded[sessionwikiDb+suffix] = struct{}{}
-		}
-		excluded[core.PathPush(dataDir, "sessionwiki")] = struct{}{}
-		err := scanLayout(dataDir, TransferScopeData, func(relative string) bool {
-			if relative == "mj.sqlite3" || relative == "mj.sqlite3-wal" || relative == "mj.sqlite3-shm" {
-				return false
-			}
-			classification := core.ClassifyDataEntry(relative)
-			switch {
-			case classification.Kind == core.ClassificationUnknown:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopy:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopyOptional:
-				return includeLogs
-			}
-			return false
-		}, excluded, map[string]struct{}{}, out)
+		err := layout.visit(func(scope TransferScope, name string) error {
+			return layout.scanLayoutVisit(name, scope, out)
+		})
 		if err != nil {
 			return scanned{err: err}
 		}
-		err = scanLayout(configDir, TransferScopeConfig, func(relative string) bool {
-			classification := core.ClassifyConfigEntry(relative)
-			switch {
-			case classification.Kind == core.ClassificationUnknown:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopy:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopyOptional:
-				return includeLogs
+		for key := range layout.RequiredFiles {
+			if _, regular := out[key].kind.(FileKindRegular); !regular {
+				path := core.PathPush(layout.root(key.V0), key.V1)
+				return scanned{err: fmt.Errorf("required migration file missing or not regular: %s; verify that the file is included in the transfer and the path matches its spelling on disk", path)}
 			}
-			return false
-		}, map[string]struct{}{}, dereference, out)
-		if err != nil {
-			return scanned{err: err}
 		}
 		for _, entry := range homes {
 			if err := scanHome(entry.source, entry.relPath, entry.private, out); err != nil {
@@ -1314,35 +1367,11 @@ func regularKind(metadata os.FileInfo, mode *uint32) FileKind {
 	}
 }
 
-// Walk `root` and record what `include` accepts, by path relative to `root`.
-// Directories are always recorded so empty ones and their modes survive.
-func scanLayout(root string, scope TransferScope, include func(string) bool, excludedAbsolute map[string]struct{}, dereference map[string]struct{}, out map[scanKey]sourceEntry) error {
-	directory, err := os.Open(root)
-	if errors.Is(err, fs.ErrNotExist) {
+func (l migrationSourceLayout) scanLayoutVisit(relative string, scope TransferScope, out map[scanKey]sourceEntry) error {
+	if !l.includes(scope, relative) {
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("read %s: %w", root, err)
-	}
-	entries, err := directory.ReadDir(-1)
-	directory.Close() //nolint:errcheck // read-only handle
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return directoryError(root, err)
-	}
-	for _, entry := range entries {
-		if err := scanLayoutVisit(root, entry.Name(), scope, include, excludedAbsolute, dereference, out); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Nested in `scan_layout` in Rust.
-func scanLayoutVisit(root string, relative string, scope TransferScope, include func(string) bool, excludedAbsolute map[string]struct{}, dereference map[string]struct{}, out map[scanKey]sourceEntry) error {
-	absolute := core.PathPush(root, relative)
-	if pathSetContains(excludedAbsolute, absolute) || !include(relative) {
-		return nil
-	}
+	absolute := core.PathPush(l.root(scope), relative)
 	metadata, err := os.Lstat(absolute)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -1353,7 +1382,7 @@ func scanLayoutVisit(root string, relative string, scope TransferScope, include 
 	key := scanKey{V0: scope, V1: relative}
 	switch {
 	case metadata.Mode()&fs.ModeSymlink != 0:
-		if pathSetContains(dereference, relative) {
+		if _, required := l.RequiredFiles[key]; required {
 			target, err := os.Stat(absolute)
 			switch {
 			case err != nil:
@@ -1377,7 +1406,7 @@ func scanLayoutVisit(root string, relative string, scope TransferScope, include 
 		}
 		before := len(out)
 		for _, child := range children {
-			if err := scanLayoutVisit(root, core.PathPush(relative, child.Name()), scope, include, excludedAbsolute, dereference, out); err != nil {
+			if err := l.scanLayoutVisit(core.PathPush(relative, child.Name()), scope, out); err != nil {
 				return err
 			}
 		}

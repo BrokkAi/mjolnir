@@ -1434,7 +1434,7 @@ func requireLostWakeNotices(t *testing.T, notices []string, count int) {
 	if count != 0 {
 		wantNotices = 1
 	}
-	if len(reported) != wantNotices || (count != 0 && reported[0] != lostWakesNotice(count, "recovered", "only the stopped worker held their prompts")) {
+	if len(reported) != wantNotices || (count != 0 && reported[0] != lostWakesNotice(count).English()) {
 		t.Fatalf("lost wake notices = %q, want %d lost", reported, count)
 	}
 }

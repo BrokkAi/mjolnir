@@ -395,7 +395,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if observation.repairsInPlace() && ((additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
 				return reflect.DeepEqual(left, right)
 			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation))) {
-				executor.NotifyNotice("Resume keeps the existing container resources and attached directories. Use Move after repair to change them.")
+				executor.NotifyNotice(l10n.Msg("Resume keeps the existing container resources and attached directories. Use Move after repair to change them."))
 			}
 		}
 		switch environment := condition.(type) {
@@ -1690,7 +1690,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		recreatedManagedWorktree,
 		resultErr,
 		preserveSourceOnShutdown,
-		func(notice string) { core.NotifySessionNotice(executor, notice) },
+		func(notice l10n.Message) { core.NotifySessionNotice(executor, notice) },
 	)
 	if err != nil {
 		return none, err
@@ -1782,7 +1782,7 @@ func (c *Controller) keepStartedResumeAfterFailure(sessionID string, errorArg er
 // Go: ctx carries the worker permit that Rust reads from its task-local
 // owner; the target teardown below requires it. The first result is Rust's
 // `Ok(error)`, the second its `Err`.
-func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, preserveSourceOnShutdown bool, notify func(string)) (error, error) {
+func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, preserveSourceOnShutdown bool, notify func(l10n.Message)) (error, error) {
 	hasBootOwner, err := c.resumeRuntimeHasBootOwner(sessionID)
 	if err != nil {
 		return nil, err

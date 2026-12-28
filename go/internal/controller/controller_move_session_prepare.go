@@ -563,7 +563,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			return none, err
 		}
 		started := time.Now()
-		executor.NotifyNotice("Checking destination")
+		executor.NotifyNotice(l10n.Msg("Checking destination"))
 		// The Move's hold on the source relay is released on every exit
 		// that has not handed it to `ExecuteMove`, as Rust drops it.
 		var sourceRelay MoveSourceRelay
@@ -807,7 +807,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		onAccepted()
 		if updatesRetryPolicy {
-			executor.NotifyNotice("Retrying the sealed Move with the updated destination sub-agent policy.")
+			executor.NotifyNotice(l10n.Msg("Retrying the sealed Move with the updated destination sub-agent policy."))
 		}
 		reason := "source environment unavailable or previously released"
 		if operation.InPlace {

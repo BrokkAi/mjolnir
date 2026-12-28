@@ -1299,7 +1299,7 @@ func (m *AdditionalMount) UnmarshalJSON(data []byte) error {
 //
 // The names are those Linux `stat -f -c %T` and macOS `mount` report,
 // matched case-insensitively.
-func OverlayUnsupportedFilesystem(filesystem string) (string, bool) {
+func OverlayUnsupportedFilesystem(filesystem string) (l10n.Text, bool) {
 	name := strings.ToLower(strings.TrimSpace(filesystem))
 	// FUSE reports the backing driver as `fuse.sshfs`, `fuse.s3fs`, and so
 	// on; macFUSE reports itself.
@@ -1523,7 +1523,7 @@ type CommandExecutor interface {
 	// NotifyNotice reports a decision an operation made on the user's
 	// behalf. This is not a failure: the work continues, and the user is
 	// told what changed.
-	NotifyNotice(notice string)
+	NotifyNotice(notice l10n.Message)
 
 	// StopBorrowedWorkersBeforeQuiesce stops workers sharing the environment
 	// before its owner quiesces.
@@ -1586,12 +1586,12 @@ type CommandExecutor interface {
 
 // SessionNoticeReporter keeps notices available after an operation finishes.
 type SessionNoticeReporter interface {
-	NotifySessionNotice(notice string)
+	NotifySessionNotice(notice l10n.Message)
 }
 
 // NotifySessionNotice reports a lasting warning. Executors without a session
 // feed use their ordinary notice output.
-func NotifySessionNotice(executor CommandExecutor, notice string) {
+func NotifySessionNotice(executor CommandExecutor, notice l10n.Message) {
 	if reporter, ok := executor.(SessionNoticeReporter); ok {
 		reporter.NotifySessionNotice(notice)
 		return
@@ -1707,10 +1707,10 @@ func ExecuteCommandToFile(executor CommandExecutor, command *CommandSpec, output
 // not call back into the implementer. Embed it in an executor.
 type CommandExecutorDefaults struct {
 	// OnNotice forwards decisions to the operation that owns this executor.
-	OnNotice func(string)
+	OnNotice func(l10n.Message)
 }
 
-func (d CommandExecutorDefaults) NotifyNotice(notice string) {
+func (d CommandExecutorDefaults) NotifyNotice(notice l10n.Message) {
 	if d.OnNotice != nil {
 		d.OnNotice(notice)
 	}
@@ -1849,9 +1849,9 @@ func (w *WithoutDeadline) CancellationRequested() bool {
 
 func (w *WithoutDeadline) StageStarted(stage ProvisionStage)  { w.executor.StageStarted(stage) }
 func (w *WithoutDeadline) StageFinished(stage ProvisionStage) { w.executor.StageFinished(stage) }
-func (w *WithoutDeadline) NotifyNotice(notice string)         { w.executor.NotifyNotice(notice) }
+func (w *WithoutDeadline) NotifyNotice(notice l10n.Message)   { w.executor.NotifyNotice(notice) }
 
-func (w *WithoutDeadline) NotifySessionNotice(notice string) {
+func (w *WithoutDeadline) NotifySessionNotice(notice l10n.Message) {
 	NotifySessionNotice(w.executor, notice)
 }
 
@@ -1942,9 +1942,9 @@ func (v *ShutdownOnly) PauseDeadline() *DeadlinePause { return DeadlinePauseNone
 
 func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *ShutdownOnly) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *ShutdownOnly) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
 
-func (v *ShutdownOnly) NotifySessionNotice(notice string) {
+func (v *ShutdownOnly) NotifySessionNotice(notice l10n.Message) {
 	NotifySessionNotice(v.executor, notice)
 }
 
@@ -2021,9 +2021,9 @@ func (v *CleanupTimeout) PauseDeadline() *DeadlinePause { return v.executor.Paus
 
 func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *CleanupTimeout) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *CleanupTimeout) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
 
-func (v *CleanupTimeout) NotifySessionNotice(notice string) {
+func (v *CleanupTimeout) NotifySessionNotice(notice l10n.Message) {
 	NotifySessionNotice(v.executor, notice)
 }
 

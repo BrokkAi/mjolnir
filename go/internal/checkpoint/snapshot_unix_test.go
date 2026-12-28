@@ -971,3 +971,203 @@ func TestAnInPlaceSnapshotRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutR
 		})
 	}
 }
+
+func TestCheckpointTransportUploadPack(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"configured", "explicit", "accepted"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			other := filepath.Join(r.temp, "other.git")
+			snapGit(r.temp, "clone", "--bare", r.origin, other)
+			// Only the selected remote has this tip, forcing an object fetch.
+			tip := snapGit(r.origin, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream")
+			snapGit(r.origin, "update-ref", "refs/heads/main", tip)
+
+			log := logOriginUploadPack(r)
+			input := RawSnapshotInput("workspace", r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack"))
+			if source != "configured" {
+				snapGit(r.checkout, "remote", "set-url", "origin", other)
+				if source == "explicit" {
+					input.Exclusions = ExclusionSource{Kind: ExclusionSourceRemote, Remote: r.origin}
+				} else {
+					input.OriginOverride = &r.origin
+				}
+			}
+			inventory := snapMust(repositoryInventory(fileGit{}, input, source == "accepted"))
+			var want string
+			if source == "configured" {
+				snapGit(r.checkout, "remote", "set-url", "origin", other)
+				snapGit(r.checkout, "config", "remote.origin.uploadpack", "false")
+				want = strings.Repeat(r.origin+"\n", 2) // ls-remote and fetch
+			}
+			var packs []string
+			snapMust(capturePreparedWorkspace(fileGit{}, input, anyConsent(), nil, repositoryKey(input.ID), &packs, inventory))
+			if got := string(snapMust(os.ReadFile(log))); got != want {
+				t.Errorf("origin upload-pack calls %q, want %q", got, want)
+			}
+			snapGit(r.checkout, "cat-file", "-e", tip)
+		})
+	}
+}
+
+func logOriginUploadPack(r *snapRepo) string {
+	wrapper := filepath.Join(r.temp, "upload pack")
+	log := wrapper + ".log"
+	snapMustDo(os.WriteFile(log, nil, 0o600))
+	snapMustDo(os.WriteFile(wrapper, []byte(`echo "$1" >> "$0.log"
+exec git-upload-pack "$@"
+`), 0o600))
+	snapGit(r.checkout, "config", "remote.origin.uploadpack", "sh "+core.PosixQuote(wrapper))
+	return log
+}
+
+func TestLiveCaptureRedirectedAcceptedOrigin(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	log := logOriginUploadPack(r)
+	redirected := filepath.Join(r.temp, "redirected.git")
+	snapGit(r.temp, "init", "--bare", redirected)
+
+	snapGit(r.checkout, "remote", "set-url", "origin", "alias:repo.git")
+	snapGit(r.checkout, "config", "url."+r.origin+".insteadOf", "alias:repo.git")
+	snapGit(r.checkout, "config", "url."+redirected+".insteadOf", r.origin)
+
+	accepted := r.origin
+	snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout,
+		filepath.Join(r.temp, "accepted.pack"), &accepted, nil, nil, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
+		t.Errorf("recorded origin = %v, want %q", got, accepted)
+	}
+	if got := string(snapMust(os.ReadFile(log))); got != "" {
+		t.Errorf("origin upload-pack calls %q, want none", got)
+	}
+
+	fresh := filepath.Join(r.temp, "fresh")
+	snapGit(r.temp, "init", "--initial-branch=main", fresh)
+	snapGit(fresh, "config", "url."+redirected+".insteadOf", accepted)
+	checkFreshRestore(t, r, snapshot, fresh)
+}
+
+func checkFreshRestore(t *testing.T, r *snapRepo, snapshot WorkspaceSnapshot, fresh string) {
+	t.Helper()
+	if _, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, fresh); err != nil {
+		t.Fatalf("restore into fresh repository: %v", err)
+	}
+	if got, want := snapGit(fresh, "rev-parse", "HEAD"), snapGit(r.checkout, "rev-parse", "HEAD"); got != want {
+		t.Errorf("restored HEAD = %s, want checkout HEAD %s", got, want)
+	}
+}
+
+func configurePrivateOrigin(r *snapRepo, url, rules string) {
+	snapGit(r.checkout, "config", "--unset", "remote.origin.url")
+	config := filepath.Join(r.temp, "private.config")
+	data := fmt.Sprintf("[remote \"origin\"]\nurl = %s\n%s", url, rules)
+	snapMustDo(os.WriteFile(config, []byte(data), 0o600))
+	snapGit(r.checkout, "config", "include.path", config)
+}
+
+func TestLiveCaptureCredentialedRewrite(t *testing.T) {
+	t.Parallel()
+	for _, preferOverride := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preferOverride=%t", preferOverride), func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			log := logOriginUploadPack(r)
+			redirected := filepath.Join(r.temp, "redirected.git")
+			snapGit(r.temp, "init", "--bare", redirected)
+			accepted := "http://127.0.0.1:1/repo.git"
+			const configured = "http://token:secret@127.0.0.1:1/repo.git"
+			configurePrivateOrigin(r, configured, fmt.Sprintf("[url %q]\ninsteadOf = %s\n", r.origin, configured))
+			snapGit(r.checkout, "config", "url."+redirected+".insteadOf", accepted)
+
+			var override *string
+			wantOrigin, wantCalls := r.origin, r.origin+"\n"
+			if preferOverride {
+				override = &accepted
+				wantOrigin, wantCalls = accepted, ""
+			}
+			snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout,
+				filepath.Join(r.temp, "accepted.pack"), override, nil, nil, preferOverride, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snapshot.Metadata.OriginURL; got == nil || *got != wantOrigin {
+				t.Errorf("expected recorded origin %q", wantOrigin)
+			}
+			if got := string(snapMust(os.ReadFile(log))); got != wantCalls {
+				t.Errorf("origin upload-pack calls %q, want %q", got, wantCalls)
+			}
+
+			fresh := filepath.Join(r.temp, "fresh")
+			snapGit(r.temp, "init", "--initial-branch=main", fresh)
+			snapGit(fresh, "config", "url."+redirected+".insteadOf", accepted)
+			checkFreshRestore(t, r, snapshot, fresh)
+		})
+	}
+}
+
+func configureLocalSSH(r *snapRepo, repo string) {
+	host, upload := "token@example.invalid", "git-upload-pack"
+	if repo == r.checkout {
+		host = "token:secret@example.invalid"
+		upload = snapGit(repo, "config", "remote.origin.uploadpack")
+	}
+	wrapper := filepath.Join(repo, ".git", "ssh")
+	script := fmt.Sprintf(`set -eu
+test "$1" = %s
+test "$2" = %s
+exec %s %s
+`, core.PosixQuote(host), core.PosixQuote(upload+" '/repo.git'"), upload, core.PosixQuote(r.origin))
+	snapMustDo(os.WriteFile(wrapper, []byte(script), 0o600))
+	snapGit(repo, "config", "ssh.variant", "simple")
+	snapGit(repo, "config", "core.sshCommand", "sh "+core.PosixQuote(wrapper))
+}
+
+func TestLiveCaptureAcceptedTransport(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"matching", "credentials", "alias", "repointed", "relative collision"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			log := logOriginUploadPack(r)
+			accepted := r.origin
+			want := r.origin + "\n"
+			switch source {
+			case "credentials":
+				accepted = "ssh://token@example.invalid/repo.git"
+				configurePrivateOrigin(r, "ssh://token:secret@example.invalid/repo.git", "")
+				configureLocalSSH(r, r.checkout)
+			case "alias":
+				snapGit(r.checkout, "remote", "set-url", "origin", "mirror:repo.git")
+				snapGit(r.checkout, "config", "url."+r.origin+".insteadOf", "mirror:repo.git")
+			case "repointed":
+				snapGit(r.checkout, "remote", "set-url", "origin", filepath.Join(r.temp, "other.git"))
+				want = ""
+			case "relative collision":
+				configureCollidingRelativeOrigin(t, r)
+				want = ""
+			}
+			snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "accepted.pack"),
+				&accepted, nil, nil, true, false)
+			if got := string(snapMust(os.ReadFile(log))); got != want {
+				t.Errorf("origin upload-pack calls %q, want %q", got, want)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
+				t.Errorf("expected recorded origin %q", accepted)
+			}
+			if source == "credentials" {
+				fresh := filepath.Join(r.temp, "fresh")
+				snapGit(r.temp, "init", "--initial-branch=main", fresh)
+				configureLocalSSH(r, fresh)
+				checkFreshRestore(t, r, snapshot, fresh)
+			}
+		})
+	}
+}
