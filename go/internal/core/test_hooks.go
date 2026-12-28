@@ -409,11 +409,28 @@ func POSIXShell() (string, error) {
 	if runtime.GOOS != "windows" {
 		return exec.LookPath("sh")
 	}
-	git, err := exec.LookPath("git.exe")
-	if err != nil {
-		return "", err
+	// A forwarding shim may precede the installation on PATH.
+	var firstErr error
+	for _, directory := range filepath.SplitList(os.Getenv("PATH")) {
+		if directory == "" {
+			continue
+		}
+		git := filepath.Join(directory, "git.exe")
+		if info, err := os.Stat(git); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		shell, err := GitForWindowsShell(git, "sh.exe")
+		if err == nil {
+			return shell, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
 	}
-	return GitForWindowsShell(git, "sh.exe")
+	if firstErr != nil {
+		return "", firstErr
+	}
+	return "", exec.ErrNotFound
 }
 
 // Environment shared by the controller and daemon tests that run a stand-in
